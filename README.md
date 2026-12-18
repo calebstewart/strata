@@ -12,6 +12,42 @@ Strata organizes everything into **projects**. A project is a git repo together 
 - Hyprland (Lua config), NixOS + home-manager
 - Alacritty, Chromium and Claude Code
 
+## Using the flake
+
+```nix
+# flake.nix
+inputs.strata = {
+  url = "github:calebstewart/strata";
+  inputs.nixpkgs.follows = "nixpkgs";
+};
+
+# a home-manager module
+{ config, inputs, ... }:
+{
+  imports = [ inputs.strata.homeModules.default ];
+
+  programs.strata = {
+    enable = true;
+    palette = config.colorScheme.palette; # any base16 palette; defaults to Catppuccin Mocha
+    layout = "scrolling";                 # "zones" on a large monitor
+    ui.scale = 1.0;
+  };
+}
+```
+
+The module installs `strata-core` (daemon) and `strata` (CLI), runs them and the Quickshell UI as systemd user units under `strata.target`, writes `~/.config/strata/theme.json`, and adds strata's settings (no gaps, 1px borders, layout, border colours) to home-manager's Hyprland config in either `lua` or `hyprlang` format.
+
+To try strata beside another shell, set `programs.strata.systemd.autostart = false` and start it by hand with `systemctl --user start strata.target`.
+
+## Development
+
+```sh
+nix develop          # cargo, rust-analyzer, quickshell, formatter
+nix build .#strata-shell && quickshell -p result/share/strata/shell
+nix fmt
+nix flake check      # packages, home-manager evaluation (lua + hyprlang), formatting
+```
+
 ## Documents
 
 - [`docs/design.md`](docs/design.md): the written design (principles, model, architecture, decisions, phases, risks)

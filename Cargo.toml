@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = ["crates/strata-core", "crates/strata"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+repository = "https://github.com/calebstewart/strata"

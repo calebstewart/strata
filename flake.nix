@@ -1,0 +1,136 @@
+{
+  description = "strata: a Hyprland desktop built around terminals, browser views and agents";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+    # Only for checks: the module is evaluated inside a real home-manager
+    # configuration. Consumers bring their own home-manager.
+    home-manager = {
+      url = "github:nix-community/home-manager";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+
+  outputs =
+    {
+      self,
+      nixpkgs,
+      home-manager,
+    }:
+    let
+      inherit (nixpkgs) lib;
+
+      # Both Framework machines are x86_64; aarch64 costs nothing to keep. No
+      # flake-utils: two systems is short enough to spell out.
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
+      forAllSystems = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+
+      mkPackages = pkgs: {
+        strata = pkgs.callPackage ./nix/package.nix { };
+        strata-shell = pkgs.callPackage ./nix/shell.nix { };
+      };
+
+      formatter =
+        pkgs:
+        pkgs.nixfmt-tree.override {
+          runtimeInputs = [ pkgs.rustfmt ];
+          settings.formatter.rustfmt = {
+            command = "rustfmt";
+            options = [
+              "--edition"
+              "2021"
+            ];
+            includes = [ "*.rs" ];
+          };
+        };
+
+      # The module is a function of `self` (its package defaults are this
+      # flake's outputs), and a function has no source position. The wrapper
+      # gives it one, so option docs and errors credit this file rather than
+      # whichever file imported the module.
+      homeModule = {
+        _file = "${self}/nix/hm-module.nix";
+        imports = [ (import ./nix/hm-module.nix { inherit self; }) ];
+      };
+    in
+    {
+      packages = forAllSystems (
+        pkgs:
+        let
+          packages = mkPackages pkgs;
+        in
+        packages // { default = packages.strata; }
+      );
+
+      overlays.default = final: _prev: mkPackages final;
+
+      homeModules.default = homeModule;
+      homeManagerModules.default = homeModule;
+
+      # Pure helpers (base16 palette -> strata colour roles), for consumers
+      # that want the same colours elsewhere.
+      lib.theme = import ./nix/theme.nix { inherit lib; };
+
+      formatter = forAllSystems formatter;
+
+      checks = forAllSystems (
+        pkgs:
+        mkPackages pkgs
+        // {
+          # A full home configuration with strata enabled, in each of
+          # home-manager's Hyprland config formats.
+          hm-lua = import ./nix/tests/hm.nix {
+            inherit pkgs home-manager homeModule;
+            configType = "lua";
+          };
+          hm-hyprlang = import ./nix/tests/hm.nix {
+            inherit pkgs home-manager homeModule;
+            configType = "hyprlang";
+          };
+
+          # treefmt --ci fails on any file its formatters would change. The
+          # tree root is explicit: there is no git checkout in the sandbox.
+          formatting =
+            pkgs.runCommand "strata-formatting"
+              {
+                nativeBuildInputs = [ (formatter pkgs) ];
+              }
+              ''
+                cp -r ${self} src
+                chmod -R u+w src
+                cd src
+                treefmt --ci --walk filesystem --tree-root "$PWD"
+                touch $out
+              '';
+        }
+      );
+
+      devShells = forAllSystems (
+        pkgs:
+        let
+          packages = mkPackages pkgs;
+        in
+        {
+          default = pkgs.mkShell {
+            name = "strata";
+
+            inputsFrom = [ packages.strata ];
+
+            packages = with pkgs; [
+              cargo
+              rustc
+              clippy
+              rustfmt
+              rust-analyzer
+              quickshell
+              (formatter pkgs)
+            ];
+          };
+        }
+      );
+    };
+}
