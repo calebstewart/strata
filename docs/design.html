@@ -1,0 +1,673 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Untitled DE — design draft</title>
+<style>
+  /* Palette lifted from ~/.local/state/caelestia/scheme.json (catppuccin mocha / tonalspot) */
+  :root {
+    --bg: #131317; --lowest: #0e0e12; --low: #1c1b1f; --cont: #201f23; --high: #2a292e; --highest: #353438;
+    --fg: #e5e1e7; --muted: #c8c5d1; --dim: #918f9a; --line: #47464f;
+    --primary: #c2c1ff; --on-primary: #2a2a60; --primary-cont: #7171ac;
+    --tertiary: #f5b2e0; --cyan: #44def5; --error: #ffb4ab; --ok: #a6e3a1; --warn: #f9e2af;
+    --mono: "JetBrains Mono", "Iosevka", ui-monospace, monospace;
+    --sans: "Inter", "Rubik", system-ui, sans-serif;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  :where(.grid, .flex, .row) > * { min-width: 0; }
+  :where(p, h1, h2, h3, li, td, th) { overflow-wrap: anywhere; }
+  svg { max-width: 100%; height: auto; display: block; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--sans); line-height: 1.55; }
+  main { max-width: 1180px; margin: 0 auto; padding: 48px 28px 96px; }
+  h1 { font-size: 2.6rem; letter-spacing: -0.03em; margin: 0 0 6px; font-weight: 650; }
+  h2 { font-size: 1.45rem; letter-spacing: -0.02em; margin: 72px 0 6px; font-weight: 600; }
+  h3 { font-size: 1rem; margin: 0 0 6px; font-weight: 600; }
+  .eyebrow { font-family: var(--mono); font-size: .75rem; letter-spacing: .12em; text-transform: uppercase; color: var(--primary); }
+  .lede { color: var(--muted); max-width: 70ch; font-size: 1.05rem; }
+  .sub { color: var(--dim); margin: 0 0 22px; max-width: 75ch; }
+  .grid { display: grid; gap: 14px; }
+  .g2 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
+  .g3 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
+  .card { background: var(--low); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
+  .card p { margin: 0; color: var(--muted); font-size: .93rem; }
+  .card .k { font-family: var(--mono); font-size: .72rem; color: var(--dim); margin-bottom: 8px; display: block; }
+  .pill { display: inline-block; font-family: var(--mono); font-size: .72rem; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
+  .pill.p { color: var(--on-primary); background: var(--primary); border-color: transparent; }
+  .facts { display: flex; flex-wrap: wrap; gap: 8px; margin: 22px 0 0; }
+  code { font-family: var(--mono); font-size: .85em; background: var(--cont); padding: 1px 6px; border-radius: 5px; }
+
+  /* ---------- Desktop mock ---------- */
+  .stage { margin-top: 18px; border-radius: 16px; border: 1px solid var(--line); background: #08080b; padding: 14px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .controls button, .btn { font: 500 .82rem var(--sans); color: var(--fg); background: var(--cont); border: 1px solid var(--line); border-radius: 9px; padding: 7px 12px; cursor: pointer; }
+  .controls button[aria-pressed="true"] { background: var(--primary); color: var(--on-primary); border-color: transparent; }
+  .btn.primary { background: var(--primary); color: var(--on-primary); border-color: transparent; }
+  .screen { position: relative; aspect-ratio: 3 / 2; border-radius: 10px; overflow: hidden; background: var(--bg); font-family: var(--mono); font-size: clamp(8px, 1.05vw, 12.5px); }
+  .hair { position: absolute; left: 0; right: 0; top: 0; height: 3px; display: flex; z-index: 5; }
+  .hair i { display: block; height: 100%; }
+  .hair .ws { background: var(--primary); width: 18%; }
+  .hair .gap { flex: 1; background: transparent; }
+  .hair .agent { width: 9%; background: var(--tertiary); animation: pulse 1.6s ease-in-out infinite; }
+  .hair .bat { width: 6%; background: var(--dim); opacity: .5; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .tiles { position: absolute; inset: 3px 0 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); }
+  .tile { background: var(--bg); position: relative; overflow: hidden; padding: 10px 12px; }
+  .tile.focus { outline: 1px solid var(--primary); outline-offset: -1px; }
+  .tile .t-l { color: var(--dim); }
+  .tile .t-p { color: var(--primary); }
+  .tile .t-g { color: var(--cyan); }
+  .tile .t-pk { color: var(--tertiary); }
+  .tile pre { margin: 0; white-space: pre-wrap; font: inherit; }
+  .browser { padding: 0; display: flex; flex-direction: column; }
+  .browser .url { padding: 6px 12px; color: var(--dim); border-bottom: 1px solid var(--line); font-size: .9em; display: flex; justify-content: space-between; }
+  .browser .page { flex: 1; padding: 16px 18px; font-family: var(--sans); }
+  .browser .page .bar { height: .7em; border-radius: 4px; background: var(--high); margin: 0 0 .6em; }
+  .browser .page h4 { margin: 0 0 10px; font-size: 1.35em; font-weight: 600; }
+  .stack { position: absolute; right: 8px; bottom: 8px; display: flex; gap: 4px; }
+  .stack span { width: 18px; height: 4px; border-radius: 2px; background: var(--high); }
+  .stack span.on { background: var(--primary); }
+
+  .overlay { position: absolute; inset: 0; z-index: 10; display: none; background: rgba(14,14,18,.55); backdrop-filter: blur(14px); padding: 6% 7%; font-family: var(--sans); }
+  .overlay.show { display: grid; }
+  .ov { grid-template-columns: 1.1fr 1fr; gap: 3%; align-content: start; }
+  .ov .clock { font-size: 4.4em; font-weight: 250; letter-spacing: -.04em; line-height: 1; }
+  .ov .date { color: var(--muted); margin-top: .3em; }
+  .ov .projects { margin-top: 2em; display: grid; gap: .5em; }
+  .ov .proj { display: flex; justify-content: space-between; padding: .6em .9em; border-radius: .7em; background: rgba(42,41,46,.7); }
+  .ov .proj.cur { background: var(--primary); color: var(--on-primary); }
+  .ov .proj small { font-family: var(--mono); opacity: .75; }
+  .ov .sys { display: grid; grid-template-columns: 1fr 1fr; gap: .6em; align-content: start; }
+  .ov .sys div { background: rgba(42,41,46,.7); border-radius: .7em; padding: .7em .9em; }
+  .ov .sys b { display: block; font-size: 1.4em; font-weight: 500; }
+  .ov .sys span { color: var(--dim); font-size: .85em; }
+  .ov .agents { grid-column: 1 / -1; display: flex; gap: .6em; flex-wrap: wrap; }
+  .ov .ag { display: flex; gap: .5em; align-items: center; padding: .45em .8em; border-radius: 99px; background: rgba(42,41,46,.8); font-family: var(--mono); font-size: .9em; }
+  .dot { width: .6em; height: .6em; border-radius: 50%; display: inline-block; }
+
+  .palette { place-items: start center; padding-top: 9%; }
+  .pal { width: 62%; background: rgba(28,27,31,.92); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; box-shadow: 0 30px 80px rgba(0,0,0,.5); }
+  .pal .q { padding: 1em 1.2em; border-bottom: 1px solid var(--line); font-size: 1.15em; }
+  .pal .q span { color: var(--primary); }
+  .pal ul { list-style: none; margin: 0; padding: .4em; }
+  .pal li { display: grid; grid-template-columns: 5.5em 1fr auto; gap: .8em; padding: .55em .8em; border-radius: .6em; align-items: center; }
+  .pal li.sel { background: var(--high); }
+  .pal li .kind { font-family: var(--mono); font-size: .78em; color: var(--dim); text-transform: uppercase; letter-spacing: .08em; }
+  .pal li .hint { font-family: var(--mono); font-size: .8em; color: var(--dim); }
+
+  .inbox { place-items: center end; padding-right: 2%; background: rgba(14,14,18,.25); backdrop-filter: none; }
+  .ibx { width: 44%; height: 92%; background: rgba(28,27,31,.96); border: 1px solid var(--line); border-radius: 14px; padding: 1.1em 1.2em; display: flex; flex-direction: column; gap: .8em; box-shadow: -20px 0 60px rgba(0,0,0,.45); }
+  .ibx header { display: flex; justify-content: space-between; align-items: baseline; }
+  .ibx header b { font-size: 1.15em; font-weight: 600; }
+  .req { border: 1px solid var(--tertiary); border-radius: 10px; padding: .8em .9em; background: rgba(245,178,224,.06); }
+  .req .who { font-family: var(--mono); font-size: .85em; color: var(--tertiary); }
+  .req pre { margin: .5em 0; background: var(--lowest); border-radius: 6px; padding: .6em .7em; font: .9em var(--mono); white-space: pre-wrap; color: var(--muted); }
+  .req .acts { display: flex; gap: .4em; flex-wrap: wrap; }
+  .req .acts span { font-family: var(--mono); font-size: .82em; padding: .3em .7em; border-radius: 6px; background: var(--high); }
+  .req .acts span.y { background: var(--primary); color: var(--on-primary); }
+  .row-ag { display: grid; grid-template-columns: auto 1fr auto; gap: .7em; align-items: center; padding: .5em .2em; border-bottom: 1px solid rgba(71,70,79,.6); font-size: .92em; }
+  .row-ag small { color: var(--dim); font-family: var(--mono); }
+
+  .legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 10px; margin-top: 14px; }
+  .legend div { font-size: .88rem; color: var(--muted); padding-left: 12px; border-left: 2px solid var(--line); }
+  .legend b { color: var(--fg); font-weight: 600; }
+
+  figure { margin: 0; }
+  figcaption { color: var(--dim); font-size: .86rem; margin-top: 10px; }
+  .fig { background: var(--low); border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
+
+  /* SVG theming */
+  .svg-box { fill: var(--cont); stroke: var(--line); }
+  .svg-box.hi { stroke: var(--primary); }
+  .svg-box.pk { stroke: var(--tertiary); }
+  .svg-t { fill: var(--fg); font: 600 13px var(--sans); }
+  .svg-s { fill: var(--dim); font: 11px var(--mono); }
+  .svg-e { stroke: var(--dim); fill: none; stroke-width: 1.3; }
+  .svg-e.hi { stroke: var(--primary); }
+  .svg-e.pk { stroke: var(--tertiary); stroke-dasharray: 4 4; }
+
+  table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--dim); font-weight: 500; font-family: var(--mono); font-size: .75rem; text-transform: uppercase; letter-spacing: .08em; }
+  td:first-child { color: var(--fg); font-weight: 600; white-space: nowrap; }
+  td { color: var(--muted); }
+  .tbl { overflow-x: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--low); }
+
+  /* decisions */
+  .q-card { background: var(--low); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+  .q-card h3 { font-size: 1.05rem; }
+  .q-card .why { color: var(--dim); font-size: .88rem; margin: 0 0 14px; }
+  .opt { display: grid; grid-template-columns: auto 1fr; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px; cursor: pointer; }
+  .opt:has(input:checked) { border-color: var(--primary); background: rgba(194,193,255,.07); }
+  .opt input { accent-color: var(--primary); margin-top: 4px; }
+  .opt b { font-weight: 600; font-size: .93rem; }
+  .opt b em { font-style: normal; color: var(--primary); font-size: .75rem; font-family: var(--mono); margin-left: 6px; }
+  .opt span { display: block; color: var(--dim); font-size: .84rem; }
+  .q-foot { display: flex; align-items: center; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+  .q-foot textarea { flex: 1 1 100%; min-height: 54px; background: var(--lowest); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: .86rem var(--sans); }
+  .status { font-family: var(--mono); font-size: .75rem; color: var(--dim); }
+  .status.queued { color: var(--ok); }
+
+  .risk { display: grid; grid-template-columns: 6px 1fr; gap: 14px; }
+  .risk::before { content: ""; border-radius: 3px; background: var(--warn); opacity: .7; }
+  .risk.lo::before { background: var(--dim); }
+
+  /* toasts */
+  .toasts { position: absolute; top: calc(3px + 1.2em); right: 1.2em; width: 34%; z-index: 12; display: none; flex-direction: column; gap: .5em; font-family: var(--sans); }
+  .toasts.show { display: flex; }
+  .toast { background: rgba(28,27,31,.94); border: 1px solid var(--line); border-radius: 12px; padding: .75em .9em; box-shadow: 0 16px 40px rgba(0,0,0,.45); display: grid; grid-template-columns: auto 1fr; gap: .2em .7em; }
+  .toast .ic { grid-row: span 2; width: 1.9em; height: 1.9em; border-radius: .5em; display: grid; place-items: center; font: 600 .85em var(--mono); background: var(--high); color: var(--muted); }
+  .toast b { font-weight: 600; font-size: .95em; }
+  .toast span { color: var(--muted); font-size: .88em; }
+  .toast .tm { grid-column: 2; font: .78em var(--mono); color: var(--dim); }
+  .toast.agent { border-color: var(--tertiary); }
+  .toast.agent .ic { background: rgba(245,178,224,.15); color: var(--tertiary); }
+  .toast.crit { border-color: var(--error); }
+  .toast.crit .ic { background: rgba(255,180,171,.15); color: var(--error); }
+  /* comms / research spaces */
+  .space { padding: 2.2% 2.2% 2.2%; background: rgba(14,14,18,.5); }
+  .sp-frame { display: flex; flex-direction: column; gap: .6em; height: 100%; min-height: 0; }
+  .sp-tag { display: flex; justify-content: space-between; align-items: baseline; font-family: var(--mono); }
+  .sp-tag span { color: var(--bg); background: var(--cyan); padding: .15em .7em; border-radius: 99px; font-weight: 600; }
+  .research .sp-tag span { background: var(--warn); }
+  .sp-tag small { color: var(--muted); }
+  .sp-cols { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); border-radius: 10px; overflow: hidden; }
+  .sp-win { background: var(--low); display: flex; flex-direction: column; min-height: 0; border-radius: 10px; overflow: hidden; }
+  .sp-cols .sp-win { border-radius: 0; }
+  .sp-title { display: flex; justify-content: space-between; padding: .5em .8em; border-bottom: 1px solid var(--line); font-family: var(--sans); font-weight: 600; }
+  .sp-title small { color: var(--dim); font-weight: 400; font-family: var(--mono); }
+  .sp-chat { flex: 1; display: grid; grid-template-columns: 38% 1fr; min-height: 0; font-family: var(--sans); }
+  .sp-list { border-right: 1px solid var(--line); padding: .4em; display: flex; flex-direction: column; gap: .2em; }
+  .sp-list div { padding: .45em .6em; border-radius: .5em; }
+  .sp-list div.on { background: var(--high); }
+  .sp-list small { display: block; color: var(--dim); font-size: .82em; }
+  .sp-msgs { padding: .7em; display: flex; flex-direction: column; gap: .4em; justify-content: end; }
+  .sp-msgs p { margin: 0; padding: .45em .7em; border-radius: .8em; max-width: 85%; }
+  .sp-msgs .them { background: var(--high); align-self: start; }
+  .sp-msgs .me { background: var(--primary-cont); align-self: end; }
+  .hair .notif { width: 5%; background: var(--cyan); display: none; }
+  .screen.notifying .hair .notif { display: block; }
+
+  /* lock */
+  .lock { z-index: 20; background: radial-gradient(120% 90% at 30% 20%, #2a2a60 0%, #131317 55%, #0e0e12 100%); backdrop-filter: none; padding: 7% 8%; grid-template-rows: auto 1fr auto; font-family: var(--sans); }
+  .lock .lk-time { font-size: 7em; font-weight: 200; letter-spacing: -.05em; line-height: .95; }
+  .lock .lk-date { color: var(--muted); font-size: 1.15em; margin-top: .3em; }
+  .lock .lk-auth { align-self: center; justify-self: start; width: 40%; }
+  .lock .lk-field { display: flex; align-items: center; gap: .6em; padding: .8em 1em; border-radius: 12px; background: rgba(42,41,46,.75); border: 1px solid var(--line); }
+  .lock .lk-field i { width: .5em; height: .5em; border-radius: 50%; background: var(--fg); display: inline-block; }
+  .lock .lk-field .cur { width: 2px; height: 1.1em; background: var(--primary); animation: pulse 1s steps(1) infinite; }
+  .lock .lk-hint { margin-top: .6em; color: var(--dim); font: .85em var(--mono); }
+  .lock .lk-foot { display: flex; justify-content: space-between; align-items: end; gap: 1em; color: var(--muted); font-size: .9em; }
+  .lock .lk-foot .ag { display: flex; gap: .5em; align-items: center; padding: .45em .8em; border-radius: 99px; background: rgba(42,41,46,.7); font-family: var(--mono); font-size: .9em; }
+</style>
+<script type="application/json" data-lavish-revisions>
+[{ "id": "r1", "label": "Round 1", "timestamp": "2026-12-18T15:00:00Z", "summary": "Recorded 4 decisions, added the phase 1 plan, updated risks and the build table" },
+ { "id": "r2", "label": "Round 2", "timestamp": "2026-12-18T15:40:00Z", "summary": "Made notifications and the lock screen part of the core design: mockups, attention routing, architecture, phase 1" },
+ { "id": "r3", "label": "Round 3", "timestamp": "2026-12-18T16:20:00Z", "summary": "Added two fixed spaces alongside projects: comms (Signal, Discord) and research (a browser not tied to a project)" }]
+</script>
+</head>
+<body>
+<main>
+
+<header>
+  <div class="eyebrow">Design draft · v1 · working name “strata”</div>
+  <h1>A desktop built around three things: terminals, browser views and agents</h1>
+  <p class="lede">A Hyprland desktop written from scratch for two machines and two apps. Everything is organized into <b>projects</b>, there's no permanent bar, and agents are managed like windows: they have states, they can ask for attention, and they can be approved, killed or reviewed.</p>
+  <div class="facts">
+    <span class="pill">NixOS + home-manager</span>
+    <span class="pill">Hyprland · Lua config · Alt as modifier</span>
+    <span class="pill">Alacritty</span>
+    <span class="pill">Chromium</span>
+    <span class="pill">Caelestia today</span>
+    <span class="pill">Framework 13 · Framework Desktop</span>
+  </div>
+  <p class="sub" style="margin-top:10px;font-size:.82rem">The tags above come from your current config. The colours on this page are your current Caelestia scheme (<code>~/.local/state/caelestia/scheme.json</code>), so the mockup looks like your machine does now.</p>
+</header>
+
+<h2>Five principles</h2>
+<p class="sub">Every choice below follows from one of these. If one is wrong, annotate it and the rest of the design changes with it.</p>
+<div class="grid g3">
+  <div class="card" data-lavish-revision="r3"><span class="k">01 · unit</span><h3>Projects, plus two fixed spaces</h3><p>A project is a git repo with its own terminals, browser tabs and agents. Switching project switches all of them together. Two spaces that belong to no project, <b>comms</b> and <b>research</b>, are always one key away.</p></div>
+  <div class="card"><span class="k">02 · space</span><h3>Every pixel is content</h3><p>No bar, no gaps, no title bars. Status is a 3px coloured line along the top. More detail only appears on request.</p></div>
+  <div class="card"><span class="k">03 · lookup</span><h3>One search for everything</h3><p>A single palette searches projects, terminal panes, browser tabs, agents and system actions. It replaces the launcher, window switcher and tab bar.</p></div>
+  <div class="card"><span class="k">04 · agents</span><h3>Agents are managed, not watched</h3><p>Agents report their state to the shell. You only look at one when it's blocked, finished or failed.</p></div>
+  <div class="card"><span class="k">05 · beauty</span><h3>Calm, then expressive</h3><p>Windows stay flat and quiet. Blur, motion and big type appear only on temporary overlays.</p></div>
+</div>
+
+<h2>What it looks like</h2>
+<p class="sub">An interactive mockup of the Framework 13 screen. Use the buttons to switch between the eight states. The pink segment in the top line means an agent is waiting on you.</p>
+<div class="stage" id="mock">
+  <div class="controls" role="group" aria-label="Mock state">
+    <button type="button" data-view="none" aria-pressed="true">At rest</button>
+    <button type="button" data-view="overlay" aria-pressed="false">Hold Alt: overlay</button>
+    <button type="button" data-view="palette" aria-pressed="false">Alt+Space: palette</button>
+    <button type="button" data-view="inbox" aria-pressed="false">Alt+A: agent inbox</button>
+    <button type="button" data-view="toasts" aria-pressed="false" data-lavish-revision="r2">Notifications</button>
+    <button type="button" data-view="comms" aria-pressed="false" data-lavish-revision="r3">Alt+C: comms</button>
+    <button type="button" data-view="research" aria-pressed="false" data-lavish-revision="r3">Alt+R: research</button>
+    <button type="button" data-view="lock" aria-pressed="false" data-lavish-revision="r2">Locked</button>
+  </div>
+  <div class="screen">
+    <div class="hair" title="Status line: workspace position · gap · unread notification · agent needs you · battery">
+      <i class="ws"></i><i class="gap"></i><i class="notif"></i><i class="agent"></i><i class="bat"></i>
+    </div>
+    <div class="tiles">
+      <div class="tile focus">
+<pre><span class="t-l">~/git/strata</span> <span class="t-p">main</span> <span class="t-l">±3</span>
+<span class="t-g">❯</span> cargo test -p core
+<span class="t-l">   Compiling strata-core v0.1.0
+    Finished test [unoptimized] in 4.21s
+     Running unittests src/lib.rs</span>
+running 14 tests
+test project::tests::open_restores_tabs ... <span class="t-g">ok</span>
+test agent::tests::hook_state_machine ... <span class="t-g">ok</span>
+test agent::tests::worktree_cleanup ... <span class="t-pk">FAILED</span>
+
+<span class="t-g">❯</span> <span style="background:var(--fg);color:var(--bg)"> </span></pre>
+        <div class="stack" title="Columns in this project's scrolling strip"><span></span><span class="on"></span><span class="on"></span><span></span></div>
+      </div>
+      <div class="tile browser">
+        <div class="url"><span>docs.rs/hyprland · Dispatchers</span><span>3 / 7 tabs</span></div>
+        <div class="page">
+          <h4>Dispatchers</h4>
+          <div class="bar" style="width:92%"></div><div class="bar" style="width:78%"></div><div class="bar" style="width:85%"></div>
+          <div class="bar" style="width:40%;margin-top:1.4em;background:var(--primary-cont)"></div>
+          <div class="bar" style="width:88%"></div><div class="bar" style="width:70%"></div><div class="bar" style="width:81%"></div><div class="bar" style="width:55%"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Overlay -->
+    <div class="overlay ov" data-panel="overlay">
+      <div>
+        <div class="clock">14:32</div>
+        <div class="date">Friday, 18 December</div>
+        <div class="projects">
+          <div class="proj cur"><span>strata</span><small>2 term · 7 tabs · 3 agents</small></div>
+          <div class="proj"><span>nixos-config</span><small>1 term · 2 tabs · 1 agent</small></div>
+          <div class="proj"><span>scratch</span><small>1 term · 4 tabs</small></div>
+        </div>
+      </div>
+      <div class="sys">
+        <div><b>78%</b><span>battery · 5h 10m</span></div>
+        <div><b>Home-5G</b><span>wifi · 412 Mb/s</span></div>
+        <div><b>62%</b><span>volume · speakers</span></div>
+        <div><b>40%</b><span>brightness</span></div>
+        <div style="grid-column:1/-1"><b style="font-size:1em">Weekly agent spend</b><span>$38.20 · 2.1M tokens</span></div>
+      </div>
+      <div class="agents">
+        <div class="ag"><i class="dot" style="background:var(--tertiary)"></i>refactor-hooks · needs approval</div>
+        <div class="ag"><i class="dot" style="background:var(--primary)"></i>palette-fuzzy · running 6m</div>
+        <div class="ag"><i class="dot" style="background:var(--ok)"></i>docs-pass · done, diff ready</div>
+      </div>
+    </div>
+
+    <!-- Palette -->
+    <div class="overlay palette" data-panel="palette">
+      <div class="pal">
+        <div class="q"><span>›</span> hook</div>
+        <ul>
+          <li class="sel"><span class="kind">agent</span><span>refactor-hooks — waiting on <code>rm -rf target/</code></span><span class="hint">↵ open</span></li>
+          <li><span class="kind">tab</span><span>Claude Code · Hooks reference</span><span class="hint">strata</span></li>
+          <li><span class="kind">term</span><span>~/git/strata/core/src/agent/hooks.rs — nvim</span><span class="hint">col 2</span></li>
+          <li><span class="kind">action</span><span>New agent in worktree…</span><span class="hint">Alt+N</span></li>
+          <li><span class="kind">project</span><span>hyprland-hooks-playground</span><span class="hint">idle 3d</span></li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- Inbox -->
+    <div class="overlay inbox" data-panel="inbox">
+      <div class="ibx">
+        <header><b>Agents · strata</b><small class="pill">1 needs you</small></header>
+        <div class="req">
+          <div class="who">refactor-hooks · wt/refactor-hooks · 11m</div>
+          <div style="margin-top:.4em">Wants to run a shell command:</div>
+          <pre>rm -rf target/ && cargo build --release</pre>
+          <div class="acts"><span class="y">y · allow</span><span>a · always for this</span><span>n · deny</span><span>t · jump to terminal</span></div>
+        </div>
+        <div class="row-ag"><i class="dot" style="background:var(--primary)"></i><span>palette-fuzzy<br><small>editing src/palette/rank.rs</small></span><small>6m</small></div>
+        <div class="row-ag"><i class="dot" style="background:var(--ok)"></i><span>docs-pass<br><small>done · +142 −38 · 4 files</small></span><small>d · diff</small></div>
+        <div class="row-ag"><i class="dot" style="background:var(--dim)"></i><span>nixos-config/bump-hyprland<br><small>other project · idle</small></span><small>—</small></div>
+      </div>
+    </div>
+
+    <!-- Toasts -->
+    <div class="toasts" data-panel="toasts">
+      <div class="toast agent"><div class="ic">◆</div><b>refactor-hooks needs approval</b><span>rm -rf target/ &amp;&amp; cargo build…</span><span class="tm">Alt+A review · y allow · n deny</span></div>
+      <div class="toast"><div class="ic">S</div><b>Signal · Dana</b><span>are we still on for tomorrow?</span><span class="tm">now · Enter reply · Esc dismiss</span></div>
+      <div class="toast crit"><div class="ic">!</div><b>Battery at 8%</b><span>About 14 minutes left. Plug in soon.</span><span class="tm">critical · stays until dismissed</span></div>
+    </div>
+
+    <!-- Comms space -->
+    <div class="overlay space" data-panel="comms">
+      <div class="sp-frame">
+        <div class="sp-tag"><span>comms</span><small>Alt+C · floats over strata</small></div>
+        <div class="sp-cols">
+          <div class="sp-win">
+            <div class="sp-title"><span>Signal</span><small>2 unread</small></div>
+            <div class="sp-chat">
+              <div class="sp-list"><div class="on">Dana<small>still on for tomorrow?</small></div><div>Family<small>photos from Sunday</small></div><div>Alex<small>sent a link</small></div></div>
+              <div class="sp-msgs"><p class="them">are we still on for tomorrow?</p><p class="me">yes, 10am at the usual place</p><p class="them">perfect 👍</p></div>
+            </div>
+          </div>
+          <div class="sp-win">
+            <div class="sp-title"><span>Discord · vesktop</span><small>#hyprland</small></div>
+            <div class="sp-chat">
+              <div class="sp-list"><div>#general</div><div class="on">#hyprland<small>3 new</small></div><div>#nixos</div></div>
+              <div class="sp-msgs"><p class="them">anyone tried session lock restore on 0.5x?</p><p class="them">works for me with quickshell</p></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Research space -->
+    <div class="overlay space research" data-panel="research">
+      <div class="sp-frame">
+        <div class="sp-tag"><span>research</span><small>Alt+R · own Chromium profile · 12 tabs</small></div>
+        <div class="sp-win browser" style="height:100%">
+          <div class="url"><span>arxiv.org · Agentic workflows for…</span><span>Alt+P send tab to project…</span></div>
+          <div class="page">
+            <h4>Agentic workflows for desktop environments</h4>
+            <div class="bar" style="width:94%"></div><div class="bar" style="width:88%"></div><div class="bar" style="width:72%"></div>
+            <div class="bar" style="width:90%;margin-top:1.4em"></div><div class="bar" style="width:84%"></div><div class="bar" style="width:60%"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Lock -->
+    <div class="overlay lock" data-panel="lock">
+      <div>
+        <div class="lk-time">14:32</div>
+        <div class="lk-date">Friday, 18 December</div>
+      </div>
+      <div class="lk-auth">
+        <div class="lk-field"><i></i><i></i><i></i><i></i><i></i><i></i><span class="cur"></span></div>
+        <div class="lk-hint">touch fingerprint reader, or type password</div>
+      </div>
+      <div class="lk-foot">
+        <div style="display:flex;gap:.5em;flex-wrap:wrap">
+          <div class="ag"><i class="dot" style="background:var(--primary)"></i>2 agents running</div>
+          <div class="ag"><i class="dot" style="background:var(--tertiary)"></i>1 waiting</div>
+          <div class="ag"><i class="dot" style="background:var(--cyan)"></i>3 notifications</div>
+        </div>
+        <span style="font-family:var(--mono)">78% · Home-5G</span>
+      </div>
+    </div>
+  </div>
+  <div class="legend">
+    <div><b>Status line.</b> Purple shows which column you're on, pink means an agent is waiting on you, grey is battery. It's only colour, no text.</div>
+    <div><b>Borders.</b> 1px lines between tiles and a 1px accent outline on the focused one. No gaps.</div>
+    <div><b>Browser view.</b> Chromium with its tab strip and toolbar hidden. The shell shows the tab count and handles tab switching.</div>
+    <div><b>Column dots.</b> On the laptop each project is a horizontal strip of columns. The dots show where you are in it.</div>
+    <div data-lavish-revision="r2"><b>Cyan segment.</b> You have unread notifications. It appears after a toast is dismissed or times out, and clears when you open the history.</div>
+  </div>
+</div>
+
+<section data-lavish-revision="r2">
+<h2>Notifications and the lock screen</h2>
+<p class="sub">Both are core parts of the design, because they're two more places where the desktop has to decide what deserves your attention. App notifications and agent events use the same rules for when to interrupt you.</p>
+
+<div class="fig">
+<svg viewBox="0 0 900 250" width="100%" role="img" aria-labelledby="att-t">
+  <title id="att-t">How notifications and agent events are routed</title>
+  <g id="att-src-app"><title>Apps: org.freedesktop.Notifications over D-Bus</title><rect class="svg-box" x="10" y="30" width="170" height="56" rx="12" /><text class="svg-t" x="95" y="54" text-anchor="middle">app notifications</text><text class="svg-s" x="95" y="73" text-anchor="middle">freedesktop D-Bus</text></g>
+  <g id="att-src-agent"><title>Agent state changes from the AgentAdapter</title><rect class="svg-box pk" x="10" y="110" width="170" height="56" rx="12" /><text class="svg-t" x="95" y="134" text-anchor="middle">agent events</text><text class="svg-s" x="95" y="153" text-anchor="middle">AgentAdapter</text></g>
+  <g id="att-src-sys"><title>System events: battery, network, updates</title><rect class="svg-box" x="10" y="190" width="170" height="50" rx="12" /><text class="svg-t" x="95" y="220" text-anchor="middle">system</text></g>
+  <path class="svg-e" d="M180 58 C 230 58, 240 128, 290 128" /><path class="svg-e pk" d="M180 138 L 290 138" /><path class="svg-e" d="M180 215 C 230 215, 240 148, 290 148" />
+  <g id="att-router"><title>Attention router in strata-core: urgency, focus mode, lock state, history</title><rect class="svg-box hi" x="290" y="98" width="200" height="80" rx="12" /><text class="svg-t" x="390" y="128" text-anchor="middle">attention router</text><text class="svg-s" x="390" y="148" text-anchor="middle">urgency · focus · locked?</text><text class="svg-s" x="390" y="164" text-anchor="middle">sqlite history</text></g>
+  <path class="svg-e" d="M490 118 C 540 118, 550 40, 600 40" /><path class="svg-e" d="M490 132 C 540 132, 550 100, 600 100" /><path class="svg-e" d="M490 146 C 540 146, 550 160, 600 160" /><path class="svg-e" d="M490 160 C 540 160, 550 220, 600 220" />
+  <g id="att-out-silent"><title>Silent: history only</title><rect class="svg-box" x="600" y="18" width="290" height="44" rx="10" /><text class="svg-t" x="616" y="45">history only</text><text class="svg-s" x="874" y="45" text-anchor="end">low urgency · focus mode</text></g>
+  <g id="att-out-toast"><title>Toast, then cyan segment until read</title><rect class="svg-box" x="600" y="78" width="290" height="44" rx="10" /><text class="svg-t" x="616" y="105">toast 4s → cyan segment</text><text class="svg-s" x="874" y="105" text-anchor="end">normal</text></g>
+  <g id="att-out-sticky"><title>Sticky toast until dismissed</title><rect class="svg-box" x="600" y="138" width="290" height="44" rx="10" style="stroke:var(--error)" /><text class="svg-t" x="616" y="165">sticky toast</text><text class="svg-s" x="874" y="165" text-anchor="end">critical</text></g>
+  <g id="att-out-agent"><title>Agent toast with inline y/n, then pink pulse until answered</title><rect class="svg-box pk" x="600" y="198" width="290" height="44" rx="10" /><text class="svg-t" x="616" y="225">toast + y/n → pink pulse</text><text class="svg-s" x="874" y="225" text-anchor="end">agent needs you</text></g>
+</svg>
+</div>
+
+<div class="grid g2" style="margin-top:14px">
+  <div class="card"><span class="k">notifications · behaviour</span><h3>Toasts in the corner, history in the Alt overlay</h3><p>Toasts appear top-right over the focused window, never pushing the layout, and stack up to 3. Normal ones fade after 4s and leave the cyan segment in the status line. Holding Alt shows a notification history column next to the agents, grouped by app and project. Agent toasts accept <code>y</code>/<code>n</code> directly, so a quick approval doesn't need the inbox.</p></div>
+  <div class="card"><span class="k">notifications · focus mode</span><h3>Quiet per project, not globally</h3><p><code>Alt+F</code> turns on focus mode for the current project. Normal toasts go straight to history, while critical alerts and agents in <i>this</i> project still interrupt. Agents in other projects only light the status line.</p></div>
+  <div class="card"><span class="k">notifications · implementation</span><h3><code>strata-core</code> runs the D-Bus server</h3><p>The daemon handles <code>org.freedesktop.Notifications</code> itself (via zbus) rather than leaving it to QML, so app notifications and agent events share one queue, one history and one set of routing rules. Quickshell only draws toasts. Actions and inline reply follow the spec.</p></div>
+  <div class="card"><span class="k">lock · behaviour</span><h3>A calm lock screen that shows status but not content</h3><p>A large clock and a password field, with the fingerprint reader on the Framework 13. The footer shows only counts (agents running or waiting, unread notifications) and never their content. Agents can't be approved from the lock screen. Optional per host: show agent names, still without commands.</p></div>
+  <div class="card"><span class="k">lock · implementation</span><h3>ext-session-lock, PAM, logind</h3><p>Built in Quickshell with <code>WlSessionLock</code> (the <code>ext-session-lock-v1</code> protocol) and <code>PamContext</code>; the fingerprint works through PAM + fprintd. The daemon listens for logind's <code>Lock</code> signal, so your existing <code>loginctl lock-session</code> bind and hypridle keep working unchanged. Locking also pauses toasts and covers the screen before suspend.</p></div>
+  <div class="card"><span class="k">lock · agents keep working</span><h3>Locking doesn't pause agents</h3><p>Agents keep running while the screen is locked. Requests that need you pile up in the inbox, and on unlock a single toast summarizes them ("2 agents waiting, 1 finished") instead of replaying every one.</p></div>
+</div>
+</section>
+
+<section data-lavish-revision="r3">
+<h2>Spaces outside projects: comms and research</h2>
+<p class="sub">Not everything belongs to a repo. Two fixed spaces sit beside your projects. They float over whatever you're working on without changing its layout, and they're never closed or reordered.</p>
+<figure class="fig">
+<svg viewBox="0 0 900 230" width="100%" role="img" aria-labelledby="sp-t">
+  <title id="sp-t">Projects and the two fixed spaces</title>
+  <g id="sp-comms"><title>comms: Hyprland special workspace, Signal + Discord pinned by window rule</title>
+    <rect class="svg-box" x="20" y="20" width="190" height="86" rx="12" style="stroke:var(--cyan)" />
+    <text class="svg-t" x="40" y="48">comms</text>
+    <text class="svg-s" x="40" y="70">Signal · Discord</text>
+    <text class="svg-s" x="40" y="88">Alt+C · special:comms</text>
+  </g>
+  <g id="sp-research"><title>research: Hyprland special workspace, separate Chromium profile</title>
+    <rect class="svg-box" x="20" y="124" width="190" height="86" rx="12" style="stroke:var(--warn)" />
+    <text class="svg-t" x="40" y="152">research</text>
+    <text class="svg-s" x="40" y="174">Chromium · own profile</text>
+    <text class="svg-s" x="40" y="192">Alt+R · special:research</text>
+  </g>
+  <line x1="250" y1="14" x2="250" y2="216" stroke="var(--line)" stroke-dasharray="3 5" />
+  <text class="svg-s" x="258" y="28">floats over ↑ · projects below →</text>
+  <g id="sp-p1"><title>Project workspace</title><rect class="svg-box hi" x="290" y="60" width="170" height="110" rx="12" /><text class="svg-t" x="306" y="88">strata</text><text class="svg-s" x="306" y="110">term · tabs · agents</text></g>
+  <g id="sp-p2"><title>Project workspace</title><rect class="svg-box" x="480" y="60" width="170" height="110" rx="12" /><text class="svg-t" x="496" y="88">nixos-config</text><text class="svg-s" x="496" y="110">term · tabs · agents</text></g>
+  <g id="sp-p3"><title>Project workspace</title><rect class="svg-box" x="670" y="60" width="170" height="110" rx="12" opacity=".6" /><text class="svg-t" x="686" y="88">scratch</text><text class="svg-s" x="686" y="110">term · tabs</text></g>
+  <path class="svg-e" style="stroke:var(--warn);stroke-dasharray:4 4" d="M210 167 C 260 200, 330 200, 375 172"><title>Send tab to project / spin research into a new project</title></path>
+  <text class="svg-s" x="280" y="214">Alt+P · send tab to project</text>
+</svg>
+<figcaption>Both use Hyprland special workspaces, so they slide over the current project and slide away again. The project's tiles and scroll position don't change.</figcaption>
+</figure>
+
+<div class="grid g2" style="margin-top:14px">
+  <div class="card"><span class="k">comms · what</span><h3>Signal and Discord, out of the way but one key away</h3><p>Window rules send Signal and your Discord client (vesktop, equibop or legcord) to <code>special:comms</code> automatically, side by side. <code>Alt+C</code> toggles it. Opening one of their notifications opens comms on that conversation, and <code>Esc</code> takes you back to where you were.</p></div>
+  <div class="card"><span class="k">comms · attention</span><h3>Follows the notification rules, with its own quiet setting</h3><p>Messages go through the same attention rules as everything else, so focus mode applies to them too. Unread counts show in the Alt overlay. There's no separate badge in the status line: the cyan segment already means "something unread".</p></div>
+  <div class="card"><span class="k">research · what</span><h3>A browser for anything not tied to a project</h3><p>A separate Chromium window with its <b>own profile</b> (<code>--user-data-dir</code>), so research tabs, history and logins stay apart from project tab groups. It persists across reboots like a project does. The palette tags its tabs as <code>research</code>.</p></div>
+  <div class="card"><span class="k">research · links</span><h3>Moving things between research and projects</h3><p><code>Alt+P</code> moves the current tab into a project's tab group. "New project from research" creates a scratch project and takes the selected tabs with it. Research agents (phase 4) work here without a worktree and drive this profile through CDP: read, summarize, compare.</p></div>
+</div>
+</section>
+
+<h2>A project</h2>
+<p class="sub">The main data model. When you switch project, everything in its group moves together. Agents always run in their own worktree, never in your checkout.</p>
+<figure class="fig">
+<svg viewBox="0 0 860 300" width="100%" role="img" aria-labelledby="proj-t">
+  <title id="proj-t">Project data model</title>
+  <g id="node-project"><title>Project: a repo path plus its saved session</title>
+    <rect class="svg-box hi" x="330" y="16" width="200" height="62" rx="12" />
+    <text class="svg-t" x="430" y="44" text-anchor="middle">project: strata</text>
+    <text class="svg-s" x="430" y="63" text-anchor="middle">~/git/strata</text>
+  </g>
+  <path class="svg-e hi" d="M380 78 C 300 120, 160 120, 130 160" />
+  <path class="svg-e hi" d="M430 78 L 430 160" />
+  <path class="svg-e hi" d="M480 78 C 560 120, 700 120, 730 160" />
+  <g id="node-terms"><title>Terminals: Alacritty windows with cwd and command restored</title>
+    <rect class="svg-box" x="30" y="160" width="200" height="104" rx="12" />
+    <text class="svg-t" x="50" y="188">terminals</text>
+    <text class="svg-s" x="50" y="212">alacritty × 2</text>
+    <text class="svg-s" x="50" y="230">cwd + last cmd restored</text>
+    <text class="svg-s" x="50" y="248">scrollback via shell hist</text>
+  </g>
+  <g id="node-tabs"><title>Browser tabs: grouped per project, restored on open</title>
+    <rect class="svg-box" x="330" y="160" width="200" height="104" rx="12" />
+    <text class="svg-t" x="350" y="188">browser views</text>
+    <text class="svg-s" x="350" y="212">tab group "strata"</text>
+    <text class="svg-s" x="350" y="230">hidden when project</text>
+    <text class="svg-s" x="350" y="248">isn't focused</text>
+  </g>
+  <g id="node-agents"><title>Agents: each in its own git worktree</title>
+    <rect class="svg-box pk" x="630" y="160" width="200" height="104" rx="12" />
+    <text class="svg-t" x="650" y="188">agents</text>
+    <text class="svg-s" x="650" y="212">wt/refactor-hooks</text>
+    <text class="svg-s" x="650" y="230">wt/palette-fuzzy</text>
+    <text class="svg-s" x="650" y="248">wt/docs-pass</text>
+  </g>
+  <path class="svg-e pk" d="M630 212 L 530 212"><title>Agents can read and drive this project's browser views (via MCP)</title></path>
+  <text class="svg-s" x="580" y="204" text-anchor="middle">drives</text>
+</svg>
+<figcaption>Project state is saved by the daemon. Closing a project hides its windows rather than destroying them, so reopening it is instant.</figcaption>
+</figure>
+
+<h2>Agent lifecycle</h2>
+<p class="sub">The shell tracks every agent through these states using Claude Code hooks (and similar hooks in other agent CLIs), without reading terminal output. Only the pink states change the status line.</p>
+<figure class="fig">
+<svg viewBox="0 0 900 230" width="100%" role="img" aria-labelledby="life-t">
+  <title id="life-t">Agent state machine</title>
+  <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="currentColor" style="color:var(--dim)" /></marker></defs>
+  <g id="st-spawn"><title>Spawn: create worktree, launch agent in a terminal</title><rect class="svg-box" x="10" y="90" width="120" height="50" rx="25" /><text class="svg-t" x="70" y="120" text-anchor="middle">spawn</text></g>
+  <g id="st-run"><title>Running: Notify/PreToolUse/PostToolUse hooks heartbeat</title><rect class="svg-box hi" x="190" y="90" width="130" height="50" rx="25" /><text class="svg-t" x="255" y="120" text-anchor="middle">running</text></g>
+  <g id="st-perm"><title>Needs permission: PreToolUse / PermissionRequest hook — shell can answer</title><rect class="svg-box pk" x="400" y="14" width="170" height="50" rx="25" /><text class="svg-t" x="485" y="44" text-anchor="middle">needs permission</text></g>
+  <g id="st-input"><title>Waiting for input: Stop hook with a question</title><rect class="svg-box pk" x="400" y="166" width="170" height="50" rx="25" /><text class="svg-t" x="485" y="196" text-anchor="middle">waiting for input</text></g>
+  <g id="st-done"><title>Done: diff summary ready for review</title><rect class="svg-box" x="650" y="90" width="110" height="50" rx="25" style="stroke:var(--ok)" /><text class="svg-t" x="705" y="120" text-anchor="middle">done</text></g>
+  <g id="st-merge"><title>Review: merge, rebase onto main, or discard worktree</title><rect class="svg-box" x="790" y="90" width="100" height="50" rx="12" /><text class="svg-t" x="840" y="113" text-anchor="middle">review</text><text class="svg-s" x="840" y="130" text-anchor="middle">merge / drop</text></g>
+  <path class="svg-e" marker-end="url(#ar)" d="M130 115 L 188 115" />
+  <path class="svg-e pk" marker-end="url(#ar)" d="M300 92 C 330 50, 360 40, 398 39" />
+  <path class="svg-e" marker-end="url(#ar)" d="M400 52 C 350 70, 330 85, 312 95" />
+  <path class="svg-e pk" marker-end="url(#ar)" d="M300 138 C 330 180, 360 190, 398 191" />
+  <path class="svg-e" marker-end="url(#ar)" d="M400 178 C 350 160, 330 145, 312 135" />
+  <path class="svg-e" marker-end="url(#ar)" d="M320 115 L 648 115" />
+  <path class="svg-e" marker-end="url(#ar)" d="M760 115 L 788 115" />
+  <text class="svg-s" x="485" y="108" text-anchor="middle">Stop hook, no question</text>
+  <text class="svg-s" x="350" y="30">pulse status line</text>
+  <text class="svg-s" x="352" y="76">y / a / n</text>
+</svg>
+<figcaption>Any running agent can also go to <b>failed</b> (crash, hook timeout, budget limit hit). Failed agents keep their worktree and show in the inbox with their last 50 lines of output.</figcaption>
+</figure>
+
+<h2>Architecture</h2>
+<p class="sub">The state lives in a separate daemon, not in the UI code. The Quickshell UI only draws it, so it can be replaced later. There's also a CLI (<code>strata project open</code>, <code>strata agent new</code>) for scripts and for agents themselves.</p>
+<figure class="fig">
+<svg viewBox="0 0 900 330" width="100%" role="img" aria-labelledby="arch-t">
+  <title id="arch-t">System architecture</title>
+  <g id="a-ui"><title>UI layer: Quickshell (QML) layer-shell surfaces</title>
+    <rect class="svg-box hi" x="200" y="10" width="500" height="62" rx="12" />
+    <text class="svg-t" x="450" y="36" text-anchor="middle">UI · Quickshell</text>
+    <text class="svg-s" x="450" y="56" text-anchor="middle">status line · overlay · palette · inbox · toasts · lock</text>
+  </g>
+  <path class="svg-e hi" d="M450 72 L 450 120" /><text class="svg-s" x="460" y="100">JSON-RPC · unix socket · state stream</text>
+  <g id="a-core"><title>Core daemon: owns projects, windows, tabs, agents, worktrees, the notification D-Bus server and logind lock signals; persists to sqlite</title>
+    <rect class="svg-box hi" x="250" y="120" width="400" height="70" rx="12" />
+    <text class="svg-t" x="450" y="148" text-anchor="middle">strata-core · Rust daemon</text>
+    <text class="svg-s" x="450" y="170" text-anchor="middle">projects · tabs · agents · notifications · lock · sqlite</text>
+  </g>
+  <path class="svg-e" d="M290 190 L 110 250" /><path class="svg-e" d="M380 190 L 340 250" /><path class="svg-e" d="M520 190 L 560 250" /><path class="svg-e pk" d="M610 190 L 790 250" />
+  <g id="a-hypr"><title>Hyprland IPC: socket2 events + dispatchers</title><rect class="svg-box" x="20" y="250" width="180" height="62" rx="12" /><text class="svg-t" x="110" y="276" text-anchor="middle">Hyprland</text><text class="svg-s" x="110" y="296" text-anchor="middle">socket2 · dispatch</text></g>
+  <g id="a-br"><title>Browser bridge: Chromium extension via native messaging; CDP per-project profile for agents</title><rect class="svg-box" x="250" y="250" width="180" height="62" rx="12" /><text class="svg-t" x="340" y="276" text-anchor="middle">Chromium</text><text class="svg-s" x="340" y="296" text-anchor="middle">ext + native msg · CDP</text></g>
+  <g id="a-hook"><title>Agent hooks: Claude Code hooks post state to the core socket</title><rect class="svg-box" x="470" y="250" width="180" height="62" rx="12" /><text class="svg-t" x="560" y="276" text-anchor="middle">agent hooks</text><text class="svg-s" x="560" y="296" text-anchor="middle">AgentAdapter · claude-code</text></g>
+  <g id="a-mcp"><title>MCP server the desktop exposes to agents: tabs, screenshots, notify</title><rect class="svg-box pk" x="700" y="250" width="180" height="62" rx="12" /><text class="svg-t" x="790" y="276" text-anchor="middle">desktop MCP</text><text class="svg-s" x="790" y="296" text-anchor="middle">for agents to use</text></g>
+</svg>
+<figcaption>Everything is packaged as a home-manager module, so both Frameworks get the same build. Per-host settings (layout, scaling) go in the module options.</figcaption>
+</figure>
+
+<h2>Layout per machine</h2>
+<p class="sub">Same project model on both machines, but each screen arranges windows differently.</p>
+<div class="grid g2">
+  <figure class="fig">
+    <svg viewBox="0 0 400 220" width="100%" role="img" aria-labelledby="lap-t"><title id="lap-t">Laptop: scrolling strip</title>
+      <rect x="1" y="1" width="398" height="218" rx="10" fill="none" stroke="var(--line)" />
+      <rect class="svg-box" x="-80" y="20" width="110" height="180" rx="4" opacity=".35" />
+      <rect class="svg-box hi" x="40" y="20" width="170" height="180" rx="4" /><text class="svg-t" x="125" y="115" text-anchor="middle">terminal</text>
+      <rect class="svg-box" x="214" y="20" width="170" height="180" rx="4" /><text class="svg-t" x="299" y="115" text-anchor="middle">browser</text>
+      <rect class="svg-box pk" x="388" y="20" width="110" height="180" rx="4" opacity=".4" />
+      <text class="svg-s" x="200" y="214" text-anchor="middle">← Alt+H / Alt+L moves through the columns →</text>
+    </svg>
+    <figcaption><b>Framework 13: scrolling layout.</b> Columns are full height and you scroll left/right through them, so the small screen is never cut into four tiny tiles. Agent terminals sit in columns off to the right.</figcaption>
+  </figure>
+  <figure class="fig">
+    <svg viewBox="0 0 400 220" width="100%" role="img" aria-labelledby="desk-t"><title id="desk-t">Desktop: fixed three-zone</title>
+      <rect x="1" y="1" width="398" height="218" rx="10" fill="none" stroke="var(--line)" />
+      <rect class="svg-box pk" x="10" y="20" width="90" height="85" rx="4" /><text class="svg-s" x="55" y="66" text-anchor="middle">agent</text>
+      <rect class="svg-box pk" x="10" y="109" width="90" height="91" rx="4" /><text class="svg-s" x="55" y="158" text-anchor="middle">agent</text>
+      <rect class="svg-box hi" x="104" y="20" width="140" height="180" rx="4" /><text class="svg-t" x="174" y="115" text-anchor="middle">terminal</text>
+      <rect class="svg-box" x="248" y="20" width="142" height="180" rx="4" /><text class="svg-t" x="319" y="115" text-anchor="middle">browser</text>
+    </svg>
+    <figcaption><b>Framework Desktop: three zones.</b> Agents on the left, the main terminal in the middle and the browser on the right. On an ultrawide you'd see the whole project at once without switching anything.</figcaption>
+  </figure>
+</div>
+
+<h2>What already exists, and what's left to build</h2>
+<div class="tbl"><table>
+  <thead><tr><th>Piece</th><th>Build on</th><th>Effort</th><th>Notes</th></tr></thead>
+  <tbody>
+    <tr><td>Tiling, scrolling, borders</td><td>Hyprland (Lua config) + its scrolling layout or hyprscrolling</td><td>low</td><td>Mostly configuration. You already use Lua and 1px borders.</td></tr>
+    <tr><td>UI surfaces</td><td>Quickshell</td><td>medium</td><td>Same toolkit Caelestia uses, so the animation and blur quality you're used to carries over.</td></tr>
+    <tr><td>Core daemon</td><td>new, in Rust</td><td>high</td><td>This is where most of the new work is: the state model, persistence and the three integration bridges.</td></tr>
+    <tr data-lavish-revision="r1"><td>Browser bridge</td><td>MV3 extension + native messaging host; CDP</td><td>medium</td><td>The extension lists, focuses, groups and closes tabs. Agents use CDP on a separate Chromium profile per project, so they never touch your main browsing profile.</td></tr>
+    <tr data-lavish-revision="r1"><td>Agent tracking</td><td><code>AgentAdapter</code> trait · <code>claude-code</code> impl</td><td>low–medium</td><td>Hooks post events to the core socket and the adapter maps them to shared states. Answering permission prompts from the inbox goes back through the hook's response.</td></tr>
+    <tr data-lavish-revision="r1"><td>Terminals</td><td>Alacritty, one window per shell</td><td>low</td><td>Hyprland handles all splits and there's no multiplexer. The daemon restores each window's working directory and command.</td></tr>
+    <tr><td>Theme</td><td>one Nix-defined palette → every config</td><td>low</td><td>Generates the Hyprland, Quickshell, Alacritty, Chromium-extension and agent TUI themes from one source.</td></tr>
+  </tbody>
+</table></div>
+
+<h2>Risks</h2>
+<div class="grid g2">
+  <div class="card risk" data-lavish-revision="r1"><div><h3>Chromium's tab strip may stay visible</h3><p>Chromium has no equivalent of Firefox's userChrome.css, so a normal window keeps its tab strip and address bar. Before phase 3, test this in a short throwaway prototype: a normal window with the extension managing tabs, against one <code>--app</code> window per tab. If neither works, keep the tab strip and accept losing about 34px.</p></div></div>
+  <div class="card risk"><div><h3>Hook APIs change</h3><p>The agent state machine depends on Claude Code's hook events. The <code>AgentAdapter</code> trait limits the impact: if the events change, only that one adapter needs rewriting.</p></div></div>
+  <div class="card risk" data-lavish-revision="r2"><div><h3>The lock screen is security-critical</h3><p>If Quickshell crashes while the screen is locked, the session must stay locked. <code>ext-session-lock</code> guarantees this: Hyprland shows its fallback screen instead of unlocking. Turn on <code>misc:allow_session_lock_restore</code> so a restarted shell can take the lock back. Run the lock in its own Quickshell instance so UI bugs elsewhere can't take it down.</p></div></div>
+  <div class="card risk lo" data-lavish-revision="r1"><div><h3>Restored terminals aren't really restored</h3><p>Without tmux, a "restored" terminal is a new shell in the same directory, rerunning its last command if it was safe to. Scrollback and running processes are lost after a reboot. That's an accepted trade-off.</p></div></div>
+  <div class="card risk lo"><div><h3>Scope grows</h3><p>A desktop environment never really ends. The phases below are strict, and Caelestia stays installed as a fallback session until phase 1 is finished.</p></div></div>
+</div>
+
+<section data-lavish-revision="r1">
+<h2>Decided</h2>
+<p class="sub">Settled in review on 18 Dec. These are now fixed in the design.</p>
+<div class="grid g2">
+  <div class="card"><span class="k">browser</span><h3>Chromium: extension + native messaging, CDP for agents</h3><p>An MV3 extension reports tabs and tab groups to <code>strata-core</code> over native messaging. A separate Chromium profile per project exposes CDP, so agents can drive it through the desktop MCP server.</p></div>
+  <div class="card"><span class="k">splits</span><h3>Hyprland owns splits; plain Alacritty</h3><p>No tmux or zellij panes. One Alacritty window per shell. The daemon records each window's working directory and last command and restores them when the project opens.</p></div>
+  <div class="card"><span class="k">agents</span><h3>Claude Code first, generic adapter</h3><p>An <code>AgentAdapter</code> trait maps each CLI's events to the shared state machine. Only <code>claude-code</code> gets implemented in phase 1.</p></div>
+  <div class="card"><span class="k">chrome</span><h3>3px status line + hold-Alt overlay</h3><p>Exactly as in the mockup. No text is shown on screen permanently.</p></div>
+</div>
+
+<h2>Phase 1: smallest version worth using every day</h2>
+<p class="sub">The goal is to replace Caelestia on the Framework 13 without losing anything you use now. The agent inbox and browser bridge come in later phases.</p>
+<div class="tbl"><table>
+  <thead><tr><th>#</th><th>Deliverable</th><th>Done when</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td><code>strata</code> flake + home-manager module</td><td>Both hosts build it, with per-host options for layout and scaling.</td></tr>
+    <tr><td>2</td><td><code>strata-core</code>: projects + Hyprland bridge</td><td>Opening a project creates or focuses its workspace and restores Alacritty windows with their working directories.</td></tr>
+    <tr><td>3</td><td>Quickshell: status line + Alt overlay</td><td>Clock, battery, network, volume and project list all work. Caelestia is turned off.</td></tr>
+    <tr data-lavish-revision="r2"><td>3a</td><td>Notification server + toasts + history</td><td><code>strata-core</code> owns the D-Bus name. Toasts, the cyan segment, focus mode and history in the overlay all work.</td></tr>
+    <tr data-lavish-revision="r2"><td>3b</td><td>Lock screen</td><td>Password and fingerprint unlock work, <code>loginctl lock-session</code> and hypridle trigger it, and it locks before suspend.</td></tr>
+    <tr data-lavish-revision="r3"><td>3c</td><td>Comms + research spaces (basic)</td><td><code>Alt+C</code> / <code>Alt+R</code> toggle the special workspaces. Window rules place Signal, Discord and the research Chromium profile. Moving tabs to projects waits for the phase 3 extension.</td></tr>
+    <tr><td>4</td><td>Palette (projects, windows, actions)</td><td>Alt+Space replaces rofi for launching and power actions.</td></tr>
+    <tr><td>5</td><td>Claude Code adapter (read-only)</td><td>Agent states show in the status line and overlay. Approving from the inbox comes in phase 2.</td></tr>
+  </tbody>
+</table></div>
+<p class="sub" style="margin-top:14px"><b>Phase 2:</b> agent inbox with approve/deny, worktree spawning and diff review. <b>Phase 3:</b> Chromium extension, project tab groups, and moving tabs from research to projects. <b>Phase 4:</b> desktop MCP and CDP access for agents, including research agents.</p>
+</section>
+
+</main>
+<script>
+  const mock = document.getElementById('mock');
+  mock.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => {
+    mock.querySelectorAll('[data-view]').forEach(x => x.setAttribute('aria-pressed', x === b ? 'true' : 'false'));
+    mock.querySelectorAll('[data-panel]').forEach(p => p.classList.toggle('show', p.dataset.panel === b.dataset.view));
+    mock.querySelector(".screen").classList.toggle("notifying", b.dataset.view === "toasts" || b.dataset.view === "none");
+  }));
+  function queueQ(event, key, label) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fd = new FormData(form);
+    const answer = fd.get(key);
+    const note = (fd.get('note') || '').trim();
+    const status = form.querySelector('.status');
+    if (!answer) return false;
+    const text = label + ': ' + answer + (note ? ' — note: ' + note : '');
+    if (window.lavish?.queuePrompt) {
+      window.lavish.queuePrompt('Design decision — ' + text + '. Update the design to reflect this.', {
+        tag: 'choice', text, element: form, queueKey: key, data: { question: key, answer, note }
+      });
+      status.textContent = 'queued ✓'; status.classList.add('queued');
+    } else {
+      status.textContent = 'Lavish not running. Use "Copy all answers".';
+    }
+    return false;
+  }
+</script>
+</body>
+</html>

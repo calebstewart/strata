@@ -1,0 +1,139 @@
+# Strata: design
+
+Draft v1, 18 Dec 2026. The interactive version with UI mockups is [`design.html`](design.html).
+
+## Goal
+
+A from-scratch Hyprland desktop environment for someone who uses two apps, a terminal and a web browser, and runs coding agents all day. It should waste no space and look calm and polished. It targets two machines: a Framework 13 and a Framework Desktop.
+
+## Principles
+
+1. **Projects, plus two fixed spaces.** A project is a git repo with its own terminals, browser tabs and agents, and switching project switches all of them together. Two spaces that belong to no project, *comms* and *research*, are always one key away.
+2. **Every pixel is content.** No bar, no gaps, no title bars. Status is a 3px colour-only line along the top. More detail only appears on request.
+3. **One search for everything.** A single palette searches projects, terminal windows, browser tabs, agents and system actions. It replaces the launcher, window switcher and tab bar.
+4. **Agents are managed, not watched.** Agents report their state to the shell. You only look at one when it's blocked, finished or failed.
+5. **Calm, then expressive.** Windows stay flat and quiet. Blur, motion and big type appear only on temporary overlays.
+
+## Decisions
+
+| Topic | Decision |
+|---|---|
+| Browser | Chromium. An MV3 extension talks to `strata-core` over native messaging for tab listing, focusing and grouping. Agents control Chromium through CDP (the Chrome DevTools Protocol) on a separate profile per project. |
+| Splits | Hyprland handles every split. Plain Alacritty, one window per shell, with no tmux or zellij. The daemon restores each window's working directory and last command. |
+| Agents | Claude Code first. An `AgentAdapter` trait maps each CLI's hook events to one shared state machine, so other CLIs can be added later. |
+| Always-visible UI | A 3px colour-only status line, plus an overlay shown while Alt is held. |
+| UI toolkit | Quickshell (QML). |
+| State | A separate Rust daemon (`strata-core`) using sqlite. The UI only draws its state. |
+
+## On-screen UI
+
+- **Status line (3px, colour only).** Purple marks the current column, cyan means unread notifications, a pulsing pink means an agent needs you, and grey shows battery.
+- **Hold Alt: overlay.** Clock, project list, system status (battery, network, volume, brightness), agent states, agent spend and notification history.
+- **Alt+Space: palette.** Searches projects, terminal windows, tabs, agents and actions together, and replaces rofi.
+- **Alt+A: agent inbox.** Shows pending permission requests (allow, always allow, deny, jump to terminal), plus running, finished and idle agents.
+- **Borders.** 1px separators between windows and a 1px accent outline on the focused one. No gaps.
+
+## Data model: the project
+
+- A project is a repo path plus its saved session.
+- **Terminals:** Alacritty windows, with working directory and last command restored. Scrollback and running processes aren't kept across reboots; that's accepted.
+- **Browser views:** a Chromium tab group per project, hidden when the project isn't focused.
+- **Agents:** each one runs in its own git worktree, never in your checkout. Agents can read and drive the project's browser views through the desktop MCP server.
+- Closing a project hides its windows rather than destroying them, so reopening it is instant.
+
+## Fixed spaces: comms and research
+
+Both are Hyprland special workspaces. They slide over the current project without changing its layout.
+
+- **Comms (`Alt+C`, `special:comms`).** Window rules place Signal and the Discord client (vesktop, equibop or legcord) side by side. Opening a message notification shows that conversation, and `Esc` returns to where you were. Messages follow the same attention rules and focus mode as everything else.
+- **Research (`Alt+R`, `special:research`).** Chromium with its own profile (`--user-data-dir`), restored across reboots. `Alt+P` moves a tab into a project. "New project from research" creates a scratch project and takes the selected tabs with it. Research agents (phase 4) work here without a worktree, using CDP.
+
+## Agent lifecycle
+
+```
+spawn → running ⇄ needs permission
+              ⇄ waiting for input
+        running → done → review (merge / rebase / discard)
+        any     → failed (crash, hook timeout, budget limit hit)
+```
+
+- State comes from Claude Code hooks posting to the core socket, not from reading terminal output.
+- Only *needs permission* and *waiting for input* make the status line pulse.
+- Failed agents keep their worktree and show in the inbox with their last 50 lines of output.
+- Answering permission prompts from the inbox goes back through the hook's response.
+
+## Notifications and attention
+
+`strata-core` runs `org.freedesktop.Notifications` itself (via zbus). App notifications, agent events and system events all go through one **attention router**, which takes into account urgency, focus mode and whether the screen is locked, and stores history in sqlite.
+
+| Input | Result |
+|---|---|
+| Low urgency, or focus mode | History only |
+| Normal | Toast for 4s, then the cyan segment until read |
+| Critical | Toast stays until dismissed |
+| Agent needs you | Toast with inline `y`/`n`, then the pink pulse until answered |
+
+- Toasts appear top-right over the focused window, never push the layout, and stack up to 3.
+- Notification history appears in the Alt overlay, grouped by app and project.
+- **Focus mode (`Alt+F`) works per project.** Normal toasts go straight to history, while critical alerts and agents in this project still interrupt. Agents in other projects only light the status line.
+
+## Lock screen
+
+- Built in Quickshell with `WlSessionLock` (`ext-session-lock-v1`) and `PamContext`. Fingerprint unlock works through PAM + fprintd on the Framework 13.
+- The daemon listens for logind's `Lock` signal, so the existing `loginctl lock-session` keybinding and hypridle keep working. It locks before suspend.
+- Shows a clock and password field. The footer shows **counts only** (agents running or waiting, unread notifications) and never content. Agents can't be approved from the lock screen.
+- Agents keep running while the screen is locked. On unlock, a single toast summarizes what happened.
+- Runs as its own Quickshell instance. With `misc:allow_session_lock_restore` set, a crashed shell can take the lock back, and the session never unlocks on a crash.
+
+## Architecture
+
+```
+┌──────────────────────────────────────────────────────────┐
+│ UI · Quickshell                                          │
+│ status line · overlay · palette · inbox · toasts · lock  │
+└────────────────────────────▲─────────────────────────────┘
+                             │ JSON-RPC over a unix socket (state stream)
+┌────────────────────────────┴─────────────────────────────┐
+│ strata-core · Rust daemon                                │
+│ projects · tabs · agents · notifications · lock · sqlite │
+└───▲─────────────▲───────────────────▲─────────────▲──────┘
+ Hyprland      Chromium             agent hooks    desktop MCP
+ socket2 +     extension + native   AgentAdapter   (for agents: tabs,
+ dispatchers   messaging · CDP      · claude-code   screenshots, notify)
+```
+
+- A CLI (`strata project open`, `strata agent new`) talks to the same daemon, for scripts and for agents themselves.
+- Everything is packaged as a flake with a home-manager module, so both hosts get the same build. Per-host settings (layout, scaling) go in module options.
+- One Nix-defined colour palette generates the themes for Hyprland, Quickshell, Alacritty, the Chromium extension and agent TUIs.
+
+## Layout per machine
+
+- **Framework 13: scrolling layout.** Full-height columns you scroll through with `Alt+H` / `Alt+L`. Agent terminals sit in columns off to the right.
+- **Framework Desktop: three zones.** Agents on the left, the main terminal in the middle and the browser on the right.
+
+## Build plan
+
+### Phase 1: smallest version worth using every day (replaces Caelestia on the Framework 13)
+
+| # | Deliverable | Done when |
+|---|---|---|
+| 1 | `strata` flake + home-manager module | Both hosts build it, with per-host options for layout and scaling |
+| 2 | `strata-core`: projects + Hyprland bridge | Opening a project creates or focuses its workspace and restores Alacritty windows with their working directories |
+| 3 | Quickshell: status line + Alt overlay | Clock, battery, network, volume and project list all work. Caelestia is turned off |
+| 3a | Notification server + toasts + history | `strata-core` owns the D-Bus name. Toasts, the cyan segment, focus mode and history all work |
+| 3b | Lock screen | Password and fingerprint unlock work, logind and hypridle trigger it, and it locks before suspend |
+| 3c | Comms + research spaces (basic) | `Alt+C` / `Alt+R` toggle the special workspaces, and window rules place the apps |
+| 4 | Palette (projects, windows, actions) | `Alt+Space` replaces rofi for launching and power actions |
+| 5 | Claude Code adapter (read-only) | Agent states show in the status line and overlay |
+
+- **Phase 2:** agent inbox with approve/deny, worktree spawning and diff review.
+- **Phase 3:** Chromium extension, project tab groups, and moving tabs from research to projects.
+- **Phase 4:** desktop MCP and CDP access for agents, including research agents.
+
+## Risks
+
+- **Chromium's tab strip may stay visible.** Chromium has no equivalent of Firefox's userChrome.css. Before phase 3, test in a throwaway prototype: a normal window with the extension managing tabs, against one `--app` window per tab. If neither works, keep the tab strip and accept losing about 34px.
+- **Hook APIs change.** The `AgentAdapter` trait limits the impact: if the events change, only that one adapter needs rewriting.
+- **The lock screen is security-critical.** Rely on `ext-session-lock` (no unlock on crash), set `misc:allow_session_lock_restore`, and run the lock in its own process.
+- **Restored terminals aren't really restored.** Without a multiplexer, scrollback and running processes are lost after a reboot. That's accepted.
+- **Scope grows.** The phases are strict, and Caelestia stays installed as a fallback session until phase 1 is finished.
