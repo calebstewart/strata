@@ -70,6 +70,9 @@ let
   };
 
   files = hm.config.home-files;
+  noEscapeFiles =
+    (hm.extendModules { modules = [ { programs.strata.spaces.escape = false; } ]; }).config.home-files;
+  hasEscapeWarning = pkgs.lib.any (pkgs.lib.hasInfix "Esc-to-close needs the Lua") hm.config.warnings;
   lockCommand = hm.config.programs.strata.lock.command;
   focusCommand = "${pkgs.lib.getExe' hm.config.programs.strata.package "strata"} notifications focus";
   isLua = configType == "lua";
@@ -120,6 +123,9 @@ let
     }
   '';
 
+  systemctl = "${pkgs.systemd}/bin/systemctl";
+  startResearch = "${systemctl} --user start strata-research.service";
+
   # The palette binding as an extended regex per format. It runs a store path,
   # so it cannot be one of the fixed strings below.
   paletteBind =
@@ -139,7 +145,7 @@ let
         ''["allow_session_lock_restore"] = true''
         ''hl.bind("ALT + T", (hl.dsp.exec_cmd("true")))''
         ''hl.bind("ALT + C", (hl.dsp.workspace.toggle_special("comms")))''
-        ''hl.bind("ALT + R", (hl.dsp.workspace.toggle_special("research")))''
+        ''hl.dispatch(hl.dsp.exec_cmd("${startResearch}"))''
         ''hl.bind("ALT + T", (hl.dsp.exec_cmd("false")), ({ release = true }))''
         ''hl.bind("Alt_L", (hl.dsp.global("strata:overlay")), ({ ignore_mods = true, non_consuming = true }))''
         ''hl.bind("ALT + F", (hl.dsp.exec_cmd("${focusCommand}")))''
@@ -156,6 +162,7 @@ let
         "allow_session_lock_restore=true"
         "bind=ALT, T, exec, true"
         "bind=ALT, C, togglespecialworkspace, comms"
+        "bind=ALT, R, exec, ${startResearch}"
         "bind=ALT, R, togglespecialworkspace, research"
         "bindr=ALT, T, exec, false"
         "bindin=, Alt_L, global, strata:overlay"
@@ -278,6 +285,39 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "no palette bind on ALT+Space"; exit 1; }
   grep -qF -- "ipc -p $shell call palette toggle" "$hypr" \
     || { echo "the palette bind does not target the running shell config"; exit 1; }
+
+  # Esc closes a strata space, and passes through to the app otherwise.
+  # Lua only: hyprlang has no callback, so there it is not bound at all (a
+  # plain Escape bind would swallow the key in every app).
+  ${
+    if isLua then
+      ''
+        grep -c 'hl.bind("Escape"' "$hypr" | grep -qx 1 \
+          || { echo "expected exactly one Escape bind"; exit 1; }
+        for want in ${
+          pkgs.lib.escapeShellArgs [
+            ''["special:comms"] = "comms"''
+            ''["special:research"] = "research"''
+            "hl.get_active_special_workspace()"
+            "hl.dispatch(hl.dsp.workspace.toggle_special(spaces[ws.name]))"
+            "return { pass_event = true }"
+          ]
+        }; do
+          grep -qF -- "$want" "$hypr" || { echo "Escape bind lacks: $want"; exit 1; }
+        done
+      ''
+    else
+      ''
+        if grep -qi escape "$hypr"; then
+          echo "hyprlang binds Escape, which would swallow it in every app"; exit 1
+        fi
+        ${if hasEscapeWarning then "" else ''echo "no warning that Esc needs the Lua config"; exit 1''}
+      ''
+  }
+  # With spaces.escape off nothing binds Escape.
+  if grep -qi escape ${noEscapeFiles}/.config/hypr/${hyprFile}; then
+    echo "spaces.escape = false still binds Escape"; exit 1
+  fi
 
   ${verifyScript}
 

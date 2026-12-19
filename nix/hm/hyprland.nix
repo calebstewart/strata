@@ -94,7 +94,11 @@ let
       } }"
     );
   };
-  hyprlangBind = bind: "${lib.concatStringsSep " " bind.mods}, ${bind.key}, ${bind.hyprlang}";
+  hyprlangBind =
+    bind:
+    map (dispatcher: "${lib.concatStringsSep " " bind.mods}, ${bind.key}, ${dispatcher}") (
+      lib.toList bind.hyprlang
+    );
 
   # hyprlang spells flags into the keyword (`bindr`, `bindir`), so binds are
   # grouped by their flag letters, in a fixed order.
@@ -104,7 +108,7 @@ let
     + lib.concatMapStrings (flag: hyprlangFlagLetters.${flag}) (
       lib.sort lib.lessThan (lib.unique bind.flags)
     );
-  hyprlangBinds = lib.mapAttrs (_: map hyprlangBind) (lib.groupBy hyprlangKeyword binds);
+  hyprlangBinds = lib.mapAttrs (_: lib.concatMap hyprlangBind) (lib.groupBy hyprlangKeyword binds);
 
   combos = map (
     bind:

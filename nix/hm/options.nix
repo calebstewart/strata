@@ -62,10 +62,15 @@ let
       };
 
       hyprlang = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
+        type = lib.types.nullOr (lib.types.either lib.types.str (lib.types.listOf lib.types.str));
         default = null;
         example = "exec, strata project open";
-        description = "The dispatcher and its argument as hyprlang writes them, for the hyprlang format.";
+        description = ''
+          The dispatcher and its argument as hyprlang writes them, for the
+          hyprlang format. A list binds several dispatchers to the one key
+          (one `bind` line each, which Hyprland runs together), since
+          hyprlang has no way to chain them.
+        '';
       };
     };
   };
