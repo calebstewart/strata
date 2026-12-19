@@ -55,6 +55,10 @@ struct Server {
     router: Arc<Notifications>,
     sink: Sink,
     resolver: Option<Resolver>,
+    /// The bus daemon's proxy, for `GetConnectionUnixProcessID`: made on
+    /// the first `Notify` (the connection does not exist yet when the
+    /// server is built), then reused.
+    bus: tokio::sync::OnceCell<zbus::fdo::DBusProxy<'static>>,
 }
 
 #[zbus::interface(name = "org.freedesktop.Notifications")]
@@ -88,8 +92,12 @@ impl Server {
             expire_timeout,
         );
         if let (Some(resolver), Some(sender)) = (&self.resolver, header.sender()) {
-            let pid = match zbus::fdo::DBusProxy::new(connection).await {
-                Ok(proxy) => proxy
+            let bus = self
+                .bus
+                .get_or_try_init(|| zbus::fdo::DBusProxy::new(connection))
+                .await;
+            let pid = match bus {
+                Ok(bus) => bus
                     .get_connection_unix_process_id(sender.clone().into())
                     .await
                     .ok(),
@@ -154,6 +162,7 @@ pub async fn start(
         router: router.clone(),
         sink: tx,
         resolver,
+        bus: tokio::sync::OnceCell::new(),
     };
     let connection = match builder.serve_at(PATH, server) {
         Ok(builder) => builder.build().await,

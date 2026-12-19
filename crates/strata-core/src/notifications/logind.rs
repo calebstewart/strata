@@ -39,7 +39,7 @@ pub async fn watch(router: Arc<Notifications>) {
     }
 }
 
-async fn follow(router: &Notifications) -> zbus::Result<()> {
+async fn follow(router: &Arc<Notifications>) -> zbus::Result<()> {
     let session_id = std::env::var("XDG_SESSION_ID").unwrap_or_else(|_| "auto".into());
     let connection = zbus::Connection::system().await?;
     let path = ManagerProxy::new(&connection)

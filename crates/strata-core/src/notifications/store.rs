@@ -1,7 +1,7 @@
 //! Queries on the `notifications` and `notification_focus` tables
 //! (`store/migrations/0002_notifications.sql`).
 
-use rusqlite::{params, Connection, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use super::{Source, Urgency};
 
@@ -95,6 +95,20 @@ pub fn unread(conn: &Connection) -> rusqlite::Result<i64> {
         [],
         |r| r.get(0),
     )
+}
+
+/// How many of `ids` are in the history and unread.
+pub fn count_unread<'a>(
+    conn: &Connection,
+    ids: impl IntoIterator<Item = &'a u32>,
+) -> rusqlite::Result<usize> {
+    let mut stmt = conn.prepare_cached("SELECT read = 0 FROM notifications WHERE id = ?1")?;
+    let mut count = 0;
+    for id in ids {
+        let unread: Option<bool> = stmt.query_row([id], |r| r.get(0)).optional()?;
+        count += usize::from(unread == Some(true));
+    }
+    Ok(count)
 }
 
 /// Marks one row read, or every row for `None`. Returns the rows changed.

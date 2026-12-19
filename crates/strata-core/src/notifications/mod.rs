@@ -29,7 +29,17 @@
 //!
 //! The UI learns about toasts from two events on the state stream,
 //! `notifications.toast` and `notifications.closed`, and draws the history
-//! from the `notifications` part (docs/protocol.md).
+//! from the `notifications` part (docs/protocol.md). The part also lists the
+//! toasts on screen (`toasts`), so a UI that missed events can rebuild them.
+//!
+//! **While locked** nothing toasts. On unlock the router shows one summary
+//! toast ("3 notifications, 1 agent waiting") for what arrived meanwhile and
+//! is still unread, instead of replaying the suppressed toasts.
+//!
+//! **Activating** a notification (clicking it: the `default` action) tells
+//! its sender, and may make strata act itself: an [`Activator`] (the comms
+//! space, see `attention::comms`) claims notifications it can do something
+//! with. Those are clickable even when the sender offers no `default`.
 
 pub mod dbus;
 pub mod logind;
@@ -39,7 +49,7 @@ pub mod store;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -205,8 +215,6 @@ pub struct Incoming {
 impl Incoming {
     /// An agent that needs the user. Give it actions (`y`/`n`, say) and a
     /// [`Sink`] to hear which one was picked.
-    // Unused until the agents feature (#9) lands; the router API is for it.
-    #[allow(dead_code)]
     pub fn agent(
         name: impl Into<String>,
         project: Option<String>,
@@ -265,6 +273,27 @@ pub enum Outcome {
 
 /// Where a sender hears about its notifications: `(id, outcome)`.
 pub type Sink = mpsc::UnboundedSender<(u32, Outcome)>;
+
+/// A notification that was activated, for an [`Activator`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Activated {
+    pub id: u32,
+    pub app: String,
+    pub desktop_entry: Option<String>,
+    pub source: Source,
+    pub project: Option<String>,
+}
+
+/// Something strata does itself when a notification is activated, besides
+/// telling its sender (which only happens for the sender's own `default`).
+pub trait Activator: Send + Sync {
+    /// Whether activating `n` does something here. Such a notification
+    /// lists a `default` action even if its sender offers none.
+    fn handles(&self, n: &Incoming) -> bool;
+    /// Called after the router has dealt with the activation, with no
+    /// router lock held. Must not block: spawn anything slow.
+    fn activate(&self, n: Activated);
+}
 
 /// The router's decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -357,6 +386,26 @@ struct Open {
     transient: bool,
     desktop_entry: Option<String>,
     sink: Option<Sink>,
+    /// The [`Activator`] acts on a click.
+    activatable: bool,
+}
+
+impl Open {
+    /// The actions offered to the user: the sender's, plus `default` when
+    /// only strata acts on a click.
+    fn offered(&self) -> Vec<Action> {
+        let mut actions = self.actions.clone();
+        if self.activatable && !self.actions.iter().any(|a| a.key == "default") {
+            actions.insert(
+                0,
+                Action {
+                    key: "default".into(),
+                    label: String::new(),
+                },
+            );
+        }
+        actions
+    }
 }
 
 struct Inner {
@@ -371,12 +420,16 @@ struct Inner {
     generation: u64,
     next_id: u32,
     server: ServerStatus,
+    /// Notifications that arrived while locked and went to the history
+    /// unread (agents aside): the unlock summary counts those still unread.
+    missed: BTreeSet<u32>,
 }
 
 pub struct Notifications {
     store: Store,
     hub: Arc<StateHub>,
     inner: Mutex<Inner>,
+    activator: OnceLock<Arc<dyn Activator>>,
 }
 
 fn db_err(err: rusqlite::Error) -> RpcError {
@@ -411,7 +464,9 @@ impl Notifications {
                 // overlay could reach the wrong app.
                 next_id: max_id.checked_add(1).unwrap_or(1),
                 server: ServerStatus::Starting,
+                missed: BTreeSet::new(),
             }),
+            activator: OnceLock::new(),
         });
         service.publish();
         Ok(service)
@@ -419,6 +474,19 @@ impl Notifications {
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Installs strata's own reaction to activations. Only the first call
+    /// counts; notifications already open keep what they were given.
+    pub fn set_activator(&self, activator: Arc<dyn Activator>) {
+        if self.activator.set(activator).is_err() {
+            tracing::warn!("notifications: an activator is already installed");
+        }
+    }
+
+    /// Whether `id` is open: its sender still hears about it.
+    pub fn is_open(&self, id: u32) -> bool {
+        self.lock().open.contains_key(&id)
     }
 
     /// The focused project's id, from the `hyprland` part.
@@ -474,6 +542,7 @@ impl Notifications {
     /// user.
     pub fn notify(self: &Arc<Self>, n: Incoming, sink: Option<Sink>) -> Result<u32, RpcError> {
         let n = n.bounded();
+        let activatable = self.activator.get().is_some_and(|a| a.handles(&n));
         let current = self.current_project();
         let names = self.project_names();
         let id = {
@@ -529,8 +598,20 @@ impl Notifications {
                     transient: n.transient,
                     desktop_entry: n.desktop_entry,
                     sink,
+                    activatable,
                 },
             );
+            if inner.locked
+                && decision == (Route::History { unread: true })
+                && n.source != Source::Agent
+                && !n.transient
+            {
+                inner.missed.insert(id);
+                // Only rows still in the history can be counted anyway.
+                while inner.missed.len() > HISTORY_KEEP {
+                    inner.missed.pop_first();
+                }
+            }
 
             match decision {
                 Route::Toast { timeout_ms } => {
@@ -608,28 +689,42 @@ impl Notifications {
 
     /// The user picked an action (`default` for a click on the toast).
     pub fn invoke(&self, id: u32, action: &str) -> Result<(), RpcError> {
-        {
+        let activated = {
             let mut inner = self.lock();
             let open = inner
                 .open
                 .get(&id)
                 .ok_or_else(|| RpcError::not_found(format!("notification {id} is not open")))?;
-            if !open.actions.iter().any(|a| a.key == action) {
+            let ours = action == "default" && open.activatable;
+            let theirs = open.actions.iter().any(|a| a.key == action);
+            if !ours && !theirs {
                 return Err(RpcError::invalid_params(format!(
                     "notification {id} has no action {action}"
                 )));
             }
-            if let Some(sink) = &open.sink {
+            // The sender only hears about actions it offered.
+            if let (true, Some(sink)) = (theirs, &open.sink) {
                 let _ = sink.send((id, Outcome::Action(action.to_owned())));
             }
+            let activated = ours.then(|| Activated {
+                id,
+                app: open.app.clone(),
+                desktop_entry: open.desktop_entry.clone(),
+                source: open.source,
+                project: open.project.clone(),
+            });
             if open.resident {
                 self.hide_toast(&mut inner, id);
             } else {
                 self.finish(&mut inner, id, CloseReason::Dismissed);
             }
-        }
+            activated
+        };
         store::mark_read(&self.store.conn(), Some(id)).map_err(db_err)?;
         self.publish();
+        if let (Some(n), Some(activator)) = (activated, self.activator.get()) {
+            activator.activate(n);
+        }
         Ok(())
     }
 
@@ -714,9 +809,10 @@ impl Notifications {
     }
 
     /// The session's lock state (logind's `LockedHint`). Locking hides
-    /// every toast; they stay unread in the history.
-    pub fn set_locked(&self, locked: bool) {
-        {
+    /// every toast; they stay unread in the history. Unlocking shows one
+    /// summary toast of what arrived meanwhile (see [`unlock_summary`]).
+    pub fn set_locked(self: &Arc<Self>, locked: bool) {
+        let missed = {
             let mut inner = self.lock();
             if inner.locked == locked {
                 return;
@@ -728,13 +824,60 @@ impl Notifications {
                     self.hide_toast(&mut inner, id);
                 }
             }
-        }
+            std::mem::take(&mut inner.missed)
+        };
         tracing::info!(
             "session {}: toasts {}",
             if locked { "locked" } else { "unlocked" },
             if locked { "suppressed" } else { "resumed" }
         );
         self.publish();
+        if !locked {
+            self.summarize(&missed);
+        }
+    }
+
+    /// The unlock summary: how many of `missed` are still unread, and how
+    /// many agents wait for the user now (from the `agents` part).
+    fn summarize(self: &Arc<Self>, missed: &BTreeSet<u32>) {
+        let unread = match store::count_unread(&self.store.conn(), missed) {
+            Ok(n) => n,
+            Err(err) => {
+                tracing::warn!("cannot count missed notifications: {err}");
+                0
+            }
+        };
+        let snapshot = self.hub.snapshot();
+        let waiting = snapshot
+            .parts
+            .get("agents")
+            .and_then(Value::as_array)
+            .map(|agents| {
+                agents
+                    .iter()
+                    .filter(|a| {
+                        matches!(
+                            a.get("state").and_then(Value::as_str),
+                            Some("needs_permission" | "waiting_input")
+                        )
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+        let Some(summary) = unlock_summary(unread, waiting) else {
+            return;
+        };
+        let n = Incoming {
+            app: "strata".into(),
+            summary,
+            source: Source::System,
+            // A toast or nothing: the history already holds what it counts.
+            transient: true,
+            ..Incoming::default()
+        };
+        if let Err(err) = self.notify(n, None) {
+            tracing::warn!("cannot show the unlock summary: {}", err.message);
+        }
     }
 
     pub fn set_server(&self, status: ServerStatus) {
@@ -829,10 +972,27 @@ impl Notifications {
                 "history": rows.iter().map(|r| history_json(r, &inner, &names)).collect::<Vec<_>>(),
                 "locked": inner.locked,
                 "server": inner.server.as_str(),
+                "toasts": inner.toasts.keys().collect::<Vec<_>>(),
             })
         };
         self.hub.set("notifications", value);
     }
+}
+
+/// "3 notifications, 1 agent waiting", or `None` when there is nothing to
+/// say.
+pub fn unlock_summary(notifications: usize, agents_waiting: usize) -> Option<String> {
+    let count = |n: usize, one: &str, many: &str| {
+        (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }))
+    };
+    let parts: Vec<String> = [
+        count(notifications, "notification", "notifications"),
+        count(agents_waiting, "agent waiting", "agents waiting"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 fn allocate(inner: &mut Inner) -> u32 {
@@ -857,7 +1017,7 @@ fn toast_json(id: u32, n: &Open, timeout_ms: Option<u32>, names: &Names) -> Valu
         "project": n.project,
         "projectName": n.project.as_ref().and_then(|p| names.get(p)),
         "desktopEntry": n.desktop_entry,
-        "actions": n.actions,
+        "actions": n.offered(),
         "reply": n.reply,
         "timeoutMs": timeout_ms,
     })
@@ -878,6 +1038,8 @@ fn history_json(row: &HistoryRow, inner: &Inner, names: &Names) -> Value {
         "time": row.created_at,
         "read": row.read,
         "open": open.is_some(),
-        "actions": open.map(|o| o.actions.clone()).unwrap_or_default(),
+        "actions": open.map(Open::offered).unwrap_or_default(),
+        // So a UI that lost a toast can rebuild it from the history.
+        "reply": open.and_then(|o| o.reply.clone()),
     })
 }

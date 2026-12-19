@@ -675,3 +675,151 @@ async fn project_names_follow_the_projects_part() {
     }
     panic!("the history did not follow the projects part");
 }
+
+#[test]
+fn unlock_summaries() {
+    assert_eq!(unlock_summary(0, 0), None);
+    assert_eq!(unlock_summary(1, 0).as_deref(), Some("1 notification"));
+    assert_eq!(unlock_summary(0, 2).as_deref(), Some("2 agents waiting"));
+    assert_eq!(
+        unlock_summary(3, 1).as_deref(),
+        Some("3 notifications, 1 agent waiting")
+    );
+}
+
+#[tokio::test]
+async fn unlocking_shows_one_summary_toast() {
+    let mut f = Fixture::new();
+    // Unread from before the lock is not news on unlock.
+    f.notify(app("before", Urgency::Normal));
+    f.router.set_locked(true);
+    while f.event().is_some() {}
+
+    let read_later = f.notify(app("seen elsewhere", Urgency::Normal));
+    f.notify(app("one", Urgency::Normal));
+    f.notify(app("two", Urgency::Critical));
+    f.notify(app("quiet", Urgency::Low));
+    let mut agent = Incoming::agent("Claude Code", None, "waiting", "");
+    agent.urgency = Urgency::Normal;
+    f.notify(agent);
+    f.hub.set(
+        "agents",
+        json!([{"state": "needs_permission"}, {"state": "running"}]),
+    );
+    f.router.mark_read(Some(read_later)).unwrap();
+    assert!(f.event().is_none());
+
+    f.router.set_locked(false);
+    let (method, toast) = f.event().expect("a summary toast");
+    assert_eq!(method, "notifications.toast");
+    assert_eq!(toast["summary"], "2 notifications, 1 agent waiting");
+    assert_eq!(toast["source"], "system");
+    // Exactly one toast, and it is not added to the history.
+    assert!(f.event().is_none());
+    assert!(f.part()["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|h| h["source"] != "system"));
+
+    // Nothing missed: no summary.
+    f.hub.set("agents", json!([]));
+    f.router.set_locked(true);
+    while f.event().is_some() {}
+    f.router.set_locked(false);
+    assert!(f.event().is_none());
+}
+
+#[tokio::test]
+async fn the_part_lists_the_toasts_up() {
+    let f = Fixture::new();
+    let mut n = app("chat", Urgency::Critical);
+    n.reply = Some(Reply {
+        placeholder: "Say".into(),
+        label: "Send".into(),
+    });
+    let id = f.notify(n);
+    let quiet = f.notify(app("quiet", Urgency::Low));
+    assert_eq!(f.part()["toasts"], json!([id]));
+    // Enough in the history to rebuild the toast from.
+    let entry = &f.part()["history"][1];
+    assert_eq!(entry["id"], json!(id));
+    assert_eq!(
+        entry["reply"],
+        json!({"placeholder": "Say", "label": "Send"})
+    );
+    assert_eq!(f.part()["history"][0]["id"], json!(quiet));
+    f.router.dismiss(id).unwrap();
+    assert_eq!(f.part()["toasts"], json!([]));
+    assert_eq!(f.part()["history"][1]["reply"], Value::Null);
+}
+
+#[derive(Default)]
+struct RecordingActivator {
+    seen: std::sync::Mutex<Vec<Activated>>,
+}
+
+impl Activator for RecordingActivator {
+    fn handles(&self, n: &Incoming) -> bool {
+        n.app == "Signal"
+    }
+
+    fn activate(&self, n: Activated) {
+        self.seen.lock().unwrap().push(n);
+    }
+}
+
+#[tokio::test]
+async fn an_activator_makes_notifications_clickable() {
+    let mut f = Fixture::new();
+    let activator = Arc::new(RecordingActivator::default());
+    f.router.set_activator(activator.clone());
+
+    // No default action from the sender: strata adds one, and the sender
+    // hears only that its notification closed.
+    let mut signal = app("Ann", Urgency::Normal);
+    signal.app = "Signal".into();
+    signal.desktop_entry = Some("signal".into());
+    let id = f.notify(signal.clone());
+    let (_, toast) = f.event().unwrap();
+    assert_eq!(toast["actions"], json!([{"key": "default", "label": ""}]));
+    f.router.invoke(id, "default").unwrap();
+    assert_eq!(
+        f.outcome(),
+        Some((id, Outcome::Closed(CloseReason::Dismissed)))
+    );
+    assert_eq!(
+        activator.seen.lock().unwrap().clone(),
+        vec![Activated {
+            id,
+            app: "Signal".into(),
+            desktop_entry: Some("signal".into()),
+            source: Source::App,
+            project: None,
+        }]
+    );
+
+    // With the sender's own default, both hear of it, and the action is
+    // listed once.
+    let id = f.notify(with_actions(signal, &["default", "mute"]));
+    assert_eq!(
+        f.part()["history"][0]["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["key"] == "default")
+            .count(),
+        1
+    );
+    f.router.invoke(id, "default").unwrap();
+    assert_eq!(f.outcome(), Some((id, Outcome::Action("default".into()))));
+    assert_eq!(activator.seen.lock().unwrap().len(), 2);
+
+    // Other apps are untouched.
+    let other = f.notify(app("build done", Urgency::Normal));
+    assert_eq!(
+        f.router.invoke(other, "default").unwrap_err().code,
+        strata_ipc::codes::INVALID_PARAMS
+    );
+    assert_eq!(activator.seen.lock().unwrap().len(), 2);
+}

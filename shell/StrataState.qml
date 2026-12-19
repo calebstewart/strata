@@ -40,6 +40,10 @@ Singleton {
     readonly property var projects: parts.projects ?? []
 
     signal event(string method, var params)
+    // `parts` was replaced wholesale: on (re)subscribing, and after the daemon
+    // found this client too slow (`state.snapshot`), when events may have
+    // been lost too. A feature that mirrors events (toasts) rebuilds here.
+    signal resynced
 
     // Calls `method` with `params`; `callback(error, result)` is optional and
     // receives the JSON-RPC error object or the result. Calls made while
@@ -87,6 +91,7 @@ Singleton {
             if (msg.result) {
                 parts = msg.result.state;
                 subscribed = true;
+                resynced();
             } else {
                 console.warn("strata: state.subscribe failed:", JSON.stringify(msg.error));
             }
@@ -99,6 +104,7 @@ Singleton {
             parts = Object.assign({}, parts, { [msg.params.part]: msg.params.value });
         } else if (msg.method === "state.snapshot") {
             parts = msg.params.state;
+            resynced();
         } else if (msg.method !== undefined) {
             event(msg.method, msg.params ?? null);
         }
