@@ -162,6 +162,19 @@ in
           before suspend. Also sets Hyprland's
           `misc:allow_session_lock_restore`, so a crashed lock screen can take
           the lock back. Turn this off if another locker answers logind.
+
+          With `allow_session_lock_restore` on, any unsandboxed Wayland
+          client in the session can replace a confirmed lock and release it.
+          That does not move the real boundary: a process running as you
+          could already unlock (for example through `hyprctl eval`), while
+          sandboxed (security-context) clients cannot bind the session-lock
+          protocol at all. Override the Hyprland setting if you prefer the
+          narrower behaviour and accept that a crashed lock screen then
+          leaves Hyprland's fallback screen until you switch to a TTY.
+
+          If the lock screen is down when the machine suspends, logind waits
+          at most `InhibitDelayMaxSec` for it and then suspends unlocked; the
+          screen locks once the lock screen is back.
         '';
       };
 
