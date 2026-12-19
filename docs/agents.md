@@ -138,7 +138,7 @@ See [protocol.md](protocol.md#agentevent): `agent.event`, `agent.list`, `agent.f
 
 ## Integration point: the attention router (#5)
 
-The router is being built in parallel; agents does not depend on it. `AgentService::subscribe()` returns a `tokio::sync::broadcast::Receiver<agents::Transition>`:
+The router (`attention/agents.rs`) follows the agent service. `AgentService::subscribe()` returns a `tokio::sync::broadcast::Receiver<agents::Transition>`:
 
 ```rust
 pub struct Transition {
@@ -148,11 +148,11 @@ pub struct Transition {
 }
 ```
 
-Only state changes are sent, not every tool call. The router subscribes in `main.rs` where the service is created (the spot is marked with a comment) and treats `to.is_some_and(AgentState::needs_attention)` as "agent needs you" (toast, then the mauve pulse until answered) and a later transition out of it as answered. `agent.project`/`agent.projectId` is what per-project focus mode compares against. Until the router lands, the status line pulses from the `agents` part alone.
+Only state changes are sent, not every tool call. The router subscribes in `main.rs` where the service is created (the spot is marked with a comment) and treats `to.is_some_and(AgentState::needs_attention)` as "agent needs you" (toast, then the mauve pulse until answered) and a later transition out of it as answered. `agent.project`/`agent.projectId` is what per-project focus mode compares against. This is for agents watched through hooks; hosted agents are handled from their requests instead, see [Toasts](#toasts).
 
 ## Hosted agents
 
-Phase 3 adds agents that strata runs itself (see [design.md](design.md#phase-3-strata-hosted-agents-planned)). The foundation is in place: strata-core can start a Claude Code session with a prompt, follow it through the same state machine, and prompt, interrupt or stop it. Each one works in its own git worktree ([Worktrees](#worktrees)). The agent window and inbox build on it, as do the [permission requests](#permission-requests); spend is [below](#spend).
+Phase 3 adds agents that strata runs itself (see [design.md](design.md#phase-3-strata-hosted-agents)). strata-core starts a Claude Code session with a prompt, follows it through the same state machine, and prompts, interrupts or stops it. Each one works in its own git worktree ([Worktrees](#worktrees)). You work with them in the [agent window](#agent-window), the [inbox](#inbox) and [toasts](#toasts); they ask for [permission](#permission-requests), their [messages](#message-stream) are kept, and their [spend](#spend) is counted. Reviewing an agent's diff (merge, rebase, discard, dismiss) is described with diff review, not here.
 
 ```
 strata-core ──agent.host.spawn / prompt / interrupt / stop──▶ strata-sidecar ──Agent SDK──▶ claude (one per session)
@@ -199,7 +199,7 @@ Start one from the palette ("New agent in <project>", the active project first: 
 When a hosted agent wants a tool its Claude Code settings do not already allow, or asks the user something (`AskUserQuestion`), the Agent SDK calls the sidecar's permission callback. The sidecar reports it to strata-core (`agent.host.request`) and the agent blocks until an answer comes back (`agent.host.answer`).
 
 - **A pending request** has the agent, the tool and its input (strings cut to 4096 characters), what it acts on (`target`: the command, file path, URL or search), a one-line `summary`, the SDK's `title` and `description` when it gives them, and when it was asked. `truncated` says the input shown was cut short (the sidecar cuts strings to 4096 characters, and more from a very large input): the tool runs with all of it, so a surface must say so, and offers the whole input (`agent.messages.full`, by `toolUseId`) before Allow. It is in the `agentRequests` part and `agent.request.list`, and the agent is `needs_permission` (`waiting_input` for a question) until the last one it has is answered.
-- **Answers:** allow; always allow; deny; deny with a reason, which the agent reads (`The user denied this tool call: <reason>`) and can act on. A question is answered with text, one answer per question it asks, or denied. `agent.request.answer` takes them from any client: the agent window (#63), the inbox (#64), a toast (#69) or `strata agent answer`.
+- **Answers:** allow; always allow; deny; deny with a reason, which the agent reads (`The user denied this tool call: <reason>`) and can act on. A question is answered with text, one answer per question it asks, or denied. `agent.request.answer` takes them from any client: the agent window (#63), the inbox (#64), a [toast](#toasts) or `strata agent answer`.
 - **The first answer wins.** The request leaves the part at once, so every surface sees it go; answering it again (from a surface that had not caught up) changes nothing and returns `{"answered": false}`.
 - **Nothing is allowed automatically by default.** The only exception is an "always allow" rule, made by answering always allow: one tool name, compared exactly (`Bash`, `mcp__github__create_issue`), in one project (the agent's, by working directory or worktree). It covers every input to that tool, for every hosted agent in that project, including requests already waiting. Questions are never covered, and an agent outside every project cannot get a rule. Rules are listed with `strata agent rules` (`agent.rule.list`) and revoked with `strata agent rules revoke <id>`; they go when their project is deleted. strata never writes the user's Claude Code settings: the rules live in strata's database, and terminal agents are not affected.
 - **What the sidecar sends is checked:** the session must be a hosted agent's, the tool name 1 to 128 letters, digits, `_`, `-`, `.` or `:`, the input an object under 256 KiB, the other fields bounded, and at most 32 requests may wait per agent (256 in all). A request strata-core refuses is denied, never allowed.
@@ -235,6 +235,18 @@ One glass panel over every project's hosted agents (`shell/inbox/`, as in [the m
 - **Allow only what is on screen.** The selected permission request shows the tool and what it acts on in full (the command, the path, or else its whole input). A request whose input was cut short for display (`truncated`), or that is too long to show whole in the row, says so and offers no `y` or `a`: Enter takes it to the agent window, which shows it in full and can allow it there. `n` always works. Everything is plain text.
 - **Done** rows show the diff stat (`agent.diffStat`: what the agent changed in its worktree since it was made, uncommitted and new files included), and `x` pressed twice discards the agent's work (`agent.discard`: worktree, branch and agent). Reviewing the diff, merging, rebasing and dismissing belong to diff review.
 - **Failed** rows show the error; Space unfolds the agent's last 50 lines of output, read from its conversation with `agent.messages.get` (which, unlike subscribing, leaves the connection's subscriptions alone: the agent window may be following the same agent).
+
+### Toasts
+
+A hosted agent that waits on the user gets a toast, from `strata-core` (`attention/requests.rs`), as in [the mockup](mockups/phase3/permission-toasts.png). It follows the `agentRequests` part, so a request answered anywhere (the window, the inbox, `strata agent answer`, another toast) takes its toast away. Hook-watched agents keep their read-only toasts (see [above](#integration-point-the-attention-router-5)); a hosted agent never gets one of those.
+
+- **A permission request** shows the tool and its input (the command, file path or URL) in a block of its own, with **Allow** and **Deny**. It has no timeout and stays until answered or dismissed. Dismissing it (×) silences that request: the agent's next new request toasts again.
+- **"Always allow" is never on a toast.** It needs the context the inbox and the agent window give.
+- **Allow only for what the toast shows whole.** A request gets Allow only when its input is shown in full: not `truncated`, at most 160 characters and 5 lines, for a tool whose input the toast spells out in full (`Bash`, `Read`, `WebFetch`, `WebSearch`), with no other input field (`Bash` with `dangerouslyDisableSandbox` is not shown whole). Anything else (a cut-short or long input, an edit or write whose contents the toast does not show, an MCP tool) gets **Deny** and **Open** only, and says so; Open and a click on the body go to the agent window, which shows the input in full. strata-core also refuses an `allow` click for any request the toast did not offer Allow for.
+- **A question** has no buttons. Clicking it opens the conversation to answer.
+- **Several requests from one agent fold into one toast**: "flaky-test: 3 requests". It shows the oldest, and Allow and Deny answer that one; the toast then moves on to the next, until none is left.
+- **Clicking the body** opens the project's agent window on that session (`agent.window.open`), so the toast also works as a way in from another workspace. Focus mode and the lock screen apply as for any agent toast.
+- **Agent text is plain text.** The agent's name, the command and the question reach the screen as text, never through the notification markup subset. Toasts never take the keyboard to approve: Allow and Deny are pointer buttons.
 
 ### Restarts
 

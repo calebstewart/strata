@@ -180,6 +180,11 @@ async fn run(config: Config) -> Result<(), String> {
         notifications.clone(),
         focus,
     ));
+    tokio::spawn(attention::requests::run(
+        agents.clone(),
+        hub.clone(),
+        notifications.clone(),
+    ));
 
     let mut registry = Registry::new();
     register_core(&mut registry, hub.clone());

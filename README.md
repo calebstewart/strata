@@ -4,7 +4,7 @@ A tiling desktop environment for Hyprland, built around three things: **terminal
 
 Strata organizes everything into **projects**. A project is a git repo together with its terminals, browser tabs and coding agents. There's no permanent bar. Status is shown by a 3px colour-only line, with full detail when you hold Alt. Agents are managed the way windows are: they have states, they ask for your attention when blocked, and they can be approved, reviewed, merged or discarded.
 
-> Status: phase 1 (the daily-driver basics) and phase 2 (making the UI match the design) are done. The flake, home-manager module, daemon (projects, Hyprland bridge, notifications, agent states) and CLI work, and the shell has the status line, overlay, palette, toasts and lock screen. Phase 3 (agents that strata runs itself, with approvals and spend) is next; see [`docs/design.md`](docs/design.md).
+> Status: phase 1 (the daily-driver basics) and phase 2 (making the UI match the design) are done, and phase 3 (agents strata runs itself) is built apart from diff review. The flake, home-manager module, daemon (projects, Hyprland bridge, notifications, agent states) and CLI work, and the shell has the status line, overlay, palette, toasts and lock screen. See [`docs/design.md`](docs/design.md).
 
 ## Look and feel
 
@@ -56,7 +56,7 @@ To see only the labels, rest the pointer on the status line for a moment (150 ms
 
 ### Toasts
 
-Notifications appear as rounded glass cards over the focused window and never push the layout. Each has an icon (the notification's image, the app's icon, or a tinted glyph), a one-line body and a hint line. Agent toasts have a mauve border and critical toasts a red one, and critical toasts stay until dismissed. Hovering pauses the timeout. At most three show at once, with "+N more" under them. Bodies may use a small safe subset of markup (`<b>`, `<i>`, `<u>` and `http`, `https` or `mailto` links), sanitised by `strata-core`. A mailto link keeps only the address, not its query.
+Notifications appear as rounded glass cards over the focused window and never push the layout. Each has an icon (the notification's image, the app's icon, or a tinted glyph), a one-line body and a hint line. Agent toasts have a mauve border and critical toasts a red one, and critical toasts stay until dismissed. A hosted agent's permission request toasts with **Allow** and **Deny** (no timeout, never "always allow"; a request whose input the toast cannot show whole gets Deny and Open instead), several requests from one agent fold into one toast, a question opens the conversation, and clicking the body opens the agent window on that session ([`docs/agents.md`](docs/agents.md#toasts)). Hovering pauses the timeout. At most three show at once, with "+N more" under them. Bodies may use a small safe subset of markup (`<b>`, `<i>`, `<u>` and `http`, `https` or `mailto` links), sanitised by `strata-core`. A mailto link keeps only the address, not its query.
 
 ### Lock screen
 
@@ -139,9 +139,11 @@ strata agent answer 12 allow       # or always, deny [--reason ...]; --text for 
 strata agent rules                 # "always allow" rules; strata agent rules revoke <id>
 strata agent show <id>             # open an agent's session in its project's agent window
 strata agent spawn [--project <name>] [--name <name>] <prompt>  # start a hosted agent in a new worktree and open its session
+strata agent hand-off <id>         # stop a hosted agent and open its session in a terminal (claude --resume)
+strata agent spend [--since YYYY-MM-DD]  # estimated spend this week, by project and agent
 ```
 
-Phase 3 adds agents strata runs itself. `programs.strata.agents.host.enable` (on with `programs.claude-code`) runs `strata-sidecar.service`, which runs them through the Agent SDK with your existing Claude Code login. Each works in a git worktree of its own, `<repo>-wt/<name>` on a new branch, never in your checkout. You start and talk to them in each project's agent window (`Mod+Shift+A`): tabs for its sessions, the conversation, permission requests answered inline, and a reply box (Enter sends, Esc interrupts). Closing the window never stops an agent. Their permission requests and questions wait in strata until answered (nothing is allowed automatically). The inbox (`Mod+A`) lists every hosted agent across projects, those that need you first, and answers their requests from the keyboard ([`docs/agents.md`](docs/agents.md#inbox)).
+Phase 3 adds agents strata runs itself. `programs.strata.agents.host.enable` (on with `programs.claude-code`) runs `strata-sidecar.service`, which runs them through the Agent SDK with your existing Claude Code login. Each works in a git worktree of its own, `<repo>-wt/<name>` on a new branch, never in your checkout. You start and talk to them in each project's agent window (`Mod+Shift+A`): tabs for its sessions, the conversation, permission requests answered inline, and a reply box (Enter sends, Esc interrupts). Closing the window never stops an agent. Their permission requests and questions wait in strata until answered (nothing is allowed automatically). The inbox (`Mod+A`) lists every hosted agent across projects, those that need you first, and answers their requests from the keyboard ([`docs/agents.md`](docs/agents.md#inbox)). Their requests also toast, with Allow and Deny when the toast shows the whole input ([`docs/agents.md`](docs/agents.md#toasts)); the spend tile and `strata agent spend` show real numbers, and a session can be handed to a terminal (`strata agent hand-off <id>`).
 
 ## Development
 

@@ -232,6 +232,11 @@ pub struct Incoming {
     pub transient: bool,
     /// Stays open after an action is invoked (the `resident` hint).
     pub resident: bool,
+    /// A hosted agent's permission request or question. Only strata's own
+    /// attention code sets it (D-Bus senders cannot). The toast then shows
+    /// its buttons without the pointer on it, and its body, which is the
+    /// agent's text, as plain text in a block of its own.
+    pub request: bool,
     pub desktop_entry: Option<String>,
     /// The notification's image, as a URL the shell may load: a `file://`
     /// URL from [`image::classify`] or a `data:image/png` URL from
@@ -441,6 +446,7 @@ struct Open {
     actions: Vec<Action>,
     reply: Option<Reply>,
     resident: bool,
+    request: bool,
     transient: bool,
     desktop_entry: Option<String>,
     sink: Option<Sink>,
@@ -679,6 +685,7 @@ impl Notifications {
                     actions: n.actions,
                     reply: n.reply,
                     resident: n.resident,
+                    request: n.request,
                     transient: n.transient,
                     desktop_entry: n.desktop_entry,
                     sink,
@@ -1208,6 +1215,7 @@ fn toast_json(id: u32, n: &Open, timeout_ms: Option<u32>, names: &Names) -> Valu
         "desktopEntry": n.desktop_entry,
         "actions": n.offered(),
         "reply": n.reply,
+        "request": n.request,
         "timeoutMs": timeout_ms,
     })
 }
@@ -1234,5 +1242,6 @@ fn history_json(row: &HistoryRow, inner: &Inner, names: &Names) -> Value {
         "actions": open.map(Open::offered).unwrap_or_default(),
         // So a UI that lost a toast can rebuild it from the history.
         "reply": open.and_then(|o| o.reply.clone()),
+        "request": open.is_some_and(|o| o.request),
     })
 }

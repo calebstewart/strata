@@ -2,9 +2,12 @@
 //! comms space. Each piece lives in its own feature; this module only wires
 //! them together, so none of them has to know about the others.
 //!
-//! - [`agents`]: agents that need the user become notifications through the
+//! - [`agents`]: hook-watched agents that need the user become notifications through the
 //!   attention router, one per agent at most, withdrawn when the agent moves
 //!   on. Clicking one focuses the agent's project.
+//! - [`requests`]: a hosted agent's permission requests and questions become
+//!   toasts with Allow and Deny (never "always allow"), answered through the agent
+//!   service.
 //! - [`comms`]: activating a notification from a comms app (Signal, the
 //!   Discord client) shows `special:comms` on that app's window.
 //! - `attention.counts` (below): numbers, and only numbers, for the lock
@@ -12,6 +15,7 @@
 
 pub mod agents;
 pub mod comms;
+pub mod requests;
 
 use std::sync::Arc;
 

@@ -1,6 +1,6 @@
 # Strata: design
 
-Draft v1, 18 Dec 2026; describes the shell as built at the end of phase 2. The interactive phase 1 version with UI mockups is [`design.html`](design.html) (it predates phase 2; the phase 2 mockups are in [`mockups/phase2/`](mockups/phase2/), and the planned phase 3 ones in [`mockups/phase3/`](mockups/phase3/)).
+Draft v1, 18 Dec 2026; describes the shell as built through phase 3 (diff review, deliverable 8, is described where it is built). The interactive phase 1 version with UI mockups is [`design.html`](design.html) (it predates phase 2; the phase 2 mockups are in [`mockups/phase2/`](mockups/phase2/), and the phase 3 ones in [`mockups/phase3/`](mockups/phase3/)).
 
 ## Goal
 
@@ -71,7 +71,7 @@ spawn → running ⇄ needs permission
 | Low urgency, or focus mode | History only |
 | Normal | Toast for 4s, then the cyan segment until read |
 | Critical | Toast stays until dismissed |
-| Agent needs you | Toast with inline `y`/`n`, then the mauve pulse until answered |
+| Agent needs you | Toast, then the mauve pulse until answered. A hosted agent's permission toast has Allow and Deny and no timeout; a hook-watched agent's is read-only |
 
 - Toasts appear top-right over the focused window, never push the layout, and stack up to 3.
 - Toasts are rounded glass cards with an icon, a one-line body and a hint line. Agent toasts have a mauve border and critical ones a red border. Hovering pauses the timeout, and more than three show "+N more". Bodies take a sanitised markup subset, cleaned in `strata-core`.
@@ -158,7 +158,9 @@ Decisions made in phase 2:
 - **The `zones` layout** is a separate deliverable after phase 2.
 - **The mockups are design mockups.** Real screenshots from the Framework 13 will replace them once taken.
 
-### Phase 3: strata-hosted agents (planned)
+### Phase 3: strata-hosted agents
+
+Status: built, apart from diff review (deliverable 8). The mockups are still the design mockups; real screenshots are to come.
 
 Today Claude Code runs in your terminals, and strata only watches it through hooks. In phase 3 strata starts agents itself, through the Agent SDK, each in its own git worktree. You talk to them in a per-project agent window, answer their permission prompts inline, from an inbox or from a toast, review their diffs, hand a session to a terminal, and see real spend. Agents you start in a terminal keep working as they do today: watched through hooks, read-only. The mockups are in [`mockups/phase3/`](mockups/phase3/).
 
@@ -176,14 +178,14 @@ Today Claude Code runs in your terminals, and strata only watches it through hoo
 | 8 | Diff review | An agent's diff against its base, by file and hunk, with merge, rebase onto main, discard and dismiss |
 | 9 | Hand-off | A terminal opens in the worktree with `claude --resume <session>`; the hosted agent stops and the hook-watched one takes over |
 | 10 | Spend | Per-turn cost and tokens for hosted agents from the SDK's results; for terminal agents, a transcript reader and a per-model price table. The "spend this week" tile shows real numbers |
-| 11 | Attention and docs | Router rules for hosted agents: a toast with Allow and Deny on a permission request, and one that opens the conversation on a question. `docs/agents.md` and this file describe it as built |
+| 11 | Attention and docs | Router rules for hosted agents: a toast with Allow and Deny on a permission request (Deny and Open only when its input is not shown whole), and one that opens the conversation on a question; several requests from one agent fold into one toast. `docs/agents.md` and this file describe it as built |
 
 Decisions made while scoping phase 3:
 
 - **Authentication: the local Claude Code login.** The sidecar uses the credentials Claude Code already has on the machine, as editor integrations such as claude-code.nvim do; strata adds no login of its own. On a subscription, the cost the SDK reports is an estimate of usage, not a bill, and the spend tile says so.
 - **Sidecar language: Python**, whichever SDK packaged more simply in Nix (decided in deliverable 1): nixpkgs builds and caches the Python Agent SDK, while the TypeScript one would need an npm lock file and hash kept in this repo.
 - **One agent window per project.** A normal window, tiled on the project's workspace and hidden with it, opened and closed with a key (proposed `Mod+Shift+A`). Closing it never stops an agent, so agents can work in the background. It switches between the project's sessions with tabs, instead of opening a window per session.
-- **Permission prompts can be answered in three places:** inline in the agent window, in the inbox, and with Allow / Deny on the agent's toast. "Always allow" is offered only in the inbox and the agent window, where you can see what it covers. Permission toasts don't time out, and several requests from one agent fold into one toast.
+- **Permission prompts can be answered in three places:** inline in the agent window, in the inbox, and with Allow / Deny on the agent's toast. "Always allow" is offered only in the inbox and the agent window, where you can see what it covers. Permission toasts don't time out, and several requests from one agent fold into one toast. The toast offers Allow only for input it shows whole; a long, cut-short or unspelled-out input gets Deny and Open, which leads to the agent window.
 - **strata reviews finished branches itself:** it shows the diff and does merge, rebase onto main or discard. A fourth action, dismiss, closes the review and leaves the branch and worktree alone, so you can tell the agent what to do in its conversation.
 - **Nothing is allowed automatically by default.** "Always allow" is scoped to one tool in one project, and can be seen and revoked.
 
@@ -196,7 +198,7 @@ Risks specific to phase 3:
 
 ### Later phases
 
-- **Phase 3: strata-hosted agents.** Planned above.
+- **Phase 3: strata-hosted agents.** Described above.
 - **Phase 4:** Chromium extension, project tab groups, and moving tabs from research to projects.
 - **Phase 5:** desktop MCP and CDP access for agents, including research agents.
 
