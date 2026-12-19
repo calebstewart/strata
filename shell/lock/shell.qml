@@ -29,18 +29,41 @@ ShellRoot {
     // "the compositor refused the lock", which all leave `locked` false.
     property bool authenticatedUnlock: false
 
+    // sessionLock's `locked` and `secure`, copied by sync() rather than
+    // bound. Quickshell 0.3.2's WlSessionLock never emits lockStateChanged
+    // when it unlocks (it checks isLocked() after clearing the lock), and the
+    // secureStateChanged it does emit fires mid-unlock, while `locked` still
+    // reads true. A binding would therefore stick at "locking" after the
+    // first unlock: strata-lockd would treat every later lock request as
+    // already in progress and never clear LockedHint, which also keeps
+    // strata-core suppressing toasts.
+    property bool locked: false
+    property bool secure: false
+
     // idle | locking | locked | unlocked, as strata-lockd reads it.
     readonly property string status: {
-        if (sessionLock.locked)
-            return sessionLock.secure ? "locked" : "locking";
+        if (locked)
+            return secure ? "locked" : "locking";
         return authenticatedUnlock ? "unlocked" : "idle";
+    }
+
+    // Reading the properties calls WlSessionLock's getters, so this is
+    // current whenever it runs outside one of sessionLock's own signals.
+    function sync(): void {
+        locked = sessionLock.locked;
+        secure = sessionLock.secure;
     }
 
     function engage(): void {
         if (sessionLock.locked)
             return;
-        authenticatedUnlock = false;
         sessionLock.locked = true;
+        // Synchronous, so lock()'s reply already says "locking".
+        sync();
+        // Cleared after locking, not before, so status goes straight from
+        // "unlocked" to "locking" with no "idle" in between for strata-lockd
+        // to answer with a second lock request.
+        authenticatedUnlock = false;
     }
 
     function unlockAuthenticated(): void {
@@ -48,6 +71,7 @@ ShellRoot {
             return;
         authenticatedUnlock = true;
         sessionLock.locked = false;
+        sync();
     }
 
     onStatusChanged: {
@@ -57,6 +81,13 @@ ShellRoot {
 
     WlSessionLock {
         id: sessionLock
+
+        // Deferred: these can fire from inside an unlock, before `locked`
+        // reads false (see `locked` above). By the time callLater runs, the
+        // unlock has finished. This also covers the compositor confirming a
+        // lock (secure) and refusing one (`finished`, which unlocks).
+        onLockStateChanged: Qt.callLater(root.sync)
+        onSecureStateChanged: Qt.callLater(root.sync)
 
         // Kept trivially instantiable: if this component ever failed to
         // create a WlSessionLockSurface for a newly connected screen while
@@ -70,7 +101,7 @@ ShellRoot {
     Auth {
         id: authentication
 
-        active: sessionLock.locked
+        active: root.locked
         onAuthenticated: root.unlockAuthenticated()
     }
 
