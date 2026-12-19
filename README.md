@@ -35,7 +35,7 @@ inputs.strata = {
 }
 ```
 
-The module installs `strata-core` (daemon) and `strata` (CLI), runs them and the Quickshell UI as systemd user units under `strata.target`, writes `~/.config/strata/theme.json`, and adds strata's settings (no gaps, 1px borders, layout, border colours) to home-manager's Hyprland config in either `lua` or `hyprlang` format.
+The module installs `strata-core` (daemon) and `strata` (CLI), runs them and the Quickshell UI as systemd user units under `strata.target`, writes `~/.config/strata/theme.json`, and adds strata's settings (no gaps, 1px borders, layout, border colours) to home-manager's Hyprland config in either `lua` or `hyprlang` format. Hyprland 0.57 removed hyprlang and reads only Lua (it fails `--verify-config` on a `hyprland.conf`), so with 0.57 or newer set `wayland.windowManager.hyprland.configType = "lua"`; the module warns otherwise. The check suite runs `Hyprland --verify-config` on the rendered file.
 
 To try strata beside another shell, set `programs.strata.systemd.autostart = false` and start it by hand with `systemctl --user start strata.target`.
 
