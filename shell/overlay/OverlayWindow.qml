@@ -1,13 +1,12 @@
 // The overlay shade on one screen. Only the screen the overlay opened on
 // (`host.screen`, the focused one) shows it.
 //
-// A glass shade drops from the status line and
-// slides back up on release; the work below it stays visible. It is as tall
-// as its content, at most 60% of the screen; past that, the boxes show what
-// fits and say how many more there are. Its top is the
-// status line grown into tabs (TabStrip), lying exactly over the line. Below:
-// the clock and date, read-only tiles, and the Agents and Notifications
-// boxes.
+// A glass shade drops from the status line and slides back up on release;
+// the work below it stays visible. It is as tall as its content, at most 60%
+// of the screen; past that, the boxes show what fits and say how many more
+// there are. Its top is the status line grown into tabs (TabStrip), lying
+// exactly over the line. Below: the clock and date, read-only tiles, and the
+// Agents and Notifications boxes.
 //
 // The layer surface never takes keyboard focus, so Alt chords keep reaching
 // the focused window. It takes the pointer over the shade alone: the input

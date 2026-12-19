@@ -13,8 +13,9 @@
 // `toggle` exist for manual use and as a fallback bind.
 //
 // The shade opens on the screen that has focus when it opens, and stays
-// there until it has closed, so it never jumps screens while it moves. Notifications are marked read as it closes, not as it opens, so
-// the unread tab still says how many there were while you look.
+// there until it has closed, so it never jumps screens while it moves.
+// Notifications are marked read as it closes, not as it opens, so the unread
+// tab still says how many there were while you look.
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
