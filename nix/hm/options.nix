@@ -1,0 +1,176 @@
+# Every `programs.strata` option, in one file, so the whole surface is visible
+# at once. The other files under nix/hm/ only read these.
+#
+# Takes `self` so the package defaults can point at this flake's own outputs
+# without the consumer applying the overlay.
+{ self }:
+{
+  lib,
+  config,
+  pkgs,
+  ...
+}:
+let
+  system = pkgs.stdenv.hostPlatform.system;
+  ownPackages = self.packages.${system};
+  theme = import ../theme.nix { inherit lib; };
+
+  bindType = lib.types.submodule {
+    options = {
+      key = lib.mkOption {
+        type = lib.types.str;
+        example = "C";
+        description = "Hyprland key name (`C`, `Space`, `Return`, `XF86AudioMute`, ...).";
+      };
+
+      mods = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ config.programs.strata.modifier ];
+        defaultText = lib.literalExpression "[ config.programs.strata.modifier ]";
+        example = [
+          "ALT"
+          "SHIFT"
+        ];
+        description = "Modifiers, as Hyprland spells them (`SUPER`, `ALT`, `CTRL`, `SHIFT`). Empty for none.";
+      };
+
+      lua = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = ''hl.dsp.exec_cmd("strata project open")'';
+        description = "The dispatcher as a Lua expression, for `configType = \"lua\"`.";
+      };
+
+      hyprlang = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "exec, strata project open";
+        description = "The dispatcher and its argument as hyprlang writes them, for the hyprlang format.";
+      };
+    };
+  };
+in
+{
+  options.programs.strata = {
+    enable = lib.mkEnableOption "the strata desktop (daemon, CLI and Quickshell UI)";
+
+    package = lib.mkOption {
+      type = lib.types.package;
+      default = ownPackages.strata;
+      defaultText = lib.literalExpression "strata.packages.\${system}.strata";
+      description = "Package providing `strata-core` (the daemon) and `strata` (the CLI).";
+    };
+
+    shellPackage = lib.mkOption {
+      type = lib.types.package;
+      default = ownPackages.strata-shell;
+      defaultText = lib.literalExpression "strata.packages.\${system}.strata-shell";
+      description = ''
+        The Quickshell configuration. It must accept `themePalette` and `uiScale`
+        through `.override`, which is how {option}`palette` and
+        {option}`ui.scale` reach it.
+      '';
+    };
+
+    quickshellPackage = lib.mkOption {
+      type = lib.types.package;
+      default = pkgs.quickshell;
+      defaultText = lib.literalExpression "pkgs.quickshell";
+      description = "Quickshell build that runs the UI.";
+    };
+
+    palette = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.strMatching "[0-9a-fA-F]{6}");
+      default = theme.defaultPalette;
+      defaultText = lib.literalMD "Catppuccin Mocha";
+      example = lib.literalExpression "config.colorScheme.palette";
+      description = ''
+        base16 palette (`base00` to `base0F`, six hex digits, no `#`) that
+        every strata colour is derived from. A nix-colors
+        `config.colorScheme.palette` can be passed as-is.
+      '';
+    };
+
+    layout = lib.mkOption {
+      type = lib.types.enum [
+        "scrolling"
+        "zones"
+      ];
+      default = "scrolling";
+      description = ''
+        How a project's windows are arranged on this machine.
+
+        - `scrolling`: full-height columns in a horizontal strip
+          (Hyprland's built-in scrolling layout). For small screens.
+        - `zones`: agents, terminal and browser side by side. Until
+          strata-core places windows itself, this is Hyprland's master
+          layout.
+      '';
+    };
+
+    ui.scale = lib.mkOption {
+      type = lib.types.numbers.positive;
+      default = 1.0;
+      example = 1.25;
+      description = ''
+        Scale for strata's own UI (overlay, palette, toasts), on top of the
+        monitor scale. Monitor scaling stays in the Hyprland monitor config.
+      '';
+    };
+
+    hyprland.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = config.wayland.windowManager.hyprland.enable;
+      defaultText = lib.literalExpression "config.wayland.windowManager.hyprland.enable";
+      description = ''
+        Write strata's compositor settings (gaps, borders, layout, border
+        colours) into home-manager's Hyprland config. Works with both
+        `configType = "lua"` and the hyprlang format.
+      '';
+    };
+
+    systemd.autostart = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Start `strata.target` with the graphical session. Turn this off to
+        install strata beside another shell and start it by hand with
+        `systemctl --user start strata.target`.
+      '';
+    };
+
+    modifier = lib.mkOption {
+      type = lib.types.enum [
+        "SUPER"
+        "ALT"
+        "CTRL"
+        "SHIFT"
+      ];
+      default = "SUPER";
+      example = "ALT";
+      description = "Modifier strata's own key bindings use unless a binding says otherwise.";
+    };
+
+    binds = lib.mkOption {
+      type = lib.types.attrsOf bindType;
+      default = { };
+      example = lib.literalExpression ''
+        {
+          comms = {
+            key = "C";
+            lua = '''hl.dsp.workspace.toggle_special("comms")''';
+            hyprlang = "togglespecialworkspace, comms";
+          };
+        }
+      '';
+      description = ''
+        strata's key bindings, keyed by a name of your choosing. Each feature
+        contributes its bindings here, so a host can rebind or drop one by
+        name (`programs.strata.binds.comms.key = "M"`, or `lib.mkForce`
+        the whole attribute set). Written into home-manager's Hyprland config
+        when {option}`hyprland.enable` is on; each binding must provide the
+        dispatcher for the config format in use.
+      '';
+    };
+  };
+}

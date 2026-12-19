@@ -28,6 +28,12 @@ let
           enable = true;
           layout = "zones";
           ui.scale = 1.25;
+          modifier = "ALT";
+          binds.test = {
+            key = "T";
+            lua = ''hl.dsp.exec_cmd("true")'';
+            hyprlang = "exec, true";
+          };
         };
       }
     ];
@@ -45,12 +51,14 @@ let
         ''["layout"] = "master"''
         ''["gaps_out"] = 0''
         ''["active_border"] = "rgba(89b4faff)"''
+        ''hl.bind("ALT + T", (hl.dsp.exec_cmd("true")))''
       ]
     else
       [
         "layout=master"
         "gaps_out=0"
         "col.active_border=rgba(89b4faff)"
+        "bind=ALT, T, exec, true"
       ];
 in
 pkgs.runCommand "strata-hm-${configType}" { } ''
