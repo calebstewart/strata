@@ -12,11 +12,13 @@
 //!   publishes them with `StateHub::set`.
 //! - `hypr`: Hyprland's sockets. `project` consumes its events.
 //! - `project`: projects, their workspaces and terminals.
+//! - `palette`: palette ranking, frecency and app launching.
 //!
 //! The wire protocol is documented in docs/protocol.md.
 
 mod config;
 mod hypr;
+mod palette;
 mod project;
 mod rpc;
 mod spawn;
@@ -120,6 +122,12 @@ async fn run(config: Config) -> Result<(), String> {
     let (signals_tx, signals_rx) = mpsc::channel(256);
     tokio::spawn(hypr::events::run(hypr.locator().clone(), signals_tx));
 
+    let palette = palette::Palette::new(
+        store.clone(),
+        config.terminal.clone(),
+        Arc::new(spawn::ProcessSpawner),
+    );
+
     let projects = project::ProjectService::new(
         config,
         store,
@@ -133,6 +141,7 @@ async fn run(config: Config) -> Result<(), String> {
     let mut registry = Registry::new();
     register_core(&mut registry, hub.clone());
     project::rpc::register(&mut registry, projects);
+    palette::register(&mut registry, palette);
 
     let listener = rpc::server::bind(&socket)
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;

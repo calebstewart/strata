@@ -1,7 +1,8 @@
-// strata's Quickshell entry point: the 3px status line on every screen and
-// the hold-Alt overlay.
+// strata's Quickshell entry point: the 3px status line on every screen,
+// the hold-Alt overlay and the palette.
 import Quickshell
 import QtQuick
+import "palette"
 import "overlay"
 
 ShellRoot {
@@ -9,6 +10,9 @@ ShellRoot {
     // daemon connection and state subscription start with the shell, not
     // whenever some feature first reads it.
     Component.onCompleted: StrataState.connected
+
+    // The palette (#8): one hidden panel, opened over IPC.
+    Palette {}
 
     Variants {
         model: Quickshell.screens
