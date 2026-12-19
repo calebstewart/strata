@@ -52,7 +52,7 @@ Request (daemon → client): only to a client that asked for it, the [agent host
 | -32001 | Not found: the project or window named in the params does not exist. |
 | -32002 | Hyprland is unavailable: not running, or its socket did not answer. |
 | -32003 | Hyprland refused a dispatcher. |
-| -32004 | No agent host is attached, so hosted agents cannot be spawned, prompted, interrupted or stopped. |
+| -32004 | No agent host is attached, so hosted agents cannot be spawned, prompted, interrupted, stopped or (in its first 30 seconds away) handed off. |
 
 Codes -32000 to -32099 are strata's; new ones are added here.
 
@@ -178,6 +178,7 @@ Agents strata runs itself, through the [agent host](#agent-host) ([agents.md](ag
 - **`agent.stop`** `{"id"}`: closes the session (and its Claude Code process), interrupting a turn. The agent stays, with its conversation; the next `agent.prompt` resumes it. Returns `null`.
 - **`agent.discard`** `{"id"}`: throws the agent's work away: stops its session (if open), removes its worktree with whatever is in it and deletes its branch, then forgets the agent. Also takes the id of a forgotten agent whose worktree was kept, and works without a host. Returns `null`; -32001 if strata made no worktree for `id`.
 - **`agent.worktrees`**: the worktrees strata made, oldest first: `[{"agent", "repo", "path", "branch", "base", "createdAt", "orphaned": bool, "missing": bool}]`. `base` is the commit it was made from. A worktree stays when its agent fails, finishes or is forgotten; `orphaned` marks one whose agent was forgotten, which only `agent.discard` removes. `missing`: its directory was removed by hand.
+- **`agent.handOff`** `{"id"}`: hands the session over to a terminal. The session is stopped in the host first, so two processes never drive it; then the agent becomes a terminal agent under the same id (`hosted: false`, `handedOffAt` set), and a terminal (`terminal.command`, as projects start theirs) opens in its worktree running `claude --resume <session>`, then the user's shell. With a project, the project is opened and the terminal placed on its workspace. The `claude` is the daemon config's `claude` (the home-manager module sets it to `programs.strata.agents.host.claude`, the agent host's), else `claude` on `PATH`. Needs the host, except once it has been gone for 30 seconds (its sessions went with it; one it still reports when it comes back is stopped). The agent's pending permission requests and questions are dropped with the session. -32602 while a prompt for it is on its way to the host, or another hand-off of it is under way; `agent.prompt` is refused (-32602) while one is. If the terminal cannot be started, the agent stays hosted, stopped. Returns `{"agent", "cwd", "command": [string]}`.
 
 What hosted agents ask ([agents.md](agents.md#permission-requests)): permission requests and questions, each in the [`agentRequests` part](#parts) until answered. These work without a host attached (an answer is delivered when it comes back).
 
@@ -351,6 +352,7 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
   "startedAt": 1797641853871,
   "ended": false,
   "hosted": false,
+  "handedOffAt": null,
   "worktree": null,
   "branch": null
 }
@@ -369,7 +371,8 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 | `pid` | The agent's process, if known. |
 | `ended` | The process died mid-turn (`state` is `failed`); the entry disappears after 10 minutes. |
 | `hosted` | strata runs this agent itself, through the [agent host](#agent-host); `false` for an agent in a terminal, watched through its hooks. A hosted agent has no `pid`. |
-| `worktree`, `branch` | A hosted agent's git worktree and the branch made for it (`agent.spawn`); `null` otherwise. |
+| `handedOffAt` | When a hosted agent was handed over to a terminal (`agent.handOff`), unix milliseconds; `null` if it never was. Such an agent has `hosted: false` from then on and is watched through its hooks; it is never hosted again. Spend does not use it: a handed-off session's transcript is counted from after its last SDK result. |
+| `worktree`, `branch` | A hosted agent's git worktree and the branch made for it (`agent.spawn`); `null` otherwise (a handed-off agent keeps them). |
 
 **`spend`**: what agents spent this week (since Monday, local time), from hosted agents' SDK results and terminal agents' transcripts ([agents.md](agents.md#spend)). Recomputed as spend arrives and every 10 seconds, so it rolls over to a new week on its own.
 

@@ -430,6 +430,8 @@ use strata_ipc::codes;
 struct FakeHost {
     calls: Mutex<Vec<(String, Value)>>,
     fail: Mutex<Option<RpcError>>,
+    /// Runs as the next call comes in: what happens meanwhile.
+    during: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl FakeHost {
@@ -445,6 +447,9 @@ impl FakeHost {
 impl HostConnection for FakeHost {
     fn call(&self, method: &'static str, params: Value) -> crate::rpc::HandlerFuture {
         self.calls.lock().unwrap().push((method.to_owned(), params));
+        if let Some(during) = self.during.lock().unwrap().take() {
+            during();
+        }
         let result = match self.fail.lock().unwrap().clone() {
             Some(err) => Err(err),
             None => Ok(json!({})),
@@ -1613,4 +1618,383 @@ async fn request_methods() {
         .await
         .unwrap_err();
     assert_eq!(err.code, codes::NOT_FOUND);
+}
+
+/// A terminal a hand-off asked for: project, directory, command.
+type Opened = (Option<i64>, PathBuf, Vec<String>);
+
+/// Opens no terminal: records what it was asked to open, and fails when
+/// told to.
+#[derive(Default)]
+struct FakeTerminals {
+    opened: Mutex<Vec<Opened>>,
+    fail: Mutex<Option<RpcError>>,
+    /// Runs as the terminal opens: what happens meanwhile.
+    during: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl FakeTerminals {
+    fn opened(&self) -> Vec<Opened> {
+        std::mem::take(&mut *self.opened.lock().unwrap())
+    }
+}
+
+impl host::TerminalOpener for FakeTerminals {
+    fn open(
+        &self,
+        project: Option<i64>,
+        cwd: PathBuf,
+        command: Vec<String>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), RpcError>> + Send>> {
+        self.opened.lock().unwrap().push((project, cwd, command));
+        if let Some(during) = self.during.lock().unwrap().take() {
+            during();
+        }
+        let result = match self.fail.lock().unwrap().clone() {
+            Some(err) => Err(err),
+            None => Ok(()),
+        };
+        Box::pin(async move { result })
+    }
+}
+
+fn terminals(service: &AgentService) -> Arc<FakeTerminals> {
+    let terminals = Arc::new(FakeTerminals::default());
+    service.use_terminals(terminals.clone());
+    terminals
+}
+
+#[tokio::test]
+async fn a_hosted_agent_is_handed_off_to_a_terminal() {
+    let f = Fixture::new();
+    let service = f.service();
+    let opened = terminals(&service);
+    service.use_claude("/opt/claude code/claude".into());
+    let (host, generation, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let spawned = service
+        .spawn(repo.clone(), Some("work".into()), None)
+        .await
+        .unwrap();
+    let id = spawned.agent.clone();
+    host.calls();
+
+    // Mid-turn, it is stopped first, then the terminal opens in its
+    // worktree resuming the session.
+    let handed = service.hand_off(&id).await.unwrap();
+    assert_eq!(host.methods(), ["agent.host.stop"]);
+    let command = vec![
+        "/opt/claude code/claude".to_owned(),
+        "--resume".to_owned(),
+        spawned.session.clone(),
+    ];
+    assert_eq!(handed.command, command);
+    assert_eq!(handed.cwd, spawned.worktree);
+    assert_eq!(
+        opened.opened(),
+        [(None, PathBuf::from(&spawned.worktree), command)]
+    );
+    let part = &f.agents()[0];
+    assert_eq!(part["id"], json!(id));
+    assert_eq!(part["hosted"], false);
+    assert_eq!(part["state"], "idle");
+    assert!(part["handedOffAt"].as_i64().is_some());
+    assert_eq!(part["worktree"], json!(spawned.worktree));
+    assert_eq!(part["branch"], "work");
+
+    // Nothing hosted is left to drive: the host's methods refuse it, and a
+    // second hand-off too.
+    for err in [
+        service.hand_off(&id).await.unwrap_err(),
+        service.prompt(&id, "hi".into()).await.unwrap_err(),
+    ] {
+        assert_eq!(err.code, codes::INVALID_PARAMS);
+    }
+    let err = service.host_message(&spawned.session, &sdk_turn()[6], now_ms());
+    assert_eq!(err.unwrap_err().code, codes::INVALID_PARAMS);
+    assert!(host.calls().is_empty());
+
+    // The stopped process's own SessionEnd hook does not end the agent; the
+    // terminal's hooks drive it from then on, under the same id.
+    let payload = |event: &str| {
+        hook(
+            event,
+            json!({"session_id": spawned.session, "cwd": spawned.worktree}),
+        )
+    };
+    let reply = service
+        .ingest("claude-code", &payload("SessionEnd"), Some(1), now_ms())
+        .unwrap();
+    assert_eq!(reply.state, Some(AgentState::Idle));
+    f.process(4242, 7);
+    let now = now_ms() + 10;
+    service
+        .ingest("claude-code", &payload("SessionStart"), Some(4242), now)
+        .unwrap();
+    let reply = service
+        .ingest("claude-code", &payload("UserPromptSubmit"), Some(4242), now)
+        .unwrap();
+    assert_eq!(reply.agent.as_deref(), Some(id.as_str()));
+    assert_eq!(reply.state, Some(AgentState::Running));
+    assert_eq!(f.agents()[0]["pid"], 4242);
+
+    // It stays handed off across a restart, and a host that comes back with
+    // the session still open has it stopped: it belongs to no hosted agent.
+    service.host_detach(generation, now_ms());
+    let service = f.service();
+    assert_eq!(f.agents()[0]["hosted"], false);
+    assert!(f.agents()[0]["handedOffAt"].as_i64().is_some());
+    let (_host, _, orphans) = attach(&service, vec![session(&spawned.session, true, None)]);
+    assert_eq!(orphans, [spawned.session.as_str()]);
+    assert_eq!(state_of(&service, &id).0, "running");
+
+    // Its end in the terminal is the end of it.
+    service
+        .ingest("claude-code", &payload("SessionEnd"), Some(4242), now + 1)
+        .unwrap();
+    assert!(service.list().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_terminal_does_not_undo_a_hand_off_the_session_saw() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let spawned = service.spawn(repo, None, None).await.unwrap();
+    let id = spawned.agent.clone();
+    host.calls();
+
+    // The terminal starts, and its session reports, before opening fails
+    // (say, placing its window): the hand-off stands. A handed-off agent
+    // is never hosted again.
+    let opened = terminals(&service);
+    *opened.fail.lock().unwrap() = Some(RpcError::internal("no Hyprland"));
+    let s = service.clone();
+    let payload = hook(
+        "UserPromptSubmit",
+        json!({"session_id": spawned.session, "cwd": spawned.worktree}),
+    );
+    *opened.during.lock().unwrap() = Some(Box::new(move || {
+        s.ingest("claude-code", &payload, None, now_ms() + 1000)
+            .unwrap();
+    }));
+    let err = service.hand_off(&id).await.unwrap_err();
+    assert!(
+        err.message.contains("handed off already"),
+        "{}",
+        err.message
+    );
+    assert_eq!(host.methods(), ["agent.host.stop"]);
+    let part = &f.agents()[0];
+    assert_eq!(part["hosted"], false);
+    assert_ne!(part["handedOffAt"], Value::Null);
+    assert_eq!(part["state"], "running");
+
+    // Nothing hosted is left: no second hand-off, no prompt.
+    let err = service.hand_off(&id).await.unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    assert!(service.prompt(&id, "more".into()).await.is_err());
+    assert!(host.calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_hand_off_needs_the_host_and_a_terminal() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (host, generation, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let spawned = service
+        .spawn(repo.clone(), Some("work".into()), None)
+        .await
+        .unwrap();
+    let id = spawned.agent.clone();
+    service
+        .host_message(&spawned.session, &sdk_turn()[6], now_ms())
+        .unwrap();
+    host.calls();
+
+    // Without a way to open terminals, nothing happens.
+    let err = service.hand_off(&id).await.unwrap_err();
+    assert_eq!(err.code, codes::INTERNAL_ERROR);
+    assert!(host.calls().is_empty());
+
+    // A terminal that cannot open leaves it hosted (stopped), and done as
+    // it was.
+    let opened = terminals(&service);
+    *opened.fail.lock().unwrap() = Some(RpcError::internal("no Hyprland"));
+    let err = service.hand_off(&id).await.unwrap_err();
+    assert!(err.message.contains("no Hyprland"), "{}", err.message);
+    assert_eq!(host.methods(), ["agent.host.stop"]);
+    assert_eq!(opened.opened().len(), 1);
+    let part = &f.agents()[0];
+    assert_eq!(part["hosted"], true);
+    assert_eq!(part["handedOffAt"], Value::Null);
+    assert_eq!(part["state"], "done");
+    *opened.fail.lock().unwrap() = None;
+
+    // A host that just went away may still run the session: wait for it.
+    service.host_detach(generation, now_ms());
+    let err = service.hand_off(&id).await.unwrap_err();
+    assert_eq!(err.code, codes::AGENT_HOST_UNAVAILABLE);
+    assert!(opened.opened().is_empty());
+
+    // One gone for good (since long ago) took its sessions with it.
+    let (_, generation, _) = attach(&service, vec![]);
+    service.host_detach(generation, now_ms() - HOST_GRACE_MS - 1000);
+    let handed = service.hand_off(&id).await.unwrap();
+    assert_eq!(
+        handed.command,
+        ["claude", "--resume", spawned.session.as_str()]
+    );
+    assert_eq!(opened.opened().len(), 1);
+    assert_eq!(f.agents()[0]["hosted"], false);
+
+    // A terminal agent has nothing to hand off.
+    service
+        .ingest("claude-code", &hook("UserPromptSubmit", json!({})), None, 1)
+        .unwrap();
+    let err = service.hand_off("claude-code:s1").await.unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+}
+
+#[tokio::test]
+async fn a_hand_off_leaves_no_request_waiting() {
+    let f = Fixture::new();
+    let service = f.service();
+    let opened = terminals(&service);
+    let (host, generation, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let a = spawn_in(&service, &repo).await;
+    let b = spawn_in(&service, &repo).await;
+    host.calls();
+    let asked = |s: &host::Spawned, tool_use_id: &str| {
+        service
+            .host_request(&s.session, &bash(tool_use_id, "make"), 1)
+            .unwrap()
+            .id
+            .unwrap()
+    };
+    let first = asked(&a, "toolu_a");
+    asked(&b, "toolu_b");
+    assert_eq!(requests_part(&f).len(), 2);
+
+    // With the host there, the stop drops what the agent asked.
+    service.hand_off(&a.agent).await.unwrap();
+    assert_eq!(host.methods(), ["agent.host.stop"]);
+    let part = requests_part(&f);
+    assert_eq!(part.len(), 1);
+    assert_eq!(part[0]["agent"], json!(b.agent));
+
+    // With the host gone for good there is no stop, and the hand-off drops
+    // them itself.
+    service.host_detach(generation, now_ms() - HOST_GRACE_MS - 1000);
+    service.hand_off(&b.agent).await.unwrap();
+    assert_eq!(opened.opened().len(), 2);
+    assert_eq!(requests_part(&f), Vec::<Value>::new());
+    assert!(service.list_requests().is_empty());
+    let count: i64 = service
+        .store
+        .conn()
+        .query_row("SELECT count(*) FROM agent_requests", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+
+    // An answer from a surface that had not caught up changes nothing, and
+    // the host can ask nothing for a handed-off agent.
+    let reply = service
+        .answer_request(answer(first, json!({"decision": "allow"})))
+        .await
+        .unwrap();
+    assert!(!reply.answered);
+    let (host, _, _) = attach(&service, vec![]);
+    for s in [&a, &b] {
+        let err = service
+            .host_request(&s.session, &bash("toolu_c", "make"), 2)
+            .unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS);
+        let err = service.host_withdraw(&s.session, "toolu_c", 2).unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS);
+    }
+    assert!(requests_part(&f).is_empty());
+    assert!(host.calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_prompt_and_a_hand_off_do_not_cross() {
+    use futures_util::FutureExt;
+
+    let f = Fixture::new();
+    let service = f.service();
+    let opened = terminals(&service);
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let spawned = service.spawn(repo, None, None).await.unwrap();
+    let id = spawned.agent.clone();
+    host.calls();
+
+    // A hand-off while a prompt is on its way to the host is refused: the
+    // prompt could start the session again after the stop.
+    let (s, agent) = (service.clone(), id.clone());
+    let refused = Arc::new(Mutex::new(None));
+    let r = refused.clone();
+    *host.during.lock().unwrap() = Some(Box::new(move || {
+        *r.lock().unwrap() = s.hand_off(&agent).now_or_never().map(|r| r.map(drop));
+    }));
+    service.prompt(&id, "more".into()).await.unwrap();
+    let err = refused.lock().unwrap().take().unwrap().unwrap_err();
+    assert!(
+        err.message.contains("prompt is on its way"),
+        "{}",
+        err.message
+    );
+    assert_eq!(host.methods(), ["agent.host.prompt"]);
+    assert!(opened.opened().is_empty());
+
+    // A prompt between the hand-off's stop and the hand-off itself is
+    // refused: nothing starts the session again.
+    let (s, agent) = (service.clone(), id.clone());
+    let r = refused.clone();
+    *host.during.lock().unwrap() = Some(Box::new(move || {
+        *r.lock().unwrap() = s.prompt(&agent, "late".into()).now_or_never();
+    }));
+    service.hand_off(&id).await.unwrap();
+    let err = refused.lock().unwrap().take().unwrap().unwrap_err();
+    assert!(err.message.contains("being handed off"), "{}", err.message);
+    assert_eq!(host.methods(), ["agent.host.stop"]);
+    assert_eq!(f.agents()[0]["hosted"], false);
+}
+
+#[tokio::test]
+async fn a_hand_off_waits_for_the_spawn() {
+    use futures_util::FutureExt;
+
+    let f = Fixture::new();
+    let service = f.service();
+    let opened = terminals(&service);
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+
+    // The agent is listed before its session starts in the host: a hand-off
+    // then would find nothing to stop, and the host would start it after.
+    let s = service.clone();
+    let refused = Arc::new(Mutex::new(None));
+    let r = refused.clone();
+    *host.during.lock().unwrap() = Some(Box::new(move || {
+        let id = s.lock().agents.keys().next().cloned().unwrap();
+        *r.lock().unwrap() = s.hand_off(&id).now_or_never().map(|r| r.map(drop));
+    }));
+    let spawned = service.spawn(repo, Some("go".into()), None).await.unwrap();
+    let err = refused.lock().unwrap().take().unwrap().unwrap_err();
+    assert!(
+        err.message.contains("prompt is on its way"),
+        "{}",
+        err.message
+    );
+    assert_eq!(host.methods(), ["agent.host.spawn"]);
+    assert!(opened.opened().is_empty());
+
+    // Once it has started, the hand-off goes ahead.
+    service.hand_off(&spawned.agent).await.unwrap();
+    assert_eq!(opened.opened().len(), 1);
 }

@@ -265,21 +265,35 @@ pub fn is_allowed(argv0: &str, allow: &[String]) -> bool {
 /// shell, and when the program exits the user lands in their shell, in the
 /// same directory, as if they had typed the command.
 pub fn launch_argv(config: &TerminalConfig, cwd: &Path, command: Option<&[String]>) -> Vec<String> {
+    match command.filter(|c| !c.is_empty() && is_allowed(&c[0], &config.restore_commands)) {
+        // Sanitised again: rows written by an older strata, or edited by
+        // hand, get the same guarantees as freshly saved ones.
+        Some(command) => run_argv(config, cwd, &safe_command(command, cwd), "strata-restore"),
+        None => run_argv(config, cwd, &[], ""),
+    }
+}
+
+/// The full command line that starts a terminal in `cwd` running `command`
+/// as given (strata's own commands, such as a hand-off's `claude --resume`,
+/// not saved ones: those go through [`launch_argv`]), then the user's shell.
+pub fn command_argv(config: &TerminalConfig, cwd: &Path, command: &[String]) -> Vec<String> {
+    run_argv(config, cwd, command, "strata-command")
+}
+
+/// The terminal in `cwd`, running `command` through
+/// `sh -c '"$@"; exec "$SHELL"'` (`name` is its `$0`) if there is one.
+fn run_argv(config: &TerminalConfig, cwd: &Path, command: &[String], name: &str) -> Vec<String> {
     let mut argv: Vec<String> = config.launcher.clone();
     argv.extend(config.command.iter().cloned());
     argv.push("--working-directory".into());
     argv.push(cwd.to_string_lossy().into_owned());
-    if let Some(command) =
-        command.filter(|c| !c.is_empty() && is_allowed(&c[0], &config.restore_commands))
-    {
+    if !command.is_empty() {
         argv.push("-e".into());
         argv.push("sh".into());
         argv.push("-c".into());
         argv.push(r#""$@"; exec "${SHELL:-/bin/sh}""#.into());
-        argv.push("strata-restore".into());
-        // Sanitised again: rows written by an older strata, or edited by
-        // hand, get the same guarantees as freshly saved ones.
-        argv.extend(safe_command(command, cwd));
+        argv.push(name.into());
+        argv.extend(command.iter().cloned());
     }
     argv
 }

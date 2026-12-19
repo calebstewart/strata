@@ -23,6 +23,9 @@ pub struct Config {
     pub comms: CommsConfig,
     /// The git that makes and removes hosted agents' worktrees.
     pub git: String,
+    /// The Claude Code a hand-off runs in its terminal (`claude --resume`):
+    /// the one the agent host runs, when the home-manager module knows it.
+    pub claude: String,
 }
 
 impl Default for Config {
@@ -35,6 +38,7 @@ impl Default for Config {
             database: None,
             comms: CommsConfig::default(),
             git: "git".into(),
+            claude: "claude".into(),
         }
     }
 }

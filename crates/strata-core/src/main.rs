@@ -144,6 +144,7 @@ async fn run(config: Config) -> Result<(), String> {
         "/proc",
     );
     agents.use_git(config.git.clone());
+    agents.use_claude(config.claude.clone());
     tokio::spawn(agents.clone().run());
     notifications.set_activator(attention::comms::Comms::new(
         config.comms.classes.clone(),
@@ -159,6 +160,7 @@ async fn run(config: Config) -> Result<(), String> {
         project::terminal::ProcFs::default(),
     );
     tokio::spawn(projects.clone().run(signals_rx));
+    agents.use_terminals(Arc::new(HandOffTerminals(projects.clone())));
 
     // Agents that need the user go through the attention router; a click
     // on one opens its project.
@@ -257,4 +259,19 @@ fn register_core(registry: &mut Registry, hub: Arc<StateHub>) {
         let hub = hub.clone();
         async move { Ok::<_, RpcError>(hub.snapshot().to_json(p.parts.as_deref())) }
     });
+}
+
+/// Opens a hand-off's terminal the way projects open theirs.
+struct HandOffTerminals(Arc<project::ProjectService>);
+
+impl agents::host::TerminalOpener for HandOffTerminals {
+    fn open(
+        &self,
+        project: Option<i64>,
+        cwd: PathBuf,
+        command: Vec<String>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), RpcError>> + Send>> {
+        let projects = self.0.clone();
+        Box::pin(async move { projects.open_terminal(project, &cwd, &command).await })
+    }
 }

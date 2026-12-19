@@ -181,6 +181,18 @@ PanelWindow {
                 window: w
             });
         }
+        // Hosted agents can be handed over to a terminal (agent.handOff).
+        for (const a of (StrataState.parts.agents ?? []).filter(a => a.hosted)) {
+            out.push({
+                kind: "action",
+                key: "hand-off:" + a.id,
+                glyph: "›",
+                label: "Hand off " + a.name + " to a terminal",
+                extra: [a.projectName, a.detail, "claude resume agent"].filter(s => s).join(" "),
+                hint: "agent.handOff",
+                handOff: a
+            });
+        }
         for (const a of Actions.power) {
             out.push({
                 kind: "action",
@@ -303,6 +315,9 @@ PanelWindow {
                 cwd: app.workingDirectory || undefined,
                 terminal: app.runInTerminal
             }, err => err ? fail("Cannot launch " + app.name + ": " + err.message) : done(entry));
+        } else if (entry.handOff) {
+            // The palette closes when it is done: the terminal takes focus.
+            StrataState.call("agent.handOff", { id: entry.handOff.id }, err => err ? fail(err.message) : close());
         } else if (entry.window) {
             StrataState.call("window.focus", { address: entry.window.address }, err => err ? fail(err.message) : done(entry));
         } else if (entry.project) {

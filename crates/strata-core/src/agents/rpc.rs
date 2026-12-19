@@ -1,8 +1,9 @@
 //! The `agent.*` methods: what hooks call (`agent.event`), what clients
 //! call (`agent.list`, `agent.forget`, `agent.spend`, and `agent.spawn`,
-//! `agent.prompt`, `agent.interrupt`, `agent.stop`, `agent.discard` and
-//! `agent.worktrees` for hosted agents, `agent.request.*` and `agent.rule.*`
-//! for what they ask), and what the agent host calls (`agent.host.*`).
+//! `agent.prompt`, `agent.interrupt`, `agent.stop`, `agent.discard`,
+//! `agent.worktrees` and `agent.handOff` for hosted agents, `agent.request.*`
+//! and `agent.rule.*` for what they ask), and what the agent host calls
+//! (`agent.host.*`).
 
 use std::sync::Arc;
 
@@ -188,6 +189,11 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     registry.register("agent.discard", move |p: IdParams| {
         let s = s.clone();
         async move { s.discard(&p.id).await }
+    });
+    let s = service.clone();
+    registry.register("agent.handOff", move |p: IdParams| {
+        let s = s.clone();
+        async move { s.hand_off(&p.id).await }
     });
     let s = service.clone();
     registry.register("agent.worktrees", move |_: NoParams| {

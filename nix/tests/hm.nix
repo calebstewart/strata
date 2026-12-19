@@ -319,6 +319,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .terminal.restoreCommands == ["nvim"]
     and .comms.classes == ["signal", "vesktop", "equibop", "legcord", "discord"]
     and (.git | endswith("/bin/git"))
+    and (has("claude") | not)
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
 
   # Claude Code reports to strata through a hook on every event the
@@ -358,6 +359,10 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     ''
       grep -qF -- "--claude '/opt/claude code/claude'" ${sidecarWithClaude}/.config/systemd/user/strata-sidecar.service \
         || { echo "strata-sidecar.service does not run agents.host.claude"; exit 1; }
+      # A hand-off resumes the session in a terminal with the same Claude Code.
+      claude_core=$(grep -o -- '--config /nix/store/[^ ]*' ${sidecarWithClaude}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
+      ${pkgs.lib.getExe pkgs.jq} -e '.claude == "/opt/claude code/claude"' "$claude_core" >/dev/null \
+        || { echo "strata-core does not hand off to agents.host.claude:"; cat "$claude_core"; exit 1; }
     ''
   }
 

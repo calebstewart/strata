@@ -154,6 +154,9 @@ pub struct Agent {
     /// from the host alone: hook events for its session are ignored, so no
     /// turn is counted twice.
     pub hosted: bool,
+    /// When strata handed this agent's session over to a terminal (it was
+    /// hosted until then; see `AgentService::hand_off`). Unix milliseconds.
+    pub handed_off_at: Option<i64>,
     /// For a hosted agent: its session is open in the host right now. Not
     /// stored; the host says which sessions it has when it attaches.
     pub loaded: bool,
@@ -176,6 +179,7 @@ impl Agent {
             seen_at: now,
             ended_at: None,
             hosted: false,
+            handed_off_at: None,
             loaded: false,
         }
     }

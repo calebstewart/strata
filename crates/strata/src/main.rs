@@ -136,6 +136,10 @@ enum AgentCommand {
         #[command(subcommand)]
         command: Option<RulesCommand>,
     },
+    /// Hand a hosted agent over to a terminal: stop it, then open a
+    /// terminal in its worktree running `claude --resume <session>`. strata
+    /// watches it through hooks from then on, like any terminal agent.
+    HandOff { id: String },
     /// Run by an agent CLI's hooks: forwards the event JSON on stdin to
     /// strata-core. Never prints, never fails, gives up after a second:
     /// whatever happens to strata, the agent is not disturbed.
@@ -369,6 +373,21 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Agent(AgentCommand::Discard { id }) => {
             call(&mut client, "agent.discard", json!({ "id": id }))?;
+        }
+        Command::Agent(AgentCommand::HandOff { id }) => {
+            let reply = call(&mut client, "agent.handOff", json!({ "id": id }))?;
+            print_or(json_out, &reply, || {
+                let command: Vec<&str> = reply["command"]
+                    .as_array()
+                    .map(|c| c.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                clean(&format!(
+                    "{} continues in a terminal in {}: {}",
+                    reply["agent"].as_str().unwrap_or(&id),
+                    reply["cwd"].as_str().unwrap_or("-"),
+                    command.join(" ")
+                ))
+            });
         }
         Command::Agent(AgentCommand::Worktrees) => {
             let reply = call(&mut client, "agent.worktrees", Value::Null)?;

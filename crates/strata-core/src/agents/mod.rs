@@ -42,7 +42,7 @@ pub mod spend;
 mod store;
 pub mod worktree;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -107,6 +107,10 @@ pub struct AgentInfo {
     /// strata runs this agent itself, through the agent host; otherwise it
     /// runs in a terminal and is only watched.
     pub hosted: bool,
+    /// When strata handed this hosted agent over to a terminal (unix
+    /// milliseconds): it is a terminal agent from then on, watched through
+    /// hooks; `null` if it never was.
+    pub handed_off_at: Option<i64>,
     /// A hosted agent's git worktree, and the branch checked out in it.
     pub worktree: Option<String>,
     pub branch: Option<String>,
@@ -154,6 +158,13 @@ struct Inner {
     /// Hosted agents' permission requests and questions, by id: waiting
     /// for an answer, or answered and not yet received by the host.
     requests: BTreeMap<i64, requests::Request>,
+    /// Hosted agents being handed off: a prompt is refused for them, so
+    /// none reaches the host between the stop and the hand-off.
+    handing_off: HashSet<String>,
+    /// Prompts on their way to the host, by agent: a hand-off is refused
+    /// while one is, since the prompt could start the session again after
+    /// the hand-off stopped it.
+    prompting: HashMap<String, usize>,
 }
 
 pub struct AgentService {
@@ -168,6 +179,11 @@ pub struct AgentService {
     host: Mutex<host::HostSlot>,
     /// The git to run (`git` on `PATH` unless [`AgentService::use_git`]).
     git: OnceLock<String>,
+    /// The Claude Code a hand-off runs in the terminal (`claude` on `PATH`
+    /// unless [`AgentService::use_claude`]).
+    claude: OnceLock<String>,
+    /// What opens a hand-off's terminal (the project service).
+    terminals: OnceLock<Arc<dyn host::TerminalOpener>>,
     /// Held while a worktree is made or removed, so two spawns cannot pick
     /// the same name.
     worktree_lock: tokio::sync::Mutex<()>,
@@ -245,6 +261,8 @@ impl AgentService {
             // attach and say which of them still run.
             host: Mutex::new(host::HostSlot::detached(now_ms())),
             git: OnceLock::new(),
+            claude: OnceLock::new(),
+            terminals: OnceLock::new(),
             worktree_lock: tokio::sync::Mutex::new(()),
         });
         // The part exists from the start, so the shell can tell "no agents"
@@ -458,6 +476,20 @@ impl AgentService {
         }
 
         if obs.activity == Activity::Ended {
+            // A session just handed off to a terminal: the end is the host
+            // closing its own process (its hooks run as it exits), not the
+            // terminal's, which has not said anything yet.
+            if inner
+                .agents
+                .get(&id)
+                .and_then(|a| a.handed_off_at.map(|at| a.seen_at <= at))
+                .unwrap_or(false)
+            {
+                return Ok(EventResult {
+                    agent: Some(id.clone()),
+                    state: inner.agents.get(&id).map(|a| a.state),
+                });
+            }
             // The session's last responses are still to be counted.
             let agent = inner.agents.get(&id).cloned().unwrap_or_else(|| {
                 let mut agent = Agent::new(adapter, &obs.session, now);
@@ -667,6 +699,7 @@ impl AgentService {
             started_at: agent.started_at,
             ended: agent.ended_at.is_some(),
             hosted: agent.hosted,
+            handed_off_at: agent.handed_off_at,
             worktree: inner.worktrees.get(&agent.id).map(|w| w.path.clone()),
             branch: inner.worktrees.get(&agent.id).map(|w| w.branch.clone()),
         }

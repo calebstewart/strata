@@ -13,8 +13,9 @@
 //! A hosted agent's id is `claude-code:<session>`, the same id its hooks
 //! would give it: Claude Code's hooks still run inside hosted sessions (the
 //! user's settings install them), and the service ignores them for a hosted
-//! agent, so no turn is counted twice. A hand-off to a terminal (#67) only
-//! has to clear `hosted` for the hooks to take over the same agent.
+//! agent, so no turn is counted twice. A hand-off to a terminal
+//! ([`AgentService::hand_off`]) stops the session and clears `hosted`, and
+//! the hooks take over the same agent.
 //!
 //! Restarts. Hosted agents are stored like the others, with `hosted` set;
 //! whether a session is open in the host (`loaded`) is not, because the host
@@ -36,7 +37,9 @@
 //! Each hosted agent works in a git worktree of its own ([`super::worktree`]):
 //! `agent.spawn` creates it, `agent.discard` removes it with its branch.
 
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 
@@ -68,6 +71,28 @@ const MAX_PROMPT_LEN: usize = 256 * 1024;
 pub trait HostConnection: Send + Sync {
     /// Sends one request to the host and waits for its answer.
     fn call(&self, method: &'static str, params: Value) -> HandlerFuture;
+}
+
+/// Opens a terminal for a hand-off: a seam so tests open none.
+pub trait TerminalOpener: Send + Sync {
+    /// Opens a terminal in `cwd` running `command`, on `project`'s
+    /// workspace if it has one.
+    fn open(
+        &self,
+        project: Option<i64>,
+        cwd: PathBuf,
+        command: Vec<String>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), RpcError>> + Send>>;
+}
+
+/// What `agent.handOff` returns.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HandedOff {
+    pub agent: String,
+    /// The directory the terminal opened in (the agent's worktree).
+    pub cwd: String,
+    /// What runs in it: `claude --resume <session>`.
+    pub command: Vec<String>,
 }
 
 /// The host on the other end of a socket connection.
@@ -137,6 +162,39 @@ pub struct WorktreeInfo {
     pub orphaned: bool,
     /// Its directory is gone (removed by hand).
     pub missing: bool,
+}
+
+/// What a [`Claim`] holds an agent for.
+enum ClaimKind {
+    Prompt,
+    HandOff,
+}
+
+/// A prompt on its way to the host, or a hand-off under way, for one
+/// agent; released when dropped, however the call returns.
+struct Claim<'a> {
+    service: &'a AgentService,
+    id: String,
+    kind: ClaimKind,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.service.lock();
+        match self.kind {
+            ClaimKind::HandOff => {
+                inner.handing_off.remove(&self.id);
+            }
+            ClaimKind::Prompt => {
+                if let Some(n) = inner.prompting.get_mut(&self.id) {
+                    *n -= 1;
+                    if *n == 0 {
+                        inner.prompting.remove(&self.id);
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn unavailable() -> RpcError {
@@ -549,8 +607,17 @@ impl AgentService {
             base: origin.base,
             created_at: now,
         };
+        // Its session starts in the host below, which a hand-off meanwhile
+        // would find nothing to stop: it waits, as for a prompt.
+        let _claim;
         {
             let mut inner = self.lock();
+            *inner.prompting.entry(id.clone()).or_default() += 1;
+            _claim = Claim {
+                service: self,
+                id: id.clone(),
+                kind: ClaimKind::Prompt,
+            };
             if let Err(err) = worktree::save(&self.store.conn(), &tree) {
                 tracing::warn!("cannot save the worktree {}: {err}", tree.path);
             }
@@ -670,10 +737,24 @@ impl AgentService {
     pub async fn prompt(&self, id: &str, prompt: String) -> Result<(), RpcError> {
         check_prompt(&prompt)?;
         let conn = self.connection()?;
+        let _claim;
         let (session, cwd, loaded) = {
             let mut inner = self.lock();
             let agent = Self::hosted(&mut inner, id)?;
             let found = (agent.session.clone(), agent.cwd.clone(), agent.loaded);
+            // A hand-off under way has stopped the session, or is about to:
+            // a prompt now would start it again.
+            if inner.handing_off.contains(id) {
+                return Err(RpcError::invalid_params(format!(
+                    "{id} is being handed off to a terminal"
+                )));
+            }
+            *inner.prompting.entry(id.to_owned()).or_default() += 1;
+            _claim = Claim {
+                service: self,
+                id: id.to_owned(),
+                kind: ClaimKind::Prompt,
+            };
             let detail = one_line(&prompt, DETAIL_MAX);
             self.apply_locked(
                 &mut inner,
@@ -783,6 +864,148 @@ impl AgentService {
         }
         self.publish(&mut inner);
         Ok(())
+    }
+
+    /// Hands a hosted agent's session over to a terminal: stops it in the
+    /// host, makes it a terminal agent (watched through its hooks from now
+    /// on, under the same id) and opens a terminal in its worktree running
+    /// `claude --resume <session>`.
+    ///
+    /// The session is stopped before anything else, so two processes never
+    /// drive it. That needs the host, unless it has been gone for
+    /// [`HOST_GRACE_MS`]: then its sessions went with it, and one it still
+    /// reports when it comes back is stopped, as it belongs to no hosted
+    /// agent. If the terminal cannot be opened, the agent stays hosted
+    /// (stopped: the next prompt resumes it).
+    ///
+    /// The hand-off is one change to the agent: `hosted` cleared and
+    /// `handed_off_at` set, together. It is one way: nothing makes the agent
+    /// hosted again, and if the terminal fails to open after the session
+    /// has reported through hooks, the hand-off stands.
+    pub async fn hand_off(&self, id: &str) -> Result<HandedOff, RpcError> {
+        let opener = self
+            .terminals
+            .get()
+            .cloned()
+            .ok_or_else(|| RpcError::internal("strata-core cannot open terminals"))?;
+        let _claim;
+        let (session, cwd) = {
+            let mut inner = self.lock();
+            let agent = Self::hosted(&mut inner, id)?;
+            let cwd = agent
+                .cwd
+                .clone()
+                .ok_or_else(|| RpcError::internal(format!("{id} has no directory")))?;
+            let session = agent.session.clone();
+            // A prompt (or the spawn) on its way could start the session
+            // again after the stop below.
+            if inner.prompting.contains_key(id) {
+                return Err(RpcError::invalid_params(format!(
+                    "a prompt is on its way to {id}; hand it off once it is sent"
+                )));
+            }
+            if !inner.handing_off.insert(id.to_owned()) {
+                return Err(RpcError::invalid_params(format!(
+                    "{id} is being handed off already"
+                )));
+            }
+            _claim = Claim {
+                service: self,
+                id: id.to_owned(),
+                kind: ClaimKind::HandOff,
+            };
+            (session, cwd)
+        };
+        match self.connection() {
+            Ok(_) => self.stop(id).await?,
+            Err(err) if !self.host_lost(now_ms()) => return Err(err),
+            Err(_) => {}
+        }
+
+        let now = now_ms();
+        let project = {
+            let mut inner = self.lock();
+            // Gone or handed off meanwhile.
+            if Self::hosted(&mut inner, id)?.state.is_busy() {
+                self.apply_locked(&mut inner, id, &Activity::Interrupted, None, false, now);
+            }
+            let Some(agent) = inner.agents.get_mut(id) else {
+                return Err(RpcError::not_found(format!("no agent {id}")));
+            };
+            agent.hosted = false;
+            agent.loaded = false;
+            agent.handed_off_at = Some(now);
+            agent.seen_at = now;
+            let agent = agent.clone();
+            self.save(&agent);
+            // Nothing it asked may wait on a session the host no longer
+            // runs. The stop dropped its requests, unless the host was gone
+            // (its sessions, and what they asked, went with it).
+            self.drop_requests_locked(&mut inner, id);
+            let project = self.info(&mut inner, &agent).project_id;
+            self.publish(&mut inner);
+            project
+        };
+
+        let command = vec![self.claude(), "--resume".to_owned(), session];
+        let opened = opener
+            .open(project, PathBuf::from(&cwd), command.clone())
+            .await;
+        if let Err(err) = opened {
+            // Undone only if nothing has reported since: a hook after the
+            // flip means a terminal (or the closing hosted process) has
+            // written to the session, and the hand-off stands. A handed-off
+            // agent never becomes hosted again.
+            let mut inner = self.lock();
+            let undone = match inner
+                .agents
+                .get_mut(id)
+                .filter(|a| a.handed_off_at == Some(now) && a.seen_at <= now)
+            {
+                Some(agent) => {
+                    agent.hosted = true;
+                    agent.handed_off_at = None;
+                    let agent = agent.clone();
+                    self.save(&agent);
+                    self.publish(&mut inner);
+                    true
+                }
+                None => false,
+            };
+            let outcome = if undone {
+                "stays hosted, stopped"
+            } else {
+                "is handed off already"
+            };
+            return Err(RpcError::new(
+                err.code,
+                format!("cannot open a terminal ({}); {id} {outcome}", err.message),
+            ));
+        }
+        tracing::info!("handed {id} off to a terminal in {cwd}");
+        Ok(HandedOff {
+            agent: id.to_owned(),
+            cwd,
+            command,
+        })
+    }
+
+    /// Opens hand-offs' terminals with `opener`. Only the first call counts.
+    pub fn use_terminals(&self, opener: Arc<dyn TerminalOpener>) {
+        let _ = self.terminals.set(opener);
+    }
+
+    /// Runs `program` for Claude Code in a hand-off's terminal instead of
+    /// `claude` on `PATH`. Only the first call counts.
+    pub fn use_claude(&self, program: String) {
+        let _ = self.claude.set(program);
+    }
+
+    fn claude(&self) -> String {
+        self.claude
+            .get()
+            .cloned()
+            .unwrap_or_else(|| "claude".into())
     }
 
     /// `agent.forget`: a hosted agent's session is stopped first (if the
