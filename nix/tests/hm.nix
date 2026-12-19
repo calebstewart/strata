@@ -353,6 +353,9 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   shell=$(grep -o '/nix/store/[^ ]*/share/strata/shell' "$units/strata-shell.service" | head -n1)
   grep -q 'property real scale: 1.25' "$shell/Theme.qml" \
     || { echo "Theme.qml lacks the scale"; cat "$shell/Theme.qml"; exit 1; }
+  # The palette's Suspend action runs the module's idle.suspendCommand.
+  grep -qF 'suspendCommand: "systemctl suspend-then-hibernate"' "$shell/ShellConfig.qml" \
+    || { echo "ShellConfig.qml lacks idle.suspendCommand"; cat "$shell/ShellConfig.qml"; exit 1; }
   test ! -e "$shell/lock" \
     || { echo "the main shell config carries the lock screen"; exit 1; }
 

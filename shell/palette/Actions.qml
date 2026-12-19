@@ -11,8 +11,12 @@ pragma Singleton
 // `confirm` marks the actions that cannot be taken back, or that destroy
 // unsaved work: the palette makes the user press Enter a second time.
 // Locking and suspending are harmless to repeat, so they run at once.
+//
+// Suspend runs programs.strata.idle.suspendCommand (ShellConfig), the same
+// command the idle timeout uses.
 
 import Quickshell
+import ".."
 
 Singleton {
     readonly property var power: [
@@ -29,9 +33,10 @@ Singleton {
             key: "suspend",
             label: "Suspend",
             extra: "sleep",
-            hint: "systemctl suspend",
+            hint: ShellConfig.suspendCommand,
             confirm: false,
-            command: ["systemctl", "suspend"]
+            // A command line from the module option, so it goes through sh.
+            command: ["sh", "-c", ShellConfig.suspendCommand]
         },
         {
             key: "reboot",
