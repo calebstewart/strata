@@ -130,6 +130,45 @@ fn routing_rules() {
     assert_eq!(route(&timed, &free), toast(None));
 }
 
+#[tokio::test]
+async fn oversized_fields_are_cut_down() {
+    let mut f = Fixture::new();
+    let mut n = with_actions(
+        app(&"s".repeat(SUMMARY_MAX + 10), Urgency::Normal),
+        &["a"; 40],
+    );
+    n.app = "a".repeat(APP_MAX * 4);
+    // A multi-byte character across the limit is dropped whole.
+    n.body = format!("{}\u{e9}{}", "b".repeat(BODY_MAX - 1), "b".repeat(1000));
+    n.actions[0].label = "l".repeat(FIELD_MAX * 2);
+    f.notify(n);
+
+    let (_, toast) = f.event().unwrap();
+    assert_eq!(toast["app"].as_str().unwrap().len(), APP_MAX);
+    assert_eq!(toast["summary"].as_str().unwrap().len(), SUMMARY_MAX);
+    assert_eq!(toast["body"].as_str().unwrap().len(), BODY_MAX - 1);
+    assert_eq!(toast["actions"].as_array().unwrap().len(), ACTIONS_MAX);
+    assert_eq!(
+        toast["actions"][0]["label"].as_str().unwrap().len(),
+        FIELD_MAX
+    );
+    let row = &f.part()["history"][0];
+    assert_eq!(row["body"].as_str().unwrap().len(), BODY_MAX - 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_timer_of_a_hidden_toast_is_stopped() {
+    let f = Fixture::new();
+    let mut n = app("long", Urgency::Normal);
+    n.timeout = Timeout::Ms(u32::MAX);
+    let id = f.notify(n);
+    let timer = f.router.lock().toasts[&id].1.clone().unwrap();
+    assert!(!timer.is_finished());
+    f.router.dismiss(id).unwrap();
+    tokio::task::yield_now().await;
+    assert!(timer.is_finished());
+}
+
 #[tokio::test(start_paused = true)]
 async fn normal_toasts_expire_into_unread_history() {
     let mut f = Fixture::new();
@@ -499,7 +538,15 @@ async fn a_taken_name_is_left_alone() {
         return;
     };
     let other = connect(&address).await;
-    other.request_name(dbus::NAME).await.unwrap();
+    // The other owner allows replacement, so only a request without
+    // ReplaceExisting leaves it in place: this fails if strata asks to replace.
+    other
+        .request_name_with_flags(
+            dbus::NAME,
+            zbus::fdo::RequestNameFlags::AllowReplacement | zbus::fdo::RequestNameFlags::DoNotQueue,
+        )
+        .await
+        .unwrap();
 
     let f = Fixture::new();
     let builder = zbus::connection::Builder::address(address.as_str()).unwrap();

@@ -238,6 +238,8 @@ The attention router decides what interrupts:
 
 A toast expiring only hides the toast: the notification stays *open* (its actions work from the history) until it is dismissed, an action or reply is sent, its sender closes it, the history is cleared, or more than 64 are open (the oldest closes, reason 1). Transient notifications (the `transient` hint) are never stored: they are toasts or nothing.
 
+Text is plain text, never markup (UIs must render it as such), and bounded: `app` is cut to 256 bytes, `summary` to 1 KiB, `body` to 16 KiB, action keys and labels (at most 16 actions), the desktop entry, icon and reply placeholder to 512 bytes each.
+
 A D-Bus notification's `project` is that of the window its sender runs in: the sender's PID, or one of its ancestors, is a window's PID on a project's workspace (`notify-send` in a project terminal, a build tool, an editor). Others belong to no project. The focused project at arrival is not used: a chat message arriving while you work is not about your work.
 
 Later features add parts here (agents, ...).

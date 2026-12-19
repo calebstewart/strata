@@ -63,6 +63,25 @@ const HISTORY_PUBLISHED: usize = 50;
 /// more than a few alive; this bounds what a chatty one can make us hold.
 pub const OPEN_MAX: usize = 64;
 
+/// Size bounds on what a sender can make us store, publish and draw. Any
+/// session-bus client can call `Notify`, and the session bus allows messages
+/// of up to a gigabyte; anything longer is cut off (at a character boundary)
+/// before it reaches the history or the UI.
+const APP_MAX: usize = 256;
+const SUMMARY_MAX: usize = 1024;
+const BODY_MAX: usize = 16 * 1024;
+/// Action keys and labels, the desktop entry, the icon and the reply
+/// placeholder.
+const FIELD_MAX: usize = 512;
+const ACTIONS_MAX: usize = 16;
+
+fn truncate(s: &mut String, max: usize) {
+    if s.len() > max {
+        let end = s.floor_char_boundary(max);
+        s.truncate(end);
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Urgency {
@@ -203,6 +222,27 @@ impl Incoming {
             ..Self::default()
         }
     }
+
+    /// Cuts every field down to the size bounds above.
+    fn bounded(mut self) -> Self {
+        truncate(&mut self.app, APP_MAX);
+        truncate(&mut self.summary, SUMMARY_MAX);
+        truncate(&mut self.body, BODY_MAX);
+        self.actions.truncate(ACTIONS_MAX);
+        for action in &mut self.actions {
+            truncate(&mut action.key, FIELD_MAX);
+            truncate(&mut action.label, FIELD_MAX);
+        }
+        if let Some(reply) = &mut self.reply {
+            truncate(&mut reply.placeholder, FIELD_MAX);
+            truncate(&mut reply.label, FIELD_MAX);
+        }
+        let optional = [&mut self.desktop_entry, &mut self.icon, &mut self.project];
+        for value in optional.into_iter().flatten() {
+            truncate(value, FIELD_MAX);
+        }
+        self
+    }
 }
 
 /// Why a notification closed, as the freedesktop spec numbers them.
@@ -325,7 +365,9 @@ struct Inner {
     open: BTreeMap<u32, Open>,
     /// Shown toasts, by id, with the generation of their timer: a replaced
     /// toast gets a new one, and the old timer then finds a stale value.
-    toasts: BTreeMap<u32, u64>,
+    /// The timer is aborted when the toast goes, so a flood of notifications
+    /// with long timeouts cannot pile up sleeping tasks.
+    toasts: BTreeMap<u32, (u64, Option<tokio::task::AbortHandle>)>,
     generation: u64,
     next_id: u32,
     server: ServerStatus,
@@ -431,6 +473,7 @@ impl Notifications {
     /// call [`Notifications::withdraw`] when the agent no longer needs the
     /// user.
     pub fn notify(self: &Arc<Self>, n: Incoming, sink: Option<Sink>) -> Result<u32, RpcError> {
+        let n = n.bounded();
         let current = self.current_project();
         let names = self.project_names();
         let id = {
@@ -493,18 +536,21 @@ impl Notifications {
                 Route::Toast { timeout_ms } => {
                     inner.generation += 1;
                     let generation = inner.generation;
-                    inner.toasts.insert(id, generation);
-                    self.hub.emit(
-                        "notifications.toast",
-                        toast_json(id, &inner.open[&id], timeout_ms, &names),
-                    );
-                    if let Some(ms) = timeout_ms {
+                    let timer = timeout_ms.map(|ms| {
                         let this = self.clone();
                         tokio::spawn(async move {
                             tokio::time::sleep(Duration::from_millis(ms.into())).await;
                             this.expire(id, generation);
-                        });
+                        })
+                        .abort_handle()
+                    });
+                    if let Some((_, Some(old))) = inner.toasts.insert(id, (generation, timer)) {
+                        old.abort();
                     }
+                    self.hub.emit(
+                        "notifications.toast",
+                        toast_json(id, &inner.open[&id], timeout_ms, &names),
+                    );
                 }
                 Route::History { .. } => {
                     self.hide_toast(&mut inner, id);
@@ -725,7 +771,7 @@ impl Notifications {
     fn expire(&self, id: u32, generation: u64) {
         {
             let mut inner = self.lock();
-            if inner.toasts.get(&id) != Some(&generation) {
+            if inner.toasts.get(&id).map(|t| t.0) != Some(generation) {
                 return;
             }
             self.hide_toast(&mut inner, id);
@@ -738,7 +784,10 @@ impl Notifications {
     }
 
     fn hide_toast(&self, inner: &mut Inner, id: u32) {
-        if inner.toasts.remove(&id).is_some() {
+        if let Some((_, timer)) = inner.toasts.remove(&id) {
+            if let Some(timer) = timer {
+                timer.abort();
+            }
             self.hub.emit("notifications.closed", json!({ "id": id }));
         }
     }
