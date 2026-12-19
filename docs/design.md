@@ -27,7 +27,7 @@ A from-scratch Hyprland desktop environment for someone who uses two apps, a ter
 
 ## On-screen UI
 
-- **Status line (3px, colour only).** Purple marks the current column, cyan means unread notifications, a pulsing pink means an agent needs you, and grey shows battery.
+- **Status line (3px, colour only).** The accent (blue, `base0D`) marks the current project, cyan (`base0C`) means unread notifications, a pulsing mauve (`base0E`) means an agent needs you, and grey shows battery.
 - **Hold Alt: overlay.** Clock, project list, system status (battery, network, volume, brightness), agent states, agent spend and notification history.
 - **Alt+Space: palette.** Searches projects, terminal windows, tabs, agents and actions together, and replaces rofi.
 - **Alt+A: agent inbox.** Shows pending permission requests (allow, always allow, deny, jump to terminal), plus running, finished and idle agents.
@@ -71,7 +71,7 @@ spawn → running ⇄ needs permission
 | Low urgency, or focus mode | History only |
 | Normal | Toast for 4s, then the cyan segment until read |
 | Critical | Toast stays until dismissed |
-| Agent needs you | Toast with inline `y`/`n`, then the pink pulse until answered |
+| Agent needs you | Toast with inline `y`/`n`, then the mauve pulse until answered |
 
 - Toasts appear top-right over the focused window, never push the layout, and stack up to 3.
 - Notification history appears in the Alt overlay, grouped by app and project.
@@ -132,11 +132,11 @@ Phase 1 works, but it doesn't look like the mockups in [`design.html`](design.ht
 
 | # | Deliverable | Done when |
 |---|---|---|
-| 1 | Design system | `Theme` carries a type scale, spacing steps, radii, sans and mono font options, surface translucency and shadow, and shared animation durations. No QML file hardcodes sizes or fonts. The colour roles agree everywhere (design, `theme.nix`, code comments): position, unread (cyan), agent needs you (pink). The clock and date formats are the same everywhere |
+| 1 | Design system | `Theme` carries a type scale, spacing steps, radii, sans and mono font options, surface translucency and shadow, and shared animation durations. No QML file hardcodes sizes or fonts. The colour roles agree everywhere (design, `theme.nix`, code comments): position, unread (cyan), agent needs you (mauve, `base0E`). The clock and date formats are the same everywhere |
 | 2 | Blur and motion | Hyprland layer rules blur `strata-overlay`, `strata-palette` and `strata-toasts`. Panels and toasts fade or slide in and out using the shared durations |
 | 3 | Overlay redesign (#31) | A shade pulls down from the status line instead of a full-screen dim, on the focused monitor only. The status line's segments become tabs with labels under them: projects show their names (the active one in full, others shortened, all of them on hover), battery shows its level, and the unread and agent segments say what they mean. Agent chips never overflow. Agent spend is shown. Clicking a history entry opens it, and entries can be dismissed |
 | 4 | Per-project colours (#31) | Each project gets the next free colour (see below) when it is first opened, kept across restarts. It is bright when active and dim otherwise, in the status line and the overlay |
-| 5 | Toasts as in the mockup | Rounded corners, shadow, blur. An icon (the notification's image or app icon, otherwise a tinted glyph), coloured by source (agent: pink, critical: red). A hint line. Hovering pauses the timeout. "+N more" when more than three are waiting. Rich-text bodies (`body-markup`) render safely |
+| 5 | Toasts as in the mockup | Rounded corners, shadow, blur. An icon (the notification's image or app icon, otherwise a tinted glyph), coloured by source (agent: mauve, critical: red). A hint line. Hovering pauses the timeout. "+N more" when more than three are waiting. Rich-text bodies (`body-markup`) render safely |
 | 6 | Lock screen as in the mockup | Left-aligned layout: big thin clock and date top-left, the password field (dots and a cursor) on the left at about 40% width, a monospace hint under it. The footer has the count pills on the left, battery and network on the right. Gradient background from the palette. Nothing shifts when the password-required hint appears |
 | 7 | Palette polish | App icons. Opens on the focused monitor. Translucent with shadow and blur. Suspend uses `programs.strata.idle.suspendCommand`. Unused code removed |
 | 8 | Status line fixes | The unread, agent and battery segments never cover a project's slot. One battery helper shared with the overlay, with one set of low-battery thresholds |
@@ -148,7 +148,7 @@ Decisions made at the start of phase 2:
 - **Lock background: a gradient from the palette only.** No screen capture. `ext-session-lock` hides the desktop from the lock client, so a blurred desktop would mean capturing the screen before locking, which puts what was on screen into the lock process.
 - **Overlay shape: a pull-down shade** from the status line, about 60% of the screen height, on the focused monitor only. This is tentative: revisit it once it's in daily use.
 - **Overlay strip: the line becomes tabs.** The 3px status line keeps its thickness and colours when the shade opens, and each segment gets a label in neutral text under it. The active project's segment is thicker and fully opaque. No solid colour blocks: colour stays an accent, as in the rest of the design.
-- **Project colours are assigned in order** from the hues no signal uses (blue, peach, green, flamingo, lavender: `base0D`, `base09`, `base0B`, `base0F`, `base07`), then from lighter and darker variants of them. Cyan (`base0C`, unread), mauve (`base0E`, agent needs you), yellow and red (battery) stay reserved, so a project can never look like an alert. Agents use `base0E` as `theme.nix` does; the design's "pink" means that role.
+- **Project colours are assigned in order** from the hues no signal uses (blue, peach, green, flamingo, lavender: `base0D`, `base09`, `base0B`, `base0F`, `base07`), then from lighter and darker variants of them. Cyan (`base0C`, unread), mauve (`base0E`, agent needs you), yellow and red (battery) stay reserved, so a project can never look like an alert. Agents use `base0E` (mauve), as `theme.nix` does.
 - **Overlay tiles stay read-only** in phase 2. Controls come later.
 - **The `zones` layout** is a separate deliverable after phase 2.
 
