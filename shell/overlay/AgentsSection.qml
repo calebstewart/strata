@@ -29,7 +29,7 @@ Column {
     }
 
     visible: agents.length > 0
-    spacing: 8 * Theme.scale
+    spacing: Theme.spaceS
 
     SectionTitle {
         text: "Agents"
@@ -37,7 +37,7 @@ Column {
 
     Flow {
         width: parent.width
-        spacing: 8 * Theme.scale
+        spacing: Theme.spaceS
 
         Repeater {
             model: root.agents
@@ -45,30 +45,29 @@ Column {
             Rectangle {
                 required property var modelData
 
-                implicitHeight: row.implicitHeight + 14 * Theme.scale
-                implicitWidth: row.implicitWidth + 24 * Theme.scale
-                radius: height / 2
+                implicitHeight: row.implicitHeight + Theme.spaceM
+                implicitWidth: row.implicitWidth + 2 * Theme.spaceM
+                radius: Theme.radiusPill
                 color: Theme.surfaceHigh
 
                 Row {
                     id: row
 
                     anchors.centerIn: parent
-                    spacing: 8 * Theme.scale
+                    spacing: Theme.spaceS
 
                     Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 8 * Theme.scale
+                        width: Theme.dotSize
                         height: width
-                        radius: width / 2
+                        radius: Theme.radiusPill
                         color: root.dotColour(modelData.state)
                     }
                     Text {
                         textFormat: Text.PlainText
                         anchors.verticalCenter: parent.verticalCenter
                         color: Theme.foreground
-                        font.pixelSize: 13 * Theme.scale
-                        font.family: "monospace"
+                        font: Theme.hint
                         text: modelData.name + " · " + (modelData.detail ?? root.stateText(modelData.state))
                     }
                 }

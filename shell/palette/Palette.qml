@@ -312,16 +312,14 @@ PanelWindow {
     Rectangle {
         id: box
 
-        readonly property real s: Theme.scale
-
-        width: Math.min(parent.width * 0.62, 760 * s)
+        width: Math.min(parent.width * 0.62, Theme.paletteWidth)
         height: column.implicitHeight + 2 * border.width
         x: (parent.width - width) / 2
         y: parent.height * 0.09
-        radius: 14 * s
+        radius: Theme.radiusPanel
         color: Theme.surface
         border.color: Theme.surfaceHigh
-        border.width: 1
+        border.width: Theme.hairline
 
         // Swallow clicks so the click-outside area behind does not see them.
         MouseArea {
@@ -337,30 +335,30 @@ PanelWindow {
 
             Item {
                 width: parent.width
-                height: 52 * box.s
+                height: Theme.controlHeight + Theme.spaceS
 
                 Text {
                     id: prompt
                     anchors.left: parent.left
-                    anchors.leftMargin: 18 * box.s
+                    anchors.leftMargin: Theme.spaceL
                     anchors.verticalCenter: parent.verticalCenter
                     text: "›"
                     color: Theme.accent
-                    font.pixelSize: 20 * box.s
+                    font: Theme.withFont(Theme.title, { weight: Font.Normal })
                 }
 
                 TextInput {
                     id: input
 
                     anchors.left: prompt.right
-                    anchors.leftMargin: 10 * box.s
+                    anchors.leftMargin: Theme.spaceS
                     anchors.right: parent.right
-                    anchors.rightMargin: 18 * box.s
+                    anchors.rightMargin: Theme.spaceL
                     anchors.verticalCenter: parent.verticalCenter
                     color: Theme.foreground
                     selectionColor: Theme.accent
                     selectedTextColor: Theme.background
-                    font.pixelSize: 18 * box.s
+                    font: Theme.withFont(Theme.title, { weight: Font.Normal })
                     clip: true
                     focus: true
 
@@ -404,7 +402,7 @@ PanelWindow {
 
             Rectangle {
                 width: parent.width
-                height: 1
+                height: Theme.hairline
                 color: Theme.surfaceHigh
             }
 
@@ -412,9 +410,9 @@ PanelWindow {
                 id: list
 
                 width: parent.width
-                height: Math.min(count, root.maxRows) * 40 * box.s + (count > 0 ? 8 * box.s : 0)
-                topMargin: 4 * box.s
-                bottomMargin: 4 * box.s
+                height: Math.min(count, root.maxRows) * Theme.rowHeight + (count > 0 ? 2 * Theme.spaceXs : 0)
+                topMargin: Theme.spaceXs
+                bottomMargin: Theme.spaceXs
                 clip: true
                 interactive: false
                 model: root.results
@@ -432,57 +430,53 @@ PanelWindow {
                     readonly property bool confirming: index === root.confirming
 
                     width: list.width
-                    height: 40 * box.s
+                    height: Theme.rowHeight
 
                     Rectangle {
                         anchors.fill: parent
-                        anchors.leftMargin: 6 * box.s
-                        anchors.rightMargin: 6 * box.s
-                        radius: 8 * box.s
+                        anchors.leftMargin: Theme.spaceS
+                        anchors.rightMargin: Theme.spaceS
+                        radius: Theme.radiusRow
                         color: row.confirming ? Theme.error : row.selected ? Theme.surfaceHigh : "transparent"
                     }
 
                     Text {
                         id: kind
 
-                        x: 20 * box.s
-                        width: 70 * box.s
+                        x: Theme.spaceL + Theme.spaceXs
+                        width: 2 * Theme.spaceXxl + Theme.spaceS
                         anchors.verticalCenter: parent.verticalCenter
                         text: row.modelData.entry.kind
-                        color: row.confirming ? Theme.background : Theme.subtle
-                        font.family: "monospace"
-                        font.pixelSize: 11 * box.s
-                        font.letterSpacing: 1
-                        font.capitalization: Font.AllUppercase
+                        color: row.confirming ? Theme.background : Theme.text3
+                        font: Theme.eyebrow
                     }
 
                     Text {
                         id: hint
 
                         anchors.right: parent.right
-                        anchors.rightMargin: 20 * box.s
+                        anchors.rightMargin: Theme.spaceL + Theme.spaceXs
                         anchors.verticalCenter: parent.verticalCenter
                         width: Math.min(implicitWidth, row.width * 0.3)
                         elide: Text.ElideRight
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
                         text: row.confirming ? "Enter again to confirm" : (row.modelData.entry.hint || "")
-                        color: row.confirming ? Theme.background : Theme.subtle
-                        font.family: "monospace"
-                        font.pixelSize: 12 * box.s
+                        color: row.confirming ? Theme.background : Theme.text3
+                        font: Theme.hint
                     }
 
                     Text {
                         anchors.left: kind.right
-                        anchors.leftMargin: 12 * box.s
+                        anchors.leftMargin: Theme.spaceM
                         anchors.right: hint.left
-                        anchors.rightMargin: 12 * box.s
+                        anchors.rightMargin: Theme.spaceM
                         anchors.verticalCenter: parent.verticalCenter
                         elide: Text.ElideRight
                         textFormat: Text.StyledText
                         text: root.highlighted(row.modelData.entry.label, row.confirming ? [] : row.modelData.positions)
                         color: row.confirming ? Theme.background : Theme.foreground
-                        font.pixelSize: 15 * box.s
+                        font: Theme.body
                     }
 
                     MouseArea {
@@ -500,13 +494,13 @@ PanelWindow {
             Text {
                 visible: root.status !== "" || (root.results.length === 0 && root.query !== "")
                 width: parent.width
-                height: visible ? 36 * box.s : 0
-                leftPadding: 20 * box.s
+                height: visible ? Theme.rowHeight - Theme.spaceXs : 0
+                leftPadding: Theme.spaceL + Theme.spaceXs
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
                 text: root.status !== "" ? root.status : "No matches"
-                color: root.status !== "" ? Theme.error : Theme.subtle
-                font.pixelSize: 13 * box.s
+                color: root.status !== "" ? Theme.error : Theme.text3
+                font: Theme.body
             }
         }
     }

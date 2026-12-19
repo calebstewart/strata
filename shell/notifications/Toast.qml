@@ -18,7 +18,7 @@ Rectangle {
     // longer knows it (its `closed` event was lost).
     signal stale
 
-    readonly property real pad: 10 * Theme.scale
+    readonly property real pad: Theme.spaceM
     readonly property var actions: toast.actions ?? []
     readonly property bool hasDefault: actions.some(a => a.key === "default")
     readonly property var buttons: actions.filter(a => a.key !== "default")
@@ -55,7 +55,7 @@ Rectangle {
 
     implicitHeight: content.implicitHeight + 2 * pad
     color: Theme.surface
-    border.width: 1
+    border.width: Theme.hairline
     // Critical in the error colour, agents in the attention colour, the
     // rest quiet.
     border.color: toast.urgency === "critical" ? Theme.error : (toast.source === "agent" ? Theme.attention : Theme.surfaceHigh)
@@ -77,7 +77,7 @@ Rectangle {
         x: card.pad
         y: card.pad
         width: card.width - 2 * card.pad
-        spacing: 4 * Theme.scale
+        spacing: Theme.spaceXs
 
         Item {
             width: parent.width
@@ -86,12 +86,12 @@ Rectangle {
             Text {
                 id: appName
 
-                width: parent.width - close.width - 8 * Theme.scale
+                width: parent.width - close.width - Theme.spaceS
                 text: card.toast.app ?? ""
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
-                color: Theme.muted
-                font.pixelSize: 12 * Theme.scale
+                color: Theme.text3
+                font: Theme.label
             }
 
             Text {
@@ -99,14 +99,14 @@ Rectangle {
 
                 anchors.right: parent.right
                 text: "×"
-                color: closeArea.containsMouse ? Theme.foreground : Theme.muted
-                font.pixelSize: 14 * Theme.scale
+                color: closeArea.containsMouse ? Theme.foreground : Theme.text3
+                font: Theme.body
 
                 MouseArea {
                     id: closeArea
 
                     anchors.fill: parent
-                    anchors.margins: -4 * Theme.scale
+                    anchors.margins: -Theme.spaceXs
                     hoverEnabled: true
                     onClicked: card.dismiss()
                 }
@@ -119,8 +119,7 @@ Rectangle {
             textFormat: Text.PlainText
             elide: Text.ElideRight
             color: Theme.foreground
-            font.pixelSize: 14 * Theme.scale
-            font.weight: Font.DemiBold
+            font: Theme.withFont(Theme.body, { weight: Font.DemiBold })
         }
 
         Text {
@@ -131,15 +130,15 @@ Rectangle {
             wrapMode: Text.Wrap
             maximumLineCount: 4
             elide: Text.ElideRight
-            color: Theme.subtle
-            font.pixelSize: 13 * Theme.scale
+            color: Theme.text2
+            font: Theme.body
         }
 
         Flow {
             width: parent.width
             visible: card.buttons.length > 0 || (card.toast.reply && !card.replying)
-            spacing: 6 * Theme.scale
-            topPadding: 4 * Theme.scale
+            spacing: Theme.spaceS
+            topPadding: Theme.spaceXs
 
             Repeater {
                 model: card.buttons
@@ -164,19 +163,19 @@ Rectangle {
 
         Rectangle {
             width: parent.width
-            height: replyInput.implicitHeight + 12 * Theme.scale
+            height: replyInput.implicitHeight + Theme.spaceM
             visible: card.replying
             color: Theme.background
-            border.width: 1
+            border.width: Theme.hairline
             border.color: Theme.accent
 
             TextInput {
                 id: replyInput
 
                 anchors.fill: parent
-                anchors.margins: 6 * Theme.scale
+                anchors.margins: Theme.spaceM / 2
                 color: Theme.foreground
-                font.pixelSize: 13 * Theme.scale
+                font: Theme.body
                 clip: true
                 focus: card.replying
                 onVisibleChanged: if (visible)
@@ -193,7 +192,7 @@ Rectangle {
                     visible: replyInput.text.length === 0
                     text: card.toast.reply?.placeholder || "Reply"
                     textFormat: Text.PlainText
-                    color: Theme.muted
+                    color: Theme.text3
                     font: replyInput.font
                 }
             }

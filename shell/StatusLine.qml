@@ -3,7 +3,8 @@
 // One track, read left to right as colour only:
 //   - accent: where you are, one slot per project, the focused one lit;
 //   - cyan: unread notifications;
-//   - pulsing pink: an agent is blocked on you (needs permission or input);
+//   - pulsing mauve (attention, base0E): an agent is blocked on you (needs
+//     permission or input);
 //   - subtle (warn/error when low): battery, its width the charge left.
 // Every input is optional: a missing `notifications` or `agents` part just
 // means that segment is absent, never an error.
@@ -61,8 +62,8 @@ PanelWindow {
 
         Behavior on x {
             NumberAnimation {
-                duration: 150
-                easing.type: Easing.OutCubic
+                duration: Theme.motionFast
+                easing.type: Theme.motionEasing
             }
         }
     }
@@ -93,12 +94,12 @@ PanelWindow {
 
                 NumberAnimation {
                     to: 0.25
-                    duration: 700
+                    duration: Theme.motionPulse
                     easing.type: Easing.InOutSine
                 }
                 NumberAnimation {
                     to: 1.0
-                    duration: 700
+                    duration: Theme.motionPulse
                     easing.type: Easing.InOutSine
                 }
             }

@@ -37,7 +37,7 @@ PanelWindow {
 
         Behavior on opacity {
             NumberAnimation {
-                duration: 120
+                duration: Theme.motionFast
             }
         }
 
@@ -59,33 +59,32 @@ PanelWindow {
                 id: content
 
                 width: scroll.width
-                spacing: 28 * Theme.scale
+                spacing: Theme.spaceXl
 
                 Row {
                     id: top
 
                     width: parent.width
-                    spacing: 32 * Theme.scale
+                    spacing: Theme.spaceXxl
 
                     // Left: clock, date, projects.
                     Column {
                         width: (top.width - top.spacing) * 0.52
-                        spacing: 6 * Theme.scale
+                        spacing: Theme.spaceS
 
                         Text {
                             color: Theme.foreground
-                            font.pixelSize: 84 * Theme.scale
-                            font.weight: Font.Light
-                            text: Qt.formatTime(root.host.now, "hh:mm")
+                            font: Theme.display
+                            text: Qt.formatTime(root.host.now, Theme.clockFormat)
                         }
                         Text {
-                            color: Theme.subtle
-                            font.pixelSize: 17 * Theme.scale
-                            text: Qt.formatDate(root.host.now, "dddd, d MMMM")
+                            color: Theme.text2
+                            font: Theme.withFont(Theme.title, { weight: Font.Normal })
+                            text: Qt.formatDate(root.host.now, Theme.dateFormat)
                         }
                         Item {
                             width: 1
-                            height: 24 * Theme.scale
+                            height: Theme.spaceXl
                         }
                         ProjectList {
                             width: parent.width
@@ -100,8 +99,8 @@ PanelWindow {
 
                         width: (top.width - top.spacing) * 0.48
                         columns: 2
-                        columnSpacing: 10 * Theme.scale
-                        rowSpacing: 10 * Theme.scale
+                        columnSpacing: Theme.spaceM
+                        rowSpacing: Theme.spaceM
 
                         Tile {
                             width: tiles.tileWidth

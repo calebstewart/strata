@@ -1,6 +1,6 @@
 # Agents
 
-strata tracks coding agents (Claude Code for now) through the hooks their CLIs run, never by reading terminal output. Each agent's state shows in the status line (pink pulse while one needs you) and in the overlay. This is read-only: strata does not answer permission prompts (phase 3 replaces this with agents strata runs itself; see design.md).
+strata tracks coding agents (Claude Code for now) through the hooks their CLIs run, never by reading terminal output. Each agent's state shows in the status line (mauve pulse while one needs you) and in the overlay. This is read-only: strata does not answer permission prompts (phase 3 replaces this with agents strata runs itself; see design.md).
 
 ```
 spawn → idle ⇄ running ⇄ needs_permission
@@ -148,7 +148,7 @@ pub struct Transition {
 }
 ```
 
-Only state changes are sent, not every tool call. The router subscribes in `main.rs` where the service is created (the spot is marked with a comment) and treats `to.is_some_and(AgentState::needs_attention)` as "agent needs you" (toast, then the pink pulse until answered) and a later transition out of it as answered. `agent.project`/`agent.projectId` is what per-project focus mode compares against. Until the router lands, the status line pulses from the `agents` part alone.
+Only state changes are sent, not every tool call. The router subscribes in `main.rs` where the service is created (the spot is marked with a comment) and treats `to.is_some_and(AgentState::needs_attention)` as "agent needs you" (toast, then the mauve pulse until answered) and a later transition out of it as answered. `agent.project`/`agent.projectId` is what per-project focus mode compares against. Until the router lands, the status line pulses from the `agents` part alone.
 
 ## Phase 3 and later
 

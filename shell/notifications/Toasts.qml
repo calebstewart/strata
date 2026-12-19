@@ -163,8 +163,8 @@ PanelWindow {
         right: true
     }
     margins {
-        top: Theme.statusLineHeight + 8 * Theme.scale
-        right: 8 * Theme.scale
+        top: Theme.statusLineHeight + Theme.spaceS
+        right: Theme.spaceS
     }
 
     // Over windows, never moving them.
@@ -174,14 +174,14 @@ PanelWindow {
     WlrLayershell.keyboardFocus: replyingId >= 0 ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     color: "transparent"
-    implicitWidth: 360 * Theme.scale
+    implicitWidth: Theme.toastWidth
     implicitHeight: Math.max(1, stack.implicitHeight)
 
     Column {
         id: stack
 
         width: parent.width
-        spacing: 8 * Theme.scale
+        spacing: Theme.spaceS
 
         Repeater {
             model: toasts

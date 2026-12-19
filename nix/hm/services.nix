@@ -10,11 +10,13 @@ let
   cfg = config.programs.strata;
   theme = import ../theme.nix { inherit lib; };
 
-  # The shell config with this home's palette and scale baked into Theme.qml.
+  # The shell config with this home's palette, scale and fonts baked into
+  # Theme.qml.
   shellConfig = "${
     cfg.shellPackage.override {
       themePalette = cfg.palette;
       uiScale = cfg.ui.scale;
+      uiFonts = lib.mapAttrs (_: font: font.family) cfg.fonts;
     }
   }/share/strata/shell";
 
@@ -89,7 +91,16 @@ in
         }
       ];
 
-      home.packages = [ cfg.package ];
+      # The UI's fonts, where fontconfig finds them for the shell and the
+      # lock screen.
+      home.packages = [
+        cfg.package
+      ]
+      ++ lib.filter (p: p != null) [
+        cfg.fonts.sans.package
+        cfg.fonts.mono.package
+      ];
+      fonts.fontconfig.enable = lib.mkDefault true;
 
       programs.strata.binds.overlay = {
         key = lib.mkDefault holdKey;
@@ -105,6 +116,7 @@ in
       xdg.configFile."strata/theme.json".text = theme.mkThemeJson {
         inherit (cfg) palette;
         inherit (cfg.ui) scale;
+        fonts = lib.mapAttrs (_: font: font.family) cfg.fonts;
       };
 
       systemd.user.targets.strata = {

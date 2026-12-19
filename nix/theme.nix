@@ -1,10 +1,14 @@
-# strata's colour roles, derived from a base16 palette.
+# strata's design system: colour roles derived from a base16 palette, plus
+# the design tokens (type, spacing, radii, surfaces, motion, formats).
 #
 # Every strata surface (Quickshell, Hyprland, the daemon) draws from these
 # roles rather than from base16 slots directly, so the meaning of a colour
 # lives in one place. The accents follow the design: blue (base0D) is the
-# accent, cyan (base0C) means unread notifications, purple (base0E) means an
+# accent, cyan (base0C) means unread notifications, mauve (base0E) means an
 # agent needs you.
+#
+# QML reads all of it through the generated Theme singleton (mkThemeQml),
+# which documents the token names.
 #
 # Pure: takes a nixpkgs `lib`, returns functions. Colours are six hex digits
 # with no "#", as in a base16 (nix-colors) palette.
@@ -36,6 +40,29 @@ rec {
 
   missingSlots = palette: lib.filter (slot: !(palette ? ${slot})) slots;
 
+  # `fg` and `bg` mixed, `num/den` of the way from `bg` to `fg`, channel by
+  # channel. Works for light palettes too (fg darker than bg).
+  mix =
+    num: den: fg: bg:
+    let
+      channel =
+        i:
+        let
+          f = lib.fromHexString (builtins.substring (2 * i) 2 fg);
+          b = lib.fromHexString (builtins.substring (2 * i) 2 bg);
+          d = (f - b) * num * 2;
+          # Rounded to the nearest integer, halves away from zero.
+          v = b + (d + (if d < 0 then -den else den)) / (2 * den);
+          hex = lib.toLower (lib.toHexString v);
+        in
+        if v < 16 then "0${hex}" else hex;
+    in
+    lib.concatMapStrings channel [
+      0
+      1
+      2
+    ];
+
   roles = palette: {
     background = palette.base00;
     surface = palette.base01;
@@ -43,6 +70,12 @@ rec {
     muted = palette.base03;
     subtle = palette.base04;
     foreground = palette.base05;
+
+    # Secondary and tertiary text: 7/9 and 5/9 of the way from background to
+    # foreground. base04 (`subtle`) is too faint to read as text. With the
+    # default palette these are Catppuccin's own subtext0 and overlay1.
+    text2 = mix 7 9 palette.base05 palette.base00;
+    text3 = mix 5 9 palette.base05 palette.base00;
 
     accent = palette.base0D;
     notify = palette.base0C;
@@ -53,37 +86,291 @@ rec {
     error = palette.base08;
   };
 
+  # The font families the UI is set in. The home-manager module passes its
+  # `programs.strata.fonts.*.family` options here, and installs the fonts.
+  defaultFonts = {
+    sans = "Inter";
+    mono = "JetBrains Mono";
+  };
+
+  # strata's design tokens (docs/mockups/phase2/design-system.html), in
+  # unscaled pixels and milliseconds. mkThemeQml turns them into the Theme
+  # singleton; they are here, not only in QML, so anything else drawing
+  # strata's surfaces (Hyprland's blur in #34, say) reads the same numbers.
+  tokens = {
+    # Type scale. `font` names a defaultFonts family; `tracking` is letter
+    # spacing in em, as CSS writes it.
+    type = {
+      display = {
+        font = "sans";
+        size = 64;
+        weight = 200;
+        tracking = -0.04;
+      };
+      title = {
+        font = "sans";
+        size = 18;
+        weight = 600;
+      };
+      body = {
+        font = "sans";
+        size = 14;
+        weight = 400;
+      };
+      label = {
+        font = "sans";
+        size = 13;
+        weight = 500;
+      };
+      hint = {
+        font = "mono";
+        size = 12;
+        weight = 400;
+      };
+      eyebrow = {
+        font = "mono";
+        size = 11;
+        weight = 600;
+        tracking = 0.12;
+        uppercase = true;
+      };
+    };
+
+    space = {
+      xs = 4;
+      s = 8;
+      m = 12;
+      l = 16;
+      xl = 24;
+      xxl = 32;
+    };
+
+    radius = {
+      chip = 4;
+      row = 8;
+      card = 12;
+      panel = 16;
+    };
+
+    # Component sizes more than one surface shares: a list row, a text field
+    # or control, a status dot, the toast column, the palette box.
+    size = {
+      row = 40;
+      control = 44;
+      dot = 8;
+      toast = 360;
+      palette = 760;
+    };
+
+    # Glass: the surface colour at `opacity`, a border of `subtle` at
+    # `borderOpacity`, a drop shadow, and a compositor blur of `blur`
+    # (Hyprland's blur size; #34 wires it up).
+    glass = {
+      opacity = 0.78;
+      borderOpacity = 0.55;
+      blur = 14;
+      shadow = {
+        opacity = 0.5;
+        radius = 40;
+        offsetY = 16;
+      };
+    };
+
+    # Durations in ms. fast: fades and hover. normal: toasts, the palette.
+    # slow: the overlay shade, eased OutCubic. pulse: one half of the status
+    # line's agent pulse. The lock screen does not animate (only its cursor
+    # blinks).
+    motion = {
+      fast = 120;
+      normal = 220;
+      slow = 300;
+      pulse = 700;
+    };
+
+    # Qt date/time formats: `23:04` and `Friday, 18 December`.
+    formats = {
+      clock = "HH:mm";
+      date = "dddd, d MMMM";
+    };
+  };
+
   # The Theme singleton every QML file imports. Generated rather than read
   # from JSON at runtime: a palette change rebuilds the shell config, and the
   # home-manager switch restarts the unit.
   mkThemeQml =
-    { palette, scale }:
+    {
+      palette,
+      scale,
+      fonts ? defaultFonts,
+    }:
     let
+      t = tokens;
+      str = s: builtins.toJSON s;
+      num = toString;
       colourLines = lib.mapAttrsToList (name: hex: "    readonly property color ${name}: \"#${hex}\"") (
         roles palette
       );
+      weights = {
+        "200" = "Font.ExtraLight";
+        "300" = "Font.Light";
+        "400" = "Font.Normal";
+        "500" = "Font.Medium";
+        "600" = "Font.DemiBold";
+        "700" = "Font.Bold";
+      };
+      fontLine =
+        name: spec:
+        let
+          size = "Math.round(${num spec.size} * scale)";
+          fields = [
+            "family: ${spec.font}"
+            "pixelSize: ${size}"
+            "weight: ${weights.${num spec.weight}}"
+          ]
+          # em, as CSS writes it; Qt's letter spacing is in pixels.
+          ++ lib.optional (spec ? tracking) "letterSpacing: ${num spec.tracking} * ${size}"
+          ++ lib.optional (spec.uppercase or false) "capitalization: Font.AllUppercase";
+        in
+        "    readonly property font ${name}: Qt.font({ ${lib.concatStringsSep ", " fields} })";
+      typeLines = map (name: fontLine name t.type.${name}) [
+        "display"
+        "title"
+        "body"
+        "label"
+        "hint"
+        "eyebrow"
+      ];
+      scaled =
+        prefix: attrs: names:
+        map (n: "    readonly property real ${prefix}${n}: ${num attrs.${lib.toLower n}} * scale") names;
     in
     ''
-      // Generated by strata's nix/theme.nix. Do not edit.
       pragma Singleton
+      // pragma must come before any blank line: Quickshell stops scanning for it there.
+      // Generated by strata's nix/theme.nix. Do not edit.
+
+      // strata's design tokens. Every QML file takes its colours, fonts,
+      // sizes, radii and durations from here, so changing a token changes
+      // it everywhere. Sizes already include `scale` (programs.strata.ui.scale);
+      // QML never multiplies by it itself.
+      //
+      //   Text { font: Theme.title; color: Theme.foreground }
+      //   Text { font: Theme.withFont(Theme.body, { weight: Font.Medium }) }
+      //   Rectangle { radius: Theme.radiusCard; color: Theme.glass }
+      //   Column { spacing: Theme.spaceS }
+      //   NumberAnimation { duration: Theme.motionNormal }
+      //   Text { text: Qt.formatTime(now, Theme.clockFormat) }
 
       import Quickshell
       import QtQuick
 
       Singleton {
+          // Colour roles (nix/theme.nix `roles`): one meaning each. accent is
+          // focus and position, notify (cyan) unread, attention (mauve,
+          // base0E) an agent needs you. text2 and text3 are secondary and
+          // tertiary text; subtle and muted are for lines and fills.
       ${lib.concatStringsSep "\n" colourLines}
 
-          readonly property real scale: ${toString scale}
+          readonly property real scale: ${num scale}
+
+          // Font families, from programs.strata.fonts.
+          readonly property string sans: ${str fonts.sans}
+          readonly property string mono: ${str fonts.mono}
+
+          // Type scale. Complete fonts: assign one whole (`font: Theme.body`).
+          // A QML Text cannot take a font and then change one part of it, so
+          // a variant goes through withFont. Usual colours: body text2, hint
+          // and eyebrow text3, the rest foreground.
+      ${lib.concatStringsSep "\n" typeLines}
+
+          // `base` with some of its properties replaced:
+          // Theme.withFont(Theme.title, { weight: Font.Normal }).
+          function withFont(base: font, changes: var): font {
+              return Qt.font(Object.assign({
+                  family: base.family,
+                  pixelSize: base.pixelSize,
+                  weight: base.weight,
+                  letterSpacing: base.letterSpacing,
+                  capitalization: base.capitalization
+              }, changes));
+          }
+
+          // Spacing steps: 4, 8, 12, 16, 24, 32.
+      ${lib.concatStringsSep "\n" (
+        scaled "space" t.space [
+          "Xs"
+          "S"
+          "M"
+          "L"
+          "Xl"
+          "Xxl"
+        ]
+      )}
+
+          // Corner radii: chip, row, card, panel. radiusPill rounds the ends
+          // fully (Rectangle clamps a radius to half its shorter side).
+      ${lib.concatStringsSep "\n" (
+        scaled "radius" t.radius [
+          "Chip"
+          "Row"
+          "Card"
+          "Panel"
+        ]
+      )}
+          readonly property real radiusPill: 9999
+
+          // Lines: borders and separators, never scaled.
+          readonly property int hairline: 1
+          // The status line, never scaled: it is a 3px line by design.
           readonly property int statusLineHeight: 3
+
+          // Component sizes that more than one surface shares.
+          // A list row (palette results, overlay projects).
+          readonly property real rowHeight: ${num t.size.row} * scale
+          // A text field or a button-height control.
+          readonly property real controlHeight: ${num t.size.control} * scale
+          // A status dot.
+          readonly property real dotSize: ${num t.size.dot} * scale
+          // The toast column and the palette box.
+          readonly property real toastWidth: ${num t.size.toast} * scale
+          readonly property real paletteWidth: ${num t.size.palette} * scale
+
+          // Surfaces. Solid is `surface`. Glass is `surface` at
+          // `glassOpacity` with a `glassBorder` hairline and a drop shadow;
+          // Hyprland blurs what is behind it (blur size ${num t.glass.blur}).
+          readonly property real glassOpacity: ${num t.glass.opacity}
+          readonly property color glass: Qt.alpha(surface, glassOpacity)
+          readonly property color glassBorder: Qt.alpha(subtle, ${num t.glass.borderOpacity})
+          readonly property color shadow: Qt.rgba(0, 0, 0, ${num t.glass.shadow.opacity})
+          readonly property real shadowRadius: ${num t.glass.shadow.radius} * scale
+          readonly property real shadowOffsetY: ${num t.glass.shadow.offsetY} * scale
+
+          // Motion, in ms. Fast: fades and hover. Normal: toasts, the palette.
+          // Slow: the overlay shade, with motionEasing. Pulse: half of the
+          // status line's agent pulse. The lock screen does not animate.
+          readonly property int motionFast: ${num t.motion.fast}
+          readonly property int motionNormal: ${num t.motion.normal}
+          readonly property int motionSlow: ${num t.motion.slow}
+          readonly property int motionPulse: ${num t.motion.pulse}
+          readonly property int motionEasing: Easing.OutCubic
+
+          // The one clock and date format: `23:04`, `Friday, 18 December`.
+          readonly property string clockFormat: ${str t.formats.clock}
+          readonly property string dateFormat: ${str t.formats.date}
       }
     '';
 
-  # The same roles for anything that is not QML (the daemon, scripts).
+  # The same roles for anything that is not QML (the daemon, scripts), with
+  # the fonts and the unscaled tokens.
   mkThemeJson =
-    { palette, scale }:
+    {
+      palette,
+      scale,
+      fonts ? defaultFonts,
+    }:
     builtins.toJSON {
       colours = lib.mapAttrs (_: hex: "#${hex}") (roles palette);
-      inherit scale;
+      inherit scale fonts tokens;
     };
 
   # Alacritty's `colors` table. The ANSI slots follow base16's own terminal

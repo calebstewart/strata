@@ -16,12 +16,12 @@ Column {
         return parts.join(" · ");
     }
 
-    spacing: 6 * Theme.scale
+    spacing: Theme.spaceS
 
     Text {
         visible: StrataState.projects.length === 0
-        color: Theme.subtle
-        font.pixelSize: 13 * Theme.scale
+        color: Theme.text3
+        font: Theme.body
         text: StrataState.connected ? "No projects yet" : "strata-core is not running"
     }
 
@@ -32,30 +32,29 @@ Column {
             required property var modelData
 
             width: root.width
-            implicitHeight: 38 * Theme.scale
-            radius: 8 * Theme.scale
+            implicitHeight: Theme.rowHeight
+            radius: Theme.radiusRow
             color: modelData.active ? Theme.accent : Theme.surfaceHigh
             opacity: modelData.open || modelData.active ? 1 : 0.6
 
             Text {
                 anchors {
                     left: parent.left
-                    leftMargin: 14 * Theme.scale
+                    leftMargin: Theme.spaceL
                     verticalCenter: parent.verticalCenter
                 }
                 color: modelData.active ? Theme.background : Theme.foreground
-                font.pixelSize: 15 * Theme.scale
+                font: Theme.body
                 text: modelData.name
             }
             Text {
                 anchors {
                     right: parent.right
-                    rightMargin: 14 * Theme.scale
+                    rightMargin: Theme.spaceL
                     verticalCenter: parent.verticalCenter
                 }
-                color: modelData.active ? Theme.background : Theme.subtle
-                font.pixelSize: 12 * Theme.scale
-                font.family: "monospace"
+                color: modelData.active ? Theme.background : Theme.text3
+                font: Theme.hint
                 text: root.counts(modelData)
             }
 

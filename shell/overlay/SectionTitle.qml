@@ -3,8 +3,6 @@ import QtQuick
 import ".."
 
 Text {
-    color: Theme.subtle
-    font.pixelSize: 11 * Theme.scale
-    font.letterSpacing: 1.5
-    font.capitalization: Font.AllUppercase
+    color: Theme.text3
+    font: Theme.eyebrow
 }
