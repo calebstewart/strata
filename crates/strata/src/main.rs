@@ -1,19 +1,257 @@
 //! strata: command-line client for strata-core.
 //!
-//! Placeholder: commands such as `strata project open` arrive with the daemon
-//! in #3.
+//! Every command is a thin JSON-RPC call (see docs/protocol.md); the daemon
+//! does the work. `strata call` reaches any method, for scripts and for
+//! methods without a dedicated command yet.
 
-fn main() {
-    match std::env::args().nth(1).as_deref() {
-        Some("--version" | "-V" | "version") => {
-            println!("strata {}", env!("CARGO_PKG_VERSION"));
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+use serde_json::{json, Value};
+use strata_ipc::{Client, ProjectInfo, WindowInfo};
+
+#[derive(Parser)]
+#[command(name = "strata", version, about = "Control the strata desktop")]
+struct Cli {
+    /// Print the daemon's JSON reply instead of a summary.
+    #[arg(long, global = true)]
+    json: bool,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Projects: a repository with its own workspace and terminals.
+    #[command(subcommand)]
+    Project(ProjectCommand),
+    /// Windows strata knows about.
+    #[command(subcommand)]
+    Window(WindowCommand),
+    /// Print the state the UI draws (and follow it with --watch).
+    State {
+        /// Keep printing updates, one JSON object per line.
+        #[arg(long)]
+        watch: bool,
+        /// Only these parts (repeatable).
+        #[arg(long = "part")]
+        parts: Vec<String>,
+    },
+    /// Check that strata-core is running.
+    Ping,
+    /// Call any method: `strata call project.list` or
+    /// `strata call project.open '{"path": "/src/x"}'`.
+    Call {
+        method: String,
+        /// JSON params.
+        params: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ProjectCommand {
+    /// Open a project (creating it on first use) and switch to it. Its
+    /// hidden windows come back and saved terminals are restored.
+    Open {
+        /// A directory in the repository, or an existing project's name.
+        /// Defaults to the current directory.
+        target: Option<String>,
+    },
+    /// List projects, most recently opened first.
+    List,
+    /// Hide a project's windows. Defaults to the focused project.
+    Close { project: Option<String> },
+}
+
+#[derive(Subcommand)]
+enum WindowCommand {
+    /// List windows, with the project each belongs to.
+    List,
+    /// Focus a window by address, showing its project if hidden.
+    Focus { address: String },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("strata: {err}");
+            ExitCode::FAILURE
         }
-        _ => {
-            eprintln!("usage: strata --version");
-            eprintln!(
-                "(no other commands yet; see https://github.com/calebstewart/strata/issues/3)"
-            );
-            std::process::exit(2);
+    }
+}
+
+fn run(cli: Cli) -> Result<(), String> {
+    let mut client = Client::connect_default().map_err(|e| e.to_string())?;
+    let json_out = cli.json;
+
+    match cli.command {
+        Command::Ping => {
+            let reply = call(&mut client, "core.ping", Value::Null)?;
+            print_or(json_out, &reply, || {
+                format!(
+                    "strata-core {} (protocol {})",
+                    reply["version"].as_str().unwrap_or("?"),
+                    reply["protocol"]
+                )
+            });
         }
+        Command::Project(ProjectCommand::Open { target }) => {
+            let reply = call(&mut client, "project.open", open_params(target)?)?;
+            print_or(json_out, &reply, || {
+                let name = reply["project"]["name"].as_str().unwrap_or("?");
+                let shown = reply["shown"].as_u64().unwrap_or(0);
+                let launched = reply["launched"].as_u64().unwrap_or(0);
+                let mut line = format!("opened {name}");
+                if shown > 0 {
+                    line += &format!(", {shown} window(s) shown");
+                }
+                if launched > 0 {
+                    line += &format!(", {launched} terminal(s) started");
+                }
+                line
+            });
+        }
+        Command::Project(ProjectCommand::List) => {
+            let reply = call(&mut client, "project.list", Value::Null)?;
+            let projects: Vec<ProjectInfo> = parse(&reply)?;
+            print_or(json_out, &reply, || {
+                projects
+                    .iter()
+                    .map(|p| {
+                        let state = if p.active {
+                            "active"
+                        } else if p.open {
+                            "open"
+                        } else {
+                            "closed"
+                        };
+                        format!(
+                            "{:<4} {:<20} {:<7} {:>2} win  {}",
+                            p.id, p.name, state, p.windows, p.path
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        }
+        Command::Project(ProjectCommand::Close { project }) => {
+            let params = match project {
+                Some(p) => json!({ "project": p }),
+                None => Value::Null,
+            };
+            let reply = call(&mut client, "project.close", params)?;
+            print_or(json_out, &reply, || {
+                format!("closed {}", reply["name"].as_str().unwrap_or("?"))
+            });
+        }
+        Command::Window(WindowCommand::List) => {
+            let reply = call(&mut client, "window.list", Value::Null)?;
+            let windows: Vec<WindowInfo> = parse(&reply)?;
+            print_or(json_out, &reply, || {
+                windows
+                    .iter()
+                    .map(|w| {
+                        format!(
+                            "{:<16} {:<20} {:<24} {}",
+                            w.address, w.class, w.workspace, w.title
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        }
+        Command::Window(WindowCommand::Focus { address }) => {
+            call(&mut client, "window.focus", json!({ "address": address }))?;
+        }
+        Command::State { watch, parts } => {
+            let params = if parts.is_empty() {
+                Value::Null
+            } else {
+                json!({ "parts": parts })
+            };
+            if !watch {
+                let reply = call(&mut client, "state.get", params)?;
+                println!("{}", pretty(&reply));
+                return Ok(());
+            }
+            let reply = call(&mut client, "state.subscribe", params)?;
+            println!("{reply}");
+            loop {
+                let message = client.read_message().map_err(|e| e.to_string())?;
+                println!("{message}");
+            }
+        }
+        Command::Call { method, params } => {
+            let params = match params {
+                Some(text) => serde_json::from_str(&text)
+                    .map_err(|e| format!("params are not valid JSON: {e}"))?,
+                None => Value::Null,
+            };
+            let reply = call(&mut client, &method, params)?;
+            println!("{}", pretty(&reply));
+        }
+    }
+    Ok(())
+}
+
+fn call(client: &mut Client, method: &str, params: Value) -> Result<Value, String> {
+    client.call(method, params).map_err(|e| e.to_string())
+}
+
+/// A path (anything that exists here, made absolute since the daemon does
+/// not share our working directory) or else a project name.
+fn open_params(target: Option<String>) -> Result<Value, String> {
+    let target = target.unwrap_or_else(|| ".".into());
+    let path = PathBuf::from(&target);
+    if path.exists() {
+        let path = path.canonicalize().map_err(|e| format!("{target}: {e}"))?;
+        Ok(json!({ "path": path }))
+    } else {
+        Ok(json!({ "project": target }))
+    }
+}
+
+fn parse<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, String> {
+    serde_json::from_value(value.clone()).map_err(|e| format!("unexpected reply: {e}"))
+}
+
+fn pretty(value: &Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+}
+
+fn print_or(json_out: bool, reply: &Value, human: impl FnOnce() -> String) {
+    if json_out {
+        println!("{}", pretty(reply));
+    } else {
+        let text = human();
+        if !text.is_empty() {
+            println!("{text}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_takes_paths_or_names() {
+        let dir = std::env::temp_dir();
+        let params = open_params(Some(dir.to_string_lossy().into_owned())).unwrap();
+        assert!(params["path"].as_str().unwrap().starts_with('/'));
+        let params = open_params(Some("no-such-dir-strata-test".into())).unwrap();
+        assert_eq!(params, json!({ "project": "no-such-dir-strata-test" }));
+    }
+
+    #[test]
+    fn cli_parses() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+        let cli = Cli::try_parse_from(["strata", "project", "close", "strata", "--json"]).unwrap();
+        assert!(cli.json);
     }
 }
