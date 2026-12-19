@@ -33,8 +33,13 @@ struct ForgetParams {
 
 pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     let s = service.clone();
+    // Events are applied in the order they are accepted: the state machine
+    // depends on it, and blocking-pool tasks alone could overtake each other.
+    // A tokio mutex queues its waiters first-come, first-served.
+    let order = Arc::new(tokio::sync::Mutex::new(()));
     registry.register("agent.event", move |p: EventParams| {
         let s = s.clone();
+        let order = order.clone();
         async move {
             if !p.payload.is_object() {
                 return Err(RpcError::invalid_params("payload must be an object"));
@@ -42,6 +47,7 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
             // `ingest` reads /proc, walks the file system for the project and
             // writes sqlite, so it runs on the blocking pool, not on a
             // runtime thread (hooks can arrive in bursts).
+            let _turn = order.lock().await;
             let now = now_ms();
             tokio::task::spawn_blocking(move || s.ingest(&p.adapter, &p.payload, p.pid, now))
                 .await

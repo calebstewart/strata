@@ -98,10 +98,13 @@ let
         ''
       else if hyprlangRemoved then
         ''
-          if verify >/dev/null; then
+          if res=$(verify); then
             echo "Hyprland ${pkgs.lib.getVersion hyprland} accepts hyprlang again: drop the warning"
             exit 1
           fi
+          # Rejected by the config parser, not a crash or a missing file.
+          echo "$res" | grep -qF "Config parsing result" \
+            || { echo "Hyprland failed without a config parse result:"; echo "$res"; exit 1; }
           ${if hasHyprlangWarning then "" else ''echo "no warning that Hyprland dropped hyprlang"; exit 1''}
         ''
       else
