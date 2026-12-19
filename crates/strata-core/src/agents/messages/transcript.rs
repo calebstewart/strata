@@ -23,7 +23,7 @@ use serde_json::Value;
 
 use super::super::claude_code::summarize_tool;
 use super::super::spend::transcript::parse_timestamp;
-use super::text::{bounded_value, clean_value, cut_bytes, cut_text};
+use super::text::{bounded_value, clean_value, cut_bytes, cut_input, cut_text};
 use super::{Body, Item, INPUT_MAX_BYTES, OUTPUT_MAX, TEXT_MAX};
 
 /// The most a full tool call (`agent.messages.full`) sends of its output,
@@ -270,7 +270,7 @@ pub fn tool_call(id: Option<&str>, tool: &str, input: &Value) -> Body {
     Body::ToolCall {
         tool_use_id: clean_id(id),
         tool: cut_text(tool, 256).0,
-        summary: cut_text(&summarize_tool(tool, input), 1024).0,
+        summary: cut_input(&summarize_tool(tool, input), 1024).0,
         input: shown,
         truncated,
     }

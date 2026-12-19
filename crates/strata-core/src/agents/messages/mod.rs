@@ -151,8 +151,9 @@ impl Item {
             .iter()
             .map(|q| clean_value(q, usize::MAX, &mut cut))
             .collect();
-        info.summary = text::clean(&info.summary);
-        let clean = |s: &mut Option<String>| *s = s.as_deref().map(text::clean);
+        // Character by character: the command it shows is the one that runs.
+        info.summary = text::clean_input(&info.summary);
+        let clean = |s: &mut Option<String>| *s = s.as_deref().map(text::clean_input);
         clean(&mut info.target);
         clean(&mut info.title);
         clean(&mut info.description);
