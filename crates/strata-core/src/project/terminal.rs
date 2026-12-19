@@ -7,7 +7,9 @@
 //! program running at the prompt, if any: that is the "last command" strata
 //! can restore. It is saved only for programs on the
 //! `terminal.restoreCommands` allowlist, so neither a destructive command
-//! nor a password typed on a command line ends up in the database.
+//! nor a password typed on a command line ends up in the database, and its
+//! arguments are rebuilt by [`safe_command`] (files only, no options), since
+//! an allowlisted program can still run commands through its arguments.
 //!
 //! An Alacritty process that hosts several windows (`alacritty msg
 //! create-window`) has several shells and no way to tell which belongs to
@@ -124,16 +126,13 @@ impl ProcFs {
             if stat.tpgid <= 0 || stat.tpgid == stat.pgrp {
                 return None;
             }
-            let mut argv = self
+            let argv = self
                 .cmdline(stat.tpgid)
                 .filter(|argv| is_allowed(&argv[0], allow))?;
-            // Saved by name, not by the path it ran from: a store path is
-            // usually the *unwrapped* binary (home-manager's nvim runs
-            // `.../neovim-unwrapped/bin/nvim`), which skips the user's
-            // wrapper and is garbage-collected after an update; a relative
-            // path (`./bin/less`) would run whatever sits there at restore.
-            argv[0] = program_name(&argv[0]).to_owned();
-            Some(argv)
+            // Relative file arguments are relative to the program's own
+            // directory, which is usually but not always the shell's.
+            let program_cwd = self.cwd(stat.tpgid).unwrap_or_else(|| cwd.clone());
+            Some(safe_command(&argv, &program_cwd))
         });
         Some(TerminalSnapshot { cwd, command })
     }
@@ -148,6 +147,97 @@ pub fn program_name(argv0: &str) -> &str {
         .unwrap_or(argv0);
     let base = base.strip_prefix('.').unwrap_or(base);
     base.strip_suffix("-wrapped").unwrap_or(base)
+}
+
+/// Which arguments of an allowlisted program may be replayed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArgPolicy {
+    /// Files (and, for editors, directories) that exist.
+    Paths { dirs: bool },
+    /// Manual page names and sections.
+    ManPages,
+    /// The program alone.
+    Nothing,
+}
+
+fn arg_policy(name: &str) -> ArgPolicy {
+    match name {
+        "nvim" | "vim" | "vi" | "hx" => ArgPolicy::Paths { dirs: true },
+        "less" => ArgPolicy::Paths { dirs: false },
+        "man" => ArgPolicy::ManPages,
+        // htop, btop, top, and anything a user adds to the allowlist: no
+        // arguments, since strata cannot know which of them are safe.
+        _ => ArgPolicy::Nothing,
+    }
+}
+
+/// The command to save or restore for an allowlisted `argv`, rebuilt so it
+/// cannot run anything but the program itself:
+///
+/// - argv\[0\] becomes the program's name, looked up on PATH at restore. A
+///   store path is usually the *unwrapped* binary (home-manager's nvim runs
+///   `.../neovim-unwrapped/bin/nvim`), which skips the user's wrapper and is
+///   garbage-collected after an update; a relative path (`./bin/less`)
+///   would run whatever sits there.
+/// - Every option is dropped, since options are how these programs run
+///   commands: `nvim -c '!…'`, `+'…'`, `--cmd`, `-S`, `less '+!…'`,
+///   `man -P …`, `-H`. Their values are not recognised as values; one that
+///   happens to name an existing file is opened as a file, which is
+///   harmless.
+/// - For editors and `less`, the remaining arguments are kept only if they
+///   are existing files (editors: or directories), and are replaced by their
+///   canonical absolute path. An absolute path starts with `/`, so it can
+///   never be read as an option or a `+command`, nor as a URL (netrw).
+/// - For `man`, only names made of letters, digits and `._:+-`, starting
+///   with a letter or digit and without `/`, so none is read as an option
+///   or a file.
+/// - Any other program comes back with no arguments.
+pub fn safe_command(argv: &[String], cwd: &Path) -> Vec<String> {
+    let Some((first, args)) = argv.split_first() else {
+        return Vec::new();
+    };
+    let name = program_name(first);
+    let mut out = vec![name.to_owned()];
+    let policy = arg_policy(name);
+    let mut end_of_options = false;
+    for arg in args {
+        if !end_of_options && arg == "--" {
+            end_of_options = true;
+            continue;
+        }
+        let looks_like_option = arg.starts_with('-') || arg.starts_with('+');
+        match policy {
+            ArgPolicy::Paths { dirs } => {
+                if looks_like_option && !end_of_options {
+                    continue;
+                }
+                let Ok(path) = cwd.join(arg).canonicalize() else {
+                    continue;
+                };
+                let usable = std::fs::metadata(&path)
+                    .map(|m| m.is_file() || (dirs && m.is_dir()))
+                    .unwrap_or(false);
+                if usable && path.is_absolute() {
+                    out.push(path.to_string_lossy().into_owned());
+                }
+            }
+            ArgPolicy::ManPages => {
+                let valid = !looks_like_option
+                    && arg
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_alphanumeric())
+                    && arg
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "._:+-".contains(c));
+                if valid {
+                    out.push(arg.clone());
+                }
+            }
+            ArgPolicy::Nothing => {}
+        }
+    }
+    out
 }
 
 pub fn is_allowed(argv0: &str, allow: &[String]) -> bool {
@@ -175,9 +265,9 @@ pub fn launch_argv(config: &TerminalConfig, cwd: &Path, command: Option<&[String
         argv.push("-c".into());
         argv.push(r#""$@"; exec "${SHELL:-/bin/sh}""#.into());
         argv.push("strata-restore".into());
-        // By name, looked up on PATH, whatever was saved (see `terminal`).
-        argv.push(program_name(&command[0]).to_owned());
-        argv.extend(command[1..].iter().cloned());
+        // Sanitised again: rows written by an older strata, or edited by
+        // hand, get the same guarantees as freshly saved ones.
+        argv.extend(safe_command(command, cwd));
     }
     argv
 }
@@ -191,25 +281,146 @@ mod tests {
         vec!["nvim".into()]
     }
 
+    fn argv(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| a.to_string()).collect()
+    }
+
+    /// A directory with `main.rs`, `src/` and a file literally named like
+    /// an option value, to show such values are only ever opened as files.
+    fn workdir() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("main.rs"), "").unwrap();
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("!touch pwned"), "").unwrap();
+        (dir, root)
+    }
+
+    fn p(root: &Path, rel: &str) -> String {
+        root.join(rel).to_string_lossy().into_owned()
+    }
+
     #[test]
     fn reads_cwd_and_allowed_command() {
         let root = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
+        let (_dir, cwd) = workdir();
         fake_terminal_proc(
             root.path(),
             100,
             101,
-            cwd.path(),
-            Some((102, &["/nix/store/x/bin/.nvim-wrapped", "src/main.rs"])),
+            &cwd,
+            Some((102, &["/nix/store/x/bin/.nvim-wrapped", "main.rs"])),
         );
         let snap = ProcFs::new(root.path()).terminal(100, &allow()).unwrap();
-        assert_eq!(snap.cwd, cwd.path());
+        assert_eq!(snap.cwd, cwd);
         // Saved by name, so a restore runs the user's (wrapped) nvim from
-        // PATH rather than a store path that may be gone by then.
+        // PATH rather than a store path that may be gone by then; the file
+        // as an absolute path.
         assert_eq!(
             snap.command,
-            Some(vec!["nvim".to_owned(), "src/main.rs".to_owned()])
+            Some(vec!["nvim".to_owned(), p(&cwd, "main.rs")])
         );
+    }
+
+    #[test]
+    fn saved_commands_lose_their_options() {
+        let root = tempfile::tempdir().unwrap();
+        let (_dir, cwd) = workdir();
+        fake_terminal_proc(
+            root.path(),
+            100,
+            101,
+            &cwd,
+            Some((
+                102,
+                &["nvim", "-c", "!rm -rf ~", "+!touch pwned", "main.rs"],
+            )),
+        );
+        let snap = ProcFs::new(root.path()).terminal(100, &allow()).unwrap();
+        assert_eq!(
+            snap.command,
+            Some(vec!["nvim".to_owned(), p(&cwd, "main.rs")])
+        );
+    }
+
+    #[test]
+    fn editors_keep_only_existing_paths() {
+        let (_dir, cwd) = workdir();
+        let cases: &[(&[&str], Vec<String>)] = &[
+            // Commands through options, in every spelling.
+            (
+                &["nvim", "-c", "!touch x", "main.rs"],
+                vec![p(&cwd, "main.rs")],
+            ),
+            (&["nvim", "+!touch x", "main.rs"], vec![p(&cwd, "main.rs")]),
+            (&["nvim", "--cmd", "lua os.exit()", "-S", "s.vim"], vec![]),
+            (&["nvim", "-cx", "--remote-send", ":!x<CR>"], vec![]),
+            (&["vim", "-u", "evil.vim", "src"], vec![p(&cwd, "src")]),
+            (
+                &["hx", "--config", "x.toml", "-c", "x", "main.rs:10"],
+                vec![],
+            ),
+            // An option's value that names an existing file is opened as a
+            // file, as an absolute path that cannot be read as a command.
+            (
+                &["nvim", "-c", "!touch pwned"],
+                vec![p(&cwd, "!touch pwned")],
+            ),
+            // After `--` a file may look like an option; it still has to
+            // exist, and comes back absolute.
+            (&["nvim", "--", "+x", "main.rs"], vec![p(&cwd, "main.rs")]),
+            // URLs (netrw) and missing files are dropped.
+            (&["vim", "scp://host//etc/passwd", "missing.rs"], vec![]),
+        ];
+        for (input, expected) in cases {
+            let name = program_name(input[0]).to_owned();
+            let mut want = vec![name];
+            want.extend(expected.iter().cloned());
+            assert_eq!(safe_command(&argv(input), &cwd), want, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn less_and_man_lose_their_command_options() {
+        let (_dir, cwd) = workdir();
+        // less: `+!cmd` runs a shell command; directories are not opened.
+        assert_eq!(
+            safe_command(&argv(&["less", "+!touch x", "-+", "src", "main.rs"]), &cwd),
+            ["less".to_owned(), p(&cwd, "main.rs")]
+        );
+        // man: -P/--pager/-H run programs, a `/` makes a page a file.
+        assert_eq!(
+            safe_command(
+                &argv(&[
+                    "man",
+                    "-P",
+                    "sh -c x",
+                    "--pager=x",
+                    "-Hx",
+                    "./evil.1",
+                    "3",
+                    "printf"
+                ]),
+                &cwd
+            ),
+            ["man", "3", "printf"]
+        );
+        // A value after a dropped option is only ever a page name.
+        assert_eq!(
+            safe_command(&argv(&["man", "-P", "cat", "git-commit"]), &cwd),
+            ["man", "cat", "git-commit"]
+        );
+    }
+
+    #[test]
+    fn other_programs_come_back_bare() {
+        let (_dir, cwd) = workdir();
+        for program in ["htop", "btop", "top", "lazygit"] {
+            assert_eq!(
+                safe_command(&argv(&[program, "-d", "10", "main.rs"]), &cwd),
+                [program]
+            );
+        }
     }
 
     #[test]
@@ -246,38 +457,44 @@ mod tests {
 
     #[test]
     fn launch_argv_quotes_nothing_through_a_shell() {
+        let (_dir, cwd) = workdir();
         let config = TerminalConfig {
             command: vec!["alacritty".into()],
             launcher: vec!["systemd-run".into(), "--user".into(), "--scope".into()],
             restore_commands: allow(),
             ..TerminalConfig::default()
         };
-        let cmd = vec!["nvim".to_owned(), "$(touch pwned)".to_owned()];
-        let argv = launch_argv(&config, Path::new("/src/x"), Some(&cmd));
+        let cwd_str = cwd.to_string_lossy().into_owned();
+        let cmd = argv(&["nvim", "$(touch pwned)", "main.rs"]);
+        let launched = launch_argv(&config, &cwd, Some(&cmd));
         assert_eq!(
-            argv,
+            launched,
             [
                 "systemd-run",
                 "--user",
                 "--scope",
                 "alacritty",
                 "--working-directory",
-                "/src/x",
+                cwd_str.as_str(),
                 "-e",
                 "sh",
                 "-c",
                 r#""$@"; exec "${SHELL:-/bin/sh}""#,
                 "strata-restore",
                 "nvim",
-                "$(touch pwned)",
+                p(&cwd, "main.rs").as_str(),
             ]
         );
-        // A path is never run, only the name it was allowed by.
-        let local = vec!["./tools/nvim".to_owned(), "x".to_owned()];
-        let argv = launch_argv(&config, Path::new("/src/x"), Some(&local));
-        assert_eq!(argv[argv.len() - 2..], ["nvim", "x"]);
+        // A row saved by an older strata (options and all) is sanitised at
+        // restore too, and a path is never run, only the name.
+        let old = argv(&["./tools/nvim", "-c", "!x", "main.rs"]);
+        let launched = launch_argv(&config, &cwd, Some(&old));
+        assert_eq!(
+            launched[launched.len() - 2..],
+            ["nvim".to_owned(), p(&cwd, "main.rs")]
+        );
         // A command dropped from the allowlist since it was saved is not run.
-        let rm = vec!["rm".to_owned(), "-rf".to_owned()];
-        assert_eq!(launch_argv(&config, Path::new("/x"), Some(&rm)).len(), 6);
+        let rm = argv(&["rm", "-rf"]);
+        assert_eq!(launch_argv(&config, &cwd, Some(&rm)).len(), 6);
     }
 }

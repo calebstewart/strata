@@ -63,17 +63,46 @@ let
   binds = lib.mapAttrsToList (name: bind: bind // { inherit name; }) cfg.binds;
   missing = lib.filter (bind: bind.${format} == null) binds;
 
+  luaOptionNames = {
+    release = "release";
+    ignoreMods = "ignore_mods";
+    nonConsuming = "non_consuming";
+  };
+  hyprlangFlagLetters = {
+    release = "r";
+    ignoreMods = "i";
+    nonConsuming = "n";
+  };
+
   luaCombo = bind: lib.concatStringsSep " + " (bind.mods ++ [ bind.key ]);
   luaBind = bind: {
     _args = [
       (luaCombo bind)
       (lib.generators.mkLuaInline bind.lua)
-    ];
+    ]
+    ++ lib.optional (bind.flags != [ ]) (
+      lib.generators.mkLuaInline "{ ${
+        lib.concatMapStringsSep ", " (flag: "${luaOptionNames.${flag}} = true") bind.flags
+      } }"
+    );
   };
   hyprlangBind = bind: "${lib.concatStringsSep " " bind.mods}, ${bind.key}, ${bind.hyprlang}";
 
+  # hyprlang spells flags into the keyword (`bindr`, `bindir`), so binds are
+  # grouped by their flag letters, in a fixed order.
+  hyprlangKeyword =
+    bind:
+    "bind"
+    + lib.concatMapStrings (flag: hyprlangFlagLetters.${flag}) (lib.sort lib.lessThan bind.flags);
+  hyprlangBinds = lib.mapAttrs (_: map hyprlangBind) (lib.groupBy hyprlangKeyword binds);
+
   combos = map (
-    bind: lib.concatStringsSep "+" (lib.sort lib.lessThan bind.mods ++ [ bind.key ])
+    bind:
+    lib.concatStringsSep "+" (
+      lib.sort lib.lessThan bind.mods
+      ++ [ bind.key ]
+      ++ lib.optional (lib.elem "release" bind.flags) "release"
+    )
   ) binds;
   duplicates = lib.unique (lib.filter (combo: lib.count (c: c == combo) combos > 1) combos);
 in
@@ -96,8 +125,8 @@ in
 
     wayland.windowManager.hyprland.settings =
       (if isLua then { config = hyprSettings; } else hyprSettings)
-      // lib.optionalAttrs (binds != [ ] && missing == [ ]) {
-        bind = map (if isLua then luaBind else hyprlangBind) binds;
-      };
+      // lib.optionalAttrs (binds != [ ] && missing == [ ]) (
+        if isLua then { bind = map luaBind binds; } else hyprlangBinds
+      );
   };
 }

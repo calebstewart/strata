@@ -34,6 +34,25 @@ let
         description = "Modifiers, as Hyprland spells them (`SUPER`, `ALT`, `CTRL`, `SHIFT`). Empty for none.";
       };
 
+      flags = lib.mkOption {
+        type = lib.types.listOf (
+          lib.types.enum [
+            "release"
+            "ignoreMods"
+            "nonConsuming"
+          ]
+        );
+        default = [ ];
+        example = [ "release" ];
+        description = ''
+          How the binding fires. `release` triggers on key-up instead of
+          key-down; `ignoreMods` matches whatever modifiers are held;
+          `nonConsuming` lets the key event reach the focused window too. In
+          the Lua config these become bind options, in hyprlang the `r`, `i`
+          and `n` flags on `bind`.
+        '';
+      };
+
       lua = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
         default = null;
@@ -137,12 +156,18 @@ in
           "lazygit"
         ];
         description = ''
-          Programs (by executable name) that are started again, with their
-          arguments, when a project's terminal is restored. A terminal running
-          anything else comes back as a shell in its last working directory.
-          Only list programs that are safe to re-run unattended: viewers and
-          editors, never anything that changes state on its own. Command lines
-          of other programs are never saved.
+          Programs (by executable name) that are started again when a
+          project's terminal is restored. A terminal running anything else
+          comes back as a shell in its last working directory, and command
+          lines of other programs are never saved.
+
+          Arguments are never replayed as typed, since options can run
+          commands (`nvim -c '!…'`, `less '+!…'`, `man -P …`). Options are
+          dropped; editors (`nvim`, `vim`, `vi`, `hx`) and `less` keep the
+          files (editors: and directories) they had open, as absolute paths,
+          if they still exist; `man` keeps plain page names and sections. Any
+          other program listed here restarts with no arguments. Still, only
+          list programs that are safe to start unattended.
         '';
       };
     };

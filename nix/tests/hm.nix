@@ -39,6 +39,13 @@ let
             lua = ''hl.dsp.exec_cmd("true")'';
             hyprlang = "exec, true";
           };
+          # Same combo on key-up: allowed next to `test`, rendered as a release bind.
+          binds.test-release = {
+            key = "T";
+            flags = [ "release" ];
+            lua = ''hl.dsp.exec_cmd("false")'';
+            hyprlang = "exec, false";
+          };
         };
       }
     ];
@@ -69,6 +76,8 @@ let
         ''hl.bind("ALT + T", (hl.dsp.exec_cmd("true")))''
         ''hl.bind("ALT + C", (hl.dsp.workspace.toggle_special("comms")))''
         ''hl.bind("ALT + R", (hl.dsp.workspace.toggle_special("research")))''
+        ''hl.bind("ALT + T", (hl.dsp.exec_cmd("false")), ({ release = true }))''
+        ''hl.bind("Alt_L", (hl.dsp.global("strata:overlay")), ({ ignore_mods = true, non_consuming = true }))''
         ''["workspace"] = "special:comms silent"''
         ''["workspace"] = "special:research silent"''
         ''["class"] = "^strata-research$"''
@@ -83,6 +92,8 @@ let
         "bind=ALT, T, exec, true"
         "bind=ALT, C, togglespecialworkspace, comms"
         "bind=ALT, R, togglespecialworkspace, research"
+        "bindr=ALT, T, exec, false"
+        "bindin=, Alt_L, global, strata:overlay"
         "windowrule=workspace special:comms silent, match:class (?i)^(signal|vesktop|equibop|legcord|discord)$"
         "windowrule=workspace special:research silent, match:class ^strata-research$"
       ];
