@@ -1,0 +1,49 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="size" content="1200x540"><link rel="stylesheet" href="mock.css"><link rel="stylesheet" href="strip.css">
+<style>
+.st { margin-bottom: 26px; }
+.frame { border-radius: 10px; overflow: hidden; border: 1px solid #2a2b3c; background: rgba(24,24,37,.9); font-size: 14px; padding-bottom: 14px; }
+.frame.rest { background: var(--background); padding-bottom: 0; height: 46px; position: relative; }
+.frame.rest .desk { position: absolute; inset: 3px 0 0 0; } .frame.rest .line { height: 3px; }
+.hov .proj.short .lbl { max-width: none; color: var(--text-2); }
+.hov .proj { flex-grow: 1.6; }
+.cursor { position: relative; } .cursor::after { content: "⬉"; position: absolute; left: 36%; top: 16px; font-size: 20px; color: #fff; text-shadow: 0 1px 3px #000; }
+</style></head><body><div class="canvas">
+<div class="st"><div class="tag">At rest: the status line</div>
+<div class="frame rest"><div class="line">
+<i style="flex:2.2 1 0;background:var(--p1)"></i><i style="width:2px"></i><i style="flex:1 1 0;background:var(--p2);opacity:.45"></i><i style="width:2px"></i><i style="flex:1 1 0;background:var(--p3);opacity:.45"></i><i style="flex:.25 1 0"></i><i style="width:96px;background:var(--notify)"></i><i style="width:2px"></i><i style="width:128px;background:var(--attention)"></i><i style="width:2px"></i><i style="width:136px;background:linear-gradient(to left,var(--subtle) 78%,rgba(69,71,90,.5) 78%)"></i></div>
+<div class="desk"><div><b>~/git/strata</b> main ❯</div><div></div></div></div>
+<div class="cap">The same segments as the open shade below, 3px tall, colour only. Each project has its own colour: bright when active, dim otherwise.</div></div>
+
+<div class="st"><div class="tag next">Alt held: the line becomes tabs</div>
+<div class="frame"><div class="tabs">
+<div class="proj on" style="--c:var(--p1)"><span class="lbl">strata<small>2 term · 1 win</small></span></div>
+<div class="proj short" style="--c:var(--p2)"><span class="lbl">stewos</span></div>
+<div class="proj short" style="--c:var(--p3)"><span class="lbl">claude-code.nvim</span></div>
+<div class="gap"></div>
+<div class="fixed" style="--c:var(--notify)"><span class="lbl">3 unread</span></div>
+<div class="fixed agent" style="--c:var(--attention)"><span class="lbl">refactor-hooks needs you</span></div>
+<div class="fixed bat" style="--c:var(--subtle);--charge:78%"><span class="lbl">78% · 5h 10m</span></div>
+</div></div>
+<div class="cap">Each segment keeps its position and colour, with a neutral label under it. The active project shows its full name and window counts; others are shortened.</div></div>
+
+<div class="st"><div class="tag next">Hovering the strip: every name expands</div>
+<div class="frame cursor"><div class="tabs hov">
+<div class="proj on" style="--c:var(--p1)"><span class="lbl">strata<small>2 term · 1 win</small></span></div>
+<div class="proj short" style="--c:var(--p2)"><span class="lbl">stewos<small>1 term</small></span></div>
+<div class="proj short" style="--c:var(--p3)"><span class="lbl">claude-code.nvim<small>idle</small></span></div>
+<div class="gap"></div>
+<div class="fixed" style="--c:var(--notify)"><span class="lbl">3 unread</span></div>
+<div class="fixed agent" style="--c:var(--attention)"><span class="lbl">refactor-hooks needs you</span></div>
+<div class="fixed bat" style="--c:var(--subtle);--charge:78%"><span class="lbl">78% · 5h 10m</span></div>
+</div></div></div>
+
+<div class="st"><div class="tag next">Low battery, nothing unread</div>
+<div class="frame"><div class="tabs">
+<div class="proj short" style="--c:var(--p1)"><span class="lbl">strata</span></div>
+<div class="proj on" style="--c:var(--p2)"><span class="lbl">stewos<small>1 term</small></span></div>
+<div class="proj short" style="--c:var(--p3)"><span class="lbl">claude-code.nvim</span></div>
+<div class="gap"></div>
+<div class="fixed bat" style="--c:var(--error);--charge:8%;color:var(--error)"><span class="lbl">8% · 14 min left</span></div>
+</div></div>
+<div class="cap">Absent segments take no space. The battery label takes the segment's warning colour.</div></div>
+</div></body></html>

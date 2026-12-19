@@ -1,0 +1,42 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="size" content="1200x470"><link rel="stylesheet" href="mock.css">
+<style>
+.zl { position: relative; height: 10px; background: var(--surface); display: flex; border-radius: 3px; overflow: hidden; }
+.zl i { display: block; height: 100%; }
+.slots { display: flex; font: 11px var(--mono); color: var(--text-3); margin-top: 6px; }
+.slots span { flex: 1; text-align: center; border-left: 1px dashed #3a3b50; }
+.slots span:first-child { border-left: 0; }
+.row { margin-bottom: 28px; }
+.over { position: absolute; top: 0; height: 100%; border: 2px solid var(--error); border-radius: 3px; }
+.sw { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 8px; }
+.sw h4 { margin: 0 0 10px; font: 600 12px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--text-2); }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; background: var(--surface); font-size: 13px; }
+.chip i { width: 26px; height: 6px; border-radius: 2px; display: block; }
+.chip small { font: 11px var(--mono); color: var(--text-3); }
+.panel { background: var(--surface); border: 1px solid #2a2b3c; border-radius: 10px; padding: 16px; }
+.panel .chip { background: var(--background); }
+</style></head><body><div class="canvas">
+<div class="row"><div class="tag">Now (drawn 3× thicker)</div>
+<div class="zl"><i style="width:33.33%;background:var(--accent)"></i><i style="flex:1"></i><i style="width:10%;background:var(--notify)"></i><i style="width:10%;background:var(--attention)"></i><i style="width:10%;background:linear-gradient(to left,var(--subtle) 78%,rgba(69,71,90,.5) 78%)"></i><span class="over" style="left:70%;width:30%"></span></div>
+<div class="slots"><span>strata (active)</span><span>stewos</span><span>claude-code.nvim</span></div>
+<div class="cap">Only the active project is drawn, all in one accent colour. The unread, agent and battery segments sit on top of the last project's slot (outlined in red): when it's active, its colour is hidden.</div></div>
+<div class="row"><div class="tag next">Phase 2 (drawn 3× thicker)</div>
+<div class="zl" style="gap:2px"><i style="flex:1;background:var(--p1)"></i><i style="flex:1;background:var(--p2);opacity:.4"></i><i style="flex:1;background:var(--p3);opacity:.4"></i><i style="width:4%"></i><i style="width:8%;background:var(--notify)"></i><i style="width:8%;background:var(--attention)"></i><i style="width:8%;background:linear-gradient(to left,var(--subtle) 78%,rgba(69,71,90,.5) 78%)"></i></div>
+<div class="slots" style="width:72%"><span>strata (active)</span><span>stewos</span><span>claude-code.nvim</span></div>
+<div class="cap">Every project is drawn in its own colour, bright when active and dimmed otherwise. Project slots share the width left after the status segments, so nothing overlaps. One battery helper and one set of thresholds, shared with the overlay.</div></div>
+<div class="sw">
+<div class="panel"><h4>Project colours, in the order they're assigned</h4><div class="chips">
+<div class="chip"><i style="background:var(--p1)"></i>blue <small>base0D</small></div>
+<div class="chip"><i style="background:var(--p2)"></i>peach <small>base09</small></div>
+<div class="chip"><i style="background:var(--p3)"></i>green <small>base0B</small></div>
+<div class="chip"><i style="background:var(--p4)"></i>flamingo <small>base0F</small></div>
+<div class="chip"><i style="background:var(--p5)"></i>lavender <small>base07</small></div>
+<div class="chip"><i style="background:#5d8de0"></i><i style="background:#d9895b"></i><i style="background:#7fc07a"></i>… then darker / lighter variants</div>
+</div></div>
+<div class="panel"><h4>Reserved for signals: never a project colour</h4><div class="chips">
+<div class="chip"><i style="background:var(--notify)"></i>unread <small>base0C</small></div>
+<div class="chip"><i style="background:var(--attention)"></i>agent needs you <small>base0E</small></div>
+<div class="chip"><i style="background:var(--warn)"></i>battery low <small>base0A</small></div>
+<div class="chip"><i style="background:var(--error)"></i>battery critical <small>base08</small></div>
+</div></div></div>
+</div></body></html>

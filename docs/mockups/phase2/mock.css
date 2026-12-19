@@ -1,0 +1,35 @@
+/* Phase 2 mockups. Colours are strata's default palette (nix/theme.nix,
+   Catppuccin Mocha); layout follows docs/design.html. Each page is one
+   screenshot in a Phase 2 issue: render with ./render.sh. */
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@200;300;400;500;600&family=JetBrains+Mono:wght@400;600&display=swap");
+:root {
+  /* theme.nix roles */
+  --background: #1e1e2e; --surface: #181825; --surface-high: #313244;
+  --muted: #45475a; --subtle: #585b70; --foreground: #cdd6f4;
+  --accent: #89b4fa; --notify: #94e2d5; --attention: #cba6f7;
+  --ok: #a6e3a1; --warn: #f9e2af; --error: #f38ba8;
+  /* derived tones the design system adds (P2-1) */
+  --text-2: #a6adc8; --text-3: #7f849c; --crust: #11111b;
+  /* project hues: base0D, base09, base0B, base0F, base07 */
+  --p1: #89b4fa; --p2: #fab387; --p3: #a6e3a1; --p4: #f2cdcd; --p5: #b4befe;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+  --sans: "Inter", system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #0b0b10; color: var(--foreground); font: 15px/1.5 var(--sans); }
+.canvas { width: 1200px; padding: 28px; }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.cols3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 20px; }
+.tag { font: 600 12px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--text-3); margin-bottom: 10px; display: flex; align-items: center; gap: 8px; }
+.tag::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--subtle); }
+.tag.next { color: var(--accent); } .tag.next::before { background: var(--accent); }
+.cap { color: var(--text-3); font-size: 13px; margin-top: 10px; line-height: 1.45; }
+.dot { width: .6em; height: .6em; border-radius: 50%; display: inline-block; flex: none; }
+
+/* a screen */
+.screen { position: relative; aspect-ratio: 16 / 10; border-radius: 10px; overflow: hidden; border: 1px solid #2a2b3c; background: var(--background); font-size: 12px; }
+.line { position: absolute; top: 0; left: 0; right: 0; height: 3px; background: var(--surface); display: flex; z-index: 5; }
+.line i { display: block; height: 100%; }
+.desk { position: absolute; inset: 3px 0 0 0; display: grid; grid-template-columns: 1.3fr 1fr; gap: 2px; background: var(--surface-high); }
+.desk div { background: var(--background); padding: 10px 12px; font: 11px/1.6 var(--mono); color: var(--text-3); overflow: hidden; white-space: pre; }
+.desk b { color: var(--accent); font-weight: 400; } .desk em { color: var(--ok); font-style: normal; }

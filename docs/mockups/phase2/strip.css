@@ -1,0 +1,16 @@
+/* The overlay strip (decision: the line becomes tabs). The status line keeps
+   its 3px height and colours; each segment gains a neutral label under it. */
+.tabs { display: flex; gap: 2px; align-items: flex-start; }
+.tabs > div { flex: 1 1 0; min-width: 0; color: var(--text-3); font-size: 1em; }
+.tabs > div::before { content: ""; display: block; height: 3px; background: var(--c); margin-bottom: .55em; }
+.tabs > .proj::before { opacity: .45; }
+.tabs > .proj.on { flex-grow: 2.2; color: var(--foreground); font-weight: 500; }
+.tabs > .proj.on::before { opacity: 1; height: 5px; margin-bottom: .4em; border-radius: 0 0 3px 3px; }
+.tabs > .fixed { flex: 0 0 auto; color: var(--text-2); }
+.tabs > .gap { flex: .25 1 0; } .tabs > .gap::before { background: transparent; }
+.tabs .lbl { display: block; padding: 0 .8em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tabs .lbl small { font: .85em var(--mono); color: var(--text-3); margin-left: .4em; font-weight: 400; }
+.tabs .short .lbl { max-width: 7.5em; }
+.tabs > .agent { color: var(--attention); }
+.tabs > .agent::before { opacity: .8; }
+.tabs > .bat::before { background: linear-gradient(to left, var(--c) var(--charge), rgba(69,71,90,.5) var(--charge)); }
