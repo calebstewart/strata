@@ -329,3 +329,57 @@ async fn methods() {
     assert_eq!(err.code, strata_ipc::codes::NOT_FOUND);
     assert_eq!(f.agents(), json!([]));
 }
+
+#[test]
+fn agent_count_and_field_sizes_are_bounded() {
+    let f = Fixture::new();
+    let service = f.service();
+    let start = |session: String| hook("SessionStart", json!({"session_id": session}));
+    for i in 0..MAX_AGENTS {
+        service
+            .ingest("claude-code", &start(format!("s{i}")), None, 1)
+            .unwrap();
+    }
+    // A new session is refused, a known one still reports and can end.
+    assert!(service
+        .ingest("claude-code", &start("one-too-many".into()), None, 2)
+        .is_err());
+    assert!(service
+        .ingest(
+            "claude-code",
+            &hook("UserPromptSubmit", json!({"session_id": "s0"})),
+            None,
+            2
+        )
+        .is_ok());
+    service
+        .ingest(
+            "claude-code",
+            &hook("SessionEnd", json!({"session_id": "s0"})),
+            None,
+            3,
+        )
+        .unwrap();
+    assert!(service
+        .ingest("claude-code", &start("one-too-many".into()), None, 4)
+        .is_ok());
+    assert_eq!(service.list().len(), MAX_AGENTS);
+
+    let f = Fixture::new();
+    let service = f.service();
+    assert!(service
+        .ingest("claude-code", &start("x".repeat(1000)), None, 1)
+        .is_err());
+    assert!(service
+        .ingest(
+            "claude-code",
+            &hook(
+                "SessionStart",
+                json!({"cwd": format!("/{}", "d".repeat(5000))})
+            ),
+            None,
+            1
+        )
+        .is_err());
+    assert_eq!(service.list().len(), 0);
+}

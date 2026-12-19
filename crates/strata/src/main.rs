@@ -95,7 +95,22 @@ enum WindowCommand {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        // clap exits 2 on a usage error, which Claude Code reads as "block
+        // this tool call / prompt". A hook command line this build does not
+        // understand (a flag from a newer strata, say) must still exit 0,
+        // silently.
+        Err(err)
+            if !matches!(
+                err.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) && is_hook_invocation(std::env::args()) =>
+        {
+            return ExitCode::SUCCESS
+        }
+        Err(err) => err.exit(),
+    };
     // The hook must never fail or print, so it skips the usual error path.
     if let Command::Agent(AgentCommand::Hook { adapter }) = &cli.command {
         hook::run(adapter);
@@ -108,6 +123,12 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Whether the command line is `strata ... agent hook ...`.
+fn is_hook_invocation(args: impl Iterator<Item = String>) -> bool {
+    let args: Vec<String> = args.skip(1).collect();
+    args.windows(2).any(|w| w[0] == "agent" && w[1] == "hook")
 }
 
 fn run(cli: Cli) -> Result<(), String> {
@@ -313,6 +334,14 @@ mod tests {
         assert!(matches!(
             cli.command,
             Command::Agent(AgentCommand::Hook { adapter }) if adapter == "claude-code"
+        ));
+        // A hook flag this build does not know still counts as the hook, so
+        // main exits 0 instead of clap's 2.
+        let args = ["strata", "agent", "hook", "--from-the-future"].map(String::from);
+        assert!(Cli::try_parse_from(args.clone()).is_err());
+        assert!(is_hook_invocation(args.into_iter()));
+        assert!(!is_hook_invocation(
+            ["strata", "agent", "list"].map(String::from).into_iter()
         ));
     }
 }

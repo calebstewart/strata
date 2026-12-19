@@ -59,7 +59,11 @@ programs.claude-code.enable = true;            # package may be null
 programs.strata.agents.claudeCode.enable = true; # the default when claude-code is enabled
 ```
 
-strata adds one hook per event to `programs.claude-code.settings.hooks`. Lists from several modules are concatenated, so hooks you define there yourself stay. `programs.strata.agents.claudeCode.events` chooses the events (trim it for an older Claude Code that does not know one), and the read-only `programs.strata.agents.claudeCode.hooks` holds the generated value for writing a settings file some other way.
+strata adds one hook per event to `programs.claude-code.settings.hooks`. Lists from several modules are concatenated, so hooks you define there yourself stay. `programs.strata.agents.claudeCode.events` chooses the events, and the read-only `programs.strata.agents.claudeCode.hooks` holds the generated value for writing a settings file some other way.
+
+Enabling `programs.claude-code` hands `~/.claude/settings.json` to home-manager. By default it becomes a read-only link into the Nix store: home-manager refuses to replace an existing file (move it aside first, or put its contents in `programs.claude-code.settings`), and settings Claude Code writes there itself (`/config`, `/model`, plugin toggles) no longer stick. With `programs.claude-code.mutableSettings = true` the declared settings are merged into a writable file instead, but each declared value replaces the file's, so hooks added to the file by hand for the same events are overwritten, and hooks later removed from the declaration stay in the file.
+
+Every default event is in the current hooks reference and known to Claude Code 2.1.337. A Claude Code that does not know an event drops that entry with an `Unknown hook event "…" was ignored` warning and keeps the rest of the settings; trim `events` if you see that warning.
 
 strata never writes `~/.claude/settings.json` itself. Without the home-manager module, add this to it (or to a project's `.claude/settings.json`), merging with any `hooks` already there:
 

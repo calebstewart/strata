@@ -51,6 +51,14 @@ pub const ENDED_RETENTION_MS: i64 = 10 * 60 * 1000;
 /// this long without an event. Agents with a known process live exactly as
 /// long as it does, however quiet.
 pub const SILENT_EXPIRY_MS: i64 = 12 * 60 * 60 * 1000;
+/// At most this many agents are tracked. `agent.event` comes from any
+/// client of the socket; a runaway one must not grow the part (republished
+/// on every event) and the table without bound. New sessions beyond it are
+/// refused; known ones keep reporting.
+pub const MAX_AGENTS: usize = 256;
+/// Longest session id and working directory accepted, in bytes.
+const MAX_SESSION_LEN: usize = 256;
+const MAX_CWD_LEN: usize = 4096;
 
 /// One agent as clients see it: an element of the `agents` state part and
 /// of `agent.list`. The first six fields are the schema the shell was built
@@ -247,8 +255,23 @@ impl AgentService {
                 state: None,
             });
         };
+        if obs.session.len() > MAX_SESSION_LEN
+            || obs.cwd.as_ref().is_some_and(|c| c.len() > MAX_CWD_LEN)
+        {
+            return Err(RpcError::invalid_params(
+                "session id or working directory too long",
+            ));
+        }
         let id = format!("{adapter}:{}", obs.session);
         let mut inner = self.lock();
+        if inner.agents.len() >= MAX_AGENTS
+            && obs.activity != Activity::Ended
+            && !inner.agents.contains_key(&id)
+        {
+            return Err(RpcError::invalid_params(format!(
+                "too many agents (at most {MAX_AGENTS})"
+            )));
+        }
 
         if obs.activity == Activity::Ended {
             self.forget_locked(&mut inner, &id);
@@ -381,6 +404,10 @@ impl AgentService {
         let link = agent.cwd.as_ref().map(|cwd| {
             if let Some(link) = inner.links.get(cwd) {
                 return link.clone();
+            }
+            // Directories of agents long gone pile up otherwise.
+            if inner.links.len() >= 4 * MAX_AGENTS {
+                inner.links.clear();
             }
             let link = Link {
                 project: link::project_for(Path::new(cwd), &inner.projects),
