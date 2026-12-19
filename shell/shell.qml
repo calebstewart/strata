@@ -1,16 +1,22 @@
 // strata's Quickshell entry point: the 3px status line on every screen,
-// the hold-Alt overlay, the palette and notification toasts.
+// the hold-Alt overlay, the palette, notification toasts and the agent
+// windows.
 import Quickshell
 import QtQuick
 import "palette"
 import "overlay"
 import "notifications"
+import "agents"
 
 ShellRoot {
     // QML singletons are created on first use. Touch StrataState here so the
     // daemon connection and state subscription start with the shell, not
-    // whenever some feature first reads it.
-    Component.onCompleted: StrataState.connected
+    // whenever some feature first reads it; and AgentWindows, whose IPC
+    // handler and event listener must be up before anyone asks for a window.
+    Component.onCompleted: {
+        StrataState.connected;
+        AgentWindows.projects;
+    }
 
     // The palette (#8): one hidden panel, opened over IPC.
     Palette {}
@@ -28,4 +34,12 @@ ShellRoot {
         id: overlay
     }
     Toasts {}
+
+    // One agent window per project that has one open (#63): normal windows,
+    // tiled on their project's workspace.
+    Variants {
+        model: AgentWindows.projects
+
+        AgentWindow {}
+    }
 }

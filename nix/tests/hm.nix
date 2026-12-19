@@ -220,6 +220,13 @@ let
     else
       "^bind=ALT, Space, exec, .*/bin/quickshell ipc ";
 
+  # The agent window's, the same way.
+  agentWindowBind =
+    if isLua then
+      ''hl\.bind\("ALT \+ SHIFT \+ A", \(hl\.dsp\.exec_cmd\(".*/bin/quickshell ipc ''
+    else
+      "^bind=ALT SHIFT, A, exec, .*/bin/quickshell ipc ";
+
   # The same settings in each format's own spelling, so a border key written in
   # the other format's shape (nested `col` vs `col.active_border`) fails here.
   expected =
@@ -523,6 +530,10 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "no palette bind on ALT+Space"; exit 1; }
   grep -qF -- "ipc -p $shell call palette toggle" "$hypr" \
     || { echo "the palette bind does not target the running shell config"; exit 1; }
+  grep -qE -- ${pkgs.lib.escapeShellArg agentWindowBind} "$hypr" \
+    || { echo "no agent window bind on ALT+SHIFT+A"; exit 1; }
+  grep -qF -- "ipc -p $shell call agents toggle" "$hypr" \
+    || { echo "the agent window bind does not target the running shell config"; exit 1; }
 
   # Esc closes a strata space, and passes through to the app otherwise.
   # Lua only: hyprlang has no callback, so there it is not bound at all (a
