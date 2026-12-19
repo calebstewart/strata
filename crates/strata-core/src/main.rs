@@ -15,9 +15,11 @@
 //! - `notifications`: the D-Bus notification server, the attention router
 //!   (toasts, focus mode, history) that agents will also go through.
 //! - `palette`: palette ranking, frecency and app launching.
+//! - `agents`: coding agents (Claude Code), fed by their hooks.
 //!
 //! The wire protocol is documented in docs/protocol.md.
 
+mod agents;
 mod config;
 mod hypr;
 mod notifications;
@@ -131,6 +133,15 @@ async fn run(config: Config) -> Result<(), String> {
         config.terminal.clone(),
         Arc::new(spawn::ProcessSpawner),
     );
+    let agents = agents::AgentService::new(
+        store.clone(),
+        hub.clone(),
+        agents::adapter::Adapters::builtin(),
+        "/proc",
+    );
+    tokio::spawn(agents.clone().run());
+    // The attention router (#5) subscribes here: `agents.subscribe()`
+    // yields every agent state change (see agents::Transition).
 
     let projects = project::ProjectService::new(
         config,
@@ -147,6 +158,7 @@ async fn run(config: Config) -> Result<(), String> {
     project::rpc::register(&mut registry, projects.clone());
     palette::register(&mut registry, palette);
     notifications::rpc::register(&mut registry, notifications.clone());
+    agents::rpc::register(&mut registry, agents);
 
     let listener = rpc::server::bind(&socket)
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;

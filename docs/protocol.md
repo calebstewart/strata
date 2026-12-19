@@ -136,6 +136,17 @@ No params. Returns the stored scores, highest first, decayed to now: `[{"kind", 
 ### `app.launch`
 
 Params: `{"argv": ["firefox", "%u"], "name": "org.mozilla.firefox", "cwd": "/abs/dir", "terminal": false}`; only `argv` is required. Starts the program, with no shell involved, through the configured launcher (`terminal.launcher` in the daemon config: `systemd-run --user --scope` by default) so it lives in its own scope rather than strata-core's or the shell's cgroup. With a `systemd-run` launcher the scope is named `app-strata-<name>-<random>`. Desktop entry field codes (`%f`, `%u`, ...) left in `argv` are dropped (`%%` is a literal percent). `terminal: true` runs it inside `terminal.command` with `-e`. `cwd` must be an absolute directory, else the home directory is used. Returns `{"pid": n}`; `-32602` for an empty command.
+### `agent.event`
+
+Params: `{"adapter": "claude-code", "payload": {...}, "pid"?: int}`. What an agent CLI's hook sends (through `strata agent hook`): `payload` is the CLI's raw event, `pid` the agent's process if the hook could find it. Returns `{"agent": "claude-code:<session>", "state": "running"}`; `agent` is `null` for an event that means nothing to strata, `state` is `null` once the session has ended. Errors with -32602 for an unknown adapter, a payload the adapter cannot read, a session id over 256 bytes or a `cwd` over 4096, or a new session when 256 agents are already tracked (known sessions keep reporting). The mapping of each Claude Code hook event is in [agents.md](agents.md#event-mapping).
+
+### `agent.list`
+
+No params. Returns `[Agent]`, as in the `agents` part.
+
+### `agent.forget`
+
+Params: `{"id": "claude-code:<session>"}`. Drops an agent whose end strata missed. Returns `null`; -32001 if there is no such agent.
 
 ### Types
 
@@ -242,7 +253,43 @@ Text is plain text, never markup (UIs must render it as such), and bounded: `app
 
 A D-Bus notification's `project` is that of the window its sender runs in: the sender's PID, or one of its ancestors, is a window's PID on a project's workspace (`notify-send` in a project terminal, a build tool, an editor). Others belong to no project. The focused project at arrival is not used: a chat message arriving while you work is not about your work.
 
-Later features add parts here (agents, ...).
+**`agents`**: `[Agent]`, coding agents known from their hooks ([agents.md](agents.md)), oldest first. Always present (`[]` with no agents) while the daemon runs.
+
+```json
+{
+  "id": "claude-code:8f2c61b0-3e9a-4c1d-9a57-2b6f0e4d1c3a",
+  "project": "1",
+  "name": "feature",
+  "state": "needs_permission",
+  "detail": "Bash: cargo test",
+  "updatedAt": 1797641854203,
+  "projectId": 1,
+  "projectName": "strata",
+  "adapter": "claude-code",
+  "adapterLabel": "Claude Code",
+  "session": "8f2c61b0-3e9a-4c1d-9a57-2b6f0e4d1c3a",
+  "cwd": "/home/me/src/strata-wt/feature",
+  "pid": 217326,
+  "since": 1797641854203,
+  "startedAt": 1797641853871,
+  "ended": false
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | `<adapter>:<session id>`. |
+| `project` | The project's id as a string (the shared schema's type), or `null` outside every project. `projectId` is the same as a number, matching `projects[].id`. Linked by working directory or git worktree. |
+| `name` | The repository or worktree directory the agent works in. |
+| `state` | `idle`, `running`, `needs_permission`, `waiting_input`, `done` or `failed`. The status line pulses while any agent is `needs_permission` or `waiting_input`. |
+| `detail` | One line: the tool call, the question, the last reply's first line, the error. May be `null`. |
+| `updatedAt` | When `state` or `detail` last changed, unix milliseconds. |
+| `since` | When the current `state` began, unix milliseconds. |
+| `startedAt` | When strata first heard of the agent. |
+| `pid` | The agent's process, if known. |
+| `ended` | The process died mid-turn (`state` is `failed`); the entry disappears after 10 minutes. |
+
+Later features add parts here.
 
 ### Events
 

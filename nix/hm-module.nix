@@ -11,6 +11,8 @@
 #                    they need
 #   hm/notifications.nix  the focus-mode binding
 #   hm/palette.nix   the palette key binding
+#   hm/agents.nix    the hooks agent CLIs (Claude Code) report through
+#                    (declares its own options)
 #
 # A feature that needs a key binding contributes it through
 # `programs.strata.binds.<name>`, not by writing Hyprland's `bind` itself.
@@ -31,5 +33,6 @@
     ./hm/lock.nix
     ./hm/notifications.nix
     ./hm/palette.nix
+    ./hm/agents.nix
   ];
 }
