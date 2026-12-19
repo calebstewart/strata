@@ -249,6 +249,15 @@ impl Client {
         })
     }
 
+    /// Bounds how long a call (or [`Client::read_message`]) may block, so a
+    /// hook run by an agent cannot hang on a stuck daemon. `None`, the
+    /// default, waits forever. (Socket options are shared by both halves.)
+    pub fn set_timeout(&self, timeout: Option<std::time::Duration>) -> Result<(), ClientError> {
+        self.writer.set_read_timeout(timeout)?;
+        self.writer.set_write_timeout(timeout)?;
+        Ok(())
+    }
+
     /// Calls `method` and waits for its response. Notifications that arrive
     /// meanwhile (a subscribed state stream) are skipped.
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value, ClientError> {
