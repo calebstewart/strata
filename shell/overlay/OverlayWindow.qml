@@ -12,7 +12,25 @@ PanelWindow {
     required property var host
 
     screen: modelData
-    visible: host.shown || fade.opacity > 0
+    // 0 hidden .. 1 shown. The shade drops down as it opens and slides back up as
+    // it closes, so the surface is hidden only once it has reached 0.
+    property real reveal: host.shown ? 1 : 0
+
+    Behavior on reveal {
+        NumberAnimation {
+            duration: Theme.motionSlow
+            easing.type: Theme.motionEasing
+        }
+    }
+
+    visible: host.shown || reveal > 0
+    // Click-through while sliding up, so the windows underneath get their
+    // clicks back as soon as it starts closing.
+    mask: host.shown ? null : closedMask
+
+    Region {
+        id: closedMask
+    }
 
     anchors {
         top: true
@@ -33,12 +51,9 @@ PanelWindow {
 
         anchors.fill: parent
         color: Qt.alpha(Theme.background, 0.82)
-        opacity: root.host.shown ? 1 : 0
-
-        Behavior on opacity {
-            NumberAnimation {
-                duration: Theme.motionFast
-            }
+        opacity: root.reveal
+        transform: Translate {
+            y: -(1 - root.reveal) * Theme.spaceXxl
         }
 
         Flickable {

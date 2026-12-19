@@ -51,8 +51,27 @@ PanelWindow {
     readonly property int maxRows: 9
     readonly property string kindOrder: "project window action app"
 
-    visible: open
+    // 0 closed .. 1 open: the dim and the box fade (and the box grows a
+    // little) as it moves, and the surface is hidden only once it reaches 0.
+    property real reveal: open ? 1 : 0
+
+    Behavior on reveal {
+        NumberAnimation {
+            duration: Theme.motionNormal
+            easing.type: Theme.motionEasing
+        }
+    }
+
+    // Stays up while fading out; keyboard focus follows `open` alone.
+    visible: open || reveal > 0
+    // Click-through while fading out, so a click meant for the window
+    // underneath is not eaten and a row cannot be activated once closed.
+    mask: open ? null : closedMask
     color: "transparent"
+
+    Region {
+        id: closedMask
+    }
     exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "strata-palette"
@@ -306,20 +325,19 @@ PanelWindow {
     Rectangle {
         anchors.fill: parent
         color: Qt.alpha(Theme.background, 0.45)
+        opacity: root.reveal
         z: -1
     }
 
-    Rectangle {
+    GlassPanel {
         id: box
 
         width: Math.min(parent.width * 0.62, Theme.paletteWidth)
         height: column.implicitHeight + 2 * border.width
         x: (parent.width - width) / 2
         y: parent.height * 0.09
-        radius: Theme.radiusPanel
-        color: Theme.surface
-        border.color: Theme.surfaceHigh
-        border.width: Theme.hairline
+        opacity: root.reveal
+        scale: 0.97 + 0.03 * root.reveal
 
         // Swallow clicks so the click-outside area behind does not see them.
         MouseArea {
