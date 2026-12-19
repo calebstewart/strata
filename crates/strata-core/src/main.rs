@@ -148,6 +148,7 @@ async fn run(config: Config) -> Result<(), String> {
     // Only after the socket is ours: a second strata-core that is about to
     // fail on it must not take the notification name first.
     tokio::spawn(notifications::logind::watch(notifications.clone()));
+    tokio::spawn(notifications.clone().follow_projects());
     tokio::spawn(start_notification_server(notifications, projects));
 
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())

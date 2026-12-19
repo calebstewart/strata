@@ -228,7 +228,9 @@ async fn focus_mode_is_per_project() {
     assert_eq!(f.event().unwrap().0, "notifications.toast");
 
     f.notify(Incoming::agent("claude", Some("1".into()), "approve?", ""));
-    assert_eq!(f.event().unwrap().1["source"], json!("agent"));
+    let (_, toast) = f.event().unwrap();
+    assert_eq!(toast["source"], json!("agent"));
+    assert_eq!(toast["projectName"], json!("strata"));
     f.notify(Incoming::agent("claude", Some("2".into()), "approve?", ""));
     assert!(
         f.event().is_none(),
@@ -605,4 +607,24 @@ async fn serves_the_freedesktop_interface() {
         .unwrap();
     let (sid, reason): (u32, u32) = signal.body().deserialize().unwrap();
     assert_eq!((sid, reason), (id, 3));
+}
+
+#[tokio::test]
+async fn project_names_follow_the_projects_part() {
+    let f = Fixture::new();
+    tokio::spawn(f.router.clone().follow_projects());
+    f.notify(Incoming::agent("claude", Some("2".into()), "hi", ""));
+    assert_eq!(f.part()["history"][0]["projectName"], json!("notes"));
+
+    f.hub.set(
+        "projects",
+        json!([{"id": 2, "name": "renamed", "workspace": "notes"}]),
+    );
+    for _ in 0..100 {
+        if f.part()["history"][0]["projectName"] == json!("renamed") {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the history did not follow the projects part");
 }

@@ -51,6 +51,8 @@ use crate::state::StateHub;
 use crate::store::Store;
 use store::HistoryRow;
 
+type Names = std::collections::HashMap<String, String>;
+
 /// How long a normal toast stays up when the sender leaves it to us.
 pub const TOAST_MS: u32 = 4000;
 /// History rows kept in the database.
@@ -403,6 +405,23 @@ impl Notifications {
         })
     }
 
+    /// Project id -> display name, from the `projects` part, so the UI can
+    /// label entries without a lookup of its own.
+    fn project_names(&self) -> Names {
+        let snapshot = self.hub.snapshot();
+        let Some(projects) = snapshot.parts.get("projects").and_then(Value::as_array) else {
+            return Names::new();
+        };
+        projects
+            .iter()
+            .filter_map(|p| {
+                let id = p.get("id")?.to_string();
+                let name = p.get("name")?.as_str()?.to_owned();
+                Some((id, name))
+            })
+            .collect()
+    }
+
     /// Routes a notification: stores it, toasts it or not, and returns its
     /// id. `sink` hears about actions, replies and the close; without one,
     /// nobody is told.
@@ -413,6 +432,7 @@ impl Notifications {
     /// user.
     pub fn notify(self: &Arc<Self>, n: Incoming, sink: Option<Sink>) -> Result<u32, RpcError> {
         let current = self.current_project();
+        let names = self.project_names();
         let id = {
             let mut inner = self.lock();
             let ctx = Context {
@@ -476,7 +496,7 @@ impl Notifications {
                     inner.toasts.insert(id, generation);
                     self.hub.emit(
                         "notifications.toast",
-                        toast_json(id, &inner.open[&id], timeout_ms),
+                        toast_json(id, &inner.open[&id], timeout_ms, &names),
                     );
                     if let Some(ms) = timeout_ms {
                         let this = self.clone();
@@ -676,11 +696,30 @@ impl Notifications {
         self.publish();
     }
 
+    /// Republishes when the `projects` part changes, so `projectName` in the
+    /// history follows (the first project list arrives after startup).
+    pub async fn follow_projects(self: Arc<Self>) {
+        let (mut updates, _) = self.hub.subscribe();
+        // Whatever the list was before this subscription.
+        self.publish();
+        loop {
+            match updates.recv().await {
+                Ok(update) if update.part != "projects" => continue,
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => self.publish(),
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    }
+
     /// History rows, newest first, as the part shows them.
     pub fn list(&self, limit: usize) -> Result<Vec<Value>, RpcError> {
+        let names = self.project_names();
         let inner = self.lock();
         let rows = store::recent(&self.store.conn(), limit).map_err(db_err)?;
-        Ok(rows.iter().map(|r| history_json(r, &inner)).collect())
+        Ok(rows
+            .iter()
+            .map(|r| history_json(r, &inner, &names))
+            .collect())
     }
 
     fn expire(&self, id: u32, generation: u64) {
@@ -722,6 +761,7 @@ impl Notifications {
     /// Republishes the `notifications` part (unchanged values are dropped by
     /// the hub).
     fn publish(&self) {
+        let names = self.project_names();
         let value = {
             let inner = self.lock();
             let conn = self.store.conn();
@@ -737,7 +777,7 @@ impl Notifications {
             json!({
                 "unread": unread,
                 "focus": inner.focus.iter().collect::<Vec<_>>(),
-                "history": rows.iter().map(|r| history_json(r, &inner)).collect::<Vec<_>>(),
+                "history": rows.iter().map(|r| history_json(r, &inner, &names)).collect::<Vec<_>>(),
                 "locked": inner.locked,
                 "server": inner.server.as_str(),
             })
@@ -757,7 +797,7 @@ fn allocate(inner: &mut Inner) -> u32 {
     }
 }
 
-fn toast_json(id: u32, n: &Open, timeout_ms: Option<u32>) -> Value {
+fn toast_json(id: u32, n: &Open, timeout_ms: Option<u32>, names: &Names) -> Value {
     json!({
         "id": id,
         "app": n.app,
@@ -766,6 +806,7 @@ fn toast_json(id: u32, n: &Open, timeout_ms: Option<u32>) -> Value {
         "urgency": n.urgency,
         "source": n.source,
         "project": n.project,
+        "projectName": n.project.as_ref().and_then(|p| names.get(p)),
         "desktopEntry": n.desktop_entry,
         "actions": n.actions,
         "reply": n.reply,
@@ -773,7 +814,7 @@ fn toast_json(id: u32, n: &Open, timeout_ms: Option<u32>) -> Value {
     })
 }
 
-fn history_json(row: &HistoryRow, inner: &Inner) -> Value {
+fn history_json(row: &HistoryRow, inner: &Inner, names: &Names) -> Value {
     let open = inner.open.get(&row.id);
     json!({
         "id": row.id,
@@ -783,6 +824,7 @@ fn history_json(row: &HistoryRow, inner: &Inner) -> Value {
         "urgency": row.urgency,
         "source": row.source,
         "project": row.project,
+        "projectName": row.project.as_ref().and_then(|p| names.get(p)),
         "desktopEntry": row.desktop_entry,
         "time": row.created_at,
         "read": row.read,

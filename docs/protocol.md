@@ -188,7 +188,7 @@ After `state.subscribe`, the daemon sends:
   "history": [
     {
       "id": 12, "app": "Signal", "summary": "Ann", "body": "lunch?",
-      "urgency": "normal", "source": "app", "project": null, "desktopEntry": "signal",
+      "urgency": "normal", "source": "app", "project": null, "projectName": null, "desktopEntry": "signal",
       "time": 1797000000000, "read": false,
       "open": true, "actions": [{"key": "default", "label": "Open"}]
     }
@@ -202,7 +202,7 @@ After `state.subscribe`, the daemon sends:
 |---|---|
 | `unread` | Notifications not yet seen: the status line's cyan segment shows while it is above 0. |
 | `focus` | Ids (as strings) of the projects in focus mode. |
-| `history` | The newest 50, newest first. `urgency` is `low`, `normal` or `critical`; `source` is `app` (D-Bus), `agent` or `system`; `project` is a project id as a string, or `null`; `time` is unix milliseconds. |
+| `history` | The newest 50, newest first. `urgency` is `low`, `normal` or `critical`; `source` is `app` (D-Bus), `agent` or `system`; `project` is a project id as a string, or `null`, and `projectName` its display name; `time` is unix milliseconds. |
 | `history[].open` | The sender still listens: its `actions` can be invoked (`notifications.invoke`). Closed notifications have no actions. |
 | `locked` | The session is locked (logind's `LockedHint`): no toasts. |
 | `server` | The D-Bus side: `owned` (strata-core is `org.freedesktop.Notifications`), `taken` (another notification daemon has the name, and strata-core left it alone), `unavailable` (no session bus) or `starting`. History, focus mode and agent attention work in every case. |
@@ -229,7 +229,7 @@ Later features add parts here (agents, ...).
 
 One-off messages to every subscribed connection, whatever its part filter, as JSON-RPC notifications named after the event. They are not stored: a client that subscribes later never sees earlier ones.
 
-- **`notifications.toast`** `{"id", "app", "summary", "body", "urgency", "source", "project", "desktopEntry", "actions": [{"key", "label"}], "reply": {"placeholder", "label"} | null, "timeoutMs": int | null}`: show a toast (or update the one with this id in place). `timeoutMs` is informational (`null`: sticky); the daemon sends `notifications.closed` when it expires. `reply` is set when the sender offers an inline reply.
+- **`notifications.toast`** `{"id", "app", "summary", "body", "urgency", "source", "project", "projectName", "desktopEntry", "actions": [{"key", "label"}], "reply": {"placeholder", "label"} | null, "timeoutMs": int | null}`: show a toast (or update the one with this id in place). `timeoutMs` is informational (`null`: sticky); the daemon sends `notifications.closed` when it expires. `reply` is set when the sender offers an inline reply.
 - **`notifications.closed`** `{"id"}`: remove the toast (expired, dismissed, invoked, withdrawn by its sender, or the screen locked).
 
 ## QML
