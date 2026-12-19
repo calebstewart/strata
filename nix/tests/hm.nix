@@ -72,6 +72,31 @@ let
   files = hm.config.home-files;
   noEscapeFiles =
     (hm.extendModules { modules = [ { programs.strata.spaces.escape = false; } ]; }).config.home-files;
+  # `programs.strata.enable` set by a module that takes `pkgs` and decides on
+  # other config, as a desktop module wrapping strata does. Any strata
+  # `_module.args` that depended on `enable` would make this recurse.
+  wrappedFiles =
+    (hm.extendModules {
+      modules = [
+        (
+          {
+            pkgs,
+            config,
+            lib,
+            ...
+          }:
+          {
+            options.wrapper.shell = lib.mkOption {
+              type = lib.types.str;
+              default = "strata";
+            };
+            config = lib.mkIf (config.wrapper.shell == "strata" && pkgs.stdenv.hostPlatform.isLinux) {
+              programs.strata.enable = lib.mkForce true;
+            };
+          }
+        )
+      ];
+    }).config.home-files;
   hasEscapeWarning = pkgs.lib.any (pkgs.lib.hasInfix "Esc-to-close needs the Lua") hm.config.warnings;
   lockCommand = hm.config.programs.strata.lock.command;
   focusCommand = "${pkgs.lib.getExe' hm.config.programs.strata.package "strata"} notifications focus";
@@ -318,6 +343,8 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
       ''
   }
   # With spaces.escape off nothing binds Escape.
+  test -e ${wrappedFiles}/.config/hypr/${hyprFile}
+
   if grep -qi escape ${noEscapeFiles}/.config/hypr/${hyprFile}; then
     echo "spaces.escape = false still binds Escape"; exit 1
   fi
