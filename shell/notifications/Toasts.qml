@@ -20,8 +20,11 @@ import ".."
 PanelWindow {
     id: root
 
-    // Newest first. Each entry is {tid, json}: the payload as a string, so
-    // ListModel does not turn its nested arrays into models of its own.
+    // Critical toasts first, then the rest; newest first within each. Each
+    // entry is {tid, critical, json}: the payload as a string, so ListModel
+    // does not turn its nested arrays into models of its own. Keeping the
+    // critical ones on top pins them: newer normal toasts queue behind them
+    // instead of pushing a sticky critical toast out of view.
     ListModel {
         id: toasts
     }
@@ -42,14 +45,27 @@ PanelWindow {
         return -1;
     }
 
+    function criticalCount() {
+        let n = 0;
+        while (n < toasts.count && toasts.get(n).critical)
+            n++;
+        return n;
+    }
+
     function show(params) {
-        const entry = { tid: params.id, json: JSON.stringify(params) };
+        const critical = params.urgency === "critical";
+        const entry = { tid: params.id, critical: critical, json: JSON.stringify(params) };
         const i = indexOf(params.id);
-        // A replacement updates the toast in place.
-        if (i >= 0)
-            toasts.set(i, entry);
-        else
-            toasts.insert(0, entry);
+        // A replacement updates the toast in place, unless its urgency
+        // moved it between the critical and the other toasts.
+        if (i >= 0) {
+            if (toasts.get(i).critical === critical) {
+                toasts.set(i, entry);
+                return;
+            }
+            toasts.remove(i);
+        }
+        toasts.insert(critical ? 0 : criticalCount(), entry);
     }
 
     function remove(id) {
@@ -135,6 +151,8 @@ PanelWindow {
                 replying: root.replyingId === toast.id
                 onStartReply: root.replyingId = toast.id
                 onEndReply: root.endReply()
+                // Dismissed, or unknown to the daemon (a lost `closed` event).
+                onStale: root.remove(toast.id)
             }
         }
     }

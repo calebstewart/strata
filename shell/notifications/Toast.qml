@@ -14,6 +14,9 @@ Rectangle {
 
     signal startReply
     signal endReply
+    // Drop this toast locally: the user dismissed it, or the daemon no
+    // longer knows it (its `closed` event was lost).
+    signal stale
 
     readonly property real pad: 10 * Theme.scale
     readonly property var actions: toast.actions ?? []
@@ -22,13 +25,20 @@ Rectangle {
 
     function call(method, params) {
         StrataState.call(method, params, err => {
-            if (err)
-                console.warn("strata toasts:", method, "failed:", err.message);
+            if (!err)
+                return;
+            console.warn("strata toasts:", method, "failed:", err.message);
+            // Not after dismiss: the toast is already gone then.
+            if (err.code === -32001 && method !== "notifications.dismiss")
+                card.stale();
         });
     }
 
     function dismiss() {
         call("notifications.dismiss", { id: toast.id });
+        // Without waiting for `closed`: a toast the daemon has already
+        // hidden would never get one, and must still go away.
+        stale();
     }
 
     function invoke(key) {
@@ -182,6 +192,7 @@ Rectangle {
                     anchors.fill: parent
                     visible: replyInput.text.length === 0
                     text: card.toast.reply?.placeholder || "Reply"
+                    textFormat: Text.PlainText
                     color: Theme.muted
                     font: replyInput.font
                 }

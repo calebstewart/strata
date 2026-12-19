@@ -64,13 +64,15 @@ Column {
                 spacing: 2 * Theme.scale
 
                 Text {
+                    textFormat: Text.PlainText
                     width: parent.width
                     color: Theme.subtle
                     font.pixelSize: 11 * Theme.scale
                     elide: Text.ElideRight
-                    text: modelData.app + (modelData.project ? " · " + modelData.project : "") + " · " + root.ago(modelData.time)
+                    text: modelData.app + (modelData.project ? " · " + (modelData.projectName ?? modelData.project) : "") + " · " + root.ago(modelData.time)
                 }
                 Text {
+                    textFormat: Text.PlainText
                     width: parent.width
                     color: modelData.urgency === "critical" ? Theme.error : Theme.foreground
                     font.pixelSize: 14 * Theme.scale
@@ -78,6 +80,7 @@ Column {
                     text: modelData.summary
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: !!modelData.body
                     width: parent.width
                     color: Theme.subtle
