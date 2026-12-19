@@ -8,10 +8,10 @@ Rectangle {
     property string label
     signal clicked
 
-    implicitWidth: text.implicitWidth + 16 * Theme.scale
-    implicitHeight: text.implicitHeight + 8 * Theme.scale
+    implicitWidth: text.implicitWidth + 2 * Theme.spaceS
+    implicitHeight: text.implicitHeight + 2 * Theme.spaceXs
     color: area.containsMouse ? Theme.surfaceHigh : Theme.background
-    border.width: 1
+    border.width: Theme.hairline
     border.color: Theme.surfaceHigh
 
     Text {
@@ -21,7 +21,7 @@ Rectangle {
         text: button.label
         textFormat: Text.PlainText
         color: Theme.foreground
-        font.pixelSize: 12 * Theme.scale
+        font: Theme.label
     }
 
     MouseArea {

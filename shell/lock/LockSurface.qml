@@ -38,40 +38,39 @@ WlSessionLockSurface {
 
         Column {
             anchors.centerIn: parent
-            spacing: 16 * Theme.scale
+            spacing: Theme.spaceL
 
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: Qt.formatTime(clock.date, "HH:mm")
+                text: Qt.formatTime(clock.date, Theme.clockFormat)
                 color: Theme.foreground
-                font.pixelSize: 96 * Theme.scale
-                font.weight: Font.Light
+                font: Theme.display
             }
 
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: Qt.formatDate(clock.date, "dddd d MMMM")
-                color: Theme.subtle
-                font.pixelSize: 20 * Theme.scale
+                text: Qt.formatDate(clock.date, Theme.dateFormat)
+                color: Theme.text2
+                font: Theme.withFont(Theme.title, { weight: Font.Normal })
             }
 
             Item {
                 width: 1
-                height: 24 * Theme.scale
+                height: Theme.spaceXl
             }
 
             // The password field: a dot per character typed, nothing else.
             Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
-                width: 320 * Theme.scale
-                height: 44 * Theme.scale
+                width: 10 * Theme.spaceXxl
+                height: Theme.controlHeight
                 color: Theme.surface
-                border.width: 1
+                border.width: Theme.hairline
                 border.color: surface.auth.messageIsError ? Theme.error : (surface.auth.checking ? Theme.accent : Theme.surfaceHigh)
 
                 Text {
                     anchors.centerIn: parent
-                    width: parent.width - 24 * Theme.scale
+                    width: parent.width - 2 * Theme.spaceM
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideLeft
                     text: {
@@ -81,8 +80,8 @@ WlSessionLockSurface {
                             return "•".repeat(surface.auth.buffer.length);
                         return LockConfig.fingerprint && !surface.auth.fingerprintBlocked ? "Password or fingerprint" : "Password";
                     }
-                    color: surface.auth.buffer.length > 0 || surface.auth.checking ? Theme.foreground : Theme.muted
-                    font.pixelSize: 16 * Theme.scale
+                    color: surface.auth.buffer.length > 0 || surface.auth.checking ? Theme.foreground : Theme.text3
+                    font: Theme.withFont(Theme.title, { weight: Font.Normal })
                 }
             }
 
@@ -92,18 +91,18 @@ WlSessionLockSurface {
                 anchors.horizontalCenter: parent.horizontalCenter
                 visible: surface.auth.fingerprintBlocked
                 text: "Password required to unlock the keyring"
-                color: Theme.subtle
-                font.pixelSize: 14 * Theme.scale
+                color: Theme.text3
+                font: Theme.body
             }
 
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                width: 480 * Theme.scale
+                width: 15 * Theme.spaceXxl
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
                 text: surface.auth.message
-                color: surface.auth.messageIsError ? Theme.error : Theme.subtle
-                font.pixelSize: 14 * Theme.scale
+                color: surface.auth.messageIsError ? Theme.error : Theme.text3
+                font: Theme.body
             }
         }
 
@@ -112,29 +111,29 @@ WlSessionLockSurface {
         Row {
             anchors.bottom: parent.bottom
             anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottomMargin: 24 * Theme.scale
-            spacing: 24 * Theme.scale
+            anchors.bottomMargin: Theme.spaceXl
+            spacing: Theme.spaceXl
             visible: Counts.available
 
             Text {
                 visible: Counts.agentsRunning > 0
                 text: Counts.agentsRunning + (Counts.agentsRunning === 1 ? " agent running" : " agents running")
-                color: Theme.subtle
-                font.pixelSize: 14 * Theme.scale
+                color: Theme.text3
+                font: Theme.body
             }
 
             Text {
                 visible: Counts.agentsWaiting > 0
                 text: Counts.agentsWaiting + (Counts.agentsWaiting === 1 ? " agent waiting" : " agents waiting")
                 color: Theme.attention
-                font.pixelSize: 14 * Theme.scale
+                font: Theme.body
             }
 
             Text {
                 visible: Counts.unreadNotifications > 0
                 text: Counts.unreadNotifications + (Counts.unreadNotifications === 1 ? " unread notification" : " unread notifications")
                 color: Theme.notify
-                font.pixelSize: 14 * Theme.scale
+                font: Theme.body
             }
         }
     }

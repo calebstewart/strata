@@ -61,7 +61,7 @@ Column {
     }
 
     visible: history.length > 0
-    spacing: 8 * Theme.scale
+    spacing: Theme.spaceS
 
     SectionTitle {
         text: "Notifications"
@@ -76,8 +76,8 @@ Column {
             required property var modelData
 
             width: root.width
-            implicitHeight: groupBody.implicitHeight + 20 * Theme.scale
-            radius: 8 * Theme.scale
+            implicitHeight: groupBody.implicitHeight + Theme.spaceM + Theme.spaceS
+            radius: Theme.radiusRow
             color: Theme.surfaceHigh
 
             Column {
@@ -87,10 +87,10 @@ Column {
                     left: parent.left
                     right: parent.right
                     verticalCenter: parent.verticalCenter
-                    leftMargin: 12 * Theme.scale
-                    rightMargin: 12 * Theme.scale
+                    leftMargin: Theme.spaceM
+                    rightMargin: Theme.spaceM
                 }
-                spacing: 6 * Theme.scale
+                spacing: Theme.spaceS
 
                 // App · project, then the new count and the newest entry's age.
                 Item {
@@ -101,10 +101,9 @@ Column {
                         id: heading
 
                         textFormat: Text.PlainText
-                        width: parent.width - meta.implicitWidth - 8 * Theme.scale
+                        width: parent.width - meta.implicitWidth - Theme.spaceS
                         color: Theme.foreground
-                        font.pixelSize: 12 * Theme.scale
-                        font.weight: Font.DemiBold
+                        font: Theme.withFont(Theme.label, { weight: Font.DemiBold })
                         elide: Text.ElideRight
                         text: group.modelData.app + (group.modelData.projectName ? " · " + group.modelData.projectName : "")
                     }
@@ -113,8 +112,8 @@ Column {
 
                         textFormat: Text.PlainText
                         anchors.right: parent.right
-                        color: group.modelData.unread > 0 ? Theme.notify : Theme.subtle
-                        font.pixelSize: 11 * Theme.scale
+                        color: group.modelData.unread > 0 ? Theme.notify : Theme.text3
+                        font: Theme.hint
                         text: (group.modelData.unread > 0 ? group.modelData.unread + " new · " : "") + root.ago(group.modelData.time)
                     }
                 }
@@ -132,10 +131,10 @@ Column {
 
                         Rectangle {
                             visible: root.unreadIds.indexOf(entry.modelData.id) >= 0
-                            y: 6 * Theme.scale
-                            width: 6 * Theme.scale
+                            y: Theme.spaceXs
+                            width: Theme.dotSize
                             height: width
-                            radius: width / 2
+                            radius: Theme.radiusPill
                             color: Theme.notify
                         }
 
@@ -145,15 +144,15 @@ Column {
                             anchors {
                                 left: parent.left
                                 right: parent.right
-                                leftMargin: 12 * Theme.scale
+                                leftMargin: Theme.spaceM
                             }
-                            spacing: 1 * Theme.scale
+                            spacing: 0
 
                             Text {
                                 textFormat: Text.PlainText
                                 width: parent.width
                                 color: entry.modelData.urgency === "critical" ? Theme.error : Theme.foreground
-                                font.pixelSize: 14 * Theme.scale
+                                font: Theme.body
                                 elide: Text.ElideRight
                                 text: entry.modelData.summary ?? ""
                             }
@@ -161,8 +160,8 @@ Column {
                                 textFormat: Text.PlainText
                                 visible: !!entry.modelData.body
                                 width: parent.width
-                                color: Theme.subtle
-                                font.pixelSize: 12 * Theme.scale
+                                color: Theme.text2
+                                font: Theme.body
                                 elide: Text.ElideRight
                                 maximumLineCount: 1
                                 text: entry.modelData.body ?? ""
@@ -174,9 +173,9 @@ Column {
                 Text {
                     textFormat: Text.PlainText
                     visible: group.modelData.total > group.modelData.items.length
-                    leftPadding: 12 * Theme.scale
-                    color: Theme.muted
-                    font.pixelSize: 11 * Theme.scale
+                    leftPadding: Theme.spaceM
+                    color: Theme.text3
+                    font: Theme.hint
                     text: "+" + (group.modelData.total - group.modelData.items.length) + " more"
                 }
             }

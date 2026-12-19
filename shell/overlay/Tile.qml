@@ -9,8 +9,8 @@ Rectangle {
     property string caption
     property color valueColor: Theme.foreground
 
-    implicitHeight: col.implicitHeight + 24 * Theme.scale
-    radius: 8 * Theme.scale
+    implicitHeight: col.implicitHeight + 2 * Theme.spaceM
+    radius: Theme.radiusRow
     color: Theme.surfaceHigh
 
     Column {
@@ -20,22 +20,22 @@ Rectangle {
             left: parent.left
             right: parent.right
             verticalCenter: parent.verticalCenter
-            margins: 14 * Theme.scale
+            margins: Theme.spaceM
         }
-        spacing: 2 * Theme.scale
+        spacing: Theme.spaceXs
 
         Text {
             width: parent.width
             text: root.value
             color: root.valueColor
-            font.pixelSize: 22 * Theme.scale
+            font: Theme.withFont(Theme.title, { weight: Font.Normal })
             elide: Text.ElideRight
         }
         Text {
             width: parent.width
             text: root.caption
-            color: Theme.subtle
-            font.pixelSize: 12 * Theme.scale
+            color: Theme.text3
+            font: Theme.hint
             elide: Text.ElideRight
         }
     }
