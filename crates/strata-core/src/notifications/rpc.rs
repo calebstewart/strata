@@ -46,6 +46,13 @@ struct ReplyParams {
     text: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HoldParams {
+    id: u32,
+    held: bool,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct MarkReadParams {
@@ -95,6 +102,12 @@ pub fn register(registry: &mut Registry, service: Arc<Notifications>) {
     registry.register("notifications.reply", move |p: ReplyParams| {
         let s = s.clone();
         async move { s.reply(p.id, &p.text).map(|()| Value::Null) }
+    });
+
+    let s = service.clone();
+    registry.register("notifications.hold", move |p: HoldParams| {
+        let s = s.clone();
+        async move { s.hold(p.id, p.held).map(|()| Value::Null) }
     });
 
     let s = service.clone();

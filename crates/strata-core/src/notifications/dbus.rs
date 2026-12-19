@@ -21,11 +21,16 @@
 //! deliberately not used: a message arriving while you work on a project is
 //! not about that project, and tagging it so would misfile the history.
 //!
-//! **Hints.** `urgency`, `desktop-entry`, `transient`, `resident`,
-//! `image-path` (or `image_path`, and `app_icon`) as data only (nothing
-//! reads the file), and KDE's `x-kde-reply-placeholder-text`. `image-data`
-//! and sounds are ignored. Bodies are plain text: `body-markup` is not
-//! advertised, so senders do not send markup.
+//! **Hints.** `urgency`, `desktop-entry`, `transient`, `resident`, KDE's
+//! `x-kde-reply-placeholder-text`, and the image: `image-data` (or
+//! `image_data`, `icon_data`), else `image-path` (or `image_path`), else
+//! `app_icon`, made safe by [`super::image`] (a file is only stat'ed here;
+//! remote URLs are dropped). A themed `app_icon` name is kept as the app
+//! icon as well. Sounds are ignored.
+//!
+//! **Markup.** `body-markup` is advertised: bodies may use `<b>`, `<i>`,
+//! `<u>` and `<a href>`. The router never publishes them as sent: it
+//! publishes the plain text and a sanitised subset ([`super::markup`]).
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -40,6 +45,7 @@ use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedValue, Value};
 use zbus::Connection;
 
+use super::image::Named;
 use super::{
     Action, Incoming, Notifications, Outcome, Reply, ServerStatus, Sink, Timeout, Urgency,
 };
@@ -64,7 +70,14 @@ struct Server {
 #[zbus::interface(name = "org.freedesktop.Notifications")]
 impl Server {
     fn get_capabilities(&self) -> Vec<&'static str> {
-        vec!["actions", "body", "inline-reply", "persistence"]
+        vec![
+            "actions",
+            "body",
+            "body-hyperlinks",
+            "body-markup",
+            "inline-reply",
+            "persistence",
+        ]
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -293,10 +306,39 @@ fn incoming(
             parsed.push(Action { key, label });
         }
     }
+    let named = |raw: &str| super::image::classify(raw);
+    let from_icon = (!app_icon.is_empty()).then(|| named(&app_icon)).flatten();
+    let image = hint(hints, &["image-data", "image_data", "icon_data"])
+        .and_then(pixels)
+        .or_else(|| {
+            hint(hints, &["image-path", "image_path"])
+                .and_then(as_str)
+                .and_then(|p| match named(&p) {
+                    Some(Named::File(url)) => Some(url),
+                    _ => None,
+                })
+        })
+        .or_else(|| match &from_icon {
+            Some(Named::File(url)) => Some(url.clone()),
+            _ => None,
+        });
+    // An image-path naming a themed icon stands in for a missing app_icon.
+    let app_icon = match from_icon {
+        Some(Named::Icon(name)) => Some(name),
+        _ => hint(hints, &["image-path", "image_path"])
+            .and_then(as_str)
+            .and_then(|p| match named(&p) {
+                Some(Named::Icon(name)) => Some(name),
+                _ => None,
+            }),
+    };
     Incoming {
         app: app_name,
         summary,
         body,
+        markup: true,
+        image,
+        app_icon,
         urgency: hint(hints, &["urgency"])
             .and_then(as_int)
             .map(Urgency::from_level)
@@ -313,11 +355,46 @@ fn incoming(
         transient: hint(hints, &["transient"]).is_some_and(as_bool),
         resident: hint(hints, &["resident"]).is_some_and(as_bool),
         desktop_entry: hint(hints, &["desktop-entry"]).and_then(as_str),
-        icon: hint(hints, &["image-path", "image_path"])
-            .and_then(as_str)
-            .or_else(|| (!app_icon.is_empty()).then_some(app_icon)),
         ..Incoming::default()
     }
+}
+
+/// The `image-data` hint, `(iiibiiay)`, as a small PNG data URL.
+fn pixels(value: &Value) -> Option<String> {
+    let fields = match value {
+        Value::Value(inner) => return pixels(inner),
+        Value::Structure(s) => s.fields(),
+        _ => return None,
+    };
+    let int = |i: usize| match fields.get(i)? {
+        Value::I32(v) => Some(*v),
+        _ => None,
+    };
+    let has_alpha = match fields.get(3)? {
+        Value::Bool(b) => *b,
+        _ => return None,
+    };
+    let data: Vec<u8> = match fields.get(6)? {
+        // At most a 4096-pixel square of RGBA: image::data_url refuses more.
+        Value::Array(a) if a.len() > 4096 * 4096 * 4 => return None,
+        Value::Array(a) => a
+            .iter()
+            .map(|v| match v {
+                Value::U8(b) => Some(*b),
+                _ => None,
+            })
+            .collect::<Option<_>>()?,
+        _ => return None,
+    };
+    super::image::data_url(&super::image::Pixels {
+        width: int(0)?,
+        height: int(1)?,
+        rowstride: int(2)?,
+        has_alpha,
+        bits_per_sample: int(4)?,
+        channels: int(5)?,
+        data: &data,
+    })
 }
 
 /// `pid`, its parent, and so on up to init, from /proc.
@@ -370,6 +447,11 @@ mod tests {
 
     #[test]
     fn notify_arguments_map_to_the_router() {
+        let dir = tempfile::tempdir().unwrap();
+        let avatar = dir.path().join("a.png");
+        std::fs::write(&avatar, b"png").unwrap();
+        let canonical = std::fs::canonicalize(avatar).unwrap();
+        let avatar = canonical.to_str().unwrap();
         let n = incoming(
             "Signal".into(),
             7,
@@ -386,7 +468,7 @@ mod tests {
             &hints(&[
                 ("urgency", Value::U8(2)),
                 ("desktop-entry", Value::from("signal")),
-                ("image-path", Value::from("/tmp/a.png")),
+                ("image-path", Value::from(avatar.to_owned())),
                 ("x-kde-reply-placeholder-text", Value::from("Reply to Ann")),
                 ("resident", Value::Bool(true)),
             ]),
@@ -411,7 +493,10 @@ mod tests {
         );
         assert!(n.resident && !n.transient);
         assert_eq!(n.desktop_entry.as_deref(), Some("signal"));
-        assert_eq!(n.icon.as_deref(), Some("/tmp/a.png"));
+        // Both the image and the app's themed icon; bodies are markup.
+        assert_eq!(n.image, Some(format!("file://{avatar}")));
+        assert_eq!(n.app_icon.as_deref(), Some("signal-desktop"));
+        assert!(n.markup);
 
         let n = incoming(
             "x".into(),
@@ -427,7 +512,48 @@ mod tests {
         assert_eq!(n.replaces, None);
         assert_eq!(n.timeout, Timeout::Default);
         assert!(n.transient);
-        assert_eq!(n.icon.as_deref(), Some("icon"));
+        assert_eq!(n.image, None);
+        assert_eq!(n.app_icon.as_deref(), Some("icon"));
+
+        // Remote URLs, devices and odd names are dropped; image-data wins
+        // over a path, and an image-path icon name stands in for app_icon.
+        let structure = zbus::zvariant::StructureBuilder::new()
+            .add_field(1i32)
+            .add_field(1i32)
+            .add_field(4i32)
+            .add_field(true)
+            .add_field(8i32)
+            .add_field(4i32)
+            .add_field(vec![1u8, 2, 3, 4])
+            .build()
+            .unwrap();
+        let n = incoming(
+            "x".into(),
+            0,
+            "https://example.com/i.png".into(),
+            "s".into(),
+            String::new(),
+            &[],
+            &hints(&[
+                ("image-data", Value::from(structure)),
+                ("image-path", Value::from(avatar.to_owned())),
+            ]),
+            -1,
+        );
+        assert!(n.image.unwrap().starts_with("data:image/png;base64,"));
+        assert_eq!(n.app_icon, None);
+        let n = incoming(
+            "x".into(),
+            0,
+            "/dev/zero".into(),
+            "s".into(),
+            String::new(),
+            &[],
+            &hints(&[("image-path", Value::from("dialog-warning"))]),
+            -1,
+        );
+        assert_eq!(n.image, None);
+        assert_eq!(n.app_icon.as_deref(), Some("dialog-warning"));
     }
 
     #[test]

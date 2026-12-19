@@ -32,6 +32,12 @@
 //! from the `notifications` part (docs/protocol.md). The part also lists the
 //! toasts on screen (`toasts`), so a UI that missed events can rebuild them.
 //!
+//! **Bodies and images** are untrusted. A D-Bus body may carry markup: the
+//! router publishes it as plain text (`body`) and as a sanitised subset
+//! (`bodyMarkup`, see [`markup`]), never as sent. Images and icons are
+//! reduced to URLs and names the shell may load ([`image`]). While the
+//! pointer is on a toast its timeout stands still ([`Notifications::hold`]).
+//!
 //! **While locked** nothing toasts. On unlock the router shows one summary
 //! toast ("3 notifications, 1 agent waiting") for what arrived meanwhile and
 //! is still unread, instead of replaying the suppressed toasts.
@@ -42,7 +48,9 @@
 //! with. Those are clickable even when the sender offers no `default`.
 
 pub mod dbus;
+pub mod image;
 pub mod logind;
+pub mod markup;
 pub mod rpc;
 pub mod store;
 #[cfg(test)]
@@ -56,6 +64,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use strata_ipc::RpcError;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 use crate::state::StateHub;
 use crate::store::Store;
@@ -80,10 +89,21 @@ pub const OPEN_MAX: usize = 64;
 const APP_MAX: usize = 256;
 const SUMMARY_MAX: usize = 1024;
 const BODY_MAX: usize = 16 * 1024;
-/// Action keys and labels, the desktop entry, the icon and the reply
+/// Action keys and labels, the desktop entry, the icon name and the reply
 /// placeholder.
 const FIELD_MAX: usize = 512;
 const ACTIONS_MAX: usize = 16;
+/// The sanitised body markup: escaping can make it longer than the body.
+const BODY_MARKUP_MAX: usize = 2 * BODY_MAX;
+/// A file image's URL (a `data:` image is bounded by its size instead).
+const IMAGE_URL_MAX: usize = 4096;
+
+/// How long a toast the user points at may stay up: if the shell never says
+/// the pointer left (it went away meanwhile), the toast still goes.
+const HOLD_MAX: Duration = Duration::from_secs(300);
+/// A held toast gets at least this long once the pointer leaves, so it does
+/// not vanish the moment the pointer is off it.
+const RESUME_MIN: Duration = Duration::from_millis(1500);
 
 fn truncate(s: &mut String, max: usize) {
     if s.len() > max {
@@ -193,6 +213,10 @@ pub struct Incoming {
     pub app: String,
     pub summary: String,
     pub body: String,
+    /// `body` is `body-markup` (from D-Bus) rather than plain text. Either
+    /// way the router publishes it as plain text and as the safe subset
+    /// ([`markup`]).
+    pub markup: bool,
     pub urgency: Urgency,
     pub source: Source,
     /// The project it belongs to (an id, as text), if any.
@@ -208,8 +232,12 @@ pub struct Incoming {
     /// Stays open after an action is invoked (the `resident` hint).
     pub resident: bool,
     pub desktop_entry: Option<String>,
-    /// app_icon or image-path, as data: nothing here reads the file.
-    pub icon: Option<String>,
+    /// The notification's image, as a URL the shell may load: a `file://`
+    /// URL from [`image::classify`] or a `data:image/png` URL from
+    /// [`image::data_url`]. Anything else is dropped.
+    pub image: Option<String>,
+    /// A themed icon name ([`image::icon_name`]).
+    pub app_icon: Option<String>,
 }
 
 impl Incoming {
@@ -245,11 +273,31 @@ impl Incoming {
             truncate(&mut reply.placeholder, FIELD_MAX);
             truncate(&mut reply.label, FIELD_MAX);
         }
-        let optional = [&mut self.desktop_entry, &mut self.icon, &mut self.project];
+        let optional = [
+            &mut self.desktop_entry,
+            &mut self.app_icon,
+            &mut self.project,
+        ];
         for value in optional.into_iter().flatten() {
             truncate(value, FIELD_MAX);
         }
+        // Only the two kinds of URL the shell is meant to load; a data URL
+        // is bounded where it is made.
+        self.image = self.image.filter(|url| {
+            (url.starts_with("file://") && url.len() <= IMAGE_URL_MAX)
+                || url.starts_with("data:image/png;base64,")
+        });
+        self.app_icon = self.app_icon.and_then(|name| image::icon_name(&name));
         self
+    }
+
+    /// The body as plain text and as the safe markup subset.
+    fn body(&self) -> markup::Body {
+        if self.markup {
+            markup::sanitize(&self.body, BODY_MARKUP_MAX)
+        } else {
+            markup::plain(&self.body)
+        }
     }
 }
 
@@ -378,7 +426,14 @@ impl ServerStatus {
 struct Open {
     app: String,
     summary: String,
+    /// Plain text: markup stripped.
     body: String,
+    /// The safe `StyledText` subset ([`markup`]).
+    body_markup: String,
+    image: Option<String>,
+    app_icon: Option<String>,
+    /// Unix milliseconds of arrival (or of the last replacement).
+    time: i64,
     urgency: Urgency,
     source: Source,
     project: Option<String>,
@@ -410,15 +465,27 @@ impl Open {
     }
 }
 
+/// A toast on screen and its timer.
+struct Shown {
+    /// The generation of its timer: a replaced or held toast gets a new
+    /// one, and the old timer then finds a stale value.
+    generation: u64,
+    /// Aborted when the toast goes, so a flood of notifications with long
+    /// timeouts cannot pile up sleeping tasks. `None`: sticky.
+    timer: Option<tokio::task::AbortHandle>,
+    /// When the timer fires.
+    deadline: Option<Instant>,
+    /// The pointer is on it (`notifications.hold`): what was left of its
+    /// timeout. Its timer is then [`HOLD_MAX`].
+    held: Option<Duration>,
+}
+
 struct Inner {
     locked: bool,
     focus: BTreeSet<String>,
     open: BTreeMap<u32, Open>,
-    /// Shown toasts, by id, with the generation of their timer: a replaced
-    /// toast gets a new one, and the old timer then finds a stale value.
-    /// The timer is aborted when the toast goes, so a flood of notifications
-    /// with long timeouts cannot pile up sleeping tasks.
-    toasts: BTreeMap<u32, (u64, Option<tokio::task::AbortHandle>)>,
+    /// Shown toasts, by id.
+    toasts: BTreeMap<u32, Shown>,
     generation: u64,
     next_id: u32,
     server: ServerStatus,
@@ -544,6 +611,8 @@ impl Notifications {
     /// user.
     pub fn notify(self: &Arc<Self>, n: Incoming, sink: Option<Sink>) -> Result<u32, RpcError> {
         let n = n.bounded();
+        let body = n.body();
+        let time = now_ms();
         let activatable = self.activator.get().is_some_and(|a| a.handles(&n));
         let current = self.current_project();
         let names = self.project_names();
@@ -571,13 +640,17 @@ impl Notifications {
                     id,
                     app: n.app.clone(),
                     summary: n.summary.clone(),
-                    body: n.body.clone(),
+                    body: body.plain.clone(),
+                    body_markup: Some(body.markup.clone()),
                     urgency: n.urgency,
                     source: n.source,
                     project: n.project.clone(),
                     desktop_entry: n.desktop_entry.clone(),
-                    icon: n.icon.clone(),
-                    created_at: now_ms(),
+                    // Not a data URL: the history is published whole, and
+                    // pixels would swell every update.
+                    image: n.image.clone().filter(|u| u.starts_with("file://")),
+                    app_icon: n.app_icon.clone(),
+                    created_at: time,
                     read: decision == Route::History { unread: false },
                 };
                 store::put(&self.store.conn(), &row, HISTORY_KEEP).map_err(db_err)?;
@@ -590,7 +663,11 @@ impl Notifications {
                 Open {
                     app: n.app,
                     summary: n.summary,
-                    body: n.body,
+                    body: body.plain,
+                    body_markup: body.markup,
+                    image: n.image,
+                    app_icon: n.app_icon,
+                    time,
                     urgency: n.urgency,
                     source: n.source,
                     project: n.project,
@@ -617,18 +694,13 @@ impl Notifications {
 
             match decision {
                 Route::Toast { timeout_ms } => {
-                    inner.generation += 1;
-                    let generation = inner.generation;
-                    let timer = timeout_ms.map(|ms| {
-                        let this = self.clone();
-                        tokio::spawn(async move {
-                            tokio::time::sleep(Duration::from_millis(ms.into())).await;
-                            this.expire(id, generation);
-                        })
-                        .abort_handle()
-                    });
-                    if let Some((_, Some(old))) = inner.toasts.insert(id, (generation, timer)) {
-                        old.abort();
+                    let timeout = timeout_ms.map(|ms| Duration::from_millis(ms.into()));
+                    // A replacement under the pointer stays held, with the
+                    // new timeout to run once the pointer leaves.
+                    let held = inner.toasts.get(&id).and_then(|t| t.held).and(timeout);
+                    self.arm(&mut inner, id, if held.is_some() { Some(HOLD_MAX) } else { timeout });
+                    if let Some(shown) = inner.toasts.get_mut(&id) {
+                        shown.held = held;
                     }
                     self.hub.emit(
                         "notifications.toast",
@@ -939,10 +1011,65 @@ impl Notifications {
             .collect())
     }
 
+    /// The pointer is on a toast (`held`), or left it. While held its
+    /// timeout stands still (for up to [`HOLD_MAX`]); once the pointer
+    /// leaves it runs on from where it stopped, for at least
+    /// [`RESUME_MIN`]. Sticky toasts have nothing to hold. Unknown ids (no
+    /// toast up) are an error.
+    pub fn hold(self: &Arc<Self>, id: u32, held: bool) -> Result<(), RpcError> {
+        let mut inner = self.lock();
+        let shown = inner
+            .toasts
+            .get(&id)
+            .ok_or_else(|| RpcError::not_found(format!("notification {id} has no toast up")))?;
+        match (held, shown.held, shown.deadline) {
+            (true, None, Some(deadline)) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                self.arm(&mut inner, id, Some(HOLD_MAX));
+                if let Some(shown) = inner.toasts.get_mut(&id) {
+                    shown.held = Some(left);
+                }
+            }
+            (false, Some(left), _) => {
+                self.arm(&mut inner, id, Some(left.max(RESUME_MIN)));
+            }
+            // Sticky, already held, or not held.
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// (Re)starts the timer of toast `id`, which then shows (not held) for
+    /// `timeout`, or until dismissed for `None`.
+    fn arm(self: &Arc<Self>, inner: &mut Inner, id: u32, timeout: Option<Duration>) {
+        inner.generation += 1;
+        let generation = inner.generation;
+        let timer = timeout.map(|t| {
+            let this = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(t).await;
+                this.expire(id, generation);
+            })
+            .abort_handle()
+        });
+        let shown = Shown {
+            generation,
+            timer,
+            deadline: timeout.map(|t| Instant::now() + t),
+            held: None,
+        };
+        if let Some(Shown {
+            timer: Some(old), ..
+        }) = inner.toasts.insert(id, shown)
+        {
+            old.abort();
+        }
+    }
+
     fn expire(&self, id: u32, generation: u64) {
         {
             let mut inner = self.lock();
-            if inner.toasts.get(&id).map(|t| t.0) != Some(generation) {
+            if inner.toasts.get(&id).map(|t| t.generation) != Some(generation) {
                 return;
             }
             self.hide_toast(&mut inner, id);
@@ -955,8 +1082,8 @@ impl Notifications {
     }
 
     fn hide_toast(&self, inner: &mut Inner, id: u32) {
-        if let Some((_, timer)) = inner.toasts.remove(&id) {
-            if let Some(timer) = timer {
+        if let Some(shown) = inner.toasts.remove(&id) {
+            if let Some(timer) = shown.timer {
                 timer.abort();
             }
             self.hub.emit("notifications.closed", json!({ "id": id }));
@@ -1040,6 +1167,10 @@ fn toast_json(id: u32, n: &Open, timeout_ms: Option<u32>, names: &Names) -> Valu
         "app": n.app,
         "summary": n.summary,
         "body": n.body,
+        "bodyMarkup": n.body_markup,
+        "image": n.image,
+        "appIcon": n.app_icon,
+        "time": n.time,
         "urgency": n.urgency,
         "source": n.source,
         "project": n.project,
@@ -1058,6 +1189,10 @@ fn history_json(row: &HistoryRow, inner: &Inner, names: &Names) -> Value {
         "app": row.app,
         "summary": row.summary,
         "body": row.body,
+        // Rows from before body-markup hold plain text.
+        "bodyMarkup": row.body_markup.clone().unwrap_or_else(|| markup::escape(&row.body)),
+        "image": row.image,
+        "appIcon": row.app_icon,
         "urgency": row.urgency,
         "source": row.source,
         "project": row.project,

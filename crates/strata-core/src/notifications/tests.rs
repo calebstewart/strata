@@ -162,7 +162,7 @@ async fn the_timer_of_a_hidden_toast_is_stopped() {
     let mut n = app("long", Urgency::Normal);
     n.timeout = Timeout::Ms(u32::MAX);
     let id = f.notify(n);
-    let timer = f.router.lock().toasts[&id].1.clone().unwrap();
+    let timer = f.router.lock().toasts[&id].timer.clone().unwrap();
     assert!(!timer.is_finished());
     f.router.dismiss(id).unwrap();
     tokio::task::yield_now().await;
@@ -620,7 +620,11 @@ async fn serves_the_freedesktop_interface() {
         .await
         .unwrap();
     let caps: Vec<String> = proxy.call("GetCapabilities", &()).await.unwrap();
-    assert!(caps.contains(&"actions".to_owned()), "{caps:?}");
+    for cap in ["actions", "body-markup", "body-hyperlinks"] {
+        assert!(caps.contains(&cap.to_owned()), "{caps:?}");
+    }
+    // Images are not advertised: strata shows them as icons, not in bodies.
+    assert!(!caps.contains(&"body-images".to_owned()), "{caps:?}");
     let info: (String, String, String, String) =
         proxy.call("GetServerInformation", &()).await.unwrap();
     assert_eq!((info.0.as_str(), info.3.as_str()), ("strata", "1.2"));
@@ -896,4 +900,166 @@ async fn an_activator_makes_notifications_clickable() {
         strata_ipc::codes::INVALID_PARAMS
     );
     assert_eq!(activator.seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn markup_bodies_are_published_plain_and_sanitised() {
+    let mut f = Fixture::new();
+    let mut n = app("s", Urgency::Normal);
+    n.body = "<b>hi</b> <a href=\"javascript:alert(1)\">x</a> <img src=y>&amp;".into();
+    n.markup = true;
+    f.notify(n);
+    let (_, toast) = f.event().unwrap();
+    assert_eq!(toast["body"], json!("hi x &"));
+    assert_eq!(toast["bodyMarkup"], json!("<b>hi</b> x &amp;"));
+    let row = &f.part()["history"][0];
+    assert_eq!(row["body"], json!("hi x &"));
+    assert_eq!(row["bodyMarkup"], json!("<b>hi</b> x &amp;"));
+
+    // Agents and strata send plain text: shown as written, never as tags.
+    let id = f.notify(Incoming::agent(
+        "claude",
+        None,
+        "needs you",
+        "<b>rm</b> -rf",
+    ));
+    let (_, toast) = f.event().unwrap();
+    assert_eq!(toast["id"], json!(id));
+    assert_eq!(toast["body"], json!("<b>rm</b> -rf"));
+    assert_eq!(toast["bodyMarkup"], json!("&lt;b&gt;rm&lt;/b&gt; -rf"));
+}
+
+#[tokio::test]
+async fn rows_from_before_markup_get_escaped_markup() {
+    let store = Store::open_in_memory().unwrap();
+    store::put(
+        &store.conn(),
+        &HistoryRow {
+            id: 1,
+            app: "old".into(),
+            summary: "s".into(),
+            body: "a <b> & c".into(),
+            body_markup: None,
+            urgency: Urgency::Normal,
+            source: Source::App,
+            project: None,
+            desktop_entry: None,
+            image: None,
+            app_icon: None,
+            created_at: 1,
+            read: true,
+        },
+        10,
+    )
+    .unwrap();
+    let f = Fixture::with_store(store);
+    let row = &f.part()["history"][0];
+    assert_eq!(row["body"], json!("a <b> & c"));
+    assert_eq!(row["bodyMarkup"], json!("a &lt;b&gt; &amp; c"));
+}
+
+#[tokio::test]
+async fn images_and_icons_reach_the_toast() {
+    let mut f = Fixture::new();
+    let mut n = app("s", Urgency::Normal);
+    n.image = Some("data:image/png;base64,AAAA".into());
+    n.app_icon = Some("signal-desktop".into());
+    f.notify(n);
+    let (_, toast) = f.event().unwrap();
+    assert_eq!(toast["image"], json!("data:image/png;base64,AAAA"));
+    assert_eq!(toast["appIcon"], json!("signal-desktop"));
+    assert!(toast["time"].as_i64().unwrap() > 0);
+    // Pixels stay out of the history; the icon name does not.
+    let row = &f.part()["history"][0];
+    assert_eq!(row["image"], Value::Null);
+    assert_eq!(row["appIcon"], json!("signal-desktop"));
+
+    // Only file and PNG data URLs, and plain icon names, get through.
+    let mut n = app("s", Urgency::Normal);
+    n.image = Some("https://example.com/a.png".into());
+    n.app_icon = Some("../../etc/passwd".into());
+    f.notify(n);
+    let (_, toast) = f.event().unwrap();
+    assert_eq!(toast["image"], Value::Null);
+    assert_eq!(toast["appIcon"], Value::Null);
+    let mut n = app("s", Urgency::Normal);
+    n.image = Some("file:///tmp/a.png".into());
+    f.notify(n);
+    let (_, toast) = f.event().unwrap();
+    assert_eq!(toast["image"], json!("file:///tmp/a.png"));
+    assert_eq!(f.part()["history"][0]["image"], json!("file:///tmp/a.png"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn holding_a_toast_pauses_its_timeout() {
+    let mut f = Fixture::new();
+    let id = f.notify(app("hello", Urgency::Normal));
+    f.event();
+    let ms = |n: u64| Duration::from_millis(n);
+
+    tokio::time::sleep(ms(3000)).await;
+    f.router.hold(id, true).unwrap();
+    // Held: well past the timeout, still up.
+    tokio::time::sleep(ms(60_000)).await;
+    assert!(f.event().is_none());
+    assert_eq!(f.part()["toasts"], json!([id]));
+    // Holding twice changes nothing.
+    f.router.hold(id, true).unwrap();
+
+    // Released with 1 s left: it gets RESUME_MIN instead.
+    f.router.hold(id, false).unwrap();
+    tokio::time::sleep(RESUME_MIN - ms(10)).await;
+    assert!(f.event().is_none());
+    tokio::time::sleep(ms(20)).await;
+    assert_eq!(
+        f.event(),
+        Some(("notifications.closed".into(), json!({"id": id})))
+    );
+    // No toast: nothing to hold.
+    assert_eq!(
+        f.router.hold(id, true).unwrap_err().code,
+        strata_ipc::codes::NOT_FOUND
+    );
+
+    // A toast held for good still goes after HOLD_MAX.
+    let id = f.notify(app("again", Urgency::Normal));
+    f.event();
+    f.router.hold(id, true).unwrap();
+    tokio::time::sleep(HOLD_MAX + ms(10)).await;
+    assert_eq!(
+        f.event(),
+        Some(("notifications.closed".into(), json!({"id": id})))
+    );
+
+    // Sticky toasts have nothing to hold; releasing does not arm a timer.
+    let id = f.notify(app("crit", Urgency::Critical));
+    f.event();
+    f.router.hold(id, true).unwrap();
+    f.router.hold(id, false).unwrap();
+    tokio::time::sleep(HOLD_MAX * 2).await;
+    assert!(f.event().is_none());
+    assert!(f.router.lock().toasts[&id].timer.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replacement_under_the_pointer_stays_held() {
+    let mut f = Fixture::new();
+    let id = f.notify(app("one", Urgency::Normal));
+    f.event();
+    f.router.hold(id, true).unwrap();
+    let mut n = app("two", Urgency::Normal);
+    n.replaces = Some(id);
+    n.timeout = Timeout::Ms(5000);
+    f.notify(n);
+    f.event();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(f.event().is_none());
+    f.router.hold(id, false).unwrap();
+    tokio::time::sleep(Duration::from_millis(4990)).await;
+    assert!(f.event().is_none());
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(
+        f.event(),
+        Some(("notifications.closed".into(), json!({"id": id})))
+    );
 }

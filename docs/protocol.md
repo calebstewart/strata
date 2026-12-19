@@ -117,6 +117,7 @@ How notifications are routed (toast or history), and what "open" and "unread" me
 - **`notifications.invoke`** `{"id": int, "action": string}`: the user picked an action (`"default"` for a click on the notification). The sender gets `ActionInvoked`; the notification is marked read and closed, unless it is resident. -32001 if it is no longer open, -32602 for an action it does not offer.
 - **`notifications.reply`** `{"id": int, "text": string}`: an inline reply (the sender gets `NotificationReplied`), then as `dismiss`. -32602 if the notification takes no reply.
 - **`notifications.markRead`** `{"id"?: int}`: marks one, or every, notification read (the overlay calls it with `{}` as it closes, having shown the history). Returns `{"changed": int}`.
+- **`notifications.hold`** `{"id": int, "held": bool}`: the pointer is on a toast (`true`) or left it (`false`). While held its timeout stands still, for at most 5 minutes (in case the client goes away mid-hover); released, it runs on from where it stopped, for at least 1.5 s. A replacement that arrives while held stays held. No-op for sticky toasts. Returns `null`; -32001 if no toast with that id is up.
 - **`notifications.focus`** `{"project"?: <key>, "enabled"?: bool}`: turns focus mode on or off for a project (a key as for `project.open`; default the focused project), or toggles it when `enabled` is absent. Returns `{"project": "<id>", "enabled": bool}`. -32001 when there is no such project, or no key and the focused workspace is not a project's.
 - **`notifications.list`** `{"limit"?: int}`: history entries (as in the part), newest first; the part only carries the newest 50, the database keeps 500.
 - **`notifications.clear`**: deletes the history and closes every open notification. Returns `{"removed": int}`.
@@ -229,7 +230,8 @@ After `state.subscribe`, the daemon sends:
   "focus": ["1"],
   "history": [
     {
-      "id": 12, "app": "Signal", "summary": "Ann", "body": "lunch?",
+      "id": 12, "app": "Signal", "summary": "Ann", "body": "lunch?", "bodyMarkup": "<b>lunch?</b>",
+      "image": null, "appIcon": "signal-desktop",
       "urgency": "normal", "source": "app", "project": null, "projectName": null, "desktopEntry": "signal",
       "time": 1797000000000, "read": false,
       "open": true, "actions": [{"key": "default", "label": "Open"}]
@@ -247,6 +249,8 @@ After `state.subscribe`, the daemon sends:
 | `focus` | Ids (as strings) of the projects in focus mode. |
 | `history` | The newest 50, newest first. `urgency` is `low`, `normal` or `critical`; `source` is `app` (D-Bus), `agent` or `system`; `project` is a project id as a string, or `null`, and `projectName` its display name; `time` is unix milliseconds. |
 | `history[].open` | The sender still listens: its `actions` can be invoked (`notifications.invoke`). Closed notifications have no actions. |
+| `history[].body`, `bodyMarkup` | `body` is plain text (markup stripped, entities decoded), for anything that draws text. `bodyMarkup` is the same body as a safe subset of Qt `StyledText`, built by strata-core: text escaped, and only `<b>`, `<i>`, `<u>` and `<a href>` (http, https or mailto, percent-encoded), balanced. Render it with `Text.StyledText` and nothing richer, and check a link's scheme again before opening it. Never render `body` as markup. |
+| `history[].image`, `appIcon` | The notification's image as a `file://` URL to a file that was a regular image-sized file when it arrived (never a remote URL), or `null`; a themed icon name (letters, digits, `._+-`), or `null`. Pixels sent as `image-data` only reach the toast. |
 | `history[].reply` | For open notifications that take an inline reply, `{"placeholder", "label"}`, as in the toast; otherwise `null`. |
 | `toasts` | Ids of the notifications shown as toasts right now. With the history entries (which are open), enough to rebuild the toasts after missing events. |
 | `locked` | The session is locked (logind's `LockedHint`): no toasts. |
@@ -266,7 +270,7 @@ The attention router decides what interrupts:
 
 A toast expiring only hides the toast: the notification stays *open* (its actions work from the history) until it is dismissed, an action or reply is sent, its sender closes it, the history is cleared, or more than 64 are open (the oldest closes, reason 1). Transient notifications (the `transient` hint) are never stored: they are toasts or nothing.
 
-Text is plain text, never markup (UIs must render it as such), and bounded: `app` is cut to 256 bytes, `summary` to 1 KiB, `body` to 16 KiB, action keys and labels (at most 16 actions), the desktop entry, icon and reply placeholder to 512 bytes each.
+Text is plain text, never markup (UIs must render it as such), except `bodyMarkup` (above). strata-core advertises `body-markup` and `body-hyperlinks` over D-Bus, so senders' bodies may carry markup; it reaches clients only as `body` (stripped) and `bodyMarkup` (sanitised), never as sent. Fields are bounded: `app` is cut to 256 bytes, `summary` to 1 KiB, `body` to 16 KiB (before sanitising; `bodyMarkup` to 32 KiB), action keys and labels (at most 16 actions), the desktop entry, icon name and reply placeholder to 512 bytes each, and an `image-data` image is scaled down to 64 pixels on a side.
 
 A D-Bus notification's `project` is that of the window its sender runs in: the sender's PID, or one of its ancestors, is a window's PID on a project's workspace (`notify-send` in a project terminal, a build tool, an editor). Others belong to no project. The focused project at arrival is not used: a chat message arriving while you work is not about your work.
 
@@ -312,7 +316,7 @@ Later features add parts here.
 
 One-off messages to every subscribed connection, whatever its part filter, as JSON-RPC notifications named after the event. They are not stored: a client that subscribes later never sees earlier ones. A subscriber that falls too far behind loses the oldest and gets a `state.snapshot` instead; the parts reflect what events announce (the toasts up are in the `notifications` part), so it can rebuild.
 
-- **`notifications.toast`** `{"id", "app", "summary", "body", "urgency", "source", "project", "projectName", "desktopEntry", "actions": [{"key", "label"}], "reply": {"placeholder", "label"} | null, "timeoutMs": int | null}`: show a toast (or update the one with this id in place). `timeoutMs` is informational (`null`: sticky); the daemon sends `notifications.closed` when it expires. `reply` is set when the sender offers an inline reply.
+- **`notifications.toast`** `{"id", "app", "summary", "body", "bodyMarkup", "image", "appIcon", "time", "urgency", "source", "project", "projectName", "desktopEntry", "actions": [{"key", "label"}], "reply": {"placeholder", "label"} | null, "timeoutMs": int | null}`: show a toast (or update the one with this id in place). `body`, `bodyMarkup`, `image` and `appIcon` are as in the history entries, except that `image` may also be a `data:image/png;base64,` URL (from `image-data`); `time` is unix milliseconds. `timeoutMs` is informational (`null`: sticky); the daemon sends `notifications.closed` when it expires. `reply` is set when the sender offers an inline reply.
 - **`notifications.closed`** `{"id"}`: remove the toast (expired, dismissed, invoked, withdrawn by its sender, or the screen locked).
 
 ## QML
