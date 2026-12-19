@@ -498,6 +498,25 @@ async fn mark_read_clears_the_unread_count() {
 }
 
 #[tokio::test]
+async fn mark_read_until_leaves_newer_ones_unread() {
+    let f = Fixture::new();
+    let seen = f.notify(app("seen", Urgency::Normal));
+    let until = f.part()["history"][0]["time"].as_i64().unwrap();
+    // Times are wall-clock milliseconds: make sure the next one is later.
+    std::thread::sleep(Duration::from_millis(5));
+    f.notify(app("later", Urgency::Normal));
+    assert_eq!(f.router.mark_read_until(until).unwrap(), 1);
+    assert_eq!(f.part()["unread"], json!(1));
+    // A replacement is re-dated, so it counts as unseen again.
+    std::thread::sleep(Duration::from_millis(5));
+    let mut n = app("seen, updated", Urgency::Normal);
+    n.replaces = Some(seen);
+    f.notify(n);
+    assert_eq!(f.part()["unread"], json!(2));
+    assert_eq!(f.router.mark_read_until(until).unwrap(), 0);
+}
+
+#[tokio::test]
 async fn the_oldest_open_notifications_are_closed_past_the_limit() {
     let mut f = Fixture::new();
     let first = f.notify(app("0", Urgency::Low));
@@ -830,6 +849,33 @@ async fn the_part_lists_the_toasts_up() {
     f.router.dismiss(id).unwrap();
     assert_eq!(f.part()["toasts"], json!([]));
     assert_eq!(f.part()["history"][1]["reply"], Value::Null);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_part_says_which_toasts_time_out() {
+    let f = Fixture::new();
+    let sticky = f.notify(app("crit", Urgency::Critical));
+    let mut n = app("timed", Urgency::Normal);
+    n.timeout = Timeout::Ms(5000);
+    let timed = f.notify(n);
+    let expected = json!({ sticky.to_string(): null, timed.to_string(): 5000 });
+    assert_eq!(f.part()["toastTimeouts"], expected);
+    // A hold keeps it: the toast still times out once released.
+    f.router.hold(timed, true).unwrap();
+    f.router.hold(timed, false).unwrap();
+    assert_eq!(f.part()["toastTimeouts"], expected);
+    // A replacement brings its own.
+    let mut n = app("again", Urgency::Normal);
+    n.replaces = Some(timed);
+    n.timeout = Timeout::Never;
+    f.notify(n);
+    assert_eq!(
+        f.part()["toastTimeouts"],
+        json!({ sticky.to_string(): null, timed.to_string(): null })
+    );
+    f.router.dismiss(sticky).unwrap();
+    f.router.dismiss(timed).unwrap();
+    assert_eq!(f.part()["toastTimeouts"], json!({}));
 }
 
 #[derive(Default)]

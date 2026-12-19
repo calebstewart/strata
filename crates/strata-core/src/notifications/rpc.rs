@@ -58,6 +58,8 @@ struct HoldParams {
 struct MarkReadParams {
     /// One notification; all of them when absent.
     id: Option<u32>,
+    /// Instead of `id`: those whose `time` is at most this (unix ms).
+    until: Option<i64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -113,7 +115,16 @@ pub fn register(registry: &mut Registry, service: Arc<Notifications>) {
     let s = service.clone();
     registry.register("notifications.markRead", move |p: MarkReadParams| {
         let s = s.clone();
-        async move { s.mark_read(p.id).map(|n| json!({ "changed": n })) }
+        async move {
+            let changed = match (p.id, p.until) {
+                (Some(_), Some(_)) => {
+                    return Err(RpcError::invalid_params("give `id` or `until`, not both"))
+                }
+                (None, Some(until)) => s.mark_read_until(until)?,
+                (id, None) => s.mark_read(id)?,
+            };
+            Ok(json!({ "changed": changed }))
+        }
     });
 
     let s = service.clone();

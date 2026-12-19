@@ -15,7 +15,9 @@
 // The shade opens on the screen that has focus when it opens, and stays
 // there until it has closed, so it never jumps screens while it moves.
 // Notifications are marked read as it closes, not as it opens, so the unread
-// tab still says how many there were while you look.
+// tab still says how many there were while you look. Only those that were in
+// the history while it showed, unlocked: anything that arrives (or is
+// replaced) after, or during a lock with the shade still up, stays unread.
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
@@ -31,6 +33,19 @@ Scope {
     property var now: new Date()
     // Unread notification ids at the moment the overlay opened.
     property var unreadIds: []
+    // The newest history `time` shown while open and unlocked (0: none):
+    // closing marks read what is at most this old.
+    property real seenUntil: 0
+
+    readonly property var notifications: StrataState.parts.notifications ?? null
+    onNotificationsChanged: noteSeen()
+
+    function noteSeen() {
+        if (!shown || !notifications || notifications.locked)
+            return;
+        for (const n of notifications.history ?? [])
+            seenUntil = Math.max(seenUntil, n.time ?? 0);
+    }
 
     readonly property alias system: system
 
@@ -59,7 +74,9 @@ Scope {
         screen = FocusedScreen.screen;
         const notes = StrataState.parts.notifications;
         unreadIds = (notes?.history ?? []).filter(n => !n.read).map(n => n.id);
+        seenUntil = 0;
         shown = true;
+        noteSeen();
     }
 
     function hide() {
@@ -68,8 +85,8 @@ Scope {
         shown = false;
         // The history has been on screen. Tolerates the method or the whole
         // notifications service being absent.
-        if ((StrataState.parts.notifications?.unread ?? 0) > 0)
-            StrataState.call("notifications.markRead", {}, () => {});
+        if (seenUntil > 0 && (notifications?.unread ?? 0) > 0)
+            StrataState.call("notifications.markRead", { until: seenUntil }, () => {});
     }
 
     IpcHandler {

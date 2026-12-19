@@ -18,6 +18,7 @@
 #                           fingerprint unlock.
 #   keyringPamModule        path to pam_gnome_keyring.so, or null. When set,
 #                           a typed password also unlocks the login keyring.
+#   systemStatus            whether the footer shows battery and network.
 #
 # Run a build directly with `quickshell -p result/share/strata/lock`, but only
 # inside a nested compositor: it locks whatever session it is started in.
@@ -29,6 +30,7 @@
   uiFonts ? (import ./theme.nix { inherit lib; }).defaultFonts,
   fingerprintPamModule ? null,
   keyringPamModule ? null,
+  systemStatus ? true,
 }:
 let
   theme = import ./theme.nix { inherit lib; };
@@ -77,6 +79,13 @@ let
         // lock starts password-only, until strata-lockd reports the keyring
         // unlocked (a fingerprint cannot unlock it).
         readonly property bool keyring: ${lib.boolToString (keyringPamModule != null)}
+        // Whether the footer shows battery and network (Quickshell's UPower
+        // and NetworkManager clients).
+        readonly property bool systemStatus: ${lib.boolToString systemStatus}
+        // Started after a crash loop (STRATA_LOCK_SAFE, set by the unit's
+        // start script): leave out every optional part that runs native code
+        // of its own (the footer's status, the gradient).
+        readonly property bool safeMode: Quickshell.env("STRATA_LOCK_SAFE") === "1"
     }
   '';
 in
@@ -103,6 +112,7 @@ runCommand "strata-lock-0.1.0"
         uiFonts
         fingerprintPamModule
         keyringPamModule
+        systemStatus
         ;
     };
 

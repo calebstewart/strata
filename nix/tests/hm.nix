@@ -94,6 +94,20 @@ let
   files = hm.config.home-files;
   noEscapeFiles =
     (hm.extendModules { modules = [ { programs.strata.spaces.escape = false; } ]; }).config.home-files;
+  # A second home with settings away from their defaults: a suspend command
+  # with everything a string literal must escape (both quotes, a backslash,
+  # a `$` and a newline), which must reach ShellConfig.qml as exactly this
+  # command, and the lock screen's footer status off.
+  quotedSuspend = "systemctl suspend && echo \"it's done\" \\ \${HOME}\n";
+  altFiles =
+    (hm.extendModules {
+      modules = [
+        {
+          programs.strata.idle.suspendCommand = pkgs.lib.mkForce quotedSuspend;
+          programs.strata.lock.systemStatus.enable = false;
+        }
+      ];
+    }).config.home-files;
   # `programs.strata.enable` set by a module that takes `pkgs` and decides on
   # other config, as a desktop module wrapping strata does. Any strata
   # `_module.args` that depended on `enable` would make this recurse.
@@ -356,6 +370,13 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   # The palette's Suspend action runs the module's idle.suspendCommand.
   grep -qF 'suspendCommand: "systemctl suspend-then-hibernate"' "$shell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks idle.suspendCommand"; cat "$shell/ShellConfig.qml"; exit 1; }
+  # A command with quotes in it comes out as a string literal that holds
+  # exactly that command. (A QML string literal and a JSON one agree on all
+  # of these escapes, so jq reads it back.)
+  qshell=$(grep -o '/nix/store/[^ ]*/share/strata/shell' ${altFiles}/.config/systemd/user/strata-shell.service | head -n1)
+  sed -n 's/^ *readonly property string suspendCommand: //p' "$qshell/ShellConfig.qml" \
+    | ${pkgs.lib.getExe pkgs.jq} -e --arg want ${pkgs.lib.escapeShellArg quotedSuspend} '. == $want' >/dev/null \
+    || { echo "ShellConfig.qml mangles a quoted suspendCommand"; cat "$qshell/ShellConfig.qml"; exit 1; }
   test ! -e "$shell/lock" \
     || { echo "the main shell config carries the lock screen"; exit 1; }
 
@@ -367,7 +388,27 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     grep -qx 'StartLimitIntervalSec=0' "$units/$unit" \
       || { echo "$unit can hit the start rate limit"; exit 1; }
   done
-  lock=$(grep -o '/nix/store/[^ ]*/share/strata/lock' "$units/strata-lock.service" | head -n1)
+  start=$(sed -n 's/^ExecStart=//p' "$units/strata-lock.service")
+  lock=$(grep -o '/nix/store/[^ ]*/share/strata/lock' "$start" | head -n1)
+  test -n "$lock" || { echo "strata-lock's start script runs no lock config"; cat "$start"; exit 1; }
+  grep -qx 'readonly property bool systemStatus: true' <(sed 's/^ *//' "$lock/LockConfig.qml") \
+    || { echo "the lock screen's footer status is off by default"; cat "$lock/LockConfig.qml"; exit 1; }
+  altStart=$(sed -n 's/^ExecStart=//p' ${altFiles}/.config/systemd/user/strata-lock.service)
+  altLock=$(grep -o '/nix/store/[^ ]*/share/strata/lock' "$altStart" | head -n1)
+  grep -qx 'readonly property bool systemStatus: false' <(sed 's/^ *//' "$altLock/LockConfig.qml") \
+    || { echo "lock.systemStatus.enable = false does not reach LockConfig.qml"; exit 1; }
+
+  # The start script goes to safe mode from the 4th start within a minute,
+  # and back once those starts are a minute old. Run with its `exec` swapped
+  # for an echo of what it would have started with.
+  fake=$(mktemp -d)
+  sed 's|^exec .*|echo "''${STRATA_LOCK_SAFE:-0}"|' "$start" >"$fake/start"
+  modes=$(for i in 1 2 3 4 5; do XDG_RUNTIME_DIR=$fake bash "$fake/start" 2>/dev/null; done | tr -d '\n')
+  test "$modes" = 00011 || { echo "lock start modes over 5 quick starts: $modes, not 00011"; exit 1; }
+  printf '1\n2\nnot-a-time\n3\n4\n' >"$fake/strata/lock-starts"
+  test "$(XDG_RUNTIME_DIR=$fake bash "$fake/start")" = 0 \
+    || { echo "old lock starts still count towards safe mode"; exit 1; }
+
   grep -qF -- "daemon --quickshell" "$units/strata-lockd.service" \
     || { echo "strata-lockd.service does not run the daemon"; exit 1; }
   grep -qF -- "--config $lock" "$units/strata-lockd.service" \

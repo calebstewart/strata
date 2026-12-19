@@ -398,6 +398,60 @@ mod tests {
     }
 
     #[test]
+    fn old_colours_are_compacted_once() {
+        use crate::store::MIGRATIONS;
+        let mut conn = Connection::open_in_memory().unwrap();
+        for m in MIGRATIONS.iter().filter(|m| m.version < 7) {
+            conn.execute_batch(m.sql).unwrap();
+        }
+        // 20 projects numbered in creation order by 0005. Open: 1, 4, 16,
+        // 17 and 19; 18 is closed but kept its colour (no reconciliation
+        // yet).
+        for id in 0..20 {
+            let open = [1, 4, 16, 17, 19].contains(&id);
+            conn.execute(
+                "INSERT INTO projects (id, path, name, workspace, created_at, is_open, color)
+                 VALUES (?1, ?2, ?2, ?2, 0, ?3, ?4)",
+                params![id + 100, format!("/p{id}"), open, id],
+            )
+            .unwrap();
+        }
+        let tx = conn.transaction().unwrap();
+        let compact = MIGRATIONS.iter().find(|m| m.version == 7).unwrap();
+        tx.execute_batch(compact.sql).unwrap();
+        tx.commit().unwrap();
+
+        let colours: Vec<(String, Option<u32>)> = list(&conn)
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.color.is_some() || p.is_open)
+            .map(|p| (p.path, p.color))
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into_iter()
+            .collect();
+        // 1 and 4 are below 5 and stay; 16, 17 and 19 take 0, 2 and 3.
+        assert_eq!(
+            colours,
+            [
+                ("/p1".into(), Some(1)),
+                ("/p16".into(), Some(0)),
+                ("/p17".into(), Some(2)),
+                ("/p19".into(), Some(3)),
+                ("/p4".into(), Some(4)),
+            ]
+        );
+        assert_eq!(colour_of(&conn, "/p18"), None);
+
+        // Nothing to do on a compact database, or an empty one.
+        let tx = conn.transaction().unwrap();
+        tx.execute_batch(compact.sql).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(colour_of(&conn, "/p17"), Some(2));
+        conn.execute("DELETE FROM projects", []).unwrap();
+        conn.execute_batch(compact.sql).unwrap();
+    }
+
+    #[test]
     fn terminals_round_trip_and_cascade() {
         let store = Store::open_in_memory().unwrap();
         let conn = store.conn();
