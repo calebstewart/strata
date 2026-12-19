@@ -185,8 +185,10 @@ fn arg_policy(name: &str) -> ArgPolicy {
 ///   happens to name an existing file is opened as a file, which is
 ///   harmless.
 /// - For editors and `less`, the remaining arguments are kept only if they
-///   are existing files (editors: or directories), and are replaced by their
-///   canonical absolute path. An absolute path starts with `/`, so it can
+///   are existing files (editors: or directories; a symlink counts by its
+///   target), and are replaced by their absolute path, with symlinks left
+///   as they are so the path does not point into a `/nix/store` target that
+///   garbage collection removes. An absolute path starts with `/`, so it can
 ///   never be read as an option or a `+command`, nor as a URL (netrw).
 /// - For `man`, only names made of letters, digits and `._:+-`, starting
 ///   with a letter or digit and without `/`, so none is read as an option
@@ -211,13 +213,23 @@ pub fn safe_command(argv: &[String], cwd: &Path) -> Vec<String> {
                 if looks_like_option && !end_of_options {
                     continue;
                 }
-                let Ok(path) = cwd.join(arg).canonicalize() else {
+                let joined = cwd.join(arg);
+                // A relative cwd would make `absolute` borrow strata's own.
+                if !joined.is_absolute() {
+                    continue;
+                }
+                // Not canonicalised: that would resolve symlinks, and a file
+                // reached through a link into /nix/store would be saved as
+                // a store path that garbage collection removes.
+                let Ok(path) = std::path::absolute(&joined) else {
                     continue;
                 };
+                // `metadata` follows the link, so the target must still be
+                // a regular file (or, for editors, a directory).
                 let usable = std::fs::metadata(&path)
                     .map(|m| m.is_file() || (dirs && m.is_dir()))
                     .unwrap_or(false);
-                if usable && path.is_absolute() {
+                if usable && path.starts_with("/") {
                     out.push(path.to_string_lossy().into_owned());
                 }
             }
@@ -378,6 +390,26 @@ mod tests {
             want.extend(expected.iter().cloned());
             assert_eq!(safe_command(&argv(input), &cwd), want, "{input:?}");
         }
+    }
+
+    #[test]
+    fn symlinked_files_keep_their_link_path() {
+        let (_dir, cwd) = workdir();
+        let target = tempfile::tempdir().unwrap();
+        std::fs::write(target.path().join("real.rs"), "").unwrap();
+        std::os::unix::fs::symlink(target.path().join("real.rs"), cwd.join("link.rs")).unwrap();
+        std::os::unix::fs::symlink(target.path().join("gone.rs"), cwd.join("dangling.rs")).unwrap();
+        // A link to a file keeps the path it was opened by, not its target;
+        // a dangling one is not a file and is dropped.
+        assert_eq!(
+            safe_command(&argv(&["nvim", "link.rs", "dangling.rs"]), &cwd),
+            ["nvim".to_owned(), p(&cwd, "link.rs")]
+        );
+        // A relative cwd cannot make a path absolute.
+        assert_eq!(
+            safe_command(&argv(&["nvim", "main.rs"]), Path::new("rel")),
+            ["nvim"]
+        );
     }
 
     #[test]

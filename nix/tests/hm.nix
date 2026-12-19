@@ -70,11 +70,55 @@ let
   };
 
   files = hm.config.home-files;
-  hyprlandPackage = hm.config.wayland.windowManager.hyprland.finalPackage;
   lockCommand = hm.config.programs.strata.lock.command;
   focusCommand = "${pkgs.lib.getExe' hm.config.programs.strata.package "strata"} notifications focus";
   isLua = configType == "lua";
   hyprFile = if isLua then "hyprland.lua" else "hyprland.conf";
+  hyprland = hm.config.wayland.windowManager.hyprland.package;
+  # Hyprland 0.57 removed the hyprlang config format and reads only Lua.
+  hyprlangRemoved = pkgs.lib.versionAtLeast (pkgs.lib.getVersion hyprland) "0.57";
+  hasHyprlangWarning = pkgs.lib.any (pkgs.lib.hasInfix ''configType = "hyprlang"'') hm.config.warnings;
+
+  # What `--verify-config` has to say about the rendered file. It needs no
+  # display or GPU, only a directory for its sockets and log. Hyprland 0.57
+  # rejects a hyprlang file, so there the check is that it does (which is what
+  # the module's warning is about); an older Hyprland must accept it.
+  verifyScript = ''
+    verify() {
+      local dir
+      dir=$(mktemp -d)
+      chmod 700 "$dir"
+      env -i HOME="$dir" XDG_RUNTIME_DIR="$dir" ${pkgs.lib.getExe hyprland} --verify-config -c "$hypr" >"$dir/log" 2>&1 \
+        || { cat "$dir/log"; return 1; }
+    }
+    ${
+      if isLua then
+        ''
+          verify || { echo "Hyprland rejects the rendered Lua config"; exit 1; }
+        ''
+      else if hyprlangRemoved then
+        ''
+          if res=$(verify); then
+            echo "Hyprland ${pkgs.lib.getVersion hyprland} accepts hyprlang again: drop the warning"
+            exit 1
+          fi
+          # Rejected by the config parser, not a crash or a missing file.
+          echo "$res" | grep -qF "Config parsing result" \
+            || { echo "Hyprland failed without a config parse result:"; echo "$res"; exit 1; }
+          ${if hasHyprlangWarning then "" else ''echo "no warning that Hyprland dropped hyprlang"; exit 1''}
+        ''
+      else
+        ''
+          verify || { echo "Hyprland rejects the rendered hyprlang config"; exit 1; }
+          ${
+            if hasHyprlangWarning then
+              ''echo "warning for a Hyprland that still reads hyprlang"; exit 1''
+            else
+              ""
+          }
+        ''
+    }
+  '';
 
   systemctl = "${pkgs.systemd}/bin/systemctl";
   startResearch = "${systemctl} --user start strata-research.service";
@@ -307,17 +351,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     .submaps == { "special:comms": "strata-comms", "special:research": "strata-research" }
   ' "$core" >/dev/null || { echo "strata-core does not know the submaps:"; cat "$core"; exit 1; }
 
-  ${pkgs.lib.optionalString isLua ''
-    # Hyprland itself must accept the Lua config (submaps included). The
-    # hyprlang format cannot be checked this way: 0.57 only loads Lua.
-    scratch=$(mktemp -d)
-    mkdir -p "$scratch/home" "$scratch/run"
-    chmod 700 "$scratch/run"
-    result=$(env -i HOME="$scratch/home" XDG_RUNTIME_DIR="$scratch/run" \
-      ${hyprlandPackage}/bin/Hyprland --verify-config -c "$hypr" 2>&1 || true)
-    grep -qx 'config ok' <<<"$result" \
-      || { echo "Hyprland rejects the config:"; echo "$result"; exit 1; }
-  ''}
+  ${verifyScript}
 
   echo "--- $hypr"
   cat "$hypr"

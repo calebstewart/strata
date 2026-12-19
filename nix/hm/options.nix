@@ -1,5 +1,6 @@
-# Every `programs.strata` option, in one file, so the whole surface is visible
-# at once. The other files under nix/hm/ only read these.
+# The `programs.strata` options, except the groups that only one file reads:
+# spaces.nix and agents.nix declare their own next to the code that uses them.
+# The other files under nix/hm/ only read what is declared here.
 #
 # Takes `self` so the package defaults can point at this flake's own outputs
 # without the consumer applying the overlay.
@@ -171,8 +172,11 @@ in
           dropped; editors (`nvim`, `vim`, `vi`, `hx`) and `less` keep the
           files (editors: and directories) they had open, as absolute paths,
           if they still exist; `man` keeps plain page names and sections. Any
-          other program listed here restarts with no arguments. Still, only
-          list programs that are safe to start unattended.
+          other program listed here restarts with no arguments, in the
+          project directory: a program that does something on its own
+          (`make` or `just` would run their default recipe) is started
+          again and does it again. Only list programs that are safe to start
+          unattended.
         '';
       };
     };

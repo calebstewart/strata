@@ -15,7 +15,7 @@ import QtQuick
 Scope {
     id: root
 
-    // Poll brightness only while the overlay is up.
+    // Brightness is polled, and the sink tracked, only while the overlay is up.
     property bool active: false
 
     // Battery. `percent` is -1 when there is none (a desktop).
@@ -53,8 +53,10 @@ Scope {
 
     // Volume of the default sink; -1 when PipeWire is not running.
     readonly property var sink: Pipewire.defaultAudioSink
+    // Tracked only while the overlay is up: an untracked node has no audio
+    // properties, so the tile reads "--" for the first moments after show.
     PwObjectTracker {
-        objects: root.sink ? [root.sink] : []
+        objects: root.active && root.sink ? [root.sink] : []
     }
     readonly property bool hasVolume: sink !== null && sink.audio !== null
     readonly property int volumePercent: hasVolume ? Math.round(sink.audio.volume * 100) : -1
