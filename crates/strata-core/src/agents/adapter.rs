@@ -46,11 +46,9 @@ impl std::fmt::Display for AdapterError {
 
 /// Maps one CLI's events onto the shared machine.
 ///
-/// Read-only for now: an adapter observes. Answering a permission prompt
-/// from the inbox (phase 2) will add a method that turns a user's decision
-/// into the CLI's reply format (for Claude Code, the `PermissionRequest`
-/// hook's `decision` JSON), returned to the waiting hook in the
-/// `agent.event` response. Nothing in this trait has to change for that.
+/// Read-only: an adapter observes agents running in terminals and never
+/// answers them. Approvals come with phase 3, for agents strata runs itself
+/// (see docs/design.md), not through these hooks.
 pub trait AgentAdapter: Send + Sync {
     /// Stable identifier, used in `agent.event {adapter}` and agent ids.
     fn name(&self) -> &'static str;

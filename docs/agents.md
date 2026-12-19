@@ -1,6 +1,6 @@
 # Agents
 
-strata tracks coding agents (Claude Code for now) through the hooks their CLIs run, never by reading terminal output. Each agent's state shows in the status line (pink pulse while one needs you) and in the overlay. This is read-only: strata does not answer permission prompts yet (phase 2).
+strata tracks coding agents (Claude Code for now) through the hooks their CLIs run, never by reading terminal output. Each agent's state shows in the status line (pink pulse while one needs you) and in the overlay. This is read-only: strata does not answer permission prompts (phase 3 replaces this with agents strata runs itself; see design.md).
 
 ```
 spawn → idle ⇄ running ⇄ needs_permission
@@ -150,8 +150,8 @@ pub struct Transition {
 
 Only state changes are sent, not every tool call. The router subscribes in `main.rs` where the service is created (the spot is marked with a comment) and treats `to.is_some_and(AgentState::needs_attention)` as "agent needs you" (toast, then the pink pulse until answered) and a later transition out of it as answered. `agent.project`/`agent.projectId` is what per-project focus mode compares against. Until the router lands, the status line pulses from the `agents` part alone.
 
-## Phase 2 and later
+## Phase 3 and later
 
-- **Approvals from the inbox:** `agent.event` for a `PermissionRequest` will wait (within the hook's timeout) for a decision and return it; the hook prints it as Claude Code's `PermissionRequest` decision JSON. The adapter gains a method to render a decision in its CLI's format. Today the hook never prints, so nothing can be approved by accident.
-- **Worktree agents** (`spawn` creating a worktree, `done → review`) attach to the same machine; the review step is a state after `done`.
-- **Other CLIs:** one adapter each.
+Agents in terminals stay read-only: strata watches them through hooks and never answers them, so it never competes with the terminal's own dialog.
+
+Phase 3 adds agents that strata runs itself through the Agent SDK, each in its own worktree, with approvals in the inbox, diff review and a hand-off to a terminal with `claude --resume` (see [design.md](design.md#later-phases)). Those agents report their state directly rather than through hooks, so the state machine here gains a second source; other CLIs remain one adapter each.

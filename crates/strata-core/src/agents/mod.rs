@@ -17,9 +17,9 @@
 //! mid-turn is kept as `failed` for [`ENDED_RETENTION_MS`] first), or, if
 //! their process is unknown, after [`SILENT_EXPIRY_MS`] without an event.
 //!
-//! Read-only: nothing here answers a permission prompt. Phase 2 adds that
-//! by letting `agent.event` hold a `PermissionRequest` open until the user
-//! decides, and returning the decision for the hook to print.
+//! Read-only: nothing here answers a permission prompt. Phase 3 adds
+//! approvals for agents strata runs itself (see docs/design.md); agents in
+//! terminals stay read-only.
 
 pub mod adapter;
 pub mod claude_code;

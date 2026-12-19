@@ -46,7 +46,7 @@ A from-scratch Hyprland desktop environment for someone who uses two apps, a ter
 Both are Hyprland special workspaces. They slide over the current project without changing its layout.
 
 - **Comms (`Alt+C`, `special:comms`).** Window rules place Signal and the Discord client (vesktop, equibop or legcord) side by side. Opening a message notification shows that conversation (#23), and `Esc` returns to where you were: one global Escape bind whose Lua callback closes a shown strata space and otherwise passes the key to the app. Messages follow the same attention rules and focus mode as everything else.
-- **Research (`Alt+R`, `special:research`).** Chromium with its own profile (`--user-data-dir`), restored across reboots; `Alt+R` restarts it if it was closed. `Alt+P` moves a tab into a project. "New project from research" creates a scratch project and takes the selected tabs with it. Research agents (phase 4) work here without a worktree, using CDP.
+- **Research (`Alt+R`, `special:research`).** Chromium with its own profile (`--user-data-dir`), restored across reboots; `Alt+R` restarts it if it was closed. `Alt+P` moves a tab into a project. "New project from research" creates a scratch project and takes the selected tabs with it. Research agents (phase 5) work here without a worktree, using CDP.
 
 ## Agent lifecycle
 
@@ -126,13 +126,41 @@ spawn → running ⇄ needs permission
 | 4 | Palette (projects, windows, actions) | `Alt+Space` replaces rofi for launching and power actions |
 | 5 | Claude Code adapter (read-only) | Agent states show in the status line and overlay |
 
-- **Phase 2:** agent inbox with approve/deny, worktree spawning and diff review.
-- **Phase 3:** Chromium extension, project tab groups, and moving tabs from research to projects.
-- **Phase 4:** desktop MCP and CDP access for agents, including research agents.
+### Phase 2: make the UI match the design
+
+Phase 1 works, but it doesn't look like the mockups in [`design.html`](design.html): no blur, flat square toasts with no icons, a centred lock screen on a plain background, and an overlay that feels clunky (#31). Phase 2 is polish and cleanup, with no new subsystems.
+
+| # | Deliverable | Done when |
+|---|---|---|
+| 1 | Design system | `Theme` carries a type scale, spacing steps, radii, sans and mono font options, surface translucency and shadow, and shared animation durations. No QML file hardcodes sizes or fonts. The colour roles agree everywhere (design, `theme.nix`, code comments): position, unread (cyan), agent needs you (pink). The clock and date formats are the same everywhere |
+| 2 | Blur and motion | Hyprland layer rules blur `strata-overlay`, `strata-palette` and `strata-toasts`. Panels and toasts fade or slide in and out using the shared durations |
+| 3 | Overlay redesign (#31) | A shade pulls down from the status line instead of a full-screen dim, on the focused monitor only. The status line's segments become tabs with labels under them: projects show their names (the active one in full, others shortened, all of them on hover), battery shows its level, and the unread and agent segments say what they mean. Agent chips never overflow. Agent spend is shown. Clicking a history entry opens it, and entries can be dismissed |
+| 4 | Per-project colours (#31) | Each project gets the next free colour (see below) when it is first opened, kept across restarts. It is bright when active and dim otherwise, in the status line and the overlay |
+| 5 | Toasts as in the mockup | Rounded corners, shadow, blur. An icon (the notification's image or app icon, otherwise a tinted glyph), coloured by source (agent: pink, critical: red). A hint line. Hovering pauses the timeout. "+N more" when more than three are waiting. Rich-text bodies (`body-markup`) render safely |
+| 6 | Lock screen as in the mockup | Left-aligned layout: big thin clock and date top-left, the password field (dots and a cursor) on the left at about 40% width, a monospace hint under it. The footer has the count pills on the left, battery and network on the right. Gradient background from the palette. Nothing shifts when the password-required hint appears |
+| 7 | Palette polish | App icons. Opens on the focused monitor. Translucent with shadow and blur. Suspend uses `programs.strata.idle.suspendCommand`. Unused code removed |
+| 8 | Status line fixes | The unread, agent and battery segments never cover a project's slot. One battery helper shared with the overlay, with one set of low-battery thresholds |
+| 9 | Alacritty colours | The palette generates Alacritty's colours, as it does Hyprland's and Quickshell's |
+| 10 | Docs | README status is current; `design.md` and `docs/agents.md` match the new phase plan |
+
+Decisions made at the start of phase 2:
+
+- **Lock background: a gradient from the palette only.** No screen capture. `ext-session-lock` hides the desktop from the lock client, so a blurred desktop would mean capturing the screen before locking, which puts what was on screen into the lock process.
+- **Overlay shape: a pull-down shade** from the status line, about 60% of the screen height, on the focused monitor only. This is tentative: revisit it once it's in daily use.
+- **Overlay strip: the line becomes tabs.** The 3px status line keeps its thickness and colours when the shade opens, and each segment gets a label in neutral text under it. The active project's segment is thicker and fully opaque. No solid colour blocks: colour stays an accent, as in the rest of the design.
+- **Project colours are assigned in order** from the hues no signal uses (blue, mauve, peach, green, flamingo), then from lighter and darker variants of them. Cyan, pink, red and yellow stay reserved for unread, agents and battery, so a project can never look like an alert.
+- **Overlay tiles stay read-only** in phase 2. Controls come later.
+- **The `zones` layout** is a separate deliverable after phase 2.
+
+### Later phases
+
+- **Phase 3: strata-hosted agents.** Strata runs Claude Code itself through the Agent SDK (a sidecar talking to `strata-core`), instead of watching agents in terminals. Worktree spawning, the inbox with approve/deny, diff review, and handing a session to a terminal with `claude --resume`. Before starting: confirm whether hosted agents may use a Claude subscription or need API-key billing.
+- **Phase 4:** Chromium extension, project tab groups, and moving tabs from research to projects.
+- **Phase 5:** desktop MCP and CDP access for agents, including research agents.
 
 ## Risks
 
-- **Chromium's tab strip may stay visible.** Chromium has no equivalent of Firefox's userChrome.css. Before phase 3, test in a throwaway prototype: a normal window with the extension managing tabs, against one `--app` window per tab. If neither works, keep the tab strip and accept losing about 34px.
+- **Chromium's tab strip may stay visible.** Chromium has no equivalent of Firefox's userChrome.css. Before phase 4, test in a throwaway prototype: a normal window with the extension managing tabs, against one `--app` window per tab. If neither works, keep the tab strip and accept losing about 34px.
 - **Hook APIs change.** The `AgentAdapter` trait limits the impact: if the events change, only that one adapter needs rewriting.
 - **The lock screen is security-critical.** Rely on `ext-session-lock` (no unlock on crash), set `misc:allow_session_lock_restore`, and run the lock in its own process.
 - **Restored terminals aren't really restored.** Without a multiplexer, scrollback and running processes are lost after a reboot. That's accepted.
