@@ -1,6 +1,6 @@
-// A button in the agent window: outlined, or filled mauve for the primary
-// answer (Allow). Clicking never moves keyboard focus, so the reply box
-// keeps it.
+// A button in the agent window: outlined, or filled for the primary answer
+// (mauve for Allow; `tone` sets another colour). Clicking never moves
+// keyboard focus, so the reply box keeps it.
 import QtQuick
 import ".."
 
@@ -10,15 +10,16 @@ Rectangle {
     property string label
     property bool primary: false
     property bool available: true
+    property color tone: Theme.attention
     signal clicked
 
     implicitWidth: text.implicitWidth + 2 * Theme.spaceM
     implicitHeight: text.implicitHeight + 2 * Theme.spaceXs + Theme.spaceXs
     radius: Theme.radiusRow
     opacity: available ? 1 : 0.45
-    color: primary ? Theme.attention : area.containsMouse && available ? Theme.surfaceHigh : "transparent"
+    color: primary ? button.tone : area.containsMouse && available ? Theme.surfaceHigh : "transparent"
     border.width: Theme.hairline
-    border.color: primary ? Theme.attention : Theme.surfaceHigh
+    border.color: primary ? button.tone : Theme.surfaceHigh
 
     Text {
         id: text

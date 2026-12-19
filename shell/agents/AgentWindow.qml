@@ -17,6 +17,11 @@
 //   Shift+Enter    a new line
 //   Esc            interrupt the turn
 //   Ctrl+Tab       next tab (Ctrl+Shift+Tab the previous one)
+//
+// Conversation | Changes in the header switches a session with a worktree to
+// its diff review (DiffReview, docs/mockups/phase3/diff-review.png), which
+// takes the keyboard until Esc brings the conversation back. The inbox's
+// `d` opens the window there (AgentWindows.review).
 import Quickshell
 import QtQuick
 import ".."
@@ -46,6 +51,8 @@ FloatingWindow {
     }
     readonly property var agent: sessions.find(a => a.id === selectedId) ?? null
     readonly property bool handedOff: !!agent && !agent.hosted
+    // The selected session's changes show instead of its conversation.
+    readonly property bool reviewing: !!agent && !!agent.worktree && AgentWindows.reviewing[String(projectId)] === agent.id
 
     // What the selected agent waits on, by request id (as a string).
     readonly property var pending: {
@@ -80,7 +87,20 @@ FloatingWindow {
         draftFor = selectedId;
         status = "";
     }
-    Component.onCompleted: draftFor = selectedId
+    Component.onCompleted: {
+        draftFor = selectedId;
+        if (reviewing)
+            review.forceActiveFocus();
+    }
+
+    // Only the user's own keys and clicks change this, so the keyboard
+    // follows it.
+    onReviewingChanged: reviewing ? review.forceActiveFocus() : reply.forceActiveFocus()
+
+    function showChanges(on) {
+        if (agent)
+            AgentWindows.setReviewing(projectId, agent.id, on);
+    }
 
     title: AgentWindows.title(projectId)
     color: Theme.background
@@ -117,7 +137,7 @@ FloatingWindow {
                 needs_permission: "needs you",
                 waiting_input: "needs you",
                 running: "running",
-                done: "done",
+                done: a.awaitingReview === true ? "done · review" : "done",
                 failed: "failed",
                 idle: "idle"
             })[a.state] ?? a.state;
@@ -131,8 +151,9 @@ FloatingWindow {
 
     function selectTab(id) {
         AgentWindows.select(projectId, id);
-        // The user picked it: the reply box is where they type next.
-        reply.forceActiveFocus();
+        // The user picked it: the reply box (or its review) is where they
+        // type next.
+        (reviewing ? review : reply).forceActiveFocus();
     }
 
     function cycle(delta) {
@@ -340,7 +361,7 @@ FloatingWindow {
             Row {
                 anchors.left: parent.left
                 anchors.leftMargin: Theme.spaceL + Theme.spaceXs
-                anchors.right: stateRow.left
+                anchors.right: viewSwitch.left
                 anchors.rightMargin: Theme.spaceM
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Theme.spaceM
@@ -362,6 +383,72 @@ FloatingWindow {
                     text: win.agent ? (win.agent.worktree ? "worktree " + win.shortPath(win.agent.worktree) : win.shortPath(win.agent.cwd)) : "starts in a new worktree and branch"
                     color: Theme.text3
                     font: Theme.hint
+                }
+            }
+
+            // Conversation | Changes, for a session with a worktree.
+            Rectangle {
+                id: viewSwitch
+
+                visible: !!win.agent && !!win.agent.worktree
+                anchors.right: stateRow.left
+                anchors.rightMargin: Theme.spaceM
+                anchors.verticalCenter: parent.verticalCenter
+                width: visible ? views.implicitWidth + 2 * Theme.hairline + Theme.spaceXs : 0
+                height: views.implicitHeight + 2 * Theme.hairline + Theme.spaceXs
+                radius: Theme.radiusRow
+                color: "transparent"
+                border.width: Theme.hairline
+                border.color: Theme.surfaceHigh
+
+                Row {
+                    id: views
+
+                    anchors.centerIn: parent
+                    spacing: Theme.hairline
+
+                    Repeater {
+                        model: [
+                            {
+                                label: "Conversation",
+                                changes: false
+                            },
+                            {
+                                label: "Changes",
+                                changes: true
+                            }
+                        ]
+
+                        Rectangle {
+                            id: view
+
+                            required property var modelData
+                            readonly property bool on: win.reviewing === modelData.changes
+
+                            width: viewLabel.implicitWidth + 2 * Theme.spaceS
+                            height: viewLabel.implicitHeight + Theme.spaceXs
+                            radius: Theme.radiusChip
+                            color: on ? Theme.surfaceHigh : viewArea.containsMouse ? Qt.alpha(Theme.surfaceHigh, 0.5) : "transparent"
+
+                            Text {
+                                id: viewLabel
+
+                                anchors.centerIn: parent
+                                textFormat: Text.PlainText
+                                text: view.modelData.label
+                                color: view.on ? Theme.foreground : Theme.text3
+                                font: Theme.label
+                            }
+
+                            MouseArea {
+                                id: viewArea
+
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                onClicked: win.showChanges(view.modelData.changes)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -402,13 +489,25 @@ FloatingWindow {
         Conversation {
             id: conversation
 
-            visible: !!win.agent
+            visible: !!win.agent && !win.reviewing
             anchors.top: header.bottom
             anchors.bottom: replyBar.top
             width: parent.width
             agentId: win.agent ? win.agent.id : ""
             pending: win.pending
             onRequestReleased: reply.forceActiveFocus()
+        }
+
+        DiffReview {
+            id: review
+
+            visible: win.reviewing
+            anchors.top: header.bottom
+            anchors.bottom: parent.bottom
+            width: parent.width
+            agent: win.reviewing ? win.agent : null
+            onLeave: win.showChanges(false)
+            onCycle: delta => win.cycle(delta)
         }
 
         // The + new tab: what happens when you press Enter.
@@ -429,6 +528,7 @@ FloatingWindow {
         Item {
             id: replyBar
 
+            visible: !win.reviewing
             anchors.bottom: parent.bottom
             width: parent.width
             height: box.height + 2 * Theme.spaceM

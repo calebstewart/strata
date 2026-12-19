@@ -14,10 +14,13 @@ pragma Singleton
 //   AgentWindows.open(projectId, agentId)  // a project's window on a session
 //                                          // (agentId "" keeps the tab;
 //                                          // "new" is the + new tab)
+//   AgentWindows.review(projectId, agentId) // the same, on the agent's
+//                                          // changes (diff review)
 //
 // From outside the shell, `strata agent show <id>` (agent.window.open in
 // strata-core, which announces the `agent.window.open` event this listens
-// to), or `quickshell ipc call agents toggle` / `call agents show <id>`.
+// to), or `quickshell ipc call agents toggle` / `call agents show <id>` /
+// `call agents review <id>`.
 //
 // Closing a window never stops an agent: it only unsubscribes from the
 // conversation.
@@ -33,6 +36,9 @@ Singleton {
     property var projects: []
     // Project id (as a string) -> the agent id its window shows, or "new".
     property var selected: ({})
+    // Project id (as a string) -> the agent whose changes its window shows
+    // instead of the conversation (diff review), or "".
+    property var reviewing: ({})
 
     function project(id) {
         return StrataState.projects.find(p => p.id === id) ?? null;
@@ -56,6 +62,18 @@ Singleton {
 
     function select(id, agent) {
         selected = Object.assign({}, selected, { [String(id)]: agent });
+    }
+
+    // Shows agent `agent`'s changes in project `id`'s window (on), or its
+    // conversation.
+    function setReviewing(id, agent, on) {
+        reviewing = Object.assign({}, reviewing, { [String(id)]: on ? agent : "" });
+    }
+
+    // Opens project `id`'s window on agent `agent`'s changes.
+    function review(id, agent) {
+        setReviewing(id, agent, true);
+        open(id, agent);
     }
 
     // The bind: opens the focused project's window, focuses it if it is
@@ -118,6 +136,13 @@ Singleton {
             open(a.projectId, agentId);
     }
 
+    // The same, on its changes.
+    function showReview(agentId) {
+        const a = (StrataState.parts.agents ?? []).find(a => a.id === agentId);
+        if (a && typeof a.projectId === "number")
+            review(a.projectId, agentId);
+    }
+
     Connections {
         target: StrataState
 
@@ -136,6 +161,10 @@ Singleton {
 
         function show(agent: string): void {
             root.show(agent);
+        }
+
+        function review(agent: string): void {
+            root.showReview(agent);
         }
     }
 }
