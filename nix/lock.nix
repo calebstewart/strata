@@ -71,6 +71,10 @@ let
     Singleton {
         // Whether pam.d/fingerprint exists and fingerprint unlock is tried.
         readonly property bool fingerprint: ${lib.boolToString (fingerprintPamModule != null)}
+        // Whether the password also unlocks the login keyring. Then every
+        // lock starts password-only, until strata-lockd reports the keyring
+        // unlocked (a fingerprint cannot unlock it).
+        readonly property bool keyring: ${lib.boolToString (keyringPamModule != null)}
     }
   '';
 in

@@ -6,8 +6,9 @@
 // - The only code path that unlocks is `unlockAuthenticated()`, and the only
 //   caller is Auth's `authenticated` signal, emitted for PamResult.Success and
 //   nothing else.
-// - There is no unlock over IPC. The `lock` IPC target can lock and report
-//   status, nothing more.
+// - There is no unlock over IPC. The `lock` IPC target can lock, report
+//   status, and turn fingerprint unlock off or back on (setPasswordRequired),
+//   nothing more. Back on is never more than LockConfig.fingerprint allows.
 // - Crashing never unlocks. ext-session-lock keeps the session locked when
 //   this process dies, and Quickshell's WlSessionLock deliberately does not
 //   unlock when destroyed. strata-lockd sees the restarted instance report
@@ -119,6 +120,14 @@ ShellRoot {
         }
 
         function getStatus(): string {
+            return root.status;
+        }
+
+        // strata-lockd: whether the login keyring is locked, so that only
+        // the password (which unlocks it too) may unlock. Returns the status
+        // for the same reason lock() does.
+        function setPasswordRequired(required: bool): string {
+            authentication.setPasswordRequired(required);
             return root.status;
         }
 

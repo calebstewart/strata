@@ -94,7 +94,14 @@ in
           Wants = [ "strata-lock.service" ];
           X-Restart-Triggers = [ lockConfig ];
         };
-        Service.ExecStart = "${lockd} daemon ${lockdArgs} --unlocked-unit strata-unlocked.target";
+        Service.ExecStart = lib.concatStringsSep " " (
+          [
+            "${lockd} daemon ${lockdArgs}"
+            "--unlocked-unit strata-unlocked.target"
+          ]
+          # Keyring state only matters when there is a fingerprint to refuse.
+          ++ lib.optional (lockCfg.gnomeKeyring.enable && lockCfg.fingerprint.enable) "--keyring"
+        );
         Install.WantedBy = [ "strata.target" ];
       };
 

@@ -8,6 +8,10 @@
 //                      password also unlocks the login keyring.
 //   pam.d/fingerprint  pam_fprintd, only when LockConfig.fingerprint is set.
 //
+// A fingerprint cannot unlock the login keyring, so while the keyring is
+// locked only the password is accepted (`passwordRequired`, set by
+// strata-lockd over IPC). Each lock starts that way until told otherwise.
+//
 // `authenticated` is emitted for PamResult.Success and for nothing else.
 // Every other outcome (wrong password, PAM error, fprintd missing, a PAM
 // subprocess crash, which Quickshell reports as an error) leaves the screen
@@ -34,7 +38,41 @@ Scope {
     property bool messageIsError: false
     readonly property bool checking: password.active
 
-    readonly property bool fingerprintAvailable: LockConfig.fingerprint && fingerprint.active
+    // Only the password may unlock: the login keyring is locked, and a
+    // fingerprint cannot unlock it. Reset to LockConfig.keyring at every lock
+    // (assume locked) and cleared by strata-lockd once it has checked the
+    // keyring, so a fingerprint is never taken before that check.
+    property bool passwordRequired: LockConfig.keyring
+    // strata-lockd has reported on the keyring during this lock. Until it
+    // has, passwordRequired is only an assumption, and the UI does not
+    // announce it (it would flash at every lock while the check runs).
+    property bool passwordRequiredKnown: false
+
+    function setPasswordRequired(required: bool): void {
+        passwordRequired = required;
+        if (active)
+            passwordRequiredKnown = true;
+    }
+
+    // Fingerprint is configured but turned away because the keyring is
+    // known to be locked: what the lock screen tells the user.
+    readonly property bool fingerprintBlocked: LockConfig.fingerprint && passwordRequired && passwordRequiredKnown
+    readonly property bool fingerprintAllowed: LockConfig.fingerprint && !passwordRequired
+    readonly property bool fingerprintAvailable: fingerprintAllowed && fingerprint.active
+
+    onPasswordRequiredChanged: {
+        if (passwordRequired) {
+            fingerprint.abort();
+            fingerprintRetry.stop();
+            // A leftover fprintd prompt ("Place your finger…") would contradict
+            // the password-only hint; errors stay.
+            if (!messageIsError)
+                message = "";
+        } else if (active && !fingerprint.active) {
+            fingerprintRetry.errors = 0;
+            fingerprint.start();
+        }
+    }
 
     function handleKey(event): void {
         if (!active)
@@ -100,8 +138,14 @@ Scope {
     }
 
     onActiveChanged: {
+        // Before anything starts: each lock waits to hear the keyring is
+        // unlocked before it takes a fingerprint.
+        if (active) {
+            passwordRequired = LockConfig.keyring;
+            passwordRequiredKnown = false;
+        }
         reset();
-        if (active && LockConfig.fingerprint)
+        if (active && fingerprintAllowed)
             fingerprint.start();
     }
 
@@ -169,6 +213,11 @@ Scope {
 
         onCompleted: result => {
             if (result === PamResult.Success) {
+                // Aborting on passwordRequired disconnects the conversation,
+                // so this should not happen; if a match still lands after
+                // the keyring was found locked, it does not count.
+                if (root.passwordRequired)
+                    return;
                 root.succeed();
                 return;
             }
@@ -195,21 +244,21 @@ Scope {
         readonly property int maxErrors: 5
 
         function schedule(): void {
-            if (!root.active || errors >= maxErrors)
+            if (!root.active || !root.fingerprintAllowed || errors >= maxErrors)
                 return;
             interval = errors > 0 ? 2000 : 500;
             restart();
         }
 
         function wake(): void {
-            if (!LockConfig.fingerprint || fingerprint.active || running || errors < maxErrors)
+            if (!root.fingerprintAllowed || fingerprint.active || running || errors < maxErrors)
                 return;
             errors = 0;
             schedule();
         }
 
         onTriggered: {
-            if (root.active && !fingerprint.active)
+            if (root.active && root.fingerprintAllowed && !fingerprint.active)
                 fingerprint.start();
         }
     }

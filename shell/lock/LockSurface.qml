@@ -79,11 +79,21 @@ WlSessionLockSurface {
                             return "Checking…";
                         if (surface.auth.buffer.length > 0)
                             return "•".repeat(surface.auth.buffer.length);
-                        return LockConfig.fingerprint ? "Password or fingerprint" : "Password";
+                        return LockConfig.fingerprint && !surface.auth.fingerprintBlocked ? "Password or fingerprint" : "Password";
                     }
                     color: surface.auth.buffer.length > 0 || surface.auth.checking ? Theme.foreground : Theme.muted
                     font.pixelSize: 16 * Theme.scale
                 }
+            }
+
+            // Why the fingerprint is not being read. Its own line, so an
+            // error ("Wrong password") does not hide it.
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: surface.auth.fingerprintBlocked
+                text: "Password required to unlock the keyring"
+                color: Theme.subtle
+                font.pixelSize: 14 * Theme.scale
             }
 
             Text {

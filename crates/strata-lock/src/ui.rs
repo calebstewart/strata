@@ -2,9 +2,11 @@
 //!
 //! Quickshell's IPC protocol is private to Quickshell, so this runs the
 //! `quickshell ipc` client rather than speaking it. The lock screen exposes
-//! exactly three things on its `lock` target: `lock()`, `getStatus()` and the
-//! `statusChanged` signal. There is no unlock function, so nothing that can
-//! reach the IPC socket can unlock the session.
+//! exactly four things on its `lock` target: `lock()`, `getStatus()`,
+//! `setPasswordRequired()` and the `statusChanged` signal. There is no unlock
+//! function, so nothing that can reach the IPC socket can unlock the session;
+//! the most `setPasswordRequired(false)` can do is offer the fingerprint
+//! unlock the lock screen was configured with.
 
 use std::io;
 use std::path::PathBuf;
@@ -59,9 +61,9 @@ impl Quickshell {
     /// yet."), and Qt may print warnings on stdout. So success is judged by
     /// the output: the call worked only if it printed a status. Both lock
     /// screen functions return one for exactly this reason.
-    async fn call(&self, function: &str) -> io::Result<UiStatus> {
+    async fn call(&self, function: &str, args: &[&str]) -> io::Result<UiStatus> {
         let mut command = self.ipc();
-        command.args(["call", TARGET, function]);
+        command.args(["call", TARGET, function]).args(args);
         let output = tokio::time::timeout(CALL_TIMEOUT, command.output())
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "quickshell ipc timed out"))??;
@@ -83,11 +85,18 @@ impl Quickshell {
     /// Asks the lock screen to lock, returning its status right after.
     /// Locking an already locked screen does nothing.
     pub async fn lock(&self) -> io::Result<UiStatus> {
-        self.call("lock").await
+        self.call("lock", &[]).await
     }
 
     pub async fn status(&self) -> io::Result<UiStatus> {
-        self.call("getStatus").await
+        self.call("getStatus", &[]).await
+    }
+
+    /// Tells the lock screen whether only a password may unlock it (the login
+    /// keyring is locked, and a fingerprint cannot unlock it).
+    pub async fn set_password_required(&self, required: bool) -> io::Result<UiStatus> {
+        let arg = if required { "true" } else { "false" };
+        self.call("setPasswordRequired", &[arg]).await
     }
 
     fn listen(&self) -> io::Result<Child> {
@@ -191,7 +200,7 @@ mod tests {
         fs::write(
             &program,
             r#"#!/bin/sh
-# Invoked as: quickshell ipc --path <dir> <call|listen> lock <name>
+# Invoked as: quickshell ipc --path <dir> <call|listen> lock <name> [arg]
 dir=$3
 if [ -e "$dir/down" ]; then echo "no running instance" >&2; exit 1; fi
 # A reachable instance that cannot answer still exits 0, as quickshell does.
@@ -199,6 +208,7 @@ if [ -e "$dir/notarget" ]; then echo "Target not found." >&2; exit 0; fi
 case "$4 $6" in
   "call getStatus") cat "$dir/status" ;;
   "call lock") echo lock >> "$dir/calls"; echo locking ;;
+  "call setPasswordRequired") echo "$7" >> "$dir/required"; cat "$dir/status" ;;
   # Give the caller time to read the status first, as a real listener
   # would sit idle until something changes.
   "listen statusChanged") sleep 1; cat "$dir/events" 2>/dev/null; touch "$dir/down" ;;
@@ -236,6 +246,23 @@ esac
         assert_eq!(
             fs::read_to_string(dir.join("calls")).expect("calls"),
             "lock\nlock\n"
+        );
+
+        write(&dir, "status", "locked\n");
+        assert_eq!(
+            quickshell
+                .set_password_required(true)
+                .await
+                .expect("set required"),
+            UiStatus::Locked
+        );
+        quickshell
+            .set_password_required(false)
+            .await
+            .expect("clear required");
+        assert_eq!(
+            fs::read_to_string(dir.join("required")).expect("required"),
+            "true\nfalse\n"
         );
 
         write(&dir, "status", "open sesame\n");

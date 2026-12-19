@@ -317,6 +317,11 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   done
   grep -q 'property bool fingerprint: true' "$lock/LockConfig.qml" \
     || { echo "fingerprint unlock is not switched on"; exit 1; }
+  # Fingerprint and keyring together: fingerprint waits for the keyring.
+  grep -q 'property bool keyring: true' "$lock/LockConfig.qml" \
+    || { echo "the lock screen does not know the keyring is in use"; exit 1; }
+  grep -qF -- "--keyring" "$units/strata-lockd.service" \
+    || { echo "strata-lockd does not follow the keyring"; exit 1; }
   grep -q '^auth *requisite *pam_unix.so$' "$lock/pam.d/password" \
     || { echo "password stack lacks pam_unix"; cat "$lock/pam.d/password"; exit 1; }
   grep -q 'pam_gnome_keyring.so$' "$lock/pam.d/password" \

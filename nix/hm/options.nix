@@ -295,8 +295,10 @@ in
         enable = lib.mkEnableOption ''
           unlocking the GNOME login keyring with the password typed at the
           lock screen (`pam_gnome_keyring`). Useful with autologin, where the
-          lock screen is the only place a password is typed. Fingerprint
-          unlock cannot unlock the keyring'';
+          lock screen is the only place a password is typed. A fingerprint
+          cannot unlock the keyring, so with fingerprint unlock on as well,
+          the lock screen accepts only the password while the keyring is
+          locked (after login, or after anything else locked it) and says so'';
 
         package = lib.mkOption {
           type = lib.types.package;

@@ -14,7 +14,10 @@
 //!   take the lock back (Hyprland's `misc:allow_session_lock_restore`);
 //! - with `--unlocked-unit`, the first time the session is unlocked it starts
 //!   that systemd user unit (`strata-unlocked.target`), so apps that read
-//!   secrets at login wait for the password that unlocks the keyring.
+//!   secrets at login wait for the password that unlocks the keyring;
+//! - with `--keyring`, while locked it tells the lock screen whether the login
+//!   keyring is locked, and so whether only the password may unlock
+//!   (a fingerprint cannot unlock the keyring; see keyring.rs).
 //!
 //! It cannot unlock anything: the lock screen has no unlock IPC, and logind's
 //! `Unlock` signal is ignored. Only a successful PAM conversation inside the
@@ -24,6 +27,7 @@
 //! handover (`--locked-cmd`): it waits for the lock screen to come up and
 //! locks it.
 
+mod keyring;
 mod logind;
 mod machine;
 mod systemd;
@@ -35,7 +39,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::signal::unix::{signal, SignalKind};
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{mpsc, watch, Notify};
 
 use crate::logind::Logind;
 use crate::machine::{Action, Event, Machine, UiStatus, UNLOCKED_GRACE};
@@ -47,7 +51,7 @@ const LOCK_RETRY_GAP: Duration = Duration::from_millis(500);
 
 const USAGE: &str = "\
 usage: strata-lockd daemon --quickshell <path> --config <dir> [--session <id>]
-                           [--unlocked-unit <unit>]
+                           [--unlocked-unit <unit>] [--keyring]
        strata-lockd lock   --quickshell <path> --config <dir> [--timeout <seconds>]
        strata-lockd --version
 
@@ -62,14 +66,22 @@ usage: strata-lockd daemon --quickshell <path> --config <dir> [--session <id>]
   --unlocked-unit
                 systemd user unit to start the first time the session is
                 unlocked: by a password, or by coming up unlocked and staying
-                that way for a few seconds";
+                that way for a few seconds
+  --keyring     while locked, accept only the password while the login
+                keyring is locked (it cannot be unlocked by fingerprint)";
+
+#[derive(Debug, Default, PartialEq)]
+struct DaemonOptions {
+    session: Option<String>,
+    unlocked_unit: Option<String>,
+    keyring: bool,
+}
 
 #[derive(Debug, PartialEq)]
 enum Command {
     Daemon {
         quickshell: Quickshell,
-        session: Option<String>,
-        unlocked_unit: Option<String>,
+        options: DaemonOptions,
     },
     Lock {
         quickshell: Quickshell,
@@ -87,16 +99,16 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String
 
     let mut program = None;
     let mut config = None;
-    let mut session = None;
-    let mut unlocked_unit = None;
+    let mut options = DaemonOptions::default();
     let mut timeout = Duration::from_secs(60);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
         match flag.as_str() {
             "--quickshell" => program = Some(PathBuf::from(value()?)),
             "--config" => config = Some(PathBuf::from(value()?)),
-            "--session" if verb == "daemon" => session = Some(value()?),
-            "--unlocked-unit" if verb == "daemon" => unlocked_unit = Some(value()?),
+            "--session" if verb == "daemon" => options.session = Some(value()?),
+            "--unlocked-unit" if verb == "daemon" => options.unlocked_unit = Some(value()?),
+            "--keyring" if verb == "daemon" => options.keyring = true,
             "--timeout" if verb == "lock" => {
                 let raw = value()?;
                 let seconds: u64 = raw
@@ -113,11 +125,15 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String
         config: config.ok_or("--config is required")?,
     };
     match verb.as_str() {
-        "daemon" => Ok(Command::Daemon {
-            quickshell,
-            session: session.or_else(|| std::env::var("XDG_SESSION_ID").ok()),
-            unlocked_unit,
-        }),
+        "daemon" => {
+            if options.session.is_none() {
+                options.session = std::env::var("XDG_SESSION_ID").ok();
+            }
+            Ok(Command::Daemon {
+                quickshell,
+                options,
+            })
+        }
         "lock" => Ok(Command::Lock {
             quickshell,
             timeout,
@@ -139,9 +155,8 @@ async fn main() -> ExitCode {
         }) => lock_once(&quickshell, timeout).await,
         Ok(Command::Daemon {
             quickshell,
-            session,
-            unlocked_unit,
-        }) => match daemon(quickshell, session, unlocked_unit).await {
+            options,
+        }) => match daemon(quickshell, options).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("strata-lockd: {error}");
@@ -180,12 +195,8 @@ async fn lock_once(quickshell: &Quickshell, timeout: Duration) -> ExitCode {
     }
 }
 
-async fn daemon(
-    quickshell: Quickshell,
-    session: Option<String>,
-    unlocked_unit: Option<String>,
-) -> Result<(), String> {
-    let logind = Logind::connect(session.as_deref())
+async fn daemon(quickshell: Quickshell, options: DaemonOptions) -> Result<(), String> {
+    let logind = Logind::connect(options.session.as_deref())
         .await
         .map_err(|e| format!("cannot reach logind: {e}"))?;
     eprintln!(
@@ -207,6 +218,12 @@ async fn daemon(
     let lock_wanted = Arc::new(Notify::new());
 
     let mut watcher = tokio::spawn(ui::watch(quickshell.clone(), events_tx.clone()));
+    // Without --keyring nothing reads the view; the lock screen then stays
+    // password-only only if its own config says a keyring is in use.
+    let (lock_view, lock_view_rx) = watch::channel(keyring::LockView::default());
+    if options.keyring {
+        tokio::spawn(keyring::follow(quickshell.clone(), lock_view_rx));
+    }
     let mut requester = tokio::spawn(request_locks(
         quickshell,
         lock_wanted.clone(),
@@ -222,7 +239,7 @@ async fn daemon(
         lock_wanted,
         inhibitor: None,
         events: events_tx.clone(),
-        unlocked_unit,
+        unlocked_unit: options.unlocked_unit,
     };
     effects.perform(machine.start(hint)).await;
 
@@ -237,6 +254,9 @@ async fn daemon(
                         "strata-lockd: ignoring logind Unlock; the lock screen \
                          only unlocks after authentication"
                     );
+                }
+                if let Some(locked) = locks_screen(event) {
+                    lock_view.send_if_modified(|view| update_lock_view(view, locked));
                 }
                 let actions = machine.handle(event);
                 effects.perform(actions).await;
@@ -253,6 +273,30 @@ async fn daemon(
             _ = interrupt.recv() => return Ok(()),
         }
     }
+}
+
+/// Whether an event says the lock screen is locked (`Some(true)`), is not
+/// (`Some(false)`), or says nothing about it (`None`).
+fn locks_screen(event: Event) -> Option<bool> {
+    match event {
+        Event::Ui(status) => Some(matches!(status, UiStatus::Locking | UiStatus::Locked)),
+        Event::UiLost => Some(false),
+        _ => None,
+    }
+}
+
+/// Applies a lock screen report to the keyring follower's view, counting a
+/// new lock each time it goes from unlocked to locked. Returns whether the
+/// view changed.
+fn update_lock_view(view: &mut keyring::LockView, locked: bool) -> bool {
+    if locked == view.locked {
+        return false;
+    }
+    view.locked = locked;
+    if locked {
+        view.lock += 1;
+    }
+    true
 }
 
 /// Where the machine's actions go.
@@ -363,14 +407,60 @@ mod tests {
             "3",
             "--unlocked-unit",
             "strata-unlocked.target",
+            "--keyring",
         ]));
         assert_eq!(
             parsed,
             Ok(Command::Daemon {
                 quickshell: qs(),
-                session: Some("3".into()),
-                unlocked_unit: Some("strata-unlocked.target".into()),
+                options: DaemonOptions {
+                    session: Some("3".into()),
+                    unlocked_unit: Some("strata-unlocked.target".into()),
+                    keyring: true,
+                },
             })
+        );
+    }
+
+    #[test]
+    fn keyring_is_daemon_only() {
+        assert!(parse_args(args(&[
+            "lock",
+            "--quickshell",
+            "q",
+            "--config",
+            "c",
+            "--keyring"
+        ]))
+        .is_err());
+    }
+
+    #[test]
+    fn lock_view_counts_locks() {
+        let mut view = keyring::LockView::default();
+        let mut feed = |event| match locks_screen(event) {
+            Some(locked) => update_lock_view(&mut view, locked),
+            None => false,
+        };
+        assert!(!feed(Event::Ui(UiStatus::Idle)));
+        assert!(feed(Event::Ui(UiStatus::Locking)));
+        // Locking -> locked (or a stale "locking" after it) is the same lock.
+        assert!(!feed(Event::Ui(UiStatus::Locked)));
+        assert!(!feed(Event::Ui(UiStatus::Locking)));
+        assert!(!feed(Event::PrepareForSleep));
+        // Unlocked then locked again, however quickly: a new lock.
+        assert!(feed(Event::Ui(UiStatus::Unlocked)));
+        assert!(feed(Event::Ui(UiStatus::Locking)));
+        // A crash and restart while locked is a new lock too: the restarted
+        // lock screen starts password-only again.
+        assert!(feed(Event::UiLost));
+        assert!(feed(Event::Ui(UiStatus::Locked)));
+        assert_eq!(
+            view,
+            keyring::LockView {
+                locked: true,
+                lock: 3
+            }
         );
     }
 
