@@ -108,6 +108,26 @@ let
         }
       ];
     }).config.home-files;
+  # The research browser is the build programs.chromium configures, flags
+  # included, and plain Chromium without it. Compared by derivation path, so
+  # nothing is built.
+  drvOf = p: p.drvPath;
+  researchPackage = hm.config.programs.strata.spaces.research.package;
+  chromiumHm = hm.extendModules {
+    modules = [
+      {
+        programs.chromium = {
+          enable = true;
+          commandLineArgs = [ "--strata-test-flag" ];
+        };
+      }
+    ];
+  };
+  researchFollowsChromium =
+    drvOf chromiumHm.config.programs.strata.spaces.research.package
+    == drvOf chromiumHm.config.programs.chromium.finalPackage
+    && drvOf chromiumHm.config.programs.chromium.finalPackage != drvOf pkgs.chromium;
+  researchDefaultsToChromium = drvOf researchPackage == drvOf pkgs.chromium;
   # `programs.strata.enable` set by a module that takes `pkgs` and decides on
   # other config, as a desktop module wrapping strata does. Any strata
   # `_module.args` that depended on `enable` would make this recurse.
@@ -502,6 +522,19 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
         ${if hasEscapeWarning then "" else ''echo "no warning that Esc needs the Lua config"; exit 1''}
       ''
   }
+  ${
+    if researchFollowsChromium then
+      ""
+    else
+      ''echo "the research browser is not the build programs.chromium configures"; exit 1''
+  }
+  ${
+    if researchDefaultsToChromium then
+      ""
+    else
+      ''echo "without programs.chromium the research browser is not pkgs.chromium"; exit 1''
+  }
+
   # With spaces.escape off nothing binds Escape.
   test -e ${wrappedFiles}/.config/hypr/${hyprFile}
 
