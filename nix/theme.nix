@@ -85,4 +85,48 @@ rec {
       colours = lib.mapAttrs (_: hex: "#${hex}") (roles palette);
       inherit scale;
     };
+
+  # Alacritty's `colors` table. The ANSI slots follow base16's own terminal
+  # mapping (base08 to base0F are the red to cyan hues, base05 white); the
+  # bright row differs only where base16 does, in black (base03, so dim text
+  # stays legible) and white (base07).
+  mkAlacritty =
+    palette:
+    let
+      c = roles palette;
+      hex = lib.mapAttrs (_: h: "#${h}");
+    in
+    {
+      primary = hex {
+        inherit (c) background foreground;
+      };
+      cursor = hex {
+        text = c.background;
+        cursor = c.foreground;
+      };
+      selection = hex {
+        text = c.foreground;
+        background = c.surfaceHigh;
+      };
+      normal = hex {
+        black = palette.base00;
+        red = palette.base08;
+        green = palette.base0B;
+        yellow = palette.base0A;
+        blue = palette.base0D;
+        magenta = palette.base0E;
+        cyan = palette.base0C;
+        white = palette.base05;
+      };
+      bright = hex {
+        black = palette.base03;
+        red = palette.base08;
+        green = palette.base0B;
+        yellow = palette.base0A;
+        blue = palette.base0D;
+        magenta = palette.base0E;
+        cyan = palette.base0C;
+        white = palette.base07;
+      };
+    };
 }

@@ -42,6 +42,16 @@ let
           ];
         };
 
+        # Alacritty with settings of the user's own: a colour that overrides
+        # strata's, and a setting strata has no say in.
+        programs.alacritty = {
+          enable = true;
+          settings = {
+            colors.cursor.cursor = "#ff00ff";
+            window.opacity = 0.9;
+          };
+        };
+
         programs.strata = {
           enable = true;
           layout = "zones";
@@ -289,6 +299,25 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
 
   grep -q '"scale":1.25' ${files}/.config/strata/theme.json \
     || { echo "theme.json lacks the scale"; cat ${files}/.config/strata/theme.json; exit 1; }
+
+  # Alacritty's colours come from the palette (Catppuccin Mocha here), and the
+  # user's own settings win over, or sit next to, them.
+  alacritty=${files}/.config/alacritty/alacritty.toml
+  test -e "$alacritty" || { echo "no Alacritty config"; exit 1; }
+  ${pkgs.lib.getExe pkgs.remarshal} -i "$alacritty" -if toml -of json | ${pkgs.lib.getExe pkgs.jq} -e '
+    .colors.primary == { background: "#1e1e2e", foreground: "#cdd6f4" }
+    and .colors.selection == { text: "#cdd6f4", background: "#313244" }
+    and .colors.cursor == { text: "#1e1e2e", cursor: "#ff00ff" }
+    and .colors.normal == {
+      black: "#1e1e2e", red: "#f38ba8", green: "#a6e3a1", yellow: "#f9e2af",
+      blue: "#89b4fa", magenta: "#cba6f7", cyan: "#94e2d5", white: "#cdd6f4"
+    }
+    and .colors.bright == {
+      black: "#45475a", red: "#f38ba8", green: "#a6e3a1", yellow: "#f9e2af",
+      blue: "#89b4fa", magenta: "#cba6f7", cyan: "#94e2d5", white: "#b4befe"
+    }
+    and .window.opacity == 0.9
+  ' >/dev/null || { echo "unexpected Alacritty config:"; cat "$alacritty"; exit 1; }
 
   # The shell unit runs a config whose Theme.qml carries the scale.
   shell=$(grep -o '/nix/store/[^ ]*/share/strata/shell' "$units/strata-shell.service" | head -n1)
