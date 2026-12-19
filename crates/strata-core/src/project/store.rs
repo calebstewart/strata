@@ -1,5 +1,5 @@
 //! Queries on the `projects` and `project_terminals` tables
-//! (`store/migrations/0001_projects.sql`).
+//! (`store/migrations/0001_projects.sql`, `0005_project_colours.sql`).
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
@@ -11,6 +11,8 @@ pub struct ProjectRow {
     pub workspace: String,
     pub is_open: bool,
     pub last_opened_at: Option<i64>,
+    /// Index into the theme's project colours, unique among projects.
+    pub color: u32,
 }
 
 impl ProjectRow {
@@ -30,7 +32,7 @@ pub struct TerminalRow {
     pub position: i64,
 }
 
-const PROJECT_COLUMNS: &str = "id, path, name, workspace, is_open, last_opened_at";
+const PROJECT_COLUMNS: &str = "id, path, name, workspace, is_open, last_opened_at, color";
 const TERMINAL_COLUMNS: &str = "id, project_id, window_address, cwd, command, position";
 
 fn project(row: &Row) -> rusqlite::Result<ProjectRow> {
@@ -41,6 +43,7 @@ fn project(row: &Row) -> rusqlite::Result<ProjectRow> {
         workspace: row.get(3)?,
         is_open: row.get(4)?,
         last_opened_at: row.get(5)?,
+        color: row.get(6)?,
     })
 }
 
@@ -120,7 +123,18 @@ pub fn find(conn: &Connection, key: &str) -> rusqlite::Result<Option<ProjectRow>
     Ok(None)
 }
 
-/// The project at `path`, created if new.
+/// The smallest colour index no project holds: 0 if that is free, else the
+/// lowest index just past a held one. A deleted project's index is handed
+/// out again before any higher one.
+const FREE_COLOR: &str = "SELECT min(c) FROM (
+         SELECT 0 AS c UNION ALL SELECT color + 1 FROM projects WHERE color IS NOT NULL
+     ) WHERE c NOT IN (SELECT color FROM projects WHERE color IS NOT NULL)";
+
+/// The project at `path`, created if new. A new project takes the next free
+/// colour, chosen inside the INSERT itself so nothing can claim the same
+/// index in between (the unique index on `color` would refuse it anyway).
+/// The index stays with the project, open or closed, until its row is
+/// deleted.
 pub fn upsert(conn: &Connection, path: &str, name: &str) -> rusqlite::Result<ProjectRow> {
     if let Some(existing) = find_by_path(conn, path)? {
         return Ok(existing);
@@ -137,7 +151,10 @@ pub fn upsert(conn: &Connection, path: &str, name: &str) -> rusqlite::Result<Pro
         n += 1;
     }
     conn.execute(
-        "INSERT INTO projects (path, name, workspace, created_at) VALUES (?1, ?2, ?3, ?4)",
+        &format!(
+            "INSERT INTO projects (path, name, workspace, created_at, color)
+             VALUES (?1, ?2, ?3, ?4, ({FREE_COLOR}))"
+        ),
         params![path, name, workspace, now()],
     )?;
     let id = conn.last_insert_rowid();
@@ -240,6 +257,89 @@ mod tests {
         let b = upsert(&conn, "/b/strata", "strata").unwrap();
         assert_eq!(b.workspace, "strata-2");
         assert_eq!(find(&conn, "strata-2").unwrap(), Some(b));
+    }
+
+    #[test]
+    fn colours_are_assigned_in_order_and_reused_once_freed() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let colors = |conn: &Connection| -> Vec<(String, u32)> {
+            let mut all: Vec<_> = list(conn)
+                .unwrap()
+                .into_iter()
+                .map(|p| (p.path, p.color))
+                .collect();
+            all.sort();
+            all
+        };
+        let a = upsert(&conn, "/a", "a").unwrap();
+        let b = upsert(&conn, "/b", "b").unwrap();
+        let c = upsert(&conn, "/c", "c").unwrap();
+        assert_eq!((a.color, b.color, c.color), (0, 1, 2));
+        // Opening, closing and upserting again keep the colour.
+        set_open(&conn, b.id, true).unwrap();
+        set_open(&conn, b.id, false).unwrap();
+        assert_eq!(upsert(&conn, "/b", "b").unwrap().color, 1);
+
+        // Removing a project frees its colour for the next new one, lowest
+        // first.
+        conn.execute("DELETE FROM projects WHERE id IN (?1, ?2)", [a.id, b.id])
+            .unwrap();
+        assert_eq!(upsert(&conn, "/d", "d").unwrap().color, 0);
+        assert_eq!(upsert(&conn, "/e", "e").unwrap().color, 1);
+        assert_eq!(upsert(&conn, "/f", "f").unwrap().color, 3);
+        assert_eq!(
+            colors(&conn),
+            [
+                ("/c".to_owned(), 2),
+                ("/d".to_owned(), 0),
+                ("/e".to_owned(), 1),
+                ("/f".to_owned(), 3)
+            ]
+        );
+    }
+
+    #[test]
+    fn colours_are_unique() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let a = upsert(&conn, "/a", "a").unwrap();
+        upsert(&conn, "/b", "b").unwrap();
+        assert!(conn
+            .execute("UPDATE projects SET color = 1 WHERE id = ?1", [a.id])
+            .is_err());
+    }
+
+    #[test]
+    fn existing_projects_get_colours_in_creation_order() {
+        use crate::store::MIGRATIONS;
+        let mut conn = Connection::open_in_memory().unwrap();
+        // A database from before project colours, with ids out of name
+        // and path order.
+        for m in MIGRATIONS.iter().filter(|m| m.version < 5) {
+            conn.execute_batch(m.sql).unwrap();
+        }
+        for (id, path) in [(7, "/a"), (3, "/c"), (5, "/b")] {
+            conn.execute(
+                "INSERT INTO projects (id, path, name, workspace, created_at)
+                 VALUES (?1, ?2, ?2, ?2, 0)",
+                params![id, path],
+            )
+            .unwrap();
+        }
+        let tx = conn.transaction().unwrap();
+        let colours = MIGRATIONS.iter().find(|m| m.version == 5).unwrap();
+        tx.execute_batch(colours.sql).unwrap();
+        tx.commit().unwrap();
+        let mut by_id: Vec<(i64, u32)> = list(&conn)
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.id, p.color))
+            .collect();
+        by_id.sort();
+        assert_eq!(by_id, [(3, 0), (5, 1), (7, 2)]);
+        // And the next new project continues after them.
+        assert_eq!(upsert(&conn, "/d", "d").unwrap().color, 3);
     }
 
     #[test]

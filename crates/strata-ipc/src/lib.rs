@@ -172,6 +172,11 @@ pub struct ProjectInfo {
     pub terminals: usize,
     /// Unix seconds.
     pub last_opened_at: Option<i64>,
+    /// Index into the theme's project colours (`Theme.projectColor` in
+    /// QML), assigned when the project is created and unique among
+    /// projects. Defaults to 0 when talking to an older daemon.
+    #[serde(default)]
+    pub color: u32,
 }
 
 /// A Hyprland window as the daemon tracks it (`window.list`).
@@ -349,8 +354,20 @@ mod tests {
             windows: 2,
             terminals: 1,
             last_opened_at: Some(5),
+            color: 3,
         };
         let value = serde_json::to_value(&info).unwrap();
         assert_eq!(value["lastOpenedAt"], json!(5));
+        assert_eq!(value["color"], json!(3));
+    }
+
+    #[test]
+    fn project_info_without_a_colour_still_parses() {
+        let info: ProjectInfo = serde_json::from_value(json!({
+            "id": 1, "name": "strata", "path": "/src/strata", "workspace": "strata",
+            "open": true, "active": false, "windows": 0, "terminals": 0, "lastOpenedAt": null
+        }))
+        .unwrap();
+        assert_eq!(info.color, 0);
     }
 }

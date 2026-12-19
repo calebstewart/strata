@@ -449,6 +449,59 @@ async fn title_and_focus_events_update_state_without_a_refresh() {
 }
 
 #[tokio::test]
+async fn projects_keep_their_colour_across_restarts() {
+    let f = Fixture::new().await;
+    let others: Vec<tempfile::TempDir> = (0..2)
+        .map(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+            dir
+        })
+        .collect();
+    let paths: Vec<PathBuf> = std::iter::once(f.repo_path())
+        .chain(others.iter().map(|d| d.path().canonicalize().unwrap()))
+        .collect();
+
+    // Colours follow the order projects are first opened in.
+    let service = f.service();
+    let mut ids = Vec::new();
+    for (i, path) in paths.iter().enumerate() {
+        let project = service.open_path(path).await.unwrap().project;
+        assert_eq!(project.color, i as u32);
+        ids.push(project.id);
+    }
+    // The state stream carries them, whatever order it lists projects in.
+    let part = f.hub.snapshot().parts["projects"].clone();
+    for (i, id) in ids.iter().enumerate() {
+        let entry = part
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == json!(id))
+            .unwrap();
+        assert_eq!(entry["color"], json!(i));
+    }
+
+    // A restart, then the projects reopened in the opposite order: each
+    // keeps its colour.
+    drop(service);
+    let service = f.service();
+    for (i, path) in paths.iter().enumerate().rev() {
+        let project = service.open_path(path).await.unwrap().project;
+        assert_eq!((project.id, project.color), (ids[i], i as u32));
+    }
+    let mut colours: Vec<(i64, u32)> = service
+        .list()
+        .await
+        .unwrap()
+        .iter()
+        .map(|p| (p.id, p.color))
+        .collect();
+    colours.sort();
+    assert_eq!(colours, [(ids[0], 0), (ids[1], 1), (ids[2], 2)]);
+}
+
+#[tokio::test]
 async fn hyprland_missing_is_a_clean_error() {
     let f = Fixture::new().await;
     let service = ProjectService::new(

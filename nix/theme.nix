@@ -86,6 +86,27 @@ rec {
     error = palette.base08;
   };
 
+  # Project colours (#35), in the order strata-core hands out their indices
+  # (a project's `color`). First the hues no signal uses: blue, peach, green,
+  # flamingo, lavender. Then a pale variant of each, 2/5 of the way to the
+  # foreground, and a deep one, 7/20 of the way to the background. Pale comes
+  # first because a deep colour is the closer match for a dimmed (inactive)
+  # base one. Never cyan (unread), mauve (agent), yellow or red (battery).
+  # QML wraps an index past the end back to the start.
+  projectHues = [
+    "base0D"
+    "base09"
+    "base0B"
+    "base0F"
+    "base07"
+  ];
+  projectColours =
+    palette:
+    let
+      hues = map (slot: palette.${slot}) projectHues;
+    in
+    hues ++ map (c: mix 3 5 c palette.base05) hues ++ map (c: mix 13 20 c palette.base00) hues;
+
   # The font families the UI is set in. The home-manager module passes its
   # `programs.strata.fonts.*.family` options here, and installs the fonts.
   defaultFonts = {
@@ -271,6 +292,19 @@ rec {
           // tertiary text; subtle and muted are for lines and fills.
       ${lib.concatStringsSep "\n" colourLines}
 
+          // Project colours (nix/theme.nix `projectColours`), by the index
+          // strata-core assigns each project (its `color`). Bright when the
+          // project is active, at projectDimOpacity otherwise:
+          //   color: Theme.projectColor(p.color); opacity: p.active ? 1 : Theme.projectDimOpacity
+          readonly property list<color> projectColours: [${
+            lib.concatMapStringsSep ", " (hex: "\"#${hex}\"") (projectColours palette)
+          }]
+          readonly property real projectDimOpacity: 0.45
+          function projectColor(index: int): color {
+              const n = projectColours.length;
+              return projectColours[((index % n) + n) % n];
+          }
+
           readonly property real scale: ${num scale}
 
           // Font families, from programs.strata.fonts.
@@ -370,6 +404,7 @@ rec {
     }:
     builtins.toJSON {
       colours = lib.mapAttrs (_: hex: "#${hex}") (roles palette);
+      projectColours = map (hex: "#${hex}") (projectColours palette);
       inherit scale fonts tokens;
     };
 

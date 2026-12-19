@@ -27,7 +27,7 @@ A from-scratch Hyprland desktop environment for someone who uses two apps, a ter
 
 ## On-screen UI
 
-- **Status line (3px, colour only).** The accent (blue, `base0D`) marks the current project, cyan (`base0C`) means unread notifications, a pulsing mauve (`base0E`) means an agent needs you, and grey shows battery.
+- **Status line (3px, colour only).** Each open project has a slot in its own colour (see "Project colours are assigned in order" below), bright for the current project and dimmed for the rest; cyan (`base0C`) means unread notifications, a pulsing mauve (`base0E`) means an agent needs you, and grey shows battery.
 - **Hold Alt: overlay.** Clock, project list, system status (battery, network, volume, brightness), agent states, agent spend and notification history.
 - **Alt+Space: palette.** Searches projects, terminal windows, tabs, agents and actions together, and replaces rofi.
 - **Alt+A: agent inbox.** Shows pending permission requests (allow, always allow, deny, jump to terminal), plus running, finished and idle agents.

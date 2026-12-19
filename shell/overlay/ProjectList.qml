@@ -29,18 +29,39 @@ Column {
         model: StrataState.projects
 
         Rectangle {
+            id: row
+
             required property var modelData
+            readonly property color projectColor: Theme.projectColor(modelData.color ?? 0)
 
             width: root.width
             implicitHeight: Theme.rowHeight
             radius: Theme.radiusRow
-            color: modelData.active ? Theme.accent : Theme.surfaceHigh
+            color: modelData.active ? projectColor : Theme.surfaceHigh
             opacity: modelData.open || modelData.active ? 1 : 0.6
 
-            Text {
+            // The project's colour: the whole row when active, a dimmed dot
+            // otherwise.
+            Rectangle {
+                id: dot
+
+                visible: !row.modelData.active
                 anchors {
                     left: parent.left
                     leftMargin: Theme.spaceL
+                    verticalCenter: parent.verticalCenter
+                }
+                width: Theme.dotSize
+                height: Theme.dotSize
+                radius: Theme.radiusPill
+                color: row.projectColor
+                opacity: Theme.projectDimOpacity
+            }
+
+            Text {
+                anchors {
+                    left: dot.right
+                    leftMargin: Theme.spaceS
                     verticalCenter: parent.verticalCenter
                 }
                 color: modelData.active ? Theme.background : Theme.foreground
