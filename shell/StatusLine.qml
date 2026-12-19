@@ -33,20 +33,10 @@ PanelWindow {
     exclusiveZone: Theme.statusLineHeight
     color: Theme.surface
 
-    // Open projects (and the focused one), in colour order: an open project
-    // keeps its colour index until it is closed, so its slot stays put. A
-    // focused project that is not open has no colour (`color` is null): it
-    // goes last, in a neutral colour, so it never repeats an open one's.
-    readonly property var projects: {
-        const key = p => typeof p.color === "number" ? p.color : Number.MAX_SAFE_INTEGER;
-        return (StrataState.projects ?? []).filter(p => p.open || p.active).sort((a, b) => key(a) - key(b));
-    }
-
-    readonly property bool unread: (StrataState.parts.notifications?.unread ?? 0) > 0
-    readonly property bool needsYou: {
-        const agents = StrataState.parts.agents ?? [];
-        return agents.some(a => a.state === "needs_permission" || a.state === "waiting_input");
-    }
+    // Which segments exist: shared with the overlay's tab strip.
+    readonly property var projects: StatusSegments.projects
+    readonly property bool unread: StatusSegments.unread
+    readonly property bool needsYou: StatusSegments.needsYou
 
     readonly property bool hasBattery: Battery.present
 
@@ -72,7 +62,7 @@ PanelWindow {
             height: parent.height
             width: root.layout.projectWidth
             x: root.layout.projectX(index)
-            color: typeof modelData.color === "number" ? Theme.projectColor(modelData.color) : Theme.subtle
+            color: StatusSegments.projectColor(modelData)
             opacity: modelData.active ? 1 : Theme.projectDimOpacity
 
             Behavior on opacity {

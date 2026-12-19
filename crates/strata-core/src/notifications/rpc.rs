@@ -80,6 +80,12 @@ pub fn register(registry: &mut Registry, service: Arc<Notifications>) {
     });
 
     let s = service.clone();
+    registry.register("notifications.remove", move |p: IdParams| {
+        let s = s.clone();
+        async move { s.remove(p.id).map(|()| Value::Null) }
+    });
+
+    let s = service.clone();
     registry.register("notifications.invoke", move |p: InvokeParams| {
         let s = s.clone();
         async move { s.invoke(p.id, &p.action).map(|()| Value::Null) }

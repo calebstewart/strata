@@ -247,6 +247,41 @@ async fn critical_toasts_stay_until_dismissed() {
 }
 
 #[tokio::test]
+async fn removing_dismisses_and_drops_the_history_entry() {
+    let mut f = Fixture::new();
+    let kept = f.notify(app("kept", Urgency::Low));
+    let id = f.notify(app("gone", Urgency::Critical));
+    while f.event().is_some() {}
+
+    f.router.remove(id).unwrap();
+    assert_eq!(
+        f.event(),
+        Some(("notifications.closed".into(), json!({"id": id})))
+    );
+    assert_eq!(
+        f.outcome(),
+        Some((id, Outcome::Closed(CloseReason::Dismissed)))
+    );
+    let ids: Vec<Value> = f.part()["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["id"].clone())
+        .collect();
+    assert_eq!(ids, [json!(kept)]);
+    assert_eq!(f.part()["unread"], json!(0));
+
+    // A closed entry is removed all the same; then it is unknown.
+    f.router.dismiss(kept).unwrap();
+    f.router.remove(kept).unwrap();
+    assert_eq!(f.part()["history"], json!([]));
+    assert_eq!(
+        f.router.remove(kept).unwrap_err().code,
+        strata_ipc::codes::NOT_FOUND
+    );
+}
+
+#[tokio::test]
 async fn focus_mode_is_per_project() {
     let mut f = Fixture::new();
     // No project focused: nothing to toggle.

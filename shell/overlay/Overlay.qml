@@ -1,4 +1,5 @@
-// The hold-Alt overlay: state, IPC and one window per screen.
+// The hold-Alt overlay: state, IPC, and a pull-down shade on the focused
+// screen (OverlayWindow).
 //
 // Held-modifier behaviour (see the `overlay` bind in nix/hm/services.nix):
 // the modifier key is bound to the `strata:overlay` global shortcut, so
@@ -10,6 +11,11 @@
 // (something was triggered with the held key). Its windows take no keyboard
 // focus, so chords always reach the focused application. `open`, `close` and
 // `toggle` exist for manual use and as a fallback bind.
+//
+// The shade opens on the screen that has focus when it opens, and stays
+// there until it has closed, so it never jumps screens while it moves.
+// Notifications are marked read as it closes, not as it opens, so the unread
+// tab still says how many there were while you look.
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
@@ -20,6 +26,8 @@ Scope {
     id: root
 
     property bool shown: false
+    // The screen the shade is (or was last) open on.
+    property var screen: null
     property var now: new Date()
     // Unread notification ids at the moment the overlay opened.
     property var unreadIds: []
@@ -48,17 +56,20 @@ Scope {
         if (shown)
             return;
         now = new Date();
+        screen = FocusedScreen.screen;
         const notes = StrataState.parts.notifications;
         unreadIds = (notes?.history ?? []).filter(n => !n.read).map(n => n.id);
         shown = true;
-        // The history is on screen now. Tolerates the method or the whole
-        // notifications service being absent.
-        if (notes && notes.unread > 0)
-            StrataState.call("notifications.markRead", {}, () => {});
     }
 
     function hide() {
+        if (!shown)
+            return;
         shown = false;
+        // The history has been on screen. Tolerates the method or the whole
+        // notifications service being absent.
+        if ((StrataState.parts.notifications?.unread ?? 0) > 0)
+            StrataState.call("notifications.markRead", {}, () => {});
     }
 
     IpcHandler {

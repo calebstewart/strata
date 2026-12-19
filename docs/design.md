@@ -74,7 +74,7 @@ spawn → running ⇄ needs permission
 | Agent needs you | Toast with inline `y`/`n`, then the mauve pulse until answered |
 
 - Toasts appear top-right over the focused window, never push the layout, and stack up to 3.
-- Notification history appears in the Alt overlay, grouped by app and project.
+- Notification history appears in the Alt overlay, newest first; an entry opens on click and can be dismissed.
 - **Focus mode (`Alt+F`) works per project.** Normal toasts go straight to history, while critical alerts and agents in this project still interrupt. Agents in other projects only light the status line.
 
 ## Lock screen
