@@ -134,7 +134,7 @@ Missed events only make the state coarser: without `PermissionRequest` the dialo
 
 ## RPC and state
 
-See [protocol.md](protocol.md#agentevent): `agent.event`, `agent.list`, `agent.forget`, the hosted-agent methods (`agent.spawn`, `agent.prompt`, `agent.interrupt`, `agent.stop`), the [agent host](protocol.md#agent-host)'s `agent.host.*`, and the `agents` part.
+See [protocol.md](protocol.md#agentevent): `agent.event`, `agent.list`, `agent.forget`, `agent.spend`, the hosted-agent methods (`agent.spawn`, `agent.prompt`, `agent.interrupt`, `agent.stop`), the [agent host](protocol.md#agent-host)'s `agent.host.*`, and the `agents` and `spend` parts.
 
 ## Integration point: the attention router (#5)
 
@@ -152,7 +152,7 @@ Only state changes are sent, not every tool call. The router subscribes in `main
 
 ## Hosted agents
 
-Phase 3 adds agents that strata runs itself (see [design.md](design.md#phase-3-strata-hosted-agents-planned)). The foundation is in place: strata-core can start a Claude Code session with a prompt, follow it through the same state machine, and prompt, interrupt or stop it. Each one works in its own git worktree ([Worktrees](#worktrees)). The agent window, inbox, approvals and spend build on it.
+Phase 3 adds agents that strata runs itself (see [design.md](design.md#phase-3-strata-hosted-agents-planned)). The foundation is in place: strata-core can start a Claude Code session with a prompt, follow it through the same state machine, and prompt, interrupt or stop it. Each one works in its own git worktree ([Worktrees](#worktrees)). The agent window, inbox and approvals build on it; spend is [below](#spend).
 
 ```
 strata-core ──agent.host.spawn / prompt / interrupt / stop──▶ strata-sidecar ──Agent SDK──▶ claude (one per session)
@@ -203,4 +203,13 @@ Hosted agents are stored like the others (with `hosted` set). Whether a session 
 
 Agents in terminals stay read-only: strata watches them through hooks and never answers them, so it never competes with the terminal's own dialog. A hand-off (#67) only has to clear `hosted` for the hooks to take over the same agent.
 
-**Agent spend** is also phase 3. Nothing carries cost or token data yet: the Claude Code adapter only sees hook events, and the hosted agents' `result` messages (which carry `total_cost_usd` and usage) are not read for spend until #68. Until then the overlay's "spend this week" tile shows `--`.
+## Spend
+
+What agents cost, estimated, per agent and day (`agent_spend`, migration `0010_agent_spend.sql`; `crates/strata-core/src/agents/spend/`). The overlay's "est. spend this week" tile shows the total since Monday (local time) from the [`spend` part](protocol.md#parts); `strata agent spend [--since YYYY-MM-DD]` (`agent.spend`) breaks it down by project and agent.
+
+- **Hosted agents: the Agent SDK's numbers.** Every `result` message carries the session's running totals: `total_cost_usd`, and tokens by model in `model_usage` (subagents included). A turn costs the difference from the session's previous result, so a session's spend adds up to the SDK's own total. A result counts once (by its `uuid`: the host's attach repeats the last one), a zeroed one (a crash) not at all, and a total lower than the last one (a session resumed by a Claude Code that does not restore its totals) counts in full.
+- **Terminal agents: their transcripts.** A hook event that ends a turn (`Stop`, `StopFailure`, `Interrupt`, and `SessionEnd`) queues the session's `transcript_path`; the daemon reads what is new in it and in its subagents' transcripts (`<session>/subagents/*.jsonl`), off the hook's path. Each API response (`assistant` entries with `message.usage`, grouped by `message.id`) is priced with the table in `agents/spend/prices.rs` and counted once: the ids counted are stored, so reading a transcript again after a restart adds nothing. The reader ignores lines it cannot parse, entry types and fields it does not know, and Claude Code's `<synthetic>` messages; it is tested against synthetic recorded transcripts (`agents/fixtures/claude-code/transcript/`). Entries older than 35 days are not counted. A model missing from the price table counts its tokens at $0, with a warning in the log.
+- **The price table** (`prices.rs`) is copied from Anthropic's [pricing page](https://platform.claude.com/docs/en/about-claude/pricing), with the date it was read: per model, input, 5-minute and 1-hour cache writes, cache reads and output, plus fast mode, Claude Haiku 5.5's long-prompt prices, the 1.1x US-only inference multiplier and web searches. Update it there when prices change.
+- **Estimates, not a bill.** The SDK prices tokens with its own bundled table, and strata with its copy of the list prices. With the local Claude Code login on a subscription, nothing is billed per token: the figure is a measure of usage. The part says `estimate: true` and the tile says "est.".
+- **No turn counted twice.** A hosted agent's hooks are ignored, so its transcript is never read while it is hosted. When a session moves to a terminal (#67), its transcript also holds the hosted turns: entries written up to its last SDK result are skipped, since that result covered them. If a session went back to being hosted, the cost the transcript counted is added to the SDK baseline, so the next result's difference leaves it out.
+- A turn is counted when it ends. The responses of a terminal turn whose process died are counted when a later turn of the same session ends (`claude --resume`), or not at all.

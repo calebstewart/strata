@@ -146,14 +146,16 @@ PanelWindow {
                         value: root.host.system.brightnessPercent >= 0 ? root.host.system.brightnessPercent + "%" : "--"
                         caption: "brightness"
                     }
-                    // strata-core does not know what agents cost yet: no adapter
-                    // reads token or cost data, so this stays unavailable rather
-                    // than guessing.
+                    // What agents spent since Monday (the `spend` part):
+                    // estimated from API list prices, which on a subscription
+                    // is a measure of usage, not a bill. The caption says so.
                     Tile {
+                        readonly property var spend: StrataState.parts.spend ?? null
+
                         width: tiles.tileWidth
-                        value: "--"
-                        valueColor: Theme.text3
-                        caption: "spend this week"
+                        value: spend ? "$" + spend.costUsd.toFixed(2) : "--"
+                        valueColor: spend ? Theme.foreground : Theme.text3
+                        caption: "est. spend this week"
                     }
                 }
 

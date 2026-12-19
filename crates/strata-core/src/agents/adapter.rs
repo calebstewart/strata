@@ -31,6 +31,9 @@ pub struct Observation {
     /// The event came from a helper agent inside the session rather than
     /// the session's main thread.
     pub subagent: bool,
+    /// The session's transcript file, if the CLI keeps one, for counting
+    /// what the agent spends.
+    pub transcript: Option<String>,
 }
 
 /// Why a payload could not be read. Reported to the hook as invalid params;

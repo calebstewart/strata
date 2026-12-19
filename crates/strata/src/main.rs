@@ -108,6 +108,13 @@ enum AgentCommand {
     /// its branch, and forget it. Also takes a forgotten agent's id, from
     /// `strata agent worktrees`.
     Discard { id: String },
+    /// What agents spent this week (or since a day), by project and agent.
+    /// Estimates from API list prices: on a subscription, usage, not a bill.
+    Spend {
+        /// The first day to count, YYYY-MM-DD; default this week's Monday.
+        #[arg(long)]
+        since: Option<String>,
+    },
     /// Run by an agent CLI's hooks: forwards the event JSON on stdin to
     /// strata-core. Never prints, never fails, gives up after a second:
     /// whatever happens to strata, the agent is not disturbed.
@@ -358,6 +365,14 @@ fn run(cli: Cli) -> Result<(), String> {
                     .unwrap_or_default()
             });
         }
+        Command::Agent(AgentCommand::Spend { since }) => {
+            let params = match since {
+                Some(since) => json!({ "since": since }),
+                None => Value::Null,
+            };
+            let reply = call(&mut client, "agent.spend", params)?;
+            print_or(json_out, &reply, || spend_lines(&reply));
+        }
         // Handled in main.
         Command::Agent(AgentCommand::Hook { .. }) => {}
         Command::State { watch, parts } => {
@@ -444,6 +459,43 @@ fn unsafe_char(c: char) -> bool {
 
 /// One field of someone else's text on one line: each unsafe character
 /// (newlines too) becomes a space.
+/// `strata agent spend`: the total, then by project, then by agent.
+fn spend_lines(reply: &Value) -> String {
+    let usd = |v: &Value| format!("${:.2}", v["costUsd"].as_f64().unwrap_or(0.0));
+    let text = |v: &Value, k: &str, none: &str| clean(v[k].as_str().unwrap_or(none));
+    let mut lines = vec![format!(
+        "{} since {} (estimated from API prices; on a subscription, usage, not a bill)",
+        usd(reply),
+        text(reply, "since", "?"),
+    )];
+    let rows = |key: &str| reply[key].as_array().cloned().unwrap_or_default();
+    let projects = rows("projects");
+    if !projects.is_empty() {
+        lines.push(String::new());
+        for p in &projects {
+            lines.push(format!(
+                "{:>10}  {}",
+                usd(p),
+                text(p, "projectName", "(no project)")
+            ));
+        }
+    }
+    let agents = rows("agents");
+    if !agents.is_empty() {
+        lines.push(String::new());
+        for a in &agents {
+            lines.push(format!(
+                "{:>10}  {:<16} {:<16} {}",
+                usd(a),
+                text(a, "name", "-"),
+                text(a, "projectName", "-"),
+                text(a, "agent", "-"),
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
 fn clean(text: &str) -> String {
     text.chars()
         .map(|c| if unsafe_char(c) { ' ' } else { c })
@@ -515,6 +567,26 @@ mod tests {
                 off: true
             })
         ));
+    }
+
+    #[test]
+    fn spend_lines_show_total_projects_and_agents() {
+        let reply = json!({
+            "since": "2026-12-14", "costUsd": 1.5, "estimate": true,
+            "projects": [{"project": 1, "projectName": "strata", "costUsd": 1.25},
+                         {"project": null, "projectName": null, "costUsd": 0.25}],
+            "agents": [{"agent": "claude-code:s1", "name": "feature", "project": 1,
+                        "projectName": "strata", "costUsd": 1.25}],
+        });
+        let text = spend_lines(&reply);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[0].starts_with("$1.50 since 2026-12-14"), "{text}");
+        assert_eq!(lines[2], "     $1.25  strata");
+        assert_eq!(lines[3], "     $0.25  (no project)");
+        assert_eq!(
+            lines[5],
+            "     $1.25  feature          strata           claude-code:s1"
+        );
     }
 
     #[test]

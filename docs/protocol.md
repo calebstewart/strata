@@ -164,6 +164,10 @@ No params. Returns `[Agent]`, as in the `agents` part.
 
 Params: `{"id": "claude-code:<session>"}`. Drops an agent whose end strata missed. A hosted agent's session is stopped first, if the host is attached (if not, the host stops it when it attaches). Its worktree stays (see `agent.discard`). Returns `null`; -32001 if there is no such agent.
 
+### `agent.spend`
+
+Params: `{"since"?: "YYYY-MM-DD"}`, the first day to count (local time), by default this week's Monday. Returns what agents spent from then until now, as the [`spend` part](#parts) has it plus `agents`, each agent's share, most expensive first (`agent`, `name`, `project`, `projectName` as when it last spent, and the totals). -32602 for a `since` that is not a date. How spend is counted is in [agents.md](agents.md#spend).
+
 ### Hosted agents
 
 Agents strata runs itself, through the [agent host](#agent-host) ([agents.md](agents.md#hosted-agents)). Each one is in the `agents` part with `hosted: true`. These fail with -32004 while no host is attached, -32001 for an unknown id, and -32602 for an agent that runs in a terminal (strata only watches those).
@@ -356,6 +360,25 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 | `ended` | The process died mid-turn (`state` is `failed`); the entry disappears after 10 minutes. |
 | `hosted` | strata runs this agent itself, through the [agent host](#agent-host); `false` for an agent in a terminal, watched through its hooks. A hosted agent has no `pid`. |
 | `worktree`, `branch` | A hosted agent's git worktree and the branch made for it (`agent.spawn`); `null` otherwise. |
+
+**`spend`**: what agents spent this week (since Monday, local time), from hosted agents' SDK results and terminal agents' transcripts ([agents.md](agents.md#spend)). Recomputed as spend arrives and every 10 seconds, so it rolls over to a new week on its own.
+
+```json
+{
+  "since": "2026-12-14",
+  "costUsd": 12.34, "inputTokens": 52000, "outputTokens": 81000, "cacheReadTokens": 9100000, "cacheWriteTokens": 410000,
+  "estimate": true,
+  "projects": [{"project": 1, "projectName": "strata", "costUsd": 11.9, "inputTokens": 50000, "outputTokens": 80000, "cacheReadTokens": 9000000, "cacheWriteTokens": 400000}]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `since` | The first day counted, `YYYY-MM-DD`. |
+| `costUsd` | Estimated US dollars: the Agent SDK's figures for hosted agents, strata's copy of the API list prices for terminal agents. On a subscription this is a measure of usage, not a bill. |
+| `*Tokens` | Input, output, cache read and cache write tokens. |
+| `estimate` | Always `true`: label the number as an estimate. |
+| `projects` | Each project's share, most expensive first; `project: null` is spend outside every project. |
 
 Later features add parts here.
 
