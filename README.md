@@ -137,6 +137,7 @@ strata agent requests              # what hosted agents wait on
 strata agent answer 12 allow       # or always, deny [--reason ...]; --text for a question
 strata agent rules                 # "always allow" rules; strata agent rules revoke <id>
 strata agent show <id>             # open an agent's session in its project's agent window
+strata agent spawn [--project <name>] [--name <name>] <prompt>  # start a hosted agent in a new worktree and open its session
 ```
 
 Phase 3 adds agents strata runs itself. `programs.strata.agents.host.enable` (on with `programs.claude-code`) runs `strata-sidecar.service`, which runs them through the Agent SDK with your existing Claude Code login. Each works in a git worktree of its own, `<repo>-wt/<name>` on a new branch, never in your checkout. You start and talk to them in each project's agent window (`Mod+Shift+A`): tabs for its sessions, the conversation, permission requests answered inline, and a reply box (Enter sends, Esc interrupts). Closing the window never stops an agent. Their permission requests and questions wait in strata until answered (nothing is allowed automatically); the inbox comes later in phase 3 ([`docs/agents.md`](docs/agents.md#hosted-agents)).

@@ -143,6 +143,21 @@ enum AgentCommand {
     /// Open an agent's session in its project's agent window (the shell
     /// switches to the project and selects the agent's tab).
     Show { id: String },
+    /// Start a hosted agent on a prompt, in a new git worktree and branch
+    /// of a project's repository, and open its session in the project's
+    /// agent window. Without --project, the repository the current
+    /// directory is in.
+    Spawn {
+        /// A project's name, id or path (see `strata project list`).
+        #[arg(long)]
+        project: Option<String>,
+        /// The worktree and branch name; made from the prompt by default.
+        #[arg(long)]
+        name: Option<String>,
+        /// The agent's first prompt (several words are joined by spaces).
+        #[arg(required = true)]
+        prompt: Vec<String>,
+    },
     /// Run by an agent CLI's hooks: forwards the event JSON on stdin to
     /// strata-core. Never prints, never fails, gives up after a second:
     /// whatever happens to strata, the agent is not disturbed.
@@ -380,6 +395,42 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Agent(AgentCommand::Show { id }) => {
             call(&mut client, "agent.window.open", json!({ "agent": id }))?;
         }
+        Command::Agent(AgentCommand::Spawn {
+            project,
+            name,
+            prompt,
+        }) => {
+            let cwd = match project {
+                Some(target) => {
+                    let projects = call(&mut client, "project.list", Value::Null)?;
+                    project_dir(&projects, &target)?
+                }
+                None => std::env::current_dir()
+                    .map_err(|e| format!("current directory: {e}"))?
+                    .to_string_lossy()
+                    .into_owned(),
+            };
+            let mut params = json!({ "cwd": cwd, "prompt": prompt.join(" ") });
+            if let Some(name) = name {
+                params["name"] = json!(name);
+            }
+            let reply = call(&mut client, "agent.spawn", params)?;
+            // The agent is running either way; a shell that is not up
+            // (or no window to show it in) is worth a word, not a failure.
+            if let Some(agent) = reply["agent"].as_str() {
+                if let Err(e) = call(&mut client, "agent.window.open", json!({ "agent": agent })) {
+                    eprintln!("strata: started, but could not open its window: {e}");
+                }
+            }
+            print_or(json_out, &reply, || {
+                clean(&format!(
+                    "{} started on branch {} in {}",
+                    reply["agent"].as_str().unwrap_or("?"),
+                    reply["branch"].as_str().unwrap_or("?"),
+                    reply["worktree"].as_str().unwrap_or("?")
+                ))
+            });
+        }
         Command::Agent(AgentCommand::HandOff { id }) => {
             let reply = call(&mut client, "agent.handOff", json!({ "id": id }))?;
             print_or(json_out, &reply, || {
@@ -558,6 +609,22 @@ fn open_params(target: Option<String>) -> Result<Value, String> {
     } else {
         Ok(json!({ "project": target }))
     }
+}
+
+/// The directory of the project `target` names (its name, id or path),
+/// from a `project.list` reply.
+fn project_dir(projects: &Value, target: &str) -> Result<String, String> {
+    let list = projects.as_array().map(Vec::as_slice).unwrap_or_default();
+    let found = list
+        .iter()
+        .find(|p| {
+            p["name"].as_str() == Some(target)
+                || target.parse::<i64>().is_ok_and(|id| p["id"] == id)
+        })
+        .or_else(|| list.iter().find(|p| p["path"].as_str() == Some(target)));
+    found
+        .and_then(|p| p["path"].as_str().map(str::to_owned))
+        .ok_or_else(|| format!("no project {target:?} (see `strata project list`)"))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, String> {
@@ -750,6 +817,35 @@ mod tests {
                 off: true
             })
         ));
+    }
+
+    #[test]
+    fn spawn_resolves_projects() {
+        let list = json!([
+            {"id": 3, "name": "strata", "path": "/src/strata"},
+            {"id": 4, "name": "notes", "path": "/src/notes"}
+        ]);
+        assert_eq!(project_dir(&list, "notes").unwrap(), "/src/notes");
+        assert_eq!(project_dir(&list, "3").unwrap(), "/src/strata");
+        assert_eq!(project_dir(&list, "/src/notes").unwrap(), "/src/notes");
+        assert!(project_dir(&list, "nope").unwrap_err().contains("nope"));
+        let cli = Cli::try_parse_from([
+            "strata",
+            "agent",
+            "spawn",
+            "--project",
+            "notes",
+            "--name",
+            "x",
+            "fix",
+            "it",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Agent(AgentCommand::Spawn { prompt, .. }) if prompt == ["fix", "it"]
+        ));
+        assert!(Cli::try_parse_from(["strata", "agent", "spawn"]).is_err());
     }
 
     #[test]
