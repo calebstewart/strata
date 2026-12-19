@@ -1,0 +1,103 @@
+# strata's settings in home-manager's Hyprland config, and the rendering of
+# `programs.strata.binds`. Handles both of home-manager's config formats: Lua
+# (`configType = "lua"`) nests settings under `config` (hl.config) and binds
+# as `hl.bind(combo, dispatcher)`; hyprlang takes settings at the top level and
+# binds as "MODS, key, dispatcher, arg" strings.
+{
+  lib,
+  config,
+  ...
+}:
+let
+  cfg = config.programs.strata;
+  theme = import ../theme.nix { inherit lib; };
+  hyprland = config.wayland.windowManager.hyprland;
+  isLua = (hyprland.configType or "hyprlang") == "lua";
+  format = if isLua then "lua" else "hyprlang";
+
+  colours = theme.roles cfg.palette;
+
+  # "zones" has no layout of its own in Hyprland. Until strata-core places
+  # windows into zones itself (#3), master is the closest built-in shape:
+  # one large area plus a stack.
+  hyprLayout =
+    {
+      scrolling = "scrolling";
+      zones = "master";
+    }
+    .${cfg.layout};
+
+  # The compositor settings strata depends on: no gaps, 1px borders, the
+  # layout, and border colours from the palette. Each is mkDefault so a host
+  # can still override one, but a config that sets these at normal priority
+  # (rather than mkDefault) will win silently, so check for that when strata
+  # looks wrong.
+  borderColours = {
+    active_border = lib.mkDefault "rgba(${colours.accent}ff)";
+    inactive_border = lib.mkDefault "rgba(${colours.surfaceHigh}ff)";
+  };
+
+  hyprSettings = {
+    general = {
+      gaps_in = lib.mkDefault 0;
+      gaps_out = lib.mkDefault 0;
+      border_size = lib.mkDefault 1;
+      layout = lib.mkDefault hyprLayout;
+    }
+    # Lua takes `col` as a nested table; hyprlang spells the key with a dot.
+    // (
+      if isLua then
+        { col = borderColours; }
+      else
+        lib.mapAttrs' (name: lib.nameValuePair "col.${name}") borderColours
+    );
+
+    decoration.rounding = lib.mkDefault 0;
+
+    # Two columns visible on a laptop screen. Only read by the scrolling
+    # layout, so harmless under "zones".
+    scrolling.column_width = lib.mkDefault 0.5;
+  };
+
+  # Sorted by name so the rendered config is stable.
+  binds = lib.mapAttrsToList (name: bind: bind // { inherit name; }) cfg.binds;
+  missing = lib.filter (bind: bind.${format} == null) binds;
+
+  luaCombo = bind: lib.concatStringsSep " + " (bind.mods ++ [ bind.key ]);
+  luaBind = bind: {
+    _args = [
+      (luaCombo bind)
+      (lib.generators.mkLuaInline bind.lua)
+    ];
+  };
+  hyprlangBind = bind: "${lib.concatStringsSep " " bind.mods}, ${bind.key}, ${bind.hyprlang}";
+
+  combos = map (
+    bind: lib.concatStringsSep "+" (lib.sort lib.lessThan bind.mods ++ [ bind.key ])
+  ) binds;
+  duplicates = lib.unique (lib.filter (combo: lib.count (c: c == combo) combos > 1) combos);
+in
+{
+  config = lib.mkIf (cfg.enable && cfg.hyprland.enable) {
+    assertions = [
+      {
+        assertion = missing == [ ];
+        message = ''
+          These programs.strata.binds have no dispatcher for the ${format} config
+          format: ${lib.concatMapStringsSep ", " (bind: bind.name) missing}.
+          Set programs.strata.binds.<name>.${format}.
+        '';
+      }
+      {
+        assertion = duplicates == [ ];
+        message = "These key combinations are bound more than once by programs.strata.binds: ${lib.concatStringsSep ", " duplicates}.";
+      }
+    ];
+
+    wayland.windowManager.hyprland.settings =
+      (if isLua then { config = hyprSettings; } else hyprSettings)
+      // lib.optionalAttrs (binds != [ ] && missing == [ ]) {
+        bind = map (if isLua then luaBind else hyprlangBind) binds;
+      };
+  };
+}
