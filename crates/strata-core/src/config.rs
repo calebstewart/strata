@@ -14,6 +14,11 @@ pub struct Config {
     pub layout: Layout,
     pub hyprland: HyprlandConfig,
     pub terminal: TerminalConfig,
+    /// Special workspace (`special:comms`) -> the submap strata-core enters
+    /// while that workspace is shown (see `submap`). Empty switches the
+    /// feature off, which matters: entering a submap the Hyprland config
+    /// does not define would leave the user in one with no binds.
+    pub submaps: std::collections::BTreeMap<String, String>,
     /// How often terminal working directories are sampled, in seconds. A
     /// `cd` produces no compositor event, so this is the only way to see it.
     pub snapshot_interval_secs: u64,
@@ -28,6 +33,7 @@ impl Default for Config {
             layout: Layout::Scrolling,
             hyprland: HyprlandConfig::default(),
             terminal: TerminalConfig::default(),
+            submaps: Default::default(),
             snapshot_interval_secs: 15,
             database: None,
         }

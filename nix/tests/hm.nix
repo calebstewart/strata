@@ -70,11 +70,49 @@ let
   };
 
   files = hm.config.home-files;
+  hyprlandPackage = hm.config.wayland.windowManager.hyprland.finalPackage;
   lockCommand = hm.config.programs.strata.lock.command;
   focusCommand = "${pkgs.lib.getExe' hm.config.programs.strata.package "strata"} notifications focus";
   isLua = configType == "lua";
   hyprFile = if isLua then "hyprland.lua" else "hyprland.conf";
 
+  systemctl = "${pkgs.systemd}/bin/systemctl";
+  startResearch = "${systemctl} --user start strata-research.service";
+
+  # What each submap must hold, per format: Esc closing its space and leaving
+  # the submap, and the other strata binds repeated.
+  submapContent =
+    space:
+    if isLua then
+      [
+        ''hl.bind("Escape", (function()''
+        ''hl.dispatch(hl.dsp.workspace.toggle_special("${space}"))''
+        ''hl.dispatch(hl.dsp.submap("reset"))''
+        ''hl.bind("ALT + C", (hl.dsp.workspace.toggle_special("comms")))''
+        ''hl.bind("Alt_L", (hl.dsp.global("strata:overlay")), ({ ignore_mods = true, non_consuming = true }))''
+        ''hl.dispatch(hl.dsp.exec_cmd("${startResearch}"))''
+      ]
+    else
+      [
+        "bind=, Escape, togglespecialworkspace, ${space}"
+        "bind=, Escape, submap, reset"
+        "bind=ALT, C, togglespecialworkspace, comms"
+        "bind=ALT, R, togglespecialworkspace, research"
+        "bind=ALT, R, exec, ${startResearch}"
+        "bindin=, Alt_L, global, strata:overlay"
+      ];
+  # Shell helpers: one submap's lines, and everything outside the submaps.
+  submapHelpers =
+    if isLua then
+      ''
+        submap_block() { sed -n "/^hl.define_submap(\"$1\"/,/^end)/p" "$hypr"; }
+        outside_submaps() { awk '/^hl.define_submap/ { skip = 1 } !skip { print } /^end\)/ { skip = 0 }' "$hypr"; }
+      ''
+    else
+      ''
+        submap_block() { sed -n "/^submap = $1\$/,/^submap = reset\$/p" "$hypr"; }
+        outside_submaps() { awk '/^submap = strata/ { skip = 1 } !skip { print } /^submap = reset/ { skip = 0 }' "$hypr"; }
+      '';
   # The palette binding as an extended regex per format. It runs a store path,
   # so it cannot be one of the fixed strings below.
   paletteBind =
@@ -94,7 +132,10 @@ let
         ''["allow_session_lock_restore"] = true''
         ''hl.bind("ALT + T", (hl.dsp.exec_cmd("true")))''
         ''hl.bind("ALT + C", (hl.dsp.workspace.toggle_special("comms")))''
-        ''hl.bind("ALT + R", (hl.dsp.workspace.toggle_special("research")))''
+        ''hl.dispatch(hl.dsp.exec_cmd("${startResearch}"))''
+        ''hl.bind("Escape", (function()''
+        ''hl.define_submap("strata-comms", function()''
+        ''hl.define_submap("strata-research", function()''
         ''hl.bind("ALT + T", (hl.dsp.exec_cmd("false")), ({ release = true }))''
         ''hl.bind("Alt_L", (hl.dsp.global("strata:overlay")), ({ ignore_mods = true, non_consuming = true }))''
         ''hl.bind("ALT + F", (hl.dsp.exec_cmd("${focusCommand}")))''
@@ -111,7 +152,11 @@ let
         "allow_session_lock_restore=true"
         "bind=ALT, T, exec, true"
         "bind=ALT, C, togglespecialworkspace, comms"
+        "bind=ALT, R, exec, ${startResearch}"
         "bind=ALT, R, togglespecialworkspace, research"
+        "bind=, Escape, togglespecialworkspace, comms"
+        "bind=, Escape, togglespecialworkspace, research"
+        "bind=, Escape, submap, reset"
         "bindr=ALT, T, exec, false"
         "bindin=, Alt_L, global, strata:overlay"
         "bind=ALT, F, exec, ${focusCommand}"
@@ -233,6 +278,46 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "no palette bind on ALT+Space"; exit 1; }
   grep -qF -- "ipc -p $shell call palette toggle" "$hypr" \
     || { echo "the palette bind does not target the running shell config"; exit 1; }
+
+  # Esc returns from a space, from a submap and nowhere else. The submap
+  # repeats every other strata bind, since a submap passes no others through
+  # (a stuck user could not open the palette), and an Escape outside the
+  # submaps would be bound globally and break every app.
+  ${submapHelpers}
+  ${pkgs.lib.concatMapStrings
+    (space: ''
+      block=$(submap_block strata-${space})
+      test -n "$block" || { echo "no strata-${space} submap"; exit 1; }
+      for want in ${pkgs.lib.escapeShellArgs (submapContent space)}; do
+        grep -qF -- "$want" <<<"$block" \
+          || { echo "strata-${space} lacks: $want"; echo "$block"; exit 1; }
+      done
+      grep -qE -- ${pkgs.lib.escapeShellArg paletteBind} <<<"$block" \
+        || { echo "strata-${space} lacks the palette bind"; exit 1; }
+    '')
+    [
+      "comms"
+      "research"
+    ]
+  }
+  if outside_submaps | grep -q Escape; then
+    echo "Escape is bound outside a submap:"; outside_submaps | grep Escape; exit 1
+  fi
+  ${pkgs.lib.getExe pkgs.jq} -e '
+    .submaps == { "special:comms": "strata-comms", "special:research": "strata-research" }
+  ' "$core" >/dev/null || { echo "strata-core does not know the submaps:"; cat "$core"; exit 1; }
+
+  ${pkgs.lib.optionalString isLua ''
+    # Hyprland itself must accept the Lua config (submaps included). The
+    # hyprlang format cannot be checked this way: 0.57 only loads Lua.
+    scratch=$(mktemp -d)
+    mkdir -p "$scratch/home" "$scratch/run"
+    chmod 700 "$scratch/run"
+    result=$(env -i HOME="$scratch/home" XDG_RUNTIME_DIR="$scratch/run" \
+      ${hyprlandPackage}/bin/Hyprland --verify-config -c "$hypr" 2>&1 || true)
+    grep -qx 'config ok' <<<"$result" \
+      || { echo "Hyprland rejects the config:"; echo "$result"; exit 1; }
+  ''}
 
   echo "--- $hypr"
   cat "$hypr"

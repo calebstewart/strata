@@ -86,7 +86,11 @@ let
       } }"
     );
   };
-  hyprlangBind = bind: "${lib.concatStringsSep " " bind.mods}, ${bind.key}, ${bind.hyprlang}";
+  hyprlangBind =
+    bind:
+    map (dispatcher: "${lib.concatStringsSep " " bind.mods}, ${bind.key}, ${dispatcher}") (
+      lib.toList bind.hyprlang
+    );
 
   # hyprlang spells flags into the keyword (`bindr`, `bindir`), so binds are
   # grouped by their flag letters, in a fixed order.
@@ -94,17 +98,42 @@ let
     bind:
     "bind"
     + lib.concatMapStrings (flag: hyprlangFlagLetters.${flag}) (lib.sort lib.lessThan bind.flags);
-  hyprlangBinds = lib.mapAttrs (_: map hyprlangBind) (lib.groupBy hyprlangKeyword binds);
+  hyprlangBindsOf = bs: lib.mapAttrs (_: lib.concatMap hyprlangBind) (lib.groupBy hyprlangKeyword bs);
+  settingsBindsOf = bs: if isLua then { bind = map luaBind bs; } else hyprlangBindsOf bs;
 
-  combos = map (
+  comboOf =
     bind:
     lib.concatStringsSep "+" (
       lib.sort lib.lessThan bind.mods
       ++ [ bind.key ]
       ++ lib.optional (lib.elem "release" bind.flags) "release"
-    )
-  ) binds;
+    );
+  combos = map comboOf binds;
   duplicates = lib.unique (lib.filter (combo: lib.count (c: c == combo) combos > 1) combos);
+
+  # A submap passes through only its own binds, so each one repeats every
+  # strata bind (a bind of the same name in the submap replaces it, which is
+  # how a submap changes one key). Without that, opening a space would turn
+  # off the palette, the overlay and the space toggles until it closed.
+  submaps = lib.mapAttrs (
+    _: submap: lib.mapAttrsToList (name: bind: bind // { inherit name; }) (cfg.binds // submap.binds)
+  ) cfg.submaps;
+  submapProblems = lib.concatLists (
+    lib.mapAttrsToList (
+      name: bs:
+      lib.optional (lib.any (
+        bind: bind.${format} == null
+      ) bs) "${name}: a bind has no ${format} dispatcher"
+      ++ (
+        let
+          cs = map comboOf bs;
+        in
+        map (combo: "${name}: ${combo} is bound more than once") (
+          lib.unique (lib.filter (combo: lib.count (c: c == combo) cs > 1) cs)
+        )
+      )
+    ) submaps
+  );
 in
 {
   config = lib.mkIf (cfg.enable && cfg.hyprland.enable) {
@@ -121,12 +150,18 @@ in
         assertion = duplicates == [ ];
         message = "These key combinations are bound more than once by programs.strata.binds: ${lib.concatStringsSep ", " duplicates}.";
       }
+      {
+        assertion = submapProblems == [ ];
+        message = "programs.strata.submaps is inconsistent: ${lib.concatStringsSep "; " submapProblems}.";
+      }
     ];
 
     wayland.windowManager.hyprland.settings =
       (if isLua then { config = hyprSettings; } else hyprSettings)
-      // lib.optionalAttrs (binds != [ ] && missing == [ ]) (
-        if isLua then { bind = map luaBind binds; } else hyprlangBinds
-      );
+      // lib.optionalAttrs (binds != [ ] && missing == [ ]) (settingsBindsOf binds);
+
+    wayland.windowManager.hyprland.submaps = lib.optionalAttrs (submapProblems == [ ]) (
+      lib.mapAttrs (_: bs: { settings = settingsBindsOf bs; }) submaps
+    );
   };
 }

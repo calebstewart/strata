@@ -171,6 +171,10 @@ pub enum Dispatch {
     FocusWindow {
         address: String,
     },
+    /// Enters a submap, or leaves the current one (`None`).
+    Submap {
+        name: Option<String>,
+    },
 }
 
 impl Dispatch {
@@ -189,6 +193,13 @@ impl Dispatch {
                 "hl.dsp.focus({{ window = {} }})",
                 lua_str(&format!("address:{address}"))
             ),
+            (DispatchSyntax::Lua, Self::Submap { name }) => format!(
+                "hl.dsp.submap({})",
+                lua_str(name.as_deref().unwrap_or("reset"))
+            ),
+            (DispatchSyntax::Hyprlang, Self::Submap { name }) => {
+                format!("submap {}", name.as_deref().unwrap_or("reset"))
+            }
             (DispatchSyntax::Hyprlang, Self::FocusWorkspace { workspace }) => {
                 format!("workspace {}", workspace_selector(workspace))
             }
