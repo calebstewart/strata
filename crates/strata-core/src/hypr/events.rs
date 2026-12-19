@@ -69,9 +69,20 @@ pub async fn run(locator: Locator, tx: mpsc::Sender<Signal>) {
             return;
         }
 
-        let mut lines = BufReader::new(stream).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if let Some(event) = Event::parse(&line) {
+        let mut reader = BufReader::new(stream);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            // Not `lines()`: Hyprland cuts event data at 1024 bytes, which
+            // can split a UTF-8 character in a long title, and `lines()`
+            // treats that as a fatal error (dropping the connection, and
+            // with it the pending terminal removals).
+            let line = String::from_utf8_lossy(&buf);
+            if let Some(event) = Event::parse(line.trim_end_matches('\n')) {
                 if tx.send(Signal::Event(event)).await.is_err() {
                     return;
                 }
@@ -88,6 +99,32 @@ pub async fn run(locator: Locator, tx: mpsc::Sender<Signal>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn invalid_utf8_does_not_drop_the_connection() {
+        use tokio::io::AsyncWriteExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let listener = tokio::net::UnixListener::bind(dir.path().join(".socket2.sock")).unwrap();
+        let (tx, mut rx) = mpsc::channel(16);
+        tokio::spawn(run(Locator::Dir(dir.path().to_owned()), tx));
+        let (mut stream, _) = listener.accept().await.unwrap();
+        assert_eq!(rx.recv().await, Some(Signal::Connected));
+        // A title truncated in the middle of a multi-byte character.
+        let mut bytes = b"windowtitlev2>>abc,caf".to_vec();
+        bytes.push("\u{e9}".as_bytes()[0]);
+        bytes.extend_from_slice(b"\nopenwindow>>def,1,Alacritty,x\n");
+        stream.write_all(&bytes).await.unwrap();
+        let first = rx.recv().await.unwrap();
+        assert!(matches!(first, Signal::Event(ref e) if e.name == "windowtitlev2"));
+        assert_eq!(
+            rx.recv().await,
+            Some(Signal::Event(Event {
+                name: "openwindow".into(),
+                data: "def,1,Alacritty,x".into()
+            }))
+        );
+    }
 
     #[test]
     fn parses_events() {
