@@ -23,7 +23,6 @@ Item {
     // A cut-short project name.
     readonly property real shortWidth: 3 * Theme.spaceXxl
     readonly property real labelTop: Theme.statusLineHeight + Theme.spaceS
-    readonly property real activeLine: Theme.statusLineHeight + Theme.statusLineGap
 
     readonly property StatusLayout layout: StatusLayout {
         totalWidth: root.width
@@ -97,7 +96,7 @@ Item {
 
             Rectangle {
                 width: parent.width
-                height: tab.active ? Theme.statusLineHeight + root.reveal * (root.activeLine - Theme.statusLineHeight) : Theme.statusLineHeight
+                height: tab.active ? Theme.statusLineHeight + root.reveal * (Theme.statusTabHeight - Theme.statusLineHeight) : Theme.statusLineHeight
                 bottomLeftRadius: tab.active ? root.reveal * Theme.radiusChip : 0
                 bottomRightRadius: bottomLeftRadius
                 color: StatusSegments.projectColor(tab.modelData)

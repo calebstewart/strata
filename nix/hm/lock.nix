@@ -35,10 +35,36 @@ let
           "${lockCfg.gnomeKeyring.package}/lib/security/pam_gnome_keyring.so"
         else
           null;
+      systemStatus = lockCfg.systemStatus.enable;
     }
   }/share/strata/lock";
 
   quickshell = lib.getExe' cfg.quickshellPackage "quickshell";
+
+  # Starts the lock screen, in safe mode (STRATA_LOCK_SAFE=1: no footer
+  # status, no gradient; LockConfig.safeMode) when this is its 4th start or
+  # more within a minute. Then a native crash in one of those parts cannot
+  # keep the lock restarting with nothing to type into while the session
+  # stays locked. The starts are kept, one unix time a line, in the runtime
+  # directory.
+  lockStart = pkgs.writeShellScript "strata-lock-start" ''
+    starts="''${XDG_RUNTIME_DIR:?}/strata/lock-starts"
+    ${lib.getExe' pkgs.coreutils "mkdir"} -p "''${starts%/*}"
+    now=$EPOCHSECONDS
+    recent=()
+    if [[ -r $starts ]]; then
+      while read -r t; do
+        [[ $t =~ ^[0-9]+$ ]] && (( now - t < 60 )) && recent+=("$t")
+      done <"$starts"
+    fi
+    recent+=("$now")
+    printf '%s\n' "''${recent[@]}" >"$starts"
+    if (( ''${#recent[@]} > 3 )); then
+      echo "strata-lock: ''${#recent[@]} starts within a minute: starting without the footer status and the gradient" >&2
+      export STRATA_LOCK_SAFE=1
+    fi
+    exec ${quickshell} -p ${lockConfig}
+  '';
   lockd = lib.getExe' cfg.package "strata-lockd";
   lockdArgs = "--quickshell ${quickshell} --config ${lockConfig}";
 
@@ -80,7 +106,7 @@ in
           # the new instance again.
           X-Restart-Triggers = [ lockConfig ];
         };
-        Service.ExecStart = "${quickshell} -p ${lockConfig}";
+        Service.ExecStart = "${lockStart}";
         Install.WantedBy = [ "strata.target" ];
       };
 

@@ -52,6 +52,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "notification_markup",
         sql: include_str!("migrations/0006_notification_markup.sql"),
     },
+    Migration {
+        version: 7,
+        name: "compact_project_colours",
+        sql: include_str!("migrations/0007_compact_project_colours.sql"),
+    },
 ];
 
 /// A shared handle to the database. The daemon's queries are few and tiny,

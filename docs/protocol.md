@@ -116,7 +116,7 @@ How notifications are routed (toast or history), and what "open" and "unread" me
 - **`notifications.remove`** `{"id": int}`: the user dismissed it from the history (the overlay's close mark). As `dismiss`, and the entry is deleted from the history. Returns `null`; -32001 for an id that is neither open nor in the history.
 - **`notifications.invoke`** `{"id": int, "action": string}`: the user picked an action (`"default"` for a click on the notification). The sender gets `ActionInvoked`; the notification is marked read and closed, unless it is resident. -32001 if it is no longer open, -32602 for an action it does not offer.
 - **`notifications.reply`** `{"id": int, "text": string}`: an inline reply (the sender gets `NotificationReplied`), then as `dismiss`. -32602 if the notification takes no reply.
-- **`notifications.markRead`** `{"id"?: int}`: marks one, or every, notification read (the overlay calls it with `{}` as it closes, having shown the history). Returns `{"changed": int}`.
+- **`notifications.markRead`** `{"id"?: int, "until"?: int}`: marks one notification read, or every one whose `time` is at most `until` (unix milliseconds), or every one when both are absent; not both. The overlay calls it with `until` as it closes: the newest `time` its history showed while the session was unlocked, so what arrived or was replaced after stays unread. Returns `{"changed": int}`.
 - **`notifications.hold`** `{"id": int, "held": bool}`: the pointer is on a toast (`true`) or left it (`false`). While held its timeout stands still, for at most 5 minutes (in case the client goes away mid-hover); released, it runs on from where it stopped, for at least 1.5 s. A replacement that arrives while held stays held. No-op for sticky toasts. Returns `null`; -32001 if no toast with that id is up.
 - **`notifications.focus`** `{"project"?: <key>, "enabled"?: bool}`: turns focus mode on or off for a project (a key as for `project.open`; default the focused project), or toggles it when `enabled` is absent. Returns `{"project": "<id>", "enabled": bool}`. -32001 when there is no such project, or no key and the focused workspace is not a project's.
 - **`notifications.list`** `{"limit"?: int}`: history entries (as in the part), newest first; the part only carries the newest 50, the database keeps 500.
@@ -239,7 +239,8 @@ After `state.subscribe`, the daemon sends:
   ],
   "locked": false,
   "server": "owned",
-  "toasts": [12]
+  "toasts": [12],
+  "toastTimeouts": {"12": 4000}
 }
 ```
 
@@ -253,6 +254,7 @@ After `state.subscribe`, the daemon sends:
 | `history[].image`, `appIcon` | The notification's image as a `file://` URL to a file that was a regular image-sized file when it arrived (never a remote URL), or `null`; a themed icon name (letters, digits, `._+-`), or `null`. Pixels sent as `image-data` only reach the toast. |
 | `history[].reply` | For open notifications that take an inline reply, `{"placeholder", "label"}`, as in the toast; otherwise `null`. |
 | `toasts` | Ids of the notifications shown as toasts right now. With the history entries (which are open), enough to rebuild the toasts after missing events. |
+| `toastTimeouts` | For each toast up, keyed by its id as a string: the `timeoutMs` it was shown with (not what is left of it), or `null` if it is sticky. |
 | `locked` | The session is locked (logind's `LockedHint`): no toasts. |
 | `server` | The D-Bus side: `owned` (strata-core is `org.freedesktop.Notifications`), `taken` (another notification daemon has the name, and strata-core left it alone), `unavailable` (no session bus) or `starting`. History, focus mode and agent attention work in every case. |
 

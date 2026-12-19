@@ -66,7 +66,7 @@ Box {
             maximumLineCount: 1
             color: Theme.foreground
             font: Theme.hint
-            text: line.modelData.name + " · " + (line.modelData.detail ?? String(line.modelData.state).replace("_", " "))
+            text: (line.modelData.name || line.modelData.projectName || "agent") + " · " + (line.modelData.detail || String(line.modelData.state ?? "unknown").replace("_", " "))
         }
 
         MouseArea {

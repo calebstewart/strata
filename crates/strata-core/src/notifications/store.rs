@@ -132,6 +132,15 @@ pub fn mark_read(conn: &Connection, id: Option<u32>) -> rusqlite::Result<usize> 
     }
 }
 
+/// Marks read every row that arrived (or was last replaced) at or before
+/// `until`, in unix milliseconds. Returns the rows changed.
+pub fn mark_read_until(conn: &Connection, until: i64) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE notifications SET read = 1 WHERE read = 0 AND created_at <= ?1",
+        [until],
+    )
+}
+
 /// Deletes one row. Returns whether it was there.
 pub fn remove(conn: &Connection, id: u32) -> rusqlite::Result<bool> {
     Ok(conn.execute("DELETE FROM notifications WHERE id = ?1", [id])? > 0)

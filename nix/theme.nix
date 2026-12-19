@@ -371,6 +371,8 @@ rec {
           readonly property int statusLineHeight: 3
           // The gap between two slots of the status line, never scaled.
           readonly property int statusLineGap: 2
+          // The active project's tab in the overlay's strip: the line, thicker.
+          readonly property int statusTabHeight: 5
 
           // Component sizes that more than one surface shares.
           // A list row (palette results, overlay projects).

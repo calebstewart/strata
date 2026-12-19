@@ -50,7 +50,7 @@ To try strata beside another shell, set `programs.strata.systemd.autostart = fal
 
 ### Overlay
 
-Hold `Mod` (the `overlay` bind) and a shade pulls down from the status line, on the focused monitor only. The status line's segments become tabs with labels under them: project names (the active one in full, the others shortened, all of them on hover), the battery level, and what the unread and agent segments mean. Below sit the clock, system status (battery, network, volume, brightness), agent chips and the notification history, newest first. Clicking a history entry opens it, and the close mark dismisses it, which removes it from the history. Closing the overlay marks the notifications read. The "spend this week" tile shows `--` until phase 3.
+Hold `Mod` (the `overlay` bind) and a shade pulls down from the status line, on the focused monitor only. The status line's segments become tabs with labels under them: project names (the active one in full, the others shortened, all of them on hover), the battery level, and what the unread and agent segments mean. Below sit the clock, system status (battery, network, volume, brightness), agent chips and the notification history, newest first. Clicking a history entry opens it, and the close mark dismisses it, which removes it from the history. Closing the overlay marks read the notifications it showed (not any that arrived during a lock). The "spend this week" tile shows `--` until phase 3.
 
 ### Toasts
 

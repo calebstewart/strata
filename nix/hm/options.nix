@@ -313,8 +313,25 @@ in
         defaultText = lib.literalExpression "strata.packages.\${system}.strata-lock";
         description = ''
           The lock screen's Quickshell configuration. It must accept
-          `themePalette`, `uiScale`, `uiFonts`, `fingerprintPamModule` and
-          `keyringPamModule` through `.override`.
+          `themePalette`, `uiScale`, `uiFonts`, `fingerprintPamModule`,
+          `keyringPamModule` and `systemStatus` through `.override`.
+        '';
+      };
+
+      systemStatus.enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Show the battery level and network in the lock screen's footer.
+          They come from Quickshell's UPower and NetworkManager clients,
+          native code inside the lock screen's process. Turn this off to keep
+          that code out of the lock entirely.
+
+          Either way, a lock screen that restarts more than 3 times within a
+          minute starts without the footer and the gradient background, so a
+          crash in either cannot keep the session locked with nothing to
+          unlock it. They come back the next time it starts after a quiet
+          minute.
         '';
       };
 

@@ -6,9 +6,11 @@
 // The root must always instantiate (see shell.qml), so it holds no logic of
 // its own, and the parts that import optional modules (QtQuick.Shapes,
 // Networking, UPower) are Loaders: if one failed to load, the surface would
-// still come up without it. Each screen has its own surface but they share
-// Auth, so typing lands in the same buffer whichever screen has keyboard
-// focus.
+// still come up without it. After a crash loop (LockConfig.safeMode) they
+// are left out altogether: a native crash is not a load failure, and takes
+// the whole process with it. Each screen has its own surface but they
+// share Auth, so typing lands in the same buffer whichever screen has
+// keyboard focus.
 //
 // Nothing animates except the cursor, and nothing moves: the hint line's
 // space is always reserved, whatever it says.
@@ -27,7 +29,7 @@ WlSessionLockSurface {
 
     Loader {
         anchors.fill: parent
-        source: "Background.qml"
+        source: LockConfig.safeMode ? "" : "Background.qml"
     }
 
     Item {
@@ -238,7 +240,7 @@ WlSessionLockSurface {
 
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                source: "SystemStatus.qml"
+                source: LockConfig.systemStatus && !LockConfig.safeMode ? "SystemStatus.qml" : ""
             }
         }
     }

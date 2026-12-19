@@ -19,7 +19,8 @@
 //!
 //! "Unread" is what lights the status line's cyan segment; dismissing a
 //! toast, invoking one of its actions, the sending app closing it, or
-//! `notifications.markRead` (opening the overlay's history) clears it.
+//! `notifications.markRead` (closing the overlay, which showed the history)
+//! clears it.
 //!
 //! A notification stays *open* (its actions can be invoked, from a toast or
 //! from the history) until it is dismissed, an action is invoked, its sender
@@ -478,6 +479,10 @@ struct Shown {
     /// The pointer is on it (`notifications.hold`): what was left of its
     /// timeout. Its timer is then [`HOLD_MAX`].
     held: Option<Duration>,
+    /// The timeout it was shown with, as in its `notifications.toast`
+    /// event (`None`: sticky), so a client rebuilding its toasts from the
+    /// part knows which ones time out.
+    timeout_ms: Option<u32>,
 }
 
 struct Inner {
@@ -709,6 +714,7 @@ impl Notifications {
                     );
                     if let Some(shown) = inner.toasts.get_mut(&id) {
                         shown.held = held;
+                        shown.timeout_ms = timeout_ms;
                     }
                     self.hub.emit(
                         "notifications.toast",
@@ -853,6 +859,15 @@ impl Notifications {
     /// changed.
     pub fn mark_read(&self, id: Option<u32>) -> Result<usize, RpcError> {
         let changed = store::mark_read(&self.store.conn(), id).map_err(db_err)?;
+        self.publish();
+        Ok(changed)
+    }
+
+    /// Marks read every notification whose `time` is at most `until` (unix
+    /// milliseconds): what was in the history when a client showed it, and
+    /// not what arrived, or was replaced, after. Returns how many changed.
+    pub fn mark_read_until(&self, until: i64) -> Result<usize, RpcError> {
+        let changed = store::mark_read_until(&self.store.conn(), until).map_err(db_err)?;
         self.publish();
         Ok(changed)
     }
@@ -1065,6 +1080,8 @@ impl Notifications {
             timer,
             deadline: timeout.map(|t| Instant::now() + t),
             held: None,
+            // Kept across a hold; for a new toast the caller sets it.
+            timeout_ms: inner.toasts.get(&id).and_then(|t| t.timeout_ms),
         };
         if let Some(Shown {
             timer: Some(old), ..
@@ -1136,6 +1153,11 @@ impl Notifications {
                 "locked": inner.locked,
                 "server": inner.server.as_str(),
                 "toasts": inner.toasts.keys().collect::<Vec<_>>(),
+                "toastTimeouts": inner
+                    .toasts
+                    .iter()
+                    .map(|(id, t)| (id.to_string(), json!(t.timeout_ms)))
+                    .collect::<serde_json::Map<_, _>>(),
             })
         };
         self.hub.set("notifications", value);

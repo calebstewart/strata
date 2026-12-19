@@ -174,7 +174,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Project(ProjectCommand::Open { target }) => {
             let reply = call(&mut client, "project.open", open_params(target)?)?;
             print_or(json_out, &reply, || {
-                let name = reply["project"]["name"].as_str().unwrap_or("?");
+                let name = clean(reply["project"]["name"].as_str().unwrap_or("?"));
                 let shown = reply["shown"].as_u64().unwrap_or(0);
                 let launched = reply["launched"].as_u64().unwrap_or(0);
                 let mut line = format!("opened {name}");
@@ -203,7 +203,11 @@ fn run(cli: Cli) -> Result<(), String> {
                         };
                         format!(
                             "{:<4} {:<20} {:<7} {:>2} win  {}",
-                            p.id, p.name, state, p.windows, p.path
+                            p.id,
+                            clean(&p.name),
+                            state,
+                            p.windows,
+                            clean(&p.path)
                         )
                     })
                     .collect::<Vec<_>>()
@@ -217,7 +221,7 @@ fn run(cli: Cli) -> Result<(), String> {
             };
             let reply = call(&mut client, "project.close", params)?;
             print_or(json_out, &reply, || {
-                format!("closed {}", reply["name"].as_str().unwrap_or("?"))
+                format!("closed {}", clean(reply["name"].as_str().unwrap_or("?")))
             });
         }
         Command::Window(WindowCommand::List) => {
@@ -229,7 +233,10 @@ fn run(cli: Cli) -> Result<(), String> {
                     .map(|w| {
                         format!(
                             "{:<16} {:<20} {:<24} {}",
-                            w.address, w.class, w.workspace, w.title
+                            clean(&w.address),
+                            clean(&w.class),
+                            clean(&w.workspace),
+                            clean(&w.title)
                         )
                     })
                     .collect::<Vec<_>>()
@@ -266,7 +273,7 @@ fn run(cli: Cli) -> Result<(), String> {
                         agents
                             .iter()
                             .map(|a| {
-                                let text = |k: &str| a[k].as_str().unwrap_or("-").to_owned();
+                                let text = |k: &str| clean(a[k].as_str().unwrap_or("-"));
                                 format!(
                                     "{:<18} {:<16} {:<16} {}  ({})",
                                     text("state"),
@@ -375,14 +382,30 @@ fn history_line(n: &Value, now_ms: i64) -> String {
     let unread = if n["read"] == json!(false) { "*" } else { " " };
     let mut line = format!(
         "{unread} {age:>4}  {}: {}",
-        n["app"].as_str().unwrap_or("?"),
-        n["summary"].as_str().unwrap_or("")
+        clean(n["app"].as_str().unwrap_or("?")),
+        clean(n["summary"].as_str().unwrap_or(""))
     );
-    let body = n["body"].as_str().unwrap_or("").replace('\n', " ");
+    let body = clean(n["body"].as_str().unwrap_or(""));
     if !body.is_empty() {
         line += &format!(" — {body}");
     }
     line
+}
+
+/// Whether `c` must not reach a terminal from text others wrote (window
+/// titles, notifications, names): control characters, which include ESC
+/// and C1's CSI and so can start escape sequences, and the bidi overrides
+/// and isolates, which can reorder what is shown.
+fn unsafe_char(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// One field of someone else's text on one line: each unsafe character
+/// (newlines too) becomes a space.
+fn clean(text: &str) -> String {
+    text.chars()
+        .map(|c| if unsafe_char(c) { ' ' } else { c })
+        .collect()
 }
 
 fn pretty(value: &Value) -> String {
@@ -393,7 +416,12 @@ fn print_or(json_out: bool, reply: &Value, human: impl FnOnce() -> String) {
     if json_out {
         println!("{}", pretty(reply));
     } else {
-        let text = human();
+        // Fields are cleaned where they are formatted; this catches any
+        // that was missed, keeping the newlines between lines.
+        let text: String = human()
+            .chars()
+            .filter(|&c| c == '\n' || !unsafe_char(c))
+            .collect();
         if !text.is_empty() {
             println!("{text}");
         }
@@ -453,5 +481,24 @@ mod tests {
         assert_eq!(history_line(&n, 125_000), "*   2m  Signal: Ann — hi there");
         let n = json!({"app": "x", "summary": "s", "body": "", "time": 0, "read": true});
         assert_eq!(history_line(&n, 5_000), "    5s  x: s");
+    }
+
+    #[test]
+    fn escapes_never_reach_the_terminal() {
+        let n = json!({
+            "app": "evil\u{1b}]0;pwned\u{7}",
+            "summary": "a\u{9b}31mred\r\nfake line",
+            "body": "x\u{202E}gpj.exe",
+            "time": 0,
+            "read": true,
+        });
+        let line = history_line(&n, 0);
+        assert!(!line.chars().any(unsafe_char), "{line:?}");
+        assert_eq!(
+            line,
+            "    0s  evil ]0;pwned : a 31mred  fake line — x gpj.exe"
+        );
+        assert_eq!(clean("tab\there"), "tab here");
+        assert_eq!(clean("ünïcode ✓"), "ünïcode ✓");
     }
 }

@@ -122,10 +122,16 @@ GlassPanel {
 
     // The pointer on the toast stops its timeout. Errors only mean the
     // toast already went (its `closed` event is on its way).
-    onHoveredChanged: {
+    function sendHold(): void {
         if (!sticky && !exiting)
             StrataState.call("notifications.hold", { id: toast.id, held: hovered }, () => {});
     }
+    onHoveredChanged: sendHold()
+    // A replacement can turn a sticky toast, which had nothing to hold,
+    // into one that times out: under the pointer, hold it now. (One that
+    // brings back a toast fading out is held in onExitingChanged.)
+    onStickyChanged: if (hovered)
+        sendHold()
 
     implicitHeight: body.implicitHeight + 2 * pad
     radius: Theme.radiusCard
@@ -159,6 +165,8 @@ GlassPanel {
             exit.stop();
             if (shown)
                 enter.start();
+            if (hovered)
+                sendHold();
         }
     }
 
@@ -294,6 +302,8 @@ GlassPanel {
             }
 
             Text {
+                id: bodyText
+
                 width: parent.width
                 visible: card.bodyMarkup.length > 0
                 text: card.bodyMarkup
@@ -312,14 +322,19 @@ GlassPanel {
                 }
             }
 
+            // The hint, or where the link under the pointer goes: a link's
+            // text can say one address and lead to another. Elided on the
+            // right, so the scheme and host always show.
             Text {
+                readonly property string link: bodyText.hoveredLink
+
                 width: parent.width
                 visible: text.length > 0
                 topPadding: Theme.hairline
-                text: card.hint
+                text: link.length > 0 ? "→ " + link : card.hint
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
-                color: Theme.text3
+                color: link.length > 0 ? Theme.text2 : Theme.text3
                 font: Theme.hint
             }
 

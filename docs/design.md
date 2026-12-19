@@ -75,7 +75,7 @@ spawn → running ⇄ needs permission
 
 - Toasts appear top-right over the focused window, never push the layout, and stack up to 3.
 - Toasts are rounded glass cards with an icon, a one-line body and a hint line. Agent toasts have a mauve border and critical ones a red border. Hovering pauses the timeout, and more than three show "+N more". Bodies take a sanitised markup subset, cleaned in `strata-core`.
-- Notification history appears in the Alt overlay, newest first; an entry opens on click and can be dismissed, which removes it from the history. Closing the overlay marks everything read.
+- Notification history appears in the Alt overlay, newest first; an entry opens on click and can be dismissed, which removes it from the history. Closing the overlay marks read what it showed.
 - **Focus mode (`Alt+F`) works per project.** Normal toasts go straight to history, while critical alerts and agents in this project still interrupt. Agents in other projects only light the status line.
 
 ## Lock screen
