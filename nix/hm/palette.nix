@@ -8,30 +8,23 @@
 {
   lib,
   config,
+  strataShellConfig,
   ...
 }:
 let
   cfg = config.programs.strata;
 
-  # The same shell config strata-shell.service runs (services.nix builds it
-  # the same way, so it is the same store path). `quickshell ipc` finds the
-  # running instance by config path, so this must match what the unit runs.
-  shellConfig = "${
-    cfg.shellPackage.override {
-      themePalette = cfg.palette;
-      uiScale = cfg.ui.scale;
-    }
-  }/share/strata/shell";
-
-  toggle = "${lib.getExe' cfg.quickshellPackage "quickshell"} ipc -p ${shellConfig} call palette toggle";
+  # strata-shell.service's own config path (services.nix): `quickshell ipc`
+  # finds the running instance by it, so it must be the very same path.
+  toggle = "${lib.getExe' cfg.quickshellPackage "quickshell"} ipc -p ${strataShellConfig} call palette toggle";
 in
 {
   config = lib.mkIf cfg.enable {
     programs.strata.binds.palette = {
       # Alt+Space with the author's modifier; Super+Space by default.
       key = lib.mkDefault "Space";
-      lua = ''hl.dsp.exec_cmd("${toggle}")'';
-      hyprlang = "exec, ${toggle}";
+      lua = lib.mkDefault ''hl.dsp.exec_cmd("${toggle}")'';
+      hyprlang = lib.mkDefault "exec, ${toggle}";
     };
   };
 }

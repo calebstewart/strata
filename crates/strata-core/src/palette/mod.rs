@@ -110,11 +110,20 @@ impl Palette {
 
     fn launch(&self, p: LaunchParams) -> Result<serde_json::Value, RpcError> {
         let suffix = random_suffix();
+        let program = match (&p.exec, &p.argv) {
+            (Some(exec), None) => launch::parse_exec(exec),
+            (None, Some(argv)) => argv.clone(),
+            _ => {
+                return Err(RpcError::invalid_params(
+                    "give exactly one of exec and argv",
+                ))
+            }
+        };
         let name = p
             .name
             .as_deref()
-            .unwrap_or(p.argv.first().map_or("", |a| a));
-        let argv = launch::command(&self.terminal, &p.argv, name, p.terminal, &suffix)
+            .unwrap_or(program.first().map_or("", |a| a));
+        let argv = launch::command(&self.terminal, &program, name, p.terminal, &suffix)
             .map_err(RpcError::invalid_params)?;
         // A launched app starts where its desktop entry says, else at home:
         // the daemon's own working directory means nothing to it.
@@ -172,8 +181,14 @@ struct NoParams {}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LaunchParams {
-    /// The program and its arguments, already split. Never a shell string.
-    argv: Vec<String>,
+    /// A desktop entry's raw `Exec` value (Quickshell's `execString`), parsed
+    /// here per the Desktop Entry spec. Give this or `argv`.
+    #[serde(default)]
+    exec: Option<String>,
+    /// The program and its arguments, literally; nothing in it is
+    /// interpreted (no field codes, no quoting). Never a shell string.
+    #[serde(default)]
+    argv: Option<Vec<String>>,
     /// Names the systemd unit (the desktop id, normally).
     #[serde(default)]
     name: Option<String>,
@@ -337,7 +352,8 @@ mod tests {
         let p = palette(spawner.clone());
         let out = p
             .launch(LaunchParams {
-                argv: vec!["firefox".into(), "%u".into()],
+                exec: Some("firefox %u".into()),
+                argv: None,
                 name: Some("firefox".into()),
                 cwd: None,
                 terminal: false,
@@ -352,11 +368,34 @@ mod tests {
     }
 
     #[test]
+    fn argv_is_literal_and_exec_is_parsed() {
+        let spawner = Arc::new(Recorder::default());
+        let p = palette(spawner.clone());
+        let run = |exec: Option<&str>, argv: Option<Vec<String>>| {
+            p.launch(LaunchParams {
+                exec: exec.map(String::from),
+                argv,
+                name: Some("x".into()),
+                cwd: None,
+                terminal: false,
+            })
+        };
+        run(None, Some(vec!["foo".into(), "%%u".into()])).unwrap();
+        run(Some("foo --fmt=%%u"), None).unwrap();
+        assert!(run(None, None).is_err());
+        assert!(run(Some("foo"), Some(vec!["foo".into()])).is_err());
+        let ran = spawner.0.lock().unwrap();
+        assert_eq!(ran[0].last().unwrap(), "%%u");
+        assert_eq!(ran[1].last().unwrap(), "--fmt=%u");
+    }
+
+    #[test]
     fn launching_nothing_is_invalid() {
         let p = palette(Arc::default());
         let err = p
             .launch(LaunchParams {
-                argv: vec![],
+                exec: None,
+                argv: Some(vec![]),
                 name: None,
                 cwd: None,
                 terminal: false,

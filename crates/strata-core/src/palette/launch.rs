@@ -1,47 +1,80 @@
 //! Building the command line for `app.launch`.
 //!
-//! The palette hands over an argv that Quickshell already parsed out of a
-//! desktop entry's `Exec` (no shell is involved anywhere: the daemon execs
-//! the argv directly). This module only has to make it safe and give the app
-//! its own systemd scope.
+//! The palette hands over a desktop entry's raw `Exec` string (or a literal
+//! argv). The Exec string is parsed here, once, per the Desktop Entry spec;
+//! no shell is involved anywhere: the daemon execs the argv directly. This
+//! module also gives the app its own systemd scope.
 
 use crate::config::TerminalConfig;
 
-/// Field codes of the desktop entry spec that Quickshell leaves alone or
-/// that a hand-written caller may pass. strata launches an entry without
-/// files or URLs, so each expands to nothing (`%%` is a literal percent).
+/// Field codes of the desktop entry spec. strata launches an entry without
+/// files or URLs, so each expands to nothing.
 const FIELD_CODES: &str = "fFuUdDnNickvm";
 
-/// Removes desktop entry field codes from one argument. `None` when the
-/// argument was only a code and disappears entirely, as the spec requires
-/// for `%f` and friends.
-pub fn strip_field_codes(arg: &str) -> Option<String> {
-    let mut out = String::with_capacity(arg.len());
-    let mut chars = arg.chars().peekable();
+/// Splits a desktop entry `Exec` value into arguments, as the spec says:
+/// arguments are separated by unquoted whitespace; a double-quoted argument
+/// may contain spaces, and inside quotes `\"`, `` \` ``, `\$` and `\\` stand
+/// for the second character. `%%` is a literal percent (quoted or not) and
+/// every other field code (`%f`, `%u`, ...) expands to nothing, dropping the
+/// argument if nothing else is left of it. Nothing is ever expanded or run.
+///
+/// This must be the only pass over the string: parsing an already parsed
+/// argument would turn a literal `%%` into `%` twice over.
+pub fn parse_exec(exec: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    // Whether an argument has started (a quoted "" is an empty argument), and
+    // whether a field code was removed from it.
+    let mut started = false;
     let mut removed = false;
+    let mut quoted = false;
+    let mut chars = exec.chars().peekable();
+
+    let mut finish = |cur: &mut String, started: &mut bool, removed: &mut bool| {
+        if *started && !(cur.is_empty() && *removed) {
+            args.push(std::mem::take(cur));
+        }
+        cur.clear();
+        *started = false;
+        *removed = false;
+    };
+
     while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
-            continue;
-        }
-        match chars.peek() {
-            Some('%') => {
-                chars.next();
-                out.push('%');
+        match c {
+            '"' => {
+                quoted = !quoted;
+                started = true;
             }
-            Some(code) if FIELD_CODES.contains(*code) => {
-                chars.next();
-                removed = true;
+            '\\' if quoted => match chars.peek() {
+                Some(&e) if matches!(e, '"' | '`' | '$' | '\\') => {
+                    chars.next();
+                    cur.push(e);
+                }
+                _ => cur.push('\\'),
+            },
+            '%' => {
+                started = true;
+                match chars.peek() {
+                    Some('%') => {
+                        chars.next();
+                        cur.push('%');
+                    }
+                    Some(&code) if FIELD_CODES.contains(code) => {
+                        chars.next();
+                        removed = true;
+                    }
+                    _ => cur.push('%'),
+                }
             }
-            // Not a code: keep the percent sign as written.
-            _ => out.push('%'),
+            c if c.is_whitespace() && !quoted => finish(&mut cur, &mut started, &mut removed),
+            c => {
+                started = true;
+                cur.push(c);
+            }
         }
     }
-    if removed && out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
+    finish(&mut cur, &mut started, &mut removed);
+    args
 }
 
 /// A unit-name-safe form of an application name.
@@ -80,10 +113,7 @@ pub fn command(
     in_terminal: bool,
     suffix: &str,
 ) -> Result<Vec<String>, String> {
-    let app: Vec<String> = argv
-        .iter()
-        .filter_map(|arg| strip_field_codes(arg))
-        .collect();
+    let app = argv.to_vec();
     if app.first().is_none_or(|program| program.is_empty()) {
         return Err("empty command".into());
     }
@@ -119,22 +149,40 @@ mod tests {
     }
 
     #[test]
+    fn exec_is_split_like_the_spec_says() {
+        assert_eq!(parse_exec("foo --bar  baz"), s(&["foo", "--bar", "baz"]));
+        assert_eq!(
+            parse_exec(r#"sh -c "echo \"hi\" \$HOME \\ x""#),
+            s(&["sh", "-c", r#"echo "hi" $HOME \ x"#])
+        );
+        assert_eq!(parse_exec(r#"foo "" bar"#), s(&["foo", "", "bar"]));
+        // Metacharacters are just text.
+        assert_eq!(parse_exec("a;b $(x)"), s(&["a;b", "$(x)"]));
+    }
+
+    #[test]
     fn field_codes_vanish() {
-        assert_eq!(strip_field_codes("%u"), None);
-        assert_eq!(strip_field_codes("%F"), None);
-        assert_eq!(strip_field_codes("--file=%f"), Some("--file=".into()));
-        assert_eq!(strip_field_codes("100%%"), Some("100%".into()));
-        assert_eq!(strip_field_codes("50% off"), Some("50% off".into()));
-        assert_eq!(strip_field_codes("plain"), Some("plain".into()));
-        // A literal that merely looks like a shell expansion stays literal.
-        assert_eq!(strip_field_codes("$(rm -rf ~)"), Some("$(rm -rf ~)".into()));
+        assert_eq!(parse_exec("firefox %u"), s(&["firefox"]));
+        assert_eq!(parse_exec("app %F --x"), s(&["app", "--x"]));
+        assert_eq!(parse_exec("app --file=%f"), s(&["app", "--file="]));
+        assert_eq!(parse_exec("app 50% off"), s(&["app", "50%", "off"]));
+        // A quoted code goes too, and takes an otherwise empty argument.
+        assert_eq!(parse_exec(r#"app "%U""#), s(&["app"]));
+    }
+
+    #[test]
+    fn percent_percent_is_one_percent_exactly_once() {
+        assert_eq!(parse_exec("foo --fmt=%%u"), s(&["foo", "--fmt=%u"]));
+        assert_eq!(parse_exec(r#"foo "--fmt=%%u""#), s(&["foo", "--fmt=%u"]));
+        assert_eq!(parse_exec("foo 100%%"), s(&["foo", "100%"]));
+        assert_eq!(parse_exec(r#"foo "%%""#), s(&["foo", "%"]));
     }
 
     #[test]
     fn launches_in_a_named_scope_without_a_shell() {
         let cmd = command(
             &config(),
-            &s(&["firefox", "--new-window", "%u"]),
+            &s(&["firefox", "--new-window"]),
             "org.mozilla.firefox",
             false,
             "ab12",
@@ -197,7 +245,6 @@ mod tests {
     #[test]
     fn empty_commands_are_refused() {
         assert!(command(&config(), &[], "x", false, "01").is_err());
-        assert!(command(&config(), &s(&["%u"]), "x", false, "01").is_err());
         assert!(command(&config(), &s(&[""]), "x", false, "01").is_err());
     }
 }
