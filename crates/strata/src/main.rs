@@ -27,6 +27,9 @@ enum Command {
     /// Projects: a repository with its own workspace and terminals.
     #[command(subcommand)]
     Project(ProjectCommand),
+    /// Notification history and focus mode.
+    #[command(subcommand, alias = "notification")]
+    Notifications(NotificationsCommand),
     /// Windows strata knows about.
     #[command(subcommand)]
     Window(WindowCommand),
@@ -63,6 +66,28 @@ enum ProjectCommand {
     List,
     /// Hide a project's windows. Defaults to the focused project.
     Close { project: Option<String> },
+}
+
+#[derive(Subcommand)]
+enum NotificationsCommand {
+    /// Show the history, newest first (* marks unread).
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Delete the history, closing every open notification.
+    Clear,
+    /// Turn focus mode on or off for a project (toggles the focused
+    /// project by default). In focus mode only critical notifications and
+    /// the project's own agents interrupt; the rest go to the history.
+    Focus {
+        /// A project id, name, workspace or path.
+        project: Option<String>,
+        #[arg(long, conflicts_with = "off")]
+        on: bool,
+        #[arg(long)]
+        off: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -167,6 +192,48 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Window(WindowCommand::Focus { address }) => {
             call(&mut client, "window.focus", json!({ "address": address }))?;
         }
+        Command::Notifications(NotificationsCommand::List { limit }) => {
+            let reply = call(&mut client, "notifications.list", json!({ "limit": limit }))?;
+            print_or(json_out, &reply, || {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                reply
+                    .as_array()
+                    .map(|rows| {
+                        rows.iter()
+                            .map(|n| history_line(n, now))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default()
+            });
+        }
+        Command::Notifications(NotificationsCommand::Clear) => {
+            let reply = call(&mut client, "notifications.clear", Value::Null)?;
+            print_or(json_out, &reply, || {
+                format!("removed {}", reply["removed"].as_u64().unwrap_or(0))
+            });
+        }
+        Command::Notifications(NotificationsCommand::Focus { project, on, off }) => {
+            let mut params = serde_json::Map::new();
+            if let Some(project) = project {
+                params.insert("project".into(), json!(project));
+            }
+            if on || off {
+                params.insert("enabled".into(), json!(on));
+            }
+            let reply = call(&mut client, "notifications.focus", Value::Object(params))?;
+            print_or(json_out, &reply, || {
+                let state = if reply["enabled"] == json!(true) {
+                    "on"
+                } else {
+                    "off"
+                };
+                format!("focus mode {state} for project {}", reply["project"])
+            });
+        }
         Command::State { watch, parts } => {
             let params = if parts.is_empty() {
                 Value::Null
@@ -219,6 +286,28 @@ fn parse<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, String> {
     serde_json::from_value(value.clone()).map_err(|e| format!("unexpected reply: {e}"))
 }
 
+/// One history entry: `* 5m  app: summary — body`, `*` when unread.
+fn history_line(n: &Value, now_ms: i64) -> String {
+    let age = (now_ms - n["time"].as_i64().unwrap_or(now_ms)).max(0) / 1000;
+    let age = match age {
+        s if s < 60 => format!("{s}s"),
+        s if s < 3600 => format!("{}m", s / 60),
+        s if s < 86400 => format!("{}h", s / 3600),
+        s => format!("{}d", s / 86400),
+    };
+    let unread = if n["read"] == json!(false) { "*" } else { " " };
+    let mut line = format!(
+        "{unread} {age:>4}  {}: {}",
+        n["app"].as_str().unwrap_or("?"),
+        n["summary"].as_str().unwrap_or("")
+    );
+    let body = n["body"].as_str().unwrap_or("").replace('\n', " ");
+    if !body.is_empty() {
+        line += &format!(" — {body}");
+    }
+    line
+}
+
 fn pretty(value: &Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
 }
@@ -253,5 +342,26 @@ mod tests {
         Cli::command().debug_assert();
         let cli = Cli::try_parse_from(["strata", "project", "close", "strata", "--json"]).unwrap();
         assert!(cli.json);
+        assert!(
+            Cli::try_parse_from(["strata", "notifications", "focus", "--on", "--off"]).is_err()
+        );
+        let cli =
+            Cli::try_parse_from(["strata", "notifications", "focus", "notes", "--off"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Notifications(NotificationsCommand::Focus {
+                project: Some(_),
+                on: false,
+                off: true
+            })
+        ));
+    }
+
+    #[test]
+    fn history_lines() {
+        let n = json!({"app": "Signal", "summary": "Ann", "body": "hi\nthere", "time": 0, "read": false});
+        assert_eq!(history_line(&n, 125_000), "*   2m  Signal: Ann — hi there");
+        let n = json!({"app": "x", "summary": "s", "body": "", "time": 0, "read": true});
+        assert_eq!(history_line(&n, 5_000), "    5s  x: s");
     }
 }
