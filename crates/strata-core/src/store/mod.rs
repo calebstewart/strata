@@ -12,7 +12,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 pub struct Migration {
     pub version: i64,
@@ -77,13 +77,24 @@ fn migrate(conn: &mut Connection, migrations: &[Migration]) -> rusqlite::Result<
          )",
     )?;
     for migration in migrations {
-        let done: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
-            [migration.version],
-            |row| row.get(0),
-        )?;
-        if done {
-            continue;
+        let applied: Option<String> = conn
+            .query_row(
+                "SELECT name FROM schema_migrations WHERE version = ?1",
+                [migration.version],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match applied {
+            Some(name) if name == migration.name => continue,
+            // Two branches that both took this number, and the database
+            // ran the other one: skipping it would leave tables missing.
+            Some(name) => {
+                return Err(rusqlite::Error::InvalidParameterName(format!(
+                    "migration {} is {} in this build but {name} in the database",
+                    migration.version, migration.name
+                )))
+            }
+            None => {}
         }
         tracing::info!(
             "applying migration {} ({})",
@@ -126,6 +137,25 @@ mod tests {
             .query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, MIGRATIONS.len() as i64);
+    }
+
+    #[test]
+    fn a_different_migration_under_the_same_number_is_refused() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let ours = [Migration {
+            version: 1,
+            name: "notifications",
+            sql: "CREATE TABLE n (x);",
+        }];
+        let theirs = [Migration {
+            version: 1,
+            name: "frecency",
+            sql: "CREATE TABLE f (x);",
+        }];
+        migrate(&mut conn, &ours).unwrap();
+        migrate(&mut conn, &ours).unwrap();
+        let err = migrate(&mut conn, &theirs).unwrap_err().to_string();
+        assert!(err.contains("frecency"), "{err}");
     }
 
     #[test]
