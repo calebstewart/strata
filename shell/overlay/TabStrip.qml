@@ -61,7 +61,11 @@ Item {
         return pct + " · " + duration(d.timeToEmpty) + (d.timeToEmpty < 3600 ? " left" : "");
     }
 
-    implicitHeight: labelTop + label.implicitHeight
+    // Room under the labels, so they sit in the strip rather than on the
+    // edge where the shade begins.
+    readonly property real labelBottom: Theme.spaceM
+
+    implicitHeight: labelTop + label.implicitHeight + labelBottom
 
     // Measures a label line, for implicitHeight.
     Text {
