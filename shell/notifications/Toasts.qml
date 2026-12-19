@@ -12,7 +12,6 @@
 // clicks Reply on a notification that offers an inline reply, the window
 // takes the keyboard until the reply is sent or Escape cancels it.
 import Quickshell
-import Quickshell.Hyprland
 import Quickshell.Wayland
 import QtQuick
 import ".."
@@ -160,10 +159,7 @@ PanelWindow {
         }
     }
 
-    screen: {
-        const name = Hyprland.focusedMonitor?.name;
-        return Quickshell.screens.find(s => s.name === name) ?? Quickshell.screens[0] ?? null;
-    }
+    screen: FocusedScreen.screen
     visible: toasts.count > 0
 
     anchors {
