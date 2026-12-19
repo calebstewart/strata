@@ -1,6 +1,8 @@
 {
   lib,
   rustPlatform,
+  pkg-config,
+  sqlite,
 }:
 rustPlatform.buildRustPackage {
   pname = "strata";
@@ -17,6 +19,11 @@ rustPlatform.buildRustPackage {
     ];
   };
   cargoLock.lockFile = ../Cargo.lock;
+
+  # strata-core links the system sqlite (rusqlite without "bundled"), so
+  # the database library comes from nixpkgs like everything else.
+  nativeBuildInputs = [ pkg-config ];
+  buildInputs = [ sqlite ];
 
   meta = {
     description = "Daemon (strata-core) and CLI (strata) for the strata desktop";

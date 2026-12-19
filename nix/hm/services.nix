@@ -17,6 +17,35 @@ let
       uiScale = cfg.ui.scale;
     }
   }/share/strata/shell";
+
+  # strata-core's settings (crates/strata-core/src/config.rs), passed with
+  # --config. A store file rather than one under ~/.config: a change is a new
+  # path, so a switch restarts the daemon with it.
+  coreConfig = pkgs.writeText "strata-core.json" (
+    builtins.toJSON {
+      inherit (cfg) layout;
+      # Hyprland's request socket takes dispatchers in the config's own
+      # language: Lua (`hl.dsp.*`) on 0.55+, hyprlang before.
+      hyprland.dispatchSyntax =
+        if (config.wayland.windowManager.hyprland.configType or "hyprlang") == "lua" then
+          "lua"
+        else
+          "hyprlang";
+      terminal = {
+        command = [ (lib.getExe cfg.terminal.package) ];
+        # Each terminal gets its own scope, so restarting strata-core (whose
+        # cgroup would otherwise hold them) leaves them running.
+        launcher = [
+          "${pkgs.systemd}/bin/systemd-run"
+          "--user"
+          "--scope"
+          "--quiet"
+          "--collect"
+        ];
+        inherit (cfg.terminal) restoreCommands;
+      };
+    }
+  );
 in
 {
   config = lib.mkIf cfg.enable {
@@ -55,7 +84,7 @@ in
         After = [ "graphical-session.target" ];
       };
       Service = {
-        ExecStart = lib.getExe' cfg.package "strata-core";
+        ExecStart = "${lib.getExe' cfg.package "strata-core"} --config ${coreConfig}";
         Restart = "on-failure";
       };
       Install.WantedBy = [ "strata.target" ];
