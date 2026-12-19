@@ -54,7 +54,7 @@ PanelWindow {
 
     function show(params) {
         const critical = params.urgency === "critical";
-        const entry = { tid: params.id, critical: critical, json: JSON.stringify(params) };
+        const entry = { tid: params.id, critical: critical, leaving: false, json: JSON.stringify(params) };
         const i = indexOf(params.id);
         // A replacement updates the toast in place, unless its urgency
         // moved it between the critical and the other toasts.
@@ -73,8 +73,16 @@ PanelWindow {
             closeDeferred = true;
             return;
         }
+        // The toast fades out first, then its delegate calls `drop`.
         const i = indexOf(id);
         if (i >= 0)
+            toasts.setProperty(i, "leaving", true);
+    }
+
+    // Takes a faded-out toast out of the model.
+    function drop(id) {
+        const i = indexOf(id);
+        if (i >= 0 && toasts.get(i).leaving)
             toasts.remove(i);
     }
 
@@ -162,9 +170,14 @@ PanelWindow {
         top: true
         right: true
     }
+
+    // The surface is larger than the stack by `shadowRoom` on every side, so
+    // the toasts' shadows are not clipped; the margins take it back so the
+    // stack itself sits where it always did.
+    readonly property real shadowRoom: Theme.shadowRadius + Theme.shadowOffsetY
     margins {
-        top: Theme.statusLineHeight + Theme.spaceS
-        right: Theme.spaceS
+        top: Theme.statusLineHeight + Theme.spaceS - shadowRoom
+        right: Theme.spaceS - shadowRoom
     }
 
     // Over windows, never moving them.
@@ -174,13 +187,21 @@ PanelWindow {
     WlrLayershell.keyboardFocus: replyingId >= 0 ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     color: "transparent"
-    implicitWidth: Theme.toastWidth
-    implicitHeight: Math.max(1, stack.implicitHeight)
+    implicitWidth: Theme.toastWidth + 2 * shadowRoom
+    implicitHeight: Math.max(1, stack.implicitHeight) + 2 * shadowRoom
+
+    // Only the toasts take the pointer; the shadow room around them is
+    // click-through to the windows underneath.
+    mask: Region {
+        item: stack
+    }
 
     Column {
         id: stack
 
-        width: parent.width
+        x: root.shadowRoom
+        y: root.shadowRoom
+        width: Theme.toastWidth
         spacing: Theme.spaceS
 
         Repeater {
@@ -189,8 +210,11 @@ PanelWindow {
             Toast {
                 required property int index
                 required property string json
+                required property bool leaving
 
                 width: stack.width
+                exiting: leaving
+                onGone: root.drop(toast.id)
                 visible: index < root.maxShown
                 toast: JSON.parse(json)
                 replying: root.replyingId === toast.id

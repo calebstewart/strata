@@ -60,12 +60,38 @@ let
         lib.mapAttrs' (name: lib.nameValuePair "col.${name}") borderColours
     );
 
-    decoration.rounding = lib.mkDefault 0;
+    decoration = {
+      rounding = lib.mkDefault 0;
+      # The glass surfaces (the layer rules below) are blurred at the theme's
+      # strength.
+      blur.size = lib.mkDefault theme.tokens.glass.blur;
+    };
 
     # Two columns visible on a laptop screen. Only read by the scrolling
     # layout, so harmless under "zones".
     scrolling.column_width = lib.mkDefault 0.5;
   };
+
+  # Blur behind the glass layer surfaces: the overlay, the palette and the
+  # toasts. `ignore_alpha` skips pixels more transparent than the threshold, so
+  # only the glass panel is blurred, not the clear space (or the soft shadow,
+  # at most half opaque, and the palette's dim, at 0.45) around it. The glass
+  # (0.78) and the overlay's shade (0.82) are above it. The lock screen is
+  # deliberately not matched.
+  glassNamespaces = "^strata-(overlay|palette|toasts)$";
+  glassIgnoreAlpha = "0.6";
+  luaLayerRules = [
+    {
+      name = "strata-glass";
+      match.namespace = glassNamespaces;
+      blur = true;
+      ignore_alpha = builtins.fromJSON glassIgnoreAlpha;
+    }
+  ];
+  hyprlangLayerRules = [
+    "blur on, match:namespace ${glassNamespaces}"
+    "ignore_alpha ${glassIgnoreAlpha}, match:namespace ${glassNamespaces}"
+  ];
 
   # Sorted by name so the rendered config is stable.
   binds = lib.filter (bind: bind.enable) (
@@ -164,6 +190,7 @@ in
 
     wayland.windowManager.hyprland.settings =
       (if isLua then { config = hyprSettings; } else hyprSettings)
+      // (if isLua then { layer_rule = luaLayerRules; } else { layerrule = hyprlangLayerRules; })
       // lib.optionalAttrs (binds != [ ] && missing == [ ]) (
         if isLua then { bind = map luaBind binds; } else hyprlangBinds
       );

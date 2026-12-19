@@ -193,6 +193,13 @@ let
       [
         ''["layout"] = "master"''
         ''["gaps_out"] = 0''
+        # Blur behind the glass layer surfaces (not the lock screen), at the
+        # theme's strength.
+        ''["size"] = 14''
+        "hl.layer_rule({"
+        ''["blur"] = true,''
+        ''["ignore_alpha"] = 0.6,''
+        ''["namespace"] = "^strata-(overlay|palette|toasts)$"''
         ''["active_border"] = "rgba(89b4faff)"''
         ''["allow_session_lock_restore"] = true''
         ''hl.bind("ALT + T", (hl.dsp.exec_cmd("true")))''
@@ -219,6 +226,11 @@ let
       [
         "layout=master"
         "gaps_out=0"
+        # Blur behind the glass layer surfaces (not the lock screen), at the
+        # theme's strength.
+        "size=14"
+        "layerrule=blur on, match:namespace ^strata-(overlay|palette|toasts)$"
+        "layerrule=ignore_alpha 0.6, match:namespace ^strata-(overlay|palette|toasts)$"
         "col.active_border=rgba(89b4faff)"
         "allow_session_lock_restore=true"
         "bind=ALT, T, exec, true"

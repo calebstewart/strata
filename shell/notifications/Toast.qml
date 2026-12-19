@@ -6,7 +6,7 @@
 import QtQuick
 import ".."
 
-Rectangle {
+GlassPanel {
     id: card
 
     required property var toast
@@ -17,6 +17,9 @@ Rectangle {
     // Drop this toast locally: the user dismissed it, or the daemon no
     // longer knows it (its `closed` event was lost).
     signal stale
+    // Set by Toasts when the toast is going away: it fades out, then `gone`.
+    property bool exiting: false
+    signal gone
 
     readonly property real pad: Theme.spaceM
     readonly property var actions: toast.actions ?? []
@@ -54,11 +57,63 @@ Rectangle {
     }
 
     implicitHeight: content.implicitHeight + 2 * pad
-    color: Theme.surface
-    border.width: Theme.hairline
+    radius: Theme.radiusCard
     // Critical in the error colour, agents in the attention colour, the
     // rest quiet.
-    border.color: toast.urgency === "critical" ? Theme.error : (toast.source === "agent" ? Theme.attention : Theme.surfaceHigh)
+    border.color: toast.urgency === "critical" ? Theme.error : (toast.source === "agent" ? Theme.attention : Theme.glassBorder)
+
+    // Slides in from the right while fading in; fades out on the way out.
+    opacity: 0
+    transform: Translate {
+        id: slide
+
+        x: Theme.spaceXxl
+    }
+
+    Component.onCompleted: enter.start()
+    onExitingChanged: {
+        if (exiting) {
+            enter.stop();
+            exit.start();
+        } else {
+            exit.stop();
+            enter.start();
+        }
+    }
+
+    ParallelAnimation {
+        id: enter
+
+        NumberAnimation {
+            target: card
+            property: "opacity"
+            to: 1
+            duration: Theme.motionNormal
+            easing.type: Theme.motionEasing
+        }
+        NumberAnimation {
+            target: slide
+            property: "x"
+            to: 0
+            duration: Theme.motionNormal
+            easing.type: Theme.motionEasing
+        }
+    }
+
+    SequentialAnimation {
+        id: exit
+
+        NumberAnimation {
+            target: card
+            property: "opacity"
+            to: 0
+            duration: Theme.motionNormal
+            easing.type: Theme.motionEasing
+        }
+        ScriptAction {
+            script: card.gone()
+        }
+    }
 
     MouseArea {
         anchors.fill: parent
