@@ -34,7 +34,7 @@ pub struct ClaudeCode;
 
 /// Longest detail line, in characters. The overlay truncates further; this
 /// only keeps a pasted essay out of the state stream.
-const DETAIL_MAX: usize = 120;
+pub(super) const DETAIL_MAX: usize = 120;
 
 impl AgentAdapter for ClaudeCode {
     fn name(&self) -> &'static str {
@@ -165,10 +165,17 @@ impl AgentAdapter for ClaudeCode {
     }
 }
 
-/// "Bash: cargo test", "Edit: main.rs", "github: create_issue".
 fn tool_summary(payload: &Value) -> String {
-    let name = str_field(payload, "tool_name").unwrap_or("tool");
-    let input = payload.get("tool_input").unwrap_or(&Value::Null);
+    summarize_tool(
+        str_field(payload, "tool_name").unwrap_or("tool"),
+        payload.get("tool_input").unwrap_or(&Value::Null),
+    )
+}
+
+/// "Bash: cargo test", "Edit: main.rs", "github: create_issue": one tool
+/// call as a detail. Shared with the Agent SDK messages of hosted agents
+/// (`sdk`), which name tools the same way.
+pub(super) fn summarize_tool(name: &str, input: &Value) -> String {
     let field = |f: &str| input.get(f).and_then(Value::as_str);
     let file = |f: &str| {
         field(f).map(|p| {
@@ -200,9 +207,12 @@ fn tool_summary(payload: &Value) -> String {
     one_line(&text, DETAIL_MAX).unwrap_or_else(|| name.to_owned())
 }
 
-/// The first question an `AskUserQuestion` call asks.
 fn question(payload: &Value) -> Option<String> {
-    let input = payload.get("tool_input")?;
+    ask_user_question(payload.get("tool_input")?)
+}
+
+/// The first question an `AskUserQuestion` call (its input) asks.
+pub(super) fn ask_user_question(input: &Value) -> Option<String> {
     let text = input
         .get("questions")
         .and_then(|q| q.get(0))

@@ -383,3 +383,365 @@ fn agent_count_and_field_sizes_are_bounded() {
         .is_err());
     assert_eq!(service.list().len(), 0);
 }
+
+// ---- Hosted agents (the agent host) ----
+
+use host::{HostConnection, HostedSession, HOST_GRACE_MS};
+use strata_ipc::codes;
+
+/// The agent host, faked: records what strata-core asks of it and answers
+/// every request with `{}` (or the error it was told to give).
+#[derive(Default)]
+struct FakeHost {
+    calls: Mutex<Vec<(String, Value)>>,
+    fail: Mutex<Option<RpcError>>,
+}
+
+impl FakeHost {
+    fn calls(&self) -> Vec<(String, Value)> {
+        std::mem::take(&mut *self.calls.lock().unwrap())
+    }
+
+    fn methods(&self) -> Vec<String> {
+        self.calls().into_iter().map(|(m, _)| m).collect()
+    }
+}
+
+impl HostConnection for FakeHost {
+    fn call(&self, method: &'static str, params: Value) -> crate::rpc::HandlerFuture {
+        self.calls.lock().unwrap().push((method.to_owned(), params));
+        let result = match self.fail.lock().unwrap().clone() {
+            Some(err) => Err(err),
+            None => Ok(json!({})),
+        };
+        Box::pin(async move { result })
+    }
+}
+
+fn attach(
+    service: &AgentService,
+    sessions: Vec<HostedSession>,
+) -> (Arc<FakeHost>, u64, Vec<String>) {
+    let host = Arc::new(FakeHost::default());
+    let (generation, orphans) = service
+        .host_attach(host.clone(), sessions, now_ms())
+        .unwrap();
+    (host, generation, orphans)
+}
+
+fn session(session: &str, busy: bool, last_result: Option<Value>) -> HostedSession {
+    serde_json::from_value(json!({"session": session, "busy": busy, "lastResult": last_result}))
+        .unwrap()
+}
+
+fn sdk_turn() -> Vec<Value> {
+    include_str!("fixtures/agent-sdk/turn.jsonl")
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn state_of(service: &AgentService, id: &str) -> (String, Option<String>) {
+    let info = service.list().into_iter().find(|a| a.id == id).unwrap();
+    (info.state.as_str().to_owned(), info.detail)
+}
+
+#[tokio::test]
+async fn a_hosted_agent_is_spawned_prompted_and_stopped() {
+    let f = Fixture::new();
+    let service = f.service();
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap().to_owned();
+
+    let err = service
+        .spawn(cwd.clone(), Some("fix the bug".into()))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::AGENT_HOST_UNAVAILABLE);
+    let (host, _, _) = attach(&service, vec![]);
+    let err = service.spawn("relative".into(), None).await.unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+
+    let spawned = service
+        .spawn(cwd.clone(), Some("fix the bug\nthoroughly".into()))
+        .await
+        .unwrap();
+    let id = spawned.agent.clone();
+    assert_eq!(id, format!("claude-code:{}", spawned.session));
+    assert_eq!(
+        host.calls(),
+        [(
+            "agent.host.spawn".to_owned(),
+            json!({"session": spawned.session, "cwd": cwd, "prompt": "fix the bug\nthoroughly", "resume": false})
+        )]
+    );
+    let part = &f.agents()[0];
+    assert_eq!(part["hosted"], true);
+    assert_eq!(part["state"], "running");
+    assert_eq!(part["detail"], "fix the bug");
+    assert_eq!(part["pid"], Value::Null);
+
+    for message in sdk_turn() {
+        service
+            .host_message(&spawned.session, &message, 10)
+            .unwrap();
+    }
+    assert_eq!(
+        state_of(&service, &id),
+        ("done".into(), Some("All 12 tests pass.".into()))
+    );
+
+    // The session's own hooks still fire; they change nothing, not even
+    // when the session ends.
+    let payload = |event: &str| hook(event, json!({"session_id": spawned.session}));
+    for event in ["UserPromptSubmit", "PreToolUse", "Stop", "SessionEnd"] {
+        let reply = service
+            .ingest("claude-code", &payload(event), Some(1), 11)
+            .unwrap();
+        assert_eq!(reply.state, Some(AgentState::Done), "{event}");
+    }
+    assert_eq!(service.list().len(), 1);
+
+    // A follow-up goes to the open session; an interrupt ends the turn.
+    service.prompt(&id, "now the docs".into()).await.unwrap();
+    assert_eq!(
+        host.calls(),
+        [(
+            "agent.host.prompt".to_owned(),
+            json!({"session": spawned.session, "prompt": "now the docs"})
+        )]
+    );
+    assert_eq!(
+        state_of(&service, &id),
+        ("running".into(), Some("now the docs".into()))
+    );
+    service.interrupt(&id).await.unwrap();
+    assert_eq!(host.methods(), ["agent.host.interrupt"]);
+    assert_eq!(state_of(&service, &id).0, "idle");
+
+    // Stopped, the session closes; the next prompt resumes it.
+    service.stop(&id).await.unwrap();
+    assert_eq!(host.methods(), ["agent.host.stop"]);
+    service.prompt(&id, "carry on".into()).await.unwrap();
+    let calls = host.calls();
+    assert_eq!(calls[0].0, "agent.host.spawn");
+    assert_eq!(calls[0].1["resume"], true);
+    assert_eq!(calls[0].1["prompt"], "carry on");
+
+    // Forgetting it stops its session too.
+    service.forget_agent(&id).await.unwrap();
+    assert_eq!(host.methods(), ["agent.host.stop"]);
+    assert_eq!(f.agents(), json!([]));
+}
+
+#[tokio::test]
+async fn hosted_methods_refuse_terminal_agents_and_failed_spawns_leave_nothing() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    service
+        .ingest("claude-code", &hook("UserPromptSubmit", json!({})), None, 1)
+        .unwrap();
+    let err = service
+        .prompt("claude-code:s1", "hi".into())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    let err = service.stop("claude-code:nope").await.unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+    let err = service.host_message("s1", &json!({"type": "system", "subtype": "init"}), 2);
+    assert_eq!(err.unwrap_err().code, codes::INVALID_PARAMS);
+    assert!(host.calls().is_empty());
+
+    *host.fail.lock().unwrap() = Some(RpcError::internal("claude: not found"));
+    let dir = tempfile::tempdir().unwrap();
+    let err = service
+        .spawn(dir.path().to_str().unwrap().into(), Some("hi".into()))
+        .await
+        .unwrap_err();
+    assert_eq!(err.message, "claude: not found");
+    assert_eq!(service.list().len(), 1, "only the terminal agent");
+}
+
+/// Spawns a hosted agent mid-turn and one that finished, then restarts the
+/// daemon: both are back, waiting for the host to attach.
+async fn two_hosted_agents(f: &Fixture) -> (String, String) {
+    let service = f.service();
+    let (_host, _, _) = attach(&service, vec![]);
+    let dir = f.db.path().to_str().unwrap().to_owned();
+    let busy = service
+        .spawn(dir.clone(), Some("work".into()))
+        .await
+        .unwrap();
+    let done = service.spawn(dir, Some("quick".into())).await.unwrap();
+    service
+        .host_message(&done.session, &sdk_turn()[6], 5)
+        .unwrap();
+    (busy.session, done.session)
+}
+
+#[tokio::test]
+async fn a_daemon_restart_catches_up_from_the_host() {
+    let f = Fixture::new();
+    let (busy, done) = two_hosted_agents(&f).await;
+    let service = f.service();
+    let busy_id = format!("claude-code:{busy}");
+    let done_id = format!("claude-code:{done}");
+    assert_eq!(state_of(&service, &busy_id).0, "running");
+    assert_eq!(f.agents()[0]["hosted"], true);
+
+    // The busy one finished while the daemon was down; the other started a
+    // new turn. A session the daemon never heard of is to be stopped.
+    let result = sdk_turn()[6].clone();
+    let (_host, _, orphans) = attach(
+        &service,
+        vec![
+            session(&busy, false, Some(result)),
+            session(&done, true, None),
+            session("stray", true, None),
+        ],
+    );
+    assert_eq!(orphans, ["stray"]);
+    assert_eq!(
+        state_of(&service, &busy_id),
+        ("done".into(), Some("All 12 tests pass.".into()))
+    );
+    assert_eq!(state_of(&service, &done_id).0, "running");
+}
+
+#[tokio::test]
+async fn a_host_restart_fails_the_turns_it_lost() {
+    let f = Fixture::new();
+    let (busy, done) = two_hosted_agents(&f).await;
+    let service = f.service();
+    let (host, generation, _) = attach(
+        &service,
+        vec![session(&busy, true, None), session(&done, false, None)],
+    );
+    let busy_id = format!("claude-code:{busy}");
+
+    // Gone, then back within the grace period: nothing lost.
+    service.host_detach(generation, now_ms());
+    service.sweep(now_ms() + 1000);
+    assert_eq!(state_of(&service, &busy_id).0, "running");
+    // A second host is refused while one is attached.
+    let (_, generation, _) = attach(&service, vec![session(&busy, true, None)]);
+    assert!(service.host_attach(host.clone(), vec![], now_ms()).is_err());
+
+    // It died and came back without its sessions.
+    service.host_detach(generation, now_ms());
+    // A stale detach does not undo the new attachment.
+    attach(&service, vec![]);
+    service.host_detach(generation, now_ms());
+    let (state, detail) = state_of(&service, &busy_id);
+    assert_eq!(state, "failed");
+    assert!(detail.unwrap().contains("lost this session"));
+    assert_eq!(state_of(&service, &format!("claude-code:{done}")).0, "done");
+    // Failed hosted agents stay: they are not swept like dead terminals.
+    service.sweep(now_ms() + SILENT_EXPIRY_MS + ENDED_RETENTION_MS);
+    assert_eq!(service.list().len(), 2);
+}
+
+#[tokio::test]
+async fn without_a_host_turns_fail_after_the_grace_period() {
+    let f = Fixture::new();
+    let (busy, _) = two_hosted_agents(&f).await;
+    let service = f.service();
+    let busy_id = format!("claude-code:{busy}");
+    // Nothing can be asked of it meanwhile; it can still be forgotten.
+    for err in [
+        service.stop(&busy_id).await.unwrap_err(),
+        service.interrupt(&busy_id).await.unwrap_err(),
+        service.prompt(&busy_id, "hi".into()).await.unwrap_err(),
+    ] {
+        assert_eq!(err.code, codes::AGENT_HOST_UNAVAILABLE);
+    }
+    service.sweep(now_ms() + 1000);
+    assert_eq!(state_of(&service, &busy_id).0, "running");
+    service.sweep(now_ms() + HOST_GRACE_MS + 1000);
+    assert_eq!(state_of(&service, &busy_id).0, "failed");
+    service.forget_agent(&busy_id).await.unwrap();
+    assert_eq!(service.list().len(), 1);
+}
+
+#[tokio::test]
+async fn a_session_that_closes_mid_turn_fails() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    let dir = tempfile::tempdir().unwrap();
+    let spawned = service
+        .spawn(dir.path().to_str().unwrap().into(), Some("go".into()))
+        .await
+        .unwrap();
+    host.calls();
+    service
+        .host_closed(
+            &spawned.session,
+            Some("Claude Code exited with status 1".into()),
+            3,
+        )
+        .unwrap();
+    assert_eq!(
+        state_of(&service, &spawned.agent),
+        (
+            "failed".into(),
+            Some("Claude Code exited with status 1".into())
+        )
+    );
+    // Closed, so a prompt starts it again rather than asking an open one.
+    service
+        .prompt(&spawned.agent, "again".into())
+        .await
+        .unwrap();
+    assert_eq!(host.calls()[0].1["resume"], true);
+}
+
+#[tokio::test]
+async fn host_methods() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    // Attaching needs a connection to call back.
+    let err = registry
+        .call("agent.host.attach", json!({"sessions": []}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    let err = registry
+        .call("agent.spawn", json!({"cwd": "/", "prompt": "hi"}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::AGENT_HOST_UNAVAILABLE);
+    let err = registry
+        .call("agent.host.message", json!({"session": "x", "message": {}}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+
+    attach(&service, vec![]);
+    let spawned = registry
+        .call("agent.spawn", json!({"cwd": "/", "prompt": "hi"}))
+        .await
+        .unwrap();
+    let session = spawned["session"].as_str().unwrap();
+    let reply = registry
+        .call(
+            "agent.host.message",
+            json!({"session": session, "message": sdk_turn()[6]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply["state"], "done");
+    registry
+        .call("agent.host.closed", json!({"session": session}))
+        .await
+        .unwrap();
+    for method in ["agent.interrupt", "agent.stop"] {
+        registry
+            .call(method, json!({"id": spawned["agent"]}))
+            .await
+            .unwrap();
+    }
+}

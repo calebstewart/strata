@@ -15,7 +15,8 @@
 //! - `notifications`: the D-Bus notification server, the attention router
 //!   (toasts, focus mode, history) that agents will also go through.
 //! - `palette`: palette ranking, frecency and app launching.
-//! - `agents`: coding agents (Claude Code), fed by their hooks.
+//! - `agents`: coding agents (Claude Code), fed by their hooks, and the ones
+//!   strata runs itself through the agent host (the Agent SDK sidecar).
 //! - `attention`: joins them: agents to the notification router, comms
 //!   notifications to the comms space, counts for the lock screen.
 //!
