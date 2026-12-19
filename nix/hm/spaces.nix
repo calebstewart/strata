@@ -207,18 +207,45 @@ in
 
       package = lib.mkOption {
         type = lib.types.package;
-        default = pkgs.chromium;
-        defaultText = lib.literalExpression "pkgs.chromium";
-        description = "Chromium build for the research browser.";
+        default =
+          let
+            chromium = config.programs.chromium;
+          in
+          if chromium.enable && (chromium.finalPackage or null) != null then
+            chromium.finalPackage
+          else
+            pkgs.chromium;
+        defaultText = lib.literalExpression ''
+          if config.programs.chromium.enable then config.programs.chromium.finalPackage else pkgs.chromium
+        '';
+        description = ''
+          Chromium build for the research browser. By default the one
+          {option}`programs.chromium` configures, with its
+          `commandLineArgs` (and Widevine, if its package has it), so the
+          research browser is the same build as your everyday one.
+        '';
       };
 
       dataDir = lib.mkOption {
         type = lib.types.str;
         default = "${config.xdg.dataHome}/strata/research-chromium";
         defaultText = lib.literalExpression ''"''${config.xdg.dataHome}/strata/research-chromium"'';
+        example = lib.literalExpression ''"''${config.xdg.configHome}/chromium"'';
         description = ''
-          Chromium's `--user-data-dir`: a profile of its own, outside the
-          store, kept across reboots.
+          Chromium's `--user-data-dir`: by default a profile of its own,
+          outside the store, kept across reboots, with its own history,
+          logins and extensions.
+
+          Set it to Chromium's default profile directory
+          (`''${config.xdg.configHome}/chromium`) to make the research
+          browser your everyday Chromium, with your history and
+          {option}`programs.chromium.extensions`. Chromium runs one process
+          per profile directory, and that process is the research browser,
+          so then every Chromium window opens in `special:research`,
+          including links opened from other apps. A Chromium started from
+          that directory before the research one (without strata's
+          `--class`) takes the research browser's place, and its windows
+          are not placed in research until it is restarted.
         '';
       };
 
