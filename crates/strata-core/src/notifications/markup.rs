@@ -276,7 +276,13 @@ fn parse_tag(s: &str) -> Option<RawTag<'_>> {
             None if c == b'<' => return None,
             None if c == b'>' => {
                 let inner = &s[attrs_start..i];
-                let self_closing = inner.trim_end().ends_with('/');
+                // `<br/>`, `<a href="x" />`; not the end of an unquoted
+                // value (`<a href=https://e.com/>`).
+                let self_closing = inner.trim_end().strip_suffix('/').is_some_and(|before| {
+                    before.is_empty()
+                        || before
+                            .ends_with(|c: char| c.is_ascii_whitespace() || c == '"' || c == '\'')
+                });
                 return Some(RawTag {
                     close,
                     self_closing,
@@ -478,6 +484,12 @@ mod tests {
             "<a href=\"http://example.com\">x</a>"
         );
         assert_eq!(markup("a<br>b<br/>c<BR />d"), "a\nb\nc\nd");
+        // An unquoted URL ending in `/` is not a self-closing tag.
+        assert_eq!(
+            markup("<a href=https://e.com/>x</a>"),
+            "<a href=\"https://e.com/\">x</a>"
+        );
+        assert_eq!(markup("<a href=\"https://e.com/\"/>x</a>"), "x");
     }
 
     #[test]
@@ -610,5 +622,236 @@ mod tests {
         // Multi-byte text around tags.
         assert_eq!(markup("é<b>ü</b>🦀"), "é<b>ü</b>🦀");
         assert_eq!(markup("<é>"), "&lt;é&gt;");
+    }
+
+    /// Checks that `markup` is in the subset: text has only `&amp;`, `&lt;`
+    /// and `&gt;` entities and no raw `<` or `>`, tags are exactly ours and
+    /// balanced, and links are safe and quoted.
+    fn assert_in_subset(markup: &str, input: &str) {
+        let mut open: Vec<&str> = Vec::new();
+        let mut rest = markup;
+        while let Some(c) = rest.chars().next() {
+            match c {
+                '<' => {
+                    let end = rest
+                        .find('>')
+                        .unwrap_or_else(|| panic!("{input:?}: {markup:?}"));
+                    let tag = &rest[..=end];
+                    match tag {
+                        "<b>" | "<i>" | "<u>" => open.push(&tag[1..2]),
+                        "</b>" | "</i>" | "</u>" | "</a>" => {
+                            assert_eq!(open.pop(), Some(&tag[2..3]), "{input:?}: {markup:?}");
+                        }
+                        _ => {
+                            let href = tag
+                                .strip_prefix("<a href=\"")
+                                .and_then(|t| t.strip_suffix("\">"))
+                                .unwrap_or_else(|| panic!("tag {tag:?} from {input:?}"));
+                            assert!(!open.contains(&"a"), "{input:?}: {markup:?}");
+                            assert!(
+                                href.starts_with("http://")
+                                    || href.starts_with("https://")
+                                    || href.starts_with("mailto:"),
+                                "{href:?} from {input:?}"
+                            );
+                            assert!(
+                                href.bytes()
+                                    .all(|b| b.is_ascii_graphic() && !b"\"'<>`\\".contains(&b)),
+                                "{href:?} from {input:?}"
+                            );
+                            open.push("a");
+                        }
+                    }
+                    rest = &rest[end + 1..];
+                }
+                '&' => {
+                    assert!(
+                        ["&amp;", "&lt;", "&gt;"]
+                            .iter()
+                            .any(|e| rest.starts_with(e)),
+                        "{input:?}: {markup:?}"
+                    );
+                    rest = &rest[1..];
+                }
+                '>' => panic!("raw > from {input:?}: {markup:?}"),
+                c => {
+                    assert!(!c.is_control() || c == '\n' || c == '\t', "{input:?}");
+                    rest = &rest[c.len_utf8()..];
+                }
+            }
+        }
+        assert!(open.is_empty(), "{input:?}: {markup:?}");
+    }
+
+    #[test]
+    fn adversarial_inputs_stay_in_the_subset() {
+        let cases = [
+            "<a href=\"https://e.com\"><a href=\"https://f.com\">x</a></a>",
+            "<a href=\"https://e.com\"><b>x</a></b>",
+            "<b><a href=\"https://e.com\">x</b>y</a>",
+            "<a href=\"https://e.com\">unclosed",
+            "<a href=https://e.com/>x</a>",
+            "<a href=\"https://e.com/\" onclick=\"x\">x</a>",
+            "<a href=\"https://e.com/\nx\">x</a>",
+            "<a href=\"https://e.com/>\">x</a>",
+            "<a href=\"https://e.com/&quot;&gt;&lt;img src=x&gt;\">x</a>",
+            "<a href=\"https://e.com/&amp;quot;\">x</a>",
+            "<a href=\"https://e.com/&#34;onmouseover=x\">x</a>",
+            "<a href=\"https://e.com/'\">x</a>",
+            "<a href=\"https:&#x2f;&#x2f;e.com\">x</a>",
+            "<a href=\"&#x68;ttps://e.com\">x</a>",
+            "<a href=\"javascript&colon;alert(1)\">x</a>",
+            "<a href=\"javascript&#58;alert(1)\">x</a>",
+            "<a href=\"\u{0}javascript:alert(1)\">x</a>",
+            "<a href=\"java\u{0}script:alert(1)\">x</a>",
+            "<a href=\"\u{feff}javascript:alert(1)\">x</a>",
+            "<a href=\"\u{a0}javascript:alert(1)\">x</a>",
+            "<a href=\"mailto:x@y?body=<img src=x>\">x</a>",
+            "<A HREF=\"HTTPS://E.COM\">x</A>",
+            "<a\nhref=\"https://e.com\">x</a>",
+            "<a href=\"https://e.com\"\n>x</a\n>",
+            "<img src=\"file:///etc/passwd\">",
+            "<IMG SRC=x>",
+            "<img\nsrc=x>",
+            "<img/src=x>",
+            "<<img src=x>img src=x>",
+            "<<b>>",
+            "<b<img src=x>>",
+            "&lt;img src=x&gt;",
+            "&#60;img src=x&#62;",
+            "&#x3c;img src=x&#x3E;",
+            "&lt img src=x &gt",
+            "&amp;lt;img src=x&amp;gt;",
+            "<font color=red size=7>x</font>",
+            "<span style=\"font-size:999px\">x</span>",
+            "<p>x</p><ul><li>y</li></ul><h1>z</h1><pre>w</pre><br>",
+            "<!-->x<img src=y>",
+            "<!--->x-->",
+            "<![CDATA[<img src=x>]]>",
+            "<?xml version=\"1.0\"?><img src=x>",
+            "<!DOCTYPE x [<!ENTITY e \"<img src=x>\">]>&e;",
+            "<script>x</script><img src=x>",
+            "<script><!--</script><img src=x>-->",
+            "<style><img src=x></style>",
+            "<scr<script>ipt>x</script>",
+            "</script><img src=x>",
+            "<b \"x>\">y</b>",
+            "<b 'x>'>y</b>",
+            "<b x=\"unterminated>y</b>",
+            "<a href=\"https://e.com",
+            "<a href='https://e.com'\"\">x</a>",
+            "\u{0}<\u{0}b>x",
+            "<b\u{0}>x</b>",
+            "<\u{301}b>x",
+            "<b>\u{202e}gpj.exe</b>",
+            "<i><u><b><a href=\"http://x.y\">deep</a></b></u></i></i></u></b>",
+        ];
+        for input in cases {
+            let body = sanitize(input, usize::MAX);
+            assert_in_subset(&body.markup, input);
+            assert!(
+                !body
+                    .plain
+                    .chars()
+                    .any(|c| c.is_control() && c != '\n' && c != '\t'),
+                "{input:?}"
+            );
+            // No image, font or style tag ever survives.
+            let out = body.markup.to_ascii_lowercase();
+            for bad in ["<img", "<font", "<span", "<p>", "<br", "<script", "<style"] {
+                assert!(!out.contains(bad), "{bad} in {out:?} from {input:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn random_inputs_stay_in_the_subset() {
+        const PIECES: &[&str] = &[
+            "<",
+            ">",
+            "</",
+            "/>",
+            "/",
+            "&",
+            ";",
+            "#",
+            "x",
+            "X",
+            "3",
+            "c",
+            "\"",
+            "'",
+            "=",
+            " ",
+            "\n",
+            "\t",
+            "\u{0}",
+            "\u{1b}",
+            "é",
+            "🦀",
+            "a",
+            "b",
+            "i",
+            "u",
+            "br",
+            "img",
+            "src",
+            "href",
+            "script",
+            "style",
+            "font",
+            "<!--",
+            "-->",
+            "&amp;",
+            "&lt;",
+            "&gt;",
+            "&#60;",
+            "&#x3c;",
+            "&#0;",
+            "&quot;",
+            "http://",
+            "https://e.com/",
+            "mailto:",
+            "javascript:",
+            "<a href=\"",
+            "<a href='",
+            "<a href=",
+            "<b>",
+            "</b>",
+            "<i>",
+            "</a>",
+            "<a>",
+            "<img ",
+        ];
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..50_000 {
+            let len = (next() % 40) as usize;
+            let input: String = (0..len)
+                .map(|_| PIECES[(next() % PIECES.len() as u64) as usize])
+                .collect();
+            assert_in_subset(&sanitize(&input, usize::MAX).markup, &input);
+            assert_in_subset(&sanitize(&input, 16).markup, &input);
+        }
+    }
+
+    #[test]
+    fn many_script_tags_stay_fast() {
+        // Each <script> looks ahead for its end; the body is cut to 16 KiB
+        // before it gets here, but try 64 KiB.
+        let input = "<script></script>".repeat(64 * 1024 / 17);
+        let start = std::time::Instant::now();
+        let body = sanitize(&input, 32 * 1024);
+        assert!(body.markup.is_empty());
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
     }
 }

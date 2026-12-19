@@ -312,6 +312,34 @@ mod tests {
         let empty = dir.path().join("empty.png");
         std::fs::write(&empty, b"").unwrap();
         assert_eq!(classify(empty.to_str().unwrap()), None);
+
+        // Symlinks are followed before the checks: a link to a device, or
+        // a FIFO, is refused; a link to an image names the image.
+        let zero = dir.path().join("zero.png");
+        std::os::unix::fs::symlink("/dev/zero", &zero).unwrap();
+        assert_eq!(classify(zero.to_str().unwrap()), None);
+        let environ = dir.path().join("environ.png");
+        std::os::unix::fs::symlink("/proc/self/environ", &environ).unwrap();
+        assert_eq!(classify(environ.to_str().unwrap()), None);
+        let fifo = dir.path().join("fifo.png");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .is_ok_and(|s| s.success()));
+        assert_eq!(classify(fifo.to_str().unwrap()), None);
+        let link = dir.path().join("link.png");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(
+            matches!(classify(link.to_str().unwrap()), Some(Named::File(u)) if !u.contains("link"))
+        );
+        for bad in [
+            "file:///dev%2Fzero",
+            "file:///a%00b",
+            "file://%2Fdev/zero",
+            "/a\nb",
+        ] {
+            assert_eq!(classify(bad), None, "{bad}");
+        }
     }
 
     #[test]
@@ -381,5 +409,108 @@ mod tests {
         ] {
             assert_eq!(data_url(&bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn hostile_pixels_are_refused_without_panicking() {
+        let small = [0u8; 64];
+        let base = Pixels {
+            width: 4,
+            height: 4,
+            rowstride: 16,
+            has_alpha: true,
+            bits_per_sample: 8,
+            channels: 4,
+            data: &small,
+        };
+        for bad in [
+            Pixels {
+                width: i32::MAX,
+                rowstride: i32::MAX,
+                ..base.clone()
+            },
+            Pixels {
+                height: i32::MAX,
+                ..base.clone()
+            },
+            Pixels {
+                width: -1,
+                ..base.clone()
+            },
+            Pixels {
+                height: -4,
+                ..base.clone()
+            },
+            Pixels {
+                rowstride: -16,
+                ..base.clone()
+            },
+            Pixels {
+                rowstride: i32::MAX,
+                ..base.clone()
+            },
+            Pixels {
+                rowstride: 17,
+                ..base.clone()
+            },
+            Pixels {
+                channels: 0,
+                ..base.clone()
+            },
+            Pixels {
+                channels: i32::MAX,
+                ..base.clone()
+            },
+            Pixels {
+                has_alpha: false,
+                ..base.clone()
+            },
+            Pixels {
+                bits_per_sample: 0,
+                ..base.clone()
+            },
+            Pixels {
+                width: 4096,
+                height: 4096,
+                rowstride: 4096 * 4,
+                ..base.clone()
+            },
+            Pixels {
+                data: &small[..63],
+                ..base.clone()
+            },
+            Pixels {
+                data: &[],
+                ..base.clone()
+            },
+        ] {
+            assert_eq!(data_url(&bad), None, "{bad:?}");
+        }
+        // The last row may be short of the rowstride, but no shorter.
+        let padded = [0u8; 3 * 20 + 16];
+        assert!(data_url(&Pixels {
+            rowstride: 20,
+            data: &padded[..75],
+            ..base.clone()
+        })
+        .is_none());
+        assert!(data_url(&Pixels {
+            rowstride: 20,
+            data: &padded,
+            ..base.clone()
+        })
+        .is_some());
+        // Tall and thin: scaled to 64 high, at least 1 wide.
+        let thin = vec![0u8; 4096 * 4];
+        let url = data_url(&Pixels {
+            width: 1,
+            height: 4096,
+            rowstride: 4,
+            data: &thin,
+            ..base.clone()
+        })
+        .unwrap();
+        let png = url.len();
+        assert!(png < 1024, "{png}");
     }
 }
