@@ -181,7 +181,7 @@ Today Claude Code runs in your terminals, and strata only watches it through hoo
 Decisions made while scoping phase 3:
 
 - **Authentication: the local Claude Code login.** The sidecar uses the credentials Claude Code already has on the machine, as editor integrations such as claude-code.nvim do; strata adds no login of its own. On a subscription, the cost the SDK reports is an estimate of usage, not a bill, and the spend tile says so.
-- **Sidecar language: whichever SDK packages more simply in Nix** (TypeScript or Python), decided while building deliverable 1.
+- **Sidecar language: Python**, whichever SDK packaged more simply in Nix (decided in deliverable 1): nixpkgs builds and caches the Python Agent SDK, while the TypeScript one would need an npm lock file and hash kept in this repo.
 - **One agent window per project.** A normal window, tiled on the project's workspace and hidden with it, opened and closed with a key (proposed `Mod+Shift+A`). Closing it never stops an agent, so agents can work in the background. It switches between the project's sessions with tabs, instead of opening a window per session.
 - **Permission prompts can be answered in three places:** inline in the agent window, in the inbox, and with Allow / Deny on the agent's toast. "Always allow" is offered only in the inbox and the agent window, where you can see what it covers. Permission toasts don't time out, and several requests from one agent fold into one toast.
 - **strata reviews finished branches itself:** it shows the diff and does merge, rebase onto main or discard. A fourth action, dismiss, closes the review and leaves the branch and worktree alone, so you can tell the agent what to do in its conversation.

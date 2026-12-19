@@ -149,6 +149,9 @@ pub mod codes {
     pub const HYPRLAND_UNAVAILABLE: i64 = -32002;
     /// Hyprland answered, but refused the request.
     pub const HYPRLAND_FAILED: i64 = -32003;
+    /// No agent host (the Agent SDK sidecar) is attached to run hosted
+    /// agents.
+    pub const AGENT_HOST_UNAVAILABLE: i64 = -32004;
 }
 
 /// A project as the daemon reports it (`project.list`, the `projects` part

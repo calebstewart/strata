@@ -1,0 +1,119 @@
+"""Fakes for the tests: a backend that never starts Claude Code, and a
+strata-core that speaks the protocol over a real unix socket."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+
+class FakeSession:
+    def __init__(self, session: str, cwd: str, resume: bool):
+        self.session = session
+        self.cwd = cwd
+        self.resume = resume
+        self.prompts: list[str] = []
+        self.interrupts = 0
+        self.closed = False
+        self.error: str | None = None
+        self._queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+
+    # What the session says, as the test scripts it.
+    def say(self, message: dict[str, Any]) -> None:
+        self._queue.put_nowait(message)
+
+    def die(self, error: str) -> None:
+        self.error = error
+        self._queue.put_nowait(None)
+
+    async def send(self, prompt: str) -> None:
+        if self.closed:
+            raise RuntimeError("closed")
+        self.prompts.append(prompt)
+
+    async def interrupt(self) -> None:
+        self.interrupts += 1
+
+    async def close(self) -> None:
+        self.closed = True
+        self._queue.put_nowait(None)
+
+    async def messages(self) -> AsyncIterator[dict[str, Any]]:
+        while (message := await self._queue.get()) is not None:
+            yield message
+
+
+class FakeBackend:
+    def __init__(self) -> None:
+        self.sessions: list[FakeSession] = []
+        self.fail: str | None = None
+
+    async def open(self, session: str, cwd: str, resume: bool) -> FakeSession:
+        if self.fail:
+            raise RuntimeError(self.fail)
+        s = FakeSession(session, cwd, resume)
+        self.sessions.append(s)
+        return s
+
+
+class FakeCore:
+    """strata-core's end of the socket: records what the sidecar calls
+    (answering `{}`), and calls the sidecar back."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.received: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
+        self.errors: dict[str, dict[str, Any]] = {}
+        self._server: asyncio.AbstractServer | None = None
+        self._writer: asyncio.StreamWriter | None = None
+        self._connected = asyncio.Event()
+        self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
+        self._next = 1
+
+    async def start(self) -> None:
+        self._server = await asyncio.start_unix_server(self._client, str(self.path))
+
+    async def stop(self) -> None:
+        assert self._server is not None
+        self._server.close()
+        if self._writer is not None:
+            self._writer.close()
+        await self._server.wait_closed()
+        self._connected.clear()
+        self._writer = None
+
+    async def next(self, timeout: float = 5.0) -> tuple[str, dict[str, Any]]:
+        return await asyncio.wait_for(self.received.get(), timeout)
+
+    async def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Calls the sidecar; returns the whole response."""
+        await asyncio.wait_for(self._connected.wait(), 5)
+        assert self._writer is not None
+        id = self._next
+        self._next += 1
+        future = asyncio.get_running_loop().create_future()
+        self._pending[id] = future
+        line = {"jsonrpc": "2.0", "id": id, "method": method, "params": params}
+        self._writer.write(json.dumps(line).encode() + b"\n")
+        await self._writer.drain()
+        return await asyncio.wait_for(future, 5)
+
+    async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self._writer = writer
+        self._connected.set()
+        while line := await reader.readline():
+            message = json.loads(line)
+            if "method" not in message:
+                self._pending.pop(message["id"]).set_result(message)
+                continue
+            method, params = message["method"], message.get("params", {})
+            await self.received.put((method, params))
+            if method in self.errors:
+                reply = {"error": self.errors[method]}
+            else:
+                reply = {"result": {}}
+            writer.write(json.dumps({"jsonrpc": "2.0", "id": message["id"], **reply}).encode() + b"\n")
+            await writer.drain()

@@ -292,14 +292,14 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   units=${files}/.config/systemd/user
   hypr=${files}/.config/hypr/${hyprFile}
 
-  for unit in strata.target strata-core.service strata-shell.service strata-lock.service strata-lockd.service; do
+  for unit in strata.target strata-core.service strata-shell.service strata-sidecar.service strata-lock.service strata-lockd.service; do
     test -e "$units/$unit" || { echo "missing $unit"; exit 1; }
   done
   test -e "$units/graphical-session.target.wants/strata.target" \
     || { echo "strata.target is not wanted by graphical-session.target"; exit 1; }
   grep -qx 'BindsTo=graphical-session.target' "$units/strata.target" \
     || { echo "strata.target is not bound to graphical-session.target"; exit 1; }
-  for unit in strata-core.service strata-shell.service strata-lock.service strata-lockd.service; do
+  for unit in strata-core.service strata-shell.service strata-sidecar.service strata-lock.service strata-lockd.service; do
     grep -qx 'PartOf=strata.target' "$units/$unit" \
       || { echo "$unit is not PartOf strata.target"; exit 1; }
     test -e "$units/strata.target.wants/$unit" \
@@ -334,6 +334,30 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
 
   grep -qx 'KillMode=process' "$units/strata-shell.service" \
     || { echo "strata-shell.service would kill the apps it launched"; exit 1; }
+
+  # The agent host is on (programs.claude-code is), runs the sidecar, and is
+  # left alone by a switch, which would otherwise stop hosted agents
+  # mid-turn. programs.claude-code has no package here, so the SDK finds
+  # `claude` itself: no --claude.
+  sidecar="$units/strata-sidecar.service"
+  grep -qx 'ExecStart=/nix/store/[^ ]*-strata-sidecar-[^ ]*/bin/strata-sidecar' "$sidecar" \
+    || { echo "unexpected strata-sidecar ExecStart:"; cat "$sidecar"; exit 1; }
+  grep -qx 'X-RestartIfChanged=false' "$sidecar" \
+    || { echo "a switch would restart strata-sidecar.service"; cat "$sidecar"; exit 1; }
+  grep -qx 'Wants=strata-core.service' "$sidecar" \
+    || { echo "strata-sidecar.service does not want strata-core"; exit 1; }
+  ${
+    let
+      sidecarWithClaude =
+        (hm.extendModules {
+          modules = [ { programs.strata.agents.host.claude = "/opt/claude code/claude"; } ];
+        }).config.home-files;
+    in
+    ''
+      grep -qF -- "--claude '/opt/claude code/claude'" ${sidecarWithClaude}/.config/systemd/user/strata-sidecar.service \
+        || { echo "strata-sidecar.service does not run agents.host.claude"; exit 1; }
+    ''
+  }
 
   # With the lock on, the apps wait for the first unlock (strata-lockd starts
   # strata-unlocked.target), so the login keyring is open when they start.

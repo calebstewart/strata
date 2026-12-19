@@ -33,6 +33,7 @@
         strata = pkgs.callPackage ./nix/package.nix { };
         strata-shell = pkgs.callPackage ./nix/shell.nix { };
         strata-lock = pkgs.callPackage ./nix/lock.nix { };
+        strata-sidecar = pkgs.callPackage ./nix/sidecar.nix { };
       };
 
       formatter =
@@ -149,6 +150,8 @@
               rustfmt
               rust-analyzer
               quickshell
+              # The sidecar's tests: `python -m unittest` in sidecar/.
+              (python3.withPackages (ps: [ ps.claude-agent-sdk ]))
               (formatter pkgs)
             ];
           };

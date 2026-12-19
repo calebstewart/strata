@@ -375,6 +375,7 @@ mod tests {
             since: 0,
             started_at: 0,
             ended: false,
+            hosted: false,
         }
     }
 

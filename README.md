@@ -132,13 +132,16 @@ Claude Code sessions report their state to strata through hooks (read-only for n
 strata agent list                  # agents, their state and project
 ```
 
+Phase 3 adds agents strata runs itself. `programs.strata.agents.host.enable` (on with `programs.claude-code`) runs `strata-sidecar.service`, which runs them through the Agent SDK with your existing Claude Code login. For now they are started over the socket (`strata call agent.spawn '{"cwd": "/abs/dir", "prompt": "..."}'`) and show in the overlay like any other agent; the agent window, inbox and approvals come later in phase 3 ([`docs/agents.md`](docs/agents.md#hosted-agents)).
+
 ## Development
 
 ```sh
-nix develop          # cargo, rust-analyzer, quickshell, formatter
+nix develop          # cargo, rust-analyzer, quickshell, formatter, Python with the Agent SDK
+cd sidecar && python -m unittest   # the agent host's tests (inside nix develop)
 nix build .#strata-shell && quickshell -p result/share/strata/shell
 nix fmt
-nix flake check      # packages (with cargo tests), home-manager evaluation (lua + hyprlang), formatting
+nix flake check      # packages (with cargo and sidecar tests), home-manager evaluation (lua + hyprlang), formatting
 ```
 
 ## Documents

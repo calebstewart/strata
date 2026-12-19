@@ -1,4 +1,6 @@
-# Coding agents: the hooks through which agent CLIs report to strata-core.
+# Coding agents: the hooks through which agent CLIs report to strata-core,
+# and the agent host (strata-sidecar.service) that runs the agents strata
+# starts itself.
 #
 # Claude Code is configured through home-manager's own `programs.claude-code`
 # module: strata adds its hooks to `programs.claude-code.settings.hooks`,
@@ -19,6 +21,15 @@
 let
   cfg = config.programs.strata;
   cc = cfg.agents.claudeCode;
+  host = cfg.agents.host;
+
+  # The Claude Code the agent host runs: programs.claude-code's, when it
+  # has a package.
+  claudeCodePackage =
+    if (config.programs.claude-code.enable or false) then
+      config.programs.claude-code.package or null
+    else
+      null;
 
   # Whether this home-manager has a Claude Code module at all. Checked on
   # `options`, not `config`, so the definitions below can depend on it.
@@ -103,23 +114,77 @@ in
     };
   };
 
-  config = lib.mkIf (cfg.enable && cc.enable) (
-    lib.mkMerge [
-      (lib.optionalAttrs hasClaudeCodeModule {
-        programs.claude-code.settings.hooks = hooks;
-      })
-      {
-        warnings =
-          lib.optional (!hasClaudeCodeModule) ''
-            programs.strata.agents.claudeCode is enabled, but this home-manager has no
-            programs.claude-code module to add the hooks to. Add them to
-            ~/.claude/settings.json by hand (see strata's docs/agents.md).''
-          ++ lib.optional (hasClaudeCodeModule && !(config.programs.claude-code.enable or false)) ''
-            programs.strata.agents.claudeCode is enabled but programs.claude-code is not,
-            so the hooks are not written. Enable programs.claude-code (its package may be
-            null if Claude Code is installed another way), or add the hooks by hand (see
-            strata's docs/agents.md).'';
-      }
-    ]
-  );
+  options.programs.strata.agents.host = {
+    enable = lib.mkOption {
+      type = lib.types.bool;
+      default = config.programs.claude-code.enable or false;
+      defaultText = lib.literalExpression "config.programs.claude-code.enable";
+      description = ''
+        Run the agent host, `strata-sidecar.service`: one process under
+        `strata.target` that runs every agent strata starts itself
+        (`agent.spawn`), each a Claude Code session driven through the Agent
+        SDK. Agents in terminals do not need it.
+
+        It uses the Claude Code login already on this machine (or an API key
+        in the user manager's environment); strata adds no login of its own.
+      '';
+    };
+
+    claude = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = if claudeCodePackage == null then null else lib.getExe claudeCodePackage;
+      defaultText = lib.literalMD "`programs.claude-code.package`'s `claude`, if it has one; otherwise `null`";
+      example = "/home/me/.local/bin/claude";
+      description = ''
+        The Claude Code executable the agent host runs. `null` lets the
+        Agent SDK look for `claude` on the user manager's `PATH`.
+      '';
+    };
+  };
+
+  config = lib.mkMerge [
+    (lib.mkIf (cfg.enable && cc.enable) (
+      lib.mkMerge [
+        (lib.optionalAttrs hasClaudeCodeModule {
+          programs.claude-code.settings.hooks = hooks;
+        })
+        {
+          warnings =
+            lib.optional (!hasClaudeCodeModule) ''
+              programs.strata.agents.claudeCode is enabled, but this home-manager has no
+              programs.claude-code module to add the hooks to. Add them to
+              ~/.claude/settings.json by hand (see strata's docs/agents.md).''
+            ++ lib.optional (hasClaudeCodeModule && !(config.programs.claude-code.enable or false)) ''
+              programs.strata.agents.claudeCode is enabled but programs.claude-code is not,
+              so the hooks are not written. Enable programs.claude-code (its package may be
+              null if Claude Code is installed another way), or add the hooks by hand (see
+              strata's docs/agents.md).'';
+        }
+      ]
+    ))
+
+    (lib.mkIf (cfg.enable && host.enable) {
+      home.packages = [ cfg.sidecarPackage ];
+
+      systemd.user.services.strata-sidecar = {
+        Unit = {
+          Description = "strata agent host (hosted Claude Code agents)";
+          PartOf = [ "strata.target" ];
+          After = [ "strata-core.service" ];
+          Wants = [ "strata-core.service" ];
+          # Restarting it stops every hosted agent mid-turn (their Claude
+          # Code processes are in this unit's cgroup), so a switch leaves the
+          # running one alone; a new build takes over at the next restart.
+          X-RestartIfChanged = false;
+        };
+        Service = {
+          ExecStart =
+            lib.getExe cfg.sidecarPackage
+            + lib.optionalString (host.claude != null) " --claude ${lib.escapeShellArg host.claude}";
+          Restart = "on-failure";
+        };
+        Install.WantedBy = [ "strata.target" ];
+      };
+    })
+  ];
 }

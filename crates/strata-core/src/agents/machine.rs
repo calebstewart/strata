@@ -149,6 +149,14 @@ pub struct Agent {
     /// Set when the agent's process went away mid-turn; it is kept for a
     /// while so the failure can be seen, then forgotten.
     pub ended_at: Option<i64>,
+    /// strata runs this agent itself, through the agent host (the Agent
+    /// SDK sidecar), rather than watching it through hooks. Its state comes
+    /// from the host alone: hook events for its session are ignored, so no
+    /// turn is counted twice.
+    pub hosted: bool,
+    /// For a hosted agent: its session is open in the host right now. Not
+    /// stored; the host says which sessions it has when it attaches.
+    pub loaded: bool,
 }
 
 impl Agent {
@@ -167,6 +175,8 @@ impl Agent {
             updated_at: now,
             seen_at: now,
             ended_at: None,
+            hosted: false,
+            loaded: false,
         }
     }
 

@@ -11,8 +11,9 @@
 #                    they need
 #   hm/notifications.nix  the focus-mode binding
 #   hm/palette.nix   the palette key binding
-#   hm/agents.nix    the hooks agent CLIs (Claude Code) report through
-#                    (declares its own options)
+#   hm/agents.nix    the hooks agent CLIs (Claude Code) report through, and
+#                    the agent host that runs hosted agents (declares its
+#                    own options)
 #   hm/keymap.nix    the keys no single feature owns: windows, columns,
 #                    projects, the session (declares its own option)
 #   hm/idle.nix      the idle chain through hypridle (declares its own

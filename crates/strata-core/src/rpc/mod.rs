@@ -5,8 +5,11 @@
 //! `notification.list`, ...). main.rs calls every module's `register`; no
 //! module edits another's methods. The connection handling, and the methods
 //! that belong to the connection rather than a feature (`state.subscribe`),
-//! live in [`server`].
+//! live in [`server`]. A method that needs to call its client back (the
+//! agent host) registers with [`Registry::register_peer`] and gets the
+//! connection's [`Peer`].
 
+pub mod peer;
 pub mod server;
 
 use std::collections::BTreeMap;
@@ -19,8 +22,10 @@ use serde::Serialize;
 use serde_json::Value;
 pub use strata_ipc::RpcError;
 
+pub use peer::Peer;
+
 pub type HandlerFuture = Pin<Box<dyn Future<Output = Result<Value, RpcError>> + Send>>;
-type Handler = Arc<dyn Fn(Value) -> HandlerFuture + Send + Sync>;
+type Handler = Arc<dyn Fn(Value, Arc<Peer>) -> HandlerFuture + Send + Sync>;
 
 #[derive(Default)]
 pub struct Registry {
@@ -32,19 +37,10 @@ impl Registry {
         Self::default()
     }
 
-    /// Registers a method taking raw JSON params (`null` when absent).
-    ///
     /// Panics if the name is taken: that is a programming error, caught the
     /// first time the daemon starts.
-    pub fn register_raw<F, Fut>(&mut self, method: &str, handler: F)
-    where
-        F: Fn(Value) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Value, RpcError>> + Send + 'static,
-    {
-        let previous = self.methods.insert(
-            method.to_owned(),
-            Arc::new(move |params| Box::pin(handler(params))),
-        );
+    fn insert(&mut self, method: &str, handler: Handler) {
+        let previous = self.methods.insert(method.to_owned(), handler);
         assert!(previous.is_none(), "RPC method {method} registered twice");
     }
 
@@ -59,30 +55,60 @@ impl Registry {
         Fut: Future<Output = Result<R, RpcError>> + Send + 'static,
     {
         let handler = Arc::new(handler);
-        self.register_raw(method, move |params: Value| {
-            let handler = handler.clone();
-            async move {
-                let params = if params.is_null() {
-                    Value::Object(Default::default())
-                } else {
-                    params
-                };
-                let params: P = serde_json::from_value(params)
-                    .map_err(|e| RpcError::invalid_params(e.to_string()))?;
-                let result = handler(params).await?;
-                serde_json::to_value(result).map_err(|e| RpcError::internal(e.to_string()))
-            }
-        });
+        self.register_peer(method, move |params: P, _peer| handler(params));
     }
 
+    /// As [`register`](Self::register), and the handler also gets the
+    /// calling connection, to send it requests of its own later.
+    pub fn register_peer<P, R, F, Fut>(&mut self, method: &str, handler: F)
+    where
+        P: DeserializeOwned + Send + 'static,
+        R: Serialize + Send + 'static,
+        F: Fn(P, Arc<Peer>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<R, RpcError>> + Send + 'static,
+    {
+        let handler = Arc::new(handler);
+        self.insert(
+            method,
+            Arc::new(move |params: Value, peer: Arc<Peer>| {
+                let handler = handler.clone();
+                Box::pin(async move {
+                    let params = if params.is_null() {
+                        Value::Object(Default::default())
+                    } else {
+                        params
+                    };
+                    let params: P = serde_json::from_value(params)
+                        .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+                    let result = handler(params, peer).await?;
+                    serde_json::to_value(result).map_err(|e| RpcError::internal(e.to_string()))
+                })
+            }),
+        );
+    }
+
+    /// Calls a method with no connection behind it, from a test: a peer
+    /// method sees a closed peer.
+    #[cfg(test)]
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        self.call_from(method, params, Arc::new(Peer::detached()))
+            .await
+    }
+
+    /// Calls a method on behalf of the connection `peer`.
+    pub async fn call_from(
+        &self,
+        method: &str,
+        params: Value,
+        peer: Arc<Peer>,
+    ) -> Result<Value, RpcError> {
         let handler = self.methods.get(method).cloned().ok_or_else(|| {
             RpcError::new(
                 strata_ipc::codes::METHOD_NOT_FOUND,
                 format!("unknown method {method}"),
             )
         })?;
-        handler(params).await
+        handler(params, peer).await
     }
 }
 

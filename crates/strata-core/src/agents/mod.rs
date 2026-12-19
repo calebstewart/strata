@@ -5,7 +5,13 @@
 //! - `adapter`: [`adapter::AgentAdapter`], which maps one CLI's raw events
 //!   onto the machine; `claude_code` is the first.
 //! - `link`: which project an agent belongs to, by directory or worktree.
-//! - `rpc`: `agent.event` (what hooks call), `agent.list`, `agent.forget`.
+//! - `host`: agents strata runs itself, through the agent host (the Agent
+//!   SDK sidecar): spawning, prompting, interrupting and stopping them, and
+//!   the host attaching, reporting and going away.
+//! - `sdk`: the host's Agent SDK messages mapped onto the machine, the
+//!   second source of state beside the hook adapters.
+//! - `rpc`: `agent.event` (what hooks call), `agent.list`, `agent.forget`,
+//!   `agent.spawn` and the other hosted-agent methods, and `agent.host.*`.
 //!
 //! The service keeps every known agent in memory, persists them (so a
 //! daemon restart keeps running sessions), publishes the `agents` state
@@ -17,15 +23,17 @@
 //! mid-turn is kept as `failed` for [`ENDED_RETENTION_MS`] first), or, if
 //! their process is unknown, after [`SILENT_EXPIRY_MS`] without an event.
 //!
-//! Read-only: nothing here answers a permission prompt. Phase 3 adds
-//! approvals for agents strata runs itself (see docs/design.md); agents in
-//! terminals stay read-only.
+//! Agents in terminals are read-only: nothing here answers their prompts.
+//! Hosted agents (phase 3, see docs/design.md) are driven through the host;
+//! hook events for their sessions are ignored, so no turn counts twice.
 
 pub mod adapter;
 pub mod claude_code;
+pub mod host;
 mod link;
 pub mod machine;
 pub mod rpc;
+pub mod sdk;
 mod store;
 
 use std::collections::{BTreeMap, HashMap};
@@ -90,6 +98,9 @@ pub struct AgentInfo {
     pub started_at: i64,
     /// The process is gone (it died mid-turn); the entry disappears soon.
     pub ended: bool,
+    /// strata runs this agent itself, through the agent host; otherwise it
+    /// runs in a terminal and is only watched.
+    pub hosted: bool,
 }
 
 /// A change to one agent, for the attention router (#5), which subscribes
@@ -139,6 +150,8 @@ pub struct AgentService {
     proc_root: PathBuf,
     inner: Mutex<Inner>,
     transitions: broadcast::Sender<Transition>,
+    /// The attached agent host, if any. Never locked together with `inner`.
+    host: Mutex<host::HostSlot>,
 }
 
 pub fn now_ms() -> i64 {
@@ -173,6 +186,9 @@ impl AgentService {
                 ..Inner::default()
             }),
             transitions,
+            // Hosted agents loaded from the database wait for the host to
+            // attach and say which of them still run.
+            host: Mutex::new(host::HostSlot::detached(now_ms())),
         });
         // The part exists from the start, so the shell can tell "no agents"
         // from "agents feature not running".
@@ -264,6 +280,16 @@ impl AgentService {
         }
         let id = format!("{adapter}:{}", obs.session);
         let mut inner = self.lock();
+        // A session strata runs itself still has Claude Code's hooks (the
+        // user's settings install them), but its state comes from the host:
+        // counting the hooks too would see every turn twice. Its end
+        // included: the host stopping a session is not the agent going away.
+        if let Some(agent) = inner.agents.get(&id).filter(|a| a.hosted) {
+            return Ok(EventResult {
+                agent: Some(id),
+                state: Some(agent.state),
+            });
+        }
         if inner.agents.len() >= MAX_AGENTS
             && obs.activity != Activity::Ended
             && !inner.agents.contains_key(&id)
@@ -355,10 +381,27 @@ impl AgentService {
     /// Forgets agents whose process is gone or that have been silent too
     /// long, and the failures that have been shown long enough.
     pub fn sweep(&self, now: i64) {
+        let host_lost = self.host_lost(now);
         let mut inner = self.lock();
         let mut forget = Vec::new();
         let mut failed = Vec::new();
         for agent in inner.agents.values_mut() {
+            // A hosted agent lives as long as strata keeps it, however
+            // quiet; it has no process of its own to watch. It only fails
+            // when the host that ran its turn is gone for good.
+            if agent.hosted {
+                if host_lost && agent.state.is_busy() {
+                    let from = agent.state;
+                    agent.apply(
+                        &Activity::Failed,
+                        Some("the agent host stopped in the middle of a turn".into()),
+                        false,
+                        now,
+                    );
+                    failed.push((agent.clone(), from));
+                }
+                continue;
+            }
             if let Some(ended) = agent.ended_at {
                 if now - ended >= ENDED_RETENTION_MS {
                     forget.push(agent.id.clone());
@@ -447,6 +490,7 @@ impl AgentService {
             since: agent.since,
             started_at: agent.started_at,
             ended: agent.ended_at.is_some(),
+            hosted: agent.hosted,
         }
     }
 

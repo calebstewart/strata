@@ -1,0 +1,173 @@
+"""The real backend: Claude Code sessions through the Agent SDK.
+
+Authentication is whatever the Claude Code CLI finds on this machine: the
+login `claude` already has (as editor integrations such as claude-code.nvim
+use it), or an API key in the environment. strata adds none of its own.
+
+Each session is one `ClaudeSDKClient`, and so one Claude Code process. The
+SDK wants a client connected and disconnected from the same task, so each
+session has an owner task that does both and runs the commands (prompt,
+interrupt, close) it is sent; another task reads the messages.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+from typing import Any
+
+from claude_agent_sdk import (
+    ClaudeAgentOptions,
+    ClaudeSDKClient,
+    PermissionResultDeny,
+    ToolPermissionContext,
+)
+
+from . import __version__
+from .wire import to_wire
+
+log = logging.getLogger(__name__)
+
+# How long a closing session gets to shut Claude Code down.
+CLOSE_TIMEOUT = 10.0
+
+
+async def _no_permissions(
+    tool: str, _input: dict[str, Any], _context: ToolPermissionContext
+) -> PermissionResultDeny:
+    # Answering permission requests comes with strata's permission queue.
+    # Until then nothing is allowed that the user's own settings (allow
+    # rules, permission mode) do not already allow: never more than a
+    # terminal session would do unattended.
+    return PermissionResultDeny(
+        message=f"strata cannot approve {tool} yet; it needs the user's permission.",
+    )
+
+
+class ClaudeBackend:
+    def __init__(self, cli_path: str | None = None):
+        # None: the SDK looks for `claude` (its bundled one, then PATH).
+        self._cli_path = cli_path
+
+    def options(self, session: str, cwd: str, resume: bool) -> ClaudeAgentOptions:
+        return ClaudeAgentOptions(
+            cwd=cwd,
+            # A new session takes the id strata chose; a resumed one keeps
+            # its own.
+            session_id=None if resume else session,
+            resume=session if resume else None,
+            cli_path=self._cli_path,
+            can_use_tool=_no_permissions,
+            # The user's, the project's and local settings, as in a
+            # terminal: CLAUDE.md, permission rules, hooks (strata-core
+            # ignores its own hooks for hosted sessions).
+            setting_sources=None,
+            env={"CLAUDE_AGENT_SDK_CLIENT_APP": f"strata-sidecar/{__version__}"},
+            stderr=lambda line: log.debug("claude %s: %s", session[:8], line.rstrip()),
+        )
+
+    async def open(self, session: str, cwd: str, resume: bool) -> ClaudeSession:
+        s = ClaudeSession(self.options(session, cwd, resume))
+        await s.start()
+        return s
+
+
+class ClaudeSession:
+    def __init__(self, options: ClaudeAgentOptions):
+        self._options = options
+        self._commands: asyncio.Queue[tuple[str, Any, asyncio.Future[None] | None]] = (
+            asyncio.Queue()
+        )
+        self._messages: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        self._ready: asyncio.Future[None] | None = None
+        self._owner: asyncio.Task[None] | None = None
+        self._error: str | None = None
+
+    @property
+    def error(self) -> str | None:
+        return self._error
+
+    async def start(self) -> None:
+        self._ready = asyncio.get_running_loop().create_future()
+        self._owner = asyncio.create_task(self._run())
+        await self._ready
+
+    async def send(self, prompt: str) -> None:
+        await self._command("send", prompt)
+
+    async def interrupt(self) -> None:
+        await self._command("interrupt")
+
+    async def close(self) -> None:
+        if self._owner is None or self._owner.done():
+            return
+        await self._command("close")
+
+    async def messages(self) -> AsyncIterator[dict[str, Any]]:
+        while (message := await self._messages.get()) is not None:
+            yield message
+
+    async def _command(self, name: str, arg: Any = None) -> None:
+        if self._owner is None or self._owner.done():
+            raise RuntimeError("the session has ended")
+        done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        await self._commands.put((name, arg, done))
+        await done
+
+    async def _run(self) -> None:
+        assert self._ready is not None
+        client = ClaudeSDKClient(options=self._options)
+        try:
+            await client.connect()
+        except BaseException as err:
+            self._ready.set_exception(err)
+            return
+        self._ready.set_result(None)
+        reader = asyncio.create_task(self._read(client))
+        closing: asyncio.Future[None] | None = None
+        try:
+            while True:
+                name, arg, done = await self._commands.get()
+                if name == "ended":
+                    break
+                if name == "close":
+                    closing = done
+                    break
+                try:
+                    if name == "send":
+                        await client.query(arg)
+                    elif name == "interrupt":
+                        await client.interrupt()
+                    if done is not None:
+                        done.set_result(None)
+                except Exception as err:
+                    if done is not None:
+                        done.set_exception(err)
+        finally:
+            try:
+                await asyncio.wait_for(client.disconnect(), CLOSE_TIMEOUT)
+            except Exception as err:
+                log.warning("closing a session: %s", err)
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
+            await self._messages.put(None)
+            # Commands that arrived too late.
+            while not self._commands.empty():
+                _, _, done = self._commands.get_nowait()
+                if done is not None and not done.done():
+                    done.set_exception(RuntimeError("the session has ended"))
+            if closing is not None and not closing.done():
+                closing.set_result(None)
+
+    async def _read(self, client: ClaudeSDKClient) -> None:
+        try:
+            async for message in client.receive_messages():
+                await self._messages.put(to_wire(message))
+            self._error = self._error or "Claude Code exited"
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:
+            self._error = str(err) or repr(err)
+        # Claude Code is gone: let the owner shut the client down.
+        self._commands.put_nowait(("ended", None, None))

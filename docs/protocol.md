@@ -1,6 +1,6 @@
 # strata-core protocol
 
-How clients (the `strata` CLI, the Quickshell UI, agent hooks) talk to `strata-core`. The Rust types are in [`crates/strata-ipc`](../crates/strata-ipc/src/lib.rs); this document is the reference for everything else.
+How clients (the `strata` CLI, the Quickshell UI, agent hooks, the agent host) talk to `strata-core`. The Rust types are in [`crates/strata-ipc`](../crates/strata-ipc/src/lib.rs); this document is the reference for everything else.
 
 Protocol version: **1** (`core.ping` reports it). Adding methods, state parts or fields does not change the version; removing or changing the meaning of one does.
 
@@ -36,6 +36,8 @@ Response (daemon → client), exactly one of `result` and `error`:
 
 Notification (daemon → client, only on a subscribed connection): `{"jsonrpc": "2.0", "method": "state.update", "params": {...}}`. No `id`. Besides the state stream, a subscribed connection also receives [events](#events).
 
+Request (daemon → client): only to a client that asked for it, the [agent host](#agent-host). It is shaped like a client's request, with an `id` the daemon picks, and the client answers with a response carrying that `id`. A line with no `method` and a `result` or `error` is such a response.
+
 ### Errors
 
 `error` is `{"code": <int>, "message": <string>, "data"?: <any>}`. `message` is meant for a human (the CLI prints it as-is); branch on `code`.
@@ -50,6 +52,7 @@ Notification (daemon → client, only on a subscribed connection): `{"jsonrpc": 
 | -32001 | Not found: the project or window named in the params does not exist. |
 | -32002 | Hyprland is unavailable: not running, or its socket did not answer. |
 | -32003 | Hyprland refused a dispatcher. |
+| -32004 | No agent host is attached, so hosted agents cannot be spawned, prompted, interrupted or stopped. |
 
 Codes -32000 to -32099 are strata's; new ones are added here.
 
@@ -159,7 +162,42 @@ No params. Returns `[Agent]`, as in the `agents` part.
 
 ### `agent.forget`
 
-Params: `{"id": "claude-code:<session>"}`. Drops an agent whose end strata missed. Returns `null`; -32001 if there is no such agent.
+Params: `{"id": "claude-code:<session>"}`. Drops an agent whose end strata missed. A hosted agent's session is stopped first, if the host is attached (if not, the host stops it when it attaches). Returns `null`; -32001 if there is no such agent.
+
+### Hosted agents
+
+Agents strata runs itself, through the [agent host](#agent-host) ([agents.md](agents.md#hosted-agents)). Each one is in the `agents` part with `hosted: true`. These fail with -32004 while no host is attached, -32001 for an unknown id, and -32602 for an agent that runs in a terminal (strata only watches those).
+
+- **`agent.spawn`** `{"cwd": "/abs/dir", "prompt"?: string}`: starts a new Claude Code session in `cwd` (an absolute directory), sending `prompt` as its first prompt. Returns `{"agent": "claude-code:<session>", "session": "<uuid>"}` once the host has started it; the agent is in the `agents` part from the start, `running` with a prompt and `idle` without. If the host cannot start it, the error is returned and no agent is left behind. Prompts are at most 256 KiB.
+- **`agent.prompt`** `{"id", "prompt"}`: sends a follow-up prompt. A stopped session is resumed from its transcript first. The agent turns `running` at once. Returns `null`.
+- **`agent.interrupt`** `{"id"}`: stops the running turn; the session stays open. The agent turns `idle`. Returns `null`.
+- **`agent.stop`** `{"id"}`: closes the session (and its Claude Code process), interrupting a turn. The agent stays, with its conversation; the next `agent.prompt` resumes it. Returns `null`.
+
+### Agent host
+
+The agent host (`strata-sidecar`, [agents.md](agents.md#hosted-agents)) is a client that runs hosted agents' Claude Code sessions. It calls `agent.host.attach`, and from then on the daemon also sends it requests over that connection, until it closes. Only one host is attached at a time.
+
+The host calls:
+
+- **`agent.host.attach`** `{"sessions": [{"session", "busy": bool, "lastResult": Message | null}]}`: makes this connection the host. `sessions` are the ones it has open (after a daemon restart, the ones it kept running): `busy` when a turn is running, `lastResult` the last turn's `result` message. The daemon brings its agents up to date from them, and stops (`agent.host.stop`) any session it does not know. Returns `{}`; -32602 if another host is attached, or the call came without a connection to call back.
+- **`agent.host.message`** `{"session", "message": Message}`: one message from a session, in order. Returns `{"agent", "state"}` as `agent.event` does; -32001 for an unknown session, -32602 for one whose agent is not hosted.
+- **`agent.host.closed`** `{"session", "error"?: string}`: a session ended without being asked to (Claude Code exited). An agent mid-turn turns `failed` with `error`. Returns `null`.
+
+The daemon calls (each answered `{}` when done, or with an error):
+
+- **`agent.host.spawn`** `{"session", "cwd", "prompt": string | null, "resume": bool}`: opens a session with that id in `cwd` (`resume`: the existing session, from its transcript) and sends `prompt`. A session already open is only sent the prompt.
+- **`agent.host.prompt`** `{"session", "prompt"}`: -32001 if the session is not open (the daemon then spawns it with `resume`).
+- **`agent.host.interrupt`** `{"session"}`.
+- **`agent.host.stop`** `{"session"}`: closes it; no `agent.host.closed` follows. Closing one that is not open is not an error.
+
+The daemon waits up to 90 seconds for an answer. A `Message` is an Agent SDK message as JSON: the SDK's message object with a `type` (`system`, `assistant`, `user`, `result`, `stream_event`, `rate_limit_event`, or a snake_case name made from the class of a newer one) and its fields under their Python SDK names, content blocks tagged the same way (`text`, `thinking`, `tool_use`, `tool_result`, `server_tool_use`, `server_tool_result`). Strings are cut to 4096 characters. For example:
+
+```json
+{"type": "assistant", "content": [{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "cargo test"}}], "model": "claude-opus-5-5", "parent_tool_use_id": null, "error": null, "usage": null, "message_id": "msg_1", "stop_reason": "tool_use", "session_id": "8f2c…", "uuid": "u2"}
+{"type": "result", "subtype": "success", "is_error": false, "result": "All 12 tests pass.", "terminal_reason": "completed", "total_cost_usd": 0.0123, "usage": {…}, "session_id": "8f2c…", …}
+```
+
+How the daemon reads them is in [agents.md](agents.md#hosted-agents).
 
 ### Types
 
@@ -276,7 +314,7 @@ Text is plain text, never markup (UIs must render it as such), except `bodyMarku
 
 A D-Bus notification's `project` is that of the window its sender runs in: the sender's PID, or one of its ancestors, is a window's PID on a project's workspace (`notify-send` in a project terminal, a build tool, an editor). Others belong to no project. The focused project at arrival is not used: a chat message arriving while you work is not about your work.
 
-**`agents`**: `[Agent]`, coding agents known from their hooks ([agents.md](agents.md)), oldest first. Always present (`[]` with no agents) while the daemon runs.
+**`agents`**: `[Agent]`, coding agents known from their hooks or run by the agent host ([agents.md](agents.md)), oldest first. Always present (`[]` with no agents) while the daemon runs.
 
 ```json
 {
@@ -295,7 +333,8 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
   "pid": 217326,
   "since": 1797641854203,
   "startedAt": 1797641853871,
-  "ended": false
+  "ended": false,
+  "hosted": false
 }
 ```
 
@@ -311,6 +350,7 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 | `startedAt` | When strata first heard of the agent. |
 | `pid` | The agent's process, if known. |
 | `ended` | The process died mid-turn (`state` is `failed`); the entry disappears after 10 minutes. |
+| `hosted` | strata runs this agent itself, through the [agent host](#agent-host); `false` for an agent in a terminal, watched through its hooks. A hosted agent has no `pid`. |
 
 Later features add parts here.
 
@@ -367,7 +407,7 @@ Calls (open a project from a click) go over the same socket with another `id`, o
 
 ## Adding to the protocol (for strata-core features)
 
-- **Methods:** give the feature a `register(&mut rpc::Registry, ...)` function and call it from `main.rs`. `Registry::register` takes a closure from a `Deserialize` params struct to a `Serialize` result; absent params deserialize from `{}`. Use `#[serde(deny_unknown_fields)]` on params, and `RpcError` (with a code from the table above) for failures.
+- **Methods:** give the feature a `register(&mut rpc::Registry, ...)` function and call it from `main.rs`. `Registry::register` takes a closure from a `Deserialize` params struct to a `Serialize` result; absent params deserialize from `{}`. Use `#[serde(deny_unknown_fields)]` on params, and `RpcError` (with a code from the table above) for failures. A method that needs to call its client back registers with `Registry::register_peer` and keeps the connection's `Peer` (as `agent.host.attach` does).
 - **State:** pick a new part name, publish it with `StateHub::set(part, value)` whenever it changes (unchanged values are not re-sent), and document its shape under [Parts](#parts).
 - **Events:** for moments rather than state (a toast), `StateHub::emit(method, params)` sends a notification to every subscriber. Document it under [Events](#events), and keep anything a late subscriber needs in a part as well.
 - **Tables:** add `crates/strata-core/src/store/migrations/NNNN_<name>.sql` with the next free number and one line in `store::MIGRATIONS`. Never edit a migration that has shipped.

@@ -17,7 +17,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
-use super::Registry;
+use super::{Peer, Registry};
 use crate::state::StateHub;
 
 /// Longest accepted request line. Requests are small; this only stops a
@@ -81,6 +81,7 @@ struct SubscribeParams {
 async fn connection(stream: UnixStream, registry: Arc<Registry>, hub: Arc<StateHub>) {
     let (read, mut write) = stream.into_split();
     let (tx, mut rx) = mpsc::channel::<String>(256);
+    let peer = Arc::new(Peer::new(tx.clone()));
 
     let writer = tokio::spawn(async move {
         while let Some(mut line) = rx.recv().await {
@@ -128,6 +129,14 @@ async fn connection(stream: UnixStream, registry: Arc<Registry>, hub: Arc<StateH
                 continue;
             }
             Ok(value) => {
+                // A response to a request the daemon sent this client (see
+                // `Peer`).
+                if value.get("method").is_none()
+                    && (value.get("result").is_some() || value.get("error").is_some())
+                {
+                    peer.resolve(&value);
+                    continue;
+                }
                 let id = value.get("id").cloned().unwrap_or(Value::Null);
                 match serde_json::from_value(value) {
                     Ok(request) => request,
@@ -186,8 +195,11 @@ async fn connection(stream: UnixStream, registry: Arc<Registry>, hub: Arc<StateH
             _ => {
                 let registry = registry.clone();
                 let tx = tx.clone();
+                let peer = peer.clone();
                 tokio::spawn(async move {
-                    let result = registry.call(&request.method, request.params).await;
+                    let result = registry
+                        .call_from(&request.method, request.params, peer)
+                        .await;
                     if let Err(err) = &result {
                         tracing::debug!("{} failed: {err}", request.method);
                     }
@@ -197,6 +209,7 @@ async fn connection(stream: UnixStream, registry: Arc<Registry>, hub: Arc<StateH
         }
     }
 
+    peer.close();
     if let Some(sub) = subscription {
         sub.abort();
     }
@@ -305,6 +318,10 @@ mod tests {
         hub.set("core", json!({"version": "test"}));
         let mut registry = Registry::new();
         registry.register("test.echo", |p: Value| async move { Ok::<_, RpcError>(p) });
+        // Asks the caller a question of its own and returns the answer.
+        registry.register_peer("test.ask_back", |_: Value, peer: Arc<Peer>| async move {
+            peer.request("test.question", json!({"q": "name?"})).await
+        });
         tokio::spawn(serve(listener, Arc::new(registry), hub.clone()));
         (dir, path, hub)
     }
@@ -432,5 +449,31 @@ mod tests {
             }
         }
         assert!(resynced);
+    }
+
+    #[tokio::test]
+    async fn the_daemon_can_call_a_client_back() {
+        let (_dir, path, _) = start().await;
+        let mut conn = Conn::open(&path).await;
+        conn.send(r#"{"jsonrpc":"2.0","id":"a","method":"test.ask_back"}"#)
+            .await;
+        let question = conn.recv().await;
+        assert_eq!(question["method"], json!("test.question"));
+        assert_eq!(question["params"], json!({"q": "name?"}));
+        let answer = json!({"jsonrpc": "2.0", "id": question["id"], "result": "strata"});
+        conn.send(&answer.to_string()).await;
+        assert_eq!(
+            conn.recv().await,
+            json!({"jsonrpc": "2.0", "id": "a", "result": "strata"})
+        );
+        // An error answer reaches the method as an error.
+        conn.send(r#"{"jsonrpc":"2.0","id":"b","method":"test.ask_back"}"#)
+            .await;
+        let question = conn.recv().await;
+        let answer = json!({"jsonrpc": "2.0", "id": question["id"], "error": {"code": -32001, "message": "no"}});
+        conn.send(&answer.to_string()).await;
+        let reply = conn.recv().await;
+        assert_eq!(reply["id"], json!("b"));
+        assert_eq!(reply["error"]["code"], json!(codes::NOT_FOUND));
     }
 }
