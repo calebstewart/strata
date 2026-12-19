@@ -30,6 +30,9 @@ let
           ui.scale = 1.25;
           modifier = "ALT";
           spaces.comms.apps.signal = "/bin/true";
+          # Both optional PAM modules on, so their stacks are checked.
+          lock.fingerprint.enable = true;
+          lock.gnomeKeyring.enable = true;
           binds.test = {
             key = "T";
             lua = ''hl.dsp.exec_cmd("true")'';
@@ -41,6 +44,7 @@ let
   };
 
   files = hm.config.home-files;
+  lockCommand = hm.config.programs.strata.lock.command;
   isLua = configType == "lua";
   hyprFile = if isLua then "hyprland.lua" else "hyprland.conf";
 
@@ -52,6 +56,7 @@ let
         ''["layout"] = "master"''
         ''["gaps_out"] = 0''
         ''["active_border"] = "rgba(89b4faff)"''
+        ''["allow_session_lock_restore"] = true''
         ''hl.bind("ALT + T", (hl.dsp.exec_cmd("true")))''
         ''hl.bind("ALT + C", (hl.dsp.workspace.toggle_special("comms")))''
         ''hl.bind("ALT + R", (hl.dsp.workspace.toggle_special("research")))''
@@ -65,6 +70,7 @@ let
         "layout=master"
         "gaps_out=0"
         "col.active_border=rgba(89b4faff)"
+        "allow_session_lock_restore=true"
         "bind=ALT, T, exec, true"
         "bind=ALT, C, togglespecialworkspace, comms"
         "bind=ALT, R, togglespecialworkspace, research"
@@ -77,14 +83,14 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   units=${files}/.config/systemd/user
   hypr=${files}/.config/hypr/${hyprFile}
 
-  for unit in strata.target strata-core.service strata-shell.service; do
+  for unit in strata.target strata-core.service strata-shell.service strata-lock.service strata-lockd.service; do
     test -e "$units/$unit" || { echo "missing $unit"; exit 1; }
   done
   test -e "$units/graphical-session.target.wants/strata.target" \
     || { echo "strata.target is not wanted by graphical-session.target"; exit 1; }
   grep -qx 'BindsTo=graphical-session.target' "$units/strata.target" \
     || { echo "strata.target is not bound to graphical-session.target"; exit 1; }
-  for unit in strata-core.service strata-shell.service; do
+  for unit in strata-core.service strata-shell.service strata-lock.service strata-lockd.service; do
     grep -qx 'PartOf=strata.target' "$units/$unit" \
       || { echo "$unit is not PartOf strata.target"; exit 1; }
     test -e "$units/strata.target.wants/$unit" \
@@ -110,6 +116,49 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   shell=$(grep -o '/nix/store/[^ ]*/share/strata/shell' "$units/strata-shell.service" | head -n1)
   grep -q 'property real scale: 1.25' "$shell/Theme.qml" \
     || { echo "Theme.qml lacks the scale"; cat "$shell/Theme.qml"; exit 1; }
+  test ! -e "$shell/lock" \
+    || { echo "the main shell config carries the lock screen"; exit 1; }
+
+  # The lock screen: its units restart no matter how often it dies, and the
+  # daemon drives the same config the lock unit runs.
+  for unit in strata-lock.service strata-lockd.service; do
+    grep -qx 'Restart=always' "$units/$unit" \
+      || { echo "$unit does not always restart"; exit 1; }
+    grep -qx 'StartLimitIntervalSec=0' "$units/$unit" \
+      || { echo "$unit can hit the start rate limit"; exit 1; }
+  done
+  lock=$(grep -o '/nix/store/[^ ]*/share/strata/lock' "$units/strata-lock.service" | head -n1)
+  grep -qF -- "daemon --quickshell" "$units/strata-lockd.service" \
+    || { echo "strata-lockd.service does not run the daemon"; exit 1; }
+  grep -qF -- "--config $lock" "$units/strata-lockd.service" \
+    || { echo "strata-lockd drives a different config than strata-lock runs"; exit 1; }
+  grep -q 'property real scale: 1.25' "$lock/Theme.qml" \
+    || { echo "the lock screen's Theme.qml lacks the scale"; exit 1; }
+  for file in shell.qml Auth.qml LockSurface.qml Counts.qml LockConfig.qml; do
+    test -e "$lock/$file" || { echo "lock config lacks $file"; exit 1; }
+  done
+  grep -q 'property bool fingerprint: true' "$lock/LockConfig.qml" \
+    || { echo "fingerprint unlock is not switched on"; exit 1; }
+  grep -q '^auth *requisite *pam_unix.so$' "$lock/pam.d/password" \
+    || { echo "password stack lacks pam_unix"; cat "$lock/pam.d/password"; exit 1; }
+  grep -q 'pam_gnome_keyring.so$' "$lock/pam.d/password" \
+    || { echo "password stack lacks pam_gnome_keyring"; exit 1; }
+  if grep -q nullok "$lock/pam.d/password"; then
+    echo "password stack accepts empty passwords"; exit 1
+  fi
+  grep -q 'pam_fprintd.so max-tries=1$' "$lock/pam.d/fingerprint" \
+    || { echo "fingerprint stack lacks pam_fprintd"; exit 1; }
+  for module in $(grep -oh '/nix/store/[^ ]*\.so' "$lock"/pam.d/*); do
+    test -e "$module" || { echo "PAM module $module does not exist"; exit 1; }
+  done
+
+  # The start-locked command is one store path, runnable and pointing at
+  # the same lock config.
+  test -x ${lockCommand} || { echo "lock.command is not executable"; exit 1; }
+  grep -qF -- "lock --quickshell" ${lockCommand} \
+    || { echo "lock.command does not run strata-lockd lock"; exit 1; }
+  grep -qF -- "--config $lock" ${lockCommand} \
+    || { echo "lock.command locks a different config"; exit 1; }
 
   echo "--- $hypr"
   cat "$hypr"

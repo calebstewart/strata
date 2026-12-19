@@ -151,6 +151,88 @@ in
       description = "Modifier strata's own key bindings use unless a binding says otherwise.";
     };
 
+    lock = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Run strata's lock screen: its own Quickshell instance
+          (`strata-lock.service`) plus `strata-lockd.service`, which locks it
+          on logind's `Lock` signal (`loginctl lock-session`, hypridle) and
+          before suspend. Also sets Hyprland's
+          `misc:allow_session_lock_restore`, so a crashed lock screen can take
+          the lock back. Turn this off if another locker answers logind.
+
+          With `allow_session_lock_restore` on, any unsandboxed Wayland
+          client in the session can replace a confirmed lock and release it.
+          That does not move the real boundary: a process running as you
+          could already unlock (for example through `hyprctl eval`), while
+          sandboxed (security-context) clients cannot bind the session-lock
+          protocol at all. Override the Hyprland setting if you prefer the
+          narrower behaviour and accept that a crashed lock screen then
+          leaves Hyprland's fallback screen until you switch to a TTY.
+
+          If the lock screen is down when the machine suspends, logind waits
+          at most `InhibitDelayMaxSec` for it and then suspends unlocked; the
+          screen locks once the lock screen is back.
+        '';
+      };
+
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = ownPackages.strata-lock;
+        defaultText = lib.literalExpression "strata.packages.\${system}.strata-lock";
+        description = ''
+          The lock screen's Quickshell configuration. It must accept
+          `themePalette`, `uiScale`, `fingerprintPamModule` and
+          `keyringPamModule` through `.override`.
+        '';
+      };
+
+      fingerprint = {
+        enable = lib.mkEnableOption ''
+          fingerprint unlock through PAM and fprintd. The host must run
+          fprintd (`services.fprintd.enable` in NixOS) and have a finger
+          enrolled; without either, the lock screen falls back to the
+          password alone'';
+
+        package = lib.mkOption {
+          type = lib.types.package;
+          default = pkgs.fprintd;
+          defaultText = lib.literalExpression "pkgs.fprintd";
+          description = "Package providing `lib/security/pam_fprintd.so`.";
+        };
+      };
+
+      gnomeKeyring = {
+        enable = lib.mkEnableOption ''
+          unlocking the GNOME login keyring with the password typed at the
+          lock screen (`pam_gnome_keyring`). Useful with autologin, where the
+          lock screen is the only place a password is typed. Fingerprint
+          unlock cannot unlock the keyring'';
+
+        package = lib.mkOption {
+          type = lib.types.package;
+          default = pkgs.gnome-keyring;
+          defaultText = lib.literalExpression "pkgs.gnome-keyring";
+          description = "Package providing `lib/security/pam_gnome_keyring.so`.";
+        };
+      };
+
+      command = lib.mkOption {
+        type = lib.types.str;
+        readOnly = true;
+        description = ''
+          A command that locks the session now, waiting up to 60 seconds for
+          the lock screen to come up. Meant for Hyprland's start-locked
+          handover (`start-hyprland -- --locked-cmd <command>`), where the
+          compositor is force-locked before strata's services start. A single
+          store path, so it can be spliced into a command line unquoted.
+          Set by the module; read it, do not set it.
+        '';
+      };
+    };
+
     binds = lib.mkOption {
       type = lib.types.attrsOf bindType;
       default = { };

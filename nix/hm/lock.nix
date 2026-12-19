@@ -1,0 +1,106 @@
+# The lock screen: strata-lock.service (its own Quickshell instance) and
+# strata-lockd.service (logind -> lock screen), both under strata.target, plus
+# the one Hyprland setting the lock depends on.
+#
+# Why two units and not a lock in the main shell: the session must never
+# unlock because something crashed, and the smaller the process holding the
+# lock, the less there is to crash. ext-session-lock already guarantees a dead
+# lock client leaves the session locked; these units make sure a new one comes
+# back and takes the lock over.
+{
+  lib,
+  config,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.programs.strata;
+  lockCfg = cfg.lock;
+  hyprland = config.wayland.windowManager.hyprland;
+  isLua = (hyprland.configType or "hyprlang") == "lua";
+
+  lockConfig = "${
+    lockCfg.package.override {
+      themePalette = cfg.palette;
+      uiScale = cfg.ui.scale;
+      fingerprintPamModule =
+        if lockCfg.fingerprint.enable then
+          "${lockCfg.fingerprint.package}/lib/security/pam_fprintd.so"
+        else
+          null;
+      keyringPamModule =
+        if lockCfg.gnomeKeyring.enable then
+          "${lockCfg.gnomeKeyring.package}/lib/security/pam_gnome_keyring.so"
+        else
+          null;
+    }
+  }/share/strata/lock";
+
+  quickshell = lib.getExe' cfg.quickshellPackage "quickshell";
+  lockd = lib.getExe' cfg.package "strata-lockd";
+  lockdArgs = "--quickshell ${quickshell} --config ${lockConfig}";
+
+  # Restoring a lock is what lets a restarted lock screen take over from a
+  # crashed one. Without it Hyprland treats the new lock as a protocol error
+  # and kills the client, so the session would sit on Hyprland's "lock screen
+  # crashed" screen until fixed from a TTY.
+  hyprSettings.misc.allow_session_lock_restore = lib.mkDefault true;
+
+  # A dead lock screen must always come back, however often it dies: while
+  # it is down the session is locked with nothing to unlock it. So no start
+  # rate limit, and restart on any exit.
+  alwaysRestart = {
+    Unit.StartLimitIntervalSec = 0;
+    Service = {
+      Restart = "always";
+      RestartSec = 1;
+    };
+  };
+in
+{
+  config = lib.mkMerge [
+    {
+      # Defined even with the lock off, so reading it never fails evaluation;
+      # nothing runs unless something calls it.
+      programs.strata.lock.command = "${pkgs.writeShellScript "strata-lock-session" ''
+        exec ${lockd} lock ${lockdArgs} "$@"
+      ''}";
+    }
+
+    (lib.mkIf (cfg.enable && lockCfg.enable) {
+      systemd.user.services.strata-lock = lib.recursiveUpdate alwaysRestart {
+        Unit = {
+          Description = "strata lock screen";
+          PartOf = [ "strata.target" ];
+          After = [ "graphical-session.target" ];
+          # A new palette or PAM stack is a new store path. Restarting while
+          # locked is safe: the session stays locked and strata-lockd locks
+          # the new instance again.
+          X-Restart-Triggers = [ lockConfig ];
+        };
+        Service.ExecStart = "${quickshell} -p ${lockConfig}";
+        Install.WantedBy = [ "strata.target" ];
+      };
+
+      systemd.user.services.strata-lockd = lib.recursiveUpdate alwaysRestart {
+        Unit = {
+          Description = "strata lock daemon (logind to lock screen)";
+          PartOf = [ "strata.target" ];
+          After = [
+            "graphical-session.target"
+            "strata-lock.service"
+          ];
+          Wants = [ "strata-lock.service" ];
+          X-Restart-Triggers = [ lockConfig ];
+        };
+        Service.ExecStart = "${lockd} daemon ${lockdArgs}";
+        Install.WantedBy = [ "strata.target" ];
+      };
+    })
+
+    (lib.mkIf (cfg.enable && lockCfg.enable && cfg.hyprland.enable) {
+      wayland.windowManager.hyprland.settings =
+        if isLua then { config = hyprSettings; } else hyprSettings;
+    })
+  ];
+}

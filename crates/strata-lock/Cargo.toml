@@ -1,0 +1,18 @@
+[package]
+name = "strata-lock"
+description = "Drives the strata lock screen from logind's Lock and PrepareForSleep signals"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+# Its own crate, not part of strata-core: the lock must keep working when the
+# daemon is down or being rewritten, and the less code sits on this path the
+# less there is to review.
+[[bin]]
+name = "strata-lockd"
+path = "src/main.rs"
+
+[dependencies]
+futures-util = { version = "0.3", default-features = false }
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "signal", "sync", "time"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }

@@ -32,6 +32,7 @@
       mkPackages = pkgs: {
         strata = pkgs.callPackage ./nix/package.nix { };
         strata-shell = pkgs.callPackage ./nix/shell.nix { };
+        strata-lock = pkgs.callPackage ./nix/lock.nix { };
       };
 
       formatter =
