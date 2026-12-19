@@ -74,6 +74,51 @@ let
   focusCommand = "${pkgs.lib.getExe' hm.config.programs.strata.package "strata"} notifications focus";
   isLua = configType == "lua";
   hyprFile = if isLua then "hyprland.lua" else "hyprland.conf";
+  hyprland = hm.config.wayland.windowManager.hyprland.package;
+  # Hyprland 0.57 removed the hyprlang config format and reads only Lua.
+  hyprlangRemoved = pkgs.lib.versionAtLeast (pkgs.lib.getVersion hyprland) "0.57";
+  hasHyprlangWarning = pkgs.lib.any (pkgs.lib.hasInfix ''configType = "hyprlang"'') hm.config.warnings;
+
+  # What `--verify-config` has to say about the rendered file. It needs no
+  # display or GPU, only a directory for its sockets and log. Hyprland 0.57
+  # rejects a hyprlang file, so there the check is that it does (which is what
+  # the module's warning is about); an older Hyprland must accept it.
+  verifyScript = ''
+    verify() {
+      local dir
+      dir=$(mktemp -d)
+      chmod 700 "$dir"
+      env -i HOME="$dir" XDG_RUNTIME_DIR="$dir" ${pkgs.lib.getExe hyprland} --verify-config -c "$hypr" >"$dir/log" 2>&1 \
+        || { cat "$dir/log"; return 1; }
+    }
+    ${
+      if isLua then
+        ''
+          verify || { echo "Hyprland rejects the rendered Lua config"; exit 1; }
+        ''
+      else if hyprlangRemoved then
+        ''
+          if res=$(verify); then
+            echo "Hyprland ${pkgs.lib.getVersion hyprland} accepts hyprlang again: drop the warning"
+            exit 1
+          fi
+          # Rejected by the config parser, not a crash or a missing file.
+          echo "$res" | grep -qF "Config parsing result" \
+            || { echo "Hyprland failed without a config parse result:"; echo "$res"; exit 1; }
+          ${if hasHyprlangWarning then "" else ''echo "no warning that Hyprland dropped hyprlang"; exit 1''}
+        ''
+      else
+        ''
+          verify || { echo "Hyprland rejects the rendered hyprlang config"; exit 1; }
+          ${
+            if hasHyprlangWarning then
+              ''echo "warning for a Hyprland that still reads hyprlang"; exit 1''
+            else
+              ""
+          }
+        ''
+    }
+  '';
 
   # The palette binding as an extended regex per format. It runs a store path,
   # so it cannot be one of the fixed strings below.
@@ -233,6 +278,8 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "no palette bind on ALT+Space"; exit 1; }
   grep -qF -- "ipc -p $shell call palette toggle" "$hypr" \
     || { echo "the palette bind does not target the running shell config"; exit 1; }
+
+  ${verifyScript}
 
   echo "--- $hypr"
   cat "$hypr"

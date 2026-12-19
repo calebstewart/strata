@@ -90,6 +90,7 @@ PanelWindow {
         confirming = -1;
         status = "";
         focusSeen = false;
+        activateWhenRanked = false;
         windows = [];
         open = true;
         refresh(true);
@@ -366,6 +367,9 @@ PanelWindow {
                     onTextChanged: {
                         root.query = text;
                         root.status = "";
+                        // An Enter waiting for the old query's ranking must
+                        // not act on the rows of the new one.
+                        root.activateWhenRanked = false;
                         root.refresh(true);
                     }
 

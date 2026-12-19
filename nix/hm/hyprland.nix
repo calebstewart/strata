@@ -15,6 +15,14 @@ let
   isLua = (hyprland.configType or "hyprlang") == "lua";
   format = if isLua then "lua" else "hyprlang";
 
+  # Hyprland 0.57 removed the hyprlang config format ("config: remove legacy
+  # config support"): it reads only Lua, whatever the file is called, and
+  # fails on line 1 of a hyprland.conf. 0.56 and older still read hyprlang,
+  # so this is a warning, not an assertion: the package may not be the
+  # compositor that runs, and `package = null` hides its version.
+  hyprlangUnsupported =
+    !isLua && hyprland.package != null && lib.versionAtLeast (lib.getVersion hyprland.package) "0.57";
+
   colours = theme.roles cfg.palette;
 
   # "zones" has no layout of its own in Hyprland. Until strata-core places
@@ -80,9 +88,9 @@ let
       (luaCombo bind)
       (lib.generators.mkLuaInline bind.lua)
     ]
-    ++ lib.optional (bind.flags != [ ]) (
+    ++ lib.optional ((lib.unique bind.flags) != [ ]) (
       lib.generators.mkLuaInline "{ ${
-        lib.concatMapStringsSep ", " (flag: "${luaOptionNames.${flag}} = true") bind.flags
+        lib.concatMapStringsSep ", " (flag: "${luaOptionNames.${flag}} = true") (lib.unique bind.flags)
       } }"
     );
   };
@@ -93,7 +101,9 @@ let
   hyprlangKeyword =
     bind:
     "bind"
-    + lib.concatMapStrings (flag: hyprlangFlagLetters.${flag}) (lib.sort lib.lessThan bind.flags);
+    + lib.concatMapStrings (flag: hyprlangFlagLetters.${flag}) (
+      lib.sort lib.lessThan (lib.unique bind.flags)
+    );
   hyprlangBinds = lib.mapAttrs (_: map hyprlangBind) (lib.groupBy hyprlangKeyword binds);
 
   combos = map (
@@ -108,6 +118,14 @@ let
 in
 {
   config = lib.mkIf (cfg.enable && cfg.hyprland.enable) {
+    warnings = lib.optional hyprlangUnsupported ''
+      programs.strata: wayland.windowManager.hyprland.configType = "hyprlang"
+      writes a hyprland.conf, but Hyprland ${lib.getVersion hyprland.package} reads only Lua (hyprlang
+      support was removed in 0.57), so it would fail on line 1 and strata's
+      settings and binds would not apply. Set configType = "lua", or use a
+      Hyprland older than 0.57.
+    '';
+
     assertions = [
       {
         assertion = missing == [ ];
