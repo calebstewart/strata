@@ -521,12 +521,13 @@ impl AgentService {
             }
             Err(err) => {
                 // Nothing started: the agent never existed, and its worktree
-                // has nothing in it.
-                self.drop_worktree(&id);
-                self.forget_locked(&mut self.lock(), &id);
-                if let Err(e) = self.remove_worktree(&tree).await {
-                    tracing::warn!("cannot remove {}: {}", tree.path, e.message);
+                // has nothing in it. One that cannot be removed stays
+                // recorded, so it is reported as orphaned rather than lost.
+                match self.remove_worktree(&tree).await {
+                    Ok(()) => self.drop_worktree(&id),
+                    Err(e) => tracing::warn!("cannot remove {}: {}", tree.path, e.message),
                 }
+                self.forget_locked(&mut self.lock(), &id);
                 Err(err)
             }
         }
