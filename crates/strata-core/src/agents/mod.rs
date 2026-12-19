@@ -35,6 +35,7 @@ mod link;
 pub mod machine;
 pub mod rpc;
 pub mod sdk;
+pub mod spend;
 mod store;
 pub mod worktree;
 
@@ -164,6 +165,8 @@ pub struct AgentService {
     /// Held while a worktree is made or removed, so two spawns cannot pick
     /// the same name.
     worktree_lock: tokio::sync::Mutex<()>,
+    /// What agents spend (the `spend` part). Never locks `inner`.
+    spend: spend::Spend,
 }
 
 pub fn now_ms() -> i64 {
@@ -207,6 +210,7 @@ impl AgentService {
         }
         let (transitions, _) = broadcast::channel(64);
         let service = Arc::new(Self {
+            spend: spend::Spend::new(store.clone()),
             store,
             hub,
             adapters,
@@ -226,6 +230,7 @@ impl AgentService {
         // The part exists from the start, so the shell can tell "no agents"
         // from "agents feature not running".
         service.publish(&mut service.lock());
+        service.publish_spend(now_ms());
         service
     }
 
@@ -256,6 +261,7 @@ impl AgentService {
         let (mut updates, snapshot) = self.hub.subscribe();
         self.set_projects(snapshot.parts.get("projects"));
         let mut sweep = tokio::time::interval(SWEEP_INTERVAL);
+        let mut pruned_at = now_ms();
         loop {
             tokio::select! {
                 update = updates.recv() => match update {
@@ -267,9 +273,98 @@ impl AgentService {
                     }
                     Err(broadcast::error::RecvError::Closed) => return,
                 },
-                _ = sweep.tick() => self.sweep(now_ms()),
+                _ = sweep.tick() => {
+                    let now = now_ms();
+                    self.sweep(now);
+                    if now - pruned_at >= 60 * 60 * 1000 {
+                        self.spend.prune(now);
+                        pruned_at = now;
+                    }
+                    // Nothing announces a new week: summing again on every
+                    // sweep rolls the part over (an unchanged value is not
+                    // re-sent).
+                    self.publish_spend(now);
+                }
+                // Transcripts to read: off the runtime, one batch at a time.
+                _ = self.spend.wake.notified() => {
+                    let s = self.clone();
+                    let _ = tokio::task::spawn_blocking(move || s.count_queued_spend(now_ms())).await;
+                }
             }
         }
+    }
+
+    /// Reads the transcripts queued by hook events.
+    pub fn count_queued_spend(&self, now: i64) {
+        if self.spend.run_queued(now) {
+            self.publish_spend(now_ms());
+        }
+    }
+
+    /// Publishes the `spend` part: this week's spend.
+    fn publish_spend(&self, now: i64) {
+        match self.spend.summary(now, None, false) {
+            Ok(summary) => self
+                .hub
+                .set("spend", serde_json::to_value(summary).unwrap_or_default()),
+            Err(err) => tracing::warn!("cannot sum agent spend: {err}"),
+        }
+    }
+
+    /// `agent.spend`: spend since `since` (default this week), by project
+    /// and agent.
+    pub fn spend_summary(&self, since: Option<&str>) -> Result<spend::Summary, RpcError> {
+        if let Some(day) = since {
+            let b = day.as_bytes();
+            let ok = b.len() == 10
+                && b[4] == b'-'
+                && b[7] == b'-'
+                && b.iter()
+                    .enumerate()
+                    .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit());
+            if !ok {
+                return Err(RpcError::invalid_params(format!(
+                    "since must be a date, YYYY-MM-DD: {day}"
+                )));
+            }
+        }
+        self.spend
+            .summary(now_ms(), since, true)
+            .map_err(|e| RpcError::internal(format!("cannot sum agent spend: {e}")))
+    }
+
+    /// Who an agent's spend belongs to, as it is now.
+    fn spend_owner(&self, inner: &mut Inner, agent: &Agent) -> spend::Owner {
+        let info = self.info(inner, agent);
+        spend::Owner {
+            agent: info.id,
+            project: info.project_id,
+            project_name: info.project_name,
+            name: info.name,
+        }
+    }
+
+    /// After a hook event that ends a turn (or the session), the agent's
+    /// transcript has new responses to count.
+    fn queue_transcript(&self, inner: &mut Inner, agent: &Agent, obs: &adapter::Observation) {
+        let ends_turn = matches!(
+            obs.activity,
+            Activity::TurnDone | Activity::Failed | Activity::Interrupted | Activity::Ended
+        );
+        let Some(path) = obs
+            .transcript
+            .as_deref()
+            .filter(|_| ends_turn)
+            .and_then(spend::transcript_path)
+        else {
+            return;
+        };
+        let owner = self.spend_owner(inner, agent);
+        self.spend.queue(spend::TranscriptJob {
+            owner,
+            path,
+            last: obs.activity == Activity::Ended,
+        });
     }
 
     fn set_projects(&self, value: Option<&Value>) {
@@ -343,6 +438,13 @@ impl AgentService {
         }
 
         if obs.activity == Activity::Ended {
+            // The session's last responses are still to be counted.
+            let agent = inner.agents.get(&id).cloned().unwrap_or_else(|| {
+                let mut agent = Agent::new(adapter, &obs.session, now);
+                agent.cwd = obs.cwd.clone();
+                agent
+            });
+            self.queue_transcript(&mut inner, &agent, &obs);
             self.forget_locked(&mut inner, &id);
             return Ok(EventResult {
                 agent: Some(id),
@@ -383,6 +485,7 @@ impl AgentService {
                 to: Some(agent.state),
             });
         }
+        self.queue_transcript(&mut inner, &agent, &obs);
         self.publish(&mut inner);
         Ok(EventResult {
             agent: Some(id),

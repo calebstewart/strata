@@ -1,7 +1,8 @@
 //! The `agent.*` methods: what hooks call (`agent.event`), what clients
-//! call (`agent.list`, `agent.forget`, and `agent.spawn`, `agent.prompt`,
-//! `agent.interrupt`, `agent.stop`, `agent.discard` and `agent.worktrees` for
-//! hosted agents), and what the agent host calls (`agent.host.*`).
+//! call (`agent.list`, `agent.forget`, `agent.spend`, and `agent.spawn`,
+//! `agent.prompt`, `agent.interrupt`, `agent.stop`, `agent.discard` and
+//! `agent.worktrees` for hosted agents), and what the agent host calls
+//! (`agent.host.*`).
 
 use std::sync::Arc;
 
@@ -33,6 +34,15 @@ struct NoParams {}
 #[serde(deny_unknown_fields)]
 struct IdParams {
     id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpendParams {
+    /// The first day to count, YYYY-MM-DD (local time); default this
+    /// week's Monday.
+    #[serde(default)]
+    since: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -112,6 +122,16 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     registry.register("agent.forget", move |p: IdParams| {
         let s = s.clone();
         async move { s.forget_agent(&p.id).await }
+    });
+
+    let s = service.clone();
+    registry.register("agent.spend", move |p: SpendParams| {
+        let s = s.clone();
+        async move {
+            tokio::task::spawn_blocking(move || s.spend_summary(p.since.as_deref()))
+                .await
+                .map_err(|e| RpcError::internal(format!("agent.spend failed: {e}")))?
+        }
     });
 
     // Hosted agents.

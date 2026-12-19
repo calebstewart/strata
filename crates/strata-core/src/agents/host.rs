@@ -341,7 +341,25 @@ impl AgentService {
                 }
             }
         }
+        // Results of turns that ended while strata-core was away. One it
+        // saw already counts once: results are recorded by id.
+        let mut spent = false;
+        for reported in &sessions {
+            let id = hosted_id(&reported.session);
+            let (Some(result), Some(agent)) = (
+                reported.last_result.as_ref(),
+                inner.agents.get(&id).filter(|a| a.hosted).cloned(),
+            ) else {
+                continue;
+            };
+            let owner = self.spend_owner(&mut inner, &agent);
+            spent |= self.spend.record_result(&owner, result, now);
+        }
         self.publish(&mut inner);
+        drop(inner);
+        if spent {
+            self.publish_spend(now_ms());
+        }
         tracing::info!(
             "agent host attached with {} session(s), {} unknown",
             sessions.len(),
@@ -390,7 +408,17 @@ impl AgentService {
                 now,
             );
         }
+        // A result carries what the session has spent so far.
+        let mut spent = false;
+        if let Some(agent) = inner.agents.get(&id).cloned() {
+            let owner = self.spend_owner(&mut inner, &agent);
+            spent = self.spend.record_result(&owner, message, now);
+        }
         let state = inner.agents.get(&id).map(|a| a.state);
+        drop(inner);
+        if spent {
+            self.publish_spend(now_ms());
+        }
         Ok(EventResult {
             agent: Some(id),
             state,

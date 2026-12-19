@@ -161,6 +161,7 @@ impl AgentAdapter for ClaudeCode {
             activity,
             detail,
             subagent,
+            transcript: str_field(payload, "transcript_path").map(str::to_owned),
         }))
     }
 }
