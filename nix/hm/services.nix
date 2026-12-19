@@ -19,12 +19,15 @@ let
   }/share/strata/shell";
 
   # The hold-modifier overlay (shell/overlay/Overlay.qml). Hyprland has no
-  # "while held" binding, so the modifier key itself is bound twice: key-down
-  # calls `overlay press` and key-up calls `overlay release` over Quickshell
-  # IPC. `ignoreMods` makes the bind match the modifier key whatever else is
-  # held, and `nonConsuming` keeps the key event flowing to applications, so
-  # Alt+key chords behave exactly as without the overlay. The overlay itself
-  # waits a moment before appearing and never takes keyboard focus.
+  # "while held" binding, so the modifier key itself is bound to the
+  # `strata:overlay` global shortcut, which the shell registers in-process
+  # (Quickshell's GlobalShortcut). Hyprland delivers a `global` bind's press on
+  # key-down and its release on key-up to that one shortcut, in order and
+  # without spawning anything per keypress. `ignoreMods` makes the bind match
+  # the modifier key whatever else is held, and `nonConsuming` keeps the key
+  # event flowing to applications, so Alt+key chords behave exactly as without
+  # the overlay. The overlay waits a moment before appearing and never takes
+  # keyboard focus.
   holdKey =
     {
       ALT = "Alt_L";
@@ -33,9 +36,6 @@ let
       SHIFT = "Shift_L";
     }
     .${cfg.modifier} or cfg.modifier;
-  overlayIpc =
-    action:
-    "${lib.getExe' cfg.quickshellPackage "quickshell"} ipc -p ${shellConfig} call overlay ${action}";
 
   # strata-core's settings (crates/strata-core/src/config.rs), passed with
   # --config. A store file rather than one under ~/.config: a change is a new
@@ -81,30 +81,16 @@ in
 
     home.packages = [ cfg.package ];
 
-    programs.strata.binds =
-      let
-        hold = action: {
-          key = lib.mkDefault holdKey;
-          mods = lib.mkDefault [ ];
-          lua = ''hl.dsp.exec_cmd("${overlayIpc action}")'';
-          hyprlang = "exec, ${overlayIpc action}";
-        };
-      in
-      {
-        overlay = (hold "press") // {
-          flags = [
-            "ignoreMods"
-            "nonConsuming"
-          ];
-        };
-        overlay-release = (hold "release") // {
-          flags = [
-            "release"
-            "ignoreMods"
-            "nonConsuming"
-          ];
-        };
-      };
+    programs.strata.binds.overlay = {
+      key = lib.mkDefault holdKey;
+      mods = lib.mkDefault [ ];
+      flags = lib.mkDefault [
+        "ignoreMods"
+        "nonConsuming"
+      ];
+      lua = lib.mkDefault ''hl.dsp.global("strata:overlay")'';
+      hyprlang = lib.mkDefault "global, strata:overlay";
+    };
 
     xdg.configFile."strata/theme.json".text = theme.mkThemeJson {
       inherit (cfg) palette;

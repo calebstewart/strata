@@ -1,14 +1,17 @@
 // The hold-Alt overlay: state, IPC and one window per screen.
 //
-// Held-modifier behaviour (see the `overlay` binds in nix/hm/services.nix):
-// Hyprland runs `quickshell ipc call overlay press` when the modifier goes
-// down and `... release` when it comes up. The overlay appears only once the
+// Held-modifier behaviour (see the `overlay` bind in nix/hm/services.nix):
+// the modifier key is bound to the `strata:overlay` global shortcut, so
+// Hyprland reports its key-down and key-up here, in order and in-process.
+// The `press`/`release` IPC calls do the same for scripts and other
+// compositor setups. The overlay appears only once the
 // key has been held for `holdDelay`, so a quick Alt+key chord never flashes
 // it, and it hides again if the focused window or workspace changes
 // (something was triggered with the held key). Its windows take no keyboard
 // focus, so chords always reach the focused application. `open`, `close` and
 // `toggle` exist for manual use and as a fallback bind.
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import QtQuick
 import ".."
@@ -79,6 +82,16 @@ Scope {
             else
                 root.show();
         }
+    }
+
+    // Bound to the held modifier by `programs.strata.binds.overlay`.
+    GlobalShortcut {
+        appid: "strata"
+        name: "overlay"
+        description: "Show the strata overlay while held"
+
+        onPressed: root.press()
+        onReleased: root.release()
     }
 
     SystemInfo {
