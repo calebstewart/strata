@@ -156,12 +156,18 @@ in
           "lazygit"
         ];
         description = ''
-          Programs (by executable name) that are started again, with their
-          arguments, when a project's terminal is restored. A terminal running
-          anything else comes back as a shell in its last working directory.
-          Only list programs that are safe to re-run unattended: viewers and
-          editors, never anything that changes state on its own. Command lines
-          of other programs are never saved.
+          Programs (by executable name) that are started again when a
+          project's terminal is restored. A terminal running anything else
+          comes back as a shell in its last working directory, and command
+          lines of other programs are never saved.
+
+          Arguments are never replayed as typed, since options can run
+          commands (`nvim -c '!…'`, `less '+!…'`, `man -P …`). Options are
+          dropped; editors (`nvim`, `vim`, `vi`, `hx`) and `less` keep the
+          files (editors: and directories) they had open, as absolute paths,
+          if they still exist; `man` keeps plain page names and sections. Any
+          other program listed here restarts with no arguments. Still, only
+          list programs that are safe to start unattended.
         '';
       };
     };

@@ -201,6 +201,7 @@ async fn terminals_are_restored_after_a_reboot() {
         // Two terminals: the right-hand one in src/ running nvim.
         f.appear("0xa1", 1010, &ws, &f.repo_path(), 0);
         let src = f.repo_path().join("src");
+        std::fs::write(src.join("main.rs"), "").unwrap();
         fake_terminal_proc(
             f.proc_root.path(),
             1020,
@@ -226,10 +227,13 @@ async fn terminals_are_restored_after_a_reboot() {
     let src = f.repo_path().join("src").to_string_lossy().into_owned();
     // In column order, the second with its command.
     assert_eq!(launches[0].0[4..], ["--working-directory".to_owned(), repo]);
-    assert_eq!(launches[1].0[4..6], ["--working-directory".to_owned(), src]);
+    assert_eq!(
+        launches[1].0[4..6],
+        ["--working-directory".to_owned(), src.clone()]
+    );
     assert_eq!(
         launches[1].0[launches[1].0.len() - 2..],
-        ["nvim", "main.rs"]
+        ["nvim".to_owned(), format!("{src}/main.rs")]
     );
 
     // The restored windows claim the saved rows rather than adding new ones.
@@ -327,6 +331,121 @@ async fn events_drive_refreshes_and_state() {
     let hypr_part = f.hub.snapshot().parts["hyprland"].clone();
     assert_eq!(hypr_part["connected"], json!(true));
     assert_eq!(hypr_part["activeWorkspace"], json!(ws));
+}
+
+/// Polls the `hyprland` state part until `pred` holds.
+async fn wait_for_hyprland(
+    hub: &StateHub,
+    pred: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let hyprland = hub.snapshot().parts["hyprland"].clone();
+            if pred(&hyprland) {
+                return hyprland;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the hyprland part never matched")
+}
+
+#[tokio::test]
+async fn title_and_focus_events_update_state_without_a_refresh() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let ws = service
+        .open_path(&f.repo_path())
+        .await
+        .unwrap()
+        .project
+        .workspace;
+    f.appear("0xa1", 1010, &ws, &f.repo_path(), 0);
+    f.hypr
+        .add_client("0xb1", "chromium-browser", 2000, &ws, 900);
+    f.hypr.state.lock().unwrap().active_window = Some("0xa1".into());
+
+    let (tx, rx) = mpsc::channel(16);
+    tokio::spawn(crate::hypr::events::run(Locator::Dir(f.hypr.path()), tx));
+    tokio::spawn(service.clone().run(rx));
+    for _ in 0..100 {
+        if f.hypr.has_event_listener() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Let the start-up refreshes settle, then count requests from here.
+    wait_for_hyprland(&f.hub, |h| h["activeWindow"]["address"] == json!("0xa1")).await;
+    tokio::time::sleep(DEBOUNCE * 3).await;
+    let baseline = f.hypr.requests();
+
+    // A shell retitles its window on every prompt: applied from the event.
+    f.hypr.emit("windowtitlev2>>a1,~/src, with a comma");
+    let h = wait_for_hyprland(&f.hub, |h| {
+        h["activeWindow"]["title"] == json!("~/src, with a comma")
+    })
+    .await;
+    let project_id = service.list().await.unwrap()[0].id;
+    assert_eq!(h["activeProject"], json!(project_id));
+
+    // Focus moves within the workspace, a background window retitles, then
+    // nothing is focused.
+    f.hypr.emit("activewindowv2>>b1");
+    wait_for_hyprland(&f.hub, |h| {
+        h["activeWindow"]["class"] == json!("chromium-browser")
+    })
+    .await;
+    f.hypr.emit("windowtitlev2>>a1,nvim");
+    f.hypr.emit("activewindowv2>>");
+    wait_for_hyprland(&f.hub, |h| h["activeWindow"].is_null()).await;
+    let windows = service.windows().await.unwrap();
+    let a1 = windows.iter().find(|w| w.address == "0xa1").unwrap();
+    assert_eq!(a1.title, "nvim");
+
+    tokio::time::sleep(DEBOUNCE * 3).await;
+    assert_eq!(
+        f.hypr.requests(),
+        baseline,
+        "title/focus events queried Hyprland"
+    );
+
+    // A new window is focused as it opens: the focus event comes before the
+    // refresh has read the window, and must not publish it as null.
+    f.hypr.emit("activewindowv2>>a1");
+    wait_for_hyprland(&f.hub, |h| h["activeWindow"]["address"] == json!("0xa1")).await;
+    f.hypr.add_client("0xc1", "Alacritty", 3000, &ws, 1800);
+    f.hypr.state.lock().unwrap().active_window = Some("0xc1".into());
+    let (mut updates, _) = f.hub.subscribe();
+    f.hypr
+        .emit(&format!("openwindow>>c1,{ws},Alacritty,Alacritty"));
+    f.hypr.emit("activewindowv2>>c1");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let update = updates.recv().await.unwrap();
+            if update.part != "hyprland" {
+                continue;
+            }
+            let window = &update.value["activeWindow"];
+            assert!(!window.is_null(), "a known window was published as null");
+            if window["address"] == json!("0xc1") {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the new window never became active");
+    let baseline = f.hypr.requests();
+
+    // Structural events still refresh.
+    f.hypr.emit(&format!("movewindowv2>>a1,{ws},{ws}"));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while f.hypr.requests() == baseline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("movewindowv2 did not refresh");
 }
 
 #[tokio::test]

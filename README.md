@@ -61,7 +61,7 @@ strata project close               # hide the focused project's windows
 strata state --watch               # the state stream the UI draws
 ```
 
-Each project gets a Hyprland workspace named after its directory. Closing a project hides its windows on a special workspace rather than closing them; opening it brings them back. Alacritty windows on a project's workspace are remembered with their working directory (and, for programs in `programs.strata.terminal.restoreCommands` such as `nvim`, the command they were running) and started again when the project is opened after a reboot.
+Each project gets a Hyprland workspace named after its directory. Closing a project hides its windows on a special workspace rather than closing them; opening it brings them back. Alacritty windows on a project's workspace are remembered with their working directory (and, for programs in `programs.strata.terminal.restoreCommands` such as `nvim`, the files they had open; options are never replayed) and started again when the project is opened after a reboot.
 
 ## Development
 
