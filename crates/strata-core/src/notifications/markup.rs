@@ -10,8 +10,9 @@
 //!   for the toast: the text with `&`, `<` and `>` escaped, and only these
 //!   tags, written out by this module rather than copied from the input:
 //!   `<b>`, `<i>`, `<u>`, `<a href="...">` (http, https and mailto links,
-//!   the URL percent-encoded so it cannot leave its quotes) and their
-//!   closing tags, properly nested and all closed at the end.
+//!   a mailto link without its query, the URL percent-encoded so it
+//!   cannot leave its quotes) and their closing tags, properly nested and
+//!   all closed at the end.
 //!
 //! Anything else that looks like a tag (`<img>`, `<span style=...>`, `<p>`)
 //! is dropped, keeping its text; the content of `<script>` and `<style>`
@@ -417,9 +418,15 @@ pub fn safe_href(raw: &str) -> Option<String> {
         return None;
     }
     let scheme = scheme.to_ascii_lowercase();
+    let mut rest = rest;
     let ok = match scheme.as_str() {
         "http" | "https" => rest.len() > 2 && rest.starts_with("//"),
-        "mailto" => !rest.is_empty(),
+        "mailto" => {
+            // The addresses only: some mail clients take `?attach=` (a
+            // local file) from a mailto link, so its query goes.
+            rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
+            !rest.is_empty()
+        }
         _ => false,
     };
     if !ok {
@@ -478,6 +485,20 @@ mod tests {
         assert_eq!(
             markup("<a href='mailto:me@example.com'>me</a>"),
             "<a href=\"mailto:me@example.com\">me</a>"
+        );
+        // A mailto link loses its query (`attach=` in some mail clients).
+        assert_eq!(
+            safe_href("mailto:me@example.com?attach=/home/me/.ssh/id_ed25519&subject=x"),
+            Some("mailto:me@example.com".into())
+        );
+        assert_eq!(
+            safe_href("MAILTO:a@b#x?attach=y"),
+            Some("mailto:a@b".into())
+        );
+        assert_eq!(safe_href("mailto:?attach=/etc/passwd"), None);
+        assert_eq!(
+            safe_href("https://e.com/?q=1#f"),
+            Some("https://e.com/?q=1#f".into())
         );
         assert_eq!(
             markup("<a title=x href=http://example.com>x</a>"),
