@@ -162,6 +162,7 @@ async fn connection(stream: UnixStream, registry: Arc<Registry>, hub: Arc<StateH
                 if let Some(old) = subscription.take() {
                     old.abort();
                 }
+                let events = hub.events();
                 let (updates, snapshot) = hub.subscribe();
                 let result = snapshot.to_json(params.parts.as_deref());
                 // The snapshot goes out before the stream task starts, so
@@ -171,6 +172,7 @@ async fn connection(stream: UnixStream, registry: Arc<Registry>, hub: Arc<StateH
                     tx.clone(),
                     hub.clone(),
                     updates,
+                    events,
                     snapshot.seq,
                     params.parts,
                 )));
@@ -206,12 +208,33 @@ async fn stream_state(
     tx: mpsc::Sender<String>,
     hub: Arc<StateHub>,
     mut updates: broadcast::Receiver<crate::state::Update>,
+    mut events: broadcast::Receiver<crate::state::Event>,
     mut seen: u64,
     parts: Option<Vec<String>>,
 ) {
     let wanted = |part: &str| parts.as_ref().is_none_or(|p| p.iter().any(|n| n == part));
     loop {
-        match updates.recv().await {
+        let update = tokio::select! {
+            update = updates.recv() => update,
+            // Events are not filtered by part: every subscriber gets all of
+            // them. One that falls behind loses the oldest; events are
+            // transient by definition, so there is nothing to resync.
+            event = events.recv() => {
+                match event {
+                    Ok(event) => {
+                        if !send(&tx, &Notification::new(event.method, event.params)).await {
+                            return;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(n)) => {
+                        tracing::warn!("a subscriber missed {n} events");
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return,
+                }
+                continue;
+            }
+        };
+        match update {
             Ok(update) => {
                 if update.seq <= seen {
                     continue;
@@ -366,6 +389,13 @@ mod tests {
         assert_eq!(
             update["params"],
             json!({"seq": 3, "part": "projects", "value": [{"id": 1}]})
+        );
+
+        // Events reach subscribers whatever their part filter.
+        hub.emit("test.toast", json!({"id": 7}));
+        assert_eq!(
+            conn.recv().await,
+            json!({"jsonrpc": "2.0", "method": "test.toast", "params": {"id": 7}})
         );
     }
 }

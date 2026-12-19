@@ -8,6 +8,11 @@
 //!
 //! A feature adds state by picking a new part name, documenting it in
 //! `docs/protocol.md`, and calling `set` whenever its value changes.
+//!
+//! Some things are moments rather than state (a toast appearing). A feature
+//! sends those with [`StateHub::emit`]: every subscribed connection receives
+//! them as a JSON-RPC notification named after the event, and nobody who
+//! subscribes later sees them.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -43,9 +48,17 @@ impl Snapshot {
     }
 }
 
+/// A one-off notification for subscribers, outside the state stream.
+#[derive(Debug, Clone)]
+pub struct Event {
+    pub method: String,
+    pub params: Value,
+}
+
 pub struct StateHub {
     inner: Mutex<Snapshot>,
     tx: broadcast::Sender<Update>,
+    events: broadcast::Sender<Event>,
 }
 
 impl Default for StateHub {
@@ -59,12 +72,14 @@ impl StateHub {
         // A subscriber this far behind gets a fresh snapshot instead (see
         // rpc::server), so the bound only trades memory for resyncs.
         let (tx, _) = broadcast::channel(256);
+        let (events, _) = broadcast::channel(256);
         Self {
             inner: Mutex::new(Snapshot {
                 seq: 0,
                 parts: BTreeMap::new(),
             }),
             tx,
+            events,
         }
     }
 
@@ -88,6 +103,22 @@ impl StateHub {
 
     pub fn snapshot(&self) -> Snapshot {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Sends `method` with `params` to every subscribed connection. Events
+    /// are not stored: a client that is not subscribed at that moment
+    /// misses it, so only use this for things that are also reflected in
+    /// some part, or that do not matter once missed.
+    pub fn emit(&self, method: &str, params: Value) {
+        // An error only means nobody is subscribed.
+        let _ = self.events.send(Event {
+            method: method.to_owned(),
+            params,
+        });
+    }
+
+    pub fn events(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
     }
 
     /// Subscribes, then snapshots, so no update falls between the two: the
@@ -114,6 +145,18 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap().seq, 1);
         let second = rx.try_recv().unwrap();
         assert_eq!((second.seq, second.part.as_str()), (2, "core"));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn events_reach_current_subscribers_only() {
+        let hub = StateHub::new();
+        hub.emit("test.before", json!(0));
+        let mut rx = hub.events();
+        hub.emit("test.toast", json!({"id": 1}));
+        let event = rx.try_recv().unwrap();
+        assert_eq!(event.method, "test.toast");
+        assert_eq!(event.params, json!({"id": 1}));
         assert!(rx.try_recv().is_err());
     }
 
