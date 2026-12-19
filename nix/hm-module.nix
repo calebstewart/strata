@@ -6,6 +6,7 @@
 #   hm/options.nix   every option (the whole surface, in one place)
 #   hm/services.nix  packages, theme.json, systemd user units
 #   hm/hyprland.nix  compositor settings and the rendering of `binds`
+#   hm/spaces.nix    the comms and research spaces (declares its own options)
 #
 # A feature that needs a key binding contributes it through
 # `programs.strata.binds.<name>`, not by writing Hyprland's `bind` itself.
@@ -22,5 +23,6 @@
     }
     ./hm/services.nix
     ./hm/hyprland.nix
+    ./hm/spaces.nix
   ];
 }
