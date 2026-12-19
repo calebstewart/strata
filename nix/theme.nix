@@ -107,6 +107,13 @@ rec {
         weight = 200;
         tracking = -0.04;
       };
+      # The lock screen's clock: display's weight at about 7x body.
+      lockClock = {
+        font = "sans";
+        size = 96;
+        weight = 200;
+        tracking = -0.05;
+      };
       title = {
         font = "sans";
         size = 18;
@@ -234,6 +241,7 @@ rec {
         "    readonly property font ${name}: Qt.font({ ${lib.concatStringsSep ", " fields} })";
       typeLines = map (name: fontLine name t.type.${name}) [
         "display"
+        "lockClock"
         "title"
         "body"
         "label"
@@ -277,7 +285,8 @@ rec {
           readonly property string sans: ${str fonts.sans}
           readonly property string mono: ${str fonts.mono}
 
-          // Type scale. Complete fonts: assign one whole (`font: Theme.body`).
+          // Type scale; lockClock is for the lock screen's clock alone.
+          // Complete fonts: assign one whole (`font: Theme.body`).
           // A QML Text cannot take a font and then change one part of it, so
           // a variant goes through withFont. Usual colours: body text2, hint
           // and eyebrow text3, the rest foreground.
