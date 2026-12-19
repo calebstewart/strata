@@ -18,11 +18,14 @@ Scope {
     // Brightness is polled, and the sink tracked, only while the overlay is up.
     property bool active: false
 
-    // Battery. `percent` is -1 when there is none (a desktop).
-    readonly property var battery: UPower.displayDevice
-    readonly property bool hasBattery: battery !== null && battery.ready && battery.isPresent
-    readonly property int batteryPercent: hasBattery ? Math.round(100 * (battery.percentage > 1 ? battery.percentage / 100 : battery.percentage)) : -1
-    readonly property bool charging: hasBattery && (battery.state === UPowerDeviceState.Charging || battery.state === UPowerDeviceState.PendingCharge)
+    // Battery, from the shared Battery singleton so the overlay and the status
+    // line agree. `batteryPercent` is -1 when there is none (a desktop).
+    readonly property var battery: Battery.device
+    readonly property bool hasBattery: Battery.present
+    readonly property int batteryPercent: Battery.percent
+    readonly property bool charging: Battery.charging
+    // The value colour, on the status line's thresholds.
+    readonly property color batteryColor: Battery.color(Theme.foreground)
     readonly property string batteryDetail: {
         if (!hasBattery)
             return "no battery";
