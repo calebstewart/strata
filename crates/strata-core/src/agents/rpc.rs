@@ -1,9 +1,9 @@
 //! The `agent.*` methods: what hooks call (`agent.event`), what clients
-//! call (`agent.list`, `agent.forget`, `agent.spend`, and `agent.spawn`,
-//! `agent.prompt`, `agent.interrupt`, `agent.stop`, `agent.discard`,
-//! `agent.worktrees` and `agent.handOff` for hosted agents, `agent.request.*`
-//! and `agent.rule.*` for what they ask), and what the agent host calls
-//! (`agent.host.*`).
+//! call (`agent.list`, `agent.forget`, `agent.spend`, `agent.window.open`,
+//! and `agent.spawn`, `agent.prompt`, `agent.interrupt`, `agent.stop`,
+//! `agent.discard`, `agent.worktrees` and `agent.handOff` for hosted agents,
+//! `agent.request.*` and `agent.rule.*` for what they ask), and what the
+//! agent host calls (`agent.host.*`).
 
 use std::sync::Arc;
 
@@ -36,6 +36,17 @@ struct NoParams {}
 #[serde(deny_unknown_fields)]
 struct IdParams {
     id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WindowParams {
+    /// Open on this agent's session, in its project.
+    #[serde(default)]
+    agent: Option<String>,
+    /// Or open this project's window on whatever it last showed.
+    #[serde(default)]
+    project: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -155,6 +166,12 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     registry.register("agent.forget", move |p: IdParams| {
         let s = s.clone();
         async move { s.forget_agent(&p.id).await }
+    });
+
+    let s = service.clone();
+    registry.register("agent.window.open", move |p: WindowParams| {
+        let s = s.clone();
+        async move { s.open_window(p.agent.as_deref(), p.project) }
     });
 
     let s = service.clone();

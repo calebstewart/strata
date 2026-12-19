@@ -1,0 +1,453 @@
+// One agent's conversation, newest at the bottom: prompts, replies, tool
+// calls folded to one line (click to see the input and output), requests
+// inline where they happened, interruptions and turn results.
+//
+// It follows the agent through strata-core's message stream
+// (docs/protocol.md, "Agent messages"): agent.messages.subscribe sends the
+// history, then each new item. The history comes again when this client
+// fell behind or the transcript was replaced, and is shown afresh then.
+// Switching agents unsubscribes from the old one; so does closing the window.
+//
+// New items never move keyboard focus. The view follows them only while it
+// is scrolled to the bottom, so reading further up is not interrupted.
+//
+// All text is plain text (Text.PlainText): replies are often markdown, and
+// tool output is whatever the tool printed.
+import QtQuick
+import ".."
+
+Item {
+    id: root
+
+    required property string agentId
+    // The agentRequests part's entries for this agent, by id (as a string).
+    required property var pending
+
+    // The agent was forgotten (agent.messages.ended).
+    property bool ended: false
+    property string error: ""
+    property int omitted: 0
+
+    // The items shown, by key, and what folds into them: tool results by
+    // toolUseId, request outcomes by request id. Rows hold only keys (a
+    // ListModel would turn nested objects into models of their own); `rev`
+    // is bumped when a map changes, for the bindings that read them.
+    property var items: ({})
+    property var results: ({})
+    property var outcomes: ({})
+    property var expanded: ({})
+    property var full: ({})
+    property int rev: 0
+    property string subscribed: ""
+
+    // Long sessions keep only the newest rows.
+    readonly property int maxRows: 1000
+
+    signal requestReleased
+
+    ListModel {
+        id: rows
+    }
+
+    function reset() {
+        rows.clear();
+        items = {};
+        results = {};
+        outcomes = {};
+        expanded = {};
+        full = {};
+        omitted = 0;
+        rev++;
+    }
+
+    // Subscribes to agentId's conversation (again, when `force`: a fresh
+    // history), and leaves the one shown before. Subscribing again to the
+    // same agent replaces the subscription; it is never unsubscribed first,
+    // since calls on one connection may run in either order.
+    function subscribe(force) {
+        if (subscribed === agentId && !force)
+            return;
+        if (subscribed && subscribed !== agentId)
+            StrataState.call("agent.messages.unsubscribe", { id: subscribed });
+        reset();
+        ended = false;
+        error = "";
+        subscribed = agentId;
+        if (!agentId)
+            return;
+        StrataState.call("agent.messages.subscribe", { id: agentId }, err => {
+            if (err && subscribed === agentId)
+                error = err.message;
+        });
+    }
+
+    onAgentIdChanged: subscribe()
+    Component.onCompleted: subscribe()
+    Component.onDestruction: {
+        if (subscribed)
+            StrataState.call("agent.messages.unsubscribe", { id: subscribed });
+    }
+
+    function add(item) {
+        if (!item || typeof item.kind !== "string")
+            return;
+        switch (item.kind) {
+        case "toolResult":
+            results[item.toolUseId] = item;
+            rev++;
+            return;
+        case "requestClosed":
+            outcomes[String(item.requestId)] = item.outcome;
+            rev++;
+            return;
+        case "prompt":
+        case "reply":
+        case "toolCall":
+        case "interrupted":
+        case "request":
+        case "result":
+            break;
+        default:
+            // A kind added later: skip it, as the protocol says.
+            return;
+        }
+        const key = String(item.id);
+        if (items[key] !== undefined)
+            return;
+        items[key] = item;
+        rows.append({ key: key, kind: item.kind });
+        while (rows.count > maxRows) {
+            delete items[rows.get(0).key];
+            rows.remove(0);
+            omitted++;
+        }
+    }
+
+    function follow(fn) {
+        const atEnd = list.atYEnd || rows.count === 0;
+        fn();
+        if (atEnd)
+            Qt.callLater(() => list.positionViewAtEnd());
+    }
+
+    Connections {
+        target: StrataState
+
+        function onEvent(method, params) {
+            if (!params || params.agent !== root.agentId || !root.agentId)
+                return;
+            if (method === "agent.messages.history") {
+                root.reset();
+                root.omitted = params.omitted ?? 0;
+                for (const item of params.items ?? [])
+                    root.add(item);
+                Qt.callLater(() => list.positionViewAtEnd());
+            } else if (method === "agent.message") {
+                root.follow(() => root.add(params.item));
+            } else if (method === "agent.messages.ended") {
+                root.ended = true;
+                root.subscribed = "";
+            }
+        }
+
+        // Reconnected (subscriptions went with the old connection), or
+        // resynced after lagging: subscribe again for a fresh history.
+        function onResynced() {
+            if (root.agentId && !root.ended)
+                root.subscribe(true);
+        }
+    }
+
+    function toggle(key) {
+        expanded[key] = !expanded[key];
+        rev++;
+    }
+
+    function fetchFull(toolUseId) {
+        StrataState.call("agent.messages.full", { id: agentId, toolUseId: toolUseId }, (err, result) => {
+            full[toolUseId] = err ? { error: err.message } : result;
+            rev++;
+        });
+    }
+
+    function pretty(value) {
+        if (value === undefined || value === null)
+            return "";
+        if (typeof value === "string")
+            return value;
+        try {
+            return JSON.stringify(value, null, 2);
+        } catch (e) {
+            return String(value);
+        }
+    }
+
+    function money(usd) {
+        return typeof usd === "number" ? "$" + usd.toFixed(2) : "";
+    }
+
+    ListView {
+        id: list
+
+        anchors.fill: parent
+        topMargin: Theme.spaceL
+        bottomMargin: Theme.spaceL
+        spacing: Theme.spaceM
+        clip: true
+        model: rows
+        boundsBehavior: Flickable.StopAtBounds
+        // Delegates are not recycled while near the view, so expanded tool
+        // calls and half-typed reasons survive scrolling a little.
+        cacheBuffer: Math.max(0, height * 2)
+
+        header: Text {
+            visible: root.omitted > 0 || root.error !== "" || root.ended
+            width: list.width
+            height: visible ? implicitHeight + Theme.spaceM : 0
+            leftPadding: Theme.spaceL + Theme.spaceXs
+            rightPadding: leftPadding
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: root.error !== "" ? root.error : root.ended ? "This agent was forgotten." : root.omitted + " earlier messages are not shown."
+            color: root.error !== "" ? Theme.error : Theme.text3
+            font: Theme.hint
+        }
+
+        delegate: Item {
+            id: row
+
+            required property string key
+            required property string kind
+
+            readonly property var item: root.items[key] ?? ({})
+            readonly property real inner: list.width - 2 * (Theme.spaceL + Theme.spaceXs)
+
+            width: list.width
+            height: loader.height
+
+            Loader {
+                id: loader
+
+                x: Theme.spaceL + Theme.spaceXs
+                width: row.inner
+                sourceComponent: ({
+                        prompt: promptRow,
+                        reply: replyRow,
+                        toolCall: toolRow,
+                        interrupted: noteRow,
+                        request: requestRow,
+                        result: noteRow
+                    })[row.kind] ?? null
+            }
+
+            // What you asked, on the right.
+            Component {
+                id: promptRow
+
+                Item {
+                    width: row.inner
+                    height: bubble.height
+
+                    Rectangle {
+                        id: bubble
+
+                        anchors.right: parent.right
+                        width: Math.min(promptText.implicitWidth, row.inner * 0.8 - 2 * Theme.spaceM) + 2 * Theme.spaceM
+                        height: promptText.implicitHeight + 2 * Theme.spaceS
+                        radius: Theme.radiusCard
+                        color: Theme.surfaceHigh
+
+                        Text {
+                            id: promptText
+
+                            x: Theme.spaceM
+                            y: Theme.spaceS
+                            width: Math.min(implicitWidth, row.inner * 0.8 - 2 * Theme.spaceM)
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                            text: (row.item.text ?? "") + (row.item.truncated ? " …" : "")
+                            color: Theme.foreground
+                            font: Theme.body
+                        }
+                    }
+                }
+            }
+
+            // The agent's text.
+            Component {
+                id: replyRow
+
+                Text {
+                    width: row.inner * 0.92
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: (row.item.text ?? "") + (row.item.truncated ? " …" : "")
+                    color: Theme.foreground
+                    font: Theme.body
+                    lineHeight: 1.15
+                }
+            }
+
+            // A tool call: one line, ✓ / ✗ / … for done, failed, running.
+            // Click to see its input and output.
+            Component {
+                id: toolRow
+
+                Column {
+                    id: tool
+
+                    readonly property var result: root.rev >= 0 ? root.results[row.item.toolUseId] ?? null : null
+                    readonly property bool open: root.rev >= 0 && !!root.expanded[row.key]
+                    readonly property var whole: root.rev >= 0 ? root.full[row.item.toolUseId] ?? null : null
+
+                    width: row.inner
+                    spacing: Theme.spaceXs
+
+                    // The line itself; a click folds or unfolds it. A
+                    // MouseArea never takes keyboard focus.
+                    Item {
+                        width: parent.width
+                        height: line.implicitHeight
+
+                        Row {
+                            id: line
+
+                            width: parent.width
+                            spacing: Theme.spaceS
+
+                            Text {
+                                id: mark
+
+                                textFormat: Text.PlainText
+                                text: !tool.result ? "…" : tool.result.isError ? "✗" : "✓"
+                                color: !tool.result ? Theme.accent : tool.result.isError ? Theme.error : Theme.ok
+                                font: Theme.hint
+                            }
+
+                            Text {
+                                width: parent.width - mark.width - parent.spacing
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                text: row.item.summary ?? row.item.tool ?? ""
+                                color: tool.open ? Theme.text2 : Theme.text3
+                                font: Theme.hint
+                            }
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.toggle(row.key)
+                        }
+                    }
+
+                    // Expanded: the input, then the output.
+                    Rectangle {
+                        visible: tool.open
+                        width: parent.width
+                        height: visible ? detail.implicitHeight + 2 * Theme.spaceS : 0
+                        radius: Theme.radiusRow
+                        color: Theme.surface
+
+                        Column {
+                            id: detail
+
+                            x: Theme.spaceM
+                            y: Theme.spaceS
+                            width: parent.width - 2 * Theme.spaceM
+                            spacing: Theme.spaceS
+
+                            Text {
+                                width: parent.width
+                                wrapMode: Text.WrapAnywhere
+                                textFormat: Text.PlainText
+                                text: root.pretty(tool.whole && !tool.whole.error ? tool.whole.input : row.item.input)
+                                color: Theme.text2
+                                font: Theme.hint
+                            }
+
+                            Text {
+                                visible: !!tool.result || !!(tool.whole && tool.whole.output !== undefined && tool.whole.output !== null)
+                                width: parent.width
+                                wrapMode: Text.WrapAnywhere
+                                textFormat: Text.PlainText
+                                text: tool.whole && !tool.whole.error && typeof tool.whole.output === "string" ? tool.whole.output : tool.result ? tool.result.output ?? "" : ""
+                                color: tool.result && tool.result.isError ? Theme.error : Theme.foreground
+                                font: Theme.hint
+                            }
+
+                            // Cut short for the stream: fetch it whole.
+                            Row {
+                                visible: !tool.whole && (row.item.truncated || (tool.result && tool.result.truncated))
+                                spacing: Theme.spaceS
+
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
+                                    text: "Cut short."
+                                    color: Theme.text3
+                                    font: Theme.hint
+                                }
+
+                                ChatButton {
+                                    label: "Show all"
+                                    onClicked: root.fetchFull(row.item.toolUseId)
+                                }
+                            }
+
+                            Text {
+                                visible: !!tool.whole && (!!tool.whole.error || tool.whole.truncated === true)
+                                width: parent.width
+                                wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
+                                text: tool.whole ? tool.whole.error ?? "Still cut short: too large to show whole." : ""
+                                color: Theme.text3
+                                font: Theme.hint
+                            }
+                        }
+                    }
+                }
+            }
+
+            // A permission request or question, answered here or elsewhere.
+            Component {
+                id: requestRow
+
+                RequestCard {
+                    width: row.inner
+                    request: row.item.request ?? ({})
+                    agentId: root.agentId
+                    pending: root.pending[String(row.item.request?.id)] !== undefined
+                    outcome: root.rev >= 0 ? root.outcomes[String(row.item.request?.id)] ?? "" : ""
+                    onReleased: root.requestReleased()
+                }
+            }
+
+            // Interruptions and turn results: one quiet line.
+            Component {
+                id: noteRow
+
+                Text {
+                    width: row.inner
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: {
+                        const it = row.item;
+                        if (row.kind === "interrupted")
+                            return "Interrupted.";
+                        if (it.isError)
+                            return "The turn failed" + (it.text ? ": " + it.text : ".");
+                        const bits = ["Turn done"];
+                        if (typeof it.numTurns === "number")
+                            bits.push(it.numTurns + (it.numTurns === 1 ? " step" : " steps"));
+                        if (typeof it.costUsd === "number")
+                            bits.push(root.money(it.costUsd) + " so far (estimate)");
+                        return bits.join(" · ");
+                    }
+                    color: row.item.isError ? Theme.error : Theme.text3
+                    font: Theme.hint
+                }
+            }
+        }
+    }
+}

@@ -164,6 +164,10 @@ No params. Returns `[Agent]`, as in the `agents` part.
 
 Params: `{"id": "claude-code:<session>"}`. Drops an agent whose end strata missed. A hosted agent's session is stopped first, if the host is attached (if not, the host stops it when it attaches). Its worktree stays (see `agent.discard`). Returns `null`; -32001 if there is no such agent.
 
+### `agent.window.open`
+
+Params: exactly one of `{"agent": id}` (that agent's session, in its project) or `{"project": int}` (a project's window, on whatever tab it last showed). Asks the shell to open the project's [agent window](agents.md#agent-window) and show it: strata-core only checks the names and announces it as the [`agent.window.open` event](#events); the shell opens the project, then the window, selects the agent's tab and focuses it. Returns `{"project": int, "agent": string | null}`, as announced. -32001 for an unknown agent or project, -32602 for an agent in no project. `strata agent show <id>` calls it.
+
 ### `agent.spend`
 
 Params: `{"since"?: "YYYY-MM-DD"}`, the first day to count (local time), by default this week's Monday. Returns what agents spent from then until now, as the [`spend` part](#parts) has it plus `agents`, each agent's share, most expensive first (`agent`, `name`, `project`, `projectName` as when it last spent, and the totals). -32602 for a `since` that is not a date. How spend is counted is in [agents.md](agents.md#spend).
@@ -474,6 +478,7 @@ One-off messages to every subscribed connection, whatever its part filter, as JS
 
 - **`notifications.toast`** `{"id", "app", "summary", "body", "bodyMarkup", "image", "appIcon", "time", "urgency", "source", "project", "projectName", "desktopEntry", "actions": [{"key", "label"}], "reply": {"placeholder", "label"} | null, "timeoutMs": int | null}`: show a toast (or update the one with this id in place). `body`, `bodyMarkup`, `image` and `appIcon` are as in the history entries, except that `image` may also be a `data:image/png;base64,` URL (from `image-data`); `time` is unix milliseconds. `timeoutMs` is informational (`null`: sticky); the daemon sends `notifications.closed` when it expires. `reply` is set when the sender offers an inline reply.
 - **`notifications.closed`** `{"id"}`: remove the toast (expired, dismissed, invoked, withdrawn by its sender, or the screen locked).
+- **`agent.window.open`** `{"project": int, "agent": string | null}`: open that project's agent window, on the agent's session if `agent` is set (see [`agent.window.open`](#agentwindowopen)). Only the shell acts on it.
 
 ## QML
 

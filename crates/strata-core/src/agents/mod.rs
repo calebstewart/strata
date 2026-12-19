@@ -561,6 +561,47 @@ impl AgentService {
         self.infos(&mut inner)
     }
 
+    /// Asks the UI to open a project's agent window (`agent.window.open`):
+    /// the project of `agent` (on that session), or `project`. Only
+    /// announces it, as the `agent.window.open` event; the shell does the
+    /// rest. Returns the project and agent it named.
+    pub fn open_window(
+        &self,
+        agent: Option<&str>,
+        project: Option<i64>,
+    ) -> Result<Value, RpcError> {
+        let mut inner = self.lock();
+        let (project, agent) = match (agent, project) {
+            (Some(id), None) => {
+                let Some(a) = inner.agents.get(id).cloned() else {
+                    return Err(RpcError::not_found(format!("no agent {id}")));
+                };
+                let info = self.info(&mut inner, &a);
+                let Some(project) = info.project_id else {
+                    return Err(RpcError::invalid_params(format!(
+                        "agent {id} is in no project"
+                    )));
+                };
+                (project, Some(id.to_owned()))
+            }
+            (None, Some(project)) => {
+                if !inner.projects.iter().any(|p| p.id == project) {
+                    return Err(RpcError::not_found(format!("no project {project}")));
+                }
+                (project, None)
+            }
+            _ => {
+                return Err(RpcError::invalid_params(
+                    "give exactly one of agent and project",
+                ))
+            }
+        };
+        drop(inner);
+        let params = serde_json::json!({"project": project, "agent": agent});
+        self.hub.emit("agent.window.open", params.clone());
+        Ok(params)
+    }
+
     /// Drops an agent by hand (one whose end strata missed).
     pub fn forget(&self, id: &str) -> Result<(), RpcError> {
         let mut inner = self.lock();

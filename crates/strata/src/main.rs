@@ -140,6 +140,9 @@ enum AgentCommand {
     /// terminal in its worktree running `claude --resume <session>`. strata
     /// watches it through hooks from then on, like any terminal agent.
     HandOff { id: String },
+    /// Open an agent's session in its project's agent window (the shell
+    /// switches to the project and selects the agent's tab).
+    Show { id: String },
     /// Run by an agent CLI's hooks: forwards the event JSON on stdin to
     /// strata-core. Never prints, never fails, gives up after a second:
     /// whatever happens to strata, the agent is not disturbed.
@@ -373,6 +376,9 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Agent(AgentCommand::Discard { id }) => {
             call(&mut client, "agent.discard", json!({ "id": id }))?;
+        }
+        Command::Agent(AgentCommand::Show { id }) => {
+            call(&mut client, "agent.window.open", json!({ "agent": id }))?;
         }
         Command::Agent(AgentCommand::HandOff { id }) => {
             let reply = call(&mut client, "agent.handOff", json!({ "id": id }))?;
@@ -732,6 +738,7 @@ mod tests {
         );
         assert!(Cli::try_parse_from(["strata", "agent", "answer", "3", "--reason", "no"]).is_err());
         assert!(Cli::try_parse_from(["strata", "agent", "rules"]).is_ok());
+        assert!(Cli::try_parse_from(["strata", "agent", "show", "claude-code:s1"]).is_ok());
         assert!(Cli::try_parse_from(["strata", "agent", "rules", "revoke", "2"]).is_ok());
         let cli =
             Cli::try_parse_from(["strata", "notifications", "focus", "notes", "--off"]).unwrap();

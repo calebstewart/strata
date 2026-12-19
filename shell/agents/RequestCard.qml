@@ -1,0 +1,382 @@
+// A permission request or a question, inline in the conversation where it
+// happened (docs/mockups/phase3/agent-window.png).
+//
+// While the request waits (it is in the agentRequests part) it offers the
+// answers: Allow, Always allow (only where strata-core says it can), Deny,
+// and Deny with a reason; a question offers its options. Once answered,
+// from here or anywhere else, it folds to one line with the outcome.
+//
+// A request whose input was cut short for display (`truncated`) says so,
+// and offers Allow and Always allow only after the full input has been
+// fetched (agent.messages.full) and shown: approving what you cannot see is
+// how a long command hides its tail. If the full input cannot be had, or is
+// itself too large to show, Allow stays withheld; Deny always works.
+//
+// Everything the agent wrote is plain text, never markup.
+import QtQuick
+import ".."
+
+Rectangle {
+    id: card
+
+    // The request as the message stream carries it (the agentRequests
+    // part's shape).
+    required property var request
+    required property string agentId
+    // It is still waiting for an answer.
+    required property bool pending
+    // How it ended, from its requestClosed item, or "".
+    property string outcome: ""
+
+    // The full input, once fetched: {input, truncated}; and why not, if not.
+    property var full: null
+    property string fullError: ""
+    property bool fetching: false
+    property string error: ""
+    property bool answering: false
+    property bool reasonOpen: false
+    // A question's chosen options: one array of labels per question.
+    property var choices: []
+
+    readonly property bool isQuestion: request.kind === "question"
+    readonly property var questions: request.questions ?? []
+    // What Allow would allow is on screen in full.
+    readonly property bool seenInFull: !request.truncated || (full !== null && !full.truncated)
+
+    // The reason field gave the keyboard back (sent or cancelled).
+    signal released
+
+    width: parent ? parent.width : 0
+    implicitHeight: pending ? body.implicitHeight + 2 * Theme.spaceM : line.implicitHeight
+    radius: pending ? Theme.radiusCard : 0
+    color: pending ? Qt.alpha(Theme.attention, 0.07) : "transparent"
+    border.width: pending ? Theme.hairline : 0
+    border.color: Theme.attention
+
+    function answer(params) {
+        if (answering)
+            return;
+        answering = true;
+        error = "";
+        StrataState.call("agent.request.answer", Object.assign({ id: request.id }, params), (err, result) => {
+            answering = false;
+            if (err)
+                error = err.message;
+            else if (result && !result.answered)
+                error = "Already answered elsewhere.";
+        });
+    }
+
+    function fetchFull() {
+        fetching = true;
+        fullError = "";
+        StrataState.call("agent.messages.full", { id: agentId, toolUseId: request.toolUseId }, (err, result) => {
+            fetching = false;
+            if (err)
+                fullError = err.code === -32001 ? "The full input is not in the transcript yet; try again in a moment." : err.message;
+            else
+                full = result;
+        });
+    }
+
+    function sendReason() {
+        const reason = reasonInput.text.trim();
+        answer(reason ? { decision: "deny", reason: reason } : { decision: "deny" });
+        reasonOpen = false;
+        reasonInput.text = "";
+        released();
+    }
+
+    function choose(q, label) {
+        const next = choices.slice();
+        const now = next[q] ?? [];
+        if (questions[q].multiSelect)
+            next[q] = now.indexOf(label) >= 0 ? now.filter(l => l !== label) : now.concat([label]);
+        else
+            next[q] = [label];
+        choices = next;
+        // One question, one answer: no need for a separate send.
+        if (questions.length === 1 && !questions[0].multiSelect)
+            sendChoices();
+    }
+
+    readonly property bool allChosen: questions.length > 0 && questions.every((_, i) => (choices[i] ?? []).length > 0)
+
+    function sendChoices() {
+        answer({ answers: questions.map((_, i) => (choices[i] ?? []).join(", ")) });
+    }
+
+    function pretty(input) {
+        if (input === undefined || input === null)
+            return "";
+        try {
+            return JSON.stringify(input, null, 2);
+        } catch (e) {
+            return String(input);
+        }
+    }
+
+    // What the request acts on, in one block: the command, path or URL,
+    // else the input as JSON.
+    function shown() {
+        if (full)
+            return request.tool === "Bash" && typeof full.input?.command === "string" ? full.input.command : pretty(full.input);
+        return request.target ?? pretty(request.input);
+    }
+
+    readonly property string outcomeText: ({
+            allowed: "allowed",
+            denied: "denied",
+            answered: "answered",
+            withdrawn: "withdrawn",
+            dropped: "dropped"
+        })[outcome] ?? "answered"
+
+    // Answered: one line.
+    Text {
+        id: line
+
+        visible: !card.pending
+        width: parent.width
+        elide: Text.ElideRight
+        textFormat: Text.PlainText
+        text: (card.isQuestion ? "Question: " : "Permission: ") + (card.request.summary ?? card.request.tool) + " · " + card.outcomeText
+        color: Theme.text3
+        font: Theme.hint
+    }
+
+    Column {
+        id: body
+
+        visible: card.pending
+        x: Theme.spaceM + Theme.spaceXs
+        y: Theme.spaceM
+        width: parent.width - 2 * x
+        spacing: Theme.spaceS
+
+        Text {
+            width: parent.width
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: (card.isQuestion ? "Question" : "Permission: " + card.request.tool) + (card.request.subagent ? " (from a helper agent)" : "")
+            color: Theme.attention
+            font: Theme.withFont(Theme.label, { weight: Font.DemiBold })
+        }
+
+        // What the SDK says about it: "Claude wants to ...", a blocked
+        // path, why a hook asked.
+        Repeater {
+            model: card.isQuestion ? [] : [card.request.title, card.request.description, card.request.blockedPath ? "Outside the allowed directories: " + card.request.blockedPath : null, card.request.decisionReason].filter(s => s)
+
+            Text {
+                required property var modelData
+
+                width: body.width
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: modelData
+                color: Theme.text2
+                font: Theme.label
+            }
+        }
+
+        // The command or input. Long input scrolls inside the card rather
+        // than pushing the buttons out of reach.
+        Flickable {
+            visible: !card.isQuestion
+            width: parent.width
+            height: Math.min(what.implicitHeight, Theme.rowHeight * 8)
+            contentHeight: what.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+
+            Text {
+                id: what
+
+                width: parent.width
+                wrapMode: Text.WrapAnywhere
+                textFormat: Text.PlainText
+                text: card.shown()
+                color: Theme.foreground
+                font: Theme.hint
+            }
+        }
+
+        // Cut short for display: say so, and offer the whole of it.
+        Row {
+            visible: !card.isQuestion && card.request.truncated === true
+            width: parent.width
+            spacing: Theme.spaceS
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - (fetchButton.visible ? fetchButton.width + parent.spacing : 0)
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: card.full === null ? "The input above was cut short; the tool runs with all of it. See it in full before allowing." + (card.fullError ? " " + card.fullError : "") : card.full.truncated ? "Too large to show in full here, so Allow is not offered. Deny, or hand the session off to a terminal." : "Showing the full input."
+                color: card.full !== null && !card.full.truncated ? Theme.text3 : Theme.warn
+                font: Theme.label
+            }
+
+            ChatButton {
+                id: fetchButton
+
+                visible: card.full === null
+                anchors.verticalCenter: parent.verticalCenter
+                label: card.fetching ? "Fetching…" : "Show full input"
+                available: !card.fetching
+                onClicked: card.fetchFull()
+            }
+        }
+
+        // A question: each one with its options.
+        Repeater {
+            model: card.questions
+
+            Column {
+                id: question
+
+                required property var modelData
+                required property int index
+
+                width: body.width
+                spacing: Theme.spaceXs
+
+                Text {
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: (question.modelData.header ? question.modelData.header + ": " : "") + (question.modelData.question ?? "") + (question.modelData.multiSelect ? " (pick any)" : "")
+                    color: Theme.foreground
+                    font: Theme.body
+                }
+
+                Flow {
+                    width: parent.width
+                    spacing: Theme.spaceS
+
+                    Repeater {
+                        model: question.modelData.options ?? []
+
+                        ChatButton {
+                            required property var modelData
+
+                            label: modelData.label ?? ""
+                            primary: (card.choices[question.index] ?? []).indexOf(modelData.label) >= 0
+                            available: !card.answering
+                            onClicked: card.choose(question.index, modelData.label)
+                        }
+                    }
+                }
+            }
+        }
+
+        Text {
+            visible: card.isQuestion && card.questions.length === 1
+            width: parent.width
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: "Or type an answer in the reply box."
+            color: Theme.text3
+            font: Theme.hint
+        }
+
+        Flow {
+            width: parent.width
+            spacing: Theme.spaceS
+
+            ChatButton {
+                visible: !card.isQuestion
+                label: "Allow"
+                primary: true
+                available: card.seenInFull && !card.answering
+                onClicked: card.answer({ decision: "allow" })
+            }
+            ChatButton {
+                visible: !card.isQuestion && card.request.canAlwaysAllow === true
+                label: "Always allow"
+                available: card.seenInFull && !card.answering
+                onClicked: card.answer({ decision: "allowAlways" })
+            }
+            ChatButton {
+                visible: card.isQuestion && (card.questions.length > 1 || card.questions.some(q => q.multiSelect))
+                label: "Send answers"
+                primary: true
+                available: card.allChosen && !card.answering
+                onClicked: card.sendChoices()
+            }
+            ChatButton {
+                label: card.isQuestion ? "Dismiss" : "Deny"
+                available: !card.answering
+                onClicked: card.answer({ decision: "deny" })
+            }
+            ChatButton {
+                visible: !card.isQuestion
+                label: "Deny and say why…"
+                available: !card.answering
+                onClicked: {
+                    card.reasonOpen = true;
+                    // The user asked for this field: it takes the keyboard.
+                    reasonInput.forceActiveFocus();
+                }
+            }
+        }
+
+        // Deny with a reason: the agent reads it.
+        Rectangle {
+            visible: card.reasonOpen
+            width: parent.width
+            height: Theme.controlHeight
+            radius: Theme.radiusRow
+            color: "transparent"
+            border.width: Theme.hairline
+            border.color: reasonInput.activeFocus ? Theme.attention : Theme.surfaceHigh
+
+            TextInput {
+                id: reasonInput
+
+                anchors.fill: parent
+                anchors.leftMargin: Theme.spaceM
+                anchors.rightMargin: Theme.spaceM
+                verticalAlignment: TextInput.AlignVCenter
+                color: Theme.foreground
+                selectionColor: Theme.accent
+                selectedTextColor: Theme.background
+                font: Theme.body
+                clip: true
+
+                Keys.onPressed: event => {
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        card.sendReason();
+                    } else if (event.key === Qt.Key_Escape) {
+                        card.reasonOpen = false;
+                        reasonInput.text = "";
+                        card.released();
+                    } else {
+                        return;
+                    }
+                    event.accepted = true;
+                }
+
+                Text {
+                    visible: !reasonInput.text
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: "Why not? The agent reads this. Enter denies, Esc cancels."
+                    color: Theme.text3
+                    font: Theme.body
+                }
+            }
+        }
+
+        Text {
+            visible: card.error !== ""
+            width: parent.width
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: card.error
+            color: Theme.error
+            font: Theme.label
+        }
+    }
+}

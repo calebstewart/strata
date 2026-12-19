@@ -87,6 +87,7 @@ strata ships a complete keymap built around projects and the scrolling layout, s
 | hold `Mod` | `overlay` | Status overlay (a shade with tabs) |
 | `Mod+C` / `Mod+R` | `comms` / `research` | Toggle the comms / research space; `Esc` closes it |
 | `Mod+F` | `focus-mode` | Focus mode for the current project |
+| `Mod+Shift+A` | `agent-window` | The focused project's agent window: open, focus, or close it |
 | `Mod+H` / `Mod+L` | `focus-left` / `focus-right` | Focus the column to the left / right |
 | `Mod+J` / `Mod+K` | `focus-down` / `focus-up` | Focus the window below / above, within a column |
 | `Mod+Shift+H` / `Mod+Shift+L` | `move-column-left` / `-right` | Move the column left / right |
@@ -135,9 +136,10 @@ strata agent discard <id>          # stop a hosted agent, remove its worktree an
 strata agent requests              # what hosted agents wait on
 strata agent answer 12 allow       # or always, deny [--reason ...]; --text for a question
 strata agent rules                 # "always allow" rules; strata agent rules revoke <id>
+strata agent show <id>             # open an agent's session in its project's agent window
 ```
 
-Phase 3 adds agents strata runs itself. `programs.strata.agents.host.enable` (on with `programs.claude-code`) runs `strata-sidecar.service`, which runs them through the Agent SDK with your existing Claude Code login. Each works in a git worktree of its own, `<repo>-wt/<name>` on a new branch, never in your checkout. For now they are started over the socket (`strata call agent.spawn '{"cwd": "/abs/repo", "prompt": "..."}'`) and show in the overlay like any other agent. Their permission requests and questions wait in strata until answered (nothing is allowed automatically); the agent window and inbox come later in phase 3 ([`docs/agents.md`](docs/agents.md#hosted-agents)).
+Phase 3 adds agents strata runs itself. `programs.strata.agents.host.enable` (on with `programs.claude-code`) runs `strata-sidecar.service`, which runs them through the Agent SDK with your existing Claude Code login. Each works in a git worktree of its own, `<repo>-wt/<name>` on a new branch, never in your checkout. You start and talk to them in each project's agent window (`Mod+Shift+A`): tabs for its sessions, the conversation, permission requests answered inline, and a reply box (Enter sends, Esc interrupts). Closing the window never stops an agent. Their permission requests and questions wait in strata until answered (nothing is allowed automatically); the inbox comes later in phase 3 ([`docs/agents.md`](docs/agents.md#hosted-agents)).
 
 ## Development
 
