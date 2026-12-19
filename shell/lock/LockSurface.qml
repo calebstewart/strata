@@ -1,9 +1,17 @@
-// One screen's lock surface: clock, password field, status line, and the
-// counts-only footer.
+// One screen's lock surface (docs/mockups/phase2/lock.html): left-aligned on
+// a palette gradient. The clock and date top-left, the password field with
+// its hint line in the middle, and a footer with count pills on the left and
+// battery and network on the right.
 //
 // The root must always instantiate (see shell.qml), so it holds no logic of
-// its own. Each screen has its own surface but they share Auth, so typing
-// lands in the same buffer whichever screen has keyboard focus.
+// its own, and the parts that import optional modules (QtQuick.Shapes,
+// Networking, UPower) are Loaders: if one failed to load, the surface would
+// still come up without it. Each screen has its own surface but they share
+// Auth, so typing lands in the same buffer whichever screen has keyboard
+// focus.
+//
+// Nothing animates except the cursor, and nothing moves: the hint line's
+// space is always reserved, whatever it says.
 import Quickshell
 import Quickshell.Wayland
 import QtQuick
@@ -17,10 +25,23 @@ WlSessionLockSurface {
 
     color: Theme.background
 
+    Loader {
+        anchors.fill: parent
+        source: "Background.qml"
+    }
+
     Item {
         id: content
 
+        // Auth keeps messageIsError after typing clears the message; the
+        // error colour goes with the message.
+        readonly property bool showingError: surface.auth.messageIsError && surface.auth.message.length > 0
+
         anchors.fill: parent
+        anchors.leftMargin: parent.width * 0.08
+        anchors.rightMargin: parent.width * 0.08
+        anchors.topMargin: parent.height * 0.07
+        anchors.bottomMargin: parent.height * 0.07
         focus: true
         // The counts are fetched only while a lock surface exists.
         Component.onCompleted: Counts.surfaces += 1
@@ -37,103 +58,187 @@ WlSessionLockSurface {
         }
 
         Column {
-            anchors.centerIn: parent
-            spacing: Theme.spaceL
+            id: time
+
+            anchors.top: parent.top
+            anchors.left: parent.left
+            spacing: Theme.spaceXs
 
             Text {
-                anchors.horizontalCenter: parent.horizontalCenter
                 text: Qt.formatTime(clock.date, Theme.clockFormat)
                 color: Theme.foreground
-                font: Theme.display
+                font: Theme.lockClock
             }
 
             Text {
-                anchors.horizontalCenter: parent.horizontalCenter
                 text: Qt.formatDate(clock.date, Theme.dateFormat)
                 color: Theme.text2
                 font: Theme.withFont(Theme.title, { weight: Font.Normal })
             }
+        }
 
-            Item {
-                width: 1
-                height: Theme.spaceXl
-            }
+        // Centred in the space between the date and the footer.
+        Column {
+            id: authentication
 
-            // The password field: a dot per character typed, nothing else.
+            readonly property real above: time.y + time.height
+            readonly property real below: footer.y
+
+            x: 0
+            y: Math.round(above + (below - above - height) / 2)
+            width: parent.width * 0.46
+            spacing: Theme.spaceS
+
+            // The password field: a dot per character typed, and the cursor.
             Rectangle {
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: 10 * Theme.spaceXxl
+                width: parent.width
                 height: Theme.controlHeight
-                color: Theme.surface
+                radius: Theme.radiusCard
+                color: Qt.alpha(Theme.surfaceHigh, Theme.glassOpacity)
                 border.width: Theme.hairline
-                border.color: surface.auth.messageIsError ? Theme.error : (surface.auth.checking ? Theme.accent : Theme.surfaceHigh)
+                border.color: content.showingError ? Theme.error : (surface.auth.checking ? Theme.accent : Theme.glassBorder)
 
-                Text {
-                    anchors.centerIn: parent
-                    width: parent.width - 2 * Theme.spaceM
-                    horizontalAlignment: Text.AlignHCenter
-                    elide: Text.ElideLeft
-                    text: {
-                        if (surface.auth.checking)
-                            return "Checking…";
-                        if (surface.auth.buffer.length > 0)
-                            return "•".repeat(surface.auth.buffer.length);
-                        return LockConfig.fingerprint && !surface.auth.fingerprintBlocked ? "Password or fingerprint" : "Password";
+                Item {
+                    anchors.fill: parent
+                    anchors.leftMargin: Theme.spaceL
+                    anchors.rightMargin: Theme.spaceL
+                    clip: true
+
+                    // Pinned left until the dots fill the field, then right,
+                    // so the newest dots and the cursor stay in view.
+                    Row {
+                        x: Math.min(0, parent.width - width)
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Theme.spaceS
+
+                        Repeater {
+                            model: surface.auth.buffer.length
+
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: Theme.dotSize
+                                height: Theme.dotSize
+                                radius: Theme.radiusPill
+                                color: Theme.foreground
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 2 * Theme.hairline
+                            height: Theme.spaceL
+                            color: Theme.accent
+                            // Hidden, not removed, while checking: nothing moves.
+                            opacity: !surface.auth.checking && blink.shown ? 1 : 0
+                        }
                     }
-                    color: surface.auth.buffer.length > 0 || surface.auth.checking ? Theme.foreground : Theme.text3
-                    font: Theme.withFont(Theme.title, { weight: Font.Normal })
                 }
             }
 
-            // Why the fingerprint is not being read. Its own line, so an
-            // error ("Wrong password") does not hide it.
+            // One line, its height reserved even when empty. Lower case
+            // throughout, PAM's own messages included, as in the mockup.
             Text {
-                anchors.horizontalCenter: parent.horizontalCenter
-                visible: surface.auth.fingerprintBlocked
-                text: "Password required to unlock the keyring"
-                color: Theme.text3
-                font: Theme.body
-            }
+                width: content.width
+                height: hintMetrics.height
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                maximumLineCount: 1
+                text: {
+                    const auth = surface.auth;
+                    if (auth.checking)
+                        return "checking…";
+                    // Why the fingerprint is not being read stays on screen
+                    // beside an error, so a finger tried after a typo is
+                    // explained.
+                    const keyring = "password required to unlock the keyring";
+                    if (auth.message.length > 0)
+                        return auth.fingerprintBlocked ? auth.message + " · " + keyring : auth.message;
+                    if (auth.fingerprintBlocked)
+                        return keyring;
+                    return auth.fingerprintAllowed ? "touch the fingerprint reader, or type your password" : "type your password";
+                }
+                color: content.showingError ? Theme.error : Theme.text3
+                font: hintMetrics.font
 
-            Text {
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: 15 * Theme.spaceXxl
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.Wrap
-                text: surface.auth.message
-                color: surface.auth.messageIsError ? Theme.error : Theme.text3
-                font: Theme.body
+                FontMetrics {
+                    id: hintMetrics
+
+                    font: Theme.withFont(Theme.hint, { capitalization: Font.AllLowercase })
+                }
             }
         }
 
-        // Counts only, never content, and nothing at all until something
-        // provides them (Counts.qml).
-        Row {
+        // The cursor blinks at the platform's rate (a hard on and off, not a
+        // fade), and shows solid again at each key, as a text field's does.
+        Timer {
+            id: blink
+
+            property bool shown: true
+
+            function hold(): void {
+                shown = true;
+                if (running)
+                    restart();
+            }
+
+            interval: Qt.styleHints.cursorFlashTime / 2
+            repeat: true
+            running: Qt.styleHints.cursorFlashTime > 0
+            onTriggered: shown = !shown
+        }
+
+        Connections {
+            target: surface.auth
+
+            function onBufferChanged(): void {
+                blink.hold();
+            }
+        }
+
+        Item {
+            id: footer
+
+            anchors.left: parent.left
+            anchors.right: parent.right
             anchors.bottom: parent.bottom
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottomMargin: Theme.spaceXl
-            spacing: Theme.spaceXl
-            visible: Counts.available
+            // Fixed, so the field above stays put as pills come and go.
+            height: Theme.spaceXxl
 
-            Text {
-                visible: Counts.agentsRunning > 0
-                text: Counts.agentsRunning + (Counts.agentsRunning === 1 ? " agent running" : " agents running")
-                color: Theme.text3
-                font: Theme.body
+            // Counts only, never content, and nothing at all until
+            // something provides them (Counts.qml).
+            Row {
+                id: pills
+
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Theme.spaceS
+                visible: Counts.available
+
+                CountPill {
+                    count: Counts.agentsRunning
+                    label: count === 1 ? "agent running" : "agents running"
+                    dot: Theme.accent
+                }
+
+                CountPill {
+                    count: Counts.agentsWaiting
+                    label: "waiting"
+                    dot: Theme.attention
+                }
+
+                CountPill {
+                    count: Counts.unreadNotifications
+                    label: count === 1 ? "notification" : "notifications"
+                    dot: Theme.notify
+                }
             }
 
-            Text {
-                visible: Counts.agentsWaiting > 0
-                text: Counts.agentsWaiting + (Counts.agentsWaiting === 1 ? " agent waiting" : " agents waiting")
-                color: Theme.attention
-                font: Theme.body
-            }
+            Loader {
+                id: status
 
-            Text {
-                visible: Counts.unreadNotifications > 0
-                text: Counts.unreadNotifications + (Counts.unreadNotifications === 1 ? " unread notification" : " unread notifications")
-                color: Theme.notify
-                font: Theme.body
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                source: "SystemStatus.qml"
             }
         }
     }
