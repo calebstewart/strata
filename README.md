@@ -10,10 +10,10 @@ Strata organizes everything into **projects**. A project is a git repo together 
 
 One design system drives the shell, the lock screen, Hyprland's blur and Alacritty. It comes from the base16 palette (`programs.strata.palette`) and a shared set of type, spacing, radius and motion tokens (`nix/theme.nix`).
 
-- **Fonts.** `programs.strata.fonts.sans` and `fonts.mono` (each a `family` and a `package`) set the UI and monospace fonts.
+- **Fonts.** `programs.strata.fonts.sans` and `fonts.mono` (each a `family` and a `package`) set the UI and monospace fonts. They default to Inter and JetBrains Mono, installed with the home configuration (a `package` of `null` installs nothing).
 - **Glass and motion.** The overlay, palette and toasts are translucent panels with a shadow, blurred by Hyprland layer rules. They fade or slide in and out with shared durations.
-- **Alacritty.** The palette's colours and the mono font are written to `programs.alacritty.settings` when `programs.strata.enable` is true **and** `programs.alacritty.enable` is true (strata does not enable Alacritty itself). Your own `colors.*` or `font.*` settings win.
-- **Project colours.** Each open project gets the next free colour from hues no signal uses, kept across restarts. The colour is freed when the project closes, and a reopened project takes the lowest free one. Cyan (unread), mauve (an agent needs you) and the battery colours are never used for projects.
+- **Alacritty.** The palette's colours and the mono font are written to `programs.alacritty.settings` as defaults when `programs.strata.enable` is true. They only take effect when `programs.alacritty.enable` is true, because strata does not enable Alacritty itself. Your own `colors.*` or `font.*` settings win.
+- **Project colours.** Each open project gets the next free colour from hues no signal uses (blue, peach, green, flamingo, lavender, then paler and deeper variants of them), kept across restarts. The colour is freed when the project closes, and a reopened project takes the lowest free one. Cyan (unread), mauve (an agent needs you) and the battery colours are never used for projects.
 
 ## Target
 
@@ -54,7 +54,7 @@ Hold `Mod` (the `overlay` bind) and a shade pulls down from the status line, on 
 
 ### Toasts
 
-Notifications appear as rounded glass cards over the focused window and never push the layout. Each has an icon (the notification's image, the app's icon, or a tinted glyph), a one-line body and a hint line. Agent toasts have a mauve border and critical toasts a red one, and critical toasts stay until dismissed. Hovering pauses the timeout. At most three show at once, with "+N more" under them. Bodies may use a small safe subset of markup (`<b>`, `<i>`, `<u>`, links), sanitised by `strata-core`.
+Notifications appear as rounded glass cards over the focused window and never push the layout. Each has an icon (the notification's image, the app's icon, or a tinted glyph), a one-line body and a hint line. Agent toasts have a mauve border and critical toasts a red one, and critical toasts stay until dismissed. Hovering pauses the timeout. At most three show at once, with "+N more" under them. Bodies may use a small safe subset of markup (`<b>`, `<i>`, `<u>` and `http`, `https` or `mailto` links), sanitised by `strata-core`. A mailto link keeps only the address, not its query.
 
 ### Lock screen
 
