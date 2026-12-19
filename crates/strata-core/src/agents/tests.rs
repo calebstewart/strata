@@ -1998,3 +1998,323 @@ async fn a_hand_off_waits_for_the_spawn() {
     service.hand_off(&spawned.agent).await.unwrap();
     assert_eq!(opened.opened().len(), 1);
 }
+
+// ---- Message stream (`messages`) ----
+
+/// A client of `agent.messages.*` on a connection of its own: what it is
+/// sent.
+struct Client {
+    peer: Arc<crate::rpc::Peer>,
+    rx: tokio::sync::mpsc::Receiver<String>,
+}
+
+impl Client {
+    fn new() -> Self {
+        let (tx, rx) = tokio::sync::mpsc::channel(1024);
+        Self {
+            peer: Arc::new(crate::rpc::Peer::new(tx)),
+            rx,
+        }
+    }
+
+    /// The next notification: its method and params.
+    async fn next(&mut self) -> (String, Value) {
+        let line = tokio::time::timeout(Duration::from_secs(5), self.rx.recv())
+            .await
+            .expect("timed out")
+            .expect("connection closed");
+        let message: Value = serde_json::from_str(&line).unwrap();
+        (
+            message["method"].as_str().unwrap().to_owned(),
+            message["params"].clone(),
+        )
+    }
+
+    /// The next `agent.message`'s item.
+    async fn item(&mut self) -> Value {
+        let (method, params) = self.next().await;
+        assert_eq!(method, "agent.message", "{params}");
+        params["item"].clone()
+    }
+
+    /// Nothing comes for a few polls.
+    async fn quiet(&mut self) {
+        let waited = tokio::time::timeout(messages::POLL * 3, self.rx.recv()).await;
+        assert!(waited.is_err(), "unexpected {:?}", waited.unwrap());
+    }
+}
+
+fn append(path: &Path, lines: &[Value]) {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    for line in lines {
+        writeln!(file, "{line}").unwrap();
+    }
+}
+
+fn said(uuid: &str, text: &str) -> Value {
+    json!({"type": "assistant", "uuid": uuid, "message": {"content": [{"type": "text", "text": text}]}})
+}
+
+fn asked(uuid: &str, text: &str) -> Value {
+    json!({"type": "user", "uuid": uuid, "message": {"content": text}})
+}
+
+fn ids(items: &Value) -> Vec<String> {
+    items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_client_catches_up_then_follows() {
+    let f = Fixture::new();
+    let service = f.service();
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("s1.jsonl");
+    append(&transcript, &[asked("p1", "fix it"), said("a1", "On it.")]);
+    let path = transcript.to_str().unwrap();
+    service
+        .ingest(
+            "claude-code",
+            &hook("SessionStart", json!({"transcript_path": path})),
+            None,
+            1,
+        )
+        .unwrap();
+    let id = "claude-code:s1".to_owned();
+
+    let err = service
+        .subscribe_messages("claude-code:nobody".into(), 10, Client::new().peer)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+
+    let mut one = Client::new();
+    service
+        .subscribe_messages(id.clone(), 200, one.peer.clone())
+        .await
+        .unwrap();
+    let (method, history) = one.next().await;
+    assert_eq!(method, "agent.messages.history");
+    assert_eq!(history["agent"], id);
+    assert_eq!(ids(&history["items"]), ["p1:0", "a1:0"]);
+    assert_eq!(history["omitted"], 0);
+
+    // New lines arrive as they are written; half a line waits for the rest.
+    append(&transcript, &[said("a2", "Done.")]);
+    assert_eq!(one.item().await["text"], "Done.");
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&transcript)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, b"{\"type\":\"user\",\"uuid\":\"p2\","))
+        .unwrap();
+    one.quiet().await;
+
+    // A second client starts where the file is; both follow.
+    let mut two = Client::new();
+    service
+        .subscribe_messages(id.clone(), 2, two.peer.clone())
+        .await
+        .unwrap();
+    let (_, history) = two.next().await;
+    assert_eq!(ids(&history["items"]), ["a1:0", "a2:0"]);
+    assert_eq!(history["omitted"], 1);
+    append(
+        &transcript,
+        &[json!("ignored"), said("a3", "\u{1b}[1mBold\u{1b}[0m claim")],
+    );
+    // (The half line and the string make one broken line.)
+    assert_eq!(one.item().await["text"], "Bold claim");
+    assert_eq!(two.item().await["id"], "a3:0");
+
+    // Unsubscribed, nothing more; forgotten, the others hear so.
+    service.unsubscribe_messages(&id, &one.peer);
+    append(&transcript, &[said("a4", "More.")]);
+    assert_eq!(two.item().await["id"], "a4:0");
+    one.quiet().await;
+    service.forget(&id).unwrap();
+    assert_eq!(
+        two.next().await,
+        ("agent.messages.ended".into(), json!({"agent": id}))
+    );
+}
+
+#[tokio::test]
+async fn a_hosted_conversation_survives_a_restart() {
+    let f = Fixture::new();
+    let config = tempfile::tempdir().unwrap();
+    let service = f.service();
+    service
+        .messages
+        .use_config_dirs(vec![config.path().to_owned()]);
+    let (_dir, cwd) = scratch_repo();
+    let (host, _, _) = attach(&service, vec![]);
+    let spawned = spawn_in(&service, &cwd).await;
+    let id = spawned.agent.clone();
+
+    // No transcript yet: an empty history, then everything as it comes.
+    let mut client = Client::new();
+    service
+        .subscribe_messages(id.clone(), 200, client.peer.clone())
+        .await
+        .unwrap();
+    let (_, history) = client.next().await;
+    assert_eq!(history["items"], json!([]));
+    let folder: String = spawned
+        .worktree
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let projects = config.path().join("projects").join(folder);
+    std::fs::create_dir_all(&projects).unwrap();
+    let transcript = projects.join(format!("{}.jsonl", spawned.session));
+    let call = json!({"type": "assistant", "uuid": "a1", "message": {"content": [
+        {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "rm -r target"}}]}});
+    append(&transcript, &[asked("p1", "go"), call]);
+    assert_eq!(client.item().await["kind"], "prompt");
+    assert_eq!(client.item().await["kind"], "toolCall");
+
+    // What the agent asks, and its answer, in order with the rest.
+    let mut cut = bash("toolu_1", "rm -r target");
+    cut.truncated = true;
+    let asked_id = service
+        .host_request(&spawned.session, &cut, 5)
+        .unwrap()
+        .id
+        .unwrap();
+    let item = client.item().await;
+    assert_eq!(
+        (
+            &item["kind"],
+            &item["request"]["id"],
+            &item["request"]["truncated"]
+        ),
+        (&json!("request"), &json!(asked_id), &json!(true))
+    );
+    assert_eq!(item["request"]["toolUseId"], "toolu_1");
+    assert_eq!(requests_part(&f)[0]["truncated"], true);
+    service
+        .answer_request(answer(asked_id, json!({"decision": "allow"})))
+        .await
+        .unwrap();
+    let item = client.item().await;
+    assert_eq!(
+        (&item["kind"], &item["requestId"], &item["outcome"]),
+        (&json!("requestClosed"), &json!(asked_id), &json!("allowed"))
+    );
+    let _ = host.calls();
+
+    // The turn's result, from the host.
+    let result = json!({"type": "result", "subtype": "success", "is_error": false, "result": "Gone.",
+        "total_cost_usd": 0.5, "uuid": "r1", "usage": {"input_tokens": 3, "output_tokens": 4}});
+    service
+        .host_message_cut(&spawned.session, &result, true, 6)
+        .unwrap();
+    let item = client.item().await;
+    assert_eq!(
+        (&item["kind"], &item["costUsd"], &item["truncated"]),
+        (&json!("result"), &json!(0.5), &json!(true))
+    );
+
+    // A question still waiting when strata-core restarts.
+    let question = request(
+        "toolu_2",
+        "AskUserQuestion",
+        json!({"questions": [{"question": "Which \u{202E}one?"}]}),
+    );
+    service
+        .host_request(&spawned.session, &question, 7)
+        .unwrap();
+    assert_eq!(client.item().await["request"]["summary"], "Which one?");
+
+    drop(service);
+    let service = f.service();
+    service
+        .messages
+        .use_config_dirs(vec![config.path().to_owned()]);
+    append(&transcript, &[said("a2", "Written while away.")]);
+    let mut after = Client::new();
+    service
+        .subscribe_messages(id.clone(), 200, after.peer.clone())
+        .await
+        .unwrap();
+    let (_, history) = after.next().await;
+    // The transcript, then what still waits; results are not in transcripts.
+    assert_eq!(
+        ids(&history["items"]),
+        ["p1:0", "a1:0", "a2:0", &format!("request:{}", asked_id + 1)]
+    );
+    append(&transcript, &[said("a3", "And after.")]);
+    assert_eq!(after.item().await["id"], "a3:0");
+
+    // A tool call in full, from the transcript.
+    let full = service.full_tool_call(&id, "toolu_1").await.unwrap();
+    assert_eq!(full.input, json!({"command": "rm -r target"}));
+    let err = service.full_tool_call(&id, "toolu_9").await.unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn message_methods() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    service
+        .ingest("claude-code", &hook("SessionStart", json!({})), None, 1)
+        .unwrap();
+    let err = registry
+        .call(
+            "agent.messages.subscribe",
+            json!({"id": "claude-code:s1", "limit": 5000}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    // No connection to send to.
+    let err = registry
+        .call("agent.messages.subscribe", json!({"id": "claude-code:s1"}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    let mut client = Client::new();
+    let reply = registry
+        .call_from(
+            "agent.messages.subscribe",
+            json!({"id": "claude-code:s1"}),
+            client.peer.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply, Value::Null);
+    // The hook's transcript does not exist: an empty history.
+    let (_, history) = client.next().await;
+    assert_eq!(history["items"], json!([]));
+    assert_eq!(
+        registry
+            .call_from(
+                "agent.messages.unsubscribe",
+                json!({"id": "claude-code:s1"}),
+                client.peer.clone()
+            )
+            .await
+            .unwrap(),
+        Value::Null
+    );
+    let err = registry
+        .call(
+            "agent.messages.full",
+            json!({"id": "claude-code:s1", "toolUseId": "t"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+}

@@ -34,7 +34,7 @@ Response (daemon → client), exactly one of `result` and `error`:
 {"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": "no project foo"}}
 ```
 
-Notification (daemon → client, only on a subscribed connection): `{"jsonrpc": "2.0", "method": "state.update", "params": {...}}`. No `id`. Besides the state stream, a subscribed connection also receives [events](#events).
+Notification (daemon → client, only on a subscribed connection): `{"jsonrpc": "2.0", "method": "state.update", "params": {...}}`. No `id`. Besides the state stream, a subscribed connection also receives [events](#events). A connection subscribed to an agent's conversation receives its [messages](#agent-messages) too, whether or not it subscribed to the state.
 
 Request (daemon → client): only to a client that asked for it, the [agent host](#agent-host). It is shaped like a client's request, with an `id` the daemon picks, and the client answers with a response carrying that `id`. A line with no `method` and a `result` or `error` is such a response.
 
@@ -187,6 +187,34 @@ What hosted agents ask ([agents.md](agents.md#permission-requests)): permission 
 - **`agent.rule.list`**: no params. "Always allow" rules, by project and tool: `[{"id", "projectId", "projectName", "projectPath", "tool", "createdAt"}]` (`createdAt` in unix milliseconds).
 - **`agent.rule.revoke`** `{"id": int}`: deletes a rule; the tool asks again. Returns `null`; -32001 for an unknown id.
 
+### Agent messages
+
+An agent's conversation, to show and follow live ([agents.md](agents.md#message-stream)): any agent, hosted or in a terminal. A client subscribes per agent, on its connection; it is sent the conversation so far, then each new item, as notifications outside the state stream (and independent of `state.subscribe`).
+
+- **`agent.messages.subscribe`** `{"id", "limit"?: int}`: subscribes this connection to agent `id`'s conversation. Returns `null`; -32001 for an unknown agent, -32602 for a `limit` over 2000. Then the connection is sent:
+  - **`agent.messages.history`** `{"agent", "items": [Item], "omitted": int}`: the conversation so far, oldest first: the last `limit` items (default 200), fewer if they would pass 512 KiB, with `omitted` the number left out. It may arrive before or after the response. It is sent again whenever the client falls too far behind or the transcript is replaced: replace what you show.
+  - **`agent.message`** `{"agent", "item": Item}`: one new item, in order after the history.
+  - **`agent.messages.ended`** `{"agent"}`: the agent was forgotten; the subscription is over.
+
+  Subscribing again to the same agent on the same connection replaces the subscription (and sends the history again).
+- **`agent.messages.unsubscribe`** `{"id"}`: ends it. Returns `null`, also when there was none. Closing the connection ends every subscription it has.
+- **`agent.messages.full`** `{"id", "toolUseId"}`: one tool call whole, from the transcript: `{"toolUseId", "tool", "input", "output": string | null, "isError", "truncated"}` (`output` is `null` until it has run; `truncated` only past 512 KiB of output or 256 KiB of input). Takes the `toolUseId` of a `toolCall` item or a request. -32001 when the transcript has no such call (yet).
+
+An `Item` is `{"id", "at", "kind", ...}`: `id` is unique in the agent's stream, `at` is unix milliseconds. By `kind`:
+
+| `kind` | Fields | Meaning |
+|---|---|---|
+| `prompt` | `text`, `truncated` | What the user asked (a slash command as `/name args`, a shell command as `!command`). |
+| `reply` | `text`, `truncated` | The agent's text. |
+| `toolCall` | `toolUseId`, `tool`, `input`, `summary`, `truncated` | A tool call. `input` has its strings cut to 4096 characters (shorter if it is over 16 KiB); `summary` is one line (`Bash: cargo test`). |
+| `toolResult` | `toolUseId`, `output`, `isError`, `truncated` | The result of the call with that `toolUseId`, its text cut to 4096 characters. |
+| `interrupted` | | The user interrupted the turn. |
+| `request` | `request` | A permission request or question, as in the [`agentRequests` part](#parts). Requests still waiting when a client subscribes come at the end of its history. |
+| `requestClosed` | `requestId`, `outcome` | The request left the part: `allowed`, `denied`, `answered` (a question), `withdrawn` (the agent stopped waiting) or `dropped` (its session ended, or the agent was stopped). |
+| `result` | `subtype`, `isError`, `text`, `truncated`, `durationMs`, `numTurns`, `costUsd`, `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens` | A hosted agent's turn ended: the Agent SDK's result. `costUsd` is the SDK's estimate for the session so far; the tokens are as the SDK reports them. Live only: transcripts do not keep results, so a later history has none. |
+
+`truncated` means the text or input was cut short for the stream; fetch the call whole with `agent.messages.full`. All text is plain text from the agent or its tools, never markup, and is cleaned: no control characters but newline and tab, no terminal escape sequences, no bidirectional formatting characters. A kind this list does not name may be added later: skip it.
+
 ### Agent host
 
 The agent host (`strata-sidecar`, [agents.md](agents.md#hosted-agents)) is a client that runs hosted agents' Claude Code sessions. It calls `agent.host.attach`, and from then on the daemon also sends it requests over that connection, until it closes. Only one host is attached at a time.
@@ -194,9 +222,9 @@ The agent host (`strata-sidecar`, [agents.md](agents.md#hosted-agents)) is a cli
 The host calls:
 
 - **`agent.host.attach`** `{"sessions": [{"session", "busy": bool, "lastResult": Message | null, "requests": [HostRequest]}]}`: makes this connection the host. `sessions` are the ones it has open (after a daemon restart, the ones it kept running): `busy` when a turn is running, `lastResult` the last turn's `result` message, `requests` what the session waits on. Requests strata has stored for a session that the host does not list are dropped, and answers given meanwhile are sent (`agent.host.answer`). The daemon brings its agents up to date from them, and stops (`agent.host.stop`) any session it does not know. Returns `{}`; -32602 if another host is attached, or the call came without a connection to call back.
-- **`agent.host.message`** `{"session", "message": Message}`: one message from a session, in order. Returns `{"agent", "state"}` as `agent.event` does; -32001 for an unknown session, -32602 for one whose agent is not hosted.
+- **`agent.host.message`** `{"session", "message": Message, "truncated"?: bool}`: one message from a session, in order. `truncated`: the host cut the message short (see below). Returns `{"agent", "state"}` as `agent.event` does; -32001 for an unknown session, -32602 for one whose agent is not hosted.
 - **`agent.host.closed`** `{"session", "error"?: string}`: a session ended without being asked to (Claude Code exited). An agent mid-turn turns `failed` with `error`. Returns `null`.
-- **`agent.host.request`** `{"session", "toolUseId", "tool", "input": {...}, "title"?, "description"?, "blockedPath"?, "decisionReason"?, "agentId"?}` (a `HostRequest` and its session): the session's permission callback was called (a question is the tool `AskUserQuestion`), and the host waits for the answer. `toolUseId` is the SDK's id for the call; `agentId` is set when a helper agent asks. Returns `{"id": int | null, "answer": Answer | null}`: the request's id and, when a rule allows the tool already, the answer (then nothing is stored). The same `toolUseId` again returns the same request. -32602 for a session that is not hosted, a tool name that is not 1 to 128 letters, digits, `_`, `-`, `.` or `:`, an input that is not an object or is over 256 KiB, other fields over 4 KiB, or too many requests waiting (32 per agent, 256 in all); the host denies the call then. -32001 for an unknown session.
+- **`agent.host.request`** `{"session", "toolUseId", "tool", "input": {...}, "title"?, "description"?, "blockedPath"?, "decisionReason"?, "agentId"?, "truncated"?: bool}` (a `HostRequest` and its session): the session's permission callback was called (a question is the tool `AskUserQuestion`), and the host waits for the answer. `toolUseId` is the SDK's id for the call; `agentId` is set when a helper agent asks. `truncated`: the host cut `input` short for showing (the tool runs with all of it). Returns `{"id": int | null, "answer": Answer | null}`: the request's id and, when a rule allows the tool already, the answer (then nothing is stored). The same `toolUseId` again returns the same request. -32602 for a session that is not hosted, a tool name that is not 1 to 128 letters, digits, `_`, `-`, `.` or `:`, an input that is not an object or is over 256 KiB, other fields over 4 KiB, or too many requests waiting (32 per agent, 256 in all); the host denies the call then. -32001 for an unknown session.
 - **`agent.host.withdraw`** `{"session", "toolUseId"}`: the host stopped waiting (the SDK cancelled the callback). Returns `null`, also when there was nothing to withdraw.
 
 The daemon calls (each answered `{}` when done, or with an error):
@@ -207,7 +235,7 @@ The daemon calls (each answered `{}` when done, or with an error):
 - **`agent.host.stop`** `{"session"}`: closes it; no `agent.host.closed` follows. Closing one that is not open is not an error.
 - **`agent.host.answer`** `{"session", "toolUseId", "decision": "allow" | "deny", "message"?: string, "answers"?: [string], "interrupt"?: bool}` (an `Answer` and what it is for): the answer to a request. `message` is what the agent reads on a denial; `answers` answer a question's questions in order; `interrupt` (sent when the user interrupts the turn) also stops it. -32001 if the session no longer waits on it; the daemon then forgets the request.
 
-The daemon waits up to 90 seconds for an answer. A `Message` is an Agent SDK message as JSON: the SDK's message object with a `type` (`system`, `assistant`, `user`, `result`, `stream_event`, `rate_limit_event`, or a snake_case name made from the class of a newer one) and its fields under their Python SDK names, content blocks tagged the same way (`text`, `thinking`, `tool_use`, `tool_result`, `server_tool_use`, `server_tool_result`). Strings are cut to 4096 characters. For example:
+The daemon waits up to 90 seconds for an answer. A `Message` is an Agent SDK message as JSON: the SDK's message object with a `type` (`system`, `assistant`, `user`, `result`, `stream_event`, `rate_limit_event`, or a snake_case name made from the class of a newer one) and its fields under their Python SDK names, content blocks tagged the same way (`text`, `thinking`, `tool_use`, `tool_result`, `server_tool_use`, `server_tool_result`). The host bounds what it sends: strings are cut to 4096 characters (with `…`), and shorter while a message is over 256 KiB as JSON; past that only its top-level plain fields stay. A message or a request input it cut carries `truncated: true`. For example:
 
 ```json
 {"type": "assistant", "content": [{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "cargo test"}}], "model": "claude-opus-5-5", "parent_tool_use_id": null, "error": null, "usage": null, "message_id": "msg_1", "stop_reason": "tool_use", "session_id": "8f2c…", "uuid": "u2"}
@@ -401,9 +429,11 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
   "agent": "claude-code:8f2c61b0-3e9a-4c1d-9a57-2b6f0e4d1c3a",
   "agentName": "feature",
   "session": "8f2c61b0-3e9a-4c1d-9a57-2b6f0e4d1c3a",
+  "toolUseId": "toolu_01",
   "kind": "permission",
   "tool": "Bash",
   "input": {"command": "rm -r target", "description": "Clean the build"},
+  "truncated": false,
   "summary": "Bash: rm -r target",
   "target": "rm -r target",
   "title": "Claude wants to run rm -r target",
@@ -424,7 +454,9 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 |---|---|
 | `id` | What `agent.request.answer` takes. |
 | `kind` | `permission`, or `question` (the tool `AskUserQuestion`). |
+| `toolUseId` | The tool call's id; `agent.messages.full` takes it. |
 | `input` | The tool's input as the agent gave it, strings cut to 4096 characters. Text from the agent: show it as plain text. |
+| `truncated` | `input` was cut short: the tool runs with more than is shown. A surface must say so, and should offer the input in full (`agent.messages.full`) before Allow, or not offer Allow at all. |
 | `summary` | One line: the tool and what it acts on, or a question's first question. |
 | `target` | The command (`Bash`), file path (`Read`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`), URL (`WebFetch`), search (`WebSearch`) or pattern (`Grep`, `Glob`), or `null`. |
 | `title`, `description`, `blockedPath`, `decisionReason` | What the SDK says about the request ("Claude wants to read foo.txt", the path outside the allowed directories, why a hook asked), or `null`. |

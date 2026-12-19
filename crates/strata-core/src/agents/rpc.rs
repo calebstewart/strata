@@ -78,6 +78,9 @@ struct AttachParams {
 struct MessageParams {
     session: String,
     message: Value,
+    /// The host cut the message short.
+    #[serde(default)]
+    truncated: bool,
 }
 
 /// `agent.host.request`'s params: a [`HostRequest`] and its `session`.
@@ -239,9 +242,11 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
         async move {
             let _turn = order.lock().await;
             let now = now_ms();
-            tokio::task::spawn_blocking(move || s.host_message(&p.session, &p.message, now))
-                .await
-                .map_err(|e| RpcError::internal(format!("agent.host.message failed: {e}")))?
+            tokio::task::spawn_blocking(move || {
+                s.host_message_cut(&p.session, &p.message, p.truncated, now)
+            })
+            .await
+            .map_err(|e| RpcError::internal(format!("agent.host.message failed: {e}")))?
         }
     });
 
@@ -297,6 +302,8 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
         let s = s.clone();
         async move { s.list_rules() }
     });
+    super::messages::register(registry, service.clone());
+
     let s = service;
     registry.register("agent.rule.revoke", move |p: RuleParams| {
         let s = s.clone();

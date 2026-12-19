@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use serde_json::Value;
-use strata_ipc::{codes, Request, RpcError};
+use strata_ipc::{codes, Notification, Request, RpcError};
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub struct Peer {
@@ -77,6 +77,23 @@ impl Peer {
         }
         // The connection closing drops the sender.
         rx.await.unwrap_or_else(|_| Err(gone()))
+    }
+
+    /// Sends the client a notification (no answer expected), in order with
+    /// everything else on the connection. Returns `false` once the
+    /// connection is gone. For subscriptions a method keeps up on its own
+    /// (an agent's messages), beside the state stream.
+    pub async fn notify(&self, method: &str, params: Value) -> bool {
+        let Some(sender) = self.sender() else {
+            return false;
+        };
+        match serde_json::to_string(&Notification::new(method, params)) {
+            Ok(line) => sender.send(line).await.is_ok(),
+            Err(err) => {
+                tracing::error!("cannot serialize a notification: {err}");
+                false
+            }
+        }
     }
 
     /// Hands a response from the client to the request waiting for it. A

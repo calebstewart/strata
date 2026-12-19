@@ -466,10 +466,22 @@ impl AgentService {
     }
 
     /// One SDK message from a hosted session.
+    #[cfg(test)]
     pub fn host_message(
         &self,
         session: &str,
         message: &Value,
+        now: i64,
+    ) -> Result<EventResult, RpcError> {
+        self.host_message_cut(session, message, false, now)
+    }
+
+    /// One SDK message from a hosted session; `cut`: the host cut it short.
+    pub fn host_message_cut(
+        &self,
+        session: &str,
+        message: &Value,
+        cut: bool,
         now: i64,
     ) -> Result<EventResult, RpcError> {
         let id = hosted_id(session);
@@ -508,6 +520,10 @@ impl AgentService {
         if let Some(agent) = inner.agents.get(&id).cloned() {
             let owner = self.spend_owner(&mut inner, &agent);
             spent = self.spend.record_result(&owner, message, now);
+        }
+        // And ends the turn in the agent's conversation.
+        if let Some(item) = super::messages::Item::result(message, cut, now) {
+            self.messages.push(&id, item);
         }
         let state = inner.agents.get(&id).map(|a| a.state);
         drop(inner);
