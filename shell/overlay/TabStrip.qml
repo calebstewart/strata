@@ -5,7 +5,8 @@
 // width), keeps its 3px colour, and gains a neutral label under it. The
 // active project's tab is 5px and fully opaque, with its full name and window
 // counts; the others are cut short. Hovering the strip shows every name in
-// full (as far as its segment reaches) with its counts. Colour stays on the
+// full (as far as its segment reaches) with its counts, as does `showAll`
+// (the status line's hover peek, StatusPeek). Colour stays on the
 // line: no solid blocks.
 //
 // `reveal` (0..1) is the shade's: the line is there from the start (it lies
@@ -19,6 +20,9 @@ Item {
 
     property real reveal: 1
     readonly property bool hovered: hover.hovered
+    // Every name in full, as when hovered (the status line's peek).
+    property bool showAll: false
+    readonly property bool allNames: hovered || showAll
 
     // A cut-short project name.
     readonly property real shortWidth: 3 * Theme.spaceXxl
@@ -91,7 +95,7 @@ Item {
             required property var modelData
             required property int index
             readonly property bool active: modelData.active
-            readonly property bool full: active || root.hovered
+            readonly property bool full: active || root.allNames
             // Room for the label inside the segment.
             readonly property real room: Math.max(0, width - 2 * Theme.spaceM)
             readonly property real cap: full ? room : Math.min(room, root.shortWidth)
@@ -125,7 +129,7 @@ Item {
                 opacity: root.reveal
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
-                color: tab.active ? Theme.foreground : root.hovered ? Theme.text2 : Theme.text3
+                color: tab.active ? Theme.foreground : root.allNames ? Theme.text2 : Theme.text3
                 font: tab.active ? Theme.withFont(Theme.body, { weight: Font.Medium }) : Theme.body
                 text: tab.modelData.name ?? ""
             }

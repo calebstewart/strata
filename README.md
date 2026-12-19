@@ -52,6 +52,8 @@ To try strata beside another shell, set `programs.strata.systemd.autostart = fal
 
 Hold `Mod` (the `overlay` bind) and a shade pulls down from the status line, on the focused monitor only. The status line's segments become tabs with labels under them: project names (the active one in full, the others shortened, all of them on hover), the battery level, and what the unread and agent segments mean. Below sit the clock, system status (battery, network, volume, brightness), agent chips and the notification history, newest first. Clicking a history entry opens it, and the close mark dismisses it, which removes it from the history. Closing the overlay marks read the notifications it showed (not any that arrived during a lock). The "spend this week" tile shows `--` until phase 3.
 
+To see only the labels, rest the pointer on the status line for a moment (150 ms). A glass strip slides down with every project name in full, the battery and the unread and agent segments, on that monitor, until the pointer leaves the line and the strip. Click a project's label to switch to it. While the strip is down it takes the clicks over the top of the window under it.
+
 ### Toasts
 
 Notifications appear as rounded glass cards over the focused window and never push the layout. Each has an icon (the notification's image, the app's icon, or a tinted glyph), a one-line body and a hint line. Agent toasts have a mauve border and critical toasts a red one, and critical toasts stay until dismissed. Hovering pauses the timeout. At most three show at once, with "+N more" under them. Bodies may use a small safe subset of markup (`<b>`, `<i>`, `<u>` and `http`, `https` or `mailto` links), sanitised by `strata-core`. A mailto link keeps only the address, not its query.

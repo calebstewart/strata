@@ -13,6 +13,14 @@
 // project slots share the width that is left, with a statusLineGap between
 // every pair. A segment that is absent takes no space; every input is
 // optional, so a missing `notifications` or `agents` part is never an error.
+//
+// Resting the pointer on the line for Theme.motionDwell shows its labels
+// under it (StatusPeek), where a project's label can be clicked. The peek
+// stays while the pointer is on the line or on the peek, and goes once it has
+// been off both for Theme.motionFast: the open peek takes the pointer over
+// the line, so moving onto it leaves this window, and the two hover changes
+// need not arrive together. Not while the Alt overlay is up: that shows the
+// labels itself.
 import Quickshell
 import QtQuick
 
@@ -20,8 +28,38 @@ PanelWindow {
     id: root
 
     required property ShellScreen modelData
+    // Set by shell.qml: the Alt overlay is open (on any screen).
+    property bool overlayOpen: false
 
     screen: modelData
+
+    // The pointer has rested on the line: the peek is up.
+    property bool peeking: false
+    readonly property bool pointerHere: hover.hovered || peek.hovered
+
+    HoverHandler {
+        id: hover
+    }
+
+    Timer {
+        interval: Theme.motionDwell
+        running: hover.hovered && !root.peeking && !root.overlayOpen
+        onTriggered: root.peeking = true
+    }
+
+    Timer {
+        interval: Theme.motionFast
+        running: root.peeking && !root.pointerHere
+        onTriggered: root.peeking = false
+    }
+
+    onOverlayOpenChanged: if (overlayOpen)
+        peeking = false
+
+    readonly property StatusPeek peek: StatusPeek {
+        screen: root.modelData
+        open: root.peeking && !root.overlayOpen
+    }
 
     anchors {
         top: true
