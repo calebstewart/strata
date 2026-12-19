@@ -1,0 +1,251 @@
+// The status line, grown into tabs: the top of the overlay shade.
+//
+// Every segment sits exactly where the status line draws it (the same
+// StatusSegments and the same StatusLayout inputs, across the same screen
+// width), keeps its 3px colour, and gains a neutral label under it. The
+// active project's tab is 5px and fully opaque, with its full name and window
+// counts; the others are cut short. Hovering the strip shows every name in
+// full (as far as its segment reaches) with its counts. Colour stays on the
+// line: no solid blocks.
+//
+// `reveal` (0..1) is the shade's: the line is there from the start (it lies
+// over the status line), the labels and the thicker active tab come in with
+// the shade.
+import QtQuick
+import ".."
+
+Item {
+    id: root
+
+    property real reveal: 1
+    readonly property bool hovered: hover.hovered
+
+    // A cut-short project name.
+    readonly property real shortWidth: 3 * Theme.spaceXxl
+    readonly property real labelTop: Theme.statusLineHeight + Theme.spaceS
+    readonly property real activeLine: Theme.statusLineHeight + Theme.statusLineGap
+
+    readonly property StatusLayout layout: StatusLayout {
+        totalWidth: root.width
+        gap: Theme.statusLineGap
+        projectCount: StatusSegments.projects.length
+        showUnread: StatusSegments.unread
+        showAgent: StatusSegments.needsYou
+        showBattery: Battery.present
+    }
+
+    function counts(p) {
+        const parts = [];
+        if (p.terminals > 0)
+            parts.push(p.terminals + " term");
+        if (p.windows > 0)
+            parts.push(p.windows + " win");
+        return parts.length > 0 ? parts.join(" · ") : "idle";
+    }
+
+    function duration(secs) {
+        const m = Math.round(secs / 60);
+        return m < 60 ? m + " min" : Math.floor(m / 60) + "h " + (m % 60) + "m";
+    }
+
+    // `78% · 5h 10m`, `8% · 14 min left`, `64% · full in 1h 5m`.
+    function batteryLabel() {
+        const pct = Battery.percent + "%";
+        const d = Battery.device;
+        if (Battery.full)
+            return pct + " · full";
+        if (Battery.charging)
+            return d.timeToFull > 0 ? pct + " · full in " + duration(d.timeToFull) : pct + " · charging";
+        if (d.timeToEmpty <= 0)
+            return pct;
+        return pct + " · " + duration(d.timeToEmpty) + (d.timeToEmpty < 3600 ? " left" : "");
+    }
+
+    implicitHeight: labelTop + label.implicitHeight
+
+    // Measures a label line, for implicitHeight.
+    Text {
+        id: label
+
+        visible: false
+        font: Theme.body
+        text: "x"
+    }
+
+    HoverHandler {
+        id: hover
+    }
+
+    // Projects.
+    Repeater {
+        model: StatusSegments.projects
+
+        Item {
+            id: tab
+
+            required property var modelData
+            required property int index
+            readonly property bool active: modelData.active
+            readonly property bool full: active || root.hovered
+            // Room for the label inside the segment.
+            readonly property real room: Math.max(0, width - 2 * Theme.spaceM)
+            readonly property real cap: full ? room : Math.min(room, root.shortWidth)
+
+            x: root.layout.projectX(index)
+            width: root.layout.projectWidth
+            height: root.height
+
+            Rectangle {
+                width: parent.width
+                height: tab.active ? Theme.statusLineHeight + root.reveal * (root.activeLine - Theme.statusLineHeight) : Theme.statusLineHeight
+                bottomLeftRadius: tab.active ? root.reveal * Theme.radiusChip : 0
+                bottomRightRadius: bottomLeftRadius
+                color: StatusSegments.projectColor(tab.modelData)
+                opacity: tab.active ? 1 : Theme.projectDimOpacity
+
+                Behavior on opacity {
+                    NumberAnimation {
+                        duration: Theme.motionFast
+                        easing.type: Theme.motionEasing
+                    }
+                }
+            }
+
+            Text {
+                id: name
+
+                x: Theme.spaceM
+                y: root.labelTop
+                width: Math.min(implicitWidth, tab.cap)
+                opacity: root.reveal
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: tab.active ? Theme.foreground : root.hovered ? Theme.text2 : Theme.text3
+                font: tab.active ? Theme.withFont(Theme.body, { weight: Font.Medium }) : Theme.body
+                text: tab.modelData.name ?? ""
+            }
+
+            Text {
+                anchors {
+                    left: name.right
+                    leftMargin: Theme.spaceXs
+                    baseline: name.baseline
+                }
+                width: Math.max(0, tab.cap - name.width - Theme.spaceXs)
+                visible: tab.full && width >= Theme.spaceXl
+                opacity: root.reveal
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: Theme.text3
+                font: Theme.hint
+                text: root.counts(tab.modelData)
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: StrataState.call("project.open", { project: String(tab.modelData.id) })
+            }
+        }
+    }
+
+    // Unread notifications.
+    Item {
+        visible: StatusSegments.unread
+        x: root.layout.unreadX
+        width: root.layout.unreadWidth
+        height: root.height
+
+        Rectangle {
+            width: parent.width
+            height: Theme.statusLineHeight
+            color: Theme.notify
+        }
+
+        FixedLabel {
+            color: Theme.text2
+            text: StatusSegments.unreadCount + " unread"
+        }
+    }
+
+    // Agents waiting for the user. The name is cut short before "needs you"
+    // is.
+    Item {
+        id: agentTab
+
+        readonly property var waiting: StatusSegments.waitingAgents
+
+        visible: StatusSegments.needsYou
+        x: root.layout.agentX
+        width: root.layout.agentWidth
+        height: root.height
+
+        Rectangle {
+            width: parent.width
+            height: Theme.statusLineHeight
+            color: Theme.attention
+            opacity: 0.8
+        }
+
+        Text {
+            id: needs
+
+            visible: false
+            font: Theme.body
+            text: agentTab.waiting.length === 1 ? " needs you" : ""
+        }
+
+        FixedLabel {
+            id: agentName
+
+            color: Theme.attention
+            width: Math.min(implicitWidth, agentTab.width - 2 * Theme.spaceM - needs.implicitWidth)
+            text: agentTab.waiting.length === 1 ? (agentTab.waiting[0].name ?? "an agent") : agentTab.waiting.length + " agents need you"
+        }
+
+        FixedLabel {
+            anchors.left: agentName.right
+            width: Math.min(implicitWidth, agentTab.width - Theme.spaceM - agentName.x - agentName.width)
+            color: Theme.attention
+            text: needs.text
+        }
+    }
+
+    // Battery: the same track and charge as the line, and the charge and time
+    // left in words, in the warning colour when low.
+    Item {
+        visible: Battery.present
+        x: root.layout.batteryX
+        width: root.layout.batteryWidth
+        height: root.height
+
+        Rectangle {
+            width: parent.width
+            height: Theme.statusLineHeight
+            color: Theme.muted
+            opacity: 0.4
+        }
+
+        Rectangle {
+            anchors.right: parent.right
+            width: parent.width * Battery.charge
+            height: Theme.statusLineHeight
+            color: Battery.color(Theme.subtle)
+        }
+
+        FixedLabel {
+            color: Battery.critical ? Theme.error : Battery.low ? Theme.warn : Theme.text2
+            text: Battery.present ? root.batteryLabel() : ""
+        }
+    }
+
+    component FixedLabel: Text {
+        x: Theme.spaceM
+        y: root.labelTop
+        width: Math.min(implicitWidth, parent.width - 2 * Theme.spaceM)
+        opacity: root.reveal
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        font: Theme.body
+    }
+}

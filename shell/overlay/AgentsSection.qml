@@ -1,12 +1,16 @@
-// Agent states, from the `agents` state part (docs/protocol.md). Absent part
-// or an empty list: nothing is drawn, not even the heading.
+// The Agents box: one line per agent from the `agents` state part
+// (docs/protocol.md), those waiting for you first. A line is a state dot and
+// `name · detail`, cut short so it never runs past the box. Clicking a line
+// opens the agent's project.
 import QtQuick
 import ".."
 
-Column {
+Box {
     id: root
 
-    readonly property var agents: StrataState.parts.agents ?? []
+    function waiting(a) {
+        return a.state === "needs_permission" || a.state === "waiting_input";
+    }
 
     function dotColour(state) {
         switch (state) {
@@ -24,54 +28,52 @@ Column {
         }
     }
 
-    function stateText(state) {
-        return state.replace("_", " ");
+    title: "Agents"
+    emptyText: "No agents"
+    // Waiting first, then the daemon's order (oldest first).
+    rows: {
+        const agents = StrataState.parts.agents ?? [];
+        return agents.filter(a => waiting(a)).concat(agents.filter(a => !waiting(a)));
     }
 
-    visible: agents.length > 0
-    spacing: Theme.spaceS
+    delegate: Item {
+        id: line
 
-    SectionTitle {
-        text: "Agents"
-    }
+        required property var modelData
 
-    Flow {
-        width: parent.width
-        spacing: Theme.spaceS
+        width: root.listWidth
+        height: root.rowHeight
 
-        Repeater {
-            model: root.agents
+        Rectangle {
+            id: dot
 
-            Rectangle {
-                required property var modelData
+            anchors.verticalCenter: parent.verticalCenter
+            width: Theme.dotSize
+            height: width
+            radius: Theme.radiusPill
+            color: root.dotColour(line.modelData.state)
+        }
 
-                implicitHeight: row.implicitHeight + Theme.spaceM
-                implicitWidth: row.implicitWidth + 2 * Theme.spaceM
-                radius: Theme.radiusPill
-                color: Theme.surfaceHigh
-
-                Row {
-                    id: row
-
-                    anchors.centerIn: parent
-                    spacing: Theme.spaceS
-
-                    Rectangle {
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: Theme.dotSize
-                        height: width
-                        radius: Theme.radiusPill
-                        color: root.dotColour(modelData.state)
-                    }
-                    Text {
-                        textFormat: Text.PlainText
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: Theme.foreground
-                        font: Theme.hint
-                        text: modelData.name + " · " + (modelData.detail ?? root.stateText(modelData.state))
-                    }
-                }
+        Text {
+            anchors {
+                left: dot.right
+                leftMargin: Theme.spaceS
+                right: parent.right
+                verticalCenter: parent.verticalCenter
             }
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            maximumLineCount: 1
+            color: Theme.foreground
+            font: Theme.hint
+            text: line.modelData.name + " · " + (line.modelData.detail ?? String(line.modelData.state).replace("_", " "))
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            enabled: line.modelData.project !== null && line.modelData.project !== undefined
+            cursorShape: Qt.PointingHandCursor
+            onClicked: StrataState.call("project.open", { project: String(line.modelData.project) })
         }
     }
 }

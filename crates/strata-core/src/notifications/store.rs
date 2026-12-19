@@ -122,6 +122,11 @@ pub fn mark_read(conn: &Connection, id: Option<u32>) -> rusqlite::Result<usize> 
     }
 }
 
+/// Deletes one row. Returns whether it was there.
+pub fn remove(conn: &Connection, id: u32) -> rusqlite::Result<bool> {
+    Ok(conn.execute("DELETE FROM notifications WHERE id = ?1", [id])? > 0)
+}
+
 pub fn clear(conn: &Connection) -> rusqlite::Result<usize> {
     conn.execute("DELETE FROM notifications", [])
 }

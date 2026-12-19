@@ -1,5 +1,18 @@
-// The overlay on one screen: a full-screen layer surface that never takes
-// keyboard focus, so Alt chords keep reaching the focused window.
+// The overlay shade on one screen. Only the screen the overlay opened on
+// (`host.screen`, the focused one) shows it.
+//
+// A glass shade drops from the status line and
+// slides back up on release; the work below it stays visible. It is as tall
+// as its content, at most 60% of the screen; past that, the boxes show what
+// fits and say how many more there are. Its top is the
+// status line grown into tabs (TabStrip), lying exactly over the line. Below:
+// the clock and date, read-only tiles, and the Agents and Notifications
+// boxes.
+//
+// The layer surface never takes keyboard focus, so Alt chords keep reaching
+// the focused window. It takes the pointer over the shade alone: the input
+// region is the shade, not the room left below it for its shadow, and it is
+// empty while the shade slides up.
 import Quickshell
 import Quickshell.Wayland
 import QtQuick
@@ -11,10 +24,16 @@ PanelWindow {
     required property ShellScreen modelData
     required property var host
 
-    screen: modelData
-    // 0 hidden .. 1 shown. The shade drops down as it opens and slides back up as
-    // it closes, so the surface is hidden only once it has reached 0.
-    property real reveal: host.shown ? 1 : 0
+    readonly property bool here: host.screen === modelData
+    readonly property bool open: host.shown && here
+    readonly property real maxShadeHeight: Math.round(modelData.height * 0.6)
+    readonly property real topHeight: strip.height + Theme.spaceXl + Math.max(clock.height, tiles.height) + Theme.spaceL
+    readonly property real boxesHeight: Math.max(agentsBox.implicitHeight, notesBox.implicitHeight)
+    readonly property real shadeHeight: Math.min(maxShadeHeight, Math.ceil(topHeight + boxesHeight + Theme.spaceXl))
+
+    // 0 hidden .. 1 shown. The shade drops down as it opens and slides back
+    // up as it closes, so the surface is hidden only once it has reached 0.
+    property real reveal: open ? 1 : 0
 
     Behavior on reveal {
         NumberAnimation {
@@ -23,10 +42,15 @@ PanelWindow {
         }
     }
 
-    visible: host.shown || reveal > 0
-    // Click-through while sliding up, so the windows underneath get their
-    // clicks back as soon as it starts closing.
-    mask: host.shown ? null : closedMask
+    screen: modelData
+    visible: open || reveal > 0
+    mask: open ? openMask : closedMask
+
+    Region {
+        id: openMask
+
+        item: shade
+    }
 
     Region {
         id: closedMask
@@ -34,122 +58,149 @@ PanelWindow {
 
     anchors {
         top: true
-        bottom: true
         left: true
         right: true
     }
+    implicitHeight: shadeHeight + shade.shadowRoom
 
-    // Overlay sits above fullscreen windows; Ignore so no space is reserved.
+    // Overlay sits above fullscreen windows and the status line; Ignore so no
+    // space is reserved and the strip lies exactly over the line.
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
     WlrLayershell.namespace: "strata-overlay"
     exclusionMode: ExclusionMode.Ignore
     color: "transparent"
 
-    Rectangle {
-        id: fade
+    // The glass, its top corners above the screen edge so only the bottom
+    // ones show. It slides out from under the strip: what lies above the
+    // strip's bottom edge is clipped, so the body never shows through the
+    // labels while it moves.
+    Item {
+        y: strip.height
+        width: parent.width
+        height: parent.height - y
+        clip: true
 
-        anchors.fill: parent
-        color: Qt.alpha(Theme.background, 0.82)
-        opacity: root.reveal
-        transform: Translate {
-            y: -(1 - root.reveal) * Theme.spaceXxl
-        }
+        GlassPanel {
+            id: shade
 
-        Flickable {
-            id: scroll
+            x: -Theme.hairline
+            y: -radius - strip.height - (1 - root.reveal) * (root.shadeHeight + shadowRoom)
+            width: parent.width + 2 * Theme.hairline
+            height: root.shadeHeight + radius
 
-            anchors {
-                fill: parent
-                leftMargin: parent.width * 0.07
-                rightMargin: parent.width * 0.07
-                topMargin: parent.height * 0.07
-                bottomMargin: parent.height * 0.05
-            }
-            contentHeight: content.implicitHeight
-            interactive: contentHeight > height
-            clip: true
+            Item {
+                id: bodyArea
 
-            Column {
-                id: content
+                anchors {
+                    fill: parent
+                    topMargin: shade.radius + strip.height + Theme.spaceXl
+                    leftMargin: Theme.spaceXl + Theme.hairline
+                    rightMargin: Theme.spaceXl + Theme.hairline
+                    bottomMargin: Theme.spaceXl
+                }
 
-                width: scroll.width
-                spacing: Theme.spaceXl
+                // Clock and date.
+                Column {
+                    id: clock
+
+                    spacing: Theme.spaceXs
+
+                    Text {
+                        color: Theme.foreground
+                        font: Theme.display
+                        text: Qt.formatTime(root.host.now, Theme.clockFormat)
+                    }
+                    Text {
+                        color: Theme.text2
+                        font: Theme.withFont(Theme.title, { weight: Font.Normal })
+                        text: Qt.formatDate(root.host.now, Theme.dateFormat)
+                    }
+                }
+
+                // Read-only tiles, four abreast beside the clock.
+                Row {
+                    id: tiles
+
+                    readonly property real tileWidth: (width - 3 * spacing) / 4
+
+                    anchors {
+                        left: clock.right
+                        leftMargin: Theme.spaceXxl
+                        right: parent.right
+                        top: parent.top
+                    }
+                    spacing: Theme.spaceS
+
+                    Tile {
+                        width: tiles.tileWidth
+                        value: root.host.system.networkName
+                        caption: root.host.system.networkDetail
+                    }
+                    Tile {
+                        width: tiles.tileWidth
+                        value: root.host.system.hasVolume ? (root.host.system.muted ? "muted" : root.host.system.volumePercent + "%") : "--"
+                        caption: "volume"
+                    }
+                    Tile {
+                        width: tiles.tileWidth
+                        value: root.host.system.brightnessPercent >= 0 ? root.host.system.brightnessPercent + "%" : "--"
+                        caption: "brightness"
+                    }
+                    // strata-core does not know what agents cost yet: no adapter
+                    // reads token or cost data, so this stays unavailable rather
+                    // than guessing.
+                    Tile {
+                        width: tiles.tileWidth
+                        value: "--"
+                        valueColor: Theme.text3
+                        caption: "spend this week"
+                    }
+                }
 
                 Row {
-                    id: top
+                    anchors {
+                        top: clock.height > tiles.height ? clock.bottom : tiles.bottom
+                        topMargin: Theme.spaceL
+                        left: parent.left
+                        right: parent.right
+                        bottom: parent.bottom
+                    }
+                    spacing: Theme.spaceM
 
-                    width: parent.width
-                    spacing: Theme.spaceXxl
+                    AgentsSection {
+                        id: agentsBox
 
-                    // Left: clock, date, projects.
-                    Column {
-                        width: (top.width - top.spacing) * 0.52
-                        spacing: Theme.spaceS
-
-                        Text {
-                            color: Theme.foreground
-                            font: Theme.display
-                            text: Qt.formatTime(root.host.now, Theme.clockFormat)
-                        }
-                        Text {
-                            color: Theme.text2
-                            font: Theme.withFont(Theme.title, { weight: Font.Normal })
-                            text: Qt.formatDate(root.host.now, Theme.dateFormat)
-                        }
-                        Item {
-                            width: 1
-                            height: Theme.spaceXl
-                        }
-                        ProjectList {
-                            width: parent.width
-                        }
+                        width: (parent.width - parent.spacing) / 2
+                        height: parent.height
                     }
 
-                    // Right: system tiles.
-                    Grid {
-                        id: tiles
+                    NotificationsSection {
+                        id: notesBox
 
-                        readonly property real tileWidth: (width - columnSpacing) / 2
-
-                        width: (top.width - top.spacing) * 0.48
-                        columns: 2
-                        columnSpacing: Theme.spaceM
-                        rowSpacing: Theme.spaceM
-
-                        Tile {
-                            width: tiles.tileWidth
-                            value: root.host.system.hasBattery ? root.host.system.batteryPercent + "%" : "AC"
-                            caption: root.host.system.batteryDetail
-                            valueColor: root.host.system.batteryColor
-                        }
-                        Tile {
-                            width: tiles.tileWidth
-                            value: root.host.system.networkName
-                            caption: root.host.system.networkDetail
-                        }
-                        Tile {
-                            width: tiles.tileWidth
-                            value: root.host.system.hasVolume ? (root.host.system.muted ? "muted" : root.host.system.volumePercent + "%") : "--"
-                            caption: root.host.system.volumeDetail
-                        }
-                        Tile {
-                            width: tiles.tileWidth
-                            value: root.host.system.brightnessPercent >= 0 ? root.host.system.brightnessPercent + "%" : "--"
-                            caption: "brightness"
-                        }
+                        width: (parent.width - parent.spacing) / 2
+                        height: parent.height
+                        unreadIds: root.host.unreadIds
                     }
-                }
-
-                AgentsSection {
-                    width: content.width
-                }
-
-                NotificationsSection {
-                    width: content.width
-                    unreadIds: root.host.unreadIds
                 }
             }
         }
+    }
+
+    // The strip's own glass, there once the shade is.
+    Rectangle {
+        width: parent.width
+        height: strip.height
+        color: Theme.glass
+        opacity: root.reveal
+    }
+
+    // The status line as tabs. It stays put over the line while the glass
+    // moves; its labels come in with the shade.
+    TabStrip {
+        id: strip
+
+        width: root.width
+        reveal: root.reveal
     }
 }

@@ -689,6 +689,22 @@ impl Notifications {
         }
     }
 
+    /// The user dismissed it from the history (the overlay): as `dismiss`,
+    /// and the entry leaves the history too.
+    pub fn remove(&self, id: u32) -> Result<(), RpcError> {
+        let was_open = {
+            let mut inner = self.lock();
+            self.finish(&mut inner, id, CloseReason::Dismissed)
+        };
+        let removed = store::remove(&self.store.conn(), id).map_err(db_err)?;
+        self.publish();
+        if was_open || removed {
+            Ok(())
+        } else {
+            Err(RpcError::not_found(format!("no notification {id}")))
+        }
+    }
+
     /// The user picked an action (`default` for a click on the toast).
     pub fn invoke(&self, id: u32, action: &str) -> Result<(), RpcError> {
         let activated = {

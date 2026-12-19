@@ -113,9 +113,10 @@ Params: `{"address": "0x..."}`. Focuses the window. If it belongs to a closed pr
 How notifications are routed (toast or history), and what "open" and "unread" mean, is under the [`notifications` part](#parts). Ids are the ones the D-Bus server hands out.
 
 - **`notifications.dismiss`** `{"id": int}`: the user dismissed it. Hides its toast, marks it read, and closes it (the sender gets `NotificationClosed`, reason 2). Returns `null`; -32001 for an id that is neither open nor in the history.
+- **`notifications.remove`** `{"id": int}`: the user dismissed it from the history (the overlay's close mark). As `dismiss`, and the entry is deleted from the history. Returns `null`; -32001 for an id that is neither open nor in the history.
 - **`notifications.invoke`** `{"id": int, "action": string}`: the user picked an action (`"default"` for a click on the notification). The sender gets `ActionInvoked`; the notification is marked read and closed, unless it is resident. -32001 if it is no longer open, -32602 for an action it does not offer.
 - **`notifications.reply`** `{"id": int, "text": string}`: an inline reply (the sender gets `NotificationReplied`), then as `dismiss`. -32602 if the notification takes no reply.
-- **`notifications.markRead`** `{"id"?: int}`: marks one, or every, notification read (the overlay calls it with `{}` when it shows the history). Returns `{"changed": int}`.
+- **`notifications.markRead`** `{"id"?: int}`: marks one, or every, notification read (the overlay calls it with `{}` as it closes, having shown the history). Returns `{"changed": int}`.
 - **`notifications.focus`** `{"project"?: <key>, "enabled"?: bool}`: turns focus mode on or off for a project (a key as for `project.open`; default the focused project), or toggles it when `enabled` is absent. Returns `{"project": "<id>", "enabled": bool}`. -32001 when there is no such project, or no key and the focused workspace is not a project's.
 - **`notifications.list`** `{"limit"?: int}`: history entries (as in the part), newest first; the part only carries the newest 50, the database keeps 500.
 - **`notifications.clear`**: deletes the history and closes every open notification. Returns `{"removed": int}`.

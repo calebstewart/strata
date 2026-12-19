@@ -1,7 +1,8 @@
-// Battery, network, volume and brightness for the overlay, as plain values.
+// Network, volume and brightness for the overlay's tiles, as plain values
+// (the battery is the shared Battery singleton).
 //
-// Quickshell's own services cover battery (UPower), network (the NetworkManager
-// backend) and volume (PipeWire). Brightness has no Quickshell service, so it
+// Quickshell's own services cover network (the NetworkManager backend) and
+// volume (PipeWire). Brightness has no Quickshell service, so it
 // reads the kernel's backlight in sysfs, which needs no extra package and no
 // permission: /sys/class/backlight/*/brightness is world-readable. Sysfs sends
 // no change events, so it is only polled while the overlay is visible.
@@ -9,7 +10,6 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Networking
 import Quickshell.Services.Pipewire
-import Quickshell.Services.UPower
 import QtQuick
 
 Scope {
@@ -17,28 +17,6 @@ Scope {
 
     // Brightness is polled, and the sink tracked, only while the overlay is up.
     property bool active: false
-
-    // Battery, from the shared Battery singleton so the overlay and the status
-    // line agree. `batteryPercent` is -1 when there is none (a desktop).
-    readonly property var battery: Battery.device
-    readonly property bool hasBattery: Battery.present
-    readonly property int batteryPercent: Battery.percent
-    readonly property bool charging: Battery.charging
-    // The value colour, on the status line's thresholds.
-    readonly property color batteryColor: Battery.color(Theme.foreground)
-    readonly property string batteryDetail: {
-        if (!hasBattery)
-            return "no battery";
-        if (battery.state === UPowerDeviceState.FullyCharged)
-            return "battery · full";
-        const secs = charging ? battery.timeToFull : battery.timeToEmpty;
-        const label = charging ? "charging" : "battery";
-        if (secs > 0) {
-            const m = Math.round(secs / 60);
-            return label + " · " + Math.floor(m / 60) + "h " + (m % 60) + "m";
-        }
-        return label;
-    }
 
     // Network: the first connected device, preferring its Wi-Fi network name.
     readonly property var netDevices: Networking.devices?.values ?? []
@@ -64,7 +42,6 @@ Scope {
     readonly property bool hasVolume: sink !== null && sink.audio !== null
     readonly property int volumePercent: hasVolume ? Math.round(sink.audio.volume * 100) : -1
     readonly property bool muted: hasVolume && sink.audio.muted
-    readonly property string volumeDetail: "volume · " + (muted ? "muted" : (sink?.description ?? sink?.name ?? "no output"))
 
     // Brightness in percent; -1 with no backlight (an external monitor only).
     property int brightnessPercent: -1

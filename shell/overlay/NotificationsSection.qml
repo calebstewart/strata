@@ -1,183 +1,139 @@
-// Notification history, from the `notifications` state part, grouped by app
-// and project: one card per (app, project), newest group first, with its
-// latest few entries and how many more it holds. Absent part or empty
-// history: nothing is drawn. Entries that were unread when the overlay
-// opened carry a cyan dot; `unreadIds` is captured by the overlay before it
-// marks everything read, so the dots survive for as long as it stays open.
+// The Notifications box: the history from the `notifications` state part,
+// newest first, one line each: the summary in bold and the body after it (or
+// the app and the summary, for a notification with no body), cut short.
+//
+// Left click opens it, as a click on its toast does: its default action
+// while the sender still listens, otherwise its project. Right click or the
+// close mark dismisses it and takes it out of the history
+// (`notifications.remove`).
+//
+// Bodies are plain text: strata-core does not advertise markup yet, so a
+// body is never rendered as StyledText or RichText.
+//
+// `unreadIds` is captured by the overlay when it opens; those entries carry
+// a cyan dot for as long as it stays open.
 import QtQuick
 import ".."
 
-Column {
+Box {
     id: root
 
     property var unreadIds: []
 
-    // Bounded so the overlay never needs to scroll: the part carries the
-    // newest 50, and `notifications.list` has the rest.
-    readonly property int maxGroups: 5
-    readonly property int perGroup: 3
+    function open(n) {
+        if ((n.actions ?? []).some(a => a.key === "default"))
+            StrataState.call("notifications.invoke", { id: n.id, action: "default" }, err => {
+                if (err)
+                    console.warn("strata overlay: notifications.invoke failed:", err.message);
+            });
+        else if (n.project !== null && n.project !== undefined)
+            StrataState.call("project.open", { project: String(n.project) });
+    }
 
-    readonly property var history: StrataState.parts.notifications?.history ?? []
+    function remove(n) {
+        StrataState.call("notifications.remove", { id: n.id }, err => {
+            if (err)
+                console.warn("strata overlay: notifications.remove failed:", err.message);
+        });
+    }
 
-    // [{key, app, projectName, time, total, unread, items}], in the order of
-    // each group's newest entry.
-    readonly property var groups: {
-        const out = [];
-        const byKey = {};
-        for (const n of history) {
-            const key = JSON.stringify([n.app, n.project ?? null]);
-            let g = byKey[key];
-            if (!g) {
-                g = {
-                    key: key,
-                    app: n.app ?? "",
-                    projectName: n.projectName ?? n.project ?? null,
-                    time: n.time,
-                    total: 0,
-                    unread: 0,
-                    items: []
-                };
-                byKey[key] = g;
-                out.push(g);
+    title: "Notifications"
+    emptyText: "Nothing new"
+    rows: StrataState.parts.notifications?.history ?? []
+
+    delegate: Item {
+        id: line
+
+        required property var modelData
+        readonly property bool hasBody: !!modelData.body
+
+        width: root.listWidth
+        height: root.rowHeight
+
+        MouseArea {
+            id: area
+
+            anchors.fill: parent
+            hoverEnabled: true
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            cursorShape: Qt.PointingHandCursor
+            onClicked: mouse => {
+                if (mouse.button === Qt.LeftButton)
+                    root.open(line.modelData);
+                else
+                    root.remove(line.modelData);
             }
-            g.total++;
-            if (unreadIds.indexOf(n.id) >= 0)
-                g.unread++;
-            if (g.items.length < perGroup)
-                g.items.push(n);
         }
-        return out.slice(0, maxGroups);
-    }
-
-    function ago(ms) {
-        const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
-        if (s < 60)
-            return "now";
-        if (s < 3600)
-            return Math.floor(s / 60) + "m";
-        if (s < 86400)
-            return Math.floor(s / 3600) + "h";
-        return Math.floor(s / 86400) + "d";
-    }
-
-    visible: history.length > 0
-    spacing: Theme.spaceS
-
-    SectionTitle {
-        text: "Notifications"
-    }
-
-    Repeater {
-        model: root.groups
 
         Rectangle {
-            id: group
+            id: dot
 
-            required property var modelData
+            visible: root.unreadIds.indexOf(line.modelData.id) >= 0
+            anchors.verticalCenter: parent.verticalCenter
+            width: visible ? Theme.dotSize : 0
+            height: Theme.dotSize
+            radius: Theme.radiusPill
+            color: Theme.notify
+        }
 
-            width: root.width
-            implicitHeight: groupBody.implicitHeight + Theme.spaceM + Theme.spaceS
-            radius: Theme.radiusRow
-            color: Theme.surfaceHigh
+        Text {
+            id: lead
 
-            Column {
-                id: groupBody
+            anchors {
+                left: dot.right
+                leftMargin: dot.visible ? Theme.spaceS : 0
+                verticalCenter: parent.verticalCenter
+            }
+            width: Math.min(implicitWidth, (close.x - x) / 2)
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            maximumLineCount: 1
+            color: line.modelData.urgency === "critical" ? Theme.error : Theme.foreground
+            font: Theme.withFont(Theme.body, { weight: Font.DemiBold })
+            text: line.hasBody ? (line.modelData.summary ?? "") : (line.modelData.app ?? "")
+        }
+
+        Text {
+            anchors {
+                left: lead.right
+                leftMargin: Theme.spaceS
+                right: close.left
+                rightMargin: Theme.spaceS
+                verticalCenter: parent.verticalCenter
+            }
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            maximumLineCount: 1
+            color: Theme.text2
+            font: Theme.body
+            // One line: a multi-line body would otherwise stop at its first
+            // line break with no ellipsis.
+            text: String(line.hasBody ? line.modelData.body : (line.modelData.summary ?? "")).replace(/\s+/g, " ")
+        }
+
+        // The close mark, on hover.
+        Text {
+            id: close
+
+            anchors {
+                right: parent.right
+                verticalCenter: parent.verticalCenter
+            }
+            opacity: area.containsMouse || closeArea.containsMouse ? 1 : 0
+            color: closeArea.containsMouse ? Theme.foreground : Theme.text3
+            font: Theme.body
+            text: "✕"
+
+            MouseArea {
+                id: closeArea
 
                 anchors {
-                    left: parent.left
-                    right: parent.right
-                    verticalCenter: parent.verticalCenter
-                    leftMargin: Theme.spaceM
-                    rightMargin: Theme.spaceM
+                    fill: parent
+                    margins: -Theme.spaceXs
                 }
-                spacing: Theme.spaceS
-
-                // App · project, then the new count and the newest entry's age.
-                Item {
-                    width: parent.width
-                    height: heading.implicitHeight
-
-                    Text {
-                        id: heading
-
-                        textFormat: Text.PlainText
-                        width: parent.width - meta.implicitWidth - Theme.spaceS
-                        color: Theme.foreground
-                        font: Theme.withFont(Theme.label, { weight: Font.DemiBold })
-                        elide: Text.ElideRight
-                        text: group.modelData.app + (group.modelData.projectName ? " · " + group.modelData.projectName : "")
-                    }
-                    Text {
-                        id: meta
-
-                        textFormat: Text.PlainText
-                        anchors.right: parent.right
-                        color: group.modelData.unread > 0 ? Theme.notify : Theme.text3
-                        font: Theme.hint
-                        text: (group.modelData.unread > 0 ? group.modelData.unread + " new · " : "") + root.ago(group.modelData.time)
-                    }
-                }
-
-                Repeater {
-                    model: group.modelData.items
-
-                    Item {
-                        id: entry
-
-                        required property var modelData
-
-                        width: groupBody.width
-                        implicitHeight: lines.implicitHeight
-
-                        Rectangle {
-                            visible: root.unreadIds.indexOf(entry.modelData.id) >= 0
-                            y: Theme.spaceXs
-                            width: Theme.dotSize
-                            height: width
-                            radius: Theme.radiusPill
-                            color: Theme.notify
-                        }
-
-                        Column {
-                            id: lines
-
-                            anchors {
-                                left: parent.left
-                                right: parent.right
-                                leftMargin: Theme.spaceM
-                            }
-                            spacing: 0
-
-                            Text {
-                                textFormat: Text.PlainText
-                                width: parent.width
-                                color: entry.modelData.urgency === "critical" ? Theme.error : Theme.foreground
-                                font: Theme.body
-                                elide: Text.ElideRight
-                                text: entry.modelData.summary ?? ""
-                            }
-                            Text {
-                                textFormat: Text.PlainText
-                                visible: !!entry.modelData.body
-                                width: parent.width
-                                color: Theme.text2
-                                font: Theme.body
-                                elide: Text.ElideRight
-                                maximumLineCount: 1
-                                text: entry.modelData.body ?? ""
-                            }
-                        }
-                    }
-                }
-
-                Text {
-                    textFormat: Text.PlainText
-                    visible: group.modelData.total > group.modelData.items.length
-                    leftPadding: Theme.spaceM
-                    color: Theme.text3
-                    font: Theme.hint
-                    text: "+" + (group.modelData.total - group.modelData.items.length) + " more"
-                }
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.remove(line.modelData)
             }
         }
     }

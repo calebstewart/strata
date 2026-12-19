@@ -1,4 +1,4 @@
-// One system-status tile: a big value over a small caption.
+// One read-only status tile on the shade: a value over a small caption.
 import QtQuick
 import ".."
 
@@ -11,7 +11,7 @@ Rectangle {
 
     implicitHeight: col.implicitHeight + 2 * Theme.spaceM
     radius: Theme.radiusRow
-    color: Theme.surfaceHigh
+    color: Qt.alpha(Theme.surfaceHigh, 0.6)
 
     Column {
         id: col
@@ -20,22 +20,25 @@ Rectangle {
             left: parent.left
             right: parent.right
             verticalCenter: parent.verticalCenter
-            margins: Theme.spaceM
+            leftMargin: Theme.spaceM
+            rightMargin: Theme.spaceM
         }
         spacing: Theme.spaceXs
 
         Text {
             width: parent.width
+            textFormat: Text.PlainText
             text: root.value
             color: root.valueColor
-            font: Theme.withFont(Theme.title, { weight: Font.Normal })
+            font: Theme.withFont(Theme.title, { weight: Font.Medium })
             elide: Text.ElideRight
         }
         Text {
             width: parent.width
+            textFormat: Text.PlainText
             text: root.caption
             color: Theme.text3
-            font: Theme.hint
+            font: Theme.withFont(Theme.label, { weight: Font.Normal })
             elide: Text.ElideRight
         }
     }
