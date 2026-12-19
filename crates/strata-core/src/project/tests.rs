@@ -612,3 +612,58 @@ fn project_root_rejects_files() {
         dir.path().canonicalize().unwrap()
     );
 }
+
+#[tokio::test]
+async fn a_command_terminal_opens_on_its_project_workspace() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let root = f.repo_path();
+    let project = service.open_path(&root).await.unwrap().project;
+    f.spawner.take();
+    let ws = project.workspace.clone();
+    f.hypr.state.lock().unwrap().active_workspace = "1".into();
+
+    // The project is focused and the terminal starts in `cwd`, running the
+    // command and then a shell. It is the project's only launch: no fresh
+    // terminal beside it.
+    let cwd = root.join("src");
+    let command = vec!["claude".to_owned(), "--resume".to_owned(), "abc".to_owned()];
+    service
+        .open_terminal(Some(project.id), &cwd, &command)
+        .await
+        .unwrap();
+    assert_eq!(f.hypr.active_workspace(), ws);
+    let launches = f.spawner.take();
+    assert_eq!(launches.len(), 1);
+    let (argv, at) = &launches[0];
+    assert_eq!(at, &cwd);
+    assert_eq!(
+        argv[3..],
+        [
+            "alacritty",
+            "--working-directory",
+            &cwd.to_string_lossy(),
+            "-e",
+            "sh",
+            "-c",
+            r#""$@"; exec "${SHELL:-/bin/sh}""#,
+            "strata-command",
+            "claude",
+            "--resume",
+            "abc",
+        ]
+    );
+
+    // Its window lands on the project's workspace even if it maps
+    // elsewhere.
+    f.appear("0xb1", 1010, "1", &cwd, 0);
+    service.refresh_logged().await;
+    let rows = store::terminals(&service.store.conn()).unwrap();
+    assert!(rows
+        .iter()
+        .any(|r| r.window_address.as_deref() == Some("0xb1") && r.project_id == project.id));
+
+    // Outside every project, it just starts.
+    service.open_terminal(None, &root, &command).await.unwrap();
+    assert_eq!(f.spawner.take().len(), 1);
+}

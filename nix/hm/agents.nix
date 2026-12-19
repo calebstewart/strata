@@ -136,8 +136,10 @@ in
       defaultText = lib.literalMD "`programs.claude-code.package`'s `claude`, if it has one; otherwise `null`";
       example = "/home/me/.local/bin/claude";
       description = ''
-        The Claude Code executable the agent host runs. `null` lets the
-        Agent SDK look for `claude` on the user manager's `PATH`.
+        The Claude Code executable the agent host runs, and that a hand-off
+        (`strata agent hand-off`) resumes the session with in a terminal.
+        `null` lets the Agent SDK look for `claude` on the user manager's
+        `PATH`, and hand-offs run `claude` from it too.
       '';
     };
   };

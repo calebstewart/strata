@@ -529,15 +529,50 @@ impl ProjectService {
             .unwrap_or_else(|| "root".into());
         let project =
             store::upsert(&self.store.conn(), &root.to_string_lossy(), &name).map_err(db_err)?;
-        self.open(project).await
+        self.open(project, None).await
     }
 
     pub async fn open_key(&self, key: &str) -> Result<OpenResult, RpcError> {
         let project = self.resolve(Some(key)).await?;
-        self.open(project).await
+        self.open(project, None).await
     }
 
-    async fn open(&self, project: ProjectRow) -> Result<OpenResult, RpcError> {
+    /// Opens a terminal in `cwd` running `command` (kept open in a shell
+    /// once it exits). With a `project` (an id), the project is opened
+    /// first and the terminal is placed on its workspace like any of its
+    /// own; without one, it opens wherever the compositor puts it.
+    pub async fn open_terminal(
+        &self,
+        project: Option<i64>,
+        cwd: &Path,
+        command: &[String],
+    ) -> Result<(), RpcError> {
+        let launch = Launch {
+            argv: terminal::command_argv(&self.config.terminal, cwd, command),
+            cwd: cwd.to_owned(),
+        };
+        let row = match project {
+            Some(id) => store::get(&self.store.conn(), id).map_err(db_err)?,
+            None => None,
+        };
+        match row {
+            Some(project) => self.open(project, Some(launch)).await.map(|_| ()),
+            None => self
+                .spawner
+                .spawn(&launch.argv, &launch.cwd)
+                .map(|_| ())
+                .map_err(|e| RpcError::internal(format!("cannot start a terminal: {e}"))),
+        }
+    }
+
+    /// Opens (shows and focuses) `project`, restoring its terminals, and
+    /// starts `extra` on its workspace too. A project with no terminals gets
+    /// a fresh one at its root unless `extra` is its first.
+    async fn open(
+        &self,
+        project: ProjectRow,
+        extra: Option<Launch>,
+    ) -> Result<OpenResult, RpcError> {
         // The path checks behind each restored command are blocking file
         // I/O, so they are done before the lock is taken, on the blocking
         // pool.
@@ -592,6 +627,10 @@ impl ProjectService {
             .any(|c| c.workspace.key() == project.workspace);
 
         let mut launched = 0;
+        if let Some(extra) = &extra {
+            self.launch(&mut inner, &project, None, extra)?;
+            launched += 1;
+        }
         // (Opening twice before the first terminal maps must not start a
         // second one.)
         let launching = inner.launches.iter().any(|l| l.project_id == project.id);
@@ -785,7 +824,7 @@ impl ProjectService {
                 .find(|p| client.workspace.key() == p.park_workspace())
         };
         if let Some(project) = parked_project {
-            self.open(project).await?;
+            self.open(project, None).await?;
         }
         self.hypr
             .dispatch(&Dispatch::FocusWindow { address })

@@ -19,9 +19,11 @@
 //! transcript is never read while it is hosted. When a session moves to a
 //! terminal (#67) the reader starts reading its transcript, which holds the
 //! hosted turns too: entries written up to the session's last SDK result
-//! are skipped, because that result's total covered them. Should a session
-//! go back to being hosted, what the transcript counted is added to the
-//! session's SDK baseline, so the next result's difference leaves it out.
+//! are skipped, because that result's total covered them. That is the one
+//! rule; the agent's `handed_off_at` plays no part in it. A hand-off is one
+//! way, so no SDK result follows a transcript read. (Were one to, what the
+//! transcript counted is in the session's SDK baseline, so the difference
+//! leaves it out; but a lower, restored total would count in full.)
 
 pub mod prices;
 pub mod transcript;

@@ -44,34 +44,39 @@ let
   # --config. A store file rather than one under ~/.config: a change is a new
   # path, so a switch restarts the daemon with it.
   coreConfig = pkgs.writeText "strata-core.json" (
-    builtins.toJSON {
-      inherit (cfg) layout;
-      # Hyprland's request socket takes dispatchers in the config's own
-      # language: Lua (`hl.dsp.*`) on 0.55+, hyprlang before.
-      hyprland.dispatchSyntax =
-        if (config.wayland.windowManager.hyprland.configType or "hyprlang") == "lua" then
-          "lua"
-        else
-          "hyprlang";
-      terminal = {
-        command = [ (lib.getExe cfg.terminal.package) ];
-        # Each terminal gets its own scope, so restarting strata-core (whose
-        # cgroup would otherwise hold them) leaves them running.
-        launcher = [
-          "${pkgs.systemd}/bin/systemd-run"
-          "--user"
-          "--scope"
-          "--quiet"
-          "--collect"
-        ];
-        inherit (cfg.terminal) restoreCommands;
-      };
-      # Activating a notification from one of these apps shows the comms space
-      # on its window (crates/strata-core/src/attention/comms.rs).
-      comms.classes = lib.optionals cfg.spaces.comms.enable cfg.spaces.comms.classes;
-      # Hosted agents' worktrees (crates/strata-core/src/agents/worktree.rs).
-      git = lib.getExe config.programs.git.package;
-    }
+    builtins.toJSON (
+      {
+        inherit (cfg) layout;
+        # Hyprland's request socket takes dispatchers in the config's own
+        # language: Lua (`hl.dsp.*`) on 0.55+, hyprlang before.
+        hyprland.dispatchSyntax =
+          if (config.wayland.windowManager.hyprland.configType or "hyprlang") == "lua" then
+            "lua"
+          else
+            "hyprlang";
+        terminal = {
+          command = [ (lib.getExe cfg.terminal.package) ];
+          # Each terminal gets its own scope, so restarting strata-core (whose
+          # cgroup would otherwise hold them) leaves them running.
+          launcher = [
+            "${pkgs.systemd}/bin/systemd-run"
+            "--user"
+            "--scope"
+            "--quiet"
+            "--collect"
+          ];
+          inherit (cfg.terminal) restoreCommands;
+        };
+        # Activating a notification from one of these apps shows the comms space
+        # on its window (crates/strata-core/src/attention/comms.rs).
+        comms.classes = lib.optionals cfg.spaces.comms.enable cfg.spaces.comms.classes;
+        # Hosted agents' worktrees (crates/strata-core/src/agents/worktree.rs).
+        git = lib.getExe config.programs.git.package;
+      }
+      # A hand-off (agent.handOff) resumes the session in a terminal with the
+      # Claude Code the agent host runs; without one, `claude` on PATH.
+      // lib.optionalAttrs (cfg.agents.host.claude != null) { inherit (cfg.agents.host) claude; }
+    )
   );
 in
 {
