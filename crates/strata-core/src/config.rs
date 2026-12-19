@@ -20,6 +20,7 @@ pub struct Config {
     /// Overrides the database location (default
     /// `$XDG_DATA_HOME/strata/core.sqlite`).
     pub database: Option<String>,
+    pub comms: CommsConfig,
 }
 
 impl Default for Config {
@@ -30,8 +31,20 @@ impl Default for Config {
             terminal: TerminalConfig::default(),
             snapshot_interval_secs: 15,
             database: None,
+            comms: CommsConfig::default(),
         }
     }
+}
+
+/// The comms space (`programs.strata.spaces.comms`): activating a notification
+/// from one of these apps shows `special:comms` on its window.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommsConfig {
+    /// Window classes of the comms apps, matched case-insensitively against
+    /// a notification's desktop entry or app name (see attention::comms).
+    /// Empty (the default without a config): no notification opens comms.
+    pub classes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]

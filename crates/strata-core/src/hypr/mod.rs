@@ -116,6 +116,18 @@ pub struct Client {
     pub workspace: WorkspaceRef,
 }
 
+/// A monitor as `j/monitors` reports it (the fields strata uses).
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Monitor {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub focused: bool,
+    /// The special workspace shown on it; `name` is empty when none is.
+    pub special_workspace: Option<WorkspaceRef>,
+}
+
 fn yes() -> bool {
     true
 }
@@ -171,6 +183,11 @@ pub enum Dispatch {
     FocusWindow {
         address: String,
     },
+    /// Shows or hides a special workspace (`special:<name>`) on the focused
+    /// monitor.
+    ToggleSpecial {
+        name: String,
+    },
 }
 
 impl Dispatch {
@@ -198,6 +215,12 @@ impl Dispatch {
             ),
             (DispatchSyntax::Hyprlang, Self::FocusWindow { address }) => {
                 format!("focuswindow address:{address}")
+            }
+            (DispatchSyntax::Lua, Self::ToggleSpecial { name }) => {
+                format!("hl.dsp.workspace.toggle_special({})", lua_str(name))
+            }
+            (DispatchSyntax::Hyprlang, Self::ToggleSpecial { name }) => {
+                format!("togglespecialworkspace {name}")
             }
         }
     }
@@ -283,6 +306,11 @@ impl Hypr {
         serde_json::from_value(value)
             .map(Some)
             .map_err(|e| HyprError::Failed(format!("unexpected activewindow reply: {e}")))
+    }
+
+    /// The monitors, with the special workspace each shows.
+    pub async fn monitors(&self) -> Result<Vec<Monitor>, HyprError> {
+        self.json("monitors").await
     }
 
     pub async fn dispatch(&self, dispatch: &Dispatch) -> Result<(), HyprError> {

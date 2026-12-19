@@ -16,6 +16,9 @@ pub struct MockState {
     pub clients: Vec<Value>,
     pub active_workspace: String,
     pub active_window: Option<String>,
+    /// The special workspace shown on the (one) monitor, `special:x`, or
+    /// empty.
+    pub special: String,
     pub dispatches: Vec<String>,
     /// Every request received, queries included.
     pub requests: usize,
@@ -149,6 +152,15 @@ fn handle(state: &Mutex<MockState>, request: &str) -> String {
             let ws = state.active_workspace.clone();
             json!({"address": ws, "id": -1, "name": ws}).to_string()
         }
+        "j/monitors" => {
+            let special = state.special.clone();
+            json!([{
+                "id": 0, "name": "mock-1", "focused": true,
+                "activeWorkspace": {"address": state.active_workspace, "name": state.active_workspace},
+                "specialWorkspace": {"address": special, "name": special},
+            }])
+            .to_string()
+        }
         "j/activewindow" => {
             let active = state.active_window.clone();
             state
@@ -176,6 +188,13 @@ fn handle(state: &Mutex<MockState>, request: &str) -> String {
                         }
                     }
                 }
+            } else if let Some(rest) = dispatch.strip_prefix("hl.dsp.workspace.toggle_special(\"") {
+                let name = format!("special:{}", rest.trim_end_matches("\")"));
+                state.special = if state.special == name {
+                    String::new()
+                } else {
+                    name
+                };
             } else if dispatch.starts_with("hl.dsp.focus(") {
                 if let Some(workspace) = workspace {
                     state.active_workspace = workspace;

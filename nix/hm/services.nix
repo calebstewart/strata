@@ -63,6 +63,9 @@ let
         ];
         inherit (cfg.terminal) restoreCommands;
       };
+      # Activating a notification from one of these apps shows the comms space
+      # on its window (crates/strata-core/src/attention/comms.rs).
+      comms.classes = lib.optionals cfg.spaces.comms.enable cfg.spaces.comms.classes;
     }
   );
 in

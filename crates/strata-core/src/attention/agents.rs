@@ -1,0 +1,472 @@
+//! Agents → the attention router.
+//!
+//! When an agent starts waiting for the user (`needs_permission`,
+//! `waiting_input`), it gets a notification through
+//! [`Notifications::notify`], which applies focus mode and lock suppression
+//! like for anything else. When it stops waiting, or is forgotten, the
+//! notification is withdrawn. Each agent has at most one open notification:
+//! a new prompt from an agent that already has one replaces it in place
+//! (same id, one toast), rather than stacking another.
+//!
+//! Clicking the notification (its `default` action) focuses the agent's
+//! project. Dismissing it only silences that prompt: the agent gets a new
+//! notification when it next starts waiting, not before.
+//!
+//! The bridge follows [`AgentService::subscribe`]. If it falls behind, it
+//! reconciles with the full agent list instead.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use tokio::sync::{broadcast, mpsc};
+
+use crate::agents::machine::AgentState;
+use crate::agents::{AgentInfo, AgentService, Transition};
+use crate::notifications::{Action, Incoming, Notifications, Outcome, Sink};
+
+/// Focuses a project, by id.
+pub type FocusProject =
+    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// One agent that is waiting for the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Entry {
+    id: u32,
+    state: AgentState,
+    /// Where a click goes.
+    project: Option<String>,
+    /// The notification is still open. A dismissed one is not raised again
+    /// until the agent starts waiting anew.
+    open: bool,
+}
+
+pub struct Bridge {
+    router: Arc<Notifications>,
+    sink: Sink,
+    /// Agent id -> its notification, for agents that wait for the user.
+    entries: HashMap<String, Entry>,
+}
+
+/// The notification for an agent that needs the user.
+fn incoming(agent: &AgentInfo, replaces: Option<u32>) -> Incoming {
+    let summary = match agent.state {
+        AgentState::NeedsPermission => format!("{} needs permission", agent.name),
+        _ => format!("{} is waiting for input", agent.name),
+    };
+    let mut n = Incoming::agent(
+        agent.adapter_label.clone(),
+        agent.project.clone(),
+        summary,
+        agent.detail.clone().unwrap_or_default(),
+    );
+    // Only an agent in a project has somewhere to go.
+    if agent.project.is_some() {
+        n.actions.push(Action {
+            key: "default".into(),
+            label: "Show".into(),
+        });
+    }
+    n.replaces = replaces;
+    n
+}
+
+impl Bridge {
+    pub fn new(router: Arc<Notifications>, sink: Sink) -> Self {
+        Self {
+            router,
+            sink,
+            entries: HashMap::new(),
+        }
+    }
+
+    fn raise(&mut self, agent: &AgentInfo) {
+        let replaces = self.entries.get(&agent.id).filter(|e| e.open).map(|e| e.id);
+        match self
+            .router
+            .notify(incoming(agent, replaces), Some(self.sink.clone()))
+        {
+            Ok(id) => {
+                self.entries.insert(
+                    agent.id.clone(),
+                    Entry {
+                        id,
+                        state: agent.state,
+                        project: agent.project.clone(),
+                        open: true,
+                    },
+                );
+            }
+            Err(err) => tracing::warn!("cannot notify for agent {}: {}", agent.id, err.message),
+        }
+    }
+
+    fn settle(&mut self, agent_id: &str) {
+        if let Some(entry) = self.entries.remove(agent_id) {
+            if entry.open {
+                self.router.withdraw(entry.id);
+            }
+        }
+    }
+
+    pub fn on_transition(&mut self, t: &Transition) {
+        match t.to {
+            Some(state) if state.needs_attention() => {
+                let known = self.entries.get(&t.agent.id);
+                // The same prompt seen again (a resync) is not news.
+                if known.is_none_or(|e| e.state != state) {
+                    self.raise(&t.agent);
+                }
+            }
+            _ => self.settle(&t.agent.id),
+        }
+    }
+
+    /// Brings the notifications in line with `agents` (at startup, and
+    /// after missing transitions).
+    pub fn reconcile(&mut self, agents: &[AgentInfo]) {
+        let gone: Vec<String> = self
+            .entries
+            .keys()
+            .filter(|id| {
+                !agents
+                    .iter()
+                    .any(|a| &a.id == *id && a.state.needs_attention())
+            })
+            .cloned()
+            .collect();
+        for id in gone {
+            self.settle(&id);
+        }
+        for agent in agents {
+            self.on_transition(&Transition {
+                agent: agent.clone(),
+                from: None,
+                to: Some(agent.state),
+            });
+        }
+    }
+
+    /// Handles what the router says about one of our notifications.
+    /// Returns the project to focus when the user clicked it.
+    pub fn on_outcome(&mut self, id: u32, outcome: &Outcome) -> Option<String> {
+        let entry = self.entries.values_mut().find(|e| e.id == id)?;
+        match outcome {
+            Outcome::Action(key) if key == "default" => entry.project.clone(),
+            Outcome::Action(_) | Outcome::Replied(_) => None,
+            Outcome::Closed(_) => {
+                // A close that crossed a replacement in the channel is for
+                // the old content: the id is open again.
+                if !self.router.is_open(id) {
+                    entry.open = false;
+                }
+                None
+            }
+        }
+    }
+}
+
+/// Runs the bridge for the daemon's lifetime.
+pub async fn run(agents: Arc<AgentService>, router: Arc<Notifications>, focus: FocusProject) {
+    // Subscribe before listing, so no change falls in between.
+    let mut transitions = agents.subscribe();
+    let (sink, mut outcomes) = mpsc::unbounded_channel();
+    let mut bridge = Bridge::new(router, sink);
+    bridge.reconcile(&agents.list());
+    loop {
+        tokio::select! {
+            // Outcomes first: a close sent before a transition is handled
+            // before it.
+            biased;
+            Some((id, outcome)) = outcomes.recv() => {
+                if let Some(project) = bridge.on_outcome(id, &outcome) {
+                    tokio::spawn(focus(project));
+                }
+            }
+            transition = transitions.recv() => match transition {
+                Ok(t) => bridge.on_transition(&t),
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    tracing::warn!("attention: missed {n} agent changes; resyncing");
+                    bridge.reconcile(&agents.list());
+                }
+                Err(broadcast::error::RecvError::Closed) => return,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+
+    use super::*;
+    use crate::agents::adapter::Adapters;
+    use crate::notifications::CloseReason;
+    use crate::state::{Event, StateHub};
+    use crate::store::Store;
+
+    struct Fixture {
+        hub: Arc<StateHub>,
+        router: Arc<Notifications>,
+        bridge: Bridge,
+        outcomes: mpsc::UnboundedReceiver<(u32, Outcome)>,
+        events: broadcast::Receiver<Event>,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let hub = Arc::new(StateHub::new());
+            let events = hub.events();
+            let router = Notifications::new(Store::open_in_memory().unwrap(), hub.clone()).unwrap();
+            let (sink, outcomes) = mpsc::unbounded_channel();
+            Self {
+                bridge: Bridge::new(router.clone(), sink),
+                hub,
+                router,
+                outcomes,
+                events,
+            }
+        }
+
+        fn history(&self) -> Vec<Value> {
+            self.hub.snapshot().parts["notifications"]["history"]
+                .as_array()
+                .unwrap()
+                .clone()
+        }
+
+        fn toasts(&mut self) -> Vec<(String, Value)> {
+            std::iter::from_fn(|| self.events.try_recv().ok())
+                .map(|e| (e.method, e.params))
+                .collect()
+        }
+
+        /// Feeds the router's outcomes back, as the run loop does.
+        fn pump(&mut self) -> Vec<String> {
+            let mut focus = Vec::new();
+            while let Ok((id, outcome)) = self.outcomes.try_recv() {
+                focus.extend(self.bridge.on_outcome(id, &outcome));
+            }
+            focus
+        }
+    }
+
+    fn agent(id: &str, state: AgentState, project: Option<&str>) -> AgentInfo {
+        AgentInfo {
+            id: id.into(),
+            project: project.map(String::from),
+            name: "feature".into(),
+            state,
+            detail: Some("Bash: cargo test".into()),
+            updated_at: 0,
+            project_id: project.and_then(|p| p.parse().ok()),
+            project_name: None,
+            adapter: "claude-code".into(),
+            adapter_label: "Claude Code".into(),
+            session: id.into(),
+            cwd: None,
+            pid: None,
+            since: 0,
+            started_at: 0,
+            ended: false,
+        }
+    }
+
+    fn to(a: &AgentInfo, from: Option<AgentState>) -> Transition {
+        Transition {
+            agent: a.clone(),
+            from,
+            to: Some(a.state),
+        }
+    }
+
+    #[tokio::test]
+    async fn one_notification_per_agent_withdrawn_when_it_moves_on() {
+        let mut f = Fixture::new();
+        let running = agent("a", AgentState::Running, Some("1"));
+        f.bridge.on_transition(&to(&running, None));
+        assert!(f.history().is_empty());
+
+        let waiting = agent("a", AgentState::NeedsPermission, Some("1"));
+        f.bridge
+            .on_transition(&to(&waiting, Some(AgentState::Running)));
+        let history = f.history();
+        assert_eq!(history.len(), 1);
+        let n = &history[0];
+        assert_eq!(n["source"], "agent");
+        assert_eq!(n["app"], "Claude Code");
+        assert_eq!(n["summary"], "feature needs permission");
+        assert_eq!(n["body"], "Bash: cargo test");
+        assert_eq!(n["project"], "1");
+        assert_eq!(n["open"], true);
+        let toasts = f.toasts();
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0].0, "notifications.toast");
+
+        // A second prompt (a question now) replaces it in place.
+        let question = agent("a", AgentState::WaitingInput, Some("1"));
+        f.bridge
+            .on_transition(&to(&question, Some(AgentState::NeedsPermission)));
+        let history = f.history();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0]["summary"], "feature is waiting for input");
+        assert_eq!(history[0]["id"], n["id"]);
+        // A resync that sees the same state again raises nothing.
+        f.bridge.reconcile(std::slice::from_ref(&question));
+        assert_eq!(f.history().len(), 1);
+        f.toasts();
+
+        // The agent moves on: withdrawn, closed and read.
+        f.bridge
+            .on_transition(&to(&running, Some(AgentState::WaitingInput)));
+        let history = f.history();
+        assert_eq!(history[0]["open"], false);
+        assert_eq!(history[0]["read"], true);
+        assert_eq!(
+            f.toasts(),
+            vec![("notifications.closed".into(), json!({"id": n["id"]}))]
+        );
+        assert!(f.pump().is_empty());
+        assert!(f.bridge.entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn forgotten_agents_are_withdrawn() {
+        let mut f = Fixture::new();
+        let waiting = agent("a", AgentState::WaitingInput, None);
+        f.bridge.on_transition(&to(&waiting, None));
+        assert_eq!(f.history()[0]["open"], true);
+        // Without a project there is nowhere to go: no default action.
+        assert_eq!(f.history()[0]["actions"], json!([]));
+        f.bridge.on_transition(&Transition {
+            agent: waiting.clone(),
+            from: Some(AgentState::WaitingInput),
+            to: None,
+        });
+        assert_eq!(f.history()[0]["open"], false);
+
+        // So are agents a resync no longer finds.
+        f.bridge.on_transition(&to(&waiting, None));
+        assert_eq!(f.history()[0]["open"], true);
+        f.bridge.reconcile(&[]);
+        assert_eq!(f.history()[0]["open"], false);
+    }
+
+    #[tokio::test]
+    async fn clicking_focuses_the_project_and_dismissing_silences_the_prompt() {
+        let mut f = Fixture::new();
+        let waiting = agent("a", AgentState::NeedsPermission, Some("7"));
+        f.bridge.on_transition(&to(&waiting, None));
+        let id = f.history()[0]["id"].as_u64().unwrap() as u32;
+        f.router.invoke(id, "default").unwrap();
+        assert_eq!(f.pump(), vec!["7".to_owned()]);
+
+        // Clicked (closed): the same prompt seen again stays quiet.
+        f.bridge.reconcile(std::slice::from_ref(&waiting));
+        assert_eq!(f.history().len(), 1);
+
+        // A new prompt after the agent moved on raises a new one.
+        let running = agent("a", AgentState::Running, Some("7"));
+        f.bridge
+            .on_transition(&to(&running, Some(AgentState::NeedsPermission)));
+        f.bridge
+            .on_transition(&to(&waiting, Some(AgentState::Running)));
+        assert_eq!(f.history().len(), 2);
+        let second = f.history()[0]["id"].as_u64().unwrap() as u32;
+        assert_ne!(second, id);
+
+        // Dismissed: closed, and not raised again for the same prompt.
+        f.router.dismiss(second).unwrap();
+        assert!(f.pump().is_empty());
+        assert!(!f.bridge.entries["a"].open);
+        f.bridge.reconcile(std::slice::from_ref(&waiting));
+        assert_eq!(f.history().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_stale_close_does_not_orphan_a_replacement() {
+        let mut f = Fixture::new();
+        let waiting = agent("a", AgentState::NeedsPermission, Some("1"));
+        f.bridge.on_transition(&to(&waiting, None));
+        let id = f.history()[0]["id"].as_u64().unwrap() as u32;
+        // The close of a notification that is open again by now (the
+        // router reused the id for a replacement) changes nothing.
+        f.bridge
+            .on_outcome(id, &Outcome::Closed(CloseReason::Dismissed));
+        assert!(f.bridge.entries["a"].open);
+    }
+
+    /// The bridge on a real agent service, fed by Claude Code hooks.
+    #[tokio::test]
+    async fn end_to_end_with_the_agent_service() {
+        let hub = Arc::new(StateHub::new());
+        let store = Store::open_in_memory().unwrap();
+        let proc_root = tempfile::tempdir().unwrap();
+        let agents = AgentService::new(
+            store.clone(),
+            hub.clone(),
+            Adapters::builtin(),
+            proc_root.path(),
+        );
+        let router = Notifications::new(store, hub.clone()).unwrap();
+        let (focused_tx, mut focused) = mpsc::unbounded_channel();
+        let focus: FocusProject = Arc::new(move |project| {
+            let tx = focused_tx.clone();
+            Box::pin(async move {
+                let _ = tx.send(project);
+            })
+        });
+        let task = tokio::spawn(run(agents.clone(), router.clone(), focus));
+        tokio::task::yield_now().await;
+
+        let hook = |event: &str, extra: Value| {
+            let mut payload = json!({
+                "session_id": "s1",
+                "cwd": "/nonexistent/strata",
+                "hook_event_name": event,
+            });
+            payload
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            payload
+        };
+        let tool = json!({"tool_name": "Bash", "tool_input": {"command": "cargo test"}});
+        let history = || hub.snapshot().parts["notifications"]["history"].clone();
+        let settle = || async {
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+        };
+
+        agents
+            .ingest(
+                "claude-code",
+                &hook("UserPromptSubmit", json!({"prompt": "go"})),
+                None,
+                1,
+            )
+            .unwrap();
+        agents
+            .ingest(
+                "claude-code",
+                &hook("PermissionRequest", tool.clone()),
+                None,
+                2,
+            )
+            .unwrap();
+        settle().await;
+        assert_eq!(history().as_array().unwrap().len(), 1);
+        assert_eq!(history()[0]["open"], true);
+
+        agents
+            .ingest("claude-code", &hook("PostToolUse", tool), None, 3)
+            .unwrap();
+        settle().await;
+        assert_eq!(history().as_array().unwrap().len(), 1);
+        assert_eq!(history()[0]["open"], false);
+        assert!(focused.try_recv().is_err());
+        task.abort();
+    }
+}

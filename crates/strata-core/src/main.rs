@@ -16,10 +16,13 @@
 //!   (toasts, focus mode, history) that agents will also go through.
 //! - `palette`: palette ranking, frecency and app launching.
 //! - `agents`: coding agents (Claude Code), fed by their hooks.
+//! - `attention`: joins them: agents to the notification router, comms
+//!   notifications to the comms space, counts for the lock screen.
 //!
 //! The wire protocol is documented in docs/protocol.md.
 
 mod agents;
+mod attention;
 mod config;
 mod hypr;
 mod notifications;
@@ -140,8 +143,10 @@ async fn run(config: Config) -> Result<(), String> {
         "/proc",
     );
     tokio::spawn(agents.clone().run());
-    // The attention router (#5) subscribes here: `agents.subscribe()`
-    // yields every agent state change (see agents::Transition).
+    notifications.set_activator(attention::comms::Comms::new(
+        config.comms.classes.clone(),
+        hypr.clone(),
+    ));
 
     let projects = project::ProjectService::new(
         config,
@@ -153,8 +158,28 @@ async fn run(config: Config) -> Result<(), String> {
     );
     tokio::spawn(projects.clone().run(signals_rx));
 
+    // Agents that need the user go through the attention router; a click
+    // on one opens its project.
+    let focus: attention::agents::FocusProject = {
+        let projects = projects.clone();
+        Arc::new(move |project| {
+            let projects = projects.clone();
+            Box::pin(async move {
+                if let Err(err) = projects.open_key(&project).await {
+                    tracing::warn!("cannot focus project {project}: {}", err.message);
+                }
+            })
+        })
+    };
+    tokio::spawn(attention::agents::run(
+        agents.clone(),
+        notifications.clone(),
+        focus,
+    ));
+
     let mut registry = Registry::new();
     register_core(&mut registry, hub.clone());
+    attention::register(&mut registry, hub.clone());
     project::rpc::register(&mut registry, projects.clone());
     palette::register(&mut registry, palette);
     notifications::rpc::register(&mut registry, notifications.clone());
@@ -199,7 +224,11 @@ async fn start_notification_server(
         let projects = projects.clone();
         Box::pin(async move {
             let windows = projects.windows().await.ok()?;
-            notifications::dbus::project_for(&windows, &notifications::dbus::ancestry(pid))
+            // Reading /proc is blocking file I/O: keep it off the executor.
+            let chain = tokio::task::spawn_blocking(move || notifications::dbus::ancestry(pid))
+                .await
+                .ok()?;
+            notifications::dbus::project_for(&windows, &chain)
         })
     });
     notifications::dbus::start(builder, router, Some(resolver)).await;

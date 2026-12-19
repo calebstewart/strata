@@ -1,0 +1,102 @@
+//! Attention: what joins notifications, agents, the lock screen and the
+//! comms space. Each piece lives in its own feature; this module only wires
+//! them together, so none of them has to know about the others.
+//!
+//! - [`agents`]: agents that need the user become notifications through the
+//!   attention router, one per agent at most, withdrawn when the agent moves
+//!   on. Clicking one focuses the agent's project.
+//! - [`comms`]: activating a notification from a comms app (Signal, the
+//!   Discord client) shows `special:comms` on that app's window.
+//! - `attention.counts` (below): numbers, and only numbers, for the lock
+//!   screen, which must never receive content.
+
+pub mod agents;
+pub mod comms;
+
+use std::sync::Arc;
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+use strata_ipc::RpcError;
+
+use crate::rpc::Registry;
+use crate::state::{Snapshot, StateHub};
+
+/// `{unread, agentsRunning, agentsWaiting}` from the `notifications` and
+/// `agents` parts. A missing part counts as zero.
+///
+/// This is what the lock screen shows. It reads the parts rather than the
+/// features so that the lock's method can only ever see what is counted
+/// here: there is no path from it to a summary, a body or a name.
+pub fn counts(snapshot: &Snapshot) -> Value {
+    let unread = snapshot
+        .parts
+        .get("notifications")
+        .and_then(|n| n.get("unread"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let states: Vec<&str> = snapshot
+        .parts
+        .get("agents")
+        .and_then(Value::as_array)
+        .map(|agents| {
+            agents
+                .iter()
+                .filter_map(|a| a.get("state").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    let count = |wanted: &[&str]| states.iter().filter(|s| wanted.contains(s)).count();
+    json!({
+        "unread": unread,
+        "agentsRunning": count(&["running"]),
+        "agentsWaiting": count(&["needs_permission", "waiting_input"]),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoParams {}
+
+pub fn register(registry: &mut Registry, hub: Arc<StateHub>) {
+    registry.register("attention.counts", move |_: NoParams| {
+        let hub = hub.clone();
+        async move { Ok::<_, RpcError>(counts(&hub.snapshot())) }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_are_numbers_only() {
+        let hub = StateHub::new();
+        assert_eq!(
+            counts(&hub.snapshot()),
+            json!({"unread": 0, "agentsRunning": 0, "agentsWaiting": 0})
+        );
+
+        hub.set(
+            "notifications",
+            json!({"unread": 3, "history": [{"summary": "secret"}]}),
+        );
+        hub.set(
+            "agents",
+            json!([
+                {"state": "running", "name": "a"},
+                {"state": "running", "name": "b"},
+                {"state": "needs_permission", "detail": "rm -rf"},
+                {"state": "waiting_input"},
+                {"state": "done"},
+            ]),
+        );
+        let value = counts(&hub.snapshot());
+        assert_eq!(
+            value,
+            json!({"unread": 3, "agentsRunning": 2, "agentsWaiting": 2})
+        );
+        // Nothing but integers, whatever the parts hold.
+        assert!(value.as_object().unwrap().values().all(Value::is_u64));
+    }
+}
