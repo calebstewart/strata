@@ -141,28 +141,33 @@ FloatingWindow {
         selectTab(ids[(at + delta + ids.length) % ids.length]);
     }
 
-    function done(err) {
+    // A send from tab `tab` finished. The user may have switched tabs while
+    // it was in flight: clear the draft of the tab that sent, not the one
+    // shown now, so nothing is lost or sent twice.
+    function done(tab, err) {
         sending = false;
         if (err) {
             status = err.message;
             return false;
         }
-        reply.text = "";
-        drafts[selectedId] = "";
+        drafts[tab] = "";
+        if (selectedId === tab)
+            reply.text = "";
         status = "";
         return true;
     }
 
     function send() {
         const text = reply.text.trim();
+        const tab = selectedId;
         if (!text || sending)
             return;
-        if (selectedId === "new") {
+        if (tab === "new") {
             if (!project)
                 return;
             sending = true;
             StrataState.call("agent.spawn", { cwd: project.path, prompt: text }, (err, result) => {
-                if (done(err))
+                if (done(tab, err))
                     AgentWindows.select(projectId, result.agent);
             });
         } else if (!agent || handedOff) {
@@ -170,12 +175,12 @@ FloatingWindow {
         } else if (question) {
             sending = true;
             StrataState.call("agent.request.answer", { id: question.id, text: text }, (err, result) => {
-                if (done(err) && result && !result.answered)
+                if (done(tab, err) && result && !result.answered)
                     status = "That question was already answered.";
             });
         } else {
             sending = true;
-            StrataState.call("agent.prompt", { id: agent.id, prompt: text }, err => done(err));
+            StrataState.call("agent.prompt", { id: agent.id, prompt: text }, err => done(tab, err));
         }
     }
 
