@@ -138,6 +138,14 @@ impl Machine {
                 self.ui = None;
                 Vec::new()
             }
+            // `lock()`'s reply and the `statusChanged` stream are separate
+            // `quickshell ipc` processes, so the reply ("locking") can arrive
+            // after the stream already said "locked", e.g. when every output
+            // is off and the compositor confirms the lock at once. The lock
+            // screen never goes from locked back to locking (a restart passes
+            // through `UiLost`), so such a report is stale: keeping it would
+            // hold the sleep inhibitor until logind's timeout.
+            Event::Ui(UiStatus::Locking) if self.ui == Some(UiStatus::Locked) => Vec::new(),
             Event::Ui(status) => {
                 self.ui = Some(status);
                 self.on_status(status)
@@ -351,6 +359,18 @@ mod tests {
             vec![SetLockedHint(true), ReleaseInhibitor]
         );
         assert_eq!(machine.handle(Resumed), vec![TakeInhibitor]);
+    }
+
+    #[test]
+    fn stale_locking_reply_does_not_undo_locked() {
+        // The stream reports "locked" before the lock() call's own "locking"
+        // reply is read; suspend must still go ahead once secure.
+        let mut machine = started(false);
+        machine.handle(Ui(Idle));
+        assert_eq!(machine.handle(LockRequested), vec![RequestLock]);
+        assert_eq!(machine.handle(Ui(Locked)), vec![SetLockedHint(true)]);
+        assert_eq!(machine.handle(Ui(Locking)), vec![]);
+        assert_eq!(machine.handle(PrepareForSleep), vec![ReleaseInhibitor]);
     }
 
     #[test]

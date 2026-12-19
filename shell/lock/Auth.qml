@@ -3,9 +3,9 @@
 // The PAM stacks are files in this config's own pam.d/ (Nix writes them),
 // because home-manager cannot install services into /etc/pam.d:
 //
-//   pam.d/password     pam_unix behind pam_faillock, plus pam_gnome_keyring
-//                      when enabled, so typing the password also unlocks the
-//                      login keyring.
+//   pam.d/password     pam_unix (no faillock, no nullok; see nix/lock.nix),
+//                      plus pam_gnome_keyring when enabled, so typing the
+//                      password also unlocks the login keyring.
 //   pam.d/fingerprint  pam_fprintd, only when LockConfig.fingerprint is set.
 //
 // `authenticated` is emitted for PamResult.Success and for nothing else.
@@ -155,23 +155,39 @@ Scope {
             }
         }
 
+        // When the current scan started. pam_fprintd reports its own scan
+        // timeout (30 s with nobody touching the reader) as an error too;
+        // only quick errors mean "no reader / no fprintd", so only those
+        // count towards giving up. Otherwise fingerprint unlock would stop
+        // a few minutes into every lock.
+        property real startedAt: 0
+
+        onActiveChanged: {
+            if (active)
+                startedAt = Date.now();
+        }
+
         onCompleted: result => {
             if (result === PamResult.Success) {
                 root.succeed();
                 return;
             }
-            if (result === PamResult.Error)
-                fingerprintRetry.errors++;
-            else
+            if (result === PamResult.Error) {
+                if (Date.now() - startedAt < 10000)
+                    fingerprintRetry.errors++;
+                else
+                    fingerprintRetry.errors = 0;
+            } else
                 root.showError("Fingerprint not recognised");
             fingerprintRetry.schedule();
         }
     }
 
     // pam_fprintd runs one scan per conversation (max-tries=1), so the
-    // conversation is restarted after each miss. Errors (no reader, fprintd
-    // not running, no enrolled finger, the scan timing out) back off and stop
-    // after a few, so a machine without a reader is not polled forever.
+    // conversation is restarted after each miss and after each scan timeout.
+    // Quick errors (no reader, fprintd not running, no enrolled finger) back
+    // off and stop after a few, so a machine without a reader is not polled
+    // forever.
     Timer {
         id: fingerprintRetry
 
