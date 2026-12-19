@@ -33,6 +33,7 @@ use std::sync::Arc;
 
 use tokio::sync::{broadcast, mpsc};
 
+use crate::agents::messages::text::clean_input;
 use crate::agents::requests::{AnswerParams, Decision, RequestInfo};
 use crate::agents::AgentService;
 use crate::notifications::{Action, Incoming, Notifications, Outcome, Sink, Timeout};
@@ -72,6 +73,12 @@ fn withheld(r: &RequestInfo) -> Option<&'static str> {
         .is_some_and(|input| input.keys().all(|k| fields.contains(&k.as_str())));
     if !plain_input {
         return Some("Open it to see the whole request before allowing.");
+    }
+    // What the toast draws must be what runs: no characters it does not
+    // draw (controls), or that draw the rest in another order (bidi) or on
+    // lines not counted here (the Unicode line and paragraph separators).
+    if clean_input(target) != target || target.contains(['\u{2028}', '\u{2029}']) {
+        return Some("Has characters a toast cannot show. Open it to see all of it.");
     }
     if target.chars().count() > FIT_CHARS || target.lines().count() > FIT_LINES {
         return Some("Too long to show here. Open it before allowing.");
@@ -117,12 +124,12 @@ fn incoming(requests: &[&RequestInfo], replaces: Option<u32>) -> (Incoming, Opti
     let mut allowable = None;
     let body;
     if question {
-        body = cut(&first.summary, FIT_CHARS);
+        body = cut(&clean_input(&first.summary), FIT_CHARS);
     } else {
-        let shown = first.target.as_deref().unwrap_or(&first.summary);
+        let shown = clean_input(first.target.as_deref().unwrap_or(&first.summary));
         match withheld(first) {
             None => {
-                body = shown.to_owned();
+                body = shown;
                 allowable = Some(first.id);
                 actions.push(Action {
                     key: format!("allow:{}", first.id),
@@ -134,7 +141,7 @@ fn incoming(requests: &[&RequestInfo], replaces: Option<u32>) -> (Incoming, Opti
                 });
             }
             Some(why) => {
-                body = format!("{}\n{why}", cut(shown, FIT_CHARS));
+                body = format!("{}\n{why}", cut(&shown, FIT_CHARS));
                 actions.push(Action {
                     key: format!("deny:{}", first.id),
                     label: "Deny".into(),
@@ -558,6 +565,11 @@ mod tests {
                 json!({ "file_path": "/tmp/x", "content": "rm -rf ~" }),
             ),
             request(5, "a", "mcp__x__do", json!({ "anything": true })),
+            // Text drawn in another order than it runs, or on lines the
+            // count above misses.
+            bash(7, "ls \u{202E}efas #\u{2066} rm -rf ~\u{2069}"),
+            bash(8, &format!("true {}; rm -rf ~", "\u{2028}".repeat(20))),
+            bash(9, "ls\rrm -rf ~"),
             // An input field that changes what the call does.
             request(
                 6,
