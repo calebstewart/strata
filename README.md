@@ -56,6 +56,10 @@ For Hyprland's start-locked handover, pass `config.programs.strata.lock.command`
 
 `Alt+Space` (with `modifier = "ALT"`; the `palette` bind, `programs.strata.binds.palette`) opens one search over projects, windows, desktop apps and system actions, and replaces rofi. It runs `quickshell ipc ... call palette toggle`, so it is an ordinary Hyprland bind. Results are ranked by fuzzy match and frecency (what you pick often and recently floats up). Apps start in their own systemd scope, not strata's. Typing an absolute path (`/...` or `~/...`) offers to open it as a project. Reboot, power off and log out ask for a second Enter; lock and suspend run at once. Escape, a click outside, or losing keyboard focus closes it.
 
+## Comms and research spaces
+
+`Alt+C` and `Alt+R` (`programs.strata.spaces.comms.key` / `research.key`) toggle the special workspaces `special:comms` and `special:research`. While one is shown on the focused monitor, `Esc` closes it and returns to where you were (`programs.strata.spaces.escape`). It is one global Escape bind with a Lua callback: when a strata space is shown it closes it, otherwise it passes the key through to the focused app, so Esc keeps working everywhere else, and no submap is involved (a submap would disable every bind outside it, including your own). It needs `configType = "lua"`; with hyprlang nothing is bound to Esc and a warning says so. `Alt+R` also starts `strata-research.service` first, so a closed browser comes back (`spaces.research.startOnToggle`).
+
 ## Projects
 
 ```sh

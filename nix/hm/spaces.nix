@@ -7,11 +7,16 @@
 #   - window rules that send the apps to the space, in both Hyprland config
 #     formats (Lua `hl.window_rule`, hyprlang `windowrule`);
 #   - one systemd user unit per app, so the spaces are filled at every login.
+#   - `Esc` to return from a space (Lua config only).
 #
-# Not here yet: `Esc` to return from a space (it needs a submap that is only
-# active while a space is open; a global Escape bind would break every app)
-# and "a message notification opens comms on that conversation" (needs the
-# notification server, #5). Both are follow-ups.
+# Esc is one global bind whose callback checks the focused monitor's special
+# workspace: for a strata space it closes it, otherwise it returns
+# `{ pass_event = true }`, which forwards the key to the focused app. A submap
+# was tried first, but while a submap is active every bind outside it stops
+# working (workspaces, volume, lock, ...), including the user's own.
+#
+# Not here yet: "a message notification opens comms on that conversation"
+# (#23).
 {
   lib,
   config,
@@ -57,7 +62,7 @@ let
   # A unit per app, in its own cgroup: apps must not live in strata-shell's.
   # They are tied to the graphical session, not strata.target, so stopping
   # strata does not close the user's chat windows.
-  appUnit = description: command: {
+  appUnit = description: wantedBy: command: {
     Unit = {
       Description = description;
       After = [ "graphical-session.target" ];
@@ -67,8 +72,36 @@ let
       ExecStart = command;
       Restart = "no";
     };
-    Install.WantedBy = [ "graphical-session.target" ];
+    Install.WantedBy = lib.optional wantedBy "graphical-session.target";
   };
+
+  toggleLua = name: ''hl.dsp.workspace.toggle_special("${name}")'';
+  toggleHyprlang = name: "togglespecialworkspace, ${name}";
+
+  # By store path: the compositor's environment may not have systemctl.
+  startResearch = "${pkgs.systemd}/bin/systemctl --user start strata-research.service";
+
+  enabledSpaces = lib.filter (name: sp.${name}.enable) [
+    "comms"
+    "research"
+  ];
+
+  # Without a strata space shown, the key must reach the app untouched
+  # (`pass_event`). The callback reads the focused monitor's special
+  # workspace, so with two monitors it closes the space under focus only.
+  escapeLua = ''
+    function()
+      local spaces = { ${
+        lib.concatMapStringsSep ", " (name: ''["special:${name}"] = "${name}"'') enabledSpaces
+      } }
+      local ws = hl.get_active_special_workspace()
+      if ws ~= nil and spaces[ws.name] ~= nil then
+        hl.dispatch(hl.dsp.workspace.toggle_special(spaces[ws.name]))
+        return nil
+      end
+      return { pass_event = true }
+    end'';
+  escapeActive = sp.escape && enabledSpaces != [ ];
 
   researchCommand = lib.escapeShellArgs (
     [
@@ -82,6 +115,18 @@ let
 in
 {
   options.programs.strata.spaces = {
+    escape = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        `Esc` closes the shown space and returns to where you were. It is one
+        global bind that closes a strata space when one is shown on the
+        focused monitor and otherwise passes the key to the focused app. Lua
+        config only: with `configType = "hyprlang"` it is not bound and a
+        warning says so.
+      '';
+    };
+
     comms = {
       enable = lib.mkEnableOption "the comms space (`special:comms`)" // {
         default = true;
@@ -138,6 +183,17 @@ in
         description = "Key that toggles research, with {option}`programs.strata.modifier`.";
       };
 
+      startOnToggle = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Start `strata-research.service` when the key is pressed, so closing
+          the browser and pressing the key again does not land in an empty
+          space. Starting a running unit does nothing. The unit exists even
+          with {option}`autostart` off, so this still works.
+        '';
+      };
+
       package = lib.mkOption {
         type = lib.types.package;
         default = pkgs.chromium;
@@ -173,15 +229,41 @@ in
     programs.strata.binds = {
       comms = lib.mkIf sp.comms.enable {
         key = sp.comms.key;
-        lua = ''hl.dsp.workspace.toggle_special("comms")'';
-        hyprlang = "togglespecialworkspace, comms";
+        lua = toggleLua "comms";
+        hyprlang = toggleHyprlang "comms";
       };
       research = lib.mkIf sp.research.enable {
         key = sp.research.key;
-        lua = ''hl.dsp.workspace.toggle_special("research")'';
-        hyprlang = "togglespecialworkspace, research";
+        # A closed browser is started first, so the space is not empty.
+        lua =
+          if sp.research.startOnToggle then
+            ''
+              function()
+                hl.dispatch(hl.dsp.exec_cmd("${startResearch}"))
+                hl.dispatch(${toggleLua "research"})
+              end''
+          else
+            toggleLua "research";
+        hyprlang = lib.optional sp.research.startOnToggle "exec, ${startResearch}" ++ [
+          (toggleHyprlang "research")
+        ];
       };
     };
+
+    # Lua only: the pass-through needs a callback, which hyprlang cannot
+    # express. A rendered hyprlang Escape bind would swallow the key in every
+    # app, so it is left out.
+    programs.strata.binds.escape = lib.mkIf (escapeActive && isLua && cfg.hyprland.enable) {
+      key = "Escape";
+      mods = [ ];
+      lua = escapeLua;
+    };
+
+    warnings = lib.optional (escapeActive && cfg.hyprland.enable && !isLua) ''
+      programs.strata.spaces.escape: Esc-to-close needs the Lua Hyprland
+      config (wayland.windowManager.hyprland.configType = "lua"); with
+      hyprlang nothing is bound to Esc.
+    '';
 
     wayland.windowManager.hyprland.settings = lib.mkIf cfg.hyprland.enable (
       if isLua then
@@ -193,11 +275,12 @@ in
     systemd.user.services =
       lib.optionalAttrs sp.comms.enable (
         lib.mapAttrs' (
-          name: command: lib.nameValuePair "strata-comms-${name}" (appUnit "strata comms: ${name}" command)
+          name: command:
+          lib.nameValuePair "strata-comms-${name}" (appUnit "strata comms: ${name}" true command)
         ) sp.comms.apps
       )
-      // lib.optionalAttrs (sp.research.enable && sp.research.autostart) {
-        strata-research = appUnit "strata research browser" researchCommand;
+      // lib.optionalAttrs (sp.research.enable && (sp.research.autostart || sp.research.startOnToggle)) {
+        strata-research = appUnit "strata research browser" sp.research.autostart researchCommand;
       };
   };
 }
