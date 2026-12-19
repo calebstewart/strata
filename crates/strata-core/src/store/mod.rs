@@ -21,11 +21,18 @@ pub struct Migration {
 }
 
 /// Every migration, in order. Append only.
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "projects",
-    sql: include_str!("migrations/0001_projects.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "projects",
+        sql: include_str!("migrations/0001_projects.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "notifications",
+        sql: include_str!("migrations/0002_notifications.sql"),
+    },
+];
 
 /// A shared handle to the database. The daemon's queries are few and tiny,
 /// so one connection behind a mutex is enough; hold the guard briefly and

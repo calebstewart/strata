@@ -1,0 +1,581 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tokio::sync::{broadcast, mpsc};
+
+use super::*;
+use crate::state::{Event, StateHub};
+use crate::store::Store;
+
+struct Fixture {
+    router: Arc<Notifications>,
+    hub: Arc<StateHub>,
+    events: broadcast::Receiver<Event>,
+    sink: Sink,
+    outcomes: mpsc::UnboundedReceiver<(u32, Outcome)>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self::with_store(Store::open_in_memory().unwrap())
+    }
+
+    fn with_store(store: Store) -> Self {
+        let hub = Arc::new(StateHub::new());
+        hub.set(
+            "projects",
+            json!([
+                {"id": 1, "name": "strata", "workspace": "strata", "path": "/src/strata"},
+                {"id": 2, "name": "notes", "workspace": "notes", "path": "/src/notes"},
+            ]),
+        );
+        let events = hub.events();
+        let router = Notifications::new(store, hub.clone()).unwrap();
+        let (sink, outcomes) = mpsc::unbounded_channel();
+        Self {
+            router,
+            hub,
+            events,
+            sink,
+            outcomes,
+        }
+    }
+
+    fn focus_project(&self, id: Option<i64>) {
+        self.hub
+            .set("hyprland", json!({"connected": true, "activeProject": id}));
+    }
+
+    fn notify(&self, n: Incoming) -> u32 {
+        self.router.notify(n, Some(self.sink.clone())).unwrap()
+    }
+
+    fn part(&self) -> Value {
+        self.hub.snapshot().parts["notifications"].clone()
+    }
+
+    fn event(&mut self) -> Option<(String, Value)> {
+        self.events.try_recv().ok().map(|e| (e.method, e.params))
+    }
+
+    fn outcome(&mut self) -> Option<(u32, Outcome)> {
+        self.outcomes.try_recv().ok()
+    }
+}
+
+fn app(summary: &str, urgency: Urgency) -> Incoming {
+    Incoming {
+        app: "test".into(),
+        summary: summary.into(),
+        urgency,
+        ..Incoming::default()
+    }
+}
+
+fn with_actions(mut n: Incoming, keys: &[&str]) -> Incoming {
+    n.actions = keys
+        .iter()
+        .map(|k| Action {
+            key: (*k).into(),
+            label: k.to_uppercase(),
+        })
+        .collect();
+    n
+}
+
+#[test]
+fn routing_rules() {
+    let normal = app("n", Urgency::Normal);
+    let low = app("l", Urgency::Low);
+    let critical = app("c", Urgency::Critical);
+    let here = Incoming::agent("claude", Some("1".into()), "needs you", "");
+    let elsewhere = Incoming::agent("claude", Some("2".into()), "needs you", "");
+    let nowhere = Incoming::agent("claude", None, "needs you", "");
+
+    let free = Context {
+        current: Some("1"),
+        ..Context::default()
+    };
+    let focus = Context {
+        focus_mode: true,
+        ..free
+    };
+    let locked = Context {
+        locked: true,
+        ..free
+    };
+    let toast = |ms| Route::Toast { timeout_ms: ms };
+    let history = |unread| Route::History { unread };
+
+    assert_eq!(route(&normal, &free), toast(Some(TOAST_MS)));
+    assert_eq!(route(&low, &free), history(false));
+    assert_eq!(route(&critical, &free), toast(None));
+    assert_eq!(route(&elsewhere, &free), toast(Some(TOAST_MS)));
+
+    assert_eq!(route(&normal, &focus), history(true));
+    assert_eq!(route(&critical, &focus), toast(None));
+    assert_eq!(route(&here, &focus), toast(Some(TOAST_MS)));
+    assert_eq!(route(&elsewhere, &focus), history(true));
+    assert_eq!(route(&nowhere, &focus), history(true));
+
+    assert_eq!(route(&critical, &locked), history(true));
+    assert_eq!(route(&here, &locked), history(true));
+    assert_eq!(route(&low, &locked), history(false));
+
+    let mut timed = normal.clone();
+    timed.timeout = Timeout::Ms(10_000);
+    assert_eq!(route(&timed, &free), toast(Some(10_000)));
+    timed.timeout = Timeout::Never;
+    assert_eq!(route(&timed, &free), toast(None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn normal_toasts_expire_into_unread_history() {
+    let mut f = Fixture::new();
+    let id = f.notify(with_actions(app("hello", Urgency::Normal), &["default"]));
+
+    let (method, params) = f.event().unwrap();
+    assert_eq!(method, "notifications.toast");
+    assert_eq!(params["id"], json!(id));
+    assert_eq!(params["summary"], json!("hello"));
+    assert_eq!(params["timeoutMs"], json!(TOAST_MS));
+    assert_eq!(
+        params["actions"],
+        json!([{"key": "default", "label": "DEFAULT"}])
+    );
+    assert_eq!(f.part()["unread"], json!(1));
+
+    tokio::time::sleep(Duration::from_millis(u64::from(TOAST_MS) + 10)).await;
+    assert_eq!(
+        f.event(),
+        Some(("notifications.closed".into(), json!({"id": id})))
+    );
+    // The toast went, the notification did not: still unread, still open,
+    // and the sender was not told it closed.
+    let part = f.part();
+    assert_eq!(part["unread"], json!(1));
+    assert_eq!(part["history"][0]["open"], json!(true));
+    assert_eq!(part["history"][0]["read"], json!(false));
+    assert!(f.outcome().is_none());
+
+    // Clicking it in the history afterwards still reaches the app.
+    f.router.invoke(id, "default").unwrap();
+    assert_eq!(f.outcome(), Some((id, Outcome::Action("default".into()))));
+    assert_eq!(
+        f.outcome(),
+        Some((id, Outcome::Closed(CloseReason::Dismissed)))
+    );
+    assert_eq!(f.part()["unread"], json!(0));
+    assert_eq!(f.part()["history"][0]["open"], json!(false));
+}
+
+#[tokio::test]
+async fn low_urgency_is_history_only() {
+    let mut f = Fixture::new();
+    f.notify(app("quiet", Urgency::Low));
+    assert!(f.event().is_none());
+    let part = f.part();
+    assert_eq!(part["unread"], json!(0));
+    assert_eq!(part["history"][0]["summary"], json!("quiet"));
+    assert_eq!(part["history"][0]["urgency"], json!("low"));
+    assert_eq!(part["history"][0]["read"], json!(true));
+}
+
+#[tokio::test(start_paused = true)]
+async fn critical_toasts_stay_until_dismissed() {
+    let mut f = Fixture::new();
+    let id = f.notify(app("battery", Urgency::Critical));
+    let (_, params) = f.event().unwrap();
+    assert_eq!(params["timeoutMs"], Value::Null);
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert!(f.event().is_none());
+
+    f.router.dismiss(id).unwrap();
+    assert_eq!(
+        f.event(),
+        Some(("notifications.closed".into(), json!({"id": id})))
+    );
+    assert_eq!(
+        f.outcome(),
+        Some((id, Outcome::Closed(CloseReason::Dismissed)))
+    );
+    assert_eq!(f.part()["unread"], json!(0));
+    assert_eq!(
+        f.router.dismiss(9999).unwrap_err().code,
+        strata_ipc::codes::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn focus_mode_is_per_project() {
+    let mut f = Fixture::new();
+    // No project focused: nothing to toggle.
+    assert_eq!(
+        f.router.set_focus(None, None).unwrap_err().code,
+        strata_ipc::codes::NOT_FOUND
+    );
+
+    f.focus_project(Some(1));
+    assert_eq!(f.router.set_focus(None, None).unwrap(), ("1".into(), true));
+    assert_eq!(f.part()["focus"], json!(["1"]));
+
+    f.notify(app("mail", Urgency::Normal));
+    assert!(f.event().is_none(), "normal toasts go to history");
+    assert_eq!(f.part()["unread"], json!(1));
+
+    f.notify(app("disk full", Urgency::Critical));
+    assert_eq!(f.event().unwrap().0, "notifications.toast");
+
+    f.notify(Incoming::agent("claude", Some("1".into()), "approve?", ""));
+    assert_eq!(f.event().unwrap().1["source"], json!("agent"));
+    f.notify(Incoming::agent("claude", Some("2".into()), "approve?", ""));
+    assert!(
+        f.event().is_none(),
+        "other projects' agents do not interrupt"
+    );
+
+    // Another project, not in focus mode, gets toasts again.
+    f.focus_project(Some(2));
+    f.notify(app("mail", Urgency::Normal));
+    assert_eq!(f.event().unwrap().0, "notifications.toast");
+
+    // By key, explicit, and toggled back off.
+    assert_eq!(
+        f.router.set_focus(Some("notes"), Some(true)).unwrap(),
+        ("2".into(), true)
+    );
+    assert_eq!(f.part()["focus"], json!(["1", "2"]));
+    assert_eq!(
+        f.router.set_focus(Some("/src/strata"), None).unwrap(),
+        ("1".into(), false)
+    );
+    assert_eq!(
+        f.router.set_focus(Some("nope"), None).unwrap_err().code,
+        strata_ipc::codes::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn focus_mode_survives_a_restart() {
+    let store = Store::open_in_memory().unwrap();
+    let f = Fixture::with_store(store.clone());
+    f.router.set_focus(Some("2"), Some(true)).unwrap();
+    let id = f.notify(app("one", Urgency::Normal));
+    drop(f);
+
+    let f = Fixture::with_store(store);
+    assert_eq!(f.part()["focus"], json!(["2"]));
+    // Ids continue after the history's, never reusing one.
+    assert!(f.notify(app("two", Urgency::Normal)) > id);
+    // The old notification is history, no longer open.
+    assert_eq!(f.part()["history"][1]["open"], json!(false));
+}
+
+#[tokio::test]
+async fn locking_hides_toasts_and_suppresses_new_ones() {
+    let mut f = Fixture::new();
+    let id = f.notify(app("before", Urgency::Critical));
+    f.event();
+    f.router.set_locked(true);
+    assert_eq!(
+        f.event(),
+        Some(("notifications.closed".into(), json!({"id": id})))
+    );
+    assert_eq!(f.part()["locked"], json!(true));
+
+    f.notify(app("during", Urgency::Critical));
+    f.notify(app("during", Urgency::Normal));
+    assert!(f.event().is_none());
+    assert_eq!(f.part()["unread"], json!(3));
+
+    f.router.set_locked(false);
+    f.notify(app("after", Urgency::Normal));
+    assert_eq!(f.event().unwrap().0, "notifications.toast");
+}
+
+#[tokio::test]
+async fn replacing_keeps_the_id_and_updates_the_toast() {
+    let mut f = Fixture::new();
+    let id = f.notify(app("10%", Urgency::Normal));
+    f.event();
+    let mut next = app("50%", Urgency::Normal);
+    next.replaces = Some(id);
+    assert_eq!(f.notify(next), id);
+    let (method, params) = f.event().unwrap();
+    assert_eq!(
+        (method.as_str(), params["summary"].clone()),
+        ("notifications.toast", json!("50%"))
+    );
+    let history = f.part()["history"].clone();
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    assert_eq!(history[0]["summary"], json!("50%"));
+    // Replacement is not a close.
+    assert!(f.outcome().is_none());
+
+    // An unknown id to replace is a new notification.
+    let mut stray = app("x", Urgency::Normal);
+    stray.replaces = Some(4242);
+    assert_ne!(f.notify(stray), 4242);
+}
+
+#[tokio::test(start_paused = true)]
+async fn transient_notifications_skip_the_history() {
+    let mut f = Fixture::new();
+    let mut n = app("volume", Urgency::Normal);
+    n.transient = true;
+    let id = f.notify(n);
+    assert_eq!(f.event().unwrap().0, "notifications.toast");
+    assert_eq!(f.part()["history"], json!([]));
+    tokio::time::sleep(Duration::from_millis(u64::from(TOAST_MS) + 10)).await;
+    assert_eq!(f.event().unwrap().0, "notifications.closed");
+    assert_eq!(
+        f.outcome(),
+        Some((id, Outcome::Closed(CloseReason::Expired)))
+    );
+
+    // With nowhere to show it, it closes at once.
+    let mut n = app("volume", Urgency::Low);
+    n.transient = true;
+    let id = f.notify(n);
+    assert_eq!(
+        f.outcome(),
+        Some((id, Outcome::Closed(CloseReason::Expired)))
+    );
+}
+
+#[tokio::test]
+async fn actions_replies_and_withdrawal() {
+    let mut f = Fixture::new();
+    let id = f.notify(with_actions(app("call", Urgency::Normal), &["accept"]));
+    assert_eq!(
+        f.router.invoke(id, "nope").unwrap_err().code,
+        strata_ipc::codes::INVALID_PARAMS
+    );
+
+    // Resident notifications stay open after an action.
+    let mut resident = with_actions(app("player", Urgency::Normal), &["pause"]);
+    resident.resident = true;
+    let rid = f.notify(resident);
+    f.router.invoke(rid, "pause").unwrap();
+    assert_eq!(f.outcome(), Some((rid, Outcome::Action("pause".into()))));
+    assert!(f.outcome().is_none());
+
+    let mut chat = app("Ann", Urgency::Normal);
+    chat.reply = Some(Reply {
+        placeholder: "Reply".into(),
+        label: "Send".into(),
+    });
+    let cid = f.notify(chat);
+    assert_eq!(
+        f.router.reply(id, "hi").unwrap_err().code,
+        strata_ipc::codes::INVALID_PARAMS
+    );
+    f.router.reply(cid, "hi").unwrap();
+    assert_eq!(f.outcome(), Some((cid, Outcome::Replied("hi".into()))));
+    assert_eq!(
+        f.outcome(),
+        Some((cid, Outcome::Closed(CloseReason::Dismissed)))
+    );
+
+    // The sender closing it counts as read.
+    f.router.withdraw(id);
+    assert_eq!(
+        f.outcome(),
+        Some((id, Outcome::Closed(CloseReason::Closed)))
+    );
+    assert_eq!(
+        f.router.invoke(id, "accept").unwrap_err().code,
+        strata_ipc::codes::NOT_FOUND
+    );
+    // Every one was acted on, so none is unread; the resident one is still
+    // open.
+    assert_eq!(f.part()["unread"], json!(0));
+    let open: Vec<Value> = f.part()["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|h| h["open"] == json!(true))
+        .map(|h| h["id"].clone())
+        .collect();
+    assert_eq!(open, [json!(rid)]);
+
+    f.router.clear().unwrap();
+    assert_eq!(
+        f.outcome(),
+        Some((rid, Outcome::Closed(CloseReason::Dismissed)))
+    );
+    assert_eq!(f.part()["history"], json!([]));
+    while f.event().is_some() {}
+}
+
+#[tokio::test]
+async fn mark_read_clears_the_unread_count() {
+    let f = Fixture::new();
+    let first = f.notify(app("a", Urgency::Normal));
+    f.notify(app("b", Urgency::Normal));
+    assert_eq!(f.router.mark_read(Some(first)).unwrap(), 1);
+    assert_eq!(f.part()["unread"], json!(1));
+    assert_eq!(f.router.mark_read(None).unwrap(), 1);
+    assert_eq!(f.part()["unread"], json!(0));
+    assert_eq!(f.router.list(10).unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn the_oldest_open_notifications_are_closed_past_the_limit() {
+    let mut f = Fixture::new();
+    let first = f.notify(app("0", Urgency::Low));
+    for i in 0..OPEN_MAX {
+        f.notify(app(&i.to_string(), Urgency::Low));
+    }
+    assert_eq!(
+        f.outcome(),
+        Some((first, Outcome::Closed(CloseReason::Expired)))
+    );
+    assert!(f.outcome().is_none());
+}
+
+/// A private dbus-daemon, or None (test skipped) where there is none, as in
+/// the nix build sandbox. Run these with dbus on PATH, e.g.
+/// `nix shell nixpkgs#dbus -c cargo test`.
+async fn private_bus() -> Option<(tokio::process::Child, String)> {
+    use tokio::io::AsyncBufReadExt;
+    let mut child = tokio::process::Command::new("dbus-daemon")
+        .args(["--session", "--nofork", "--print-address=1"])
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let mut line = String::new();
+    tokio::io::BufReader::new(stdout)
+        .read_line(&mut line)
+        .await
+        .ok()?;
+    Some((child, line.trim().to_owned()))
+}
+
+async fn connect(address: &str) -> zbus::Connection {
+    zbus::connection::Builder::address(address)
+        .unwrap()
+        .build()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_taken_name_is_left_alone() {
+    let Some((_bus, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let other = connect(&address).await;
+    other.request_name(dbus::NAME).await.unwrap();
+
+    let f = Fixture::new();
+    let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
+    let status = dbus::start(builder, f.router.clone(), None).await;
+    assert_eq!(status, ServerStatus::Taken);
+    assert_eq!(f.part()["server"], json!("taken"));
+
+    // Not queued either: when the other daemon lets go, nobody owns it.
+    other.release_name(dbus::NAME).await.unwrap();
+    let probe = connect(&address).await;
+    let dbus = zbus::fdo::DBusProxy::new(&probe).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!dbus
+        .name_has_owner(dbus::NAME.try_into().unwrap())
+        .await
+        .unwrap());
+}
+
+#[tokio::test]
+async fn serves_the_freedesktop_interface() {
+    use futures_util::StreamExt;
+
+    let Some((_bus, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let f = Fixture::new();
+    let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
+    assert_eq!(
+        dbus::start(builder, f.router.clone(), None).await,
+        ServerStatus::Owned
+    );
+
+    let client = connect(&address).await;
+    let proxy = zbus::Proxy::new(&client, dbus::NAME, dbus::PATH, dbus::NAME)
+        .await
+        .unwrap();
+    let caps: Vec<String> = proxy.call("GetCapabilities", &()).await.unwrap();
+    assert!(caps.contains(&"actions".to_owned()), "{caps:?}");
+    let info: (String, String, String, String) =
+        proxy.call("GetServerInformation", &()).await.unwrap();
+    assert_eq!((info.0.as_str(), info.3.as_str()), ("strata", "1.2"));
+
+    let mut actions = proxy.receive_signal("ActionInvoked").await.unwrap();
+    let mut closed = proxy.receive_signal("NotificationClosed").await.unwrap();
+
+    let mut hints = std::collections::HashMap::new();
+    hints.insert("urgency", zbus::zvariant::Value::U8(2));
+    let id: u32 = proxy
+        .call(
+            "Notify",
+            &(
+                "test",
+                0u32,
+                "",
+                "Build failed",
+                "exit 1",
+                vec!["default", "Open"],
+                hints,
+                -1i32,
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(id > 0);
+    let entry = &f.part()["history"][0];
+    assert_eq!(entry["summary"], json!("Build failed"));
+    assert_eq!(entry["urgency"], json!("critical"));
+
+    f.router.invoke(id, "default").unwrap();
+    let signal = tokio::time::timeout(Duration::from_secs(5), actions.next())
+        .await
+        .unwrap()
+        .unwrap();
+    let (sid, key): (u32, String) = signal.body().deserialize().unwrap();
+    assert_eq!((sid, key.as_str()), (id, "default"));
+    let signal = tokio::time::timeout(Duration::from_secs(5), closed.next())
+        .await
+        .unwrap()
+        .unwrap();
+    let (sid, reason): (u32, u32) = signal.body().deserialize().unwrap();
+    assert_eq!((sid, reason), (id, 2));
+
+    // CloseNotification from the sender: signalled with reason 3.
+    let id: u32 = proxy
+        .call(
+            "Notify",
+            &(
+                "test",
+                0u32,
+                "",
+                "s",
+                "",
+                Vec::<&str>::new(),
+                std::collections::HashMap::<&str, zbus::zvariant::Value>::new(),
+                -1i32,
+            ),
+        )
+        .await
+        .unwrap();
+    let () = proxy.call("CloseNotification", &(id,)).await.unwrap();
+    let signal = tokio::time::timeout(Duration::from_secs(5), closed.next())
+        .await
+        .unwrap()
+        .unwrap();
+    let (sid, reason): (u32, u32) = signal.body().deserialize().unwrap();
+    assert_eq!((sid, reason), (id, 3));
+}
