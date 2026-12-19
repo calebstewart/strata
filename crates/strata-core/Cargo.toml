@@ -1,0 +1,6 @@
+[package]
+name = "strata-core"
+description = "The strata desktop daemon"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
