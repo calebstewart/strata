@@ -13,9 +13,11 @@
 //! - `hypr`: Hyprland's sockets. `project` consumes its events.
 //! - `project`: projects, their workspaces and terminals.
 //! - `palette`: palette ranking, frecency and app launching.
+//! - `agents`: coding agents (Claude Code), fed by their hooks.
 //!
 //! The wire protocol is documented in docs/protocol.md.
 
+mod agents;
 mod config;
 mod hypr;
 mod palette;
@@ -127,6 +129,15 @@ async fn run(config: Config) -> Result<(), String> {
         config.terminal.clone(),
         Arc::new(spawn::ProcessSpawner),
     );
+    let agents = agents::AgentService::new(
+        store.clone(),
+        hub.clone(),
+        agents::adapter::Adapters::builtin(),
+        "/proc",
+    );
+    tokio::spawn(agents.clone().run());
+    // The attention router (#5) subscribes here: `agents.subscribe()`
+    // yields every agent state change (see agents::Transition).
 
     let projects = project::ProjectService::new(
         config,
@@ -142,6 +153,7 @@ async fn run(config: Config) -> Result<(), String> {
     register_core(&mut registry, hub.clone());
     project::rpc::register(&mut registry, projects);
     palette::register(&mut registry, palette);
+    agents::rpc::register(&mut registry, agents);
 
     let listener = rpc::server::bind(&socket)
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;

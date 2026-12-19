@@ -27,12 +27,17 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "projects",
         sql: include_str!("migrations/0001_projects.sql"),
     },
-    // 0002 is notifications (#5) and 0004 agents (#9): the numbers were
-    // assigned up front, so a gap is expected until those merge.
+    // 0002 is notifications (#5): the numbers were assigned up front, so a
+    // gap is expected until it merges.
     Migration {
         version: 3,
         name: "palette",
         sql: include_str!("migrations/0003_palette.sql"),
+    },
+    Migration {
+        version: 4,
+        name: "agents",
+        sql: include_str!("migrations/0004_agents.sql"),
     },
 ];
 

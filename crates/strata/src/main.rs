@@ -11,6 +11,8 @@ use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
 use strata_ipc::{Client, ProjectInfo, WindowInfo};
 
+mod hook;
+
 #[derive(Parser)]
 #[command(name = "strata", version, about = "Control the strata desktop")]
 struct Cli {
@@ -30,6 +32,9 @@ enum Command {
     /// Windows strata knows about.
     #[command(subcommand)]
     Window(WindowCommand),
+    /// Coding agents (Claude Code) and the hook they report through.
+    #[command(subcommand)]
+    Agent(AgentCommand),
     /// Print the state the UI draws (and follow it with --watch).
     State {
         /// Keep printing updates, one JSON object per line.
@@ -66,6 +71,22 @@ enum ProjectCommand {
 }
 
 #[derive(Subcommand)]
+enum AgentCommand {
+    /// List agents and their states.
+    List,
+    /// Forget an agent whose end strata missed.
+    Forget { id: String },
+    /// Run by an agent CLI's hooks: forwards the event JSON on stdin to
+    /// strata-core. Never prints, never fails, gives up after a second:
+    /// whatever happens to strata, the agent is not disturbed.
+    Hook {
+        /// Which CLI is calling.
+        #[arg(long, default_value = "claude-code")]
+        adapter: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum WindowCommand {
     /// List windows, with the project each belongs to.
     List,
@@ -74,7 +95,27 @@ enum WindowCommand {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        // clap exits 2 on a usage error, which Claude Code reads as "block
+        // this tool call / prompt". A hook command line this build does not
+        // understand (a flag from a newer strata, say) must still exit 0,
+        // silently.
+        Err(err)
+            if !matches!(
+                err.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) && is_hook_invocation(std::env::args()) =>
+        {
+            return ExitCode::SUCCESS
+        }
+        Err(err) => err.exit(),
+    };
+    // The hook must never fail or print, so it skips the usual error path.
+    if let Command::Agent(AgentCommand::Hook { adapter }) = &cli.command {
+        hook::run(adapter);
+        return ExitCode::SUCCESS;
+    }
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -82,6 +123,12 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Whether the command line is `strata ... agent hook ...`.
+fn is_hook_invocation(args: impl Iterator<Item = String>) -> bool {
+    let args: Vec<String> = args.skip(1).collect();
+    args.windows(2).any(|w| w[0] == "agent" && w[1] == "hook")
 }
 
 fn run(cli: Cli) -> Result<(), String> {
@@ -167,6 +214,36 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Window(WindowCommand::Focus { address }) => {
             call(&mut client, "window.focus", json!({ "address": address }))?;
         }
+        Command::Agent(AgentCommand::List) => {
+            let reply = call(&mut client, "agent.list", Value::Null)?;
+            print_or(json_out, &reply, || {
+                reply
+                    .as_array()
+                    .map(|agents| {
+                        agents
+                            .iter()
+                            .map(|a| {
+                                let text = |k: &str| a[k].as_str().unwrap_or("-").to_owned();
+                                format!(
+                                    "{:<18} {:<16} {:<16} {}  ({})",
+                                    text("state"),
+                                    text("name"),
+                                    text("projectName"),
+                                    text("detail"),
+                                    text("id"),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default()
+            });
+        }
+        Command::Agent(AgentCommand::Forget { id }) => {
+            call(&mut client, "agent.forget", json!({ "id": id }))?;
+        }
+        // Handled in main.
+        Command::Agent(AgentCommand::Hook { .. }) => {}
         Command::State { watch, parts } => {
             let params = if parts.is_empty() {
                 Value::Null
@@ -253,5 +330,18 @@ mod tests {
         Cli::command().debug_assert();
         let cli = Cli::try_parse_from(["strata", "project", "close", "strata", "--json"]).unwrap();
         assert!(cli.json);
+        let cli = Cli::try_parse_from(["strata", "agent", "hook"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Agent(AgentCommand::Hook { adapter }) if adapter == "claude-code"
+        ));
+        // A hook flag this build does not know still counts as the hook, so
+        // main exits 0 instead of clap's 2.
+        let args = ["strata", "agent", "hook", "--from-the-future"].map(String::from);
+        assert!(Cli::try_parse_from(args.clone()).is_err());
+        assert!(is_hook_invocation(args.into_iter()));
+        assert!(!is_hook_invocation(
+            ["strata", "agent", "list"].map(String::from).into_iter()
+        ));
     }
 }
