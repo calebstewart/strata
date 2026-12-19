@@ -97,6 +97,14 @@ async fn new_project_gets_a_workspace_and_a_terminal() {
     assert_eq!(f.hypr.active_workspace(), ws);
     assert!(result.project.open);
 
+    // Opening again before the terminal maps: no second terminal, and no
+    // focus dispatch for the already-focused workspace (which
+    // `binds:workspace_back_and_forth` would turn into a switch away).
+    let before = f.hypr.dispatches().len();
+    let again = service.open_path(&f.repo_path()).await.unwrap();
+    assert_eq!(again.launched, 0);
+    assert_eq!(f.hypr.dispatches().len(), before);
+
     let launches = f.spawner.take();
     assert_eq!(launches.len(), 1);
     let (argv, cwd) = &launches[0];

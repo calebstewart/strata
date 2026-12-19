@@ -466,11 +466,15 @@ impl ProjectService {
                 })
                 .await?;
         }
-        self.hypr
-            .dispatch(&Dispatch::FocusWorkspace {
-                workspace: project.workspace.clone(),
-            })
-            .await?;
+        // Focusing the workspace that is already focused would, with
+        // `binds:workspace_back_and_forth`, switch *away* from it.
+        if inner.active_workspace != project.workspace {
+            self.hypr
+                .dispatch(&Dispatch::FocusWorkspace {
+                    workspace: project.workspace.clone(),
+                })
+                .await?;
+        }
 
         // Restore saved terminals that have no window and none on the way.
         let rows = store::terminals(&self.store.conn()).map_err(db_err)?;
@@ -492,7 +496,10 @@ impl ProjectService {
             .any(|c| c.workspace.key() == project.workspace);
 
         let mut launched = 0;
-        if rows.is_empty() && !on_workspace && parked.is_empty() {
+        // (Opening twice before the first terminal maps must not start a
+        // second one.)
+        let launching = inner.launches.iter().any(|l| l.project_id == project.id);
+        if rows.is_empty() && !on_workspace && parked.is_empty() && !launching {
             // A new project starts with one terminal at its root.
             self.launch(&mut inner, &project, None, Path::new(&project.path), None)?;
             launched += 1;
