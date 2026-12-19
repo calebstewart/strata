@@ -1,0 +1,362 @@
+//! The unix socket server: newline-delimited JSON-RPC 2.0.
+//!
+//! Each connection gets a writer task fed by a channel, so responses (which
+//! may finish out of order: requests run concurrently) and state-stream
+//! notifications never interleave mid-line.
+
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+use strata_ipc::{codes, Notification, Request, Response, RpcError};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{broadcast, mpsc};
+use tokio::task::JoinHandle;
+
+use super::Registry;
+use crate::state::StateHub;
+
+/// Longest accepted request line. Requests are small; this only stops a
+/// confused client from growing the buffer without bound.
+const MAX_LINE: u64 = 1 << 20;
+
+/// Binds the socket, creating its directory owner-only. A leftover socket
+/// from a crashed daemon is replaced; a live one is an error, so two daemons
+/// never fight over the path.
+pub fn bind(path: &Path) -> io::Result<UnixListener> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    if path.exists() {
+        if std::os::unix::net::UnixStream::connect(path).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                format!("another strata-core is listening on {}", path.display()),
+            ));
+        }
+        std::fs::remove_file(path)?;
+    }
+    let listener = UnixListener::bind(path)?;
+    // The directory already keeps others out; this is belt and braces for a
+    // socket placed somewhere else with $STRATA_SOCKET.
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+/// Removes the socket file when dropped (on clean shutdown).
+pub struct SocketGuard(pub PathBuf);
+
+impl Drop for SocketGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub async fn serve(listener: UnixListener, registry: Arc<Registry>, hub: Arc<StateHub>) {
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                tokio::spawn(connection(stream, registry.clone(), hub.clone()));
+            }
+            Err(err) => {
+                tracing::warn!("accept failed: {err}");
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SubscribeParams {
+    /// Only stream these parts. All of them when absent.
+    parts: Option<Vec<String>>,
+}
+
+async fn connection(stream: UnixStream, registry: Arc<Registry>, hub: Arc<StateHub>) {
+    let (read, mut write) = stream.into_split();
+    let (tx, mut rx) = mpsc::channel::<String>(256);
+
+    let writer = tokio::spawn(async move {
+        while let Some(mut line) = rx.recv().await {
+            line.push('\n');
+            if write.write_all(line.as_bytes()).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut reader = BufReader::new(read);
+    let mut subscription: Option<JoinHandle<()>> = None;
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match (&mut reader)
+            .take(MAX_LINE)
+            .read_until(b'\n', &mut buf)
+            .await
+        {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        if buf.last() != Some(&b'\n') && buf.len() as u64 >= MAX_LINE {
+            send(
+                &tx,
+                &Response::err(
+                    Value::Null,
+                    RpcError::new(codes::INVALID_REQUEST, "request too long"),
+                ),
+            )
+            .await;
+            break;
+        }
+        let text = String::from_utf8_lossy(&buf);
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+
+        let request: Request = match serde_json::from_str::<Value>(text) {
+            Err(err) => {
+                let error = RpcError::new(codes::PARSE_ERROR, err.to_string());
+                send(&tx, &Response::err(Value::Null, error)).await;
+                continue;
+            }
+            Ok(value) => {
+                let id = value.get("id").cloned().unwrap_or(Value::Null);
+                match serde_json::from_value(value) {
+                    Ok(request) => request,
+                    Err(err) => {
+                        let error = RpcError::new(codes::INVALID_REQUEST, err.to_string());
+                        send(&tx, &Response::err(id, error)).await;
+                        continue;
+                    }
+                }
+            }
+        };
+
+        match request.method.as_str() {
+            "state.subscribe" => {
+                let params: SubscribeParams = if request.params.is_null() {
+                    SubscribeParams::default()
+                } else {
+                    match serde_json::from_value(request.params) {
+                        Ok(params) => params,
+                        Err(err) => {
+                            reply(
+                                &tx,
+                                request.id,
+                                Err(RpcError::invalid_params(err.to_string())),
+                            )
+                            .await;
+                            continue;
+                        }
+                    }
+                };
+                // Resubscribing replaces the filter.
+                if let Some(old) = subscription.take() {
+                    old.abort();
+                }
+                let (updates, snapshot) = hub.subscribe();
+                let result = snapshot.to_json(params.parts.as_deref());
+                // The snapshot goes out before the stream task starts, so
+                // the client always sees it first.
+                reply(&tx, request.id, Ok(result)).await;
+                subscription = Some(tokio::spawn(stream_state(
+                    tx.clone(),
+                    hub.clone(),
+                    updates,
+                    snapshot.seq,
+                    params.parts,
+                )));
+            }
+            "state.unsubscribe" => {
+                if let Some(old) = subscription.take() {
+                    old.abort();
+                }
+                reply(&tx, request.id, Ok(Value::Null)).await;
+            }
+            _ => {
+                let registry = registry.clone();
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let result = registry.call(&request.method, request.params).await;
+                    if let Err(err) = &result {
+                        tracing::debug!("{} failed: {err}", request.method);
+                    }
+                    reply(&tx, request.id, result).await;
+                });
+            }
+        }
+    }
+
+    if let Some(sub) = subscription {
+        sub.abort();
+    }
+    drop(tx);
+    let _ = writer.await;
+}
+
+async fn stream_state(
+    tx: mpsc::Sender<String>,
+    hub: Arc<StateHub>,
+    mut updates: broadcast::Receiver<crate::state::Update>,
+    mut seen: u64,
+    parts: Option<Vec<String>>,
+) {
+    let wanted = |part: &str| parts.as_ref().is_none_or(|p| p.iter().any(|n| n == part));
+    loop {
+        match updates.recv().await {
+            Ok(update) => {
+                if update.seq <= seen {
+                    continue;
+                }
+                seen = update.seq;
+                if !wanted(&update.part) {
+                    continue;
+                }
+                let params =
+                    json!({ "seq": update.seq, "part": update.part, "value": update.value });
+                if !send(&tx, &Notification::new("state.update", params)).await {
+                    return;
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                // Too slow to keep up: start over from a full snapshot
+                // rather than leave the client with a hole.
+                let snapshot = hub.snapshot();
+                seen = snapshot.seq;
+                let params = snapshot.to_json(parts.as_deref());
+                if !send(&tx, &Notification::new("state.snapshot", params)).await {
+                    return;
+                }
+            }
+            Err(broadcast::error::RecvError::Closed) => return,
+        }
+    }
+}
+
+async fn reply(tx: &mpsc::Sender<String>, id: Option<Value>, result: Result<Value, RpcError>) {
+    // Requests without an id are notifications: JSON-RPC sends no response.
+    let Some(id) = id else { return };
+    let response = match result {
+        Ok(value) => Response::ok(id, value),
+        Err(err) => Response::err(id, err),
+    };
+    send(tx, &response).await;
+}
+
+async fn send<T: serde::Serialize>(tx: &mpsc::Sender<String>, message: &T) -> bool {
+    match serde_json::to_string(message) {
+        Ok(line) => tx.send(line).await.is_ok(),
+        Err(err) => {
+            tracing::error!("cannot serialize a message: {err}");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncBufReadExt;
+
+    async fn start() -> (tempfile::TempDir, PathBuf, Arc<StateHub>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("strata").join("core.sock");
+        let listener = bind(&path).unwrap();
+        let hub = Arc::new(StateHub::new());
+        hub.set("core", json!({"version": "test"}));
+        let mut registry = Registry::new();
+        registry.register("test.echo", |p: Value| async move { Ok::<_, RpcError>(p) });
+        tokio::spawn(serve(listener, Arc::new(registry), hub.clone()));
+        (dir, path, hub)
+    }
+
+    struct Conn {
+        lines: tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
+        write: tokio::net::unix::OwnedWriteHalf,
+    }
+
+    impl Conn {
+        async fn open(path: &Path) -> Self {
+            let (read, write) = UnixStream::connect(path).await.unwrap().into_split();
+            Self {
+                lines: BufReader::new(read).lines(),
+                write,
+            }
+        }
+
+        async fn send(&mut self, line: &str) {
+            self.write
+                .write_all(format!("{line}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+
+        async fn recv(&mut self) -> Value {
+            let line =
+                tokio::time::timeout(std::time::Duration::from_secs(5), self.lines.next_line())
+                    .await
+                    .expect("timed out")
+                    .unwrap()
+                    .expect("connection closed");
+            serde_json::from_str(&line).unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn socket_is_owner_only() {
+        let (_dir, path, _) = start().await;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
+        assert_eq!(mode(&path), 0o600);
+        // A second daemon must not steal a live socket.
+        assert_eq!(bind(&path).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+    }
+
+    #[tokio::test]
+    async fn requests_and_errors() {
+        let (_dir, path, _) = start().await;
+        let mut conn = Conn::open(&path).await;
+        conn.send(r#"{"jsonrpc":"2.0","id":1,"method":"test.echo","params":{"a":1}}"#)
+            .await;
+        assert_eq!(
+            conn.recv().await,
+            json!({"jsonrpc":"2.0","id":1,"result":{"a":1}})
+        );
+        conn.send("not json").await;
+        assert_eq!(
+            conn.recv().await["error"]["code"],
+            json!(codes::PARSE_ERROR)
+        );
+        conn.send(r#"{"jsonrpc":"2.0","id":"x","method":"nope"}"#)
+            .await;
+        let response = conn.recv().await;
+        assert_eq!(response["id"], json!("x"));
+        assert_eq!(response["error"]["code"], json!(codes::METHOD_NOT_FOUND));
+    }
+
+    #[tokio::test]
+    async fn state_stream() {
+        let (_dir, path, hub) = start().await;
+        let mut conn = Conn::open(&path).await;
+        conn.send(r#"{"jsonrpc":"2.0","id":1,"method":"state.subscribe","params":{"parts":["projects"]}}"#).await;
+        let snapshot = conn.recv().await;
+        assert_eq!(snapshot["result"], json!({"seq": 1, "state": {}}));
+
+        hub.set("core", json!({"version": "other"}));
+        hub.set("projects", json!([{"id": 1}]));
+        let update = conn.recv().await;
+        assert_eq!(update["method"], json!("state.update"));
+        assert_eq!(
+            update["params"],
+            json!({"seq": 3, "part": "projects", "value": [{"id": 1}]})
+        );
+    }
+}

@@ -1,0 +1,783 @@
+//! Projects: a repository, its Hyprland workspace, and its terminals.
+//!
+//! - Each project has a named workspace (its slug, e.g. `strata`). Opening a
+//!   project focuses it, creating it if needed.
+//! - Closing a project moves every window on its workspace to a per-project
+//!   special workspace, `special:strata-hidden-<slug>`, which nothing shows.
+//!   Opening it again moves them back, so the windows (and the processes in
+//!   them) survive untouched and reopening is instant.
+//! - Terminal windows (by class, Alacritty) on a project's workspace are
+//!   saved in `project_terminals` with their working directory, order, and
+//!   (allowlisted) foreground program. When the project opens, every saved
+//!   terminal without a live window is started again; after a reboot that is
+//!   all of them.
+//!
+//! The service keeps a copy of Hyprland's window list, refreshed from
+//! `j/clients` after any window or workspace event (debounced) and every
+//! `snapshotIntervalSecs`. Diffing the list is simpler and more robust than
+//! interpreting each event.
+
+pub mod rpc;
+pub mod store;
+pub mod terminal;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde_json::json;
+use strata_ipc::{ProjectInfo, RpcError, WindowInfo};
+use tokio::sync::{mpsc, Mutex};
+
+use crate::config::Config;
+use crate::hypr::events::Signal;
+use crate::hypr::{self, Dispatch, Hypr};
+use crate::spawn::Spawner;
+use crate::state::StateHub;
+use crate::store::Store;
+use store::{ProjectRow, TerminalRow};
+use terminal::ProcFs;
+
+/// How long a closed terminal's row is kept before it is forgotten. When the
+/// compositor exits, windows close just before the event socket does; rows
+/// still pending then are kept, so a logout does not wipe every project's
+/// terminals.
+const REMOVAL_GRACE: Duration = Duration::from_secs(5);
+/// How long a launched terminal is waited for.
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
+/// Events are coalesced for this long before the window list is refreshed.
+const DEBOUNCE: Duration = Duration::from_millis(40);
+
+/// Events after which the window list or focus may have changed.
+const REFRESH_EVENTS: &[&str] = &[
+    "openwindow",
+    "closewindow",
+    "movewindow",
+    "movewindowv2",
+    "windowtitlev2",
+    "activewindowv2",
+    "workspace",
+    "workspacev2",
+    "focusedmonv2",
+    "activespecialv2",
+    "renameworkspace",
+    "destroyworkspacev2",
+];
+
+struct PendingLaunch {
+    pid: i64,
+    project_id: i64,
+    /// The saved terminal being restored, or None for a fresh one.
+    terminal_id: Option<i64>,
+    started: Instant,
+}
+
+#[derive(Default)]
+struct Inner {
+    connected: bool,
+    windows: BTreeMap<String, hypr::Client>,
+    active_workspace: String,
+    active_window: Option<String>,
+    launches: Vec<PendingLaunch>,
+    /// Terminal row id -> when its window closed.
+    removals: HashMap<i64, Instant>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenResult {
+    pub project: ProjectInfo,
+    /// Hidden windows brought back.
+    pub shown: usize,
+    /// Terminals started (restored, or a first one for a new project).
+    pub launched: usize,
+}
+
+pub struct ProjectService {
+    config: Config,
+    store: Store,
+    hypr: Hypr,
+    hub: Arc<StateHub>,
+    spawner: Arc<dyn Spawner>,
+    proc: ProcFs,
+    inner: Mutex<Inner>,
+}
+
+fn db_err(err: rusqlite::Error) -> RpcError {
+    RpcError::internal(format!("database error: {err}"))
+}
+
+impl ProjectService {
+    pub fn new(
+        config: Config,
+        store: Store,
+        hypr: Hypr,
+        hub: Arc<StateHub>,
+        spawner: Arc<dyn Spawner>,
+        proc: ProcFs,
+    ) -> Arc<Self> {
+        let service = Arc::new(Self {
+            config,
+            store,
+            hypr,
+            hub,
+            spawner,
+            proc,
+            inner: Mutex::new(Inner::default()),
+        });
+        // Subscribers see both parts from the start, before Hyprland answers.
+        service.publish(&Inner::default());
+        service
+    }
+
+    /// Consumes Hyprland events for the daemon's lifetime.
+    pub async fn run(self: Arc<Self>, mut signals: mpsc::Receiver<Signal>) {
+        let interval = Duration::from_secs(self.config.snapshot_interval_secs.max(1));
+        let mut snapshot = tokio::time::interval(interval);
+        let mut housekeeping = tokio::time::interval(Duration::from_secs(1));
+        let mut deadline: Option<tokio::time::Instant> = None;
+        loop {
+            let sleep = async {
+                match deadline {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                signal = signals.recv() => match signal {
+                    None => return,
+                    Some(Signal::Connected) => {
+                        self.inner.lock().await.connected = true;
+                        self.refresh_logged().await;
+                    }
+                    Some(Signal::Disconnected) => {
+                        let mut inner = self.inner.lock().await;
+                        inner.connected = false;
+                        // The compositor is going away (or crashed): keep the
+                        // rows of terminals that just closed.
+                        inner.removals.clear();
+                        inner.windows.clear();
+                        self.publish(&inner);
+                    }
+                    Some(Signal::Event(event)) => {
+                        if REFRESH_EVENTS.contains(&event.name.as_str()) && deadline.is_none() {
+                            deadline = Some(tokio::time::Instant::now() + DEBOUNCE);
+                        }
+                    }
+                },
+                _ = sleep => {
+                    deadline = None;
+                    self.refresh_logged().await;
+                }
+                _ = snapshot.tick() => self.refresh_logged().await,
+                _ = housekeeping.tick() => self.housekeeping().await,
+            }
+        }
+    }
+
+    async fn refresh_logged(&self) {
+        let mut inner = self.inner.lock().await;
+        if let Err(err) = self.refresh(&mut inner).await {
+            tracing::debug!("refresh failed: {err}");
+        }
+    }
+
+    /// Forgets terminals closed more than the grace period ago, and launches
+    /// that never produced a window.
+    async fn housekeeping(&self) {
+        let mut inner = self.inner.lock().await;
+        inner
+            .launches
+            .retain(|l| l.started.elapsed() < LAUNCH_TIMEOUT);
+        if !inner.connected {
+            return;
+        }
+        let expired: Vec<i64> = inner
+            .removals
+            .iter()
+            .filter(|(_, at)| at.elapsed() >= REMOVAL_GRACE)
+            .map(|(id, _)| *id)
+            .collect();
+        if expired.is_empty() {
+            return;
+        }
+        {
+            let conn = self.store.conn();
+            for id in &expired {
+                if let Err(err) = store::delete_terminal(&conn, *id) {
+                    tracing::warn!("cannot forget terminal {id}: {err}");
+                }
+            }
+        }
+        for id in expired {
+            inner.removals.remove(&id);
+        }
+        self.publish(&inner);
+    }
+
+    /// Re-reads Hyprland's windows and reconciles them with the saved
+    /// terminals.
+    async fn refresh(&self, inner: &mut Inner) -> Result<(), RpcError> {
+        let clients = self.hypr.clients().await?;
+        inner.active_workspace = self.hypr.active_workspace().await?;
+        inner.active_window = self.hypr.active_window().await?.map(|c| c.address);
+        inner.connected = true;
+
+        let windows: BTreeMap<String, hypr::Client> = clients
+            .into_iter()
+            .filter(|c| c.mapped)
+            .map(|c| (hypr::normalize_address(&c.address), c))
+            .collect();
+
+        let projects = store::list(&self.store.conn()).map_err(db_err)?;
+        let mut rows = store::terminals(&self.store.conn()).map_err(db_err)?;
+        let mut moves = Vec::new();
+
+        let mut changed: Vec<TerminalRow> = Vec::new();
+
+        // Terminals whose window is gone: forget them after the grace
+        // period. Hyprland addresses are pointers and get reused, so a
+        // different pid at the same address also means the window is gone.
+        let pid_at = |map: &BTreeMap<String, hypr::Client>, a: &str| map.get(a).map(|c| c.pid);
+        for row in rows.iter_mut() {
+            let Some(address) = row.window_address.clone() else {
+                continue;
+            };
+            let before = pid_at(&inner.windows, &address);
+            if before.is_some() && before != pid_at(&windows, &address) {
+                inner.removals.insert(row.id, Instant::now());
+                row.window_address = None;
+                changed.push(row.clone());
+            }
+        }
+
+        let mut created: Vec<(i64, String)> = Vec::new();
+        let mut detached: Vec<i64> = Vec::new();
+        for (address, client) in &windows {
+            if client.class != self.config.terminal.class {
+                continue;
+            }
+            let ws = client.workspace.key();
+            let mut project = project_for_workspace(&projects, ws);
+
+            // A terminal strata launched: claim it for its project and put
+            // it there even if the user switched workspace meanwhile.
+            if let Some(i) = inner
+                .launches
+                .iter()
+                .position(|l| self.proc.descends_from(client.pid, l.pid))
+            {
+                let launch = inner.launches.remove(i);
+                if let Some(target) = projects.iter().find(|p| p.id == launch.project_id) {
+                    if project.map(|p| p.id) != Some(target.id) {
+                        moves.push(Dispatch::MoveWindowSilent {
+                            address: address.clone(),
+                            workspace: target.workspace.clone(),
+                        });
+                    }
+                    project = Some(target);
+                }
+                if let Some(row) = launch
+                    .terminal_id
+                    .and_then(|id| rows.iter_mut().find(|r| r.id == id))
+                {
+                    row.window_address = Some(address.clone());
+                    row.project_id = launch.project_id;
+                    changed.push(row.clone());
+                    continue;
+                }
+            }
+
+            let mut existing = rows
+                .iter_mut()
+                .find(|r| r.window_address.as_deref() == Some(address.as_str()));
+            // A window this daemon has not seen before (first refresh after
+            // a start) that matches a saved address but sits outside that
+            // row's project is a reused address from an earlier session,
+            // not the saved terminal: detach the row so it is restored.
+            let seen = inner.windows.get(address).map(|c| c.pid) == Some(client.pid);
+            if let Some(row) = existing.as_deref_mut() {
+                if !seen && project.map(|p| p.id) != Some(row.project_id) {
+                    row.window_address = None;
+                    changed.push(row.clone());
+                    existing = None;
+                }
+            }
+            match (existing, project) {
+                (Some(row), Some(project)) => {
+                    if row.project_id != project.id {
+                        row.project_id = project.id;
+                        changed.push(row.clone());
+                    }
+                }
+                (Some(row), None) => {
+                    // Moved off every project's workspace: no longer the
+                    // project's terminal.
+                    detached.push(row.id);
+                }
+                (None, Some(project)) => created.push((project.id, address.clone())),
+                (None, None) => {}
+            }
+        }
+        inner.windows = windows;
+
+        // New terminals, then the live state of every live terminal.
+        {
+            let conn = self.store.conn();
+            for id in detached {
+                if let Err(err) = store::delete_terminal(&conn, id) {
+                    tracing::warn!("cannot forget terminal {id}: {err}");
+                }
+                rows.retain(|r| r.id != id);
+            }
+            for (project_id, address) in created {
+                let project_path = projects
+                    .iter()
+                    .find(|p| p.id == project_id)
+                    .map(|p| p.path.clone())
+                    .unwrap_or_default();
+                match store::insert_terminal(
+                    &conn,
+                    project_id,
+                    Some(&address),
+                    &project_path,
+                    None,
+                    0,
+                ) {
+                    Ok(id) => rows.push(TerminalRow {
+                        id,
+                        project_id,
+                        window_address: Some(address),
+                        cwd: project_path,
+                        command: None,
+                        position: 0,
+                    }),
+                    Err(err) => tracing::warn!("cannot save terminal {address}: {err}"),
+                }
+            }
+        }
+        changed.extend(self.sample_terminals(inner, &projects, &mut rows));
+        {
+            let conn = self.store.conn();
+            changed.sort_by_key(|r| r.id);
+            changed.dedup_by_key(|r| r.id);
+            for row in &changed {
+                let current = rows.iter().find(|r| r.id == row.id).unwrap_or(row);
+                if let Err(err) = store::update_terminal(&conn, current) {
+                    tracing::warn!("cannot save terminal {}: {err}", row.id);
+                }
+            }
+        }
+
+        for dispatch in moves {
+            self.hypr.dispatch(&dispatch).await?;
+            if let Dispatch::MoveWindowSilent { address, workspace } = &dispatch {
+                if let Some(client) = inner.windows.get_mut(address) {
+                    client.workspace.address = Some(workspace.clone());
+                    client.workspace.name = workspace.clone();
+                }
+            }
+        }
+        self.publish(inner);
+        Ok(())
+    }
+
+    /// Reads cwd, foreground program and column order of every live
+    /// terminal on a project workspace. Returns the rows that changed.
+    fn sample_terminals(
+        &self,
+        inner: &Inner,
+        projects: &[ProjectRow],
+        rows: &mut [TerminalRow],
+    ) -> Vec<TerminalRow> {
+        let mut changed = Vec::new();
+        for project in projects {
+            // Live, visible terminals in left-to-right order. Parked ones
+            // keep their last position.
+            let mut live: Vec<(&hypr::Client, usize)> = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.project_id == project.id)
+                .filter_map(|(i, r)| {
+                    let client = inner.windows.get(r.window_address.as_deref()?)?;
+                    (client.workspace.key() == project.workspace).then_some((client, i))
+                })
+                .collect();
+            live.sort_by_key(|(c, _)| (c.at[0], c.at[1]));
+            for (position, (client, i)) in live.into_iter().enumerate() {
+                let row = &mut rows[i];
+                let mut next = row.clone();
+                next.position = position as i64;
+                if let Some(snap) = self
+                    .proc
+                    .terminal(client.pid, &self.config.terminal.restore_commands)
+                {
+                    next.cwd = snap.cwd.to_string_lossy().into_owned();
+                    next.command = snap.command;
+                }
+                if next != *row {
+                    *row = next.clone();
+                    changed.push(next);
+                }
+            }
+        }
+        changed
+    }
+
+    /// Opens (or focuses) the project containing `path`.
+    pub async fn open_path(&self, path: &Path) -> Result<OpenResult, RpcError> {
+        let root = project_root(path)?;
+        // Fail before creating the project if Hyprland is not there.
+        self.hypr.active_workspace().await?;
+        let name = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "root".into());
+        let project =
+            store::upsert(&self.store.conn(), &root.to_string_lossy(), &name).map_err(db_err)?;
+        self.open(project).await
+    }
+
+    pub async fn open_key(&self, key: &str) -> Result<OpenResult, RpcError> {
+        let project = self.resolve(Some(key)).await?;
+        self.open(project).await
+    }
+
+    async fn open(&self, project: ProjectRow) -> Result<OpenResult, RpcError> {
+        let mut inner = self.inner.lock().await;
+        self.refresh(&mut inner).await?;
+
+        // Bring parked windows back before switching, so the workspace
+        // never flashes empty.
+        let park = project.park_workspace();
+        let parked: Vec<String> = inner
+            .windows
+            .iter()
+            .filter(|(_, c)| c.workspace.key() == park)
+            .map(|(a, _)| a.clone())
+            .collect();
+        for address in &parked {
+            self.hypr
+                .dispatch(&Dispatch::MoveWindowSilent {
+                    address: address.clone(),
+                    workspace: project.workspace.clone(),
+                })
+                .await?;
+        }
+        self.hypr
+            .dispatch(&Dispatch::FocusWorkspace {
+                workspace: project.workspace.clone(),
+            })
+            .await?;
+
+        // Restore saved terminals that have no window and none on the way.
+        let rows = store::terminals(&self.store.conn()).map_err(db_err)?;
+        let rows: Vec<&TerminalRow> = rows.iter().filter(|r| r.project_id == project.id).collect();
+        let detached: Vec<&TerminalRow> = rows
+            .iter()
+            .copied()
+            .filter(|r| {
+                !r.window_address
+                    .as_ref()
+                    .is_some_and(|a| inner.windows.contains_key(a))
+                    && !inner.removals.contains_key(&r.id)
+                    && !inner.launches.iter().any(|l| l.terminal_id == Some(r.id))
+            })
+            .collect();
+        let on_workspace = inner
+            .windows
+            .values()
+            .any(|c| c.workspace.key() == project.workspace);
+
+        let mut launched = 0;
+        if rows.is_empty() && !on_workspace && parked.is_empty() {
+            // A new project starts with one terminal at its root.
+            self.launch(&mut inner, &project, None, Path::new(&project.path), None)?;
+            launched += 1;
+        }
+        for row in detached {
+            let cwd = Path::new(&row.cwd);
+            let cwd = if cwd.is_dir() {
+                cwd
+            } else {
+                Path::new(&project.path)
+            };
+            self.launch(
+                &mut inner,
+                &project,
+                Some(row.id),
+                cwd,
+                row.command.as_deref(),
+            )?;
+            launched += 1;
+        }
+
+        store::set_open(&self.store.conn(), project.id, true).map_err(db_err)?;
+        // Reflect the moves and focus without waiting for the events.
+        self.refresh(&mut inner).await?;
+        let info = self
+            .infos(&inner)?
+            .into_iter()
+            .find(|p| p.id == project.id)
+            .ok_or_else(|| RpcError::internal("project vanished"))?;
+        Ok(OpenResult {
+            project: info,
+            shown: parked.len(),
+            launched,
+        })
+    }
+
+    fn launch(
+        &self,
+        inner: &mut Inner,
+        project: &ProjectRow,
+        terminal_id: Option<i64>,
+        cwd: &Path,
+        command: Option<&[String]>,
+    ) -> Result<(), RpcError> {
+        let argv = terminal::launch_argv(&self.config.terminal, cwd, command);
+        let pid = self
+            .spawner
+            .spawn(&argv, cwd)
+            .map_err(|e| RpcError::internal(format!("cannot start {}: {e}", argv.join(" "))))?;
+        inner.launches.push(PendingLaunch {
+            pid,
+            project_id: project.id,
+            terminal_id,
+            started: Instant::now(),
+        });
+        Ok(())
+    }
+
+    /// Hides a project's windows. `key` is a project id, path, workspace or
+    /// name; without one, the project on the focused workspace.
+    pub async fn close(&self, key: Option<&str>) -> Result<ProjectInfo, RpcError> {
+        let project = self.resolve(key).await?;
+        let mut inner = self.inner.lock().await;
+        self.refresh(&mut inner).await?;
+
+        let park = project.park_workspace();
+        let visible: Vec<String> = inner
+            .windows
+            .iter()
+            .filter(|(_, c)| c.workspace.key() == project.workspace)
+            .map(|(a, _)| a.clone())
+            .collect();
+        for address in visible {
+            self.hypr
+                .dispatch(&Dispatch::MoveWindowSilent {
+                    address,
+                    workspace: park.clone(),
+                })
+                .await?;
+        }
+        store::set_open(&self.store.conn(), project.id, false).map_err(db_err)?;
+
+        // Leaving the user on an empty workspace is pointless: go to the
+        // most recently opened project still open, if any.
+        if inner.active_workspace == project.workspace {
+            let projects = store::list(&self.store.conn()).map_err(db_err)?;
+            if let Some(next) = projects.iter().find(|p| p.is_open && p.id != project.id) {
+                self.hypr
+                    .dispatch(&Dispatch::FocusWorkspace {
+                        workspace: next.workspace.clone(),
+                    })
+                    .await?;
+            }
+        }
+
+        self.refresh(&mut inner).await?;
+        self.infos(&inner)?
+            .into_iter()
+            .find(|p| p.id == project.id)
+            .ok_or_else(|| RpcError::internal("project vanished"))
+    }
+
+    async fn resolve(&self, key: Option<&str>) -> Result<ProjectRow, RpcError> {
+        let conn_result = match key {
+            Some(key) => {
+                let conn = self.store.conn();
+                let by_id = key
+                    .parse::<i64>()
+                    .ok()
+                    .map(|id| store::get(&conn, id))
+                    .transpose()
+                    .map_err(db_err)?
+                    .flatten();
+                match by_id {
+                    Some(p) => Some(p),
+                    None => store::find(&conn, key).map_err(db_err)?,
+                }
+            }
+            None => {
+                let active = {
+                    let mut inner = self.inner.lock().await;
+                    self.refresh(&mut inner).await?;
+                    inner.active_workspace.clone()
+                };
+                let projects = store::list(&self.store.conn()).map_err(db_err)?;
+                projects.into_iter().find(|p| p.workspace == active)
+            }
+        };
+        conn_result.ok_or_else(|| match key {
+            Some(key) => RpcError::not_found(format!("no project {key}")),
+            None => RpcError::not_found("the focused workspace is not a project's"),
+        })
+    }
+
+    pub async fn list(&self) -> Result<Vec<ProjectInfo>, RpcError> {
+        let inner = self.inner.lock().await;
+        self.infos(&inner)
+    }
+
+    pub async fn windows(&self) -> Result<Vec<WindowInfo>, RpcError> {
+        let projects = store::list(&self.store.conn()).map_err(db_err)?;
+        let inner = self.inner.lock().await;
+        Ok(window_infos(&inner, &projects))
+    }
+
+    /// Focuses a window, first opening its project if it is parked.
+    pub async fn focus_window(&self, address: &str) -> Result<(), RpcError> {
+        let address = hypr::normalize_address(address);
+        let parked_project = {
+            let mut inner = self.inner.lock().await;
+            self.refresh(&mut inner).await?;
+            let client = inner
+                .windows
+                .get(&address)
+                .ok_or_else(|| RpcError::not_found(format!("no window {address}")))?;
+            let projects = store::list(&self.store.conn()).map_err(db_err)?;
+            projects
+                .into_iter()
+                .find(|p| client.workspace.key() == p.park_workspace())
+        };
+        if let Some(project) = parked_project {
+            self.open(project).await?;
+        }
+        self.hypr
+            .dispatch(&Dispatch::FocusWindow { address })
+            .await?;
+        Ok(())
+    }
+
+    fn infos(&self, inner: &Inner) -> Result<Vec<ProjectInfo>, RpcError> {
+        let conn = self.store.conn();
+        let projects = store::list(&conn).map_err(db_err)?;
+        let rows = store::terminals(&conn).map_err(db_err)?;
+        Ok(project_infos(inner, &projects, &rows))
+    }
+
+    fn publish(&self, inner: &Inner) {
+        let conn = self.store.conn();
+        let (projects, rows) = match (store::list(&conn), store::terminals(&conn)) {
+            (Ok(p), Ok(r)) => (p, r),
+            (Err(err), _) | (_, Err(err)) => {
+                tracing::warn!("cannot read projects: {err}");
+                return;
+            }
+        };
+        drop(conn);
+        let infos = project_infos(inner, &projects, &rows);
+        let active_project = projects
+            .iter()
+            .find(|p| p.workspace == inner.active_workspace)
+            .map(|p| p.id);
+        let active_window = inner
+            .active_window
+            .as_ref()
+            .and_then(|a| inner.windows.get(&hypr::normalize_address(a)))
+            .map(|c| {
+                json!({
+                    "address": hypr::normalize_address(&c.address),
+                    "class": c.class,
+                    "title": c.title,
+                })
+            });
+        self.hub.set(
+            "hyprland",
+            json!({
+                "connected": inner.connected,
+                "activeWorkspace": inner.active_workspace,
+                "activeWindow": active_window,
+                "activeProject": active_project,
+            }),
+        );
+        self.hub
+            .set("projects", serde_json::to_value(infos).unwrap_or_default());
+    }
+}
+
+fn project_for_workspace<'a>(projects: &'a [ProjectRow], ws: &str) -> Option<&'a ProjectRow> {
+    projects
+        .iter()
+        .find(|p| p.workspace == ws || p.park_workspace() == ws)
+}
+
+fn project_infos(inner: &Inner, projects: &[ProjectRow], rows: &[TerminalRow]) -> Vec<ProjectInfo> {
+    projects
+        .iter()
+        .map(|p| {
+            let park = p.park_workspace();
+            ProjectInfo {
+                id: p.id,
+                name: p.name.clone(),
+                path: p.path.clone(),
+                workspace: p.workspace.clone(),
+                open: p.is_open,
+                active: inner.active_workspace == p.workspace,
+                windows: inner
+                    .windows
+                    .values()
+                    .filter(|c| {
+                        let ws = c.workspace.key();
+                        ws == p.workspace || ws == park
+                    })
+                    .count(),
+                terminals: rows
+                    .iter()
+                    .filter(|r| r.project_id == p.id && !inner.removals.contains_key(&r.id))
+                    .count(),
+                last_opened_at: p.last_opened_at,
+            }
+        })
+        .collect()
+}
+
+fn window_infos(inner: &Inner, projects: &[ProjectRow]) -> Vec<WindowInfo> {
+    inner
+        .windows
+        .iter()
+        .map(|(address, c)| WindowInfo {
+            address: address.clone(),
+            class: c.class.clone(),
+            title: c.title.clone(),
+            workspace: c.workspace.key().to_owned(),
+            pid: c.pid,
+            project: project_for_workspace(projects, c.workspace.key()).map(|p| p.id),
+        })
+        .collect()
+}
+
+/// The repository root containing `path` (the nearest ancestor with a
+/// `.git`), or the directory itself when it is not in a repository.
+pub fn project_root(path: &Path) -> Result<PathBuf, RpcError> {
+    let path = path
+        .canonicalize()
+        .map_err(|e| RpcError::invalid_params(format!("{}: {e}", path.display())))?;
+    if !path.is_dir() {
+        return Err(RpcError::invalid_params(format!(
+            "{} is not a directory",
+            path.display()
+        )));
+    }
+    Ok(path
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .unwrap_or(&path)
+        .to_owned())
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,347 @@
+//! The wire protocol between strata-core and its clients (the `strata` CLI,
+//! the Quickshell UI, agent hooks), and a small blocking client.
+//!
+//! The protocol is JSON-RPC 2.0 over a unix stream socket, one JSON value per
+//! line. `docs/protocol.md` is the reference; this crate is the Rust
+//! spelling of it, shared so the daemon and the CLI cannot drift apart.
+
+use std::env;
+use std::fmt;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Bumped when a change would break an existing client. Adding methods,
+/// state parts or fields is not a break.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Overrides the socket location, for tests and for running a second daemon
+/// beside the real one.
+pub const SOCKET_ENV: &str = "STRATA_SOCKET";
+
+/// Where strata-core listens: `$STRATA_SOCKET`, or
+/// `$XDG_RUNTIME_DIR/strata/core.sock`.
+pub fn socket_path() -> Result<PathBuf, ClientError> {
+    if let Some(path) = env::var_os(SOCKET_ENV).filter(|p| !p.is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    let runtime = env::var_os("XDG_RUNTIME_DIR")
+        .filter(|p| !p.is_empty())
+        .ok_or(ClientError::NoRuntimeDir)?;
+    Ok(Path::new(&runtime).join("strata").join("core.sock"))
+}
+
+/// A request or notification from a client. `id` is absent for
+/// notifications, which get no response.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Request {
+    pub jsonrpc: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Value>,
+    pub method: String,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub params: Value,
+}
+
+/// A response to a request with an `id`. Exactly one of `result` and
+/// `error` is present on the wire.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Response {
+    pub jsonrpc: String,
+    pub id: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<RpcError>,
+}
+
+impl Response {
+    pub fn ok(id: Value, result: Value) -> Self {
+        Self {
+            jsonrpc: "2.0".into(),
+            id,
+            result: Some(result),
+            error: None,
+        }
+    }
+
+    pub fn err(id: Value, error: RpcError) -> Self {
+        Self {
+            jsonrpc: "2.0".into(),
+            id,
+            result: None,
+            error: Some(error),
+        }
+    }
+}
+
+/// A message from the daemon that answers no request (the state stream).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Notification {
+    pub jsonrpc: String,
+    pub method: String,
+    pub params: Value,
+}
+
+impl Notification {
+    pub fn new(method: impl Into<String>, params: Value) -> Self {
+        Self {
+            jsonrpc: "2.0".into(),
+            method: method.into(),
+            params,
+        }
+    }
+}
+
+/// The JSON-RPC error object. `code` is one of the constants in [`codes`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+}
+
+impl RpcError {
+    pub fn new(code: i64, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            data: None,
+        }
+    }
+
+    pub fn invalid_params(message: impl Into<String>) -> Self {
+        Self::new(codes::INVALID_PARAMS, message)
+    }
+
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::new(codes::NOT_FOUND, message)
+    }
+
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::new(codes::INTERNAL_ERROR, message)
+    }
+}
+
+impl fmt::Display for RpcError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} (code {})", self.message, self.code)
+    }
+}
+
+impl std::error::Error for RpcError {}
+
+/// Error codes. The negative 32xxx range below -32099 is JSON-RPC's own;
+/// -32000 to -32099 is reserved for strata.
+pub mod codes {
+    pub const PARSE_ERROR: i64 = -32700;
+    pub const INVALID_REQUEST: i64 = -32600;
+    pub const METHOD_NOT_FOUND: i64 = -32601;
+    pub const INVALID_PARAMS: i64 = -32602;
+    pub const INTERNAL_ERROR: i64 = -32603;
+    /// The thing named in the params (project, window, ...) does not exist.
+    pub const NOT_FOUND: i64 = -32001;
+    /// Hyprland is not running, or its socket did not answer.
+    pub const HYPRLAND_UNAVAILABLE: i64 = -32002;
+    /// Hyprland answered, but refused the request.
+    pub const HYPRLAND_FAILED: i64 = -32003;
+}
+
+/// A project as the daemon reports it (`project.list`, the `projects` part
+/// of the state stream).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectInfo {
+    pub id: i64,
+    pub name: String,
+    pub path: String,
+    /// The Hyprland workspace name (without the `name:` selector prefix).
+    pub workspace: String,
+    /// Open projects have their windows on their workspace; closed ones have
+    /// them parked out of sight.
+    pub open: bool,
+    /// Its workspace is the focused one.
+    pub active: bool,
+    /// Live windows on the project's workspace or parked for it.
+    pub windows: usize,
+    /// Saved terminals, live or waiting to be restored.
+    pub terminals: usize,
+    /// Unix seconds.
+    pub last_opened_at: Option<i64>,
+}
+
+/// A Hyprland window as the daemon tracks it (`window.list`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowInfo {
+    /// Hyprland's address, `0x`-prefixed as `hyprctl` prints it.
+    pub address: String,
+    pub class: String,
+    pub title: String,
+    pub workspace: String,
+    pub pid: i64,
+    /// The project whose workspace holds the window, if any.
+    pub project: Option<i64>,
+}
+
+#[derive(Debug)]
+pub enum ClientError {
+    NoRuntimeDir,
+    Connect(PathBuf, std::io::Error),
+    Io(std::io::Error),
+    Protocol(String),
+    Rpc(RpcError),
+}
+
+impl fmt::Display for ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoRuntimeDir => write!(
+                f,
+                "XDG_RUNTIME_DIR is not set (and neither is {SOCKET_ENV})"
+            ),
+            Self::Connect(path, err) => write!(
+                f,
+                "cannot connect to strata-core at {}: {err} (is strata-core.service running?)",
+                path.display()
+            ),
+            Self::Io(err) => write!(f, "socket error: {err}"),
+            Self::Protocol(msg) => write!(f, "protocol error: {msg}"),
+            Self::Rpc(err) => write!(f, "{}", err.message),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {}
+
+impl From<std::io::Error> for ClientError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
+/// A blocking client: one connection, requests answered in order. Enough for
+/// the CLI and hook commands, which make a call or two and exit.
+pub struct Client {
+    reader: BufReader<UnixStream>,
+    writer: UnixStream,
+    next_id: u64,
+}
+
+impl Client {
+    /// Connects to [`socket_path`].
+    pub fn connect_default() -> Result<Self, ClientError> {
+        Self::connect(&socket_path()?)
+    }
+
+    pub fn connect(path: &Path) -> Result<Self, ClientError> {
+        let stream =
+            UnixStream::connect(path).map_err(|e| ClientError::Connect(path.to_owned(), e))?;
+        let writer = stream.try_clone()?;
+        Ok(Self {
+            reader: BufReader::new(stream),
+            writer,
+            next_id: 1,
+        })
+    }
+
+    /// Calls `method` and waits for its response. Notifications that arrive
+    /// meanwhile (a subscribed state stream) are skipped.
+    pub fn call(&mut self, method: &str, params: Value) -> Result<Value, ClientError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let request = Request {
+            jsonrpc: "2.0".into(),
+            id: Some(Value::from(id)),
+            method: method.into(),
+            params,
+        };
+        let mut line =
+            serde_json::to_string(&request).map_err(|e| ClientError::Protocol(e.to_string()))?;
+        line.push('\n');
+        self.writer.write_all(line.as_bytes())?;
+
+        loop {
+            let message = self.read_message()?;
+            if message.get("id") != Some(&Value::from(id)) {
+                continue;
+            }
+            let response: Response = serde_json::from_value(message)
+                .map_err(|e| ClientError::Protocol(e.to_string()))?;
+            return match (response.result, response.error) {
+                (_, Some(err)) => Err(ClientError::Rpc(err)),
+                (Some(result), None) => Ok(result),
+                (None, None) => Ok(Value::Null),
+            };
+        }
+    }
+
+    /// Reads the next message of any kind, for following the state stream.
+    pub fn read_message(&mut self) -> Result<Value, ClientError> {
+        let mut line = String::new();
+        if self.reader.read_line(&mut line)? == 0 {
+            return Err(ClientError::Protocol(
+                "strata-core closed the connection".into(),
+            ));
+        }
+        serde_json::from_str(&line).map_err(|e| ClientError::Protocol(e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn request_without_params_omits_them() {
+        let request = Request {
+            jsonrpc: "2.0".into(),
+            id: Some(json!(1)),
+            method: "project.list".into(),
+            params: Value::Null,
+        };
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            json!({"jsonrpc": "2.0", "id": 1, "method": "project.list"})
+        );
+    }
+
+    #[test]
+    fn notification_parses_as_request_without_id() {
+        let request: Request =
+            serde_json::from_str(r#"{"jsonrpc":"2.0","method":"core.ping"}"#).unwrap();
+        assert!(request.id.is_none());
+        assert!(request.params.is_null());
+    }
+
+    #[test]
+    fn error_response_shape() {
+        let response = Response::err(json!(7), RpcError::not_found("no such project"));
+        assert_eq!(
+            serde_json::to_value(&response).unwrap(),
+            json!({"jsonrpc": "2.0", "id": 7, "error": {"code": -32001, "message": "no such project"}})
+        );
+    }
+
+    #[test]
+    fn project_info_is_camel_case() {
+        let info = ProjectInfo {
+            id: 1,
+            name: "strata".into(),
+            path: "/src/strata".into(),
+            workspace: "strata".into(),
+            open: true,
+            active: false,
+            windows: 2,
+            terminals: 1,
+            last_opened_at: Some(5),
+        };
+        let value = serde_json::to_value(&info).unwrap();
+        assert_eq!(value["lastOpenedAt"], json!(5));
+    }
+}

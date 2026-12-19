@@ -1,23 +1,173 @@
-//! strata-core: the daemon that will own projects, windows, tabs, agents,
-//! notifications and the lock state.
+//! strata-core: the daemon that owns desktop state (projects, windows, and
+//! later notifications, agents and the lock), talks to Hyprland, and serves
+//! it all to the UI and the CLI over a unix socket.
 //!
-//! This is a placeholder so the flake and home-manager module have a real
-//! unit to run. The daemon itself is #3.
+//! Layout, and where a new feature plugs in:
+//!
+//! - `rpc`: method registry and socket server. A feature registers its
+//!   methods from its own `register` function, called below.
+//! - `store`: sqlite with numbered migrations. A feature adds a migration
+//!   file and a line in `store::MIGRATIONS`.
+//! - `state`: the state stream. A feature owns one or more named parts and
+//!   publishes them with `StateHub::set`.
+//! - `hypr`: Hyprland's sockets. `project` consumes its events.
+//! - `project`: projects, their workspaces and terminals.
+//!
+//! The wire protocol is documented in docs/protocol.md.
+
+mod config;
+mod hypr;
+mod project;
+mod rpc;
+mod spawn;
+mod state;
+mod store;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::json;
+use strata_ipc::RpcError;
+use tokio::sync::mpsc;
+
+use config::Config;
+use rpc::Registry;
+use state::StateHub;
+
+const USAGE: &str = "usage: strata-core [--config FILE]";
 
 fn main() {
-    if std::env::args().any(|arg| arg == "--version" || arg == "-V") {
-        println!("strata-core {}", env!("CARGO_PKG_VERSION"));
-        return;
+    let mut config_path: Option<PathBuf> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--version" | "-V" => {
+                println!("strata-core {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            "--config" => match args.next() {
+                Some(path) => config_path = Some(path.into()),
+                None => fail(USAGE),
+            },
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                return;
+            }
+            other => fail(&format!("unknown argument {other}\n{USAGE}")),
+        }
     }
 
-    eprintln!(
-        "strata-core {} (placeholder) started",
-        env!("CARGO_PKG_VERSION")
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        // journald stamps every line already.
+        .without_time()
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
+        .with_writer(std::io::stderr)
+        .init();
+
+    let config = match &config_path {
+        Some(path) => Config::load(path).unwrap_or_else(|e| fail(&e)),
+        None => Config::default(),
+    };
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap_or_else(|e| fail(&format!("cannot start the async runtime: {e}")));
+    if let Err(err) = runtime.block_on(run(config)) {
+        fail(&err);
+    }
+}
+
+fn fail(message: &str) -> ! {
+    eprintln!("strata-core: {message}");
+    std::process::exit(1);
+}
+
+fn database_path(config: &Config) -> Result<PathBuf, String> {
+    if let Some(path) = &config.database {
+        return Ok(path.into());
+    }
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .ok_or("neither XDG_DATA_HOME nor HOME is set")?;
+    Ok(data.join("strata").join("core.sqlite"))
+}
+
+async fn run(config: Config) -> Result<(), String> {
+    let socket = strata_ipc::socket_path().map_err(|e| e.to_string())?;
+    let db_path = database_path(&config)?;
+    let store = store::Store::open(&db_path)
+        .map_err(|e| format!("cannot open {}: {e}", db_path.display()))?;
+    tracing::info!("database {}", db_path.display());
+
+    let hub = Arc::new(StateHub::new());
+    hub.set(
+        "core",
+        json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "protocol": strata_ipc::PROTOCOL_VERSION,
+            "layout": config.layout,
+        }),
     );
 
-    // Nothing to do yet. SIGTERM's default action ends the process, which is
-    // what `systemctl --user stop` sends, so no signal handling is needed.
-    loop {
-        std::thread::park();
+    let hypr = hypr::Hypr::new(hypr::Locator::Env, config.hyprland.dispatch_syntax);
+    let (signals_tx, signals_rx) = mpsc::channel(256);
+    tokio::spawn(hypr::events::run(hypr.locator().clone(), signals_tx));
+
+    let projects = project::ProjectService::new(
+        config,
+        store,
+        hypr,
+        hub.clone(),
+        Arc::new(spawn::ProcessSpawner),
+        project::terminal::ProcFs::default(),
+    );
+    tokio::spawn(projects.clone().run(signals_rx));
+
+    let mut registry = Registry::new();
+    register_core(&mut registry, hub.clone());
+    project::rpc::register(&mut registry, projects);
+
+    let listener = rpc::server::bind(&socket)
+        .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
+    let _guard = rpc::server::SocketGuard(socket.clone());
+    tracing::info!("listening on {}", socket.display());
+
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(|e| format!("cannot handle SIGTERM: {e}"))?;
+    tokio::select! {
+        _ = rpc::server::serve(listener, Arc::new(registry), hub) => {}
+        _ = sigterm.recv() => tracing::info!("SIGTERM, exiting"),
+        _ = tokio::signal::ctrl_c() => tracing::info!("SIGINT, exiting"),
     }
+    Ok(())
+}
+
+/// Methods that belong to the daemon itself rather than a feature.
+fn register_core(registry: &mut Registry, hub: Arc<StateHub>) {
+    #[derive(serde::Deserialize)]
+    struct NoParams {}
+
+    registry.register("core.ping", |_: NoParams| async {
+        Ok::<_, RpcError>(json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "protocol": strata_ipc::PROTOCOL_VERSION,
+        }))
+    });
+
+    #[derive(serde::Deserialize, Default)]
+    #[serde(default)]
+    struct GetParams {
+        parts: Option<Vec<String>>,
+    }
+    registry.register("state.get", move |p: GetParams| {
+        let hub = hub.clone();
+        async move { Ok::<_, RpcError>(hub.snapshot().to_json(p.parts.as_deref())) }
+    });
 }

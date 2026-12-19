@@ -1,0 +1,354 @@
+//! Projects against a mock Hyprland, a fake `/proc` and a recording
+//! spawner: nothing here touches the real compositor or starts a process.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex as StdMutex;
+
+use super::*;
+use crate::config::{Config, DispatchSyntax};
+use crate::hypr::mock::{fake_terminal_proc, MockHyprland};
+use crate::hypr::Locator;
+
+#[derive(Default)]
+struct Recorder {
+    launches: StdMutex<Vec<(Vec<String>, PathBuf)>>,
+}
+
+impl Spawner for Recorder {
+    fn spawn(&self, argv: &[String], cwd: &Path) -> std::io::Result<i64> {
+        let mut launches = self.launches.lock().unwrap();
+        launches.push((argv.to_vec(), cwd.to_owned()));
+        Ok(1000 + 10 * launches.len() as i64)
+    }
+}
+
+impl Recorder {
+    fn take(&self) -> Vec<(Vec<String>, PathBuf)> {
+        std::mem::take(&mut *self.launches.lock().unwrap())
+    }
+}
+
+struct Fixture {
+    hypr: MockHyprland,
+    proc_root: tempfile::TempDir,
+    repo: tempfile::TempDir,
+    db: tempfile::TempDir,
+    spawner: Arc<Recorder>,
+    hub: Arc<StateHub>,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(repo.path().join(".git")).unwrap();
+        std::fs::create_dir_all(repo.path().join("src/deep")).unwrap();
+        Self {
+            hypr: MockHyprland::start().await,
+            proc_root: tempfile::tempdir().unwrap(),
+            repo,
+            db: tempfile::tempdir().unwrap(),
+            spawner: Arc::new(Recorder::default()),
+            hub: Arc::new(StateHub::new()),
+        }
+    }
+
+    /// A service as the daemon would build it. Calling this again is a
+    /// daemon restart (same database).
+    fn service(&self) -> Arc<ProjectService> {
+        let mut config = Config::default();
+        config.terminal.command = vec!["alacritty".into()];
+        config.terminal.launcher = vec!["systemd-run".into(), "--user".into(), "--scope".into()];
+        config.terminal.restore_commands = vec!["nvim".into()];
+        ProjectService::new(
+            config,
+            crate::store::Store::open(&self.db.path().join("core.sqlite")).unwrap(),
+            Hypr::new(Locator::Dir(self.hypr.path()), DispatchSyntax::Lua),
+            self.hub.clone(),
+            self.spawner.clone(),
+            ProcFs::new(self.proc_root.path()),
+        )
+    }
+
+    fn repo_path(&self) -> PathBuf {
+        self.repo.path().canonicalize().unwrap()
+    }
+
+    /// The terminal a launch produced appears, with a shell in `cwd`.
+    fn appear(&self, address: &str, pid: i64, workspace: &str, cwd: &Path, x: i32) {
+        fake_terminal_proc(self.proc_root.path(), pid, pid + 1, cwd, None);
+        self.hypr
+            .add_client(address, "Alacritty", pid, workspace, x);
+    }
+}
+
+#[tokio::test]
+async fn new_project_gets_a_workspace_and_a_terminal() {
+    let f = Fixture::new().await;
+    let service = f.service();
+
+    // Opening from a subdirectory finds the repository root.
+    let result = service
+        .open_path(&f.repo_path().join("src/deep"))
+        .await
+        .unwrap();
+    let ws = result.project.workspace.clone();
+    assert_eq!(result.project.path, f.repo_path().to_string_lossy());
+    assert_eq!(result.launched, 1);
+    assert_eq!(f.hypr.active_workspace(), ws);
+    assert!(result.project.open);
+
+    let launches = f.spawner.take();
+    assert_eq!(launches.len(), 1);
+    let (argv, cwd) = &launches[0];
+    assert_eq!(cwd, &f.repo_path());
+    assert_eq!(argv[..4], ["systemd-run", "--user", "--scope", "alacritty"]);
+    assert_eq!(
+        argv[4..],
+        [
+            "--working-directory".to_owned(),
+            f.repo_path().to_string_lossy().into_owned()
+        ]
+    );
+
+    // Its window shows up and is saved for the project.
+    f.appear("0xa1", 1010, &ws, &f.repo_path().join("src"), 0);
+    service.refresh_logged().await;
+    let rows = store::terminals(&service.store.conn()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].window_address.as_deref(), Some("0xa1"));
+    assert_eq!(rows[0].cwd, f.repo_path().join("src").to_string_lossy());
+
+    // Opening again only focuses: no second terminal.
+    f.hypr.state.lock().unwrap().active_workspace = "1".into();
+    let again = service.open_path(&f.repo_path()).await.unwrap();
+    assert_eq!(again.launched, 0);
+    assert_eq!(f.hypr.active_workspace(), ws);
+}
+
+#[tokio::test]
+async fn launched_terminal_is_pulled_onto_its_workspace() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let ws = service
+        .open_path(&f.repo_path())
+        .await
+        .unwrap()
+        .project
+        .workspace;
+    // The user switched away before the window mapped.
+    f.appear("0xa1", 1010, "3", &f.repo_path(), 0);
+    service.refresh_logged().await;
+    assert_eq!(f.hypr.workspace_of("0xa1").as_deref(), Some(ws.as_str()));
+    assert!(f
+        .hypr
+        .dispatches()
+        .iter()
+        .any(|d| d.contains(r#"window = "address:0xa1""#) && d.contains("follow = false")));
+}
+
+#[tokio::test]
+async fn close_hides_and_open_shows() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let ws = service
+        .open_path(&f.repo_path())
+        .await
+        .unwrap()
+        .project
+        .workspace;
+    f.appear("0xa1", 1010, &ws, &f.repo_path(), 0);
+    f.hypr
+        .add_client("0xb1", "chromium-browser", 2000, &ws, 900);
+    service.refresh_logged().await;
+
+    let closed = service.close(None).await.unwrap();
+    assert!(!closed.open);
+    assert_eq!(closed.windows, 2, "parked windows still count");
+    let park = format!("special:strata-hidden-{ws}");
+    assert_eq!(f.hypr.workspace_of("0xa1").as_deref(), Some(park.as_str()));
+    assert_eq!(f.hypr.workspace_of("0xb1").as_deref(), Some(park.as_str()));
+    // Hiding is not closing: the terminal is still saved and live.
+    let rows = store::terminals(&service.store.conn()).unwrap();
+    assert_eq!(rows[0].window_address.as_deref(), Some("0xa1"));
+
+    let opened = service.open_key(&ws).await.unwrap();
+    assert_eq!((opened.shown, opened.launched), (2, 0));
+    assert_eq!(f.hypr.workspace_of("0xa1").as_deref(), Some(ws.as_str()));
+    assert_eq!(f.hypr.workspace_of("0xb1").as_deref(), Some(ws.as_str()));
+    assert_eq!(f.hypr.active_workspace(), ws);
+}
+
+#[tokio::test]
+async fn terminals_are_restored_after_a_reboot() {
+    let f = Fixture::new().await;
+    let ws = {
+        let service = f.service();
+        let ws = service
+            .open_path(&f.repo_path())
+            .await
+            .unwrap()
+            .project
+            .workspace;
+        f.spawner.take();
+        // Two terminals: the right-hand one in src/ running nvim.
+        f.appear("0xa1", 1010, &ws, &f.repo_path(), 0);
+        let src = f.repo_path().join("src");
+        fake_terminal_proc(
+            f.proc_root.path(),
+            1020,
+            1021,
+            &src,
+            Some((1022, &["nvim", "main.rs"])),
+        );
+        f.hypr.add_client("0xa2", "Alacritty", 1020, &ws, 900);
+        service.refresh_logged().await;
+        ws
+    };
+
+    // Reboot: the daemon starts afresh and the old windows are gone. An
+    // unrelated terminal elsewhere happens to get a saved address back.
+    f.hypr.remove_client("0xa1");
+    f.hypr.remove_client("0xa2");
+    f.hypr.add_client("0xa1", "Alacritty", 5000, "1", 0);
+    let service = f.service();
+    let result = service.open_key(&ws).await.unwrap();
+    assert_eq!(result.launched, 2);
+    let launches = f.spawner.take();
+    let repo = f.repo_path().to_string_lossy().into_owned();
+    let src = f.repo_path().join("src").to_string_lossy().into_owned();
+    // In column order, the second with its command.
+    assert_eq!(launches[0].0[4..], ["--working-directory".to_owned(), repo]);
+    assert_eq!(launches[1].0[4..6], ["--working-directory".to_owned(), src]);
+    assert_eq!(
+        launches[1].0[launches[1].0.len() - 2..],
+        ["nvim", "main.rs"]
+    );
+
+    // The restored windows claim the saved rows rather than adding new ones.
+    f.appear("0xc1", 1010, &ws, &f.repo_path(), 0);
+    f.appear("0xc2", 1020, &ws, &f.repo_path().join("src"), 900);
+    service.refresh_logged().await;
+    let rows = store::terminals(&service.store.conn()).unwrap();
+    let addresses: Vec<_> = rows.iter().map(|r| r.window_address.clone()).collect();
+    assert_eq!(
+        addresses,
+        [Some("0xc1".to_owned()), Some("0xc2".to_owned())]
+    );
+
+    // Opening once more restores nothing.
+    assert_eq!(service.open_key(&ws).await.unwrap().launched, 0);
+}
+
+#[tokio::test]
+async fn closed_terminals_are_forgotten_unless_hyprland_goes_away() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let ws = service
+        .open_path(&f.repo_path())
+        .await
+        .unwrap()
+        .project
+        .workspace;
+    f.appear("0xa1", 1010, &ws, &f.repo_path(), 0);
+    f.appear("0xa2", 1020, &ws, &f.repo_path(), 900);
+    service.refresh_logged().await;
+
+    let past = |inner: &mut Inner| {
+        for at in inner.removals.values_mut() {
+            *at = Instant::now().checked_sub(REMOVAL_GRACE * 2).unwrap();
+        }
+    };
+
+    // The user closes one terminal: forgotten after the grace period.
+    f.hypr.remove_client("0xa1");
+    service.refresh_logged().await;
+    past(&mut *service.inner.lock().await);
+    service.housekeeping().await;
+    assert_eq!(store::terminals(&service.store.conn()).unwrap().len(), 1);
+
+    // The compositor exits: windows close, then the socket drops. Kept.
+    f.hypr.remove_client("0xa2");
+    service.refresh_logged().await;
+    {
+        let mut inner = service.inner.lock().await;
+        inner.connected = false;
+        inner.removals.clear();
+    }
+    service.housekeeping().await;
+    assert_eq!(store::terminals(&service.store.conn()).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn events_drive_refreshes_and_state() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let ws = service
+        .open_path(&f.repo_path())
+        .await
+        .unwrap()
+        .project
+        .workspace;
+
+    let (tx, rx) = mpsc::channel(16);
+    tokio::spawn(crate::hypr::events::run(Locator::Dir(f.hypr.path()), tx));
+    tokio::spawn(service.clone().run(rx));
+    for _ in 0..100 {
+        if f.hypr.has_event_listener() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let (mut updates, _) = f.hub.subscribe();
+    f.appear("0xa1", 1010, &ws, &f.repo_path(), 0);
+    f.hypr
+        .emit(&format!("openwindow>>a1,{ws},Alacritty,Alacritty"));
+    let projects = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let update = updates.recv().await.unwrap();
+            if update.part == "projects" && update.value[0]["terminals"] == json!(1) {
+                return update.value;
+            }
+        }
+    })
+    .await
+    .expect("no state update after openwindow");
+    assert_eq!(projects[0]["windows"], json!(1));
+    assert_eq!(projects[0]["active"], json!(true));
+
+    let hypr_part = f.hub.snapshot().parts["hyprland"].clone();
+    assert_eq!(hypr_part["connected"], json!(true));
+    assert_eq!(hypr_part["activeWorkspace"], json!(ws));
+}
+
+#[tokio::test]
+async fn hyprland_missing_is_a_clean_error() {
+    let f = Fixture::new().await;
+    let service = ProjectService::new(
+        Config::default(),
+        crate::store::Store::open_in_memory().unwrap(),
+        Hypr::new(
+            Locator::Dir(f.db.path().join("nowhere")),
+            DispatchSyntax::Lua,
+        ),
+        f.hub.clone(),
+        f.spawner.clone(),
+        ProcFs::new(f.proc_root.path()),
+    );
+    let err = service.open_path(&f.repo_path()).await.unwrap_err();
+    assert_eq!(err.code, strata_ipc::codes::HYPRLAND_UNAVAILABLE);
+    assert!(f.spawner.take().is_empty());
+}
+
+#[test]
+fn project_root_rejects_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("f");
+    std::fs::write(&file, "").unwrap();
+    assert!(project_root(&file).is_err());
+    assert!(project_root(&dir.path().join("missing")).is_err());
+    assert_eq!(
+        project_root(dir.path()).unwrap(),
+        dir.path().canonicalize().unwrap()
+    );
+}
