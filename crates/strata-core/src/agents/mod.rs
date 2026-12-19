@@ -11,6 +11,8 @@
 //! - `worktree`: the git worktree each hosted agent works in.
 //! - `sdk`: the host's Agent SDK messages mapped onto the machine, the
 //!   second source of state beside the hook adapters.
+//! - `requests`: hosted agents' permission requests and questions, the
+//!   answers clients give them, and "always allow" rules.
 //! - `rpc`: `agent.event` (what hooks call), `agent.list`, `agent.forget`,
 //!   `agent.spawn` and the other hosted-agent methods, and `agent.host.*`.
 //!
@@ -33,6 +35,7 @@ pub mod claude_code;
 pub mod host;
 mod link;
 pub mod machine;
+pub mod requests;
 pub mod rpc;
 pub mod sdk;
 pub mod spend;
@@ -148,6 +151,9 @@ struct Inner {
     links: HashMap<String, Link>,
     /// Hosted agents' worktrees, by agent id. They outlive their agents.
     worktrees: BTreeMap<String, worktree::Worktree>,
+    /// Hosted agents' permission requests and questions, by id: waiting
+    /// for an answer, or answered and not yet received by the host.
+    requests: BTreeMap<i64, requests::Request>,
 }
 
 pub struct AgentService {
@@ -183,7 +189,7 @@ impl AgentService {
         adapters: Adapters,
         proc_root: impl Into<PathBuf>,
     ) -> Arc<Self> {
-        let agents = match store::load(&store.conn()) {
+        let agents: BTreeMap<String, Agent> = match store::load(&store.conn()) {
             Ok(agents) => agents.into_iter().map(|a| (a.id.clone(), a)).collect(),
             Err(err) => {
                 tracing::warn!("cannot load agents: {err}");
@@ -208,6 +214,19 @@ impl AgentService {
                 w.agent
             );
         }
+        let mut requests = requests::store::load(&store.conn()).unwrap_or_else(|err| {
+            tracing::warn!("cannot load agent requests: {err}");
+            BTreeMap::new()
+        });
+        // Requests outlive their agent only if a crash came between the two
+        // deletes.
+        requests.retain(|id, r| {
+            let keep = agents.get(&r.agent).is_some_and(|a| a.hosted);
+            if !keep {
+                let _ = requests::store::delete(&store.conn(), *id);
+            }
+            keep
+        });
         let (transitions, _) = broadcast::channel(64);
         let service = Arc::new(Self {
             spend: spend::Spend::new(store.clone()),
@@ -218,6 +237,7 @@ impl AgentService {
             inner: Mutex::new(Inner {
                 agents,
                 worktrees,
+                requests,
                 ..Inner::default()
             }),
             transitions,
@@ -517,6 +537,7 @@ impl AgentService {
         if let Some(w) = inner.worktrees.get(id) {
             tracing::info!("forgot {id}; its worktree {} stays", w.path);
         }
+        self.drop_requests_locked(inner, id);
         let info = self.info(inner, &agent);
         let _ = self.transitions.send(Transition {
             agent: info,
@@ -534,6 +555,8 @@ impl AgentService {
         let mut inner = self.lock();
         let mut forget = Vec::new();
         let mut failed = Vec::new();
+        // Hosted agents whose turn, and with it what they asked, was lost.
+        let mut lost = Vec::new();
         for agent in inner.agents.values_mut() {
             // A hosted agent lives as long as strata keeps it, however
             // quiet; it has no process of its own to watch. It only fails
@@ -547,6 +570,7 @@ impl AgentService {
                         false,
                         now,
                     );
+                    lost.push(agent.id.clone());
                     failed.push((agent.clone(), from));
                 }
                 continue;
@@ -584,6 +608,9 @@ impl AgentService {
                 from: Some(from),
                 to: Some(agent.state),
             });
+        }
+        for id in lost {
+            self.drop_requests_locked(&mut inner, &id);
         }
         for id in forget {
             tracing::debug!("forgetting agent {id}");
@@ -657,6 +684,13 @@ impl AgentService {
         let infos = self.infos(inner);
         self.hub
             .set("agents", serde_json::to_value(infos).unwrap_or_default());
+        // Unchanged values are not re-sent, so this costs a comparison when
+        // only agents changed.
+        let requests = self.request_infos(inner);
+        self.hub.set(
+            "agentRequests",
+            serde_json::to_value(requests).unwrap_or_default(),
+        );
     }
 }
 

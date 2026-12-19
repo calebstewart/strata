@@ -458,7 +458,7 @@ fn attach(
     sessions: Vec<HostedSession>,
 ) -> (Arc<FakeHost>, u64, Vec<String>) {
     let host = Arc::new(FakeHost::default());
-    let (generation, orphans) = service
+    let (generation, orphans, _) = service
         .host_attach(host.clone(), sessions, now_ms())
         .unwrap();
     (host, generation, orphans)
@@ -984,4 +984,633 @@ async fn worktrees_outlive_their_agents_and_are_reported() {
     assert!(service.worktrees().is_empty());
     assert!(service.list().is_empty());
     assert!(!Path::new(&format!("{repo}-wt")).exists());
+}
+
+// ---- Permission requests and questions (#61) ----
+
+use super::requests::{AnswerParams, Delivery, HostRequest};
+
+/// Attaches a fake host; returns it and the answers it is owed.
+fn attach_owed(
+    service: &AgentService,
+    sessions: Vec<HostedSession>,
+) -> (Arc<FakeHost>, Vec<Delivery>) {
+    let host = Arc::new(FakeHost::default());
+    let (_, _, owed) = service
+        .host_attach(host.clone(), sessions, now_ms())
+        .unwrap();
+    (host, owed)
+}
+
+/// Projects `(id, name)`, each a repository, in the database (rules refer
+/// to them) and in the project list (agents link to them, through their
+/// worktrees). Returns their paths.
+fn project(f: &Fixture, service: &AgentService, projects: &[(i64, &str)]) -> Vec<String> {
+    let mut list = Vec::new();
+    let mut dirs = Vec::new();
+    for (id, name) in projects {
+        let dir = f.db.path().canonicalize().unwrap().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        run_git(&dir, &["init", "--quiet", "--initial-branch", "main"]);
+        run_git(
+            &dir,
+            &["commit", "--quiet", "--allow-empty", "--message", "init"],
+        );
+        let path = dir.to_str().unwrap().to_owned();
+        service
+            .store
+            .conn()
+            .execute(
+                "INSERT OR IGNORE INTO projects (id, path, name, workspace, created_at)
+                 VALUES (?1, ?2, ?3, ?3, 0)",
+                rusqlite::params![id, path, name],
+            )
+            .unwrap();
+        list.push(json!({
+            "id": id, "name": name, "path": path, "workspace": name, "open": true,
+            "active": false, "windows": 0, "terminals": 0, "lastOpenedAt": null
+        }));
+        dirs.push(path);
+    }
+    service.set_projects(Some(&Value::Array(list)));
+    dirs
+}
+
+fn bash(tool_use_id: &str, command: &str) -> HostRequest {
+    request(tool_use_id, "Bash", json!({"command": command}))
+}
+
+fn request(tool_use_id: &str, tool: &str, input: Value) -> HostRequest {
+    serde_json::from_value(json!({"toolUseId": tool_use_id, "tool": tool, "input": input})).unwrap()
+}
+
+fn answer(id: i64, params: Value) -> AnswerParams {
+    let mut params = params;
+    params["id"] = json!(id);
+    serde_json::from_value(params).unwrap()
+}
+
+fn requests_part(f: &Fixture) -> Vec<Value> {
+    f.hub.snapshot().parts["agentRequests"]
+        .as_array()
+        .cloned()
+        .unwrap()
+}
+
+async fn spawn_in(service: &AgentService, cwd: &str) -> host::Spawned {
+    service
+        .spawn(cwd.to_owned(), Some("go".into()), None)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_permission_request_is_answered_once() {
+    let f = Fixture::new();
+    let service = f.service();
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (host, _, _) = attach(&service, vec![]);
+    let a = spawn_in(&service, &dirs[0]).await;
+    host.calls();
+    assert_eq!(requests_part(&f), Vec::<Value>::new());
+
+    let reply = service
+        .host_request(&a.session, &bash("toolu_1", "rm -r target"), 5)
+        .unwrap();
+    let id = reply.id.unwrap();
+    assert_eq!(reply.answer, None);
+    let part = requests_part(&f);
+    assert_eq!(part.len(), 1);
+    let r = &part[0];
+    assert_eq!(r["id"], id);
+    assert_eq!(r["agent"], a.agent);
+    assert_eq!(r["kind"], "permission");
+    assert_eq!(r["tool"], "Bash");
+    assert_eq!(r["target"], "rm -r target");
+    assert_eq!(r["summary"], "Bash: rm -r target");
+    assert_eq!(r["askedAt"], 5);
+    assert_eq!(r["projectName"], "strata");
+    assert_eq!(r["canAlwaysAllow"], true);
+    assert_eq!(
+        state_of(&service, &a.agent),
+        ("needs_permission".into(), Some("Bash: rm -r target".into()))
+    );
+    // Reported twice (around an attach): still one request.
+    let again = service
+        .host_request(&a.session, &bash("toolu_1", "rm -r target"), 6)
+        .unwrap();
+    assert_eq!(again.id, Some(id));
+    assert_eq!(service.list_requests().len(), 1);
+    // The message announcing the call can come after the request about it:
+    // the dialog stays.
+    let call = json!({"type": "assistant", "content": [{"type": "tool_use", "id": "toolu_1",
+                      "name": "Bash", "input": {"command": "rm -r target"}}],
+                      "parent_tool_use_id": null});
+    service.host_message(&a.session, &call, 7).unwrap();
+    assert_eq!(state_of(&service, &a.agent).0, "needs_permission");
+
+    let reply = service
+        .answer_request(answer(id, json!({"decision": "allow"})))
+        .await
+        .unwrap();
+    assert!(reply.answered);
+    assert_eq!(
+        host.calls(),
+        [(
+            "agent.host.answer".to_owned(),
+            json!({"session": a.session, "toolUseId": "toolu_1", "decision": "allow"})
+        )]
+    );
+    assert_eq!(requests_part(&f), Vec::<Value>::new());
+    assert_eq!(state_of(&service, &a.agent).0, "running");
+
+    // Answered elsewhere already: nothing happens.
+    let reply = service
+        .answer_request(answer(id, json!({"decision": "deny"})))
+        .await
+        .unwrap();
+    assert!(!reply.answered);
+    assert!(host.calls().is_empty());
+    // The answer reached the host: nothing is left stored.
+    let count: i64 = service
+        .store
+        .conn()
+        .query_row("SELECT count(*) FROM agent_requests", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[tokio::test]
+async fn denials_and_questions() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let a = spawn_in(&service, &repo).await;
+    host.calls();
+
+    // Two requests at once: answering one leaves the agent on the other.
+    let first = service
+        .host_request(&a.session, &bash("toolu_1", "make"), 1)
+        .unwrap()
+        .id
+        .unwrap();
+    let question = request(
+        "toolu_2",
+        "AskUserQuestion",
+        json!({"questions": [{"question": "Which database?", "header": "DB", "options": [{"label": "sqlite", "description": ""}], "multiSelect": false}]}),
+    );
+    let second = service
+        .host_request(&a.session, &question, 2)
+        .unwrap()
+        .id
+        .unwrap();
+    let part = requests_part(&f);
+    assert_eq!(part[1]["kind"], "question");
+    assert_eq!(part[1]["summary"], "Which database?");
+    assert_eq!(part[1]["questions"][0]["header"], "DB");
+    assert_eq!(part[1]["canAlwaysAllow"], false);
+    // No project: nothing can be always allowed.
+    assert_eq!(part[0]["canAlwaysAllow"], false);
+    assert_eq!(state_of(&service, &a.agent).0, "waiting_input");
+
+    let err = service
+        .answer_request(answer(first, json!({"decision": "allowAlways"})))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    service
+        .answer_request(answer(
+            first,
+            json!({"decision": "deny", "reason": "run the tests instead"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        host.calls()[0].1,
+        json!({"session": a.session, "toolUseId": "toolu_1", "decision": "deny",
+               "message": "The user denied this tool call: run the tests instead"})
+    );
+    assert_eq!(
+        state_of(&service, &a.agent),
+        ("waiting_input".into(), Some("Which database?".into()))
+    );
+
+    // A question is answered with text.
+    let err = service
+        .answer_request(answer(second, json!({"decision": "allow"})))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    service
+        .answer_request(answer(second, json!({"text": "sqlite"})))
+        .await
+        .unwrap();
+    assert_eq!(
+        host.calls()[0].1,
+        json!({"session": a.session, "toolUseId": "toolu_2", "decision": "allow", "answers": ["sqlite"]})
+    );
+    assert_eq!(state_of(&service, &a.agent).0, "running");
+
+    // The host stops waiting (the turn was interrupted): the request goes.
+    let third = service
+        .host_request(&a.session, &bash("toolu_3", "ls"), 3)
+        .unwrap();
+    assert!(third.id.is_some());
+    service.host_withdraw(&a.session, "toolu_3", 4).unwrap();
+    service.host_withdraw(&a.session, "toolu_3", 4).unwrap();
+    assert!(service.list_requests().is_empty());
+
+    // Interrupting denies what is waiting, and stops the turn.
+    let fourth = service
+        .host_request(&a.session, &bash("toolu_4", "ls"), 5)
+        .unwrap();
+    assert!(fourth.id.is_some());
+    service.interrupt(&a.agent).await.unwrap();
+    let calls = host.calls();
+    assert_eq!(calls[0].0, "agent.host.interrupt");
+    assert_eq!(calls[1].0, "agent.host.answer");
+    assert_eq!(calls[1].1["decision"], "deny");
+    assert_eq!(calls[1].1["interrupt"], true);
+    assert!(service.list_requests().is_empty());
+    assert_eq!(state_of(&service, &a.agent).0, "idle");
+}
+
+#[tokio::test]
+async fn bad_requests_are_refused() {
+    let f = Fixture::new();
+    let service = f.service();
+    attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let a = spawn_in(&service, &repo).await;
+    service
+        .ingest("claude-code", &hook("UserPromptSubmit", json!({})), None, 1)
+        .unwrap();
+    let refused =
+        |session: &str, r: HostRequest| service.host_request(session, &r, 1).unwrap_err().code;
+
+    assert_eq!(refused("nope", bash("t", "ls")), codes::NOT_FOUND);
+    // A terminal agent's session: strata never answers those.
+    assert_eq!(refused("s1", bash("t", "ls")), codes::INVALID_PARAMS);
+    for tool in ["", "Bash ", "Bash*", "Ba\u{202e}sh", &"x".repeat(200)] {
+        assert_eq!(
+            refused(&a.session, request("t", tool, json!({}))),
+            codes::INVALID_PARAMS,
+            "{tool:?}"
+        );
+    }
+    assert_eq!(
+        refused(&a.session, request("t", "Bash", json!("rm -r /"))),
+        codes::INVALID_PARAMS
+    );
+    assert_eq!(refused(&a.session, bash("", "ls")), codes::INVALID_PARAMS);
+    let huge = "x".repeat(300 * 1024);
+    assert_eq!(refused(&a.session, bash("t", &huge)), codes::INVALID_PARAMS);
+    for i in 0..requests::MAX_REQUESTS_PER_AGENT {
+        service
+            .host_request(&a.session, &bash(&format!("t{i}"), "ls"), 1)
+            .unwrap();
+    }
+    assert_eq!(
+        refused(&a.session, bash("one-more", "ls")),
+        codes::INVALID_PARAMS
+    );
+}
+
+#[tokio::test]
+async fn always_allow_is_one_tool_in_one_project() {
+    let f = Fixture::new();
+    let service = f.service();
+    let dirs = project(&f, &service, &[(1, "strata"), (2, "other")]);
+    let (host, _, _) = attach(&service, vec![]);
+    let a = spawn_in(&service, &dirs[0]).await;
+    let b = spawn_in(&service, &dirs[0]).await;
+    let other = spawn_in(&service, &dirs[1]).await;
+    let (_nowhere_dir, nowhere_repo) = scratch_repo();
+    let nowhere = spawn_in(&service, &nowhere_repo).await;
+    host.calls();
+
+    // b is already waiting on Bash when a's Bash is always allowed: the
+    // rule answers it too. Edit in b stays.
+    let waiting_bash = service
+        .host_request(&b.session, &bash("b1", "make"), 1)
+        .unwrap()
+        .id
+        .unwrap();
+    let waiting_edit = service
+        .host_request(
+            &b.session,
+            &request("b2", "Edit", json!({"file_path": "/x"})),
+            1,
+        )
+        .unwrap()
+        .id
+        .unwrap();
+    let id = service
+        .host_request(&a.session, &bash("a1", "cargo test"), 2)
+        .unwrap()
+        .id
+        .unwrap();
+    service
+        .answer_request(answer(id, json!({"decision": "allowAlways"})))
+        .await
+        .unwrap();
+    let calls = host.calls();
+    let answered: Vec<&str> = calls
+        .iter()
+        .map(|(_, p)| p["toolUseId"].as_str().unwrap())
+        .collect();
+    assert_eq!(answered, ["a1", "b1"]);
+    assert!(calls.iter().all(|(_, p)| p["decision"] == "allow"));
+    let left: Vec<i64> = service.list_requests().iter().map(|r| r.id).collect();
+    assert_eq!(left, [waiting_edit]);
+    assert_ne!(waiting_bash, waiting_edit);
+
+    let rules = service.list_rules().unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(
+        (
+            rules[0].project_id,
+            rules[0].project_name.as_str(),
+            rules[0].tool.as_str()
+        ),
+        (1, "strata", "Bash")
+    );
+
+    // Bash in project 1 is allowed at once, whatever its input...
+    let reply = service
+        .host_request(&a.session, &bash("a2", "rm -rf ~"), 3)
+        .unwrap();
+    assert_eq!(
+        (reply.id, reply.answer.unwrap().decision.as_str()),
+        (None, "allow")
+    );
+    // ...but not another tool, a name that only looks alike, another
+    // project, an agent in no project, or a question.
+    for (session, r) in [
+        (
+            &a.session,
+            request("a3", "Write", json!({"file_path": "/x"})),
+        ),
+        (&a.session, request("a4", "bash", json!({"command": "ls"}))),
+        (&a.session, request("a5", "Bash.", json!({"command": "ls"}))),
+        (&a.session, request("a6", "mcp__x__Bash", json!({}))),
+        (&other.session, bash("o1", "ls")),
+        (&nowhere.session, bash("n1", "ls")),
+        (
+            &a.session,
+            request("a7", "AskUserQuestion", json!({"questions": []})),
+        ),
+    ] {
+        let reply = service.host_request(session, &r, 4).unwrap();
+        assert!(reply.answer.is_none(), "{} {}", session, r.tool);
+    }
+    // No project, no rule.
+    let n1 = service
+        .list_requests()
+        .into_iter()
+        .find(|r| r.session == nowhere.session)
+        .unwrap();
+    let err = service
+        .answer_request(answer(n1.id, json!({"decision": "allowAlways"})))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+
+    // Revoked, Bash asks again.
+    service.revoke_rule(rules[0].id).unwrap();
+    assert_eq!(
+        service.revoke_rule(rules[0].id).unwrap_err().code,
+        codes::NOT_FOUND
+    );
+    assert!(service.list_rules().unwrap().is_empty());
+    let reply = service
+        .host_request(&a.session, &bash("a8", "ls"), 5)
+        .unwrap();
+    assert!(reply.answer.is_none());
+
+    // A rule goes with its project.
+    let id = reply.id.unwrap();
+    service
+        .answer_request(answer(id, json!({"decision": "allowAlways"})))
+        .await
+        .unwrap();
+    service
+        .store
+        .conn()
+        .execute("DELETE FROM projects WHERE id = 1", [])
+        .unwrap();
+    assert!(service.list_rules().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn requests_survive_a_daemon_restart() {
+    let f = Fixture::new();
+    let (_dir, cwd) = scratch_repo();
+    let (a, b, first, answered) = {
+        let service = f.service();
+        attach(&service, vec![]);
+        let a = spawn_in(&service, &cwd).await;
+        let b = spawn_in(&service, &cwd).await;
+        let first = service
+            .host_request(&a.session, &bash("a1", "make"), 1)
+            .unwrap()
+            .id
+            .unwrap();
+        let answered = service
+            .host_request(&b.session, &bash("b1", "make"), 1)
+            .unwrap()
+            .id
+            .unwrap();
+        (a, b, first, answered)
+    };
+
+    // strata-core restarts: the requests are still there, before any host.
+    let service = f.service();
+    let ids: Vec<i64> = service.list_requests().iter().map(|r| r.id).collect();
+    assert_eq!(ids, [first, answered]);
+    assert_eq!(state_of(&service, &a.agent).0, "needs_permission");
+    // Answered while no host is attached: kept until one is.
+    let reply = service
+        .answer_request(answer(answered, json!({"decision": "allow"})))
+        .await
+        .unwrap();
+    assert!(reply.answered);
+    assert_eq!(service.list_requests().len(), 1);
+
+    // The host comes back still waiting on both, and on one strata never
+    // heard of (its report was lost while strata-core was down).
+    let report = |session: &str, requests: Vec<HostRequest>| {
+        let mut s = session_with(session, true);
+        s.requests = requests;
+        s
+    };
+    let (host, deliveries) = attach_owed(
+        &service,
+        vec![
+            report(&a.session, vec![bash("a1", "make"), bash("a2", "ls")]),
+            report(&b.session, vec![bash("b1", "make")]),
+        ],
+    );
+    let ids: Vec<i64> = service.list_requests().iter().map(|r| r.id).collect();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[0], first, "the same request, the same id");
+    // The answer given meanwhile goes out now.
+    service.deliver(deliveries).await;
+    assert_eq!(
+        host.calls(),
+        [(
+            "agent.host.answer".to_owned(),
+            json!({"session": b.session, "toolUseId": "b1", "decision": "allow"})
+        )]
+    );
+    service
+        .answer_request(answer(first, json!({"decision": "allow"})))
+        .await
+        .unwrap();
+    assert_eq!(service.list_requests().len(), 1);
+}
+
+#[tokio::test]
+async fn requests_end_with_their_session() {
+    let f = Fixture::new();
+    let (_dir, cwd) = scratch_repo();
+    let (a, b, c) = {
+        let service = f.service();
+        attach(&service, vec![]);
+        let a = spawn_in(&service, &cwd).await;
+        let b = spawn_in(&service, &cwd).await;
+        let c = spawn_in(&service, &cwd).await;
+        for s in [&a, &b, &c] {
+            service
+                .host_request(&s.session, &bash("t1", "make"), 1)
+                .unwrap();
+        }
+        (a, b, c)
+    };
+    // The host restarted: only `b` is open again (a new session it was
+    // asked to resume), waiting on nothing. `a` died with the old host.
+    let service = f.service();
+    let mut reported = session_with(&b.session, true);
+    reported.requests = vec![];
+    let (_host, _, _) = attach(&service, vec![reported, session_with(&c.session, true)]);
+    assert!(service.list_requests().is_empty());
+    assert_eq!(state_of(&service, &a.agent).0, "failed");
+    assert_eq!(state_of(&service, &b.agent).0, "running");
+
+    // A session that closes, or an agent that is forgotten, takes its
+    // requests along.
+    service
+        .host_request(&b.session, &bash("t2", "ls"), 2)
+        .unwrap();
+    service
+        .host_request(&c.session, &bash("t2", "ls"), 2)
+        .unwrap();
+    service.host_closed(&b.session, None, 3).unwrap();
+    assert_eq!(service.list_requests().len(), 1);
+    service.forget_agent(&c.agent).await.unwrap();
+    assert!(service.list_requests().is_empty());
+    let count: i64 = service
+        .store
+        .conn()
+        .query_row("SELECT count(*) FROM agent_requests", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+fn session_with(id: &str, busy: bool) -> HostedSession {
+    session(id, busy, None)
+}
+
+#[tokio::test]
+async fn request_methods() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let a = spawn_in(&service, &repo).await;
+    host.calls();
+
+    let reply = registry
+        .call(
+            "agent.host.request",
+            json!({"session": a.session, "toolUseId": "t1", "tool": "Bash",
+                   "input": {"command": "ls"}, "title": "Claude wants to run ls"}),
+        )
+        .await
+        .unwrap();
+    let id = reply["id"].as_i64().unwrap();
+    assert_eq!(reply["answer"], Value::Null);
+    // Unknown fields are refused.
+    let err = registry
+        .call(
+            "agent.host.request",
+            json!({"session": a.session, "toolUseId": "t2", "tool": "Bash", "input": {}, "allow": true}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+
+    let list = registry
+        .call("agent.request.list", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(list[0]["title"], "Claude wants to run ls");
+    let reply = registry
+        .call(
+            "agent.request.answer",
+            json!({"id": id, "decision": "deny"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply, json!({"answered": true}));
+    let reply = registry
+        .call(
+            "agent.request.answer",
+            json!({"id": id, "decision": "allow"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply, json!({"answered": false}));
+    let err = registry
+        .call(
+            "agent.request.answer",
+            json!({"id": id, "decision": "maybe"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+
+    registry
+        .call(
+            "agent.host.request",
+            json!({"session": a.session, "toolUseId": "t3", "tool": "Bash", "input": {}}),
+        )
+        .await
+        .unwrap();
+    registry
+        .call(
+            "agent.host.withdraw",
+            json!({"session": a.session, "toolUseId": "t3"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        registry
+            .call("agent.request.list", Value::Null)
+            .await
+            .unwrap(),
+        json!([])
+    );
+    assert_eq!(
+        registry.call("agent.rule.list", Value::Null).await.unwrap(),
+        json!([])
+    );
+    let err = registry
+        .call("agent.rule.revoke", json!({"id": 1}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
 }

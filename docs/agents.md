@@ -134,7 +134,7 @@ Missed events only make the state coarser: without `PermissionRequest` the dialo
 
 ## RPC and state
 
-See [protocol.md](protocol.md#agentevent): `agent.event`, `agent.list`, `agent.forget`, `agent.spend`, the hosted-agent methods (`agent.spawn`, `agent.prompt`, `agent.interrupt`, `agent.stop`), the [agent host](protocol.md#agent-host)'s `agent.host.*`, and the `agents` and `spend` parts.
+See [protocol.md](protocol.md#agentevent): `agent.event`, `agent.list`, `agent.forget`, `agent.spend`, the hosted-agent methods (`agent.spawn`, `agent.prompt`, `agent.interrupt`, `agent.stop`), their requests and rules (`agent.request.*`, `agent.rule.*`, the `agentRequests` part), the [agent host](protocol.md#agent-host)'s `agent.host.*`, and the `agents` and `spend` parts.
 
 ## Integration point: the attention router (#5)
 
@@ -152,7 +152,7 @@ Only state changes are sent, not every tool call. The router subscribes in `main
 
 ## Hosted agents
 
-Phase 3 adds agents that strata runs itself (see [design.md](design.md#phase-3-strata-hosted-agents-planned)). The foundation is in place: strata-core can start a Claude Code session with a prompt, follow it through the same state machine, and prompt, interrupt or stop it. Each one works in its own git worktree ([Worktrees](#worktrees)). The agent window, inbox and approvals build on it; spend is [below](#spend).
+Phase 3 adds agents that strata runs itself (see [design.md](design.md#phase-3-strata-hosted-agents-planned)). The foundation is in place: strata-core can start a Claude Code session with a prompt, follow it through the same state machine, and prompt, interrupt or stop it. Each one works in its own git worktree ([Worktrees](#worktrees)). The agent window and inbox build on it, as do the [permission requests](#permission-requests); spend is [below](#spend).
 
 ```
 strata-core ──agent.host.spawn / prompt / interrupt / stop──▶ strata-sidecar ──Agent SDK──▶ claude (one per session)
@@ -163,7 +163,7 @@ strata-core ──agent.host.spawn / prompt / interrupt / stop──▶ strata-s
 - **Why Python:** nixpkgs packages the Python Agent SDK (`python3Packages.claude-agent-sdk`, built from source and cached), so the sidecar is a plain `buildPythonApplication`. The TypeScript SDK would need an npm lock file and hash kept here, and ships Claude Code as a per-platform optional dependency.
 - **Authentication:** the Claude Code CLI the SDK runs uses the login already on the machine (as editor integrations such as claude-code.nvim do), or an API key if the user manager's environment has one. strata adds no login or key handling. `programs.strata.agents.host.claude` names the `claude` to run (by default `programs.claude-code.package`'s, else the SDK finds one on `PATH`).
 - **Settings:** a hosted session loads the user's, project's and local Claude Code settings, as in a terminal: `CLAUDE.md`, permission rules and hooks.
-- **Permissions:** until the permission queue (#61), a hosted agent gets no approvals from strata: anything its settings do not already allow is denied with a message saying so.
+- **Permissions:** what a hosted agent's settings do not already allow, and every question it asks, waits in strata until someone answers it; see [Permission requests](#permission-requests).
 - **The same id, the same machine.** A hosted agent's id is `claude-code:<session>`, as its hooks would make it, and its `hosted` field is `true`. strata chooses the session id (a UUID) when it spawns the agent. The sidecar forwards every SDK message (`agent.host.message`), and strata-core maps them onto the activities above (`agents/sdk.rs`):
 
 | SDK message | State | Detail |
@@ -191,6 +191,18 @@ Every hosted agent works in a git worktree of its own, never in your checkout (`
 - **Discarding** (`agent.discard`, `strata agent discard <id>`) stops the agent, removes its worktree whatever is in it, deletes its branch and forgets the agent. It is the only thing that removes a worktree. Dismissing a review (#66) leaves both.
 - **Worktrees whose agent was forgotten** are reported, never deleted on their own: `agent.worktrees` and `strata agent worktrees` mark them `orphaned`, and the daemon logs each one when it starts. `strata agent discard <id>` removes one.
 - **git** is `git` on `PATH`, or the `git` field of strata-core's config, which the home-manager module sets to `programs.git.package`.
+
+### Permission requests
+
+When a hosted agent wants a tool its Claude Code settings do not already allow, or asks the user something (`AskUserQuestion`), the Agent SDK calls the sidecar's permission callback. The sidecar reports it to strata-core (`agent.host.request`) and the agent blocks until an answer comes back (`agent.host.answer`).
+
+- **A pending request** has the agent, the tool and its input (strings cut to 4096 characters), what it acts on (`target`: the command, file path, URL or search), a one-line `summary`, the SDK's `title` and `description` when it gives them, and when it was asked. It is in the `agentRequests` part and `agent.request.list`, and the agent is `needs_permission` (`waiting_input` for a question) until the last one it has is answered.
+- **Answers:** allow; always allow; deny; deny with a reason, which the agent reads (`The user denied this tool call: <reason>`) and can act on. A question is answered with text, one answer per question it asks, or denied. `agent.request.answer` takes them from any client: the agent window (#63), the inbox (#64), a toast (#69) or `strata agent answer`.
+- **The first answer wins.** The request leaves the part at once, so every surface sees it go; answering it again (from a surface that had not caught up) changes nothing and returns `{"answered": false}`.
+- **Nothing is allowed automatically by default.** The only exception is an "always allow" rule, made by answering always allow: one tool name, compared exactly (`Bash`, `mcp__github__create_issue`), in one project (the agent's, by working directory or worktree). It covers every input to that tool, for every hosted agent in that project, including requests already waiting. Questions are never covered, and an agent outside every project cannot get a rule. Rules are listed with `strata agent rules` (`agent.rule.list`) and revoked with `strata agent rules revoke <id>`; they go when their project is deleted. strata never writes the user's Claude Code settings: the rules live in strata's database, and terminal agents are not affected.
+- **What the sidecar sends is checked:** the session must be a hosted agent's, the tool name 1 to 128 letters, digits, `_`, `-`, `.` or `:`, the input an object under 256 KiB, the other fields bounded, and at most 32 requests may wait per agent (256 in all). A request strata-core refuses is denied, never allowed.
+- **Interrupting** a turn denies what it waits on; **stopping or forgetting** an agent, or its session ending, drops its requests. The sidecar withdraws a request when the SDK cancels the callback (`agent.host.withdraw`).
+- **Stored.** Requests are kept in sqlite (`agent_requests`, migration `0011_agent_requests.sql`) until their answer reaches the sidecar. When strata-core restarts they are still there; the sidecar lists the requests it waits on when it reattaches, and they are matched up by tool call id, so each keeps its id, and an answer given while the sidecar was away is delivered then. If the sidecar itself restarts, its sessions (and the tool calls they were blocked on) ended with it: their requests are dropped and the turn fails, as below.
 
 ### Restarts
 
