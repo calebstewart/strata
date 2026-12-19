@@ -147,6 +147,16 @@ in
       description = "Quickshell build that runs the UI.";
     };
 
+    sidecarPackage = lib.mkOption {
+      type = lib.types.package;
+      default = ownPackages.strata-sidecar;
+      defaultText = lib.literalExpression "strata.packages.\${system}.strata-sidecar";
+      description = ''
+        The agent host (`strata-sidecar`), which runs the agents strata starts
+        itself through the Agent SDK. See {option}`agents.host.enable`.
+      '';
+    };
+
     palette = lib.mkOption {
       type = lib.types.attrsOf (lib.types.strMatching "[0-9a-fA-F]{6}");
       default = theme.defaultPalette;
