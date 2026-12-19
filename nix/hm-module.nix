@@ -13,6 +13,10 @@
 #   hm/palette.nix   the palette key binding
 #   hm/agents.nix    the hooks agent CLIs (Claude Code) report through
 #                    (declares its own options)
+#   hm/keymap.nix    the keys no single feature owns: windows, columns,
+#                    projects, the session (declares its own option)
+#   hm/idle.nix      the idle chain through hypridle (declares its own
+#                    options)
 #
 # A feature that needs a key binding contributes it through
 # `programs.strata.binds.<name>`, not by writing Hyprland's `bind` itself.
@@ -34,5 +38,7 @@
     ./hm/notifications.nix
     ./hm/palette.nix
     ./hm/agents.nix
+    ./hm/keymap.nix
+    ./hm/idle.nix
   ];
 }

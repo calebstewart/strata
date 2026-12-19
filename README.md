@@ -35,7 +35,7 @@ inputs.strata = {
 }
 ```
 
-The module installs `strata-core` (daemon) and `strata` (CLI), runs them and the Quickshell UI as systemd user units under `strata.target`, writes `~/.config/strata/theme.json`, and adds strata's settings (no gaps, 1px borders, layout, border colours) to home-manager's Hyprland config in either `lua` or `hyprlang` format. Hyprland 0.57 removed hyprlang and reads only Lua (it fails `--verify-config` on a `hyprland.conf`), so with 0.57 or newer set `wayland.windowManager.hyprland.configType = "lua"`; the module warns otherwise. The check suite runs `Hyprland --verify-config` on the rendered file.
+The module installs `strata-core` (daemon) and `strata` (CLI), runs them and the Quickshell UI as systemd user units under `strata.target`, writes `~/.config/strata/theme.json`, runs hypridle with an idle chain, and adds strata's settings (no gaps, 1px borders, layout, border colours) and its keymap (see [Keys](#keys)) to home-manager's Hyprland config in either `lua` or `hyprlang` format. Hyprland 0.57 removed hyprlang and reads only Lua (it fails `--verify-config` on a `hyprland.conf`), so with 0.57 or newer set `wayland.windowManager.hyprland.configType = "lua"`; the module warns otherwise. The check suite runs `Hyprland --verify-config` on the rendered file.
 
 To try strata beside another shell, set `programs.strata.systemd.autostart = false` and start it by hand with `systemctl --user start strata.target`.
 
@@ -51,6 +51,38 @@ programs.strata.lock = {
 ```
 
 For Hyprland's start-locked handover, pass `config.programs.strata.lock.command` as `--locked-cmd`. If another locker already answers logind, set `programs.strata.lock.enable = false`. Never run the lock config with plain `quickshell -p` in your own session; it locks it.
+
+### Idle
+
+strata runs hypridle with an idle chain: lock after `programs.strata.idle.lockAfter` seconds (180), screens off after `screenOffAfter` (300), then `suspendCommand` (`systemctl suspend`) after `suspendAfter` (600). Set any of them to `null` to skip that step. Idle inhibitors are honoured, so a playing video keeps the screen on. Set `idle.enable = false` to configure `services.hypridle` yourself.
+
+## Keys
+
+strata ships a complete keymap built around projects and the scrolling layout, so a host does not need its own Hyprland binds. `Mod` is `programs.strata.modifier` (`SUPER` by default). Every key is a `programs.strata.binds.<name>` entry: rebind one with `binds.<name>.key`, drop one with `binds.<name>.enable = false`, or set `programs.strata.keymap.enable = false` to drop the window, project and session keys and bring your own (the feature keys stay).
+
+| Key | Bind | Does |
+|---|---|---|
+| `Mod+Space` | `palette` | Palette: projects, windows, apps, system actions |
+| hold `Mod` | `overlay` | Status overlay |
+| `Mod+C` / `Mod+R` | `comms` / `research` | Toggle the comms / research space; `Esc` closes it |
+| `Mod+F` | `focus-mode` | Focus mode for the current project |
+| `Mod+H` / `Mod+L` | `focus-left` / `focus-right` | Focus the column to the left / right |
+| `Mod+J` / `Mod+K` | `focus-down` / `focus-up` | Focus the window below / above, within a column |
+| `Mod+Shift+H` / `Mod+Shift+L` | `move-column-left` / `-right` | Move the column left / right |
+| `Mod+Shift+J` / `Mod+Shift+K` | `move-window-down` / `-up` | Move the window down / up within its column |
+| `Mod+[` / `Mod+]` | `consume-window` / `expel-window` | Pull the next column's window into this column / push this window into its own column |
+| `Mod+-` / `Mod+=` | `column-narrower` / `column-wider` | Step the column width through `scrolling.explicit_column_widths` |
+| `Mod+Q` | `close-window` | Close the window |
+| `Mod+Shift+F` | `fullscreen` | Fullscreen |
+| `Mod+Shift+Space` | `toggle-floating` | Float / tile the window |
+| `Mod+Tab` | `previous-project` | Back to the previous project (workspace) |
+| `Mod+Shift+Tab` | `move-to-previous-project` | Send the window to the previous project |
+| `Mod+Enter` | `terminal` | Terminal in the focused project's directory |
+| `Mod+Backspace` | `lock` | Lock the session |
+| `Mod+Shift+R` / `Mod+Shift+P` | `screenshot-region` / `-screen` | Screenshot to the clipboard (grimblast) |
+| volume, mute, mic mute, brightness, media keys | `volume-up`, … | Work on the lock screen; volume and brightness repeat while held |
+
+There are no numbered workspaces: each project is its own workspace, reached through the palette or `Mod+Tab`.
 
 ## Palette
 

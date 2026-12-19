@@ -18,6 +18,13 @@ let
 
   bindType = lib.types.submodule {
     options = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        example = false;
+        description = "Whether to bind this key. Set to `false` to drop one of strata's bindings by name.";
+      };
+
       key = lib.mkOption {
         type = lib.types.str;
         example = "C";
@@ -42,6 +49,8 @@ let
             "ignoreMods"
             "nonConsuming"
             "autoConsuming"
+            "locked"
+            "repeating"
           ]
         );
         default = [ ];
@@ -52,8 +61,10 @@ let
           `nonConsuming` lets the key event reach the focused window too;
           `autoConsuming` consumes the key unless the Lua callback fails, in
           which case it reaches the focused window (Lua only, Hyprland 0.57
-          and later). Otherwise these become bind options in the Lua config,
-          and the `r`, `i` and `n` flags on `bind` in hyprlang.
+          and later); `locked` also fires while the screen is locked;
+          `repeating` repeats while the key is held. Otherwise these become
+          bind options in the Lua config, and the `r`, `i`, `n`, `l` and `e`
+          flags on `bind` in hyprlang.
         '';
       };
 
@@ -324,8 +335,8 @@ in
       description = ''
         strata's key bindings, keyed by a name of your choosing. Each feature
         contributes its bindings here, so a host can rebind or drop one by
-        name (`programs.strata.binds.comms.key = "M"`, or `lib.mkForce`
-        the whole attribute set). Written into home-manager's Hyprland config
+        name (`programs.strata.binds.comms.key = "M"`, or
+        `programs.strata.binds.comms.enable = false`). Written into home-manager's Hyprland config
         when {option}`hyprland.enable` is on; each binding must provide the
         dispatcher for the config format in use.
       '';

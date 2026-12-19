@@ -64,6 +64,14 @@ let
             lua = ''hl.dsp.exec_cmd("false")'';
             hyprlang = "exec, false";
           };
+          # Dropped by name: must not be rendered.
+          binds.test-disabled = {
+            enable = false;
+            key = "Y";
+            lua = ''hl.dsp.exec_cmd("disabled-bind")'';
+            hyprlang = "exec, disabled-bind";
+          };
+          idle.suspendCommand = "systemctl suspend-then-hibernate";
         };
       }
     ];
@@ -178,6 +186,15 @@ let
         ''["workspace"] = "special:research silent"''
         ''["class"] = "^strata-research$"''
         ''["class"] = "(?i)^(signal|vesktop|equibop|legcord|discord)$"''
+        # The keymap (keymap.nix).
+        ''hl.bind("ALT + H", (hl.dsp.focus({ direction = "l" })))''
+        ''hl.bind("ALT + SHIFT + H", (hl.dsp.layout("swapcol l")))''
+        ''hl.bind("ALT + SHIFT + J", (hl.dsp.window.move({ direction = "d" })))''
+        ''hl.bind("ALT + Tab", (hl.dsp.focus({ workspace = "previous" })))''
+        ''hl.bind("ALT + Q", (hl.dsp.window.close()))''
+        ''hl.bind("ALT + Return", (hl.dsp.exec_cmd("/nix/store/''
+        ''hl.bind("XF86AudioRaiseVolume", (hl.dsp.exec_cmd("''
+        "({ locked = true, repeating = true })"
       ]
     else
       [
@@ -194,6 +211,15 @@ let
         "bind=ALT, F, exec, ${focusCommand}"
         "windowrule=workspace special:comms silent, match:class (?i)^(signal|vesktop|equibop|legcord|discord)$"
         "windowrule=workspace special:research silent, match:class ^strata-research$"
+        # The keymap (keymap.nix).
+        "bind=ALT, H, movefocus, l"
+        "bind=ALT SHIFT, H, layoutmsg, swapcol l"
+        "bind=ALT SHIFT, J, movewindow, d"
+        "bind=ALT, Tab, workspace, previous"
+        "bind=ALT, Q, killactive,"
+        "bind=ALT, Return, exec, /nix/store/"
+        "bindle=, XF86AudioRaiseVolume, exec, "
+        "bindl=, XF86AudioMute, exec, "
       ];
 in
 pkgs.runCommand "strata-hm-${configType}" { } ''
@@ -348,6 +374,18 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   if grep -qi escape ${noEscapeFiles}/.config/hypr/${hyprFile}; then
     echo "spaces.escape = false still binds Escape"; exit 1
   fi
+
+  if grep -q disabled-bind "$hypr"; then
+    echo "a bind with enable = false was rendered"; exit 1
+  fi
+
+  # The idle chain: lock, screens off, then the configured suspend.
+  idle=${files}/.config/hypr/hypridle.conf
+  test -e "$idle" || { echo "no hypridle.conf"; exit 1; }
+  for want in "on-timeout=loginctl lock-session" "timeout=300" "on-timeout=systemctl suspend-then-hibernate" "ignore_dbus_inhibit=false"; do
+    grep -qF -- "$want" "$idle" || { echo "hypridle.conf lacks: $want"; cat "$idle"; exit 1; }
+  done
+  test -e "$units/hypridle.service" || { echo "hypridle.service is not installed"; exit 1; }
 
   ${verifyScript}
 

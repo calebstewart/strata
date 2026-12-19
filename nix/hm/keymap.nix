@@ -1,0 +1,182 @@
+# strata's keymap: windows, columns, projects and the session, on
+# {option}`programs.strata.modifier`. The keys that belong to one feature
+# (palette, spaces, focus mode, overlay) live with that feature; this file has
+# the rest, the keys a desktop needs that no single feature owns.
+#
+# Built around strata's model rather than a classic desktop's: a project is a
+# named workspace, so there are no numbered workspaces (the palette and
+# `Mod+Tab` switch projects), and the window keys move through the scrolling
+# layout's columns.
+#
+# Every binding is an ordinary `programs.strata.binds` entry at `mkDefault`,
+# so a host rebinds one (`binds.close-window.key = "W"`) or drops it
+# (`binds.screenshot-region.enable = false`) by name.
+{
+  lib,
+  config,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.programs.strata;
+  mod = cfg.modifier;
+
+  # The two config formats spell a dispatcher differently; `dsp` takes both.
+  dsp = lua: hyprlang: { inherit lua hyprlang; };
+  exec = command: dsp ''hl.dsp.exec_cmd("${command}")'' "exec, ${command}";
+  layoutMsg = msg: dsp ''hl.dsp.layout("${msg}")'' "layoutmsg, ${msg}";
+
+  hyprDirection = {
+    left = "l";
+    right = "r";
+    up = "u";
+    down = "d";
+  };
+  focus =
+    dir:
+    let
+      d = hyprDirection.${dir};
+    in
+    dsp ''hl.dsp.focus({ direction = "${d}" })'' "movefocus, ${d}";
+  moveWindow =
+    dir:
+    let
+      d = hyprDirection.${dir};
+    in
+    dsp ''hl.dsp.window.move({ direction = "${d}" })'' "movewindow, ${d}";
+
+  strata = lib.getExe' cfg.package "strata";
+  jq = lib.getExe pkgs.jq;
+  wpctl = lib.getExe' pkgs.wireplumber "wpctl";
+  brightnessctl = lib.getExe pkgs.brightnessctl;
+  playerctl = lib.getExe pkgs.playerctl;
+  grimblast = lib.getExe pkgs.grimblast;
+  loginctl = "${pkgs.systemd}/bin/loginctl";
+
+  # A terminal in the focused project's directory, or in $HOME when the
+  # workspace is no project's. In its own scope like the terminals strata-core
+  # starts, and on the project's workspace, so strata-core remembers it and
+  # brings it back after a reboot.
+  projectTerminal = pkgs.writeShellScript "strata-terminal" ''
+    dir=$(${strata} --json project list 2>/dev/null \
+      | ${jq} -r 'first(.[] | select(.active) | .path) // empty')
+    [ -d "$dir" ] || dir=$HOME
+    exec ${pkgs.systemd}/bin/systemd-run --user --scope --quiet --collect -- \
+      ${lib.getExe cfg.terminal.package} --working-directory "$dir"
+  '';
+
+  # Every field at mkDefault, so a host can override any one of them.
+  bind = attrs: lib.mapAttrs (_: lib.mkDefault) ({ mods = [ mod ]; } // attrs);
+  shifted =
+    attrs:
+    bind (
+      {
+        mods = [
+          mod
+          "SHIFT"
+        ];
+      }
+      // attrs
+    );
+  # Hardware keys: no modifier, work on the lock screen.
+  hardware =
+    {
+      repeat ? false,
+    }:
+    attrs:
+    bind (
+      {
+        mods = [ ];
+        flags = [ "locked" ] ++ lib.optional repeat "repeating";
+      }
+      // attrs
+    );
+
+  binds = {
+    # Windows. h/j/k/l move through the columns (h/l) and through the windows
+    # stacked in one column (j/k).
+    focus-left = bind ({ key = "H"; } // focus "left");
+    focus-down = bind ({ key = "J"; } // focus "down");
+    focus-up = bind ({ key = "K"; } // focus "up");
+    focus-right = bind ({ key = "L"; } // focus "right");
+
+    # Shift moves instead: a whole column sideways, a window within its column.
+    move-column-left = shifted ({ key = "H"; } // layoutMsg "swapcol l");
+    move-column-right = shifted ({ key = "L"; } // layoutMsg "swapcol r");
+    move-window-down = shifted ({ key = "J"; } // moveWindow "down");
+    move-window-up = shifted ({ key = "K"; } // moveWindow "up");
+
+    # Building columns: pull the next column's window into this one, or push
+    # the focused window out into a column of its own.
+    consume-window = bind ({ key = "bracketleft"; } // layoutMsg "consume");
+    expel-window = bind ({ key = "bracketright"; } // layoutMsg "expel");
+
+    # Column width, stepping through `scrolling.explicit_column_widths`.
+    column-narrower = bind ({ key = "minus"; } // layoutMsg "colresize -conf");
+    column-wider = bind ({ key = "equal"; } // layoutMsg "colresize +conf");
+
+    close-window = bind ({ key = "Q"; } // dsp "hl.dsp.window.close()" "killactive,");
+    fullscreen = shifted ({ key = "F"; } // dsp "hl.dsp.window.fullscreen()" "fullscreen, 0");
+    toggle-floating = shifted (
+      { key = "Space"; } // dsp ''hl.dsp.window.float({ action = "toggle" })'' "togglefloating,"
+    );
+
+    # Projects. Each is a workspace, so "previous workspace" is the project
+    # you were in before; the palette reaches any other.
+    previous-project = bind (
+      { key = "Tab"; } // dsp ''hl.dsp.focus({ workspace = "previous" })'' "workspace, previous"
+    );
+    move-to-previous-project = shifted (
+      {
+        key = "Tab";
+      }
+      // dsp ''hl.dsp.window.move({ workspace = "previous" })'' "movetoworkspace, previous"
+    );
+    terminal = bind ({ key = "Return"; } // exec "${projectTerminal}");
+
+    # Session.
+    lock = bind ({ key = "Backspace"; } // exec "${loginctl} lock-session");
+    screenshot-region = shifted ({ key = "R"; } // exec "${grimblast} --notify copy area");
+    screenshot-screen = shifted ({ key = "P"; } // exec "${grimblast} --notify copy output");
+
+    volume-up = hardware { repeat = true; } (
+      { key = "XF86AudioRaiseVolume"; } // exec "${wpctl} set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"
+    );
+    volume-down = hardware { repeat = true; } (
+      { key = "XF86AudioLowerVolume"; } // exec "${wpctl} set-volume @DEFAULT_AUDIO_SINK@ 5%-"
+    );
+    volume-mute = hardware { } (
+      { key = "XF86AudioMute"; } // exec "${wpctl} set-mute @DEFAULT_AUDIO_SINK@ toggle"
+    );
+    mic-mute = hardware { } (
+      { key = "XF86AudioMicMute"; } // exec "${wpctl} set-mute @DEFAULT_AUDIO_SOURCE@ toggle"
+    );
+    brightness-up = hardware { repeat = true; } (
+      { key = "XF86MonBrightnessUp"; } // exec "${brightnessctl} set 5%+"
+    );
+    brightness-down = hardware { repeat = true; } (
+      { key = "XF86MonBrightnessDown"; } // exec "${brightnessctl} set 5%-"
+    );
+    media-play = hardware { } ({ key = "XF86AudioPlay"; } // exec "${playerctl} play-pause");
+    media-pause = hardware { } ({ key = "XF86AudioPause"; } // exec "${playerctl} play-pause");
+    media-next = hardware { } ({ key = "XF86AudioNext"; } // exec "${playerctl} next");
+    media-previous = hardware { } ({ key = "XF86AudioPrev"; } // exec "${playerctl} previous");
+  };
+in
+{
+  options.programs.strata.keymap.enable = lib.mkOption {
+    type = lib.types.bool;
+    default = true;
+    description = ''
+      strata's keymap for windows, columns, projects and the session (see
+      `nix/hm/keymap.nix` for the keys). Each is a
+      {option}`programs.strata.binds` entry, rebound or dropped by name. Turn
+      this off to bring your own window-management keys; the keys of
+      strata's own features (palette, spaces, focus mode) stay.
+    '';
+  };
+
+  config = lib.mkIf (cfg.enable && cfg.keymap.enable) {
+    programs.strata.binds = binds;
+  };
+}

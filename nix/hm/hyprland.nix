@@ -68,7 +68,9 @@ let
   };
 
   # Sorted by name so the rendered config is stable.
-  binds = lib.mapAttrsToList (name: bind: bind // { inherit name; }) cfg.binds;
+  binds = lib.filter (bind: bind.enable) (
+    lib.mapAttrsToList (name: bind: bind // { inherit name; }) cfg.binds
+  );
   missing = lib.filter (bind: bind.${format} == null) binds;
 
   luaOptionNames = {
@@ -76,6 +78,8 @@ let
     ignoreMods = "ignore_mods";
     nonConsuming = "non_consuming";
     autoConsuming = "auto_consuming";
+    locked = "locked";
+    repeating = "repeating";
   };
   hyprlangFlagLetters = {
     release = "r";
@@ -84,6 +88,8 @@ let
     # Lua only: hyprlang has no such flag. The assertion below rejects the
     # combination, so this letter is never rendered.
     autoConsuming = "";
+    locked = "l";
+    repeating = "e";
   };
 
   luaCombo = bind: lib.concatStringsSep " + " (bind.mods ++ [ bind.key ]);
