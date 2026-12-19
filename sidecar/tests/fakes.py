@@ -11,10 +11,13 @@ from typing import Any
 
 
 class FakeSession:
-    def __init__(self, session: str, cwd: str, resume: bool):
+    def __init__(self, session: str, cwd: str, resume: bool, ask: Any = None):
         self.session = session
         self.cwd = cwd
         self.resume = resume
+        # The permission callback, as the SDK would call it: tests call it
+        # (in a task) to make the session ask something.
+        self.ask = ask
         self.prompts: list[str] = []
         self.interrupts = 0
         self.closed = False
@@ -51,10 +54,10 @@ class FakeBackend:
         self.sessions: list[FakeSession] = []
         self.fail: str | None = None
 
-    async def open(self, session: str, cwd: str, resume: bool) -> FakeSession:
+    async def open(self, session: str, cwd: str, resume: bool, ask: Any) -> FakeSession:
         if self.fail:
             raise RuntimeError(self.fail)
-        s = FakeSession(session, cwd, resume)
+        s = FakeSession(session, cwd, resume, ask)
         self.sessions.append(s)
         return s
 
@@ -67,6 +70,8 @@ class FakeCore:
         self.path = path
         self.received: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
         self.errors: dict[str, dict[str, Any]] = {}
+        # What to answer a method with, instead of `{}`.
+        self.results: dict[str, Any] = {}
         self._server: asyncio.AbstractServer | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._connected = asyncio.Event()
@@ -114,6 +119,6 @@ class FakeCore:
             if method in self.errors:
                 reply = {"error": self.errors[method]}
             else:
-                reply = {"result": {}}
+                reply = {"result": self.results.get(method, {})}
             writer.write(json.dumps({"jsonrpc": "2.0", "id": message["id"], **reply}).encode() + b"\n")
             await writer.drain()
