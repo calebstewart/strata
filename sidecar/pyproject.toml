@@ -1,0 +1,16 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "strata-sidecar"
+version = "0.1.0"
+description = "Runs strata's hosted Claude Code agents through the Agent SDK"
+requires-python = ">=3.11"
+dependencies = ["claude-agent-sdk"]
+
+[project.scripts]
+strata-sidecar = "strata_sidecar.main:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["strata_sidecar"]
