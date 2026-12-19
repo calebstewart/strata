@@ -916,6 +916,62 @@ async fn two_agents_work_in_separate_worktrees_and_discarding_one_removes_only_i
 }
 
 #[tokio::test]
+async fn the_diff_stat_counts_committed_uncommitted_and_new_files() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let (_host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    std::fs::write(format!("{repo}/old.txt"), "1\n2\n3\n").unwrap();
+    run_git(Path::new(&repo), &["add", "old.txt"]);
+    run_git(Path::new(&repo), &["commit", "-qm", "old"]);
+    let a = service
+        .spawn(repo.clone(), Some("work".into()), None)
+        .await
+        .unwrap();
+    let wt = Path::new(&a.worktree);
+    let stat = |v: Value| {
+        (
+            v["files"].clone(),
+            v["insertions"].clone(),
+            v["deletions"].clone(),
+        )
+    };
+    let call = || registry.call("agent.diffStat", json!({"id": a.agent}));
+    assert_eq!(stat(call().await.unwrap()), (json!(0), json!(0), json!(0)));
+
+    // Committed: README gains two lines and loses one.
+    std::fs::write(wt.join("README"), "hi\nthere\nyou\n").unwrap();
+    run_git(wt, &["commit", "-qam", "readme"]);
+    // Uncommitted: a line of old.txt removed, and the file renamed (one
+    // file).
+    std::fs::write(wt.join("old.txt"), "1\n2\n").unwrap();
+    run_git(wt, &["mv", "old.txt", "moved.txt"]);
+    // New, never added: text (its last line has no newline), binary, and
+    // one git ignores.
+    std::fs::write(wt.join("new.rs"), "fn a() {}\nfn b() {}").unwrap();
+    std::fs::write(wt.join("blob.bin"), [0u8, 1, 2, b'\n']).unwrap();
+    std::fs::write(wt.join(".gitignore"), "target/\n").unwrap();
+    std::fs::create_dir(wt.join("target")).unwrap();
+    std::fs::write(wt.join("target/out"), "x\ny\n").unwrap();
+    assert_eq!(
+        stat(call().await.unwrap()),
+        // README, old.txt (moved), new.rs, blob.bin, .gitignore.
+        (json!(5), json!(3 + 2 + 1), json!(1 + 1))
+    );
+
+    // An agent strata made no worktree for, and a worktree removed by hand.
+    let err = registry
+        .call("agent.diffStat", json!({"id": "claude-code:nobody"}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+    std::fs::remove_dir_all(wt).unwrap();
+    assert_eq!(call().await.unwrap_err().code, codes::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn spawning_needs_a_repository_with_a_commit() {
     let f = Fixture::new();
     let service = f.service();
@@ -2260,6 +2316,70 @@ async fn a_hosted_conversation_survives_a_restart() {
     assert_eq!(full.input, json!({"command": "rm -r target"}));
     let err = service.full_tool_call(&id, "toolu_9").await.unwrap_err();
     assert_eq!(err.code, codes::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_conversation_can_be_read_without_following_it() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("s1.jsonl");
+    append(
+        &transcript,
+        &[
+            asked("p1", "fix it"),
+            said("a1", "On it."),
+            said("a2", "Failed."),
+        ],
+    );
+    let path = transcript.to_str().unwrap();
+    service
+        .ingest(
+            "claude-code",
+            &hook("SessionStart", json!({"transcript_path": path})),
+            None,
+            1,
+        )
+        .unwrap();
+    let id = "claude-code:s1";
+
+    let got = registry
+        .call("agent.messages.get", json!({"id": id, "limit": 2}))
+        .await
+        .unwrap();
+    assert_eq!(got["agent"], id);
+    assert_eq!(ids(&got["items"]), ["a1:0", "a2:0"]);
+    assert_eq!(got["omitted"], 1);
+    let got = registry
+        .call("agent.messages.get", json!({"id": id}))
+        .await
+        .unwrap();
+    assert_eq!(ids(&got["items"]), ["p1:0", "a1:0", "a2:0"]);
+
+    // Read again later, it has what was written since.
+    append(&transcript, &[said("a3", "Retrying.")]);
+    let got = registry
+        .call("agent.messages.get", json!({"id": id, "limit": 1}))
+        .await
+        .unwrap();
+    assert_eq!(ids(&got["items"]), ["a3:0"]);
+
+    // Nobody follows: the follower goes on its own.
+    tokio::time::sleep(messages::POLL * 3).await;
+    assert!(!service.messages.following(id));
+
+    for (params, code) in [
+        (json!({"id": id, "limit": 5000}), codes::INVALID_PARAMS),
+        (json!({"id": "claude-code:nobody"}), codes::NOT_FOUND),
+    ] {
+        let err = registry
+            .call("agent.messages.get", params)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, code);
+    }
 }
 
 #[tokio::test]

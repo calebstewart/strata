@@ -1,7 +1,7 @@
 //! The `agent.*` methods: what hooks call (`agent.event`), what clients
 //! call (`agent.list`, `agent.forget`, `agent.spend`, `agent.window.open`,
 //! and `agent.spawn`, `agent.prompt`, `agent.interrupt`, `agent.stop`,
-//! `agent.discard`, `agent.worktrees` and `agent.handOff` for hosted agents,
+//! `agent.discard`, `agent.worktrees`, `agent.diffStat` and `agent.handOff` for hosted agents,
 //! `agent.request.*` and `agent.rule.*` for what they ask), and what the
 //! agent host calls (`agent.host.*`).
 
@@ -214,6 +214,11 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     registry.register("agent.handOff", move |p: IdParams| {
         let s = s.clone();
         async move { s.hand_off(&p.id).await }
+    });
+    let s = service.clone();
+    registry.register("agent.diffStat", move |p: IdParams| {
+        let s = s.clone();
+        async move { s.diff_stat(&p.id).await }
     });
     let s = service.clone();
     registry.register("agent.worktrees", move |_: NoParams| {

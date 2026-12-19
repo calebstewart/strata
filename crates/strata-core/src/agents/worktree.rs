@@ -327,6 +327,91 @@ pub fn remove(program: &str, w: &Worktree) -> Result<(), RpcError> {
     Ok(())
 }
 
+/// How much an agent changed in its worktree: files, and lines added and
+/// removed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct DiffStat {
+    pub files: u64,
+    pub insertions: u64,
+    pub deletions: u64,
+}
+
+/// Untracked files counted line by line; more only add to `files`.
+const UNTRACKED_COUNTED: usize = 1000;
+/// Untracked files larger than this are counted as a file with no lines.
+const UNTRACKED_BYTES: u64 = 1 << 20;
+
+/// The worktree's changes against the commit it was made from: what the
+/// agent committed, what it left uncommitted, and new files it has not
+/// added (untracked, not ignored), as `git diff --stat` would count them.
+/// Binary files count as files with no lines.
+pub fn diff_stat(program: &str, w: &Worktree) -> Result<DiffStat, RpcError> {
+    let dir = Path::new(&w.path);
+    if !dir.is_dir() {
+        return Err(RpcError::not_found(format!(
+            "the worktree {} is gone",
+            w.path
+        )));
+    }
+    let failed = |e: String| RpcError::internal(format!("cannot diff {}: {e}", w.path));
+    let mut stat = DiffStat::default();
+    let numstat = git(
+        program,
+        dir,
+        &["diff", "--numstat", "-z", "--find-renames", &w.base, "--"],
+    )
+    .map_err(failed)?;
+    // `-z`: "added\tdeleted\tpath\0", or for a rename
+    // "added\tdeleted\t\0from\0to\0".
+    let mut fields = numstat.split('\0');
+    while let Some(entry) = fields.next() {
+        let mut cols = entry.splitn(3, '\t');
+        let (Some(added), Some(deleted), Some(path)) = (cols.next(), cols.next(), cols.next())
+        else {
+            continue;
+        };
+        if path.is_empty() {
+            fields.next();
+            fields.next();
+        }
+        stat.files += 1;
+        stat.insertions += added.parse::<u64>().unwrap_or(0);
+        stat.deletions += deleted.parse::<u64>().unwrap_or(0);
+    }
+    let untracked = git(
+        program,
+        dir,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    )
+    .map_err(failed)?;
+    for (i, path) in untracked.split('\0').filter(|p| !p.is_empty()).enumerate() {
+        stat.files += 1;
+        if i < UNTRACKED_COUNTED {
+            stat.insertions += text_lines(&dir.join(path));
+        }
+    }
+    Ok(stat)
+}
+
+/// Lines in a small text file, as git counts them (a last line without a
+/// newline counts); 0 for a binary, large or unreadable one.
+fn text_lines(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !meta.is_file() || meta.len() > UNTRACKED_BYTES {
+        return 0;
+    }
+    let Ok(bytes) = std::fs::read(path) else {
+        return 0;
+    };
+    if bytes.contains(&0) {
+        return 0;
+    }
+    let newlines = bytes.iter().filter(|&&b| b == b'\n').count() as u64;
+    newlines + u64::from(bytes.last().is_some_and(|&b| b != b'\n'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

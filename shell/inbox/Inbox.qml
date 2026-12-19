@@ -1,0 +1,642 @@
+// The agent inbox (docs/mockups/phase3/inbox.png): every hosted agent in
+// every project, what needs you first, in one glass panel.
+//
+// A layer-shell panel like the palette: it exists all the time and is only
+// mapped while open, and it takes the keyboard (exclusively) only then.
+// Open it with
+//
+//     quickshell ipc -p <shell config> call inbox toggle
+//
+// which is what the `inbox` bind from the home-manager module runs (see
+// nix/hm/inbox.nix).
+//
+// Groups, in order: needs you (each waiting permission request or question,
+// oldest first), running, done (awaiting review), failed, idle. It lists
+// the agents the agent window has tabs for: hosted ones, and those handed
+// off to a terminal (which strata does not answer for).
+//
+//   ↑ ↓ (j k)   move
+//   y a n       allow, always allow, deny the selected permission request
+//   1-9         pick an option of the selected question (one question,
+//               one choice); n dismisses it
+//   Enter       open its session in its project's agent window
+//   p           go to its project
+//   Space       a failed agent: show or hide its last 50 lines
+//   x x         a done agent: discard its work (worktree and branch)
+//   Esc         close
+//
+// What Allow would allow is always on screen in full first: a request whose
+// input was cut short for display (`truncated`), or that is too long to
+// show whole here, offers no `y` or `a`; Enter takes it to the agent
+// window, which can show and allow it in full. Deny always works.
+//
+// Everything the agents wrote is plain text, never markup.
+import Quickshell
+import Quickshell.Io
+import Quickshell.Wayland
+import QtQuick
+import ".."
+import "../agents"
+
+PanelWindow {
+    id: root
+
+    // The screen the inbox is on: the focused one, chosen when it opens.
+    property var targetScreen: FocusedScreen.screen
+
+    property bool open: false
+    // True once the panel has had keyboard focus, so a focus-lost close is
+    // not triggered by the focus not having arrived yet.
+    property bool focusSeen: false
+
+    // The selected row, by key, so updates to the list keep it; and its
+    // index in `rows` (-1: nothing to select).
+    property string selectedKey: ""
+    property int current: -1
+    readonly property var selected: current >= 0 ? rows[current] ?? null : null
+
+    // A failed agent whose last lines show, and those lines by agent:
+    // { lines: [string], error: string, loading: bool }.
+    property string expanded: ""
+    property var tails: ({})
+    // Diff stats of done agents, by agent:
+    // { at: updatedAt, stat: {files, insertions, deletions} | null }.
+    property var stats: ({})
+    // Requests whose answer is on its way, by id.
+    property var answering: ({})
+    // A done agent waiting for its second `x`.
+    property string confirmDiscard: ""
+    property string status: ""
+    property real now: Date.now()
+
+    // The longest output a failed row unfolds to.
+    readonly property int tailLines: 50
+
+    // 0 closed .. 1 open, as the palette.
+    property real reveal: open ? 1 : 0
+
+    Behavior on reveal {
+        NumberAnimation {
+            duration: Theme.motionNormal
+            easing.type: Theme.motionEasing
+        }
+    }
+
+    screen: targetScreen
+    visible: open || reveal > 0
+    mask: open ? null : closedMask
+    color: "transparent"
+
+    Region {
+        id: closedMask
+    }
+    exclusionMode: ExclusionMode.Ignore
+    WlrLayershell.layer: WlrLayer.Overlay
+    WlrLayershell.namespace: "strata-inbox"
+    WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+
+    anchors {
+        top: true
+        bottom: true
+        left: true
+        right: true
+    }
+
+    IpcHandler {
+        target: "inbox"
+
+        function toggle(): void {
+            root.open ? root.close() : root.show();
+        }
+
+        function open(): void {
+            root.show();
+        }
+
+        function close(): void {
+            root.close();
+        }
+    }
+
+    function show() {
+        if (open)
+            return;
+        targetScreen = FocusedScreen.screen;
+        selectedKey = "";
+        current = -1;
+        expanded = "";
+        confirmDiscard = "";
+        status = "";
+        focusSeen = false;
+        now = Date.now();
+        open = true;
+        reselect();
+        fetchStats();
+        keys.forceActiveFocus();
+    }
+
+    function close() {
+        open = false;
+    }
+
+    // --- rows --------------------------------------------------------------
+
+    // The agents the inbox lists: those the agent window has tabs for.
+    readonly property var agents: (StrataState.parts.agents ?? []).filter(a => a.hosted || typeof a.handedOffAt === "number")
+    readonly property var requests: StrataState.parts.agentRequests ?? []
+
+    function waiting(a) {
+        return a.state === "needs_permission" || a.state === "waiting_input";
+    }
+
+    // Headers and entries, in display order. Each has a `key` that stays
+    // the same across updates: "r:<request id>", "a:<agent id>", "h:<group>".
+    readonly property var rows: {
+        const byId = {};
+        for (const a of agents)
+            byId[a.id] = a;
+        const asking = new Set(requests.map(r => r.agent));
+        const newest = (x, y) => (y.since ?? 0) - (x.since ?? 0);
+        const entry = (group, a) => ({
+                    kind: "agent",
+                    key: "a:" + a.id,
+                    group: group,
+                    agent: a
+                });
+        const out = [];
+        const add = (group, label, items) => {
+            if (items.length === 0)
+                return;
+            out.push({
+                kind: "header",
+                key: "h:" + group,
+                group: group,
+                label: label
+            });
+            for (const item of items)
+                out.push(item);
+        };
+        const need = requests.slice().sort((x, y) => (x.askedAt ?? 0) - (y.askedAt ?? 0)).map(r => ({
+                    kind: "request",
+                    key: "r:" + r.id,
+                    group: "need",
+                    request: r,
+                    agent: byId[r.agent] ?? null
+                }));
+        // Waiting with nothing strata can answer: a handed-off agent asks in
+        // its terminal.
+        const rest = agents.filter(a => !asking.has(a.id));
+        add("need", "Needs you", need.concat(rest.filter(a => waiting(a)).sort(newest).map(a => entry("need", a))));
+        add("running", "Running", rest.filter(a => a.state === "running").sort(newest).map(a => entry("running", a)));
+        add("done", "Done · review", rest.filter(a => a.state === "done").sort(newest).map(a => entry("done", a)));
+        add("failed", "Failed", rest.filter(a => a.state === "failed").sort(newest).map(a => entry("failed", a)));
+        add("idle", "Idle", rest.filter(a => a.state === "idle").sort(newest).map(a => entry("idle", a)));
+        return out;
+    }
+
+    readonly property int needCount: rows.filter(r => r.group === "need" && r.kind !== "header").length
+
+    onRowsChanged: {
+        reselect();
+        if (open)
+            fetchStats();
+    }
+
+    // Keeps the selected row selected; when it left the list (a request was
+    // answered), selects the row now in its place, so `y` can be pressed
+    // down a queue.
+    function reselect() {
+        let i = rows.findIndex(r => r.key === selectedKey);
+        if (i < 0) {
+            const from = Math.max(0, Math.min(current, rows.length - 1));
+            i = -1;
+            for (let j = from; j < rows.length && i < 0; j++)
+                if (rows[j].kind !== "header")
+                    i = j;
+            for (let j = from - 1; j >= 0 && i < 0; j--)
+                if (rows[j].kind !== "header")
+                    i = j;
+        }
+        select(i);
+    }
+
+    function select(i) {
+        const key = i >= 0 ? rows[i].key : "";
+        if (key !== selectedKey) {
+            confirmDiscard = "";
+            status = "";
+        }
+        current = i;
+        selectedKey = key;
+        if (i >= 0) {
+            // Keep its group's header in view above the first row.
+            if (i > 0 && rows[i - 1].kind === "header")
+                list.positionViewAtIndex(i - 1, ListView.Contain);
+            list.positionViewAtIndex(i, ListView.Contain);
+        }
+    }
+
+    function move(delta) {
+        for (let i = current + delta; i >= 0 && i < rows.length; i += delta) {
+            if (rows[i].kind !== "header") {
+                select(i);
+                return;
+            }
+        }
+    }
+
+    // --- what a row shows --------------------------------------------------
+
+    function project(id) {
+        return typeof id === "number" ? StrataState.projects.find(p => p.id === id) ?? null : null;
+    }
+
+    function projectColour(id) {
+        const p = project(id);
+        return p && typeof p.color === "number" ? Theme.projectColor(p.color) : Theme.subtle;
+    }
+
+    function age(ms) {
+        const s = Math.max(0, Math.floor((now - (ms ?? now)) / 1000));
+        if (s < 60)
+            return s + "s";
+        if (s < 3600)
+            return Math.floor(s / 60) + "m";
+        if (s < 86400)
+            return Math.floor(s / 3600) + "h";
+        return Math.floor(s / 86400) + "d";
+    }
+
+    function pretty(input) {
+        if (input === undefined || input === null)
+            return "";
+        try {
+            return JSON.stringify(input, null, 2);
+        } catch (e) {
+            return String(input);
+        }
+    }
+
+    // A permission request in full: the tool and what it acts on, else its
+    // whole input. What `y` allows is exactly this.
+    function requestText(r) {
+        if (r.kind === "question")
+            return "Question: " + (r.summary ?? "");
+        return (r.tool ?? "") + ": " + (r.target ?? pretty(r.input));
+    }
+
+    function diffText(stat) {
+        const files = stat.files === 1 ? " file" : " files";
+        return "+" + stat.insertions + " −" + stat.deletions + " in " + stat.files + files;
+    }
+
+    // The agent's output as lines, from its conversation: prompts, replies,
+    // tool calls and their output, the last `tailLines` of them.
+    function outputLines(items) {
+        const out = [];
+        for (const item of items ?? []) {
+            let text = null;
+            switch (item.kind) {
+            case "prompt":
+                text = "› " + (item.text ?? "");
+                break;
+            case "reply":
+                text = item.text;
+                break;
+            case "toolCall":
+                text = "· " + (item.summary ?? item.tool ?? "");
+                break;
+            case "toolResult":
+                text = item.output;
+                break;
+            case "interrupted":
+                text = "(interrupted)";
+                break;
+            case "result":
+                text = item.text;
+                break;
+            }
+            if (typeof text === "string" && text !== "")
+                for (const line of text.split("\n"))
+                    out.push(line);
+        }
+        return out.slice(-tailLines);
+    }
+
+    // --- actions -----------------------------------------------------------
+
+    function agentId(row) {
+        return row.kind === "request" ? row.request.agent : row.agent.id;
+    }
+
+    function projectId(row) {
+        return row.kind === "request" ? row.request.projectId : row.agent.projectId;
+    }
+
+    // `y` and `a` act only on what is on screen in full: not on input cut
+    // short for display, nor on input too long for the row (the selected
+    // row says, through `shownWhole`, whether it had to cut it).
+    function canAllow(row) {
+        if (!row || row.kind !== "request" || row.request.kind !== "permission" || row.request.truncated === true)
+            return false;
+        const item = list.itemAtIndex(current);
+        return !!item && item.rowKey === row.key && item.shownWhole;
+    }
+
+    // A question the inbox can answer: one that asks one thing, with one
+    // choice.
+    function pickable(row) {
+        if (!row || row.kind !== "request" || row.request.kind !== "question")
+            return false;
+        const qs = row.request.questions ?? [];
+        return qs.length === 1 && !qs[0].multiSelect && (qs[0].options ?? []).length > 0;
+    }
+
+    function answer(row, params) {
+        const id = row.request.id;
+        if (answering[id])
+            return;
+        answering = Object.assign({}, answering, { [id]: true });
+        status = "";
+        StrataState.call("agent.request.answer", Object.assign({ id: id }, params), (err, result) => {
+            const left = Object.assign({}, answering);
+            delete left[id];
+            answering = left;
+            if (err)
+                status = err.message;
+            else if (result && !result.answered)
+                status = "Already answered elsewhere.";
+        });
+    }
+
+    function pick(row, n) {
+        const options = row.request.questions[0].options ?? [];
+        if (n >= 1 && n <= options.length)
+            answer(row, { answers: [options[n - 1].label ?? ""] });
+    }
+
+    // Enter: the session in its project's agent window.
+    function openSession(row) {
+        const pid = projectId(row);
+        if (typeof pid !== "number") {
+            status = "This agent is in no project, so it has no agent window.";
+            return;
+        }
+        AgentWindows.open(pid, agentId(row));
+        close();
+    }
+
+    function goToProject(row) {
+        const pid = projectId(row);
+        if (typeof pid !== "number") {
+            status = "This agent is in no project.";
+            return;
+        }
+        StrataState.call("project.open", { project: pid }, err => err ? status = err.message : close());
+    }
+
+    function toggleTail(row) {
+        const id = row.agent.id;
+        if (expanded === id) {
+            expanded = "";
+            return;
+        }
+        expanded = id;
+        tails = Object.assign({}, tails, { [id]: { lines: tails[id]?.lines ?? [], error: "", loading: true } });
+        StrataState.call("agent.messages.get", { id: id, limit: tailLines }, (err, history) => {
+            const tail = err ? { lines: [], error: err.message, loading: false } : { lines: outputLines(history.items), error: "", loading: false };
+            tails = Object.assign({}, tails, { [id]: tail });
+        });
+    }
+
+    // `x` twice: the agent's worktree and branch go, and the agent with them.
+    function discard(row) {
+        const id = row.agent.id;
+        if (confirmDiscard !== id) {
+            confirmDiscard = id;
+            return;
+        }
+        confirmDiscard = "";
+        StrataState.call("agent.discard", { id: id }, err => {
+            if (err)
+                status = err.message;
+        });
+    }
+
+    // Diff stats for done agents, again whenever an agent changes.
+    function fetchStats() {
+        for (const row of rows) {
+            if (row.group !== "done" || row.kind !== "agent" || !row.agent.worktree)
+                continue;
+            const a = row.agent;
+            if (stats[a.id]?.at === a.updatedAt)
+                continue;
+            stats = Object.assign({}, stats, { [a.id]: { at: a.updatedAt, stat: stats[a.id]?.stat ?? null } });
+            StrataState.call("agent.diffStat", { id: a.id }, (err, stat) => {
+                if (stats[a.id]?.at === a.updatedAt)
+                    stats = Object.assign({}, stats, { [a.id]: { at: a.updatedAt, stat: err ? null : stat } });
+            });
+        }
+    }
+
+    function handleKey(event) {
+        const row = selected;
+        const mods = event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier);
+        const ctrl = event.modifiers & Qt.ControlModifier;
+        const key = event.key;
+        if (key !== Qt.Key_X)
+            confirmDiscard = "";
+        if (key === Qt.Key_Escape) {
+            close();
+        } else if (key === Qt.Key_Down || (!mods && key === Qt.Key_J) || (ctrl && key === Qt.Key_N)) {
+            move(1);
+        } else if (key === Qt.Key_Up || (!mods && key === Qt.Key_K) || (ctrl && key === Qt.Key_P)) {
+            move(-1);
+        } else if (mods || !row) {
+            return false;
+        } else if (event.isAutoRepeat) {
+            // A held `y` must not allow, one after another, the requests
+            // that take the answered one's place before they are read.
+            return true;
+        } else if (key === Qt.Key_Return || key === Qt.Key_Enter) {
+            openSession(row);
+        } else if (key === Qt.Key_P) {
+            goToProject(row);
+        } else if (key === Qt.Key_Y && canAllow(row)) {
+            answer(row, { decision: "allow" });
+        } else if (key === Qt.Key_A && canAllow(row) && row.request.canAlwaysAllow === true) {
+            answer(row, { decision: "allowAlways" });
+        } else if (key === Qt.Key_N && row.kind === "request") {
+            answer(row, { decision: "deny" });
+        } else if (key >= Qt.Key_1 && key <= Qt.Key_9 && pickable(row)) {
+            pick(row, key - Qt.Key_0);
+        } else if ((key === Qt.Key_Space || key === Qt.Key_Right || key === Qt.Key_Left) && row.kind === "agent" && row.group === "failed") {
+            toggleTail(row);
+        } else if (key === Qt.Key_X && row.kind === "agent" && row.group === "done" && row.agent.worktree) {
+            discard(row);
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    Timer {
+        interval: 1000
+        repeat: true
+        running: root.open
+        onTriggered: root.now = Date.now()
+    }
+
+    // --- view --------------------------------------------------------------
+
+    // Closing is a click outside the box.
+    MouseArea {
+        anchors.fill: parent
+        onClicked: root.close()
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        color: Qt.alpha(Theme.background, 0.45)
+        opacity: root.reveal
+        z: -1
+    }
+
+    // Holds the keyboard while open.
+    Item {
+        id: keys
+
+        focus: true
+        Keys.onPressed: event => {
+            event.accepted = root.handleKey(event);
+        }
+        onActiveFocusChanged: {
+            if (activeFocus)
+                root.focusSeen = true;
+            else if (root.open && root.focusSeen)
+                root.close();
+        }
+    }
+
+    GlassPanel {
+        id: box
+
+        readonly property real inner: box.width - 2 * border.width
+
+        width: Math.min(parent.width * 0.62, Theme.paletteWidth)
+        height: column.implicitHeight + 2 * border.width
+        x: (parent.width - width) / 2
+        y: parent.height * 0.09
+        opacity: root.reveal
+        radius: Theme.radiusPalette
+        scale: 0.97 + 0.03 * root.reveal
+
+        // Swallow clicks so the click-outside area behind does not see them.
+        MouseArea {
+            anchors.fill: parent
+        }
+
+        Column {
+            id: column
+
+            x: box.border.width
+            y: box.border.width
+            width: box.inner
+
+            // "Agents  5 · 2 need you"
+            Item {
+                width: parent.width
+                height: Theme.controlHeight + Theme.spaceS
+
+                Text {
+                    id: heading
+
+                    anchors.left: parent.left
+                    anchors.leftMargin: Theme.spaceL
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: "Agents"
+                    color: Theme.foreground
+                    font: Theme.title
+                }
+
+                Text {
+                    anchors.left: heading.right
+                    anchors.leftMargin: Theme.spaceM
+                    anchors.baseline: heading.baseline
+                    textFormat: Text.PlainText
+                    text: root.agents.length + (root.needCount > 0 ? " · " + root.needCount + " need you" : "")
+                    color: Theme.text3
+                    font: Theme.hint
+                }
+            }
+
+            Rectangle {
+                width: parent.width
+                height: Theme.hairline
+                color: Theme.surfaceHigh
+            }
+
+            ListView {
+                id: list
+
+                width: parent.width
+                height: Math.min(contentHeight + topMargin + bottomMargin, root.height * 0.7)
+                topMargin: Theme.spaceXs
+                bottomMargin: Theme.spaceXs
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: root.rows
+
+                delegate: InboxRow {
+                    inbox: root
+                    width: list.width
+                }
+            }
+
+            Text {
+                visible: root.rows.length === 0
+                width: parent.width
+                height: visible ? Theme.rowHeight : 0
+                leftPadding: Theme.spaceL
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                text: "No hosted agents. Start one from the agent window."
+                color: Theme.text3
+                font: Theme.body
+            }
+
+            Text {
+                visible: root.status !== ""
+                width: parent.width
+                leftPadding: Theme.spaceL
+                rightPadding: Theme.spaceL
+                bottomPadding: Theme.spaceS
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: root.status
+                color: Theme.error
+                font: Theme.label
+            }
+
+            Rectangle {
+                width: parent.width
+                height: Theme.hairline
+                color: Theme.surfaceHigh
+            }
+
+            Text {
+                width: parent.width
+                height: Theme.rowHeight
+                leftPadding: Theme.spaceL
+                rightPadding: Theme.spaceL
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: "↑↓ move · ↵ open conversation · p go to project · Esc close"
+                color: Theme.text3
+                font: Theme.hint
+            }
+        }
+    }
+}

@@ -287,6 +287,12 @@ impl Streams {
         *lock(&self.config_dirs) = dirs;
     }
 
+    /// A follower runs for `agent` (tests).
+    #[cfg(test)]
+    pub fn following(&self, agent: &str) -> bool {
+        lock(&self.followers).contains_key(agent)
+    }
+
     /// A hook named the agent's transcript.
     pub fn note_path(&self, agent: &str, path: PathBuf) {
         let mut paths = lock(&self.paths);
@@ -522,6 +528,16 @@ struct SubscribeParams {
     limit: Option<usize>,
 }
 
+/// `agent.messages.get`'s params.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetParams {
+    id: String,
+    /// How many items (default 200, at most 2000).
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IdParams {
@@ -681,6 +697,20 @@ impl AgentService {
         }
     }
 
+    /// `agent.messages.get`: the conversation so far, as a subscriber's
+    /// history, without following it.
+    pub async fn get_messages(&self, id: &str, limit: usize) -> Result<Value, RpcError> {
+        if limit > HISTORY_MAX {
+            return Err(RpcError::invalid_params(format!(
+                "limit is at most {HISTORY_MAX}"
+            )));
+        }
+        // The follower stops once nobody listens, so dropping the receiver
+        // is all it takes not to follow.
+        let (history, _rx) = self.history(id, limit).await?;
+        Ok(history)
+    }
+
     /// `agent.messages.unsubscribe`.
     pub fn unsubscribe_messages(&self, id: &str, peer: &Arc<Peer>) {
         let key = (Arc::as_ptr(peer) as usize, id.to_owned());
@@ -747,6 +777,14 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
         async move {
             s.unsubscribe_messages(&p.id, &peer);
             Ok::<_, RpcError>(Value::Null)
+        }
+    });
+    let s = service.clone();
+    registry.register("agent.messages.get", move |p: GetParams| {
+        let s = s.clone();
+        async move {
+            s.get_messages(&p.id, p.limit.unwrap_or(HISTORY_DEFAULT))
+                .await
         }
     });
     let s = service;

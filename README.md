@@ -87,6 +87,7 @@ strata ships a complete keymap built around projects and the scrolling layout, s
 | hold `Mod` | `overlay` | Status overlay (a shade with tabs) |
 | `Mod+C` / `Mod+R` | `comms` / `research` | Toggle the comms / research space; `Esc` closes it |
 | `Mod+F` | `focus-mode` | Focus mode for the current project |
+| `Mod+A` | `inbox` | The agent inbox: every hosted agent, what needs you first |
 | `Mod+Shift+A` | `agent-window` | The focused project's agent window: open, focus, or close it |
 | `Mod+H` / `Mod+L` | `focus-left` / `focus-right` | Focus the column to the left / right |
 | `Mod+J` / `Mod+K` | `focus-down` / `focus-up` | Focus the window below / above, within a column |
@@ -140,7 +141,7 @@ strata agent show <id>             # open an agent's session in its project's ag
 strata agent spawn [--project <name>] [--name <name>] <prompt>  # start a hosted agent in a new worktree and open its session
 ```
 
-Phase 3 adds agents strata runs itself. `programs.strata.agents.host.enable` (on with `programs.claude-code`) runs `strata-sidecar.service`, which runs them through the Agent SDK with your existing Claude Code login. Each works in a git worktree of its own, `<repo>-wt/<name>` on a new branch, never in your checkout. You start and talk to them in each project's agent window (`Mod+Shift+A`): tabs for its sessions, the conversation, permission requests answered inline, and a reply box (Enter sends, Esc interrupts). Closing the window never stops an agent. Their permission requests and questions wait in strata until answered (nothing is allowed automatically); the inbox comes later in phase 3 ([`docs/agents.md`](docs/agents.md#hosted-agents)).
+Phase 3 adds agents strata runs itself. `programs.strata.agents.host.enable` (on with `programs.claude-code`) runs `strata-sidecar.service`, which runs them through the Agent SDK with your existing Claude Code login. Each works in a git worktree of its own, `<repo>-wt/<name>` on a new branch, never in your checkout. You start and talk to them in each project's agent window (`Mod+Shift+A`): tabs for its sessions, the conversation, permission requests answered inline, and a reply box (Enter sends, Esc interrupts). Closing the window never stops an agent. Their permission requests and questions wait in strata until answered (nothing is allowed automatically). The inbox (`Mod+A`) lists every hosted agent across projects, those that need you first, and answers their requests from the keyboard ([`docs/agents.md`](docs/agents.md#inbox)).
 
 ## Development
 
