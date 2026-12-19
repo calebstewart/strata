@@ -4,9 +4,10 @@
 // strata-core decides what becomes a toast and for how long (the attention
 // router, docs/protocol.md): this only draws what the `notifications.toast`
 // and `notifications.closed` events say, and sends the user's clicks back
-// with `notifications.dismiss`, `.invoke` and `.reply`. More than three
-// toasts can be up at once; the older ones wait, still timing out in the
-// daemon, and show as newer ones go.
+// with `notifications.dismiss`, `.invoke` and `.reply`, and `.hold` while
+// the pointer is on one. More than three toasts can be up at once; the
+// older ones wait out of sight ("+N more"), still timing out in the daemon,
+// and slide in as newer ones go.
 //
 // Toasts never take keyboard focus, with one exception: after the user
 // clicks Reply on a notification that offers an inline reply, the window
@@ -123,6 +124,12 @@ PanelWindow {
                 app: n.app,
                 summary: n.summary,
                 body: n.body,
+                bodyMarkup: n.bodyMarkup,
+                // A data: image (from image-data) is not in the history:
+                // the rebuilt toast falls back to the app icon.
+                image: n.image,
+                appIcon: n.appIcon,
+                time: n.time,
                 urgency: n.urgency,
                 source: n.source,
                 project: n.project,
@@ -211,7 +218,8 @@ PanelWindow {
                 width: stack.width
                 exiting: leaving
                 onGone: root.drop(toast.id)
-                visible: index < root.maxShown
+                shown: index < root.maxShown
+                visible: shown
                 toast: JSON.parse(json)
                 replying: root.replyingId === toast.id
                 onStartReply: root.replyingId = toast.id
@@ -219,6 +227,18 @@ PanelWindow {
                 // Dismissed, or unknown to the daemon (a lost `closed` event).
                 onStale: root.remove(toast.id)
             }
+        }
+
+        // The toasts waiting behind the first three.
+        Text {
+            width: parent.width
+            visible: toasts.count > root.maxShown
+            rightPadding: Theme.spaceXs
+            horizontalAlignment: Text.AlignRight
+            text: "+" + (toasts.count - root.maxShown) + " more"
+            textFormat: Text.PlainText
+            color: Theme.text3
+            font: Theme.hint
         }
     }
 }

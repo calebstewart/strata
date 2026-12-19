@@ -459,7 +459,10 @@ mod tests {
     fn the_allowed_tags_survive() {
         assert_eq!(markup("<b>bold</b>"), "<b>bold</b>");
         assert_eq!(text("<b>bold</b>"), "bold");
-        assert_eq!(markup("<B>x</B> <I>y</i> <u>z</U>"), "<b>x</b> <i>y</i> <u>z</u>");
+        assert_eq!(
+            markup("<B>x</B> <I>y</i> <u>z</U>"),
+            "<b>x</b> <i>y</i> <u>z</u>"
+        );
         assert_eq!(markup("<b class=\"x\">x</b >"), "<b>x</b>");
         assert_eq!(
             markup("<a href=\"https://example.com/?a=1&amp;b=2\">link</a>"),
@@ -535,7 +538,10 @@ mod tests {
         // Too long for a tag at all: it is text.
         let long = format!("<a href=\"https://e.com/{}\">x</a>", "a".repeat(HREF_MAX));
         assert!(markup(&long).starts_with("&lt;a href="));
-        assert_eq!(safe_href(&format!("https://e.com/{}", "a".repeat(HREF_MAX))), None);
+        assert_eq!(
+            safe_href(&format!("https://e.com/{}", "a".repeat(HREF_MAX))),
+            None
+        );
     }
 
     #[test]
@@ -562,11 +568,20 @@ mod tests {
 
     #[test]
     fn entities() {
-        assert_eq!(text("&amp; &lt; &gt; &quot; &apos; &#65; &#x42; &#X43;"), "& < > \" ' A B C");
-        assert_eq!(markup("&lt;b&gt;not bold&lt;/b&gt;"), "&lt;b&gt;not bold&lt;/b&gt;");
+        assert_eq!(
+            text("&amp; &lt; &gt; &quot; &apos; &#65; &#x42; &#X43;"),
+            "& < > \" ' A B C"
+        );
+        assert_eq!(
+            markup("&lt;b&gt;not bold&lt;/b&gt;"),
+            "&lt;b&gt;not bold&lt;/b&gt;"
+        );
         assert_eq!(text("&lt;b&gt;not bold&lt;/b&gt;"), "<b>not bold</b>");
         assert_eq!(markup("&#60;script&#62;"), "&lt;script&gt;");
-        assert_eq!(markup("AT&T &unknown; &amp &#; &#xZZ; &#99999999999;"), "AT&amp;T &amp;unknown; &amp;amp &amp;#; &amp;#xZZ; &amp;#99999999999;");
+        assert_eq!(
+            markup("AT&T &unknown; &amp &#; &#xZZ; &#99999999999;"),
+            "AT&amp;T &amp;unknown; &amp;amp &amp;#; &amp;#xZZ; &amp;#99999999999;"
+        );
         assert_eq!(text("&nbsp;"), "\u{a0}");
         // Control characters go, decoded or not.
         assert_eq!(text("a&#0;b&#7;c\u{1b}[31md"), "abc[31md");
@@ -578,7 +593,11 @@ mod tests {
     fn long_and_hostile_input_stays_bounded() {
         let long = "<b>".repeat(10_000) + &"&".repeat(100_000);
         let body = sanitize(&long, 4096);
-        assert!(body.markup.len() <= 4096 + MAX_DEPTH * 4 + 8, "{}", body.markup.len());
+        assert!(
+            body.markup.len() <= 4096 + MAX_DEPTH * 4 + 8,
+            "{}",
+            body.markup.len()
+        );
         assert!(body.markup.ends_with("</b>"));
 
         // Many `<` with no `>`: linear enough to finish at once.

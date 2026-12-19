@@ -41,8 +41,10 @@ pub fn classify(raw: &str) -> Option<Named> {
     if let Some(rest) = raw.strip_prefix("file://") {
         // file:///path or file://localhost/path.
         let path = rest.strip_prefix("localhost").unwrap_or(rest);
-        return file_url(Path::new(std::ffi::OsStr::from_bytes(&percent_decode(path)?)))
-            .map(Named::File);
+        return file_url(Path::new(std::ffi::OsStr::from_bytes(&percent_decode(
+            path,
+        )?)))
+        .map(Named::File);
     }
     if raw.starts_with('/') {
         return file_url(Path::new(raw)).map(Named::File);
@@ -189,7 +191,11 @@ fn png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
 
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
-    for (kind, data) in [(b"IHDR", &ihdr[..]), (b"IDAT", &zlib[..]), (b"IEND", &[][..])] {
+    for (kind, data) in [
+        (b"IHDR", &ihdr[..]),
+        (b"IDAT", &zlib[..]),
+        (b"IEND", &[][..]),
+    ] {
         out.extend_from_slice(&(data.len() as u32).to_be_bytes());
         let start = out.len();
         out.extend_from_slice(kind);
@@ -225,8 +231,7 @@ fn crc32(data: &[u8]) -> u32 {
 }
 
 fn base64(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
         let n = (u32::from(chunk[0]) << 16)
@@ -268,7 +273,10 @@ mod tests {
         );
         let uri = format!(
             "file://{}",
-            file.to_str().unwrap().replace('%', "%25").replace(' ', "%20")
+            file.to_str()
+                .unwrap()
+                .replace('%', "%25")
+                .replace(' ', "%20")
         );
         assert_eq!(classify(&uri), Some(Named::File(expected)));
 
@@ -346,12 +354,30 @@ mod tests {
         let url = data_url(&p).unwrap();
         assert!(url.len() < 4 * (DATA_SIDE * DATA_SIDE * 4 + 1024) as usize);
         for bad in [
-            Pixels { width: 0, ..p.clone() },
-            Pixels { height: 5000, ..p.clone() },
-            Pixels { rowstride: 100, ..p.clone() },
-            Pixels { channels: 3, ..p.clone() },
-            Pixels { bits_per_sample: 16, ..p.clone() },
-            Pixels { data: &big[..1000], ..p.clone() },
+            Pixels {
+                width: 0,
+                ..p.clone()
+            },
+            Pixels {
+                height: 5000,
+                ..p.clone()
+            },
+            Pixels {
+                rowstride: 100,
+                ..p.clone()
+            },
+            Pixels {
+                channels: 3,
+                ..p.clone()
+            },
+            Pixels {
+                bits_per_sample: 16,
+                ..p.clone()
+            },
+            Pixels {
+                data: &big[..1000],
+                ..p.clone()
+            },
         ] {
             assert_eq!(data_url(&bad), None, "{bad:?}");
         }

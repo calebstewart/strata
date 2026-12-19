@@ -698,7 +698,15 @@ impl Notifications {
                     // A replacement under the pointer stays held, with the
                     // new timeout to run once the pointer leaves.
                     let held = inner.toasts.get(&id).and_then(|t| t.held).and(timeout);
-                    self.arm(&mut inner, id, if held.is_some() { Some(HOLD_MAX) } else { timeout });
+                    self.arm(
+                        &mut inner,
+                        id,
+                        if held.is_some() {
+                            Some(HOLD_MAX)
+                        } else {
+                            timeout
+                        },
+                    );
                     if let Some(shown) = inner.toasts.get_mut(&id) {
                         shown.held = held;
                     }
