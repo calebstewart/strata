@@ -210,13 +210,15 @@ rec {
 
     # Durations in ms. fast: fades and hover. normal: toasts, the palette.
     # slow: the overlay shade, eased OutCubic. pulse: one half of the status
-    # line's agent pulse. The lock screen does not animate (only its cursor
-    # blinks).
+    # line's agent pulse. dwell: how long the pointer rests on the status line
+    # before its labels show. The lock screen does not animate (only its
+    # cursor blinks).
     motion = {
       fast = 120;
       normal = 220;
       slow = 300;
       pulse = 700;
+      dwell = 300;
     };
 
     # Qt date/time formats: `23:04` and `Friday, 18 December`.
@@ -404,6 +406,8 @@ rec {
           readonly property int motionNormal: ${num t.motion.normal}
           readonly property int motionSlow: ${num t.motion.slow}
           readonly property int motionPulse: ${num t.motion.pulse}
+          // The pointer rests this long on the status line before its labels show.
+          readonly property int motionDwell: ${num t.motion.dwell}
           readonly property int motionEasing: Easing.OutCubic
 
           // The one clock and date format: `23:04`, `Friday, 18 December`.

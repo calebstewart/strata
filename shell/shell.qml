@@ -18,9 +18,14 @@ ShellRoot {
     Variants {
         model: Quickshell.screens
 
-        StatusLine {}
+        StatusLine {
+            overlayOpen: overlay.shown
+        }
     }
 
-    Overlay {}
+    // The Alt overlay. The status lines hide their hover peek while it is up.
+    Overlay {
+        id: overlay
+    }
     Toasts {}
 }
