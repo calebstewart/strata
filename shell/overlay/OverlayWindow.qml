@@ -24,6 +24,13 @@ PanelWindow {
     }
 
     visible: host.shown || reveal > 0
+    // Click-through while sliding up, so the windows underneath get their
+    // clicks back as soon as it starts closing.
+    mask: host.shown ? null : closedMask
+
+    Region {
+        id: closedMask
+    }
 
     anchors {
         top: true

@@ -64,7 +64,14 @@ PanelWindow {
 
     // Stays up while fading out; keyboard focus follows `open` alone.
     visible: open || reveal > 0
+    // Click-through while fading out, so a click meant for the window
+    // underneath is not eaten and a row cannot be activated once closed.
+    mask: open ? null : closedMask
     color: "transparent"
+
+    Region {
+        id: closedMask
+    }
     exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "strata-palette"
