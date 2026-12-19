@@ -14,12 +14,14 @@
 //! - `project`: projects, their workspaces and terminals.
 //! - `notifications`: the D-Bus notification server, the attention router
 //!   (toasts, focus mode, history) that agents will also go through.
+//! - `palette`: palette ranking, frecency and app launching.
 //!
 //! The wire protocol is documented in docs/protocol.md.
 
 mod config;
 mod hypr;
 mod notifications;
+mod palette;
 mod project;
 mod rpc;
 mod spawn;
@@ -124,6 +126,11 @@ async fn run(config: Config) -> Result<(), String> {
     tokio::spawn(hypr::events::run(hypr.locator().clone(), signals_tx));
 
     let notifications = notifications::Notifications::new(store.clone(), hub.clone())?;
+    let palette = palette::Palette::new(
+        store.clone(),
+        config.terminal.clone(),
+        Arc::new(spawn::ProcessSpawner),
+    );
 
     let projects = project::ProjectService::new(
         config,
@@ -138,6 +145,7 @@ async fn run(config: Config) -> Result<(), String> {
     let mut registry = Registry::new();
     register_core(&mut registry, hub.clone());
     project::rpc::register(&mut registry, projects.clone());
+    palette::register(&mut registry, palette);
     notifications::rpc::register(&mut registry, notifications.clone());
 
     let listener = rpc::server::bind(&socket)

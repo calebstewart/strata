@@ -119,6 +119,23 @@ How notifications are routed (toast or history), and what "open" and "unread" me
 - **`notifications.focus`** `{"project"?: <key>, "enabled"?: bool}`: turns focus mode on or off for a project (a key as for `project.open`; default the focused project), or toggles it when `enabled` is absent. Returns `{"project": "<id>", "enabled": bool}`. -32001 when there is no such project, or no key and the focused workspace is not a project's.
 - **`notifications.list`** `{"limit"?: int}`: history entries (as in the part), newest first; the part only carries the newest 50, the database keeps 500.
 - **`notifications.clear`**: deletes the history and closes every open notification. Returns `{"removed": int}`.
+### `palette.rank`
+
+Params: `{"query": "gc", "items": [Item], "limit": 50}`; `query` and `limit` are optional (default 50, at most 200). An `Item` is `{"kind": "app", "key": "org.mozilla.firefox", "label": "Firefox", "extra": "Web Browser"}`; `extra` is optional secondary text that may match too, at half weight.
+
+The palette sends every entry it can show and gets back the matches, best first: `[{"index": 3, "score": 107.7, "positions": [0, 1]}]`. `index` points into `items`, `positions` are the matched character positions in `label` (for highlighting; empty for a match in `extra`). Entries that do not match are left out; an empty query matches everything. The score is a subsequence match (word starts and runs score higher) plus a frecency boost that is bounded, so a favourite beats a comparable match but never a clearly better one.
+
+### `palette.record`
+
+Params: `{"kind": "app", "key": "org.mozilla.firefox"}`. Notes that the user picked the entry; returns `null`. Frecency is an exponentially decayed use count (half-life two weeks), kept in sqlite per (`kind`, `key`).
+
+### `palette.frecency`
+
+No params. Returns the stored scores, highest first, decayed to now: `[{"kind", "key", "score"}]`.
+
+### `app.launch`
+
+Params: `{"argv": ["firefox", "%u"], "name": "org.mozilla.firefox", "cwd": "/abs/dir", "terminal": false}`; only `argv` is required. Starts the program, with no shell involved, through the configured launcher (`terminal.launcher` in the daemon config: `systemd-run --user --scope` by default) so it lives in its own scope rather than strata-core's or the shell's cgroup. With a `systemd-run` launcher the scope is named `app-strata-<name>-<random>`. Desktop entry field codes (`%f`, `%u`, ...) left in `argv` are dropped (`%%` is a literal percent). `terminal: true` runs it inside `terminal.command` with `-e`. `cwd` must be an absolute directory, else the home directory is used. Returns `{"pid": n}`; `-32602` for an empty command.
 
 ### Types
 
