@@ -50,14 +50,15 @@ const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
 /// Events are coalesced for this long before the window list is refreshed.
 const DEBOUNCE: Duration = Duration::from_millis(40);
 
-/// Events after which the window list or focus may have changed.
+/// Events after which the window list or workspaces may have changed: these
+/// re-read `j/clients` (debounced). Title and focus changes, which shells
+/// cause on every prompt, are applied from the event payload instead (see
+/// `ProjectService::apply_event`).
 const REFRESH_EVENTS: &[&str] = &[
     "openwindow",
     "closewindow",
     "movewindow",
     "movewindowv2",
-    "windowtitlev2",
-    "activewindowv2",
     "workspace",
     "workspacev2",
     "focusedmonv2",
@@ -80,6 +81,8 @@ struct Inner {
     windows: BTreeMap<String, hypr::Client>,
     active_workspace: String,
     active_window: Option<String>,
+    /// The project on the focused workspace, as of the last full publish.
+    active_project: Option<i64>,
     launches: Vec<PendingLaunch>,
     /// Terminal row id -> when its window closed.
     removals: HashMap<i64, Instant>,
@@ -162,6 +165,9 @@ impl ProjectService {
                         self.publish(&inner);
                     }
                     Some(Signal::Event(event)) => {
+                        if self.apply_event(&event).await {
+                            continue;
+                        }
                         if REFRESH_EVENTS.contains(&event.name.as_str()) && deadline.is_none() {
                             deadline = Some(tokio::time::Instant::now() + DEBOUNCE);
                         }
@@ -174,6 +180,41 @@ impl ProjectService {
                 _ = snapshot.tick() => self.refresh_logged().await,
                 _ = housekeeping.tick() => self.housekeeping().await,
             }
+        }
+    }
+
+    /// Applies a title or focus change straight from the event, without a
+    /// refresh: no compositor requests, no `/proc` or database reads.
+    /// Returns whether the event was one of those.
+    async fn apply_event(&self, event: &crate::hypr::events::Event) -> bool {
+        match event.name.as_str() {
+            "windowtitlev2" => {
+                // ADDRESS,TITLE; the title may itself contain commas.
+                let Some((address, title)) = event.data.split_once(',') else {
+                    return true;
+                };
+                let address = hypr::normalize_address(address);
+                let mut inner = self.inner.lock().await;
+                let Some(client) = inner.windows.get_mut(&address) else {
+                    // Not seen yet: the openwindow refresh reads its title.
+                    return true;
+                };
+                client.title = title.to_owned();
+                if inner.active_window.as_deref() == Some(address.as_str()) {
+                    self.publish_hyprland(&inner);
+                }
+                true
+            }
+            "activewindowv2" => {
+                // ADDRESS, or empty when nothing is focused. Focus moving to
+                // another workspace also sends workspacev2, which refreshes.
+                let data = event.data.trim();
+                let mut inner = self.inner.lock().await;
+                inner.active_window = (!data.is_empty()).then(|| hypr::normalize_address(data));
+                self.publish_hyprland(&inner);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -222,7 +263,11 @@ impl ProjectService {
     async fn refresh(&self, inner: &mut Inner) -> Result<(), RpcError> {
         let clients = self.hypr.clients().await?;
         inner.active_workspace = self.hypr.active_workspace().await?;
-        inner.active_window = self.hypr.active_window().await?.map(|c| c.address);
+        inner.active_window = self
+            .hypr
+            .active_window()
+            .await?
+            .map(|c| hypr::normalize_address(&c.address));
         inner.connected = true;
 
         let windows: BTreeMap<String, hypr::Client> = clients
@@ -380,6 +425,10 @@ impl ProjectService {
                 }
             }
         }
+        inner.active_project = projects
+            .iter()
+            .find(|p| p.workspace == inner.active_workspace)
+            .map(|p| p.id);
         self.publish(inner);
         Ok(())
     }
@@ -676,25 +725,17 @@ impl ProjectService {
         Ok(project_infos(inner, &projects, &rows))
     }
 
-    fn publish(&self, inner: &Inner) {
-        let conn = self.store.conn();
-        let (projects, rows) = match (store::list(&conn), store::terminals(&conn)) {
-            (Ok(p), Ok(r)) => (p, r),
-            (Err(err), _) | (_, Err(err)) => {
-                tracing::warn!("cannot read projects: {err}");
-                return;
-            }
-        };
-        drop(conn);
-        let infos = project_infos(inner, &projects, &rows);
-        let active_project = projects
-            .iter()
-            .find(|p| p.workspace == inner.active_workspace)
-            .map(|p| p.id);
+    /// Publishes only the `hyprland` part, from memory: no database or
+    /// compositor round trip, so it is cheap enough for every title change.
+    fn publish_hyprland(&self, inner: &Inner) {
+        self.set_hyprland_part(inner, inner.active_project);
+    }
+
+    fn set_hyprland_part(&self, inner: &Inner, active_project: Option<i64>) {
         let active_window = inner
             .active_window
             .as_ref()
-            .and_then(|a| inner.windows.get(&hypr::normalize_address(a)))
+            .and_then(|a| inner.windows.get(a))
             .map(|c| {
                 json!({
                     "address": hypr::normalize_address(&c.address),
@@ -711,6 +752,24 @@ impl ProjectService {
                 "activeProject": active_project,
             }),
         );
+    }
+
+    fn publish(&self, inner: &Inner) {
+        let conn = self.store.conn();
+        let (projects, rows) = match (store::list(&conn), store::terminals(&conn)) {
+            (Ok(p), Ok(r)) => (p, r),
+            (Err(err), _) | (_, Err(err)) => {
+                tracing::warn!("cannot read projects: {err}");
+                return;
+            }
+        };
+        drop(conn);
+        let infos = project_infos(inner, &projects, &rows);
+        let active_project = projects
+            .iter()
+            .find(|p| p.workspace == inner.active_workspace)
+            .map(|p| p.id);
+        self.set_hyprland_part(inner, active_project);
         self.hub
             .set("projects", serde_json::to_value(infos).unwrap_or_default());
     }

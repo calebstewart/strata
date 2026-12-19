@@ -17,6 +17,8 @@ pub struct MockState {
     pub active_workspace: String,
     pub active_window: Option<String>,
     pub dispatches: Vec<String>,
+    /// Every request received, queries included.
+    pub requests: usize,
 }
 
 pub struct MockHyprland {
@@ -111,6 +113,10 @@ impl MockHyprland {
             .and_then(|c| c["workspace"]["address"].as_str().map(String::from))
     }
 
+    pub fn requests(&self) -> usize {
+        self.state.lock().unwrap().requests
+    }
+
     pub fn dispatches(&self) -> Vec<String> {
         self.state.lock().unwrap().dispatches.clone()
     }
@@ -136,6 +142,7 @@ fn strip_name(selector: &str) -> String {
 
 fn handle(state: &Mutex<MockState>, request: &str) -> String {
     let mut state = state.lock().unwrap();
+    state.requests += 1;
     match request {
         "j/clients" => Value::Array(state.clients.clone()).to_string(),
         "j/activeworkspace" => {
