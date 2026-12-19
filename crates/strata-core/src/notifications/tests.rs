@@ -435,13 +435,37 @@ async fn the_oldest_open_notifications_are_closed_past_the_limit() {
     assert!(f.outcome().is_none());
 }
 
-/// A private dbus-daemon, or None (test skipped) where there is none, as in
-/// the nix build sandbox. Run these with dbus on PATH, e.g.
+/// A private dbus-daemon with a config of its own (so it does not depend on
+/// a system session.conf), or None where there is no dbus-daemon: the test
+/// is then skipped. The nix package build provides one. Locally:
 /// `nix shell nixpkgs#dbus -c cargo test`.
-async fn private_bus() -> Option<(tokio::process::Child, String)> {
+async fn private_bus() -> Option<(tempfile::TempDir, tokio::process::Child, String)> {
     use tokio::io::AsyncBufReadExt;
+    let dir = tempfile::tempdir().ok()?;
+    let config = dir.path().join("bus.conf");
+    std::fs::write(
+        &config,
+        format!(
+            r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:path={}/bus</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"#,
+            dir.path().display()
+        ),
+    )
+    .ok()?;
     let mut child = tokio::process::Command::new("dbus-daemon")
-        .args(["--session", "--nofork", "--print-address=1"])
+        .arg(format!("--config-file={}", config.display()))
+        .args(["--nofork", "--print-address=1"])
         .stdout(std::process::Stdio::piped())
         .kill_on_drop(true)
         .spawn()
@@ -452,7 +476,10 @@ async fn private_bus() -> Option<(tokio::process::Child, String)> {
         .read_line(&mut line)
         .await
         .ok()?;
-    Some((child, line.trim().to_owned()))
+    let address = line.trim().to_owned();
+    // An empty line means it started but could not listen: a real failure.
+    assert!(!address.is_empty(), "dbus-daemon printed no address");
+    Some((dir, child, address))
 }
 
 async fn connect(address: &str) -> zbus::Connection {
@@ -465,7 +492,7 @@ async fn connect(address: &str) -> zbus::Connection {
 
 #[tokio::test]
 async fn a_taken_name_is_left_alone() {
-    let Some((_bus, address)) = private_bus().await else {
+    let Some((_dir, _bus, address)) = private_bus().await else {
         eprintln!("no dbus-daemon, skipping");
         return;
     };
@@ -493,7 +520,7 @@ async fn a_taken_name_is_left_alone() {
 async fn serves_the_freedesktop_interface() {
     use futures_util::StreamExt;
 
-    let Some((_bus, address)) = private_bus().await else {
+    let Some((_dir, _bus, address)) = private_bus().await else {
         eprintln!("no dbus-daemon, skipping");
         return;
     };
