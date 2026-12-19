@@ -11,6 +11,8 @@ use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
 use strata_ipc::{Client, ProjectInfo, WindowInfo};
 
+mod hook;
+
 #[derive(Parser)]
 #[command(name = "strata", version, about = "Control the strata desktop")]
 struct Cli {
@@ -30,6 +32,9 @@ enum Command {
     /// Windows strata knows about.
     #[command(subcommand)]
     Window(WindowCommand),
+    /// Coding agents (Claude Code) and the hook they report through.
+    #[command(subcommand)]
+    Agent(AgentCommand),
     /// Print the state the UI draws (and follow it with --watch).
     State {
         /// Keep printing updates, one JSON object per line.
@@ -66,6 +71,22 @@ enum ProjectCommand {
 }
 
 #[derive(Subcommand)]
+enum AgentCommand {
+    /// List agents and their states.
+    List,
+    /// Forget an agent whose end strata missed.
+    Forget { id: String },
+    /// Run by an agent CLI's hooks: forwards the event JSON on stdin to
+    /// strata-core. Never prints, never fails, gives up after a second:
+    /// whatever happens to strata, the agent is not disturbed.
+    Hook {
+        /// Which CLI is calling.
+        #[arg(long, default_value = "claude-code")]
+        adapter: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum WindowCommand {
     /// List windows, with the project each belongs to.
     List,
@@ -75,6 +96,11 @@ enum WindowCommand {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // The hook must never fail or print, so it skips the usual error path.
+    if let Command::Agent(AgentCommand::Hook { adapter }) = &cli.command {
+        hook::run(adapter);
+        return ExitCode::SUCCESS;
+    }
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -167,6 +193,36 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Window(WindowCommand::Focus { address }) => {
             call(&mut client, "window.focus", json!({ "address": address }))?;
         }
+        Command::Agent(AgentCommand::List) => {
+            let reply = call(&mut client, "agent.list", Value::Null)?;
+            print_or(json_out, &reply, || {
+                reply
+                    .as_array()
+                    .map(|agents| {
+                        agents
+                            .iter()
+                            .map(|a| {
+                                let text = |k: &str| a[k].as_str().unwrap_or("-").to_owned();
+                                format!(
+                                    "{:<18} {:<16} {:<16} {}  ({})",
+                                    text("state"),
+                                    text("name"),
+                                    text("projectName"),
+                                    text("detail"),
+                                    text("id"),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default()
+            });
+        }
+        Command::Agent(AgentCommand::Forget { id }) => {
+            call(&mut client, "agent.forget", json!({ "id": id }))?;
+        }
+        // Handled in main.
+        Command::Agent(AgentCommand::Hook { .. }) => {}
         Command::State { watch, parts } => {
             let params = if parts.is_empty() {
                 Value::Null
@@ -253,5 +309,10 @@ mod tests {
         Cli::command().debug_assert();
         let cli = Cli::try_parse_from(["strata", "project", "close", "strata", "--json"]).unwrap();
         assert!(cli.json);
+        let cli = Cli::try_parse_from(["strata", "agent", "hook"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Agent(AgentCommand::Hook { adapter }) if adapter == "claude-code"
+        ));
     }
 }
