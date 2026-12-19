@@ -171,6 +171,8 @@ Later features add parts here (notifications, agents, ...).
 
 ## QML
 
+The shell already has a client: `shell/StrataState.qml`, a singleton exposing `parts` (every state part), `call(method, params, callback)` and an `event(method, params)` signal for notifications outside the state stream. Use it instead of opening another socket. The raw pattern it is built on:
+
 ```qml
 import Quickshell
 import Quickshell.Io
