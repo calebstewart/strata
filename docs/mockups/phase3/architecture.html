@@ -1,0 +1,94 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="size" content="1200x600"><link rel="stylesheet" href="mock.css"></head><body><div class="canvas">
+<div class="tag">How the pieces fit</div>
+    <div class="figure">
+      <svg viewBox="0 0 900 350" role="img" aria-labelledby="arch-title" style="width:100%">
+        <title id="arch-title">Phase 3 architecture: today's hook path beside the new sidecar, inbox, worktrees and spend</title>
+        <defs>
+          <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0 L10 5 L0 10 z" fill="#7f849c"/>
+          </marker>
+          <marker id="arrA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0 L10 5 L0 10 z" fill="#89b4fa"/>
+          </marker>
+        </defs>
+        <style>
+          .old rect { fill: #181825; stroke: #585b70; stroke-width: 1.5; }
+          .new rect { fill: #1b2236; stroke: #89b4fa; stroke-width: 1.5; }
+          .t { fill: #cdd6f4; font-size: 14px; font-weight: 500; }
+          .s { fill: #7f849c; font-size: 11.5px; }
+          .sn { fill: #89b4fa; font-size: 11.5px; }
+          .e { stroke: #7f849c; stroke-width: 1.5; fill: none; }
+          .en { stroke: #89b4fa; stroke-width: 1.5; fill: none; }
+          .dash { stroke-dasharray: 5 4; }
+          .el { fill: #7f849c; font-size: 11px; font-family: "JetBrains Mono", monospace; }
+          .eln { fill: #89b4fa; font-size: 11px; font-family: "JetBrains Mono", monospace; }
+        </style>
+
+        <!-- today -->
+        <g id="n-terminal" class="old"><title>Claude Code in a terminal (today)</title>
+          <rect x="20" y="40" width="170" height="56" rx="8"/>
+          <text class="t" x="34" y="64">Claude Code</text><text class="s" x="34" y="82">in your terminal</text></g>
+        <g id="n-hook" class="old"><title>strata agent hook (today)</title>
+          <rect x="250" y="40" width="170" height="56" rx="8"/>
+          <text class="t" x="264" y="64">strata agent hook</text><text class="s" x="264" y="82">crates/strata/src/hook.rs</text></g>
+        <g id="n-ui" class="old"><title>Status line and overlay (today)</title>
+          <rect x="730" y="40" width="150" height="56" rx="8"/>
+          <text class="t" x="744" y="64">Status line</text><text class="s" x="744" y="82">and Alt overlay</text></g>
+
+        <!-- core -->
+        <g id="n-core"><title>strata-core: the daemon</title>
+          <rect x="480" y="30" width="190" height="300" rx="10" fill="#1e1e2e" stroke="#585b70" stroke-width="1.5"/>
+          <text class="t" x="494" y="56">strata-core</text>
+          <text class="s" x="494" y="82">adapters → state machine</text>
+          <text class="s" x="494" y="100">sqlite, agents part</text>
+          <text class="sn" x="494" y="150">second source: hosted</text>
+          <text class="sn" x="494" y="166">agents (no hooks)</text>
+          <text class="sn" x="494" y="200">permission queue</text>
+          <text class="sn" x="494" y="216">(persisted)</text>
+          <text class="sn" x="494" y="280">transcript reader</text>
+          <text class="sn" x="494" y="296">+ per-model prices</text></g>
+
+        <!-- new -->
+        <g id="n-sidecar" class="new"><title>Agent SDK sidecar (new): runs every hosted agent</title>
+          <rect x="250" y="170" width="170" height="56" rx="8"/>
+          <text class="t" x="264" y="194">Agent SDK sidecar</text><text class="sn" x="264" y="212">new · one process</text></g>
+        <g id="n-worktrees" class="new"><title>Git worktrees (new): one per hosted agent</title>
+          <rect x="250" y="280" width="170" height="48" rx="8"/>
+          <text class="t" x="264" y="302">git worktrees</text><text class="sn" x="264" y="318">one per agent</text></g>
+        <g id="n-inbox" class="new"><title>Agent inbox, Alt+A (new)</title>
+          <rect x="730" y="150" width="150" height="56" rx="8"/>
+          <text class="t" x="744" y="174">Agent surfaces</text><text class="sn" x="744" y="192">inbox · window · toasts</text></g>
+        <g id="n-spend" class="new"><title>Spend tile with real numbers (new)</title>
+          <rect x="730" y="262" width="150" height="56" rx="8"/>
+          <text class="t" x="744" y="286">Spend tile</text><text class="sn" x="744" y="304">real numbers</text></g>
+
+        <!-- edges today -->
+        <g id="e-hooks"><title>Claude Code hooks run strata agent hook</title>
+          <path class="e" d="M190 68 H246" marker-end="url(#arr)"/><text class="el" x="200" y="60">hooks</text></g>
+        <g id="e-event"><title>agent.event over the core socket</title>
+          <path class="e" d="M420 68 H476" marker-end="url(#arr)"/><text class="el" x="430" y="60">event</text></g>
+        <g id="e-part"><title>agents state part to the shell</title>
+          <path class="e" d="M670 68 H726" marker-end="url(#arr)"/><text class="el" x="680" y="60">agents</text></g>
+
+        <!-- edges new -->
+        <g id="e-host"><title>agent.host.* calls both ways: spawn, prompt, interrupt, stop; state, messages and permission requests back</title>
+          <path class="en" d="M424 198 H476" marker-start="url(#arrA)" marker-end="url(#arrA)"/><text class="eln" x="424" y="190">host.*</text></g>
+        <g id="e-spawn"><title>The sidecar runs each agent in its own worktree</title>
+          <path class="en" d="M335 226 V276" marker-end="url(#arrA)"/><text class="eln" x="342" y="256">runs in</text></g>
+        <g id="e-inbox"><title>Pending requests to the inbox; allow or deny back</title>
+          <path class="en" d="M670 172 H726" marker-end="url(#arrA)"/>
+          <path class="en" d="M730 192 H674" marker-end="url(#arrA)"/>
+          <text class="eln" x="672" y="164">msgs</text><text class="eln" x="680" y="210">answers</text></g>
+        <g id="e-spend"><title>Spend numbers to the overlay tile</title>
+          <path class="en" d="M670 290 H726" marker-end="url(#arrA)"/><text class="eln" x="680" y="282">spend</text></g>
+        <g id="e-handoff"><title>Hand-off: open a terminal with claude --resume; the hosted agent stops (planned)</title>
+          <path class="en dash" d="M250 198 C 150 198, 105 160, 105 100" marker-end="url(#arrA)"/>
+          <text class="eln" x="112" y="226">claude --resume</text></g>
+      </svg>
+      <div class="legend">
+        <span><i class="sw" style="border-color:#585b70;background:#181825"></i>exists today</span>
+        <span><i class="sw" style="border-color:#89b4fa;background:#1b2236"></i>phase 3 adds</span>
+        <span><svg width="28" height="8" aria-hidden="true"><path d="M0 4 H28" stroke="#89b4fa" stroke-width="1.5" stroke-dasharray="5 4"/></svg>planned, details open</span>
+      </div>
+    </div>
+</div></body></html>
