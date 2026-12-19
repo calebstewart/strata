@@ -20,9 +20,10 @@ Singleton {
             key: "lock",
             label: "Lock",
             extra: "lock screen session",
-            hint: "loginctl lock-session",
+            hint: "loginctl lock-session auto",
             confirm: false,
-            command: ["loginctl", "lock-session"]
+            // "auto": see log out below.
+            command: ["loginctl", "lock-session", "auto"]
         },
         {
             key: "suspend",
@@ -52,11 +53,14 @@ Singleton {
             key: "logout",
             label: "Log out",
             extra: "sign out exit session",
-            hint: "loginctl terminate-session",
+            hint: "loginctl terminate-session auto",
             confirm: true,
             // Ends the whole login session, and so Hyprland and everything
-            // in it. "self" is logind's alias for the caller's own session.
-            command: ["loginctl", "terminate-session", Quickshell.env("XDG_SESSION_ID") || "self"]
+            // in it. The shell runs as a systemd user service, outside the
+            // login session and without XDG_SESSION_ID, so "self" (the
+            // caller's own session) does not exist for it; "auto" falls back
+            // to the user's graphical session, as strata-lockd does.
+            command: ["loginctl", "terminate-session", "auto"]
         }
     ]
 }
