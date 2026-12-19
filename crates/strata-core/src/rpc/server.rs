@@ -217,8 +217,10 @@ async fn stream_state(
         let update = tokio::select! {
             update = updates.recv() => update,
             // Events are not filtered by part: every subscriber gets all of
-            // them. One that falls behind loses the oldest; events are
-            // transient by definition, so there is nothing to resync.
+            // them. One that falls behind loses the oldest, and gets a
+            // snapshot instead: parts reflect what events announce (the
+            // `notifications` part lists the toasts up), so a client can
+            // rebuild from it.
             event = events.recv() => {
                 match event {
                     Ok(event) => {
@@ -227,7 +229,13 @@ async fn stream_state(
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => {
-                        tracing::warn!("a subscriber missed {n} events");
+                        tracing::warn!("a subscriber missed {n} events; resyncing it");
+                        let snapshot = hub.snapshot();
+                        seen = snapshot.seq;
+                        let params = snapshot.to_json(parts.as_deref());
+                        if !send(&tx, &Notification::new("state.snapshot", params)).await {
+                            return;
+                        }
                     }
                     Err(broadcast::error::RecvError::Closed) => return,
                 }
@@ -397,5 +405,32 @@ mod tests {
             conn.recv().await,
             json!({"jsonrpc": "2.0", "method": "test.toast", "params": {"id": 7}})
         );
+    }
+
+    #[tokio::test]
+    async fn a_subscriber_that_misses_events_is_resynced() {
+        let (_dir, path, hub) = start().await;
+        let mut conn = Conn::open(&path).await;
+        conn.send(r#"{"jsonrpc":"2.0","id":1,"method":"state.subscribe"}"#)
+            .await;
+        conn.recv().await;
+        // Without yielding, so the connection cannot keep up.
+        for id in 0..1000 {
+            hub.emit("test.toast", json!({"id": id}));
+        }
+        hub.set("core", json!({"after": true}));
+        let mut resynced = false;
+        loop {
+            let message = conn.recv().await;
+            match message["method"].as_str() {
+                Some("state.snapshot") => {
+                    assert_eq!(message["params"]["state"]["core"], json!({"after": true}));
+                    resynced = true;
+                }
+                Some("test.toast") if message["params"]["id"] == json!(999) => break,
+                _ => {}
+            }
+        }
+        assert!(resynced);
     }
 }

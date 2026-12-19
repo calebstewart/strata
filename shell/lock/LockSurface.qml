@@ -22,6 +22,9 @@ WlSessionLockSurface {
 
         anchors.fill: parent
         focus: true
+        // The counts are fetched only while a lock surface exists.
+        Component.onCompleted: Counts.surfaces += 1
+        Component.onDestruction: Counts.surfaces -= 1
         Keys.onPressed: event => {
             surface.auth.handleKey(event);
             event.accepted = true;

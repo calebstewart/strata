@@ -119,6 +119,16 @@ How notifications are routed (toast or history), and what "open" and "unread" me
 - **`notifications.focus`** `{"project"?: <key>, "enabled"?: bool}`: turns focus mode on or off for a project (a key as for `project.open`; default the focused project), or toggles it when `enabled` is absent. Returns `{"project": "<id>", "enabled": bool}`. -32001 when there is no such project, or no key and the focused workspace is not a project's.
 - **`notifications.list`** `{"limit"?: int}`: history entries (as in the part), newest first; the part only carries the newest 50, the database keeps 500.
 - **`notifications.clear`**: deletes the history and closes every open notification. Returns `{"removed": int}`.
+
+### Attention
+
+- **`attention.counts`**: no params. Returns `{"unread": int, "agentsRunning": int, "agentsWaiting": int}`: the `notifications` part's `unread`, and how many agents are `running` and `needs_permission` or `waiting_input`. Numbers only, by design: it is what the lock screen shows, and the lock never subscribes to the state stream, whose parts and events carry content. A missing feature counts as zero.
+
+What the daemon joins together (`crates/strata-core/src/attention/`):
+
+- **Agents to notifications.** An agent that starts waiting for the user gets one notification (source `agent`, app the adapter's label, summary "<name> needs permission" or "<name> is waiting for input", body the detail, `project` the agent's), routed like any other. A new prompt from the same agent replaces it in place; the agent moving on, or being forgotten, withdraws it (closed and read). Its `default` action ("Show", only for agents in a project) opens the project. Dismissing it silences that prompt until the agent next starts waiting.
+- **Comms.** A notification whose `desktopEntry` or `app` names one of the comms window classes (the daemon config's `comms.classes`, from `programs.strata.spaces.comms.classes`; compared case-insensitively, also without a `.desktop` or `-desktop` suffix or a reverse-DNS prefix) lists a `default` action even if its sender offered none (with an empty label). Invoking it shows `special:comms` (unless it is already shown) and focuses that app's window. The sender hears `ActionInvoked` only if it offered `default` itself.
+- **Unlock summary.** When the session unlocks, the router shows one transient toast (source `system`, app `strata`) such as "3 notifications, 1 agent waiting": the notifications that arrived while locked and are still unread (agents aside), and the agents waiting now. Nothing to say, no toast. It is routed like any normal notification, so focus mode drops it.
 ### `palette.rank`
 
 Params: `{"query": "gc", "items": [Item], "limit": 50}`; `query` and `limit` are optional (default 50, at most 200). An `Item` is `{"kind": "app", "key": "org.mozilla.firefox", "label": "Firefox", "extra": "Web Browser"}`; `extra` is optional secondary text that may match too, at half weight.
@@ -184,7 +194,7 @@ The UI's state is a set of named **parts**, each a JSON value owned by one daemo
 After `state.subscribe`, the daemon sends:
 
 - `state.update`, params `{"seq": int, "part": string, "value": any}`: the part's new value.
-- `state.snapshot`, params `{"seq": int, "state": {...}}`: the whole (filtered) state, sent when the client fell too far behind to receive every update. Replace everything.
+- `state.snapshot`, params `{"seq": int, "state": {...}}`: the whole (filtered) state, sent when the client fell too far behind to receive every update, or missed events (see [Events](#events)). Replace everything, and rebuild anything mirrored from events.
 
 `seq` increases by one with every change to any part, so filtered subscribers see gaps; it only orders messages and detects a stale snapshot.
 
@@ -223,7 +233,8 @@ After `state.subscribe`, the daemon sends:
     }
   ],
   "locked": false,
-  "server": "owned"
+  "server": "owned",
+  "toasts": [12]
 }
 ```
 
@@ -233,6 +244,8 @@ After `state.subscribe`, the daemon sends:
 | `focus` | Ids (as strings) of the projects in focus mode. |
 | `history` | The newest 50, newest first. `urgency` is `low`, `normal` or `critical`; `source` is `app` (D-Bus), `agent` or `system`; `project` is a project id as a string, or `null`, and `projectName` its display name; `time` is unix milliseconds. |
 | `history[].open` | The sender still listens: its `actions` can be invoked (`notifications.invoke`). Closed notifications have no actions. |
+| `history[].reply` | For open notifications that take an inline reply, `{"placeholder", "label"}`, as in the toast; otherwise `null`. |
+| `toasts` | Ids of the notifications shown as toasts right now. With the history entries (which are open), enough to rebuild the toasts after missing events. |
 | `locked` | The session is locked (logind's `LockedHint`): no toasts. |
 | `server` | The D-Bus side: `owned` (strata-core is `org.freedesktop.Notifications`), `taken` (another notification daemon has the name, and strata-core left it alone), `unavailable` (no session bus) or `starting`. History, focus mode and agent attention work in every case. |
 
@@ -294,14 +307,14 @@ Later features add parts here.
 
 ### Events
 
-One-off messages to every subscribed connection, whatever its part filter, as JSON-RPC notifications named after the event. They are not stored: a client that subscribes later never sees earlier ones.
+One-off messages to every subscribed connection, whatever its part filter, as JSON-RPC notifications named after the event. They are not stored: a client that subscribes later never sees earlier ones. A subscriber that falls too far behind loses the oldest and gets a `state.snapshot` instead; the parts reflect what events announce (the toasts up are in the `notifications` part), so it can rebuild.
 
 - **`notifications.toast`** `{"id", "app", "summary", "body", "urgency", "source", "project", "projectName", "desktopEntry", "actions": [{"key", "label"}], "reply": {"placeholder", "label"} | null, "timeoutMs": int | null}`: show a toast (or update the one with this id in place). `timeoutMs` is informational (`null`: sticky); the daemon sends `notifications.closed` when it expires. `reply` is set when the sender offers an inline reply.
 - **`notifications.closed`** `{"id"}`: remove the toast (expired, dismissed, invoked, withdrawn by its sender, or the screen locked).
 
 ## QML
 
-The shell already has a client: `shell/StrataState.qml`, a singleton exposing `parts` (every state part), `call(method, params, callback)` and an `event(method, params)` signal for notifications outside the state stream. Use it instead of opening another socket. The raw pattern it is built on:
+The shell already has a client: `shell/StrataState.qml`, a singleton exposing `parts` (every state part), `call(method, params, callback)` and an `event(method, params)` signal for notifications outside the state stream, and a `resynced` signal when `parts` was replaced wholesale (subscribing, or a `state.snapshot` after the client lagged; events may have been lost). Use it instead of opening another socket. The raw pattern it is built on:
 
 ```qml
 import Quickshell

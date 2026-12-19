@@ -87,8 +87,53 @@ PanelWindow {
         }
     }
 
+    // Brings the toasts in line with the part after events may have been
+    // lost (a reconnect, or the daemon finding this client too slow): the
+    // part lists the ids of the toasts up, and their history entries hold
+    // the rest. A rebuilt toast has no timeout of its own: the daemon
+    // still expires it and sends `closed`. Transient notifications are not
+    // in the history, so one that was lost stays lost.
+    function resync() {
+        const notes = StrataState.parts.notifications;
+        if (!notes)
+            return;
+        const up = notes.toasts ?? [];
+        for (let i = toasts.count - 1; i >= 0; i--) {
+            const tid = toasts.get(i).tid;
+            if (up.indexOf(tid) < 0)
+                remove(tid);
+        }
+        const history = notes.history ?? [];
+        // Oldest first, so the newest ends up on top.
+        for (const id of up.slice().sort((a, b) => a - b)) {
+            if (indexOf(id) >= 0)
+                continue;
+            const n = history.find(h => h.id === id && h.open);
+            if (!n)
+                continue;
+            show({
+                id: n.id,
+                app: n.app,
+                summary: n.summary,
+                body: n.body,
+                urgency: n.urgency,
+                source: n.source,
+                project: n.project,
+                projectName: n.projectName,
+                desktopEntry: n.desktopEntry,
+                actions: n.actions ?? [],
+                reply: n.reply ?? null,
+                timeoutMs: null
+            });
+        }
+    }
+
     Connections {
         target: StrataState
+
+        function onResynced() {
+            root.resync();
+        }
 
         function onEvent(method, params) {
             if (method === "notifications.toast")
