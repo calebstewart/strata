@@ -10,6 +10,8 @@
 #   hm/lock.nix      the lock screen and its daemon, and the Hyprland setting
 #                    they need
 #   hm/palette.nix   the palette key binding
+#   hm/agents.nix    the hooks agent CLIs (Claude Code) report through
+#                    (declares its own options)
 #
 # A feature that needs a key binding contributes it through
 # `programs.strata.binds.<name>`, not by writing Hyprland's `bind` itself.
@@ -29,5 +31,6 @@
     ./hm/spaces.nix
     ./hm/lock.nix
     ./hm/palette.nix
+    ./hm/agents.nix
   ];
 }

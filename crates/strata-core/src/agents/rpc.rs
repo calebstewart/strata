@@ -1,0 +1,57 @@
+//! The `agent.*` methods.
+
+use std::sync::Arc;
+
+use serde::Deserialize;
+use serde_json::Value;
+use strata_ipc::RpcError;
+
+use super::{now_ms, AgentService};
+use crate::rpc::Registry;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventParams {
+    /// Which CLI sent it (`claude-code`).
+    adapter: String,
+    /// The CLI's raw event, unchanged.
+    payload: Value,
+    /// The agent's process, if the hook could find it.
+    #[serde(default)]
+    pid: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoParams {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ForgetParams {
+    id: String,
+}
+
+pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
+    let s = service.clone();
+    registry.register("agent.event", move |p: EventParams| {
+        let s = s.clone();
+        async move {
+            if !p.payload.is_object() {
+                return Err(RpcError::invalid_params("payload must be an object"));
+            }
+            s.ingest(&p.adapter, &p.payload, p.pid, now_ms())
+        }
+    });
+
+    let s = service.clone();
+    registry.register("agent.list", move |_: NoParams| {
+        let s = s.clone();
+        async move { Ok::<_, RpcError>(s.list()) }
+    });
+
+    let s = service;
+    registry.register("agent.forget", move |p: ForgetParams| {
+        let s = s.clone();
+        async move { s.forget(&p.id) }
+    });
+}

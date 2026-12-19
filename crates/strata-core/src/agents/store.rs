@@ -1,0 +1,106 @@
+//! Queries on the `agents` table (`store/migrations/0004_agents.sql`).
+
+use rusqlite::{params, Connection, Row};
+
+use super::machine::{Agent, AgentState};
+
+const COLUMNS: &str = "id, adapter, session, cwd, state, detail, pid, pid_start, \
+                       started_at, since, updated_at, seen_at, ended_at";
+
+fn agent(row: &Row) -> rusqlite::Result<Option<Agent>> {
+    let state: String = row.get(4)?;
+    // A state this build does not know (a newer daemon wrote it) drops the
+    // row rather than failing every load.
+    let Some(state) = AgentState::parse(&state) else {
+        return Ok(None);
+    };
+    let pid: Option<i64> = row.get(6)?;
+    let pid_start: Option<i64> = row.get(7)?;
+    Ok(Some(Agent {
+        id: row.get(0)?,
+        adapter: row.get(1)?,
+        session: row.get(2)?,
+        cwd: row.get(3)?,
+        state,
+        detail: row.get(5)?,
+        pending: None,
+        process: pid.zip(pid_start).map(|(p, s)| (p, s as u64)),
+        started_at: row.get(8)?,
+        since: row.get(9)?,
+        updated_at: row.get(10)?,
+        seen_at: row.get(11)?,
+        ended_at: row.get(12)?,
+    }))
+}
+
+pub fn load(conn: &Connection) -> rusqlite::Result<Vec<Agent>> {
+    let mut stmt = conn.prepare(&format!("SELECT {COLUMNS} FROM agents ORDER BY started_at"))?;
+    let rows = stmt.query_map([], agent)?;
+    Ok(rows
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .collect())
+}
+
+pub fn save(conn: &Connection, a: &Agent) -> rusqlite::Result<()> {
+    let (pid, pid_start) = match a.process {
+        Some((pid, start)) => (Some(pid), Some(start as i64)),
+        None => (None, None),
+    };
+    conn.execute(
+        &format!(
+            "INSERT OR REPLACE INTO agents ({COLUMNS})
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+        ),
+        params![
+            a.id,
+            a.adapter,
+            a.session,
+            a.cwd,
+            a.state.as_str(),
+            a.detail,
+            pid,
+            pid_start,
+            a.started_at,
+            a.since,
+            a.updated_at,
+            a.seen_at,
+            a.ended_at
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn delete(conn: &Connection, id: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM agents WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+
+    #[test]
+    fn round_trip() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let mut a = Agent::new("claude-code", "s1", 5);
+        a.cwd = Some("/src/x".into());
+        a.state = AgentState::NeedsPermission;
+        a.detail = Some("Bash: ls".into());
+        a.process = Some((42, 1234));
+        save(&conn, &a).unwrap();
+        save(&conn, &a).unwrap();
+        assert_eq!(load(&conn).unwrap(), vec![a.clone()]);
+        conn.execute("UPDATE agents SET state = 'levitating'", [])
+            .unwrap();
+        assert!(load(&conn).unwrap().is_empty());
+        delete(&conn, &a.id).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM agents", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+}
