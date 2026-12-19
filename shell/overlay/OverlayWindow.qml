@@ -121,7 +121,7 @@ PanelWindow {
                             width: tiles.tileWidth
                             value: root.host.system.hasBattery ? root.host.system.batteryPercent + "%" : "AC"
                             caption: root.host.system.batteryDetail
-                            valueColor: root.host.system.batteryPercent >= 0 && root.host.system.batteryPercent < 15 && !root.host.system.charging ? Theme.error : Theme.foreground
+                            valueColor: root.host.system.batteryColor
                         }
                         Tile {
                             width: tiles.tileWidth

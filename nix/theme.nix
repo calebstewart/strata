@@ -366,6 +366,8 @@ rec {
           readonly property int hairline: 1
           // The status line, never scaled: it is a 3px line by design.
           readonly property int statusLineHeight: 3
+          // The gap between two slots of the status line, never scaled.
+          readonly property int statusLineGap: 2
 
           // Component sizes that more than one surface shares.
           // A list row (palette results, overlay projects).
