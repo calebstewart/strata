@@ -148,7 +148,7 @@ Decisions made at the start of phase 2:
 - **Lock background: a gradient from the palette only.** No screen capture. `ext-session-lock` hides the desktop from the lock client, so a blurred desktop would mean capturing the screen before locking, which puts what was on screen into the lock process.
 - **Overlay shape: a pull-down shade** from the status line, about 60% of the screen height, on the focused monitor only. This is tentative: revisit it once it's in daily use.
 - **Overlay strip: the line becomes tabs.** The 3px status line keeps its thickness and colours when the shade opens, and each segment gets a label in neutral text under it. The active project's segment is thicker and fully opaque. No solid colour blocks: colour stays an accent, as in the rest of the design.
-- **Project colours are assigned in order** from the hues no signal uses (blue, mauve, peach, green, flamingo), then from lighter and darker variants of them. Cyan, pink, red and yellow stay reserved for unread, agents and battery, so a project can never look like an alert.
+- **Project colours are assigned in order** from the hues no signal uses (blue, peach, green, flamingo, lavender: `base0D`, `base09`, `base0B`, `base0F`, `base07`), then from lighter and darker variants of them. Cyan (`base0C`, unread), mauve (`base0E`, agent needs you), yellow and red (battery) stay reserved, so a project can never look like an alert. Agents use `base0E` as `theme.nix` does; the design's "pink" means that role.
 - **Overlay tiles stay read-only** in phase 2. Controls come later.
 - **The `zones` layout** is a separate deliverable after phase 2.
 
