@@ -28,12 +28,15 @@ from claude_agent_sdk import (
 
 from . import __version__
 from .backend import Ask
-from .wire import MAX_STRING, plain, to_wire
+from .wire import MAX_STRING, fit, to_wire
 
 log = logging.getLogger(__name__)
 
 # How long a closing session gets to shut Claude Code down.
 CLOSE_TIMEOUT = 10.0
+# A request's input as strata-core is shown it, in bytes (it takes up to
+# 256 KiB).
+MAX_REQUEST_INPUT = 128 * 1024
 
 
 # The context fields strata-core takes, by their SDK names.
@@ -86,7 +89,13 @@ def can_use_tool(ask: Ask):
     async def callback(
         tool: str, input: dict[str, Any], ctx: ToolPermissionContext
     ) -> PermissionResult:
-        answer = await ask(tool, plain(input), context(ctx))
+        # strata-core is shown the input cut short; the tool runs with the
+        # whole of it, so it is told when they differ.
+        shown, truncated = fit(input, MAX_REQUEST_INPUT)
+        about = context(ctx)
+        if truncated:
+            about["truncated"] = True
+        answer = await ask(tool, shown, about)
         return permission_result(input, answer)
 
     return callback

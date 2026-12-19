@@ -81,6 +81,18 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         (session,) = self.backend.sessions
         self.assertEqual(session.prompts, ["again"])
 
+    async def test_long_messages_are_cut_and_flagged(self) -> None:
+        await self.spawn()
+        (session,) = self.backend.sessions
+        call = {"type": "tool_use", "id": "toolu_1", "name": "Write", "input": {"content": "x" * 10_000}}
+        session.say({"type": "assistant", "content": [call]})
+        method, params = await self.core.next()
+        self.assertEqual((method, params["truncated"]), ("agent.host.message", True))
+        self.assertEqual(len(params["message"]["content"][0]["input"]["content"]), 4097)
+        # Short ones go as they are, with no flag.
+        session.say({"type": "assistant", "content": []})
+        self.assertNotIn("truncated", (await self.core.next())[1])
+
     async def test_a_session_that_ends_by_itself_is_reported(self) -> None:
         await self.spawn()
         self.backend.sessions[0].die("Claude Code exited with status 1")

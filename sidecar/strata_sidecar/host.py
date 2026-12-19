@@ -25,6 +25,7 @@ from typing import Any
 
 from .backend import Backend, Session
 from .core import INTERNAL_ERROR, INVALID_PARAMS, NOT_FOUND, Connection, ConnectionClosed, RpcError
+from .wire import fit
 
 log = logging.getLogger(__name__)
 
@@ -296,13 +297,17 @@ class Host:
         """Forwards one session's messages until it ends."""
         error: str | None = None
         try:
-            async for message in hosted.handle.messages():
+            async for whole in hosted.handle.messages():
+                # Bounded for the socket; strata-core is told when it was
+                # cut.
+                message, truncated = fit(whole)
                 if message.get("type") == "result":
                     hosted.busy = False
                     hosted.last_result = message
-                await self._report(
-                    "agent.host.message", {"session": hosted.session, "message": message}
-                )
+                params: dict[str, Any] = {"session": hosted.session, "message": message}
+                if truncated:
+                    params["truncated"] = True
+                await self._report("agent.host.message", params)
         except Exception as err:
             log.exception("session %s failed", hosted.session)
             error = str(err) or repr(err)

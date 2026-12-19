@@ -52,9 +52,13 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(answer.message, "use trash")
         ((tool, input, ctx),) = ask.calls
         self.assertEqual(tool, "Bash")
-        # strata-core gets the input cut short, and the context it shows.
+        # strata-core gets the input cut short, says so, and the context it
+        # shows.
         self.assertLess(len(input["command"]), 4200)
-        self.assertEqual(ctx, {"toolUseId": "toolu_1", "title": "Claude wants to run rm"})
+        self.assertEqual(ctx, {"toolUseId": "toolu_1", "title": "Claude wants to run rm", "truncated": True})
+        # An input shown whole is not flagged.
+        await options.can_use_tool("Bash", {"command": "ls"}, context)
+        self.assertEqual(ask.calls[1][1:], ({"command": "ls"}, {"toolUseId": "toolu_1", "title": "Claude wants to run rm"}))
 
 
 class ResultTest(unittest.TestCase):
