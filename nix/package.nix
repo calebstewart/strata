@@ -3,6 +3,7 @@
   rustPlatform,
   pkg-config,
   sqlite,
+  dbus,
 }:
 rustPlatform.buildRustPackage {
   pname = "strata";
@@ -24,6 +25,10 @@ rustPlatform.buildRustPackage {
   # the database library comes from nixpkgs like everything else.
   nativeBuildInputs = [ pkg-config ];
   buildInputs = [ sqlite ];
+
+  # The notification server tests run against a private dbus-daemon (and
+  # skip themselves without one).
+  nativeCheckInputs = [ dbus ];
 
   meta = {
     description = "Daemon (strata-core) and CLI (strata) for the strata desktop";

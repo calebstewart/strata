@@ -1,9 +1,10 @@
 // strata's Quickshell entry point: the 3px status line on every screen,
-// the hold-Alt overlay and the palette.
+// the hold-Alt overlay, the palette and notification toasts.
 import Quickshell
 import QtQuick
 import "palette"
 import "overlay"
+import "notifications"
 
 ShellRoot {
     // QML singletons are created on first use. Touch StrataState here so the
@@ -21,4 +22,5 @@ ShellRoot {
     }
 
     Overlay {}
+    Toasts {}
 }

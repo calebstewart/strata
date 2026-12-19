@@ -71,6 +71,7 @@ let
 
   files = hm.config.home-files;
   lockCommand = hm.config.programs.strata.lock.command;
+  focusCommand = "${pkgs.lib.getExe' hm.config.programs.strata.package "strata"} notifications focus";
   isLua = configType == "lua";
   hyprFile = if isLua then "hyprland.lua" else "hyprland.conf";
 
@@ -96,6 +97,7 @@ let
         ''hl.bind("ALT + R", (hl.dsp.workspace.toggle_special("research")))''
         ''hl.bind("ALT + T", (hl.dsp.exec_cmd("false")), ({ release = true }))''
         ''hl.bind("Alt_L", (hl.dsp.global("strata:overlay")), ({ ignore_mods = true, non_consuming = true }))''
+        ''hl.bind("ALT + F", (hl.dsp.exec_cmd("${focusCommand}")))''
         ''["workspace"] = "special:comms silent"''
         ''["workspace"] = "special:research silent"''
         ''["class"] = "^strata-research$"''
@@ -112,6 +114,7 @@ let
         "bind=ALT, R, togglespecialworkspace, research"
         "bindr=ALT, T, exec, false"
         "bindin=, Alt_L, global, strata:overlay"
+        "bind=ALT, F, exec, ${focusCommand}"
         "windowrule=workspace special:comms silent, match:class (?i)^(signal|vesktop|equibop|legcord|discord)$"
         "windowrule=workspace special:research silent, match:class ^strata-research$"
       ];

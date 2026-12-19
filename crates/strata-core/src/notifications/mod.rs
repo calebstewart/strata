@@ -1,0 +1,883 @@
+//! Notifications: the attention router, history, focus mode and toasts.
+//!
+//! Everything that wants the user's attention goes through one router,
+//! [`Notifications::notify`]: desktop notifications from the D-Bus server
+//! ([`dbus`]), and later agents (#9) and strata's own system events, which
+//! call it directly. The router decides, from urgency, focus mode and whether
+//! the screen is locked, whether a notification interrupts (a toast) or only
+//! lands in the history ([`route`]):
+//!
+//! | Input                                   | Result                          |
+//! |-----------------------------------------|---------------------------------|
+//! | screen locked                           | history, unread (low: read)     |
+//! | low urgency                             | history, read                   |
+//! | critical                                | sticky toast                    |
+//! | normal, current project in focus mode   | history, unread                 |
+//! | normal                                  | toast (4 s by default), unread  |
+//! | agent, focus mode, other project        | history, unread                 |
+//! | agent otherwise                         | toast, as its urgency says      |
+//!
+//! "Unread" is what lights the status line's cyan segment; dismissing a
+//! toast, invoking one of its actions, the sending app closing it, or
+//! `notifications.markRead` (opening the overlay's history) clears it.
+//!
+//! A notification stays *open* (its actions can be invoked, from a toast or
+//! from the history) until it is dismissed, an action is invoked, its sender
+//! closes it, or it is among the oldest when more than [`OPEN_MAX`] are open.
+//! Only then does the sender get `NotificationClosed`. A toast expiring only
+//! hides the toast: the notification moves to the history, still open.
+//!
+//! The UI learns about toasts from two events on the state stream,
+//! `notifications.toast` and `notifications.closed`, and draws the history
+//! from the `notifications` part (docs/protocol.md).
+
+pub mod dbus;
+pub mod logind;
+pub mod rpc;
+pub mod store;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use strata_ipc::RpcError;
+use tokio::sync::mpsc;
+
+use crate::state::StateHub;
+use crate::store::Store;
+use store::HistoryRow;
+
+type Names = std::collections::HashMap<String, String>;
+
+/// How long a normal toast stays up when the sender leaves it to us.
+pub const TOAST_MS: u32 = 4000;
+/// History rows kept in the database.
+const HISTORY_KEEP: usize = 500;
+/// History rows published in the `notifications` part (the overlay's list).
+const HISTORY_PUBLISHED: usize = 50;
+/// Notifications kept open (actions invocable) at once. Apps rarely keep
+/// more than a few alive; this bounds what a chatty one can make us hold.
+pub const OPEN_MAX: usize = 64;
+
+/// Size bounds on what a sender can make us store, publish and draw. Any
+/// session-bus client can call `Notify`, and the session bus allows messages
+/// of up to a gigabyte; anything longer is cut off (at a character boundary)
+/// before it reaches the history or the UI.
+const APP_MAX: usize = 256;
+const SUMMARY_MAX: usize = 1024;
+const BODY_MAX: usize = 16 * 1024;
+/// Action keys and labels, the desktop entry, the icon and the reply
+/// placeholder.
+const FIELD_MAX: usize = 512;
+const ACTIONS_MAX: usize = 16;
+
+fn truncate(s: &mut String, max: usize) {
+    if s.len() > max {
+        let end = s.floor_char_boundary(max);
+        s.truncate(end);
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Urgency {
+    Low,
+    #[default]
+    Normal,
+    Critical,
+}
+
+impl Urgency {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Normal => "normal",
+            Self::Critical => "critical",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "low" => Some(Self::Low),
+            "normal" => Some(Self::Normal),
+            "critical" => Some(Self::Critical),
+            _ => None,
+        }
+    }
+
+    /// The freedesktop `urgency` hint: 0 low, 1 normal, 2 critical.
+    pub fn from_level(level: i64) -> Self {
+        match level {
+            ..=0 => Self::Low,
+            1 => Self::Normal,
+            _ => Self::Critical,
+        }
+    }
+}
+
+/// Where a notification came from. Agents are routed differently in focus
+/// mode (they still interrupt in their own project).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    /// A desktop notification over D-Bus.
+    #[default]
+    App,
+    /// A coding agent that needs the user (#9).
+    Agent,
+    /// strata itself.
+    System,
+}
+
+impl Source {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::App => "app",
+            Self::Agent => "agent",
+            Self::System => "system",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "app" => Some(Self::App),
+            "agent" => Some(Self::Agent),
+            "system" => Some(Self::System),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Action {
+    pub key: String,
+    pub label: String,
+}
+
+/// An inline reply field (KDE's `inline-reply` action).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reply {
+    pub placeholder: String,
+    /// The submit button's label.
+    pub label: String,
+}
+
+/// How long a toast stays up.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Timeout {
+    /// [`TOAST_MS`].
+    #[default]
+    Default,
+    /// Until dismissed.
+    Never,
+    Ms(u32),
+}
+
+/// A notification arriving at the router.
+#[derive(Debug, Clone, Default)]
+pub struct Incoming {
+    pub app: String,
+    pub summary: String,
+    pub body: String,
+    pub urgency: Urgency,
+    pub source: Source,
+    /// The project it belongs to (an id, as text), if any.
+    pub project: Option<String>,
+    /// Actions, including `default` (clicking the toast) if offered.
+    pub actions: Vec<Action>,
+    pub reply: Option<Reply>,
+    pub timeout: Timeout,
+    /// An earlier notification this one replaces (keeping its id).
+    pub replaces: Option<u32>,
+    /// Not kept in the history (the `transient` hint).
+    pub transient: bool,
+    /// Stays open after an action is invoked (the `resident` hint).
+    pub resident: bool,
+    pub desktop_entry: Option<String>,
+    /// app_icon or image-path, as data: nothing here reads the file.
+    pub icon: Option<String>,
+}
+
+impl Incoming {
+    /// An agent that needs the user. Give it actions (`y`/`n`, say) and a
+    /// [`Sink`] to hear which one was picked.
+    // Unused until the agents feature (#9) lands; the router API is for it.
+    #[allow(dead_code)]
+    pub fn agent(
+        name: impl Into<String>,
+        project: Option<String>,
+        summary: impl Into<String>,
+        body: impl Into<String>,
+    ) -> Self {
+        Self {
+            app: name.into(),
+            summary: summary.into(),
+            body: body.into(),
+            source: Source::Agent,
+            project,
+            ..Self::default()
+        }
+    }
+
+    /// Cuts every field down to the size bounds above.
+    fn bounded(mut self) -> Self {
+        truncate(&mut self.app, APP_MAX);
+        truncate(&mut self.summary, SUMMARY_MAX);
+        truncate(&mut self.body, BODY_MAX);
+        self.actions.truncate(ACTIONS_MAX);
+        for action in &mut self.actions {
+            truncate(&mut action.key, FIELD_MAX);
+            truncate(&mut action.label, FIELD_MAX);
+        }
+        if let Some(reply) = &mut self.reply {
+            truncate(&mut reply.placeholder, FIELD_MAX);
+            truncate(&mut reply.label, FIELD_MAX);
+        }
+        let optional = [&mut self.desktop_entry, &mut self.icon, &mut self.project];
+        for value in optional.into_iter().flatten() {
+            truncate(value, FIELD_MAX);
+        }
+        self
+    }
+}
+
+/// Why a notification closed, as the freedesktop spec numbers them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseReason {
+    Expired = 1,
+    Dismissed = 2,
+    /// Closed by its sender (`CloseNotification`, or [`Notifications::withdraw`]).
+    Closed = 3,
+}
+
+/// What happened to a notification, for whoever sent it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Action(String),
+    Replied(String),
+    /// Always the last outcome for an id.
+    Closed(CloseReason),
+}
+
+/// Where a sender hears about its notifications: `(id, outcome)`.
+pub type Sink = mpsc::UnboundedSender<(u32, Outcome)>;
+
+/// The router's decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    /// Show a toast for this long (`None`: until dismissed).
+    Toast {
+        timeout_ms: Option<u32>,
+    },
+    History {
+        unread: bool,
+    },
+}
+
+/// What the router knows about the moment a notification arrives.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Context<'a> {
+    pub locked: bool,
+    /// The focused project, if the focused workspace is a project's.
+    pub current: Option<&'a str>,
+    /// The focused project is in focus mode.
+    pub focus_mode: bool,
+}
+
+/// The attention rules (see the module docs).
+pub fn route(n: &Incoming, ctx: &Context) -> Route {
+    let toast = || Route::Toast {
+        timeout_ms: match (n.urgency, n.timeout) {
+            (Urgency::Critical, _) | (_, Timeout::Never) => None,
+            (_, Timeout::Default) => Some(TOAST_MS),
+            (_, Timeout::Ms(ms)) => Some(ms),
+        },
+    };
+    if ctx.locked {
+        // Nothing shows over the lock screen; its footer shows the count.
+        return Route::History {
+            unread: n.urgency != Urgency::Low,
+        };
+    }
+    match n.urgency {
+        Urgency::Low => Route::History { unread: false },
+        Urgency::Critical => toast(),
+        Urgency::Normal if !ctx.focus_mode => toast(),
+        Urgency::Normal => {
+            let own_agent = n.source == Source::Agent
+                && n.project.is_some()
+                && n.project.as_deref() == ctx.current;
+            if own_agent {
+                toast()
+            } else {
+                Route::History { unread: true }
+            }
+        }
+    }
+}
+
+/// Whether the D-Bus side runs (published as the part's `server` field).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerStatus {
+    /// Not tried yet.
+    Starting,
+    /// strata-core owns `org.freedesktop.Notifications`.
+    Owned,
+    /// Another notification daemon owns the name; strata left it alone.
+    Taken,
+    /// No session bus, or it failed.
+    Unavailable,
+}
+
+impl ServerStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Owned => "owned",
+            Self::Taken => "taken",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+struct Open {
+    app: String,
+    summary: String,
+    body: String,
+    urgency: Urgency,
+    source: Source,
+    project: Option<String>,
+    actions: Vec<Action>,
+    reply: Option<Reply>,
+    resident: bool,
+    transient: bool,
+    desktop_entry: Option<String>,
+    sink: Option<Sink>,
+}
+
+struct Inner {
+    locked: bool,
+    focus: BTreeSet<String>,
+    open: BTreeMap<u32, Open>,
+    /// Shown toasts, by id, with the generation of their timer: a replaced
+    /// toast gets a new one, and the old timer then finds a stale value.
+    /// The timer is aborted when the toast goes, so a flood of notifications
+    /// with long timeouts cannot pile up sleeping tasks.
+    toasts: BTreeMap<u32, (u64, Option<tokio::task::AbortHandle>)>,
+    generation: u64,
+    next_id: u32,
+    server: ServerStatus,
+}
+
+pub struct Notifications {
+    store: Store,
+    hub: Arc<StateHub>,
+    inner: Mutex<Inner>,
+}
+
+fn db_err(err: rusqlite::Error) -> RpcError {
+    RpcError::internal(format!("database error: {err}"))
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+impl Notifications {
+    pub fn new(store: Store, hub: Arc<StateHub>) -> Result<Arc<Self>, String> {
+        let (focus, max_id) = {
+            let conn = store.conn();
+            let focus = store::focus(&conn).map_err(|e| e.to_string())?;
+            let max_id = store::max_id(&conn).map_err(|e| e.to_string())?;
+            (focus, max_id)
+        };
+        let service = Arc::new(Self {
+            store,
+            hub,
+            inner: Mutex::new(Inner {
+                locked: false,
+                focus: focus.into_iter().collect(),
+                open: BTreeMap::new(),
+                toasts: BTreeMap::new(),
+                generation: 0,
+                // Never reuse an id the history holds, or a click in the
+                // overlay could reach the wrong app.
+                next_id: max_id.checked_add(1).unwrap_or(1),
+                server: ServerStatus::Starting,
+            }),
+        });
+        service.publish();
+        Ok(service)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The focused project's id, from the `hyprland` part.
+    fn current_project(&self) -> Option<String> {
+        let snapshot = self.hub.snapshot();
+        let active = snapshot.parts.get("hyprland")?.get("activeProject")?;
+        match active {
+            Value::Number(n) => Some(n.to_string()),
+            Value::String(s) => Some(s.clone()),
+            _ => None,
+        }
+    }
+
+    /// A project id from a key (id, workspace, name or path), via the
+    /// `projects` part.
+    fn resolve_project(&self, key: &str) -> Option<String> {
+        let snapshot = self.hub.snapshot();
+        let projects = snapshot.parts.get("projects")?.as_array()?;
+        projects.iter().find_map(|p| {
+            let id = p.get("id")?.to_string();
+            let matches = id == key
+                || ["workspace", "name", "path"]
+                    .iter()
+                    .any(|f| p.get(*f).and_then(Value::as_str) == Some(key));
+            matches.then_some(id)
+        })
+    }
+
+    /// Project id -> display name, from the `projects` part, so the UI can
+    /// label entries without a lookup of its own.
+    fn project_names(&self) -> Names {
+        let snapshot = self.hub.snapshot();
+        let Some(projects) = snapshot.parts.get("projects").and_then(Value::as_array) else {
+            return Names::new();
+        };
+        projects
+            .iter()
+            .filter_map(|p| {
+                let id = p.get("id")?.to_string();
+                let name = p.get("name")?.as_str()?.to_owned();
+                Some((id, name))
+            })
+            .collect()
+    }
+
+    /// Routes a notification: stores it, toasts it or not, and returns its
+    /// id. `sink` hears about actions, replies and the close; without one,
+    /// nobody is told.
+    ///
+    /// This is the attention router's entry point for everything, including
+    /// agents (#9): build an [`Incoming`] (see [`Incoming::agent`]), and
+    /// call [`Notifications::withdraw`] when the agent no longer needs the
+    /// user.
+    pub fn notify(self: &Arc<Self>, n: Incoming, sink: Option<Sink>) -> Result<u32, RpcError> {
+        let n = n.bounded();
+        let current = self.current_project();
+        let names = self.project_names();
+        let id = {
+            let mut inner = self.lock();
+            let ctx = Context {
+                locked: inner.locked,
+                current: current.as_deref(),
+                focus_mode: current.as_ref().is_some_and(|c| inner.focus.contains(c)),
+            };
+            let decision = route(&n, &ctx);
+
+            let id = match n.replaces.filter(|&r| r != 0) {
+                Some(r)
+                    if inner.open.contains_key(&r)
+                        || store::exists(&self.store.conn(), r).map_err(db_err)? =>
+                {
+                    r
+                }
+                _ => allocate(&mut inner),
+            };
+
+            if !n.transient {
+                let row = HistoryRow {
+                    id,
+                    app: n.app.clone(),
+                    summary: n.summary.clone(),
+                    body: n.body.clone(),
+                    urgency: n.urgency,
+                    source: n.source,
+                    project: n.project.clone(),
+                    desktop_entry: n.desktop_entry.clone(),
+                    icon: n.icon.clone(),
+                    created_at: now_ms(),
+                    read: decision == Route::History { unread: false },
+                };
+                store::put(&self.store.conn(), &row, HISTORY_KEEP).map_err(db_err)?;
+            }
+
+            // A replaced notification's sender is not told it closed: it
+            // lives on under the same id.
+            inner.open.insert(
+                id,
+                Open {
+                    app: n.app,
+                    summary: n.summary,
+                    body: n.body,
+                    urgency: n.urgency,
+                    source: n.source,
+                    project: n.project,
+                    actions: n.actions,
+                    reply: n.reply,
+                    resident: n.resident,
+                    transient: n.transient,
+                    desktop_entry: n.desktop_entry,
+                    sink,
+                },
+            );
+
+            match decision {
+                Route::Toast { timeout_ms } => {
+                    inner.generation += 1;
+                    let generation = inner.generation;
+                    let timer = timeout_ms.map(|ms| {
+                        let this = self.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(ms.into())).await;
+                            this.expire(id, generation);
+                        })
+                        .abort_handle()
+                    });
+                    if let Some((_, Some(old))) = inner.toasts.insert(id, (generation, timer)) {
+                        old.abort();
+                    }
+                    self.hub.emit(
+                        "notifications.toast",
+                        toast_json(id, &inner.open[&id], timeout_ms, &names),
+                    );
+                }
+                Route::History { .. } => {
+                    self.hide_toast(&mut inner, id);
+                    // A transient notification has nowhere to go but a toast.
+                    if inner.open[&id].transient {
+                        self.finish(&mut inner, id, CloseReason::Expired);
+                    }
+                }
+            }
+
+            while inner.open.len() > OPEN_MAX {
+                let Some(&oldest) = inner.open.keys().find(|&&k| k != id) else {
+                    break;
+                };
+                self.finish(&mut inner, oldest, CloseReason::Expired);
+            }
+            id
+        };
+        self.publish();
+        Ok(id)
+    }
+
+    /// Closes a notification on behalf of its sender (D-Bus
+    /// `CloseNotification`; an agent that no longer needs the user). It
+    /// counts as read: the sender says it is no longer relevant. Unknown
+    /// ids are ignored.
+    pub fn withdraw(&self, id: u32) {
+        {
+            let mut inner = self.lock();
+            self.finish(&mut inner, id, CloseReason::Closed);
+        }
+        if let Err(err) = store::mark_read(&self.store.conn(), Some(id)) {
+            tracing::warn!("cannot mark notification {id} read: {err}");
+        }
+        self.publish();
+    }
+
+    /// The user dismissed it (a toast's close button, or from the history).
+    pub fn dismiss(&self, id: u32) -> Result<(), RpcError> {
+        let was_open = {
+            let mut inner = self.lock();
+            self.finish(&mut inner, id, CloseReason::Dismissed)
+        };
+        let conn = self.store.conn();
+        store::mark_read(&conn, Some(id)).map_err(db_err)?;
+        let known = was_open || store::exists(&conn, id).map_err(db_err)?;
+        drop(conn);
+        self.publish();
+        if known {
+            Ok(())
+        } else {
+            Err(RpcError::not_found(format!("no notification {id}")))
+        }
+    }
+
+    /// The user picked an action (`default` for a click on the toast).
+    pub fn invoke(&self, id: u32, action: &str) -> Result<(), RpcError> {
+        {
+            let mut inner = self.lock();
+            let open = inner
+                .open
+                .get(&id)
+                .ok_or_else(|| RpcError::not_found(format!("notification {id} is not open")))?;
+            if !open.actions.iter().any(|a| a.key == action) {
+                return Err(RpcError::invalid_params(format!(
+                    "notification {id} has no action {action}"
+                )));
+            }
+            if let Some(sink) = &open.sink {
+                let _ = sink.send((id, Outcome::Action(action.to_owned())));
+            }
+            if open.resident {
+                self.hide_toast(&mut inner, id);
+            } else {
+                self.finish(&mut inner, id, CloseReason::Dismissed);
+            }
+        }
+        store::mark_read(&self.store.conn(), Some(id)).map_err(db_err)?;
+        self.publish();
+        Ok(())
+    }
+
+    /// The user sent an inline reply.
+    pub fn reply(&self, id: u32, text: &str) -> Result<(), RpcError> {
+        {
+            let mut inner = self.lock();
+            let open = inner
+                .open
+                .get(&id)
+                .ok_or_else(|| RpcError::not_found(format!("notification {id} is not open")))?;
+            if open.reply.is_none() {
+                return Err(RpcError::invalid_params(format!(
+                    "notification {id} takes no reply"
+                )));
+            }
+            if let Some(sink) = &open.sink {
+                let _ = sink.send((id, Outcome::Replied(text.to_owned())));
+            }
+            self.finish(&mut inner, id, CloseReason::Dismissed);
+        }
+        store::mark_read(&self.store.conn(), Some(id)).map_err(db_err)?;
+        self.publish();
+        Ok(())
+    }
+
+    /// Marks one notification, or all of them, read. Returns how many
+    /// changed.
+    pub fn mark_read(&self, id: Option<u32>) -> Result<usize, RpcError> {
+        let changed = store::mark_read(&self.store.conn(), id).map_err(db_err)?;
+        self.publish();
+        Ok(changed)
+    }
+
+    /// Empties the history, closing every open notification.
+    pub fn clear(&self) -> Result<usize, RpcError> {
+        {
+            let mut inner = self.lock();
+            let ids: Vec<u32> = inner.open.keys().copied().collect();
+            for id in ids {
+                self.finish(&mut inner, id, CloseReason::Dismissed);
+            }
+        }
+        let removed = store::clear(&self.store.conn()).map_err(db_err)?;
+        self.publish();
+        Ok(removed)
+    }
+
+    /// Turns focus mode on or off (or toggles it, for `None`) for a project
+    /// (an id, workspace, name or path; the focused one for `None`).
+    /// Returns the project id and the new setting.
+    pub fn set_focus(
+        &self,
+        project: Option<&str>,
+        enabled: Option<bool>,
+    ) -> Result<(String, bool), RpcError> {
+        let id = match project {
+            Some(key) => self
+                .resolve_project(key)
+                .ok_or_else(|| RpcError::not_found(format!("no project {key}")))?,
+            None => self
+                .current_project()
+                .ok_or_else(|| RpcError::not_found("the focused workspace is not a project's"))?,
+        };
+        let enabled = {
+            let mut inner = self.lock();
+            let enabled = enabled.unwrap_or(!inner.focus.contains(&id));
+            store::set_focus(&self.store.conn(), &id, enabled).map_err(db_err)?;
+            if enabled {
+                inner.focus.insert(id.clone());
+            } else {
+                inner.focus.remove(&id);
+            }
+            enabled
+        };
+        tracing::info!(
+            "focus mode {} for project {id}",
+            if enabled { "on" } else { "off" }
+        );
+        self.publish();
+        Ok((id, enabled))
+    }
+
+    /// The session's lock state (logind's `LockedHint`). Locking hides
+    /// every toast; they stay unread in the history.
+    pub fn set_locked(&self, locked: bool) {
+        {
+            let mut inner = self.lock();
+            if inner.locked == locked {
+                return;
+            }
+            inner.locked = locked;
+            if locked {
+                let ids: Vec<u32> = inner.toasts.keys().copied().collect();
+                for id in ids {
+                    self.hide_toast(&mut inner, id);
+                }
+            }
+        }
+        tracing::info!(
+            "session {}: toasts {}",
+            if locked { "locked" } else { "unlocked" },
+            if locked { "suppressed" } else { "resumed" }
+        );
+        self.publish();
+    }
+
+    pub fn set_server(&self, status: ServerStatus) {
+        self.lock().server = status;
+        self.publish();
+    }
+
+    /// Republishes when the `projects` part changes, so `projectName` in the
+    /// history follows (the first project list arrives after startup).
+    pub async fn follow_projects(self: Arc<Self>) {
+        let (mut updates, _) = self.hub.subscribe();
+        // Whatever the list was before this subscription.
+        self.publish();
+        loop {
+            match updates.recv().await {
+                Ok(update) if update.part != "projects" => continue,
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => self.publish(),
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    }
+
+    /// History rows, newest first, as the part shows them.
+    pub fn list(&self, limit: usize) -> Result<Vec<Value>, RpcError> {
+        let names = self.project_names();
+        let inner = self.lock();
+        let rows = store::recent(&self.store.conn(), limit).map_err(db_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| history_json(r, &inner, &names))
+            .collect())
+    }
+
+    fn expire(&self, id: u32, generation: u64) {
+        {
+            let mut inner = self.lock();
+            if inner.toasts.get(&id).map(|t| t.0) != Some(generation) {
+                return;
+            }
+            self.hide_toast(&mut inner, id);
+            // A transient notification was only ever a toast.
+            if inner.open.get(&id).is_some_and(|o| o.transient) {
+                self.finish(&mut inner, id, CloseReason::Expired);
+            }
+        }
+        self.publish();
+    }
+
+    fn hide_toast(&self, inner: &mut Inner, id: u32) {
+        if let Some((_, timer)) = inner.toasts.remove(&id) {
+            if let Some(timer) = timer {
+                timer.abort();
+            }
+            self.hub.emit("notifications.closed", json!({ "id": id }));
+        }
+    }
+
+    /// Closes an open notification, telling its sender. Returns whether it
+    /// was open.
+    fn finish(&self, inner: &mut Inner, id: u32, reason: CloseReason) -> bool {
+        self.hide_toast(inner, id);
+        match inner.open.remove(&id) {
+            Some(open) => {
+                if let Some(sink) = open.sink {
+                    let _ = sink.send((id, Outcome::Closed(reason)));
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Republishes the `notifications` part (unchanged values are dropped by
+    /// the hub).
+    fn publish(&self) {
+        let names = self.project_names();
+        let value = {
+            let inner = self.lock();
+            let conn = self.store.conn();
+            let rows = store::recent(&conn, HISTORY_PUBLISHED);
+            let unread = store::unread(&conn);
+            let (rows, unread) = match (rows, unread) {
+                (Ok(rows), Ok(unread)) => (rows, unread),
+                (Err(err), _) | (_, Err(err)) => {
+                    tracing::error!("cannot read notification history: {err}");
+                    return;
+                }
+            };
+            json!({
+                "unread": unread,
+                "focus": inner.focus.iter().collect::<Vec<_>>(),
+                "history": rows.iter().map(|r| history_json(r, &inner, &names)).collect::<Vec<_>>(),
+                "locked": inner.locked,
+                "server": inner.server.as_str(),
+            })
+        };
+        self.hub.set("notifications", value);
+    }
+}
+
+fn allocate(inner: &mut Inner) -> u32 {
+    loop {
+        let id = inner.next_id;
+        // 0 means "no notification" on D-Bus.
+        inner.next_id = inner.next_id.checked_add(1).unwrap_or(1);
+        if id != 0 && !inner.open.contains_key(&id) {
+            return id;
+        }
+    }
+}
+
+fn toast_json(id: u32, n: &Open, timeout_ms: Option<u32>, names: &Names) -> Value {
+    json!({
+        "id": id,
+        "app": n.app,
+        "summary": n.summary,
+        "body": n.body,
+        "urgency": n.urgency,
+        "source": n.source,
+        "project": n.project,
+        "projectName": n.project.as_ref().and_then(|p| names.get(p)),
+        "desktopEntry": n.desktop_entry,
+        "actions": n.actions,
+        "reply": n.reply,
+        "timeoutMs": timeout_ms,
+    })
+}
+
+fn history_json(row: &HistoryRow, inner: &Inner, names: &Names) -> Value {
+    let open = inner.open.get(&row.id);
+    json!({
+        "id": row.id,
+        "app": row.app,
+        "summary": row.summary,
+        "body": row.body,
+        "urgency": row.urgency,
+        "source": row.source,
+        "project": row.project,
+        "projectName": row.project.as_ref().and_then(|p| names.get(p)),
+        "desktopEntry": row.desktop_entry,
+        "time": row.created_at,
+        "read": row.read,
+        "open": open.is_some(),
+        "actions": open.map(|o| o.actions.clone()).unwrap_or_default(),
+    })
+}

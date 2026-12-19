@@ -1,0 +1,202 @@
+//! Queries on the `notifications` and `notification_focus` tables
+//! (`store/migrations/0002_notifications.sql`).
+
+use rusqlite::{params, Connection, Row};
+
+use super::{Source, Urgency};
+
+/// One history row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryRow {
+    pub id: u32,
+    pub app: String,
+    pub summary: String,
+    pub body: String,
+    pub urgency: Urgency,
+    pub source: Source,
+    pub project: Option<String>,
+    pub desktop_entry: Option<String>,
+    pub icon: Option<String>,
+    /// Unix milliseconds.
+    pub created_at: i64,
+    pub read: bool,
+}
+
+const COLUMNS: &str =
+    "id, app, summary, body, urgency, source, project, desktop_entry, icon, created_at, read";
+
+fn history(row: &Row) -> rusqlite::Result<HistoryRow> {
+    let urgency: String = row.get(4)?;
+    let source: String = row.get(5)?;
+    Ok(HistoryRow {
+        id: row.get(0)?,
+        app: row.get(1)?,
+        summary: row.get(2)?,
+        body: row.get(3)?,
+        urgency: Urgency::parse(&urgency).unwrap_or(Urgency::Normal),
+        source: Source::parse(&source).unwrap_or(Source::App),
+        project: row.get(6)?,
+        desktop_entry: row.get(7)?,
+        icon: row.get(8)?,
+        created_at: row.get(9)?,
+        read: row.get(10)?,
+    })
+}
+
+/// Inserts `row`, or replaces the row with its id (a replaced notification
+/// keeps its id), then trims the table to the newest `keep` rows.
+pub fn put(conn: &Connection, row: &HistoryRow, keep: usize) -> rusqlite::Result<()> {
+    conn.execute(
+        &format!("INSERT OR REPLACE INTO notifications ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"),
+        params![
+            row.id,
+            row.app,
+            row.summary,
+            row.body,
+            row.urgency.as_str(),
+            row.source.as_str(),
+            row.project,
+            row.desktop_entry,
+            row.icon,
+            row.created_at,
+            row.read,
+        ],
+    )?;
+    // Trimmed in history order, so a replaced (re-dated) notification
+    // counts as new, the way the overlay shows it.
+    conn.execute(
+        "DELETE FROM notifications WHERE id NOT IN
+             (SELECT id FROM notifications ORDER BY created_at DESC, id DESC LIMIT ?1)",
+        [keep as i64],
+    )?;
+    Ok(())
+}
+
+pub fn exists(conn: &Connection, id: u32) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM notifications WHERE id = ?1)",
+        [id],
+        |r| r.get(0),
+    )
+}
+
+/// The newest `limit` rows, newest first.
+pub fn recent(conn: &Connection, limit: usize) -> rusqlite::Result<Vec<HistoryRow>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM notifications ORDER BY created_at DESC, id DESC LIMIT ?1"
+    ))?;
+    let rows = stmt.query_map([limit as i64], history)?;
+    rows.collect()
+}
+
+pub fn unread(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT count(*) FROM notifications WHERE read = 0",
+        [],
+        |r| r.get(0),
+    )
+}
+
+/// Marks one row read, or every row for `None`. Returns the rows changed.
+pub fn mark_read(conn: &Connection, id: Option<u32>) -> rusqlite::Result<usize> {
+    match id {
+        Some(id) => conn.execute(
+            "UPDATE notifications SET read = 1 WHERE id = ?1 AND read = 0",
+            [id],
+        ),
+        None => conn.execute("UPDATE notifications SET read = 1 WHERE read = 0", []),
+    }
+}
+
+pub fn clear(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.execute("DELETE FROM notifications", [])
+}
+
+pub fn max_id(conn: &Connection) -> rusqlite::Result<u32> {
+    conn.query_row("SELECT coalesce(max(id), 0) FROM notifications", [], |r| {
+        r.get(0)
+    })
+}
+
+pub fn focus(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT project FROM notification_focus ORDER BY project")?;
+    let rows = stmt.query_map([], |r| r.get(0))?;
+    rows.collect()
+}
+
+pub fn set_focus(conn: &Connection, project: &str, enabled: bool) -> rusqlite::Result<()> {
+    if enabled {
+        conn.execute(
+            "INSERT OR IGNORE INTO notification_focus (project) VALUES (?1)",
+            [project],
+        )?;
+    } else {
+        conn.execute(
+            "DELETE FROM notification_focus WHERE project = ?1",
+            [project],
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+
+    fn row(id: u32, created_at: i64) -> HistoryRow {
+        HistoryRow {
+            id,
+            app: "app".into(),
+            summary: format!("n{id}"),
+            body: String::new(),
+            urgency: Urgency::Normal,
+            source: Source::App,
+            project: None,
+            desktop_entry: None,
+            icon: None,
+            created_at,
+            read: false,
+        }
+    }
+
+    #[test]
+    fn history_is_capped_newest_first() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        for id in 1..=5 {
+            put(&conn, &row(id, id as i64 * 10), 3).unwrap();
+        }
+        let ids: Vec<u32> = recent(&conn, 10).unwrap().iter().map(|r| r.id).collect();
+        assert_eq!(ids, [5, 4, 3]);
+        assert_eq!(max_id(&conn).unwrap(), 5);
+        assert_eq!(unread(&conn).unwrap(), 3);
+        assert_eq!(mark_read(&conn, Some(4)).unwrap(), 1);
+        assert_eq!(unread(&conn).unwrap(), 2);
+        assert_eq!(mark_read(&conn, None).unwrap(), 2);
+        assert_eq!(unread(&conn).unwrap(), 0);
+    }
+
+    #[test]
+    fn replacing_keeps_the_id() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        put(&conn, &row(1, 10), 10).unwrap();
+        let mut replaced = row(1, 20);
+        replaced.summary = "again".into();
+        put(&conn, &replaced, 10).unwrap();
+        let rows = recent(&conn, 10).unwrap();
+        assert_eq!(rows, [replaced]);
+    }
+
+    #[test]
+    fn focus_set() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        set_focus(&conn, "2", true).unwrap();
+        set_focus(&conn, "2", true).unwrap();
+        set_focus(&conn, "1", true).unwrap();
+        set_focus(&conn, "1", false).unwrap();
+        assert_eq!(focus(&conn).unwrap(), ["2"]);
+    }
+}

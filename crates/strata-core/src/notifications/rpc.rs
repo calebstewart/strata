@@ -1,0 +1,121 @@
+//! The `notifications.*` methods.
+
+use std::sync::Arc;
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+use strata_ipc::RpcError;
+
+use super::Notifications;
+use crate::rpc::Registry;
+
+/// A project by id, or by workspace, name or path.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ProjectKey {
+    Id(i64),
+    Name(String),
+}
+
+impl ProjectKey {
+    fn into_string(self) -> String {
+        match self {
+            Self::Id(id) => id.to_string(),
+            Self::Name(name) => name,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdParams {
+    id: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InvokeParams {
+    id: u32,
+    action: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplyParams {
+    id: u32,
+    text: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct MarkReadParams {
+    /// One notification; all of them when absent.
+    id: Option<u32>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct FocusParams {
+    /// Defaults to the focused project.
+    project: Option<ProjectKey>,
+    /// Defaults to toggling.
+    enabled: Option<bool>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct ListParams {
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoParams {}
+
+pub fn register(registry: &mut Registry, service: Arc<Notifications>) {
+    let s = service.clone();
+    registry.register("notifications.dismiss", move |p: IdParams| {
+        let s = s.clone();
+        async move { s.dismiss(p.id).map(|()| Value::Null) }
+    });
+
+    let s = service.clone();
+    registry.register("notifications.invoke", move |p: InvokeParams| {
+        let s = s.clone();
+        async move { s.invoke(p.id, &p.action).map(|()| Value::Null) }
+    });
+
+    let s = service.clone();
+    registry.register("notifications.reply", move |p: ReplyParams| {
+        let s = s.clone();
+        async move { s.reply(p.id, &p.text).map(|()| Value::Null) }
+    });
+
+    let s = service.clone();
+    registry.register("notifications.markRead", move |p: MarkReadParams| {
+        let s = s.clone();
+        async move { s.mark_read(p.id).map(|n| json!({ "changed": n })) }
+    });
+
+    let s = service.clone();
+    registry.register("notifications.focus", move |p: FocusParams| {
+        let s = s.clone();
+        async move {
+            let key = p.project.map(ProjectKey::into_string);
+            let (project, enabled) = s.set_focus(key.as_deref(), p.enabled)?;
+            Ok::<_, RpcError>(json!({ "project": project, "enabled": enabled }))
+        }
+    });
+
+    let s = service.clone();
+    registry.register("notifications.list", move |p: ListParams| {
+        let s = s.clone();
+        async move { s.list(p.limit.unwrap_or(super::HISTORY_KEEP)) }
+    });
+
+    let s = service;
+    registry.register("notifications.clear", move |_: NoParams| {
+        let s = s.clone();
+        async move { s.clear().map(|n| json!({ "removed": n })) }
+    });
+}

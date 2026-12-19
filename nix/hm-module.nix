@@ -9,6 +9,7 @@
 #   hm/spaces.nix    the comms and research spaces (declares its own options)
 #   hm/lock.nix      the lock screen and its daemon, and the Hyprland setting
 #                    they need
+#   hm/notifications.nix  the focus-mode binding
 #   hm/palette.nix   the palette key binding
 #   hm/agents.nix    the hooks agent CLIs (Claude Code) report through
 #                    (declares its own options)
@@ -30,6 +31,7 @@
     ./hm/hyprland.nix
     ./hm/spaces.nix
     ./hm/lock.nix
+    ./hm/notifications.nix
     ./hm/palette.nix
     ./hm/agents.nix
   ];

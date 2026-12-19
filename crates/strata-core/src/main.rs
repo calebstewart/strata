@@ -12,6 +12,8 @@
 //!   publishes them with `StateHub::set`.
 //! - `hypr`: Hyprland's sockets. `project` consumes its events.
 //! - `project`: projects, their workspaces and terminals.
+//! - `notifications`: the D-Bus notification server, the attention router
+//!   (toasts, focus mode, history) that agents will also go through.
 //! - `palette`: palette ranking, frecency and app launching.
 //! - `agents`: coding agents (Claude Code), fed by their hooks.
 //!
@@ -20,6 +22,7 @@
 mod agents;
 mod config;
 mod hypr;
+mod notifications;
 mod palette;
 mod project;
 mod rpc;
@@ -124,6 +127,7 @@ async fn run(config: Config) -> Result<(), String> {
     let (signals_tx, signals_rx) = mpsc::channel(256);
     tokio::spawn(hypr::events::run(hypr.locator().clone(), signals_tx));
 
+    let notifications = notifications::Notifications::new(store.clone(), hub.clone())?;
     let palette = palette::Palette::new(
         store.clone(),
         config.terminal.clone(),
@@ -151,14 +155,21 @@ async fn run(config: Config) -> Result<(), String> {
 
     let mut registry = Registry::new();
     register_core(&mut registry, hub.clone());
-    project::rpc::register(&mut registry, projects);
+    project::rpc::register(&mut registry, projects.clone());
     palette::register(&mut registry, palette);
+    notifications::rpc::register(&mut registry, notifications.clone());
     agents::rpc::register(&mut registry, agents);
 
     let listener = rpc::server::bind(&socket)
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
     let _guard = rpc::server::SocketGuard(socket.clone());
     tracing::info!("listening on {}", socket.display());
+
+    // Only after the socket is ours: a second strata-core that is about to
+    // fail on it must not take the notification name first.
+    tokio::spawn(notifications::logind::watch(notifications.clone()));
+    tokio::spawn(notifications.clone().follow_projects());
+    tokio::spawn(start_notification_server(notifications, projects));
 
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|e| format!("cannot handle SIGTERM: {e}"))?;
@@ -168,6 +179,30 @@ async fn run(config: Config) -> Result<(), String> {
         _ = tokio::signal::ctrl_c() => tracing::info!("SIGINT, exiting"),
     }
     Ok(())
+}
+
+/// Serves `org.freedesktop.Notifications` on the session bus, if no other
+/// notification daemon has it (see notifications::dbus).
+async fn start_notification_server(
+    router: Arc<notifications::Notifications>,
+    projects: Arc<project::ProjectService>,
+) {
+    let builder = match zbus::connection::Builder::session() {
+        Ok(builder) => builder,
+        Err(err) => {
+            tracing::warn!("notifications: no session bus ({err})");
+            router.set_server(notifications::ServerStatus::Unavailable);
+            return;
+        }
+    };
+    let resolver: notifications::dbus::Resolver = Arc::new(move |pid| {
+        let projects = projects.clone();
+        Box::pin(async move {
+            let windows = projects.windows().await.ok()?;
+            notifications::dbus::project_for(&windows, &notifications::dbus::ancestry(pid))
+        })
+    });
+    notifications::dbus::start(builder, router, Some(resolver)).await;
 }
 
 /// Methods that belong to the daemon itself rather than a feature.

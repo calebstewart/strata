@@ -64,6 +64,7 @@ Column {
                         color: root.dotColour(modelData.state)
                     }
                     Text {
+                        textFormat: Text.PlainText
                         anchors.verticalCenter: parent.verticalCenter
                         color: Theme.foreground
                         font.pixelSize: 13 * Theme.scale

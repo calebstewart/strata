@@ -34,7 +34,7 @@ Response (daemon → client), exactly one of `result` and `error`:
 {"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": "no project foo"}}
 ```
 
-Notification (daemon → client, only on a subscribed connection): `{"jsonrpc": "2.0", "method": "state.update", "params": {...}}`. No `id`.
+Notification (daemon → client, only on a subscribed connection): `{"jsonrpc": "2.0", "method": "state.update", "params": {...}}`. No `id`. Besides the state stream, a subscribed connection also receives [events](#events).
 
 ### Errors
 
@@ -108,6 +108,17 @@ No params. Returns every mapped Hyprland window:
 
 Params: `{"address": "0x..."}`. Focuses the window. If it belongs to a closed project, the project is opened first. Returns `null`.
 
+### Notifications
+
+How notifications are routed (toast or history), and what "open" and "unread" mean, is under the [`notifications` part](#parts). Ids are the ones the D-Bus server hands out.
+
+- **`notifications.dismiss`** `{"id": int}`: the user dismissed it. Hides its toast, marks it read, and closes it (the sender gets `NotificationClosed`, reason 2). Returns `null`; -32001 for an id that is neither open nor in the history.
+- **`notifications.invoke`** `{"id": int, "action": string}`: the user picked an action (`"default"` for a click on the notification). The sender gets `ActionInvoked`; the notification is marked read and closed, unless it is resident. -32001 if it is no longer open, -32602 for an action it does not offer.
+- **`notifications.reply`** `{"id": int, "text": string}`: an inline reply (the sender gets `NotificationReplied`), then as `dismiss`. -32602 if the notification takes no reply.
+- **`notifications.markRead`** `{"id"?: int}`: marks one, or every, notification read (the overlay calls it with `{}` when it shows the history). Returns `{"changed": int}`.
+- **`notifications.focus`** `{"project"?: <key>, "enabled"?: bool}`: turns focus mode on or off for a project (a key as for `project.open`; default the focused project), or toggles it when `enabled` is absent. Returns `{"project": "<id>", "enabled": bool}`. -32001 when there is no such project, or no key and the focused workspace is not a project's.
+- **`notifications.list`** `{"limit"?: int}`: history entries (as in the part), newest first; the part only carries the newest 50, the database keeps 500.
+- **`notifications.clear`**: deletes the history and closes every open notification. Returns `{"removed": int}`.
 ### `palette.rank`
 
 Params: `{"query": "gc", "items": [Item], "limit": 50}`; `query` and `limit` are optional (default 50, at most 200). An `Item` is `{"kind": "app", "key": "org.mozilla.firefox", "label": "Firefox", "extra": "Web Browser"}`; `extra` is optional secondary text that may match too, at half weight.
@@ -197,6 +208,52 @@ After `state.subscribe`, the daemon sends:
 
 **`projects`**: `[Project]`, as `project.list` returns it.
 
+**`notifications`**: notification history, unread count and focus mode.
+
+```json
+{
+  "unread": 2,
+  "focus": ["1"],
+  "history": [
+    {
+      "id": 12, "app": "Signal", "summary": "Ann", "body": "lunch?",
+      "urgency": "normal", "source": "app", "project": null, "projectName": null, "desktopEntry": "signal",
+      "time": 1797000000000, "read": false,
+      "open": true, "actions": [{"key": "default", "label": "Open"}]
+    }
+  ],
+  "locked": false,
+  "server": "owned"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `unread` | Notifications not yet seen: the status line's cyan segment shows while it is above 0. |
+| `focus` | Ids (as strings) of the projects in focus mode. |
+| `history` | The newest 50, newest first. `urgency` is `low`, `normal` or `critical`; `source` is `app` (D-Bus), `agent` or `system`; `project` is a project id as a string, or `null`, and `projectName` its display name; `time` is unix milliseconds. |
+| `history[].open` | The sender still listens: its `actions` can be invoked (`notifications.invoke`). Closed notifications have no actions. |
+| `locked` | The session is locked (logind's `LockedHint`): no toasts. |
+| `server` | The D-Bus side: `owned` (strata-core is `org.freedesktop.Notifications`), `taken` (another notification daemon has the name, and strata-core left it alone), `unavailable` (no session bus) or `starting`. History, focus mode and agent attention work in every case. |
+
+The attention router decides what interrupts:
+
+| Notification | Result |
+|---|---|
+| Screen locked | History only (unread, except low urgency) |
+| Low urgency | History only, read |
+| Critical | Toast until dismissed |
+| Normal, focused project in focus mode | History only, unread |
+| Normal | Toast for 4 s (or the sender's `expire_timeout`; 0 is sticky), then unread |
+| Agent, focus mode, another (or no) project | History only, unread |
+| Agent otherwise | As its urgency says |
+
+A toast expiring only hides the toast: the notification stays *open* (its actions work from the history) until it is dismissed, an action or reply is sent, its sender closes it, the history is cleared, or more than 64 are open (the oldest closes, reason 1). Transient notifications (the `transient` hint) are never stored: they are toasts or nothing.
+
+Text is plain text, never markup (UIs must render it as such), and bounded: `app` is cut to 256 bytes, `summary` to 1 KiB, `body` to 16 KiB, action keys and labels (at most 16 actions), the desktop entry, icon and reply placeholder to 512 bytes each.
+
+A D-Bus notification's `project` is that of the window its sender runs in: the sender's PID, or one of its ancestors, is a window's PID on a project's workspace (`notify-send` in a project terminal, a build tool, an editor). Others belong to no project. The focused project at arrival is not used: a chat message arriving while you work is not about your work.
+
 **`agents`**: `[Agent]`, coding agents known from their hooks ([agents.md](agents.md)), oldest first. Always present (`[]` with no agents) while the daemon runs.
 
 ```json
@@ -233,7 +290,14 @@ After `state.subscribe`, the daemon sends:
 | `pid` | The agent's process, if known. |
 | `ended` | The process died mid-turn (`state` is `failed`); the entry disappears after 10 minutes. |
 
-Later features add parts here (notifications, ...).
+Later features add parts here.
+
+### Events
+
+One-off messages to every subscribed connection, whatever its part filter, as JSON-RPC notifications named after the event. They are not stored: a client that subscribes later never sees earlier ones.
+
+- **`notifications.toast`** `{"id", "app", "summary", "body", "urgency", "source", "project", "projectName", "desktopEntry", "actions": [{"key", "label"}], "reply": {"placeholder", "label"} | null, "timeoutMs": int | null}`: show a toast (or update the one with this id in place). `timeoutMs` is informational (`null`: sticky); the daemon sends `notifications.closed` when it expires. `reply` is set when the sender offers an inline reply.
+- **`notifications.closed`** `{"id"}`: remove the toast (expired, dismissed, invoked, withdrawn by its sender, or the screen locked).
 
 ## QML
 
@@ -283,5 +347,6 @@ Calls (open a project from a click) go over the same socket with another `id`, o
 
 - **Methods:** give the feature a `register(&mut rpc::Registry, ...)` function and call it from `main.rs`. `Registry::register` takes a closure from a `Deserialize` params struct to a `Serialize` result; absent params deserialize from `{}`. Use `#[serde(deny_unknown_fields)]` on params, and `RpcError` (with a code from the table above) for failures.
 - **State:** pick a new part name, publish it with `StateHub::set(part, value)` whenever it changes (unchanged values are not re-sent), and document its shape under [Parts](#parts).
+- **Events:** for moments rather than state (a toast), `StateHub::emit(method, params)` sends a notification to every subscriber. Document it under [Events](#events), and keep anything a late subscriber needs in a part as well.
 - **Tables:** add `crates/strata-core/src/store/migrations/NNNN_<name>.sql` with the next free number and one line in `store::MIGRATIONS`. Never edit a migration that has shipped.
 - Document every new method and part here in the same change.
