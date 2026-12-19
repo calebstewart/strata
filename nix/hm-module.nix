@@ -17,6 +17,7 @@
 #                    projects, the session (declares its own option)
 #   hm/idle.nix      the idle chain through hypridle (declares its own
 #                    options)
+#   hm/alacritty.nix  Alacritty's colours from the palette
 #
 # A feature that needs a key binding contributes it through
 # `programs.strata.binds.<name>`, not by writing Hyprland's `bind` itself.
@@ -40,5 +41,6 @@
     ./hm/agents.nix
     ./hm/keymap.nix
     ./hm/idle.nix
+    ./hm/alacritty.nix
   ];
 }
