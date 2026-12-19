@@ -454,6 +454,10 @@ PanelWindow {
             move(-1);
         } else if (mods || !row) {
             return false;
+        } else if (event.isAutoRepeat) {
+            // A held `y` must not allow, one after another, the requests
+            // that take the answered one's place before they are read.
+            return true;
         } else if (key === Qt.Key_Return || key === Qt.Key_Enter) {
             openSession(row);
         } else if (key === Qt.Key_P) {
