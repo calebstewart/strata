@@ -457,8 +457,6 @@ fn unsafe_char(c: char) -> bool {
     c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
-/// One field of someone else's text on one line: each unsafe character
-/// (newlines too) becomes a space.
 /// `strata agent spend`: the total, then by project, then by agent.
 fn spend_lines(reply: &Value) -> String {
     let usd = |v: &Value| format!("${:.2}", v["costUsd"].as_f64().unwrap_or(0.0));
@@ -496,6 +494,8 @@ fn spend_lines(reply: &Value) -> String {
     lines.join("\n")
 }
 
+/// One field of someone else's text on one line: each unsafe character
+/// (newlines too) becomes a space.
 fn clean(text: &str) -> String {
     text.chars()
         .map(|c| if unsafe_char(c) { ' ' } else { c })
