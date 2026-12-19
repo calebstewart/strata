@@ -1,0 +1,45 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="size" content="1200x620"><link rel="stylesheet" href="mock.css"></head><body><div class="canvas">
+<div class="tag">Inbox · Alt+A</div><div class="cols"><div>
+        <div class="inbox" role="img" aria-label="Mock of the agent inbox, Alt+A">
+          <div class="inbox-head"><b>Agents</b><span class="cnt">5 · 2 need you</span><span class="keys">Alt+A</span></div>
+          <div class="grp need">Needs you</div>
+          <div class="row sel">
+            <span class="pd" style="background:#89b4fa"></span>
+            <span class="nm"><b>flaky-test</b><span>strata</span></span><span class="when">40s</span>
+            <span class="detail cmd">Bash: for i in $(seq 20); do cargo test -p strata-core; done</span>
+            <span class="rk"><kbd>y</kbd> allow <kbd>a</kbd> always <kbd>n</kbd> deny <kbd>↵</kbd> open</span>
+          </div>
+          <div class="row">
+            <span class="pd" style="background:#89b4fa"></span>
+            <span class="nm"><b>docs-pass</b><span>strata</span></span><span class="when">3m</span>
+            <span class="detail">Question: Should the lock screen section go before or after toasts?</span>
+          </div>
+          <div class="grp">Running</div>
+          <div class="row">
+            <span class="pd" style="background:#f9e2af"></span>
+            <span class="nm"><b>tile-cache</b><span>dotfiles</span></span><span class="when st-run">● 6m</span>
+            <span class="detail">Edit home/terminal.nix</span>
+          </div>
+          <div class="grp">Done · review</div>
+          <div class="row">
+            <span class="pd" style="background:#89b4fa"></span>
+            <span class="nm"><b>lock-footer</b><span>strata</span></span><span class="when st-done">✓ 12m</span>
+            <span class="detail">+48 −11 in 3 files</span>
+            <span class="rk"><kbd>d</kbd> diff <kbd>m</kbd> merge <kbd>r</kbd> rebase <kbd>x</kbd> discard <kbd>z</kbd> dismiss</span>
+          </div>
+          <div class="grp">Failed</div>
+          <div class="row">
+            <span class="pd" style="background:#a6e3a1"></span>
+            <span class="nm"><b>bump-deps</b><span>notes</span></span><span class="when st-fail">✕ 1h</span>
+            <span class="detail err">error: failed to select a version for `tokio` (last 50 lines ›)</span>
+          </div>
+          <div class="inbox-foot">↑↓ move · ↵ open conversation · p go to project · Esc close</div>
+        </div>
+</div><ul class="notes">
+<li>One list across every project, grouped: needs you, running, done (awaiting review), failed, idle. Each row has its project's colour dot.</li>
+<li>Keyboard first: <code>y</code> / <code>a</code> / <code>n</code> answer the selected request; <code>↵</code> opens its project's agent window on that session; <code>p</code> goes to the project.</li>
+<li>Done rows carry the diff stat and, when selected, the review keys: <code>d</code> diff, <code>m</code> merge, <code>r</code> rebase onto main, <code>x</code> discard, <code>z</code> dismiss (leave the branch and carry on in the conversation).</li>
+<li>Failed rows show the error line; expand for the last 50 lines of output.</li>
+<li>A glass panel over the desktop, like the overlay and palette. It takes the keyboard only while open.</li>
+</ul></div>
+</div></body></html>

@@ -1,6 +1,6 @@
 # Strata: design
 
-Draft v1, 18 Dec 2026; describes the shell as built at the end of phase 2. The interactive phase 1 version with UI mockups is [`design.html`](design.html) (it predates phase 2; the phase 2 mockups are in [`mockups/phase2/`](mockups/phase2/)).
+Draft v1, 18 Dec 2026; describes the shell as built at the end of phase 2. The interactive phase 1 version with UI mockups is [`design.html`](design.html) (it predates phase 2; the phase 2 mockups are in [`mockups/phase2/`](mockups/phase2/), and the planned phase 3 ones in [`mockups/phase3/`](mockups/phase3/)).
 
 ## Goal
 
@@ -30,7 +30,7 @@ A from-scratch Hyprland desktop environment for someone who uses two apps, a ter
 - **Status line (3px, colour only).** Each open project has a slot in its own colour (see "Project colours are assigned in order" below), bright for the current project and dimmed for the rest; cyan (`base0C`) means unread notifications, a pulsing mauve (`base0E`) means an agent needs you, and grey shows battery. Resting the pointer on the line slides its labels down (as in the overlay's tab strip) until the pointer leaves them; clicking a project's label switches to it.
 - **Hold Alt: overlay.** A shade pulls down from the status line on the focused monitor (up to 60% of the screen height). The status line becomes a tab strip, with a label under each segment. The shade shows the clock, system status (battery, network, volume, brightness), agent states and notification history. The "spend this week" tile shows `--` until phase 3.
 - **Alt+Space: palette.** Searches projects, terminal windows, tabs, agents and actions together, and replaces rofi.
-- **Alt+A: agent inbox.** Shows pending permission requests (allow, always allow, deny, jump to terminal), plus running, finished and idle agents.
+- **Alt+A: agent inbox (phase 3).** Shows pending permission requests (allow, always allow, deny), plus running, finished, failed and idle agents, across every project. Each project also gets an agent window for talking to its hosted agents; see "Phase 3" below.
 - **Borders.** 1px separators between windows and a 1px accent outline on the focused one. No gaps.
 
 ## Data model: the project
@@ -60,7 +60,7 @@ spawn → running ⇄ needs permission
 - State comes from Claude Code hooks posting to the core socket, not from reading terminal output.
 - Only *needs permission* and *waiting for input* make the status line pulse.
 - Failed agents keep their worktree and show in the inbox with their last 50 lines of output.
-- Answering permission prompts from the inbox goes back through the hook's response.
+- Agents in terminals are read-only: strata never answers their prompts. Hosted agents (phase 3) take their answers from the agent window, the inbox or a toast, through the sidecar.
 
 ## Notifications and attention
 
@@ -158,9 +158,45 @@ Decisions made in phase 2:
 - **The `zones` layout** is a separate deliverable after phase 2.
 - **The mockups are design mockups.** Real screenshots from the Framework 13 will replace them once taken.
 
+### Phase 3: strata-hosted agents (planned)
+
+Today Claude Code runs in your terminals, and strata only watches it through hooks. In phase 3 strata starts agents itself, through the Agent SDK, each in its own git worktree. You talk to them in a per-project agent window, answer their permission prompts inline, from an inbox or from a toast, review their diffs, hand a session to a terminal, and see real spend. Agents you start in a terminal keep working as they do today: watched through hooks, read-only. The mockups are in [`mockups/phase3/`](mockups/phase3/).
+
+![How the pieces fit](mockups/phase3/architecture.png)
+
+| # | Deliverable | Done when |
+|---|---|---|
+| 1 | Sidecar skeleton | One sidecar process, packaged by Nix and run as a user unit under `strata.target`, runs every hosted agent. It talks to `strata-core` over the existing socket (`agent.host.*`: spawn, prompt, interrupt, stop). Hosted agents show in the `agents` part through the same state machine, as a second source beside hooks |
+| 2 | Worktrees | Spawning creates `<repo>-wt/<name>` on a new branch from the project. Failed and finished agents keep theirs; discarding removes it |
+| 3 | Permissions | The SDK's permission callback becomes a pending request in `strata-core`: allow, always allow (per tool and project), deny, or deny with a reason. Requests are stored, so a restart doesn't lose them |
+| 4 | Message stream | The sidecar passes each agent's messages through `strata-core`: prompts, replies, tool calls and their (cut short) results, permission requests and questions. A client catches up on an agent's history, then follows it live. History comes from the session's transcript, so it survives restarts |
+| 5 | Agent window | One window per project, tiled on its workspace and toggled with a key. Tabs switch between the project's sessions; the selected one shows its conversation, with tool calls folded and requests answered inline. A reply box sends follow-up prompts; Esc interrupts |
+| 6 | Inbox (`Alt+A`) | One glass panel across every project: needs you, running, done, failed (with the last 50 lines of output), idle. Keyboard driven; Enter opens an agent's session in its project's agent window |
+| 7 | Spawning | A palette action, "New agent in &lt;project&gt;", with a prompt field, and `strata agent spawn` on the CLI. The new session opens in the agent window |
+| 8 | Diff review | An agent's diff against its base, by file and hunk, with merge, rebase onto main, discard and dismiss |
+| 9 | Hand-off | A terminal opens in the worktree with `claude --resume <session>`; the hosted agent stops and the hook-watched one takes over |
+| 10 | Spend | Per-turn cost and tokens for hosted agents from the SDK's results; for terminal agents, a transcript reader and a per-model price table. The "spend this week" tile shows real numbers |
+| 11 | Attention and docs | Router rules for hosted agents: a toast with Allow and Deny on a permission request, and one that opens the conversation on a question. `docs/agents.md` and this file describe it as built |
+
+Decisions made while scoping phase 3:
+
+- **Authentication: the local Claude Code login.** The sidecar uses the credentials Claude Code already has on the machine, as editor integrations such as claude-code.nvim do; strata adds no login of its own. On a subscription, the cost the SDK reports is an estimate of usage, not a bill, and the spend tile says so.
+- **Sidecar language: whichever SDK packages more simply in Nix** (TypeScript or Python), decided while building deliverable 1.
+- **One agent window per project.** A normal window, tiled on the project's workspace and hidden with it, opened and closed with a key (proposed `Mod+Shift+A`). Closing it never stops an agent, so agents can work in the background. It switches between the project's sessions with tabs, instead of opening a window per session.
+- **Permission prompts can be answered in three places:** inline in the agent window, in the inbox, and with Allow / Deny on the agent's toast. "Always allow" is offered only in the inbox and the agent window, where you can see what it covers. Permission toasts don't time out, and several requests from one agent fold into one toast.
+- **strata reviews finished branches itself:** it shows the diff and does merge, rebase onto main or discard. A fourth action, dismiss, closes the review and leaves the branch and worktree alone, so you can tell the agent what to do in its conversation.
+- **Nothing is allowed automatically by default.** "Always allow" is scoped to one tool in one project, and can be seen and revoked.
+
+Risks specific to phase 3:
+
+- **Double counting.** A hosted session must ignore hook events, or the state machine sees every turn twice.
+- **Transcript format drift.** Spend for terminal agents reads Claude Code's transcripts, whose format can change; the reader tolerates unknown entries and is tested against recorded transcripts.
+- **The keyboard.** Every strata surface so far avoids it (toasts take it only while you type a reply). The agent window has to take it while you type, and never steal it when a message arrives.
+- **Restarts.** The sidecar or the daemon restarting mid-turn must not lose pending permission requests or leave orphaned agents.
+
 ### Later phases
 
-- **Phase 3: strata-hosted agents.** Strata runs Claude Code itself through the Agent SDK (a sidecar talking to `strata-core`), instead of watching agents in terminals. Worktree spawning, the inbox with approve/deny, diff review, and handing a session to a terminal with `claude --resume`. It also brings **agent spend**: a transcript reader and a per-model price table in `strata-core`, so the overlay's "spend this week" tile shows real numbers instead of `--`. Before starting: confirm whether hosted agents may use a Claude subscription or need API-key billing.
+- **Phase 3: strata-hosted agents.** Planned above.
 - **Phase 4:** Chromium extension, project tab groups, and moving tabs from research to projects.
 - **Phase 5:** desktop MCP and CDP access for agents, including research agents.
 
