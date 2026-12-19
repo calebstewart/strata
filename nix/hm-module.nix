@@ -9,6 +9,7 @@
 #   hm/spaces.nix    the comms and research spaces (declares its own options)
 #   hm/lock.nix      the lock screen and its daemon, and the Hyprland setting
 #                    they need
+#   hm/palette.nix   the palette key binding
 #
 # A feature that needs a key binding contributes it through
 # `programs.strata.binds.<name>`, not by writing Hyprland's `bind` itself.
@@ -27,5 +28,6 @@
     ./hm/hyprland.nix
     ./hm/spaces.nix
     ./hm/lock.nix
+    ./hm/palette.nix
   ];
 }

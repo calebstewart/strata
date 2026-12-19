@@ -49,6 +49,14 @@ let
   isLua = configType == "lua";
   hyprFile = if isLua then "hyprland.lua" else "hyprland.conf";
 
+  # The palette binding as an extended regex per format. It runs a store path,
+  # so it cannot be one of the fixed strings below.
+  paletteBind =
+    if isLua then
+      ''hl\.bind\("ALT \+ Space", \(hl\.dsp\.exec_cmd\(".*/bin/quickshell ipc ''
+    else
+      "^bind=ALT, Space, exec, .*/bin/quickshell ipc ";
+
   # The same settings in each format's own spelling, so a border key written in
   # the other format's shape (nested `col` vs `col.active_border`) fails here.
   expected =
@@ -172,6 +180,14 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "lock.command does not run strata-lockd lock"; exit 1; }
   grep -qF -- "--config $lock" ${lockCommand} \
     || { echo "lock.command locks a different config"; exit 1; }
+
+  # The palette bind toggles the instance strata-shell.service runs:
+  # quickshell finds an instance by its config path, so any other path would
+  # silently do nothing.
+  grep -qE -- ${pkgs.lib.escapeShellArg paletteBind} "$hypr" \
+    || { echo "no palette bind on ALT+Space"; exit 1; }
+  grep -qF -- "ipc -p $shell call palette toggle" "$hypr" \
+    || { echo "the palette bind does not target the running shell config"; exit 1; }
 
   echo "--- $hypr"
   cat "$hypr"
