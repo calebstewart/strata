@@ -4,7 +4,16 @@ A tiling desktop environment for Hyprland, built around three things: **terminal
 
 Strata organizes everything into **projects**. A project is a git repo together with its terminals, browser tabs and coding agents. There's no permanent bar. Status is shown by a 3px colour-only line, with full detail when you hold Alt. Agents are managed the way windows are: they have states, they ask for your attention when blocked, and they can be approved, reviewed, merged or discarded.
 
-> Status: early phase 1. The flake, home-manager module, daemon (projects + Hyprland bridge) and CLI work; the UI is a placeholder.
+> Status: phase 1 (the daily-driver basics) and phase 2 (making the UI match the design) are done. The flake, home-manager module, daemon (projects, Hyprland bridge, notifications, agent states) and CLI work, and the shell has the status line, overlay, palette, toasts and lock screen. Phase 3 (agents that strata runs itself, with approvals and spend) is next; see [`docs/design.md`](docs/design.md).
+
+## Look and feel
+
+One design system drives the shell, the lock screen, Hyprland's blur and Alacritty. It comes from the base16 palette (`programs.strata.palette`) and a shared set of type, spacing, radius and motion tokens (`nix/theme.nix`).
+
+- **Fonts.** `programs.strata.fonts.sans` and `fonts.mono` (each a `family` and a `package`) set the UI and monospace fonts. They default to Inter and JetBrains Mono, installed with the home configuration (a `package` of `null` installs nothing).
+- **Glass and motion.** The overlay, palette and toasts are translucent panels with a shadow, blurred by Hyprland layer rules. They fade or slide in and out with shared durations.
+- **Alacritty.** The palette's colours and the mono font are written to `programs.alacritty.settings` as defaults when `programs.strata.enable` is true. They only take effect when `programs.alacritty.enable` is true, because strata does not enable Alacritty itself. Your own `colors.*` or `font.*` settings win.
+- **Project colours.** Each open project gets the next free colour from hues no signal uses (blue, peach, green, flamingo, lavender, then paler and deeper variants of them), kept across restarts. The colour is freed when the project closes, and a reopened project takes the lowest free one. Cyan (unread), mauve (an agent needs you) and the battery colours are never used for projects.
 
 ## Target
 
@@ -39,7 +48,17 @@ The module installs `strata-core` (daemon) and `strata` (CLI), runs them and the
 
 To try strata beside another shell, set `programs.strata.systemd.autostart = false` and start it by hand with `systemctl --user start strata.target`.
 
+### Overlay
+
+Hold `Mod` (the `overlay` bind) and a shade pulls down from the status line, on the focused monitor only. The status line's segments become tabs with labels under them: project names (the active one in full, the others shortened, all of them on hover), the battery level, and what the unread and agent segments mean. Below sit the clock, system status (battery, network, volume, brightness), agent chips and the notification history, newest first. Clicking a history entry opens it, and the close mark dismisses it, which removes it from the history. Closing the overlay marks the notifications read. The "spend this week" tile shows `--` until phase 3.
+
+### Toasts
+
+Notifications appear as rounded glass cards over the focused window and never push the layout. Each has an icon (the notification's image, the app's icon, or a tinted glyph), a one-line body and a hint line. Agent toasts have a mauve border and critical toasts a red one, and critical toasts stay until dismissed. Hovering pauses the timeout. At most three show at once, with "+N more" under them. Bodies may use a small safe subset of markup (`<b>`, `<i>`, `<u>` and `http`, `https` or `mailto` links), sanitised by `strata-core`. A mailto link keeps only the address, not its query.
+
 ### Lock screen
+
+The lock screen is laid out as in the mockup: a big thin clock and date top left, the password field below it on the left, and count pills (agents, unread; counts only, never content) with battery and network in the footer. The background is a gradient made from the palette. There is no screen capture, because that would put what was on screen into the lock process.
 
 The lock screen is a separate Quickshell instance (`strata-lock.service`), driven by `strata-lockd.service`, which locks it on logind's `Lock` signal (so `loginctl lock-session` and hypridle work) and holds a sleep delay inhibitor so the machine never suspends unlocked. It unlocks only after PAM authentication; a crash leaves the session locked, and the restarted instance takes the lock back (the module sets Hyprland's `misc:allow_session_lock_restore`).
 
@@ -63,7 +82,7 @@ strata ships a complete keymap built around projects and the scrolling layout, s
 | Key | Bind | Does |
 |---|---|---|
 | `Mod+Space` | `palette` | Palette: projects, windows, apps, system actions |
-| hold `Mod` | `overlay` | Status overlay |
+| hold `Mod` | `overlay` | Status overlay (a shade with tabs) |
 | `Mod+C` / `Mod+R` | `comms` / `research` | Toggle the comms / research space; `Esc` closes it |
 | `Mod+F` | `focus-mode` | Focus mode for the current project |
 | `Mod+H` / `Mod+L` | `focus-left` / `focus-right` | Focus the column to the left / right |
@@ -86,7 +105,7 @@ There are no numbered workspaces: each project is its own workspace, reached thr
 
 ## Palette
 
-`Alt+Space` (with `modifier = "ALT"`; the `palette` bind, `programs.strata.binds.palette`) opens one search over projects, windows, desktop apps and system actions, and replaces rofi. It runs `quickshell ipc ... call palette toggle`, so it is an ordinary Hyprland bind. Results are ranked by fuzzy match and frecency (what you pick often and recently floats up). Apps start in their own systemd scope, not strata's. Typing an absolute path (`/...` or `~/...`) offers to open it as a project. Reboot, power off and log out ask for a second Enter; lock and suspend run at once. Escape, a click outside, or losing keyboard focus closes it.
+`Alt+Space` (with `modifier = "ALT"`; the `palette` bind, `programs.strata.binds.palette`) opens, on the focused monitor, one search over projects, windows, desktop apps and system actions, and replaces rofi. It runs `quickshell ipc ... call palette toggle`, so it is an ordinary Hyprland bind. Results are ranked by fuzzy match and frecency (what you pick often and recently floats up). Apps start in their own systemd scope, not strata's. Typing an absolute path (`/...` or `~/...`) offers to open it as a project. Reboot, power off and log out ask for a second Enter; lock and suspend run at once. Suspend runs `programs.strata.idle.suspendCommand`, the same command as the idle chain. Escape, a click outside, or losing keyboard focus closes it.
 
 ## Comms and research spaces
 
@@ -125,4 +144,5 @@ nix flake check      # packages (with cargo tests), home-manager evaluation (lua
 - [`docs/design.md`](docs/design.md): the written design (principles, model, architecture, decisions, phases, risks)
 - [`docs/protocol.md`](docs/protocol.md): the strata-core socket protocol (JSON-RPC methods, state stream), for the UI, the CLI and hooks
 - [`docs/agents.md`](docs/agents.md): agent states, the Claude Code hook mapping, and the adapter interface
-- [`docs/design.html`](docs/design.html): the interactive design review, including clickable UI mockups. Open it in a browser.
+- [`docs/design.html`](docs/design.html): the interactive design review, including clickable UI mockups. Open it in a browser. It is the phase 1 mockup and predates phase 2.
+- [`docs/mockups/phase2/`](docs/mockups/phase2/): the phase 2 design mockups (HTML sources and rendered PNGs)

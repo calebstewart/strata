@@ -1,6 +1,6 @@
 # Strata: design
 
-Draft v1, 18 Dec 2026. The interactive version with UI mockups is [`design.html`](design.html).
+Draft v1, 18 Dec 2026; describes the shell as built at the end of phase 2. The interactive phase 1 version with UI mockups is [`design.html`](design.html) (it predates phase 2; the phase 2 mockups are in [`mockups/phase2/`](mockups/phase2/)).
 
 ## Goal
 
@@ -28,7 +28,7 @@ A from-scratch Hyprland desktop environment for someone who uses two apps, a ter
 ## On-screen UI
 
 - **Status line (3px, colour only).** Each open project has a slot in its own colour (see "Project colours are assigned in order" below), bright for the current project and dimmed for the rest; cyan (`base0C`) means unread notifications, a pulsing mauve (`base0E`) means an agent needs you, and grey shows battery.
-- **Hold Alt: overlay.** Clock, project list, system status (battery, network, volume, brightness), agent states, agent spend and notification history.
+- **Hold Alt: overlay.** A shade pulls down from the status line on the focused monitor (up to 60% of the screen height). The status line becomes a tab strip, with a label under each segment. The shade shows the clock, system status (battery, network, volume, brightness), agent states and notification history. The "spend this week" tile shows `--` until phase 3.
 - **Alt+Space: palette.** Searches projects, terminal windows, tabs, agents and actions together, and replaces rofi.
 - **Alt+A: agent inbox.** Shows pending permission requests (allow, always allow, deny, jump to terminal), plus running, finished and idle agents.
 - **Borders.** 1px separators between windows and a 1px accent outline on the focused one. No gaps.
@@ -74,14 +74,15 @@ spawn → running ⇄ needs permission
 | Agent needs you | Toast with inline `y`/`n`, then the mauve pulse until answered |
 
 - Toasts appear top-right over the focused window, never push the layout, and stack up to 3.
-- Notification history appears in the Alt overlay, newest first; an entry opens on click and can be dismissed.
+- Toasts are rounded glass cards with an icon, a one-line body and a hint line. Agent toasts have a mauve border and critical ones a red border. Hovering pauses the timeout, and more than three show "+N more". Bodies take a sanitised markup subset, cleaned in `strata-core`.
+- Notification history appears in the Alt overlay, newest first; an entry opens on click and can be dismissed, which removes it from the history. Closing the overlay marks everything read.
 - **Focus mode (`Alt+F`) works per project.** Normal toasts go straight to history, while critical alerts and agents in this project still interrupt. Agents in other projects only light the status line.
 
 ## Lock screen
 
 - Built in Quickshell with `WlSessionLock` (`ext-session-lock-v1`) and `PamContext`. Fingerprint unlock works through PAM + fprintd on the Framework 13.
 - The daemon listens for logind's `Lock` signal, so the existing `loginctl lock-session` keybinding and hypridle keep working. It locks before suspend.
-- Shows a clock and password field. The footer shows **counts only** (agents running or waiting, unread notifications) and never content. Agents can't be approved from the lock screen.
+- Shows a big thin clock and date top-left and a password field on the left, over a gradient background made from the palette (no screen capture). The footer shows **counts only** (agents running or waiting, unread notifications) and never content. Agents can't be approved from the lock screen.
 - Agents keep running while the screen is locked. On unlock, a single toast summarizes what happened.
 - Runs as its own Quickshell instance. With `misc:allow_session_lock_restore` set, a crashed shell can take the lock back, and the session never unlocks on a crash.
 
@@ -126,35 +127,40 @@ spawn → running ⇄ needs permission
 | 4 | Palette (projects, windows, actions) | `Alt+Space` replaces rofi for launching and power actions |
 | 5 | Claude Code adapter (read-only) | Agent states show in the status line and overlay |
 
-### Phase 2: make the UI match the design
+### Phase 2: make the UI match the design (done)
 
-Phase 1 works, but it doesn't look like the mockups in [`design.html`](design.html): no blur, flat square toasts with no icons, a centred lock screen on a plain background, and an overlay that feels clunky (#31). Phase 2 is polish and cleanup, with no new subsystems.
+Phase 1 worked, but it didn't look like the mockups in [`design.html`](design.html): no blur, flat square toasts with no icons, a centred lock screen on a plain background, and a clunky overlay (#31). Phase 2 was polish and cleanup, with no new subsystems. The mockups are in [`mockups/phase2/`](mockups/phase2/). What was built:
 
-| # | Deliverable | Done when |
+| # | Deliverable | As built |
 |---|---|---|
-| 1 | Design system | `Theme` carries a type scale, spacing steps, radii, sans and mono font options, surface translucency and shadow, and shared animation durations. No QML file hardcodes sizes or fonts. The colour roles agree everywhere (design, `theme.nix`, code comments): position, unread (cyan), agent needs you (mauve, `base0E`). The clock and date formats are the same everywhere |
-| 2 | Blur and motion | Hyprland layer rules blur `strata-overlay`, `strata-palette` and `strata-toasts`. Panels and toasts fade or slide in and out using the shared durations |
-| 3 | Overlay redesign (#31) | A shade pulls down from the status line instead of a full-screen dim, on the focused monitor only. The status line's segments become tabs with labels under them: projects show their names (the active one in full, others shortened, all of them on hover), battery shows its level, and the unread and agent segments say what they mean. Agent chips never overflow. Agent spend is shown. Clicking a history entry opens it, and entries can be dismissed |
-| 4 | Per-project colours (#31) | Each project gets the next free colour (see below) when it is first opened, kept across restarts. It is bright when active and dim otherwise, in the status line and the overlay |
-| 5 | Toasts as in the mockup | Rounded corners, shadow, blur. An icon (the notification's image or app icon, otherwise a tinted glyph), coloured by source (agent: mauve, critical: red). A hint line. Hovering pauses the timeout. "+N more" when more than three are waiting. Rich-text bodies (`body-markup`) render safely |
-| 6 | Lock screen as in the mockup | Left-aligned layout: big thin clock and date top-left, the password field (dots and a cursor) on the left at about 40% width, a monospace hint under it. The footer has the count pills on the left, battery and network on the right. Gradient background from the palette. Nothing shifts when the password-required hint appears |
+| 1 | Design system | `Theme` (generated from `nix/theme.nix`) carries a type scale, spacing steps, radii, sans and mono font options (`programs.strata.fonts.{sans,mono}`), glass translucency and shadow, and shared animation durations. A flake check (`qml-tokens`) fails on hardcoded sizes, fonts, radii and durations in QML. Colour roles: position (project colours), unread (cyan), agent needs you (mauve, `base0E`). The clock and date formats are the same everywhere |
+| 2 | Blur and motion | Hyprland layer rules blur `strata-overlay`, `strata-palette` and `strata-toasts` (blur size from the theme). Panels and toasts fade or slide in and out using the shared durations |
+| 3 | Overlay redesign (#31) | A shade pulls down from the status line, on the focused monitor only. The status line's segments become tabs with labels under them: projects show their names (the active one in full, others shortened, all of them on hover), battery shows its level, and the unread and agent segments say what they mean. Agent chips never overflow. Clicking a history entry opens it, and entries can be dismissed. The "spend this week" tile shows `--` (see below) |
+| 4 | Per-project colours (#31) | Each open project holds the smallest free colour index, kept across restarts and freed when the project closes. It is bright when active and dim otherwise, in the status line and the overlay |
+| 5 | Toasts as in the mockup | Rounded glass with shadow and blur. An icon (the notification's image, the app icon, the desktop entry's icon, otherwise a tinted glyph; agents show a mauve ◆, critical a red `!`). A hint line. Agent toasts have a mauve border, critical ones a red border. Hovering pauses the timeout (`notifications.hold`). At most three show, with "+N more". Bodies take a sanitised markup subset (`<b>`, `<i>`, `<u>`, and `<a href>` with http, https or mailto; a mailto link keeps only the address), sanitised in `strata-core` |
+| 6 | Lock screen as in the mockup | Left-aligned layout: big thin clock and date top-left, the password field (dots and a cursor) on the left, a monospace hint under it. The footer has the count pills on the left, battery and network on the right. Gradient background from the palette. Nothing shifts when the password-required hint appears |
 | 7 | Palette polish | App icons. Opens on the focused monitor. Translucent with shadow and blur. Suspend uses `programs.strata.idle.suspendCommand`. Unused code removed |
 | 8 | Status line fixes | The unread, agent and battery segments never cover a project's slot. One battery helper shared with the overlay, with one set of low-battery thresholds |
-| 9 | Alacritty colours | The palette generates Alacritty's colours, as it does Hyprland's and Quickshell's |
-| 10 | Docs | README status is current; `design.md` and `docs/agents.md` match the new phase plan |
+| 9 | Alacritty colours and font | The palette generates Alacritty's colours and the mono font is applied, as for Hyprland and Quickshell. They are written to `programs.alacritty.settings` as defaults when `programs.strata.enable` is true, and they only take effect when `programs.alacritty.enable` is true; strata does not enable Alacritty itself |
+| 10 | Docs | README and this file describe the shell as built |
 
-Decisions made at the start of phase 2:
+Decisions made in phase 2:
 
 - **Lock background: a gradient from the palette only.** No screen capture. `ext-session-lock` hides the desktop from the lock client, so a blurred desktop would mean capturing the screen before locking, which puts what was on screen into the lock process.
-- **Overlay shape: a pull-down shade** from the status line, about 60% of the screen height, on the focused monitor only. This is tentative: revisit it once it's in daily use.
+- **Overlay shape: a pull-down shade** from the status line, up to 60% of the screen height, on the focused monitor only. This is tentative: revisit it once it's in daily use.
 - **Overlay strip: the line becomes tabs.** The 3px status line keeps its thickness and colours when the shade opens, and each segment gets a label in neutral text under it. The active project's segment is thicker and fully opaque. No solid colour blocks: colour stays an accent, as in the rest of the design.
 - **Project colours are assigned in order** from the hues no signal uses (blue, peach, green, flamingo, lavender: `base0D`, `base09`, `base0B`, `base0F`, `base07`), then from lighter and darker variants of them. Cyan (`base0C`, unread), mauve (`base0E`, agent needs you), yellow and red (battery) stay reserved, so a project can never look like an alert. Agents use `base0E` (mauve), as `theme.nix` does.
-- **Overlay tiles stay read-only** in phase 2. Controls come later.
+- **A project's colour is freed when it closes.** Closed projects have no colour; reopening takes the lowest free one, so a colour can change between sessions.
+- **Notifications are marked read when the overlay closes**, not when it opens, so the history still shows what was new while you read it.
+- **Dismissing a notification in the overlay removes it from the history** (`notifications.remove`).
+- **Overlay tiles stay read-only.** Controls come later.
+- **Agent spend is deferred to phase 3.** Nothing in `strata-core` has cost or token data today: the Claude Code adapter only sees hook events. Getting it needs a transcript reader and a per-model price table, a new subsystem. The overlay's "spend this week" tile shows `--` until then.
 - **The `zones` layout** is a separate deliverable after phase 2.
+- **The mockups are design mockups.** Real screenshots from the Framework 13 will replace them once taken.
 
 ### Later phases
 
-- **Phase 3: strata-hosted agents.** Strata runs Claude Code itself through the Agent SDK (a sidecar talking to `strata-core`), instead of watching agents in terminals. Worktree spawning, the inbox with approve/deny, diff review, and handing a session to a terminal with `claude --resume`. Before starting: confirm whether hosted agents may use a Claude subscription or need API-key billing.
+- **Phase 3: strata-hosted agents.** Strata runs Claude Code itself through the Agent SDK (a sidecar talking to `strata-core`), instead of watching agents in terminals. Worktree spawning, the inbox with approve/deny, diff review, and handing a session to a terminal with `claude --resume`. It also brings **agent spend**: a transcript reader and a per-model price table in `strata-core`, so the overlay's "spend this week" tile shows real numbers instead of `--`. Before starting: confirm whether hosted agents may use a Claude subscription or need API-key billing.
 - **Phase 4:** Chromium extension, project tab groups, and moving tabs from research to projects.
 - **Phase 5:** desktop MCP and CDP access for agents, including research agents.
 

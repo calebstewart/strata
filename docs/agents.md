@@ -154,4 +154,6 @@ Only state changes are sent, not every tool call. The router subscribes in `main
 
 Agents in terminals stay read-only: strata watches them through hooks and never answers them, so it never competes with the terminal's own dialog.
 
-Phase 3 adds agents that strata runs itself through the Agent SDK, each in its own worktree, with approvals in the inbox, diff review and a hand-off to a terminal with `claude --resume` (see [design.md](design.md#later-phases)). Those agents report their state directly rather than through hooks, so the state machine here gains a second source; other CLIs remain one adapter each.
+Phase 3 adds agents that strata runs itself through the Agent SDK, each in its own worktree, with approvals in the inbox, diff review, agent spend and a hand-off to a terminal with `claude --resume` (see [design.md](design.md#later-phases)). Those agents report their state directly rather than through hooks, so the state machine here gains a second source; other CLIs remain one adapter each.
+
+**Agent spend** is also phase 3. Nothing here carries cost or token data: the Claude Code adapter only sees hook events. Spend needs a transcript reader and a per-model price table in `strata-core`. Until then the overlay's "spend this week" tile shows `--`.
