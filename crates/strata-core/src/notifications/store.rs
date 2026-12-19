@@ -11,19 +11,25 @@ pub struct HistoryRow {
     pub id: u32,
     pub app: String,
     pub summary: String,
+    /// Plain text.
     pub body: String,
+    /// The safe markup subset; `None` for rows from before markup.
+    pub body_markup: Option<String>,
     pub urgency: Urgency,
     pub source: Source,
     pub project: Option<String>,
     pub desktop_entry: Option<String>,
-    pub icon: Option<String>,
+    /// A `file://` URL (see `notifications::image`).
+    pub image: Option<String>,
+    /// A themed icon name.
+    pub app_icon: Option<String>,
     /// Unix milliseconds.
     pub created_at: i64,
     pub read: bool,
 }
 
-const COLUMNS: &str =
-    "id, app, summary, body, urgency, source, project, desktop_entry, icon, created_at, read";
+const COLUMNS: &str = "id, app, summary, body, urgency, source, project, desktop_entry, \
+     created_at, read, body_markup, image, app_icon";
 
 fn history(row: &Row) -> rusqlite::Result<HistoryRow> {
     let urgency: String = row.get(4)?;
@@ -37,9 +43,11 @@ fn history(row: &Row) -> rusqlite::Result<HistoryRow> {
         source: Source::parse(&source).unwrap_or(Source::App),
         project: row.get(6)?,
         desktop_entry: row.get(7)?,
-        icon: row.get(8)?,
-        created_at: row.get(9)?,
-        read: row.get(10)?,
+        created_at: row.get(8)?,
+        read: row.get(9)?,
+        body_markup: row.get(10)?,
+        image: row.get(11)?,
+        app_icon: row.get(12)?,
     })
 }
 
@@ -47,7 +55,7 @@ fn history(row: &Row) -> rusqlite::Result<HistoryRow> {
 /// keeps its id), then trims the table to the newest `keep` rows.
 pub fn put(conn: &Connection, row: &HistoryRow, keep: usize) -> rusqlite::Result<()> {
     conn.execute(
-        &format!("INSERT OR REPLACE INTO notifications ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"),
+        &format!("INSERT OR REPLACE INTO notifications ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"),
         params![
             row.id,
             row.app,
@@ -57,9 +65,11 @@ pub fn put(conn: &Connection, row: &HistoryRow, keep: usize) -> rusqlite::Result
             row.source.as_str(),
             row.project,
             row.desktop_entry,
-            row.icon,
             row.created_at,
             row.read,
+            row.body_markup,
+            row.image,
+            row.app_icon,
         ],
     )?;
     // Trimmed in history order, so a replaced (re-dated) notification
@@ -169,11 +179,13 @@ mod tests {
             app: "app".into(),
             summary: format!("n{id}"),
             body: String::new(),
+            body_markup: None,
             urgency: Urgency::Normal,
             source: Source::App,
             project: None,
             desktop_entry: None,
-            icon: None,
+            image: None,
+            app_icon: None,
             created_at,
             read: false,
         }

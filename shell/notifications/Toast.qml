@@ -1,8 +1,17 @@
 // One toast. `toast` is a `notifications.toast` event's params.
 //
+// Left: an icon. Right: the summary with its age (or ×), the body on one
+// line, and a mono hint (`Signal · Reply`). Agents are in the attention
+// colour, critical toasts in the error colour.
+//
 // Left click: the notification's default action if it has one, otherwise
-// dismiss. Right click or the close mark: dismiss. Other actions are
-// buttons. Bodies are plain text (strata-core does not advertise markup).
+// dismiss. Right click or the close mark: dismiss. Other actions, and the
+// inline reply, are buttons that show while the pointer is on the toast;
+// the pointer on it also stops its timeout (`notifications.hold`).
+//
+// The body is `bodyMarkup`: strata-core's sanitised subset of StyledText
+// (b, i, u and http/https/mailto links; docs/protocol.md). It is never
+// rendered as anything richer, and a link's scheme is checked again here.
 import QtQuick
 import ".."
 
@@ -11,6 +20,9 @@ GlassPanel {
 
     required property var toast
     property bool replying: false
+    // Within the first few toasts, so drawn. A toast queued behind them
+    // waits, invisible, and only slides in once it moves up.
+    property bool shown: true
 
     signal startReply
     signal endReply
@@ -22,9 +34,55 @@ GlassPanel {
     signal gone
 
     readonly property real pad: Theme.spaceM
+    readonly property real iconSize: Theme.spaceXxl
     readonly property var actions: toast.actions ?? []
     readonly property bool hasDefault: actions.some(a => a.key === "default")
     readonly property var buttons: actions.filter(a => a.key !== "default")
+
+    readonly property bool agent: toast.source === "agent"
+    readonly property bool critical: toast.urgency === "critical"
+    // No timeout: it stays until dismissed.
+    readonly property bool sticky: toast.timeoutMs === null || toast.timeoutMs === undefined
+    readonly property color tint: critical ? Theme.error : (agent ? Theme.attention : Theme.text2)
+    readonly property bool hovered: hover.hovered
+
+    // `notifications.toast` carries a time; a toast rebuilt from the
+    // history (Toasts.resync) does too.
+    property real now: Date.now()
+    readonly property string age: {
+        const s = Math.max(0, Math.round((now - (toast.time ?? now)) / 1000));
+        if (s < 60)
+            return "now";
+        if (s < 3600)
+            return Math.floor(s / 60) + "m";
+        return Math.floor(s / 3600) + "h";
+    }
+
+    // App · project · the click action; agents and critical toasts say
+    // what they are instead.
+    readonly property string hint: {
+        if (critical && sticky)
+            return "critical · stays until dismissed";
+        const parts = [];
+        if (agent) {
+            parts.push(toast.projectName || toast.app || "agent", "agent");
+        } else {
+            parts.push(toast.app || "");
+            if (toast.projectName)
+                parts.push(toast.projectName);
+        }
+        const action = toast.reply ? (toast.reply.label || "Reply") : (actions.find(a => a.key === "default")?.label ?? "");
+        if (action)
+            parts.push(action);
+        return parts.filter(p => p.length > 0).join(" · ");
+    }
+
+    function escapeText(text) {
+        return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    // One line: newlines (never inside the daemon's tags) become spaces.
+    readonly property string bodyMarkup: (toast.bodyMarkup ?? escapeText(toast.body ?? "")).replace(/\s*\n\s*/g, " ")
 
     function call(method, params) {
         StrataState.call(method, params, err => {
@@ -56,11 +114,24 @@ GlassPanel {
             call("notifications.reply", { id: toast.id, text: text });
     }
 
-    implicitHeight: content.implicitHeight + 2 * pad
+    function openLink(link) {
+        // strata-core only lets these through; check again all the same.
+        if (/^(https?:\/\/|mailto:)/i.test(link))
+            Qt.openUrlExternally(link);
+    }
+
+    // The pointer on the toast stops its timeout. Errors only mean the
+    // toast already went (its `closed` event is on its way).
+    onHoveredChanged: {
+        if (!sticky && !exiting)
+            StrataState.call("notifications.hold", { id: toast.id, held: hovered }, () => {});
+    }
+
+    implicitHeight: body.implicitHeight + 2 * pad
     radius: Theme.radiusCard
     // Critical in the error colour, agents in the attention colour, the
     // rest quiet.
-    border.color: toast.urgency === "critical" ? Theme.error : (toast.source === "agent" ? Theme.attention : Theme.glassBorder)
+    border.color: critical ? Theme.error : (agent ? Theme.attention : Theme.glassBorder)
 
     // Slides in from the right while fading in; fades out on the way out.
     opacity: 0
@@ -70,14 +141,24 @@ GlassPanel {
         x: Theme.spaceXxl
     }
 
-    Component.onCompleted: enter.start()
+    Component.onCompleted: if (shown)
+        enter.start()
+    onShownChanged: {
+        if (shown && !exiting && opacity === 0)
+            enter.start();
+    }
     onExitingChanged: {
         if (exiting) {
             enter.stop();
-            exit.start();
+            // Never drawn: nothing to fade.
+            if (!shown && opacity === 0)
+                gone();
+            else
+                exit.start();
         } else {
             exit.stop();
-            enter.start();
+            if (shown)
+                enter.start();
         }
     }
 
@@ -115,6 +196,19 @@ GlassPanel {
         }
     }
 
+    // The age label only matters for toasts that time out, which seldom
+    // live past a minute; held ones can.
+    Timer {
+        interval: 30000
+        repeat: true
+        running: card.shown && !card.sticky
+        onTriggered: card.now = Date.now()
+    }
+
+    HoverHandler {
+        id: hover
+    }
+
     MouseArea {
         anchors.fill: parent
         acceptedButtons: Qt.LeftButton | Qt.RightButton
@@ -126,129 +220,179 @@ GlassPanel {
         }
     }
 
-    Column {
-        id: content
+    Item {
+        id: body
 
         x: card.pad
         y: card.pad
         width: card.width - 2 * card.pad
-        spacing: Theme.spaceXs
+        implicitHeight: Math.max(icon.height, content.implicitHeight)
 
-        Item {
-            width: parent.width
-            height: appName.implicitHeight
+        ToastIcon {
+            id: icon
+
+            width: card.iconSize
+            height: card.iconSize
+            toast: card.toast
+            tint: card.tint
+            // Agents and critical toasts show their mark, not an image.
+            glyph: card.critical ? "!" : (card.agent ? "◆" : "")
+            tinted: card.critical || card.agent
+        }
+
+        Column {
+            id: content
+
+            anchors {
+                left: icon.right
+                leftMargin: Theme.spaceM
+                right: parent.right
+            }
+            spacing: Theme.hairline
+
+            Item {
+                width: parent.width
+                height: summary.implicitHeight
+
+                Text {
+                    id: summary
+
+                    width: parent.width - meta.width - Theme.spaceS
+                    text: card.toast.summary ?? ""
+                    textFormat: Text.PlainText
+                    maximumLineCount: 1
+                    elide: Text.ElideRight
+                    color: Theme.foreground
+                    font: Theme.withFont(Theme.body, { weight: Font.DemiBold })
+                }
+
+                // The age; × for sticky toasts and under the pointer.
+                Text {
+                    id: meta
+
+                    readonly property bool closing: card.sticky || card.hovered
+
+                    anchors {
+                        right: parent.right
+                        verticalCenter: summary.verticalCenter
+                    }
+                    text: closing ? "×" : card.age
+                    textFormat: Text.PlainText
+                    color: closeArea.containsMouse ? Theme.foreground : Theme.text3
+                    font: closing ? Theme.body : Theme.label
+
+                    MouseArea {
+                        id: closeArea
+
+                        anchors.fill: parent
+                        anchors.margins: -Theme.spaceXs
+                        enabled: meta.closing
+                        hoverEnabled: true
+                        onClicked: card.dismiss()
+                    }
+                }
+            }
 
             Text {
-                id: appName
+                width: parent.width
+                visible: card.bodyMarkup.length > 0
+                text: card.bodyMarkup
+                // Never RichText: see the header.
+                textFormat: Text.StyledText
+                wrapMode: Text.NoWrap
+                maximumLineCount: 1
+                elide: Text.ElideRight
+                color: Theme.text2
+                linkColor: Theme.accent
+                font: Theme.body
+                onLinkActivated: link => card.openLink(link)
 
-                width: parent.width - close.width - Theme.spaceS
-                text: card.toast.app ?? ""
+                HoverHandler {
+                    cursorShape: parent.hoveredLink.length > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+                }
+            }
+
+            Text {
+                width: parent.width
+                visible: text.length > 0
+                topPadding: Theme.hairline
+                text: card.hint
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
                 color: Theme.text3
-                font: Theme.label
+                font: Theme.hint
             }
 
-            Text {
-                id: close
+            Flow {
+                width: parent.width
+                visible: (card.hovered || card.replying) && (card.buttons.length > 0 || (card.toast.reply && !card.replying))
+                spacing: Theme.spaceS
+                topPadding: Theme.spaceS
 
-                anchors.right: parent.right
-                text: "×"
-                color: closeArea.containsMouse ? Theme.foreground : Theme.text3
-                font: Theme.body
+                Repeater {
+                    model: card.buttons
 
-                MouseArea {
-                    id: closeArea
+                    ToastButton {
+                        required property var modelData
 
-                    anchors.fill: parent
-                    anchors.margins: -Theme.spaceXs
-                    hoverEnabled: true
-                    onClicked: card.dismiss()
+                        label: modelData.label || modelData.key
+                        onClicked: card.invoke(modelData.key)
+                    }
                 }
-            }
-        }
-
-        Text {
-            width: parent.width
-            text: card.toast.summary ?? ""
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            color: Theme.foreground
-            font: Theme.withFont(Theme.body, { weight: Font.DemiBold })
-        }
-
-        Text {
-            width: parent.width
-            visible: text.length > 0
-            text: card.toast.body ?? ""
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            maximumLineCount: 4
-            elide: Text.ElideRight
-            color: Theme.text2
-            font: Theme.body
-        }
-
-        Flow {
-            width: parent.width
-            visible: card.buttons.length > 0 || (card.toast.reply && !card.replying)
-            spacing: Theme.spaceS
-            topPadding: Theme.spaceXs
-
-            Repeater {
-                model: card.buttons
 
                 ToastButton {
-                    required property var modelData
-
-                    label: modelData.label || modelData.key
-                    onClicked: card.invoke(modelData.key)
+                    visible: !!card.toast.reply && !card.replying
+                    label: card.toast.reply?.label || "Reply"
+                    onClicked: {
+                        card.startReply();
+                        replyInput.forceActiveFocus();
+                    }
                 }
             }
 
-            ToastButton {
-                visible: !!card.toast.reply && !card.replying
-                label: card.toast.reply?.label || "Reply"
-                onClicked: {
-                    card.startReply();
-                    replyInput.forceActiveFocus();
-                }
-            }
-        }
+            Item {
+                width: parent.width
+                height: replyBox.height + Theme.spaceS
+                visible: card.replying
 
-        Rectangle {
-            width: parent.width
-            height: replyInput.implicitHeight + Theme.spaceM
-            visible: card.replying
-            color: Theme.background
-            border.width: Theme.hairline
-            border.color: Theme.accent
+                Rectangle {
+                    id: replyBox
 
-            TextInput {
-                id: replyInput
+                    y: Theme.spaceS
+                    width: parent.width
+                    height: replyInput.implicitHeight + Theme.spaceM
+                    radius: Theme.radiusChip
+                    color: Theme.background
+                    border.width: Theme.hairline
+                    border.color: Theme.accent
 
-                anchors.fill: parent
-                anchors.margins: Theme.spaceM / 2
-                color: Theme.foreground
-                font: Theme.body
-                clip: true
-                focus: card.replying
-                onVisibleChanged: if (visible)
-                    forceActiveFocus()
-                Keys.onReturnPressed: card.sendReply()
-                Keys.onEnterPressed: card.sendReply()
-                Keys.onEscapePressed: {
-                    text = "";
-                    card.endReply();
-                }
+                    TextInput {
+                        id: replyInput
 
-                Text {
-                    anchors.fill: parent
-                    visible: replyInput.text.length === 0
-                    text: card.toast.reply?.placeholder || "Reply"
-                    textFormat: Text.PlainText
-                    color: Theme.text3
-                    font: replyInput.font
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceM / 2
+                        color: Theme.foreground
+                        font: Theme.body
+                        clip: true
+                        focus: card.replying
+                        onVisibleChanged: if (visible)
+                            forceActiveFocus()
+                        Keys.onReturnPressed: card.sendReply()
+                        Keys.onEnterPressed: card.sendReply()
+                        Keys.onEscapePressed: {
+                            text = "";
+                            card.endReply();
+                        }
+
+                        Text {
+                            anchors.fill: parent
+                            visible: replyInput.text.length === 0
+                            text: card.toast.reply?.placeholder || "Reply"
+                            textFormat: Text.PlainText
+                            color: Theme.text3
+                            font: replyInput.font
+                        }
+                    }
                 }
             }
         }
