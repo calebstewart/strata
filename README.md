@@ -134,6 +134,9 @@ Claude Code sessions in terminals report their state to strata through hooks (re
 strata agent list                  # agents, their state and project
 strata agent worktrees             # hosted agents' worktrees, and those no agent uses
 strata agent discard <id>          # stop a hosted agent, remove its worktree and branch
+strata agent merge <id>            # merge a finished agent's branch into the checkout's branch
+strata agent rebase <id>           # rebase its branch onto the checkout's branch
+strata agent dismiss <id>          # close its review, keeping branch and worktree
 strata agent requests              # what hosted agents wait on
 strata agent answer 12 allow       # or always, deny [--reason ...]; --text for a question
 strata agent rules                 # "always allow" rules; strata agent rules revoke <id>
@@ -143,7 +146,7 @@ strata agent hand-off <id>         # stop a hosted agent and open its session in
 strata agent spend [--since YYYY-MM-DD]  # estimated spend this week, by project and agent
 ```
 
-Phase 3 adds agents strata runs itself. `programs.strata.agents.host.enable` (on with `programs.claude-code`) runs `strata-sidecar.service`, which runs them through the Agent SDK with your existing Claude Code login. Each works in a git worktree of its own, `<repo>-wt/<name>` on a new branch, never in your checkout. You start and talk to them in each project's agent window (`Mod+Shift+A`): tabs for its sessions, the conversation, permission requests answered inline, and a reply box (Enter sends, Esc interrupts). Closing the window never stops an agent. Their permission requests and questions wait in strata until answered (nothing is allowed automatically). The inbox (`Mod+A`) lists every hosted agent across projects, those that need you first, and answers their requests from the keyboard ([`docs/agents.md`](docs/agents.md#inbox)). Their requests also toast, with Allow and Deny when the toast shows the whole input ([`docs/agents.md`](docs/agents.md#toasts)); the spend tile and `strata agent spend` show real numbers, and a session can be handed to a terminal (`strata agent hand-off <id>`).
+Phase 3 adds agents strata runs itself. `programs.strata.agents.host.enable` (on with `programs.claude-code`) runs `strata-sidecar.service`, which runs them through the Agent SDK with your existing Claude Code login. Each works in a git worktree of its own, `<repo>-wt/<name>` on a new branch, never in your checkout. You start and talk to them in each project's agent window (`Mod+Shift+A`): tabs for its sessions, the conversation, permission requests answered inline, and a reply box (Enter sends, Esc interrupts). Closing the window never stops an agent. Their permission requests and questions wait in strata until answered (nothing is allowed automatically). The inbox (`Mod+A`) lists every hosted agent across projects, those that need you first, and answers their requests from the keyboard ([`docs/agents.md`](docs/agents.md#inbox)). A finished agent's changes are reviewed by file and hunk in its agent window (`d` in the inbox), then merged, rebased onto the checkout's branch, discarded or dismissed; merge and rebase refuse a dirty checkout or a conflict and never force ([`docs/agents.md`](docs/agents.md#diff-review)). Their requests also toast, with Allow and Deny when the toast shows the whole input ([`docs/agents.md`](docs/agents.md#toasts)); the spend tile and `strata agent spend` show real numbers, and a session can be handed to a terminal (`strata agent hand-off <id>`).
 
 ## Development
 

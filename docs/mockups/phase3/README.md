@@ -6,3 +6,4 @@ These are design mockups for phase 3 (strata-hosted agents): the `*.html` files 
 - `agent-window.png`: the per-project agent window, with a tab per session.
 - `permission-toasts.png`: a permission request and a question as toasts.
 - `inbox.png`: the `Alt+A` inbox across every project.
+- `diff-review.png`: a finished agent's changes in the agent window, by file and hunk, with merge, rebase, discard and dismiss (#66). Drawn before it was built; the shell follows it.

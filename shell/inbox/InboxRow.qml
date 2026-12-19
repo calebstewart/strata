@@ -7,6 +7,7 @@
 // offered. Everything the agent wrote is plain text.
 import QtQuick
 import ".."
+import "../agents"
 
 Item {
     id: row
@@ -32,6 +33,11 @@ Item {
     readonly property bool expanded: !!agent && group === "failed" && inbox.expanded === agent.id
     readonly property var tail: expanded ? inbox.tails[agent.id] ?? null : null
     readonly property bool allowable: selected && inbox.canAllow(modelData)
+    // A done agent awaiting review, its review keys, and whether `x` waits
+    // for its second press or an action is on its way.
+    readonly property bool reviewable: !!agent && group === "done" && !!agent.worktree
+    readonly property bool confirming: reviewable && inbox.confirmDiscard === agent.id
+    readonly property bool acting: !!agent && Reviews.busy(agent.id)
 
     width: parent ? parent.width : 0
     height: header ? title.implicitHeight + Theme.spaceM + Theme.spaceXs : body.implicitHeight + 2 * Theme.spaceM
@@ -293,12 +299,36 @@ Item {
                 label: row.expanded ? "hide output" : "last " + row.inbox.tailLines + " lines"
             }
 
-            // A done agent. The review keys of diff review (#66), `d` diff,
-            // `m` merge, `r` rebase and `z` dismiss, go here beside discard.
+            // A done agent: diff review.
             KeyHint {
-                visible: row.group === "done" && !!row.agent && !!row.agent.worktree
+                visible: row.reviewable && !row.confirming
+                key: "d"
+                label: "diff"
+                available: typeof row.projectId === "number"
+            }
+            KeyHint {
+                visible: row.reviewable && !row.confirming
+                key: "m"
+                label: "merge"
+                available: !row.acting
+            }
+            KeyHint {
+                visible: row.reviewable && !row.confirming
+                key: "r"
+                label: "rebase"
+                available: !row.acting
+            }
+            KeyHint {
+                visible: row.reviewable
                 key: "x"
-                label: row.agent && row.inbox.confirmDiscard === row.agent.id ? "again to discard " + (row.agent.branch ?? "") + " and its worktree" : "discard"
+                label: row.confirming ? "again to discard " + (row.agent.branch ?? "") + " and its worktree" : "discard"
+                available: !row.acting
+            }
+            KeyHint {
+                visible: row.reviewable && !row.confirming
+                key: "z"
+                label: "dismiss"
+                available: !row.acting
             }
 
             KeyHint {

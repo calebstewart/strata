@@ -11,9 +11,10 @@
 // nix/hm/inbox.nix).
 //
 // Groups, in order: needs you (each waiting permission request or question,
-// oldest first), running, done (awaiting review), failed, idle. It lists
-// the agents the agent window has tabs for: hosted ones, and those handed
-// off to a terminal (which strata does not answer for).
+// oldest first), running, done (awaiting review), failed, idle (with the
+// done agents whose review was closed). It lists the agents the agent window
+// has tabs for: hosted ones, and those handed off to a terminal (which
+// strata does not answer for).
 //
 //   ↑ ↓ (j k)   move
 //   y a n       allow, always allow, deny the selected permission request
@@ -22,6 +23,9 @@
 //   Enter       open its session in its project's agent window
 //   p           go to its project
 //   Space       a failed agent: show or hide its last 50 lines
+//   d           a done agent: review its changes in the agent window
+//   m r z       a done agent: merge its branch, rebase it onto the
+//               checkout's branch, dismiss the review (diff review)
 //   x x         a done agent: discard its work (worktree and branch)
 //   Esc         close
 //
@@ -67,6 +71,8 @@ PanelWindow {
     // A done agent waiting for its second `x`.
     property string confirmDiscard: ""
     property string status: ""
+    // What the last review action did (status says why one was refused).
+    property string notice: ""
     property real now: Date.now()
 
     // The longest output a failed row unfolds to.
@@ -127,6 +133,7 @@ PanelWindow {
         expanded = "";
         confirmDiscard = "";
         status = "";
+        notice = "";
         focusSeen = false;
         now = Date.now();
         open = true;
@@ -188,9 +195,11 @@ PanelWindow {
         const rest = agents.filter(a => !asking.has(a.id));
         add("need", "Needs you", need.concat(rest.filter(a => waiting(a)).sort(newest).map(a => entry("need", a))));
         add("running", "Running", rest.filter(a => a.state === "running").sort(newest).map(a => entry("running", a)));
-        add("done", "Done · review", rest.filter(a => a.state === "done").sort(newest).map(a => entry("done", a)));
+        // Done and reviewed (merged or dismissed): nothing more to do.
+        const reviewed = a => a.state === "done" && a.awaitingReview !== true;
+        add("done", "Done · review", rest.filter(a => a.state === "done" && a.awaitingReview === true).sort(newest).map(a => entry("done", a)));
         add("failed", "Failed", rest.filter(a => a.state === "failed").sort(newest).map(a => entry("failed", a)));
-        add("idle", "Idle", rest.filter(a => a.state === "idle").sort(newest).map(a => entry("idle", a)));
+        add("idle", "Idle", rest.filter(a => a.state === "idle" || reviewed(a)).sort(newest).map(a => entry("idle", a)));
         return out;
     }
 
@@ -225,6 +234,7 @@ PanelWindow {
         if (key !== selectedKey) {
             confirmDiscard = "";
             status = "";
+            notice = "";
         }
         current = i;
         selectedKey = key;
@@ -409,6 +419,11 @@ PanelWindow {
         });
     }
 
+    // A done agent awaiting review, with its worktree.
+    function reviewable(row) {
+        return !!row && row.kind === "agent" && row.group === "done" && !!row.agent.worktree;
+    }
+
     // `x` twice: the agent's worktree and branch go, and the agent with them.
     function discard(row) {
         const id = row.agent.id;
@@ -421,6 +436,32 @@ PanelWindow {
             if (err)
                 status = err.message;
         });
+    }
+
+    // `d`: the agent's changes, in its project's agent window.
+    function openReview(row) {
+        const pid = projectId(row);
+        if (typeof pid !== "number") {
+            status = "This agent is in no project, so it has no agent window; m, r, x and z work here.";
+            return;
+        }
+        AgentWindows.review(pid, row.agent.id);
+        close();
+    }
+
+    // `m`, `r`, `z`: merge, rebase or dismiss. Merge and rebase refuse a
+    // dirty checkout or a conflict, and say why.
+    function review(row, action) {
+        const started = Reviews.act(action, row.agent, (err, message) => {
+            status = err ? err.message : "";
+            notice = err ? "" : message;
+            stats = Object.assign({}, stats, { [row.agent.id]: { at: -1, stat: stats[row.agent.id]?.stat ?? null } });
+            fetchStats();
+        });
+        if (started) {
+            status = "";
+            notice = "Working…";
+        }
     }
 
     // Diff stats for done agents, again whenever an agent changes.
@@ -474,6 +515,14 @@ PanelWindow {
             toggleTail(row);
         } else if (key === Qt.Key_X && row.kind === "agent" && row.group === "done" && row.agent.worktree) {
             discard(row);
+        } else if (key === Qt.Key_D && reviewable(row)) {
+            openReview(row);
+        } else if (key === Qt.Key_M && reviewable(row)) {
+            review(row, "merge");
+        } else if (key === Qt.Key_R && reviewable(row)) {
+            review(row, "rebase");
+        } else if (key === Qt.Key_Z && reviewable(row)) {
+            review(row, "dismiss");
         } else {
             return false;
         }
@@ -607,15 +656,15 @@ PanelWindow {
             }
 
             Text {
-                visible: root.status !== ""
+                visible: text !== ""
                 width: parent.width
                 leftPadding: Theme.spaceL
                 rightPadding: Theme.spaceL
                 bottomPadding: Theme.spaceS
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
-                text: root.status
-                color: Theme.error
+                text: root.status || root.notice
+                color: root.status ? Theme.error : Theme.text2
                 font: Theme.label
             }
 

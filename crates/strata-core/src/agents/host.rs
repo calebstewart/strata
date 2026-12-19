@@ -165,17 +165,20 @@ pub struct WorktreeInfo {
 }
 
 /// What a [`Claim`] holds an agent for.
-enum ClaimKind {
+pub(super) enum ClaimKind {
     Prompt,
     HandOff,
+    /// A merge or rebase of its branch (`review`).
+    Review,
 }
 
-/// A prompt on its way to the host, or a hand-off under way, for one
+/// A prompt on its way to the host, a hand-off under way, or a merge or
+/// rebase of its branch, for one
 /// agent; released when dropped, however the call returns.
-struct Claim<'a> {
-    service: &'a AgentService,
-    id: String,
-    kind: ClaimKind,
+pub(super) struct Claim<'a> {
+    pub(super) service: &'a AgentService,
+    pub(super) id: String,
+    pub(super) kind: ClaimKind,
 }
 
 impl Drop for Claim<'_> {
@@ -184,6 +187,9 @@ impl Drop for Claim<'_> {
         match self.kind {
             ClaimKind::HandOff => {
                 inner.handing_off.remove(&self.id);
+            }
+            ClaimKind::Review => {
+                inner.reviewing.remove(&self.id);
             }
             ClaimKind::Prompt => {
                 if let Some(n) = inner.prompting.get_mut(&self.id) {
@@ -622,6 +628,7 @@ impl AgentService {
             branch,
             base: origin.base,
             created_at: now,
+            reviewed_at: None,
         };
         // Its session starts in the host below, which a hand-off meanwhile
         // would find nothing to stop: it waits, as for a prompt.
@@ -780,6 +787,13 @@ impl AgentService {
                     "{id} is being handed off to a terminal"
                 )));
             }
+            // Its worktree is being rebased (or its branch merged): the agent
+            // must not work in it meanwhile.
+            if inner.reviewing.contains(id) {
+                return Err(RpcError::invalid_params(format!(
+                    "{id}'s branch is being merged or rebased; prompt it once that is done"
+                )));
+            }
             *inner.prompting.entry(id.to_owned()).or_default() += 1;
             _claim = Claim {
                 service: self,
@@ -933,6 +947,11 @@ impl AgentService {
             if inner.prompting.contains_key(id) {
                 return Err(RpcError::invalid_params(format!(
                     "a prompt is on its way to {id}; hand it off once it is sent"
+                )));
+            }
+            if inner.reviewing.contains(id) {
+                return Err(RpcError::invalid_params(format!(
+                    "{id}'s branch is being merged or rebased; hand it off once that is done"
                 )));
             }
             if !inner.handing_off.insert(id.to_owned()) {

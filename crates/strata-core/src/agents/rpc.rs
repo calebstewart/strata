@@ -2,6 +2,7 @@
 //! call (`agent.list`, `agent.forget`, `agent.spend`, `agent.window.open`,
 //! and `agent.spawn`, `agent.prompt`, `agent.interrupt`, `agent.stop`,
 //! `agent.discard`, `agent.worktrees`, `agent.diffStat` and `agent.handOff` for hosted agents,
+//! `agent.diff`, `agent.merge`, `agent.rebase` and `agent.dismiss` for diff review,
 //! `agent.request.*` and `agent.rule.*` for what they ask), and what the
 //! agent host calls (`agent.host.*`).
 
@@ -219,6 +220,26 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     registry.register("agent.diffStat", move |p: IdParams| {
         let s = s.clone();
         async move { s.diff_stat(&p.id).await }
+    });
+    let s = service.clone();
+    registry.register("agent.diff", move |p: IdParams| {
+        let s = s.clone();
+        async move { s.diff(&p.id).await }
+    });
+    let s = service.clone();
+    registry.register("agent.merge", move |p: IdParams| {
+        let s = s.clone();
+        async move { s.merge(&p.id).await }
+    });
+    let s = service.clone();
+    registry.register("agent.rebase", move |p: IdParams| {
+        let s = s.clone();
+        async move { s.rebase(&p.id).await }
+    });
+    let s = service.clone();
+    registry.register("agent.dismiss", move |p: IdParams| {
+        let s = s.clone();
+        async move { s.dismiss(&p.id) }
     });
     let s = service.clone();
     registry.register("agent.worktrees", move |_: NoParams| {

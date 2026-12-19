@@ -108,6 +108,18 @@ enum AgentCommand {
     /// its branch, and forget it. Also takes a forgotten agent's id, from
     /// `strata agent worktrees`.
     Discard { id: String },
+    /// Merge a finished hosted agent's branch into the branch the
+    /// project's checkout is on, and close its review. Refused, with
+    /// nothing changed, if either checkout has uncommitted changes or the
+    /// merge would conflict.
+    Merge { id: String },
+    /// Rebase a hosted agent's branch, in its worktree, onto the branch
+    /// the project's checkout is on. Refused, with nothing changed, on
+    /// uncommitted changes or a conflict.
+    Rebase { id: String },
+    /// Close a hosted agent's review, leaving its branch and worktree, so
+    /// it can carry on in its conversation.
+    Dismiss { id: String },
     /// What agents spent this week (or since a day), by project and agent.
     /// Estimates from API list prices: on a subscription, usage, not a bill.
     Spend {
@@ -391,6 +403,39 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Agent(AgentCommand::Discard { id }) => {
             call(&mut client, "agent.discard", json!({ "id": id }))?;
+        }
+        Command::Agent(AgentCommand::Merge { id }) => {
+            let reply = call(&mut client, "agent.merge", json!({ "id": id }))?;
+            print_or(json_out, &reply, || {
+                let into = reply["into"].as_str().unwrap_or("?");
+                clean(&if reply["upToDate"] == true {
+                    format!("{into} has everything on {id}'s branch already")
+                } else {
+                    format!(
+                        "merged into {into}{}: {}",
+                        if reply["fastForward"] == true {
+                            " (fast-forward)"
+                        } else {
+                            ""
+                        },
+                        reply["commit"].as_str().unwrap_or("?")
+                    )
+                })
+            });
+        }
+        Command::Agent(AgentCommand::Rebase { id }) => {
+            let reply = call(&mut client, "agent.rebase", json!({ "id": id }))?;
+            print_or(json_out, &reply, || {
+                let onto = reply["onto"].as_str().unwrap_or("?");
+                clean(&if reply["upToDate"] == true {
+                    format!("{id}'s branch is on {onto} already")
+                } else {
+                    format!("rebased onto {onto}")
+                })
+            });
+        }
+        Command::Agent(AgentCommand::Dismiss { id }) => {
+            call(&mut client, "agent.dismiss", json!({ "id": id }))?;
         }
         Command::Agent(AgentCommand::Show { id }) => {
             call(&mut client, "agent.window.open", json!({ "agent": id }))?;
