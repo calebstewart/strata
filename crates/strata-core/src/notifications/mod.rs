@@ -337,7 +337,9 @@ pub fn route(n: &Incoming, ctx: &Context) -> Route {
         Urgency::Critical => toast(),
         Urgency::Normal if !ctx.focus_mode => toast(),
         Urgency::Normal => {
-            let own_agent = n.source == Source::Agent
+            // The unlock summary (system) carries the project of a waiting agent
+            // when there is one in focus, so it is not lost to focus mode.
+            let own_agent = matches!(n.source, Source::Agent | Source::System)
                 && n.project.is_some()
                 && n.project.as_deref() == ctx.current;
             if own_agent {
@@ -848,7 +850,8 @@ impl Notifications {
             }
         };
         let snapshot = self.hub.snapshot();
-        let waiting = snapshot
+        let current = self.current_project();
+        let waiting_agents: Vec<&Value> = snapshot
             .parts
             .get("agents")
             .and_then(Value::as_array)
@@ -861,9 +864,17 @@ impl Notifications {
                             Some("needs_permission" | "waiting_input")
                         )
                     })
-                    .count()
+                    .collect()
             })
-            .unwrap_or(0);
+            .unwrap_or_default();
+        let waiting = waiting_agents.len();
+        // Focus mode holds back a summary, unless an agent in the focused
+        // project is waiting: that one interrupts there anyway.
+        let project = current.filter(|c| {
+            waiting_agents
+                .iter()
+                .any(|a| a.get("project").and_then(Value::as_str) == Some(c.as_str()))
+        });
         let Some(summary) = unlock_summary(unread, waiting) else {
             return;
         };
@@ -871,6 +882,7 @@ impl Notifications {
             app: "strata".into(),
             summary,
             source: Source::System,
+            project,
             // A toast or nothing: the history already holds what it counts.
             transient: true,
             ..Incoming::default()

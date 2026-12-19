@@ -53,7 +53,7 @@ Singleton {
         property int nextId: 1
 
         function count(value) {
-            return Number.isInteger(value) && value >= 0 ? value : null;
+            return Number.isInteger(value) && value >= 0 && value <= 2147483647 ? value : null;
         }
 
         function handle(line) {

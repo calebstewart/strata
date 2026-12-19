@@ -41,6 +41,7 @@ let
             "release"
             "ignoreMods"
             "nonConsuming"
+            "autoConsuming"
           ]
         );
         default = [ ];
@@ -48,9 +49,11 @@ let
         description = ''
           How the binding fires. `release` triggers on key-up instead of
           key-down; `ignoreMods` matches whatever modifiers are held;
-          `nonConsuming` lets the key event reach the focused window too. In
-          the Lua config these become bind options, in hyprlang the `r`, `i`
-          and `n` flags on `bind`.
+          `nonConsuming` lets the key event reach the focused window too;
+          `autoConsuming` consumes the key unless the Lua callback fails, in
+          which case it reaches the focused window (Lua only, Hyprland 0.57
+          and later). Otherwise these become bind options in the Lua config,
+          and the `r`, `i` and `n` flags on `bind` in hyprlang.
         '';
       };
 

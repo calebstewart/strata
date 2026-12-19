@@ -303,6 +303,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
             "hl.get_active_special_workspace()"
             "hl.dispatch(hl.dsp.workspace.toggle_special(spaces[ws.name]))"
             "return { pass_event = true }"
+            "auto_consuming = true"
           ]
         }; do
           grep -qF -- "$want" "$hypr" || { echo "Escape bind lacks: $want"; exit 1; }
