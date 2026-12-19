@@ -607,8 +607,17 @@ impl AgentService {
             base: origin.base,
             created_at: now,
         };
+        // Its session starts in the host below, which a hand-off meanwhile
+        // would find nothing to stop: it waits, as for a prompt.
+        let _claim;
         {
             let mut inner = self.lock();
+            *inner.prompting.entry(id.clone()).or_default() += 1;
+            _claim = Claim {
+                service: self,
+                id: id.clone(),
+                kind: ClaimKind::Prompt,
+            };
             if let Err(err) = worktree::save(&self.store.conn(), &tree) {
                 tracing::warn!("cannot save the worktree {}: {err}", tree.path);
             }
@@ -888,8 +897,8 @@ impl AgentService {
                 .clone()
                 .ok_or_else(|| RpcError::internal(format!("{id} has no directory")))?;
             let session = agent.session.clone();
-            // A prompt on its way could start the session again after the
-            // stop below.
+            // A prompt (or the spawn) on its way could start the session
+            // again after the stop below.
             if inner.prompting.contains_key(id) {
                 return Err(RpcError::invalid_params(format!(
                     "a prompt is on its way to {id}; hand it off once it is sent"

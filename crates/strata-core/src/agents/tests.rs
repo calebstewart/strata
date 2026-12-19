@@ -1964,3 +1964,37 @@ async fn a_prompt_and_a_hand_off_do_not_cross() {
     assert_eq!(host.methods(), ["agent.host.stop"]);
     assert_eq!(f.agents()[0]["hosted"], false);
 }
+
+#[tokio::test]
+async fn a_hand_off_waits_for_the_spawn() {
+    use futures_util::FutureExt;
+
+    let f = Fixture::new();
+    let service = f.service();
+    let opened = terminals(&service);
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+
+    // The agent is listed before its session starts in the host: a hand-off
+    // then would find nothing to stop, and the host would start it after.
+    let s = service.clone();
+    let refused = Arc::new(Mutex::new(None));
+    let r = refused.clone();
+    *host.during.lock().unwrap() = Some(Box::new(move || {
+        let id = s.lock().agents.keys().next().cloned().unwrap();
+        *r.lock().unwrap() = s.hand_off(&id).now_or_never().map(|r| r.map(drop));
+    }));
+    let spawned = service.spawn(repo, Some("go".into()), None).await.unwrap();
+    let err = refused.lock().unwrap().take().unwrap().unwrap_err();
+    assert!(
+        err.message.contains("prompt is on its way"),
+        "{}",
+        err.message
+    );
+    assert_eq!(host.methods(), ["agent.host.spawn"]);
+    assert!(opened.opened().is_empty());
+
+    // Once it has started, the hand-off goes ahead.
+    service.hand_off(&spawned.agent).await.unwrap();
+    assert_eq!(opened.opened().len(), 1);
+}
