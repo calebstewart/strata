@@ -4,7 +4,7 @@ A tiling desktop environment for Hyprland, built around three things: **terminal
 
 Strata organizes everything into **projects**. A project is a git repo together with its terminals, browser tabs and coding agents. There's no permanent bar. Status is shown by a 3px colour-only line, with full detail when you hold Alt. Agents are managed the way windows are: they have states, they ask for your attention when blocked, and they can be approved, reviewed, merged or discarded.
 
-> Status: early phase 1. The flake and home-manager module work; the daemon, CLI and UI are placeholders.
+> Status: early phase 1. The flake, home-manager module, daemon (projects + Hyprland bridge) and CLI work; the UI is a placeholder.
 
 ## Target
 
@@ -52,16 +52,28 @@ programs.strata.lock = {
 
 For Hyprland's start-locked handover, pass `config.programs.strata.lock.command` as `--locked-cmd`. If another locker already answers logind, set `programs.strata.lock.enable = false`. Never run the lock config with plain `quickshell -p` in your own session; it locks it.
 
+## Projects
+
+```sh
+strata project open ~/src/strata   # create or switch to the project, restoring its terminals
+strata project list
+strata project close               # hide the focused project's windows
+strata state --watch               # the state stream the UI draws
+```
+
+Each project gets a Hyprland workspace named after its directory. Closing a project hides its windows on a special workspace rather than closing them; opening it brings them back. Alacritty windows on a project's workspace are remembered with their working directory (and, for programs in `programs.strata.terminal.restoreCommands` such as `nvim`, the command they were running) and started again when the project is opened after a reboot.
+
 ## Development
 
 ```sh
 nix develop          # cargo, rust-analyzer, quickshell, formatter
 nix build .#strata-shell && quickshell -p result/share/strata/shell
 nix fmt
-nix flake check      # packages, home-manager evaluation (lua + hyprlang), formatting
+nix flake check      # packages (with cargo tests), home-manager evaluation (lua + hyprlang), formatting
 ```
 
 ## Documents
 
 - [`docs/design.md`](docs/design.md): the written design (principles, model, architecture, decisions, phases, risks)
+- [`docs/protocol.md`](docs/protocol.md): the strata-core socket protocol (JSON-RPC methods, state stream), for the UI, the CLI and hooks
 - [`docs/design.html`](docs/design.html): the interactive design review, including clickable UI mockups. Open it in a browser.
