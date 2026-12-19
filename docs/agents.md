@@ -1,6 +1,6 @@
 # Agents
 
-strata tracks coding agents (Claude Code for now) through the hooks their CLIs run, never by reading terminal output. Each agent's state shows in the status line (mauve pulse while one needs you) and in the overlay. This is read-only: strata does not answer permission prompts (phase 3 replaces this with agents strata runs itself; see design.md).
+strata tracks coding agents (Claude Code for now) through the hooks their CLIs run, never by reading terminal output. Each agent's state shows in the status line (mauve pulse while one needs you) and in the overlay. Agents in terminals are read-only: strata does not answer their permission prompts. Phase 3 adds agents strata runs itself, through the agent host; see [Hosted agents](#hosted-agents).
 
 ```
 spawn → idle ⇄ running ⇄ needs_permission
@@ -134,7 +134,7 @@ Missed events only make the state coarser: without `PermissionRequest` the dialo
 
 ## RPC and state
 
-See [protocol.md](protocol.md#agentevent): `agent.event`, `agent.list`, `agent.forget`, and the `agents` part.
+See [protocol.md](protocol.md#agentevent): `agent.event`, `agent.list`, `agent.forget`, the hosted-agent methods (`agent.spawn`, `agent.prompt`, `agent.interrupt`, `agent.stop`), the [agent host](protocol.md#agent-host)'s `agent.host.*`, and the `agents` part.
 
 ## Integration point: the attention router (#5)
 
@@ -150,10 +150,47 @@ pub struct Transition {
 
 Only state changes are sent, not every tool call. The router subscribes in `main.rs` where the service is created (the spot is marked with a comment) and treats `to.is_some_and(AgentState::needs_attention)` as "agent needs you" (toast, then the mauve pulse until answered) and a later transition out of it as answered. `agent.project`/`agent.projectId` is what per-project focus mode compares against. Until the router lands, the status line pulses from the `agents` part alone.
 
-## Phase 3 and later
+## Hosted agents
 
-Agents in terminals stay read-only: strata watches them through hooks and never answers them, so it never competes with the terminal's own dialog.
+Phase 3 adds agents that strata runs itself (see [design.md](design.md#phase-3-strata-hosted-agents-planned)). The foundation is in place: strata-core can start a Claude Code session with a prompt, follow it through the same state machine, and prompt, interrupt or stop it. The agent window, inbox, worktrees, approvals and spend build on it.
 
-Phase 3 adds agents that strata runs itself through the Agent SDK, each in its own worktree, with approvals in the inbox, diff review, agent spend and a hand-off to a terminal with `claude --resume` (see [design.md](design.md#later-phases)). Those agents report their state directly rather than through hooks, so the state machine here gains a second source; other CLIs remain one adapter each.
+```
+strata-core ──agent.host.spawn / prompt / interrupt / stop──▶ strata-sidecar ──Agent SDK──▶ claude (one per session)
+            ◀──agent.host.attach / message / closed─────────
+```
 
-**Agent spend** is also phase 3. Nothing here carries cost or token data: the Claude Code adapter only sees hook events. Spend needs a transcript reader and a per-model price table in `strata-core`. Until then the overlay's "spend this week" tile shows `--`.
+- **The agent host** is `strata-sidecar` (`sidecar/`), one Python process that runs every hosted session through the Agent SDK's `ClaudeSDKClient`. It connects to strata-core's socket like any client and attaches with `agent.host.attach`; strata-core then sends it requests over the same connection. The home-manager module runs it as `strata-sidecar.service` under `strata.target` (`programs.strata.agents.host`). A switch does not restart it, since that would stop every hosted agent mid-turn.
+- **Why Python:** nixpkgs packages the Python Agent SDK (`python3Packages.claude-agent-sdk`, built from source and cached), so the sidecar is a plain `buildPythonApplication`. The TypeScript SDK would need an npm lock file and hash kept here, and ships Claude Code as a per-platform optional dependency.
+- **Authentication:** the Claude Code CLI the SDK runs uses the login already on the machine (as editor integrations such as claude-code.nvim do), or an API key if the user manager's environment has one. strata adds no login or key handling. `programs.strata.agents.host.claude` names the `claude` to run (by default `programs.claude-code.package`'s, else the SDK finds one on `PATH`).
+- **Settings:** a hosted session loads the user's, project's and local Claude Code settings, as in a terminal: `CLAUDE.md`, permission rules and hooks.
+- **Permissions:** until the permission queue (#61), a hosted agent gets no approvals from strata: anything its settings do not already allow is denied with a message saying so.
+- **The same id, the same machine.** A hosted agent's id is `claude-code:<session>`, as its hooks would make it, and its `hosted` field is `true`. strata chooses the session id (a UUID) when it spawns the agent. The sidecar forwards every SDK message (`agent.host.message`), and strata-core maps them onto the activities above (`agents/sdk.rs`):
+
+| SDK message | State | Detail |
+|---|---|---|
+| (strata sends a prompt) | `running`, resolves any dialog | first line of the prompt |
+| `system` `init` | `idle` unless mid-turn | |
+| `assistant` with a `tool_use` | `running` (`AskUserQuestion`: `waiting_input`) | the last call: `Bash: cargo test` |
+| `assistant`, text or thinking only | `running` | unchanged |
+| `user` with a `tool_result` | `running`; resolves the dialog for that call only | |
+| `result`, `terminal_reason` `aborted_*` | `idle` (interrupted) | |
+| `result`, not `is_error` | `done` | first line of `result` |
+| `result`, `is_error` | `failed` | the first of `errors`, `API error <status>`, or the subtype |
+| `parent_tool_use_id` set | as for hook subagents: may raise or resolve a dialog only | |
+| anything else (`stream_event`, `rate_limit_event`, other `system` subtypes) | ignored | |
+
+- **No double counting.** Claude Code's hooks still run inside hosted sessions (the user's settings install them); strata-core ignores every hook event for a hosted agent's session, its `SessionEnd` included.
+- **Lifetime.** A hosted agent stays until it is forgotten (`agent.forget`, which also stops its session). Stopping (`agent.stop`) closes its Claude Code process but keeps the agent and its conversation: the next prompt resumes the session from its transcript. It has no `pid` and is never swept as silent.
+
+### Restarts
+
+Hosted agents are stored like the others (with `hosted` set). Whether a session is open in the host is not stored: the host reports its open sessions, whether each is mid-turn and its last turn's `result`, every time it attaches.
+
+- **strata-core restarts:** the sidecar keeps running its sessions and reconnects (retrying every 0.5 to 2 s). Its attach brings each agent up to date: a turn that ended meanwhile takes its result's state, one still running stays `running`.
+- **The sidecar restarts:** its sessions ended with it (systemd stops the whole unit). It attaches with none; agents that were mid-turn become `failed` ("the agent host lost this session"), the others keep their state, and their next prompt resumes them.
+- **No sidecar comes back:** after 30 s without one, agents mid-turn become `failed`. Prompting, interrupting or stopping a hosted agent fails with -32004 while no host is attached; forgetting one works.
+- **A session strata does not know** (an agent forgotten while the host was away) is stopped when the host attaches, so nothing runs that nobody can see.
+
+Agents in terminals stay read-only: strata watches them through hooks and never answers them, so it never competes with the terminal's own dialog. A hand-off (#67) only has to clear `hosted` for the hooks to take over the same agent.
+
+**Agent spend** is also phase 3. Nothing carries cost or token data yet: the Claude Code adapter only sees hook events, and the hosted agents' `result` messages (which carry `total_cost_usd` and usage) are not read for spend until #68. Until then the overlay's "spend this week" tile shows `--`.
