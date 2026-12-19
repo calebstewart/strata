@@ -218,7 +218,7 @@ rec {
       normal = 220;
       slow = 300;
       pulse = 700;
-      dwell = 300;
+      dwell = 150;
     };
 
     # Qt date/time formats: `23:04` and `Friday, 18 December`.
