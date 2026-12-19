@@ -2318,3 +2318,74 @@ async fn message_methods() {
         .unwrap_err();
     assert_eq!(err.code, codes::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn opening_the_agent_window_is_announced_for_the_shell() {
+    let f = Fixture::new();
+    let service = f.service();
+    let dirs = project(&f, &service, &[(3, "strata")]);
+    service
+        .ingest(
+            "claude-code",
+            &hook("UserPromptSubmit", json!({"prompt": "go", "cwd": dirs[0]})),
+            None,
+            1,
+        )
+        .unwrap();
+    // An agent outside every project.
+    service
+        .ingest(
+            "claude-code",
+            &hook(
+                "UserPromptSubmit",
+                json!({"session_id": "s2", "prompt": "go", "cwd": "/nowhere"}),
+            ),
+            None,
+            1,
+        )
+        .unwrap();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service);
+    let mut events = f.hub.events();
+
+    let reply = registry
+        .call("agent.window.open", json!({"agent": "claude-code:s1"}))
+        .await
+        .unwrap();
+    assert_eq!(reply, json!({"project": 3, "agent": "claude-code:s1"}));
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.method, "agent.window.open");
+    assert_eq!(event.params, reply);
+
+    let reply = registry
+        .call("agent.window.open", json!({"project": 3}))
+        .await
+        .unwrap();
+    assert_eq!(reply, json!({"project": 3, "agent": null}));
+    assert_eq!(events.try_recv().unwrap().params, reply);
+
+    for (params, code) in [
+        (
+            json!({"agent": "claude-code:nope"}),
+            strata_ipc::codes::NOT_FOUND,
+        ),
+        (json!({"project": 9}), strata_ipc::codes::NOT_FOUND),
+        (
+            json!({"agent": "claude-code:s2"}),
+            strata_ipc::codes::INVALID_PARAMS,
+        ),
+        (json!({}), strata_ipc::codes::INVALID_PARAMS),
+        (
+            json!({"agent": "claude-code:s1", "project": 3}),
+            strata_ipc::codes::INVALID_PARAMS,
+        ),
+    ] {
+        let err = registry
+            .call("agent.window.open", params.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, code, "{params}");
+    }
+    // Refusals announce nothing.
+    assert!(events.try_recv().is_err());
+}
