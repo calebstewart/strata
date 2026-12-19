@@ -1,0 +1,453 @@
+//! Agents: coding-agent CLIs (Claude Code first) tracked through their hooks.
+//!
+//! - `machine`: the shared state machine (idle, running, needs permission,
+//!   waiting for input, done, failed).
+//! - `adapter`: [`adapter::AgentAdapter`], which maps one CLI's raw events
+//!   onto the machine; `claude_code` is the first.
+//! - `link`: which project an agent belongs to, by directory or worktree.
+//! - `rpc`: `agent.event` (what hooks call), `agent.list`, `agent.forget`.
+//!
+//! The service keeps every known agent in memory, persists them (so a
+//! daemon restart keeps running sessions), publishes the `agents` state
+//! part, and announces state changes on [`AgentService::subscribe`] for the
+//! attention router.
+//!
+//! Agents are forgotten when their session ends (`SessionEnd`), when their
+//! process is gone (checked every [`SWEEP_INTERVAL`]; one that died
+//! mid-turn is kept as `failed` for [`ENDED_RETENTION_MS`] first), or, if
+//! their process is unknown, after [`SILENT_EXPIRY_MS`] without an event.
+//!
+//! Read-only: nothing here answers a permission prompt. Phase 2 adds that
+//! by letting `agent.event` hold a `PermissionRequest` open until the user
+//! decides, and returning the decision for the hook to print.
+
+pub mod adapter;
+pub mod claude_code;
+mod link;
+pub mod machine;
+pub mod rpc;
+mod store;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::Value;
+use strata_ipc::{ProjectInfo, RpcError};
+use tokio::sync::broadcast;
+
+use crate::state::StateHub;
+use crate::store::Store;
+use adapter::Adapters;
+use machine::{Activity, Agent, AgentState};
+
+/// How often dead agents are looked for.
+pub const SWEEP_INTERVAL: Duration = Duration::from_secs(10);
+/// How long an agent that died mid-turn stays visible as failed.
+pub const ENDED_RETENTION_MS: i64 = 10 * 60 * 1000;
+/// An agent whose process the hook could not identify is forgotten after
+/// this long without an event. Agents with a known process live exactly as
+/// long as it does, however quiet.
+pub const SILENT_EXPIRY_MS: i64 = 12 * 60 * 60 * 1000;
+
+/// One agent as clients see it: an element of the `agents` state part and
+/// of `agent.list`. The first six fields are the schema the shell was built
+/// against; the rest are additions.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentInfo {
+    pub id: String,
+    /// The project's id, as a string; `null` outside every project.
+    pub project: Option<String>,
+    pub name: String,
+    pub state: AgentState,
+    pub detail: Option<String>,
+    /// When state or detail last changed, unix milliseconds.
+    pub updated_at: i64,
+
+    /// The same project id as a number, as `projects[].id` has it.
+    pub project_id: Option<i64>,
+    pub project_name: Option<String>,
+    pub adapter: String,
+    /// "Claude Code".
+    pub adapter_label: String,
+    /// The CLI's own session id.
+    pub session: String,
+    pub cwd: Option<String>,
+    pub pid: Option<i64>,
+    /// When the current state began.
+    pub since: i64,
+    pub started_at: i64,
+    /// The process is gone (it died mid-turn); the entry disappears soon.
+    pub ended: bool,
+}
+
+/// A change to one agent, for the attention router (#5), which subscribes
+/// with [`AgentService::subscribe`]. `from: None` is a new agent, `to:
+/// None` one that was forgotten. Only changes of state are sent, not every
+/// tool call. `to.needs_attention()` is the "agent needs you" input of the
+/// router's table.
+// Nothing consumes these until the router lands.
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct Transition {
+    /// The agent after the change (before it, for a forgotten one).
+    pub agent: AgentInfo,
+    pub from: Option<AgentState>,
+    pub to: Option<AgentState>,
+}
+
+/// What `agent.event` returns.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EventResult {
+    /// The agent the event was for, or `null` if the event was ignored.
+    pub agent: Option<String>,
+    /// Its state after the event; `null` if ignored or the session ended.
+    pub state: Option<AgentState>,
+}
+
+#[derive(Clone)]
+struct Link {
+    project: Option<i64>,
+    name: String,
+}
+
+#[derive(Default)]
+struct Inner {
+    agents: BTreeMap<String, Agent>,
+    projects: Vec<ProjectInfo>,
+    /// cwd -> project, cleared whenever the project list changes: linking
+    /// walks the file system.
+    links: HashMap<String, Link>,
+}
+
+pub struct AgentService {
+    store: Store,
+    hub: Arc<StateHub>,
+    adapters: Adapters,
+    /// `/proc`, or a fake one in tests.
+    proc_root: PathBuf,
+    inner: Mutex<Inner>,
+    transitions: broadcast::Sender<Transition>,
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+impl AgentService {
+    pub fn new(
+        store: Store,
+        hub: Arc<StateHub>,
+        adapters: Adapters,
+        proc_root: impl Into<PathBuf>,
+    ) -> Arc<Self> {
+        let agents = match store::load(&store.conn()) {
+            Ok(agents) => agents.into_iter().map(|a| (a.id.clone(), a)).collect(),
+            Err(err) => {
+                tracing::warn!("cannot load agents: {err}");
+                BTreeMap::new()
+            }
+        };
+        let (transitions, _) = broadcast::channel(64);
+        let service = Arc::new(Self {
+            store,
+            hub,
+            adapters,
+            proc_root: proc_root.into(),
+            inner: Mutex::new(Inner {
+                agents,
+                ..Inner::default()
+            }),
+            transitions,
+        });
+        // The part exists from the start, so the shell can tell "no agents"
+        // from "agents feature not running".
+        service.publish(&mut service.lock());
+        service
+    }
+
+    /// Agent state changes, for the attention router. Lagging receivers
+    /// lose the oldest changes; the `agents` part always has the truth.
+    #[allow(dead_code)]
+    pub fn subscribe(&self) -> broadcast::Receiver<Transition> {
+        self.transitions.subscribe()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Follows the project list and sweeps for dead agents, for the
+    /// daemon's lifetime.
+    pub async fn run(self: Arc<Self>) {
+        let (mut updates, snapshot) = self.hub.subscribe();
+        self.set_projects(snapshot.parts.get("projects"));
+        let mut sweep = tokio::time::interval(SWEEP_INTERVAL);
+        loop {
+            tokio::select! {
+                update = updates.recv() => match update {
+                    Ok(u) if u.part == "projects" => self.set_projects(Some(&u.value)),
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let snapshot = self.hub.snapshot();
+                        self.set_projects(snapshot.parts.get("projects"));
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return,
+                },
+                _ = sweep.tick() => self.sweep(now_ms()),
+            }
+        }
+    }
+
+    fn set_projects(&self, value: Option<&Value>) {
+        let projects: Vec<ProjectInfo> = value
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let mut inner = self.lock();
+        let same = projects.len() == inner.projects.len()
+            && projects
+                .iter()
+                .zip(&inner.projects)
+                .all(|(a, b)| a.id == b.id && a.path == b.path && a.name == b.name);
+        if same {
+            return;
+        }
+        inner.projects = projects;
+        inner.links.clear();
+        self.publish(&mut inner);
+    }
+
+    /// Handles one raw event from `adapter`'s CLI. `pid` is the agent's
+    /// process, as the hook found it.
+    pub fn ingest(
+        &self,
+        adapter: &str,
+        payload: &Value,
+        pid: Option<i64>,
+        now: i64,
+    ) -> Result<EventResult, RpcError> {
+        let a = self.adapters.get(adapter).ok_or_else(|| {
+            RpcError::invalid_params(format!(
+                "unknown adapter {adapter} (known: {})",
+                self.adapters.names().join(", ")
+            ))
+        })?;
+        let Some(obs) = a
+            .interpret(payload)
+            .map_err(|e| RpcError::invalid_params(format!("{adapter}: {e}")))?
+        else {
+            return Ok(EventResult {
+                agent: None,
+                state: None,
+            });
+        };
+        let id = format!("{adapter}:{}", obs.session);
+        let mut inner = self.lock();
+
+        if obs.activity == Activity::Ended {
+            self.forget_locked(&mut inner, &id);
+            return Ok(EventResult {
+                agent: Some(id),
+                state: None,
+            });
+        }
+
+        let is_new = !inner.agents.contains_key(&id);
+        let agent = inner
+            .agents
+            .entry(id.clone())
+            .or_insert_with(|| Agent::new(adapter, &obs.session, now));
+        let mut dirty = is_new;
+        if obs.cwd.is_some() && obs.cwd != agent.cwd {
+            agent.cwd = obs.cwd.clone();
+            dirty = true;
+        }
+        if let Some(pid) = pid.filter(|p| *p > 1) {
+            if agent.process.map(|(p, _)| p) != Some(pid) {
+                if let Some(start) = process_start(&self.proc_root, pid) {
+                    agent.process = Some((pid, start));
+                    dirty = true;
+                }
+            }
+        }
+        let from = agent.apply(&obs.activity, obs.detail.clone(), obs.subagent, now);
+        let agent = agent.clone();
+        if dirty || from.is_some() {
+            if let Err(err) = store::save(&self.store.conn(), &agent) {
+                tracing::warn!("cannot save agent {id}: {err}");
+            }
+        }
+        if is_new || from.is_some() {
+            let info = self.info(&mut inner, &agent);
+            let _ = self.transitions.send(Transition {
+                agent: info,
+                from: if is_new { None } else { from },
+                to: Some(agent.state),
+            });
+        }
+        self.publish(&mut inner);
+        Ok(EventResult {
+            agent: Some(id),
+            state: Some(agent.state),
+        })
+    }
+
+    pub fn list(&self) -> Vec<AgentInfo> {
+        let mut inner = self.lock();
+        self.infos(&mut inner)
+    }
+
+    /// Drops an agent by hand (one whose end strata missed).
+    pub fn forget(&self, id: &str) -> Result<(), RpcError> {
+        let mut inner = self.lock();
+        if !self.forget_locked(&mut inner, id) {
+            return Err(RpcError::not_found(format!("no agent {id}")));
+        }
+        Ok(())
+    }
+
+    fn forget_locked(&self, inner: &mut Inner, id: &str) -> bool {
+        let Some(agent) = inner.agents.remove(id) else {
+            return false;
+        };
+        if let Err(err) = store::delete(&self.store.conn(), id) {
+            tracing::warn!("cannot forget agent {id}: {err}");
+        }
+        let info = self.info(inner, &agent);
+        let _ = self.transitions.send(Transition {
+            agent: info,
+            from: Some(agent.state),
+            to: None,
+        });
+        self.publish(inner);
+        true
+    }
+
+    /// Forgets agents whose process is gone or that have been silent too
+    /// long, and the failures that have been shown long enough.
+    pub fn sweep(&self, now: i64) {
+        let mut inner = self.lock();
+        let mut forget = Vec::new();
+        let mut failed = Vec::new();
+        for agent in inner.agents.values_mut() {
+            if let Some(ended) = agent.ended_at {
+                if now - ended >= ENDED_RETENTION_MS {
+                    forget.push(agent.id.clone());
+                }
+                continue;
+            }
+            match agent.process {
+                Some((pid, start)) => {
+                    if process_start(&self.proc_root, pid) == Some(start) {
+                        continue;
+                    }
+                    let from = agent.state;
+                    if agent.process_gone(now) {
+                        failed.push((agent.clone(), from));
+                    } else {
+                        forget.push(agent.id.clone());
+                    }
+                }
+                None if now - agent.seen_at >= SILENT_EXPIRY_MS => forget.push(agent.id.clone()),
+                None => {}
+            }
+        }
+        for (agent, from) in failed {
+            tracing::info!("agent {} exited mid-turn", agent.id);
+            if let Err(err) = store::save(&self.store.conn(), &agent) {
+                tracing::warn!("cannot save agent {}: {err}", agent.id);
+            }
+            let info = self.info(&mut inner, &agent);
+            let _ = self.transitions.send(Transition {
+                agent: info,
+                from: Some(from),
+                to: Some(agent.state),
+            });
+        }
+        for id in forget {
+            tracing::debug!("forgetting agent {id}");
+            self.forget_locked(&mut inner, &id);
+        }
+        self.publish(&mut inner);
+    }
+
+    fn info(&self, inner: &mut Inner, agent: &Agent) -> AgentInfo {
+        let link = agent.cwd.as_ref().map(|cwd| {
+            if let Some(link) = inner.links.get(cwd) {
+                return link.clone();
+            }
+            let link = Link {
+                project: link::project_for(Path::new(cwd), &inner.projects),
+                name: link::display_name(Path::new(cwd)),
+            };
+            inner.links.insert(cwd.clone(), link.clone());
+            link
+        });
+        let project_id = link.as_ref().and_then(|l| l.project);
+        let project_name = project_id.and_then(|id| {
+            inner
+                .projects
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.name.clone())
+        });
+        AgentInfo {
+            id: agent.id.clone(),
+            project: project_id.map(|id| id.to_string()),
+            name: link
+                .map(|l| l.name)
+                .unwrap_or_else(|| agent.adapter.clone()),
+            state: agent.state,
+            detail: agent.detail.clone(),
+            updated_at: agent.updated_at,
+            project_id,
+            project_name,
+            adapter: agent.adapter.clone(),
+            adapter_label: self
+                .adapters
+                .get(&agent.adapter)
+                .map(|a| a.label().to_owned())
+                .unwrap_or_else(|| agent.adapter.clone()),
+            session: agent.session.clone(),
+            cwd: agent.cwd.clone(),
+            pid: agent.process.map(|(p, _)| p),
+            since: agent.since,
+            started_at: agent.started_at,
+            ended: agent.ended_at.is_some(),
+        }
+    }
+
+    /// Oldest first, so entries keep their place in the overlay as their
+    /// states change.
+    fn infos(&self, inner: &mut Inner) -> Vec<AgentInfo> {
+        let mut agents: Vec<Agent> = inner.agents.values().cloned().collect();
+        agents.sort_by(|a, b| (a.started_at, &a.id).cmp(&(b.started_at, &b.id)));
+        agents.iter().map(|a| self.info(inner, a)).collect()
+    }
+
+    fn publish(&self, inner: &mut Inner) {
+        let infos = self.infos(inner);
+        self.hub
+            .set("agents", serde_json::to_value(infos).unwrap_or_default());
+    }
+}
+
+/// The start time of `pid` (clock ticks after boot), which together with
+/// the pid identifies a process: pids are reused, start times are not.
+fn process_start(proc_root: &Path, pid: i64) -> Option<u64> {
+    let text = std::fs::read_to_string(proc_root.join(pid.to_string()).join("stat")).ok()?;
+    // The command name is in parentheses and may contain anything, so
+    // count fields after the last ')'. starttime is field 22; the text
+    // after ')' starts at field 3.
+    let rest = &text[text.rfind(')')? + 1..];
+    rest.split_whitespace().nth(22 - 3)?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests;

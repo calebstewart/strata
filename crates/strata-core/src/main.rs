@@ -12,9 +12,11 @@
 //!   publishes them with `StateHub::set`.
 //! - `hypr`: Hyprland's sockets. `project` consumes its events.
 //! - `project`: projects, their workspaces and terminals.
+//! - `agents`: coding agents (Claude Code), fed by their hooks.
 //!
 //! The wire protocol is documented in docs/protocol.md.
 
+mod agents;
 mod config;
 mod hypr;
 mod project;
@@ -120,6 +122,16 @@ async fn run(config: Config) -> Result<(), String> {
     let (signals_tx, signals_rx) = mpsc::channel(256);
     tokio::spawn(hypr::events::run(hypr.locator().clone(), signals_tx));
 
+    let agents = agents::AgentService::new(
+        store.clone(),
+        hub.clone(),
+        agents::adapter::Adapters::builtin(),
+        "/proc",
+    );
+    tokio::spawn(agents.clone().run());
+    // The attention router (#5) subscribes here: `agents.subscribe()`
+    // yields every agent state change (see agents::Transition).
+
     let projects = project::ProjectService::new(
         config,
         store,
@@ -133,6 +145,7 @@ async fn run(config: Config) -> Result<(), String> {
     let mut registry = Registry::new();
     register_core(&mut registry, hub.clone());
     project::rpc::register(&mut registry, projects);
+    agents::rpc::register(&mut registry, agents);
 
     let listener = rpc::server::bind(&socket)
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;

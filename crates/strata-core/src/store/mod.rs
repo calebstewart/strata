@@ -21,11 +21,20 @@ pub struct Migration {
 }
 
 /// Every migration, in order. Append only.
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "projects",
-    sql: include_str!("migrations/0001_projects.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "projects",
+        sql: include_str!("migrations/0001_projects.sql"),
+    },
+    // 2 (notifications) and 3 (palette) are taken by parallel work; gaps
+    // are fine, every unapplied migration runs in order.
+    Migration {
+        version: 4,
+        name: "agents",
+        sql: include_str!("migrations/0004_agents.sql"),
+    },
+];
 
 /// A shared handle to the database. The daemon's queries are few and tiny,
 /// so one connection behind a mutex is enough; hold the guard briefly and
