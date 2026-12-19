@@ -386,6 +386,9 @@ PanelWindow {
     function endSpawn() {
         spawning = null;
         status = "";
+        // The search that led here is gone with the input; an empty input
+        // sends no text change to say so.
+        query = "";
         input.text = "";
         refresh(true);
     }
