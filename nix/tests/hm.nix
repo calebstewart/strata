@@ -49,6 +49,7 @@ let
           settings = {
             colors.cursor.cursor = "#ff00ff";
             window.opacity = 0.9;
+            font.bold.family = "My Bold";
           };
         };
 
@@ -332,6 +333,8 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
       blue: "#89b4fa", magenta: "#cba6f7", cyan: "#94e2d5", white: "#b4befe"
     }
     and .window.opacity == 0.9
+    and .font.normal.family == "Test Mono"
+    and .font.bold == { family: "My Bold" }
   ' >/dev/null || { echo "unexpected Alacritty config:"; cat "$alacritty"; exit 1; }
 
   # The shell unit runs a config whose Theme.qml carries the scale.
