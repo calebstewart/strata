@@ -68,6 +68,10 @@ let
 in
 {
   config = lib.mkIf cfg.enable {
+    # Shared with hm/palette.nix, which needs the same path to address the
+    # running shell over IPC.
+    _module.args.strataShellConfig = shellConfig;
+
     assertions = [
       {
         assertion = pkgs.stdenv.hostPlatform.isLinux;

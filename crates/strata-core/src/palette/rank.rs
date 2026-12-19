@@ -56,22 +56,26 @@ fn is_boundary(prev: Option<char>, c: char) -> bool {
     }
 }
 
+/// Case folding for matching: one character in, one out, applied to the query
+/// and the text alike, so positions stay aligned with the original text and a
+/// character whose lowercase form is longer (`İ`) still matches itself.
+fn fold(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
 /// Scores `query` as a case-insensitive subsequence of `text`; `None` if it
 /// is not one. Returns the score and the matched character positions.
 pub fn fuzzy(query: &str, text: &str) -> Option<(f64, Vec<usize>)> {
     let q: Vec<char> = query
         .chars()
         .filter(|c| !c.is_whitespace())
-        .flat_map(char::to_lowercase)
+        .map(fold)
         .collect();
     if q.is_empty() {
         return Some((0.0, Vec::new()));
     }
     let t: Vec<char> = text.chars().collect();
-    let lower: Vec<char> = t
-        .iter()
-        .map(|c| c.to_lowercase().next().unwrap_or(*c))
-        .collect();
+    let lower: Vec<char> = t.iter().copied().map(fold).collect();
     let (n, m) = (t.len(), q.len());
     if m > n {
         return None;
@@ -331,6 +335,7 @@ mod tests {
 
     #[test]
     fn non_ascii_labels_do_not_panic() {
+        assert!(fuzzy("İ", "İstanbul").is_some());
         assert!(fuzzy("ü", "Übung").is_some());
         assert!(fuzzy("日", "日本語").is_some());
     }

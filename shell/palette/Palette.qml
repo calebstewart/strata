@@ -39,6 +39,11 @@ PanelWindow {
 
     // Bumped on every ranking request; an answer for an older one is stale.
     property int rankSeq: 0
+    // A ranking request is in flight, so `results` is for an older query. Enter
+    // waits for it rather than acting on stale rows.
+    property bool rankPending: false
+    property bool activateWhenRanked: false
+    property bool resetOnRank: false
     // True once the surface has had keyboard focus, so a focus-lost close is
     // not triggered by the focus not having arrived yet.
     property bool focusSeen: false
@@ -87,13 +92,13 @@ PanelWindow {
         focusSeen = false;
         windows = [];
         open = true;
-        refresh();
+        refresh(true);
         // Windows are fetched fresh: they change far more often than
         // anything else the palette lists.
         StrataState.call("window.list", {}, (err, list) => {
             if (!err && open) {
                 windows = list;
-                refresh();
+                refresh(false);
             }
         });
         input.forceActiveFocus();
@@ -102,6 +107,9 @@ PanelWindow {
     function close() {
         open = false;
         rankSeq++;
+        rankPending = false;
+        activateWhenRanked = false;
+        resetOnRank = false;
     }
 
     // --- entries ---------------------------------------------------------
@@ -171,9 +179,17 @@ PanelWindow {
         return q.startsWith("/") ? q : "";
     }
 
-    function refresh() {
+    // Re-ranks. `resetSelection` (a changed query) selects the first row; a
+    // refresh for new data (windows arriving) keeps the selected entry, found
+    // again by kind and key.
+    function refresh(resetSelection) {
         const all = entries();
         const seq = ++rankSeq;
+        // A reset requested by an earlier, still pending request still stands.
+        resetOnRank = resetOnRank || resetSelection;
+        rankPending = true;
+        const wasConfirming = confirming === current;
+        const selected = results[current] ? results[current].entry : null;
         const head = [];
         const path = pathQuery();
         if (path)
@@ -183,6 +199,9 @@ PanelWindow {
         StrataState.call("palette.rank", { query: query, items: items, limit: 50 }, (err, ranked) => {
             if (seq !== rankSeq)
                 return;
+            rankPending = false;
+            const reset = resetOnRank;
+            resetOnRank = false;
             let list;
             if (err) {
                 // Daemon down: plain substring filtering keeps the power
@@ -193,8 +212,15 @@ PanelWindow {
                 list = ranked.map(r => ({ entry: all[r.index], positions: r.positions }));
             }
             results = head.concat(list);
-            current = 0;
-            confirming = -1;
+            let at = -1;
+            if (!reset && selected)
+                at = results.findIndex(r => r.entry.kind === selected.kind && r.entry.key === selected.key);
+            confirming = at >= 0 && wasConfirming ? at : -1;
+            current = Math.max(at, 0);
+            if (activateWhenRanked) {
+                activateWhenRanked = false;
+                activate(current);
+            }
         });
     }
 
@@ -212,6 +238,10 @@ PanelWindow {
     }
 
     function activate(index) {
+        if (rankPending) {
+            activateWhenRanked = true;
+            return;
+        }
         const item = results[index];
         if (!item)
             return;
@@ -230,7 +260,7 @@ PanelWindow {
         } else if (entry.app) {
             const app = entry.app;
             StrataState.call("app.launch", {
-                argv: app.command,
+                exec: app.execString,
                 name: app.id,
                 cwd: app.workingDirectory || undefined,
                 terminal: app.runInTerminal
@@ -336,7 +366,7 @@ PanelWindow {
                     onTextChanged: {
                         root.query = text;
                         root.status = "";
-                        root.refresh();
+                        root.refresh(true);
                     }
 
                     onActiveFocusChanged: {
@@ -431,6 +461,7 @@ PanelWindow {
                         width: Math.min(implicitWidth, row.width * 0.3)
                         elide: Text.ElideRight
                         horizontalAlignment: Text.AlignRight
+                        textFormat: Text.PlainText
                         text: row.confirming ? "Enter again to confirm" : (row.modelData.entry.hint || "")
                         color: row.confirming ? Theme.background : Theme.subtle
                         font.family: "monospace"
@@ -468,6 +499,7 @@ PanelWindow {
                 height: visible ? 36 * box.s : 0
                 leftPadding: 20 * box.s
                 verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
                 text: root.status !== "" ? root.status : "No matches"
                 color: root.status !== "" ? Theme.error : Theme.subtle
                 font.pixelSize: 13 * box.s
