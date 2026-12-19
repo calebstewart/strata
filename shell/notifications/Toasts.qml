@@ -138,6 +138,7 @@ PanelWindow {
                 desktopEntry: n.desktopEntry,
                 actions: n.actions ?? [],
                 reply: n.reply ?? null,
+                request: n.request ?? false,
                 timeoutMs: timeouts[id] ?? null
             });
         }

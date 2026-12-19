@@ -199,6 +199,10 @@ impl Bridge {
     }
 
     pub fn on_transition(&mut self, t: &Transition) {
+        // Hosted agents toast through `attention::requests`, with buttons.
+        if t.agent.hosted {
+            return;
+        }
         match t.to {
             Some(state) if state.needs_attention() => {
                 let known = self.entries.get(&t.agent.id);
@@ -388,6 +392,16 @@ mod tests {
             from,
             to: Some(a.state),
         }
+    }
+
+    #[tokio::test]
+    async fn hosted_agents_are_left_to_the_request_toasts() {
+        let mut f = Fixture::new();
+        let mut waiting = agent("a", AgentState::NeedsPermission, Some("1"));
+        waiting.hosted = true;
+        f.bridge
+            .on_transition(&to(&waiting, Some(AgentState::Running)));
+        assert!(f.history().is_empty());
     }
 
     #[tokio::test]

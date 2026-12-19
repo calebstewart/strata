@@ -9,6 +9,11 @@
 // inline reply, are buttons that show while the pointer is on the toast;
 // the pointer on it also stops its timeout (`notifications.hold`).
 //
+// A hosted agent's permission request or question (`request`) differs: its
+// buttons (Allow, Deny, Open) are always showing, and the body is the
+// agent's own text, shown as plain text in a mono block, never as markup.
+// Nothing here takes the keyboard: a request is answered with the pointer.
+//
 // The body is `bodyMarkup`: strata-core's sanitised subset of StyledText
 // (b, i, u and http/https/mailto links; docs/protocol.md). It is never
 // rendered as anything richer, and a link's scheme is checked again here.
@@ -40,6 +45,10 @@ GlassPanel {
     readonly property var buttons: actions.filter(a => a.key !== "default")
 
     readonly property bool agent: toast.source === "agent"
+    // A hosted agent's permission request or question: its buttons show
+    // without the pointer on it, and its body is the agent's text in a block
+    // of its own (below).
+    readonly property bool request: toast.request === true
     readonly property bool critical: toast.urgency === "critical"
     // No timeout: it stays until dismissed.
     readonly property bool sticky: toast.timeoutMs === null || toast.timeoutMs === undefined
@@ -301,11 +310,37 @@ GlassPanel {
                 }
             }
 
+            // A request's text, as the agent wrote it: plain text, wrapped
+            // and never elided (strata-core only offers Allow for text that
+            // fits here whole), in a block of its own.
+            Rectangle {
+                width: parent.width
+                visible: card.request && (card.toast.body ?? "").length > 0
+                height: requestText.implicitHeight + 2 * Theme.spaceS
+                radius: Theme.radiusChip
+                color: Theme.background
+
+                Text {
+                    id: requestText
+
+                    x: Theme.spaceS
+                    y: Theme.spaceS
+                    width: parent.width - 2 * Theme.spaceS
+                    text: card.toast.body ?? ""
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                    maximumLineCount: 12
+                    elide: Text.ElideRight
+                    color: Theme.foreground
+                    font: Theme.hint
+                }
+            }
+
             Text {
                 id: bodyText
 
                 width: parent.width
-                visible: card.bodyMarkup.length > 0
+                visible: !card.request && card.bodyMarkup.length > 0
                 text: card.bodyMarkup
                 // Never RichText: see the header.
                 textFormat: Text.StyledText
@@ -340,7 +375,7 @@ GlassPanel {
 
             Flow {
                 width: parent.width
-                visible: (card.hovered || card.replying) && (card.buttons.length > 0 || (card.toast.reply && !card.replying))
+                visible: (card.hovered || card.replying || card.request) && (card.buttons.length > 0 || (card.toast.reply && !card.replying))
                 spacing: Theme.spaceS
                 topPadding: Theme.spaceS
 
@@ -351,6 +386,11 @@ GlassPanel {
                         required property var modelData
 
                         label: modelData.label || modelData.key
+                        primary: card.request && modelData.key.startsWith("allow:")
+                        // Never Allow for text the block above had to cut
+                        // short (wide characters wrap sooner than core
+                        // counts): only what was seen whole is allowed.
+                        visible: !(card.request && modelData.key.startsWith("allow:") && requestText.truncated)
                         onClicked: card.invoke(modelData.key)
                     }
                 }
