@@ -17,6 +17,7 @@ let
       themePalette = cfg.palette;
       uiScale = cfg.ui.scale;
       uiFonts = lib.mapAttrs (_: font: font.family) cfg.fonts;
+      suspendCommand = cfg.idle.suspendCommand;
     }
   }/share/strata/shell";
 

@@ -178,6 +178,8 @@ rec {
       row = 8;
       card = 12;
       panel = 16;
+      # The palette box, a touch tighter than a panel.
+      palette = 14;
     };
 
     # Component sizes more than one surface shares: a list row, a text field
@@ -350,7 +352,7 @@ rec {
         ]
       )}
 
-          // Corner radii: chip, row, card, panel. radiusPill rounds the ends
+          // Corner radii: chip, row, card, panel, palette. radiusPill rounds the ends
           // fully (Rectangle clamps a radius to half its shorter side).
       ${lib.concatStringsSep "\n" (
         scaled "radius" t.radius [
@@ -358,6 +360,7 @@ rec {
           "Row"
           "Card"
           "Panel"
+          "Palette"
         ]
       )}
           readonly property real radiusPill: 9999

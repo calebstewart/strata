@@ -27,6 +27,9 @@ import ".."
 PanelWindow {
     id: root
 
+    // The screen the palette is on: the focused one, chosen when it opens.
+    property var targetScreen: FocusedScreen.screen
+
     property bool open: false
     property string query: ""
     // What the list shows: [{ entry, positions }], best first.
@@ -49,7 +52,6 @@ PanelWindow {
     property bool focusSeen: false
 
     readonly property int maxRows: 9
-    readonly property string kindOrder: "project window action app"
 
     // 0 closed .. 1 open: the dim and the box fade (and the box grows a
     // little) as it moves, and the surface is hidden only once it reaches 0.
@@ -63,6 +65,7 @@ PanelWindow {
     }
 
     // Stays up while fading out; keyboard focus follows `open` alone.
+    screen: targetScreen
     visible: open || reveal > 0
     // Click-through while fading out, so a click meant for the window
     // underneath is not eaten and a row cannot be activated once closed.
@@ -111,6 +114,7 @@ PanelWindow {
         focusSeen = false;
         activateWhenRanked = false;
         windows = [];
+        targetScreen = FocusedScreen.screen;
         open = true;
         refresh(true);
         // Windows are fetched fresh: they change far more often than
@@ -141,6 +145,16 @@ PanelWindow {
         return "";
     }
 
+    // An icon name or path from a desktop entry as an image source; "" when
+    // the theme has none (the row then shows the first letter instead).
+    function iconFor(name) {
+        if (!name)
+            return "";
+        if (name.startsWith("/"))
+            return "file://" + name;
+        return Quickshell.iconPath(name, true);
+    }
+
     // Every entry the palette can offer, in the order that decides ties
     // between never-used entries (the daemon keeps the caller's order).
     function entries() {
@@ -148,6 +162,7 @@ PanelWindow {
         for (const p of StrataState.projects) {
             out.push({
                 kind: "project",
+                swatch: typeof p.color === "number" ? Theme.projectColor(p.color) : Theme.subtle,
                 key: p.path,
                 label: p.name,
                 extra: p.path,
@@ -158,6 +173,7 @@ PanelWindow {
         for (const w of windows) {
             out.push({
                 kind: "window",
+                icon: iconFor(DesktopEntries.heuristicLookup(w.class)?.icon),
                 key: w.class,
                 label: w.title || w.class,
                 extra: w.class,
@@ -169,6 +185,7 @@ PanelWindow {
             out.push({
                 kind: "action",
                 key: a.key,
+                glyph: "⏻",
                 label: a.label,
                 extra: a.extra,
                 hint: a.hint,
@@ -181,6 +198,7 @@ PanelWindow {
                 continue;
             out.push({
                 kind: "app",
+                icon: iconFor(app.icon),
                 key: app.id,
                 label: app.name,
                 extra: [app.genericName, app.comment, app.keywords.join(" ")].join(" "),
@@ -213,7 +231,7 @@ PanelWindow {
         const head = [];
         const path = pathQuery();
         if (path)
-            head.push({ entry: { kind: "action", key: "open-project", label: "Open project " + path, hint: "project.open", path: path }, positions: [] });
+            head.push({ entry: { kind: "action", glyph: "+", key: "open-project", label: "Open project " + path, hint: "project.open", path: path }, positions: [] });
 
         const items = all.map(e => ({ kind: e.kind, key: e.key, label: e.label, extra: e.extra || "" }));
         StrataState.call("palette.rank", { query: query, items: items, limit: 50 }, (err, ranked) => {
@@ -337,6 +355,7 @@ PanelWindow {
         x: (parent.width - width) / 2
         y: parent.height * 0.09
         opacity: root.reveal
+        radius: Theme.radiusPalette
         scale: 0.97 + 0.03 * root.reveal
 
         // Swallow clicks so the click-outside area behind does not see them.
@@ -458,10 +477,56 @@ PanelWindow {
                         color: row.confirming ? Theme.error : row.selected ? Theme.surfaceHigh : "transparent"
                     }
 
+                    // The entry's icon: the app's for apps and windows, the
+                    // project's colour for projects, a glyph for actions.
+                    Rectangle {
+                        id: icon
+
+                        readonly property var entry: row.modelData.entry
+
+                        x: Theme.spaceL + Theme.spaceXs
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Theme.spaceXl
+                        height: Theme.spaceXl
+                        radius: Theme.radiusChip
+                        color: entry.swatch ? Qt.alpha(entry.swatch, 0.18) : appIcon.visible ? "transparent" : Theme.surfaceHigh
+
+                        Rectangle {
+                            visible: !!icon.entry.swatch
+                            anchors.centerIn: parent
+                            width: Theme.dotSize
+                            height: Theme.dotSize
+                            radius: Theme.radiusPill
+                            color: icon.entry.swatch ?? "transparent"
+                        }
+
+                        Image {
+                            id: appIcon
+
+                            anchors.fill: parent
+                            visible: !!icon.entry.icon && status === Image.Ready
+                            source: icon.entry.icon ?? ""
+                            sourceSize.width: width
+                            sourceSize.height: height
+                            fillMode: Image.PreserveAspectFit
+                            asynchronous: true
+                        }
+
+                        // Actions: the glyph. Apps and windows with no icon in
+                        // the theme: their first letter.
+                        Text {
+                            anchors.centerIn: parent
+                            visible: !icon.entry.swatch && !appIcon.visible
+                            text: icon.entry.glyph ?? (icon.entry.label ?? "").charAt(0).toUpperCase()
+                            color: Theme.text2
+                            font: icon.entry.glyph ? Theme.body : Theme.label
+                        }
+                    }
+
                     Text {
                         id: kind
 
-                        x: Theme.spaceL + Theme.spaceXs
+                        x: icon.x + icon.width + Theme.spaceM
                         width: 2 * Theme.spaceXxl + Theme.spaceS
                         anchors.verticalCenter: parent.verticalCenter
                         text: row.modelData.entry.kind
