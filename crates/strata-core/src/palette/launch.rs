@@ -18,9 +18,11 @@ const FIELD_CODES: &str = "fFuUdDnNickvm";
 /// every other field code (`%f`, `%u`, ...) expands to nothing, dropping the
 /// argument if nothing else is left of it. Nothing is ever expanded or run.
 ///
+/// An unterminated quote is an error.
+///
 /// This must be the only pass over the string: parsing an already parsed
 /// argument would turn a literal `%%` into `%` twice over.
-pub fn parse_exec(exec: &str) -> Vec<String> {
+pub fn parse_exec(exec: &str) -> Result<Vec<String>, String> {
     let mut args = Vec::new();
     let mut cur = String::new();
     // Whether an argument has started (a quoted "" is an empty argument), and
@@ -73,8 +75,11 @@ pub fn parse_exec(exec: &str) -> Vec<String> {
             }
         }
     }
+    if quoted {
+        return Err("unterminated quote in Exec".into());
+    }
     finish(&mut cur, &mut started, &mut removed);
-    args
+    Ok(args)
 }
 
 /// A unit-name-safe form of an application name.
@@ -150,32 +155,50 @@ mod tests {
 
     #[test]
     fn exec_is_split_like_the_spec_says() {
-        assert_eq!(parse_exec("foo --bar  baz"), s(&["foo", "--bar", "baz"]));
         assert_eq!(
-            parse_exec(r#"sh -c "echo \"hi\" \$HOME \\ x""#),
+            parse_exec("foo --bar  baz").unwrap(),
+            s(&["foo", "--bar", "baz"])
+        );
+        assert_eq!(
+            parse_exec(r#"sh -c "echo \"hi\" \$HOME \\ x""#).unwrap(),
             s(&["sh", "-c", r#"echo "hi" $HOME \ x"#])
         );
-        assert_eq!(parse_exec(r#"foo "" bar"#), s(&["foo", "", "bar"]));
+        assert_eq!(parse_exec(r#"foo "" bar"#).unwrap(), s(&["foo", "", "bar"]));
         // Metacharacters are just text.
-        assert_eq!(parse_exec("a;b $(x)"), s(&["a;b", "$(x)"]));
+        assert_eq!(parse_exec("a;b $(x)").unwrap(), s(&["a;b", "$(x)"]));
+    }
+
+    #[test]
+    fn unterminated_quote_is_an_error() {
+        assert!(parse_exec(r#"foo "bar"#).is_err());
+        assert!(parse_exec(r#"foo \"#).is_ok());
     }
 
     #[test]
     fn field_codes_vanish() {
-        assert_eq!(parse_exec("firefox %u"), s(&["firefox"]));
-        assert_eq!(parse_exec("app %F --x"), s(&["app", "--x"]));
-        assert_eq!(parse_exec("app --file=%f"), s(&["app", "--file="]));
-        assert_eq!(parse_exec("app 50% off"), s(&["app", "50%", "off"]));
+        assert_eq!(parse_exec("firefox %u").unwrap(), s(&["firefox"]));
+        assert_eq!(parse_exec("app %F --x").unwrap(), s(&["app", "--x"]));
+        assert_eq!(parse_exec("app --file=%f").unwrap(), s(&["app", "--file="]));
+        assert_eq!(
+            parse_exec("app 50% off").unwrap(),
+            s(&["app", "50%", "off"])
+        );
         // A quoted code goes too, and takes an otherwise empty argument.
-        assert_eq!(parse_exec(r#"app "%U""#), s(&["app"]));
+        assert_eq!(parse_exec(r#"app "%U""#).unwrap(), s(&["app"]));
     }
 
     #[test]
     fn percent_percent_is_one_percent_exactly_once() {
-        assert_eq!(parse_exec("foo --fmt=%%u"), s(&["foo", "--fmt=%u"]));
-        assert_eq!(parse_exec(r#"foo "--fmt=%%u""#), s(&["foo", "--fmt=%u"]));
-        assert_eq!(parse_exec("foo 100%%"), s(&["foo", "100%"]));
-        assert_eq!(parse_exec(r#"foo "%%""#), s(&["foo", "%"]));
+        assert_eq!(
+            parse_exec("foo --fmt=%%u").unwrap(),
+            s(&["foo", "--fmt=%u"])
+        );
+        assert_eq!(
+            parse_exec(r#"foo "--fmt=%%u""#).unwrap(),
+            s(&["foo", "--fmt=%u"])
+        );
+        assert_eq!(parse_exec("foo 100%%").unwrap(), s(&["foo", "100%"]));
+        assert_eq!(parse_exec(r#"foo "%%""#).unwrap(), s(&["foo", "%"]));
     }
 
     #[test]

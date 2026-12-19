@@ -111,7 +111,7 @@ impl Palette {
     fn launch(&self, p: LaunchParams) -> Result<serde_json::Value, RpcError> {
         let suffix = random_suffix();
         let program = match (&p.exec, &p.argv) {
-            (Some(exec), None) => launch::parse_exec(exec),
+            (Some(exec), None) => launch::parse_exec(exec).map_err(RpcError::invalid_params)?,
             (None, Some(argv)) => argv.clone(),
             _ => {
                 return Err(RpcError::invalid_params(
