@@ -143,6 +143,7 @@ async fn run(config: Config) -> Result<(), String> {
         agents::adapter::Adapters::builtin(),
         "/proc",
     );
+    agents.use_git(config.git.clone());
     tokio::spawn(agents.clone().run());
     notifications.set_activator(attention::comms::Comms::new(
         config.comms.classes.clone(),

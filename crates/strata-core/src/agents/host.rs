@@ -30,7 +30,11 @@
 //!   still mid-turn fail (`sweep`).
 //! - A session the host reports that strata does not know (forgotten while
 //!   the host was away) is stopped, so nothing runs that nobody can see.
+//!
+//! Each hosted agent works in a git worktree of its own ([`super::worktree`]):
+//! `agent.spawn` creates it, `agent.discard` removes it with its branch.
 
+use std::path::PathBuf;
 use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 
@@ -41,6 +45,7 @@ use strata_ipc::{codes, RpcError};
 use super::adapter::util::one_line;
 use super::claude_code::DETAIL_MAX;
 use super::machine::{Activity, Agent, AgentState};
+use super::worktree::{self, Worktree};
 use super::{now_ms, sdk, store, AgentService, EventResult, Inner, Transition, MAX_AGENTS};
 use crate::rpc::{HandlerFuture, Peer};
 
@@ -110,6 +115,22 @@ pub struct HostedSession {
 pub struct Spawned {
     pub agent: String,
     pub session: String,
+    /// The worktree it works in, and its branch.
+    pub worktree: String,
+    pub branch: String,
+}
+
+/// One of the worktrees strata made, as `agent.worktrees` lists it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeInfo {
+    #[serde(flatten)]
+    pub worktree: Worktree,
+    /// Its agent was forgotten: nothing uses it, and only discarding it
+    /// removes it.
+    pub orphaned: bool,
+    /// Its directory is gone (removed by hand).
+    pub missing: bool,
 }
 
 fn unavailable() -> RpcError {
@@ -400,8 +421,16 @@ impl AgentService {
 
     // ---- Clients' side: spawn, prompt, interrupt, stop ----
 
-    /// Starts a new hosted agent in `cwd`, with a first prompt if given.
-    pub async fn spawn(&self, cwd: String, prompt: Option<String>) -> Result<Spawned, RpcError> {
+    /// Starts a new hosted agent, with a first prompt if given, in a new
+    /// worktree of the git repository `cwd` is in (see [`worktree`]).
+    /// `name` names the worktree and its branch; without one, the prompt's
+    /// first words do.
+    pub async fn spawn(
+        &self,
+        cwd: String,
+        prompt: Option<String>,
+        name: Option<String>,
+    ) -> Result<Spawned, RpcError> {
         if !cwd.starts_with('/') || !std::path::Path::new(&cwd).is_dir() {
             return Err(RpcError::invalid_params(format!(
                 "{cwd} is not an absolute directory"
@@ -410,20 +439,55 @@ impl AgentService {
         if let Some(prompt) = &prompt {
             check_prompt(prompt)?;
         }
+        if let Some(name) = &name {
+            worktree::check_name(name)?;
+        }
         let conn = self.connection()?;
+        if self.lock().agents.len() >= MAX_AGENTS {
+            return Err(RpcError::invalid_params(format!(
+                "too many agents (at most {MAX_AGENTS})"
+            )));
+        }
         let session = new_session_id()?;
         let id = hosted_id(&session);
+
+        let creating = self.worktree_lock.lock().await;
+        let taken: Vec<PathBuf> = self
+            .lock()
+            .worktrees
+            .values()
+            .map(|w| PathBuf::from(&w.path))
+            .collect();
+        let git = self.git();
+        let exact = name.is_some();
+        let name = name.unwrap_or_else(|| worktree::slug(prompt.as_deref()));
+        let dir = PathBuf::from(&cwd);
+        let (origin, path, branch) = tokio::task::spawn_blocking(move || {
+            let origin = worktree::locate(&git, &dir)?;
+            let (path, branch) = worktree::create(&git, &origin, &name, exact, &taken)?;
+            Ok::<_, RpcError>((origin, path, branch))
+        })
+        .await
+        .map_err(|e| RpcError::internal(format!("agent.spawn failed: {e}")))??;
+
         let now = now_ms();
+        let tree = Worktree {
+            agent: id.clone(),
+            repo: origin.repo.to_string_lossy().into_owned(),
+            path: path.to_string_lossy().into_owned(),
+            branch,
+            base: origin.base,
+            created_at: now,
+        };
         {
             let mut inner = self.lock();
-            if inner.agents.len() >= MAX_AGENTS {
-                return Err(RpcError::invalid_params(format!(
-                    "too many agents (at most {MAX_AGENTS})"
-                )));
+            if let Err(err) = worktree::save(&self.store.conn(), &tree) {
+                tracing::warn!("cannot save the worktree {}: {err}", tree.path);
             }
+            inner.worktrees.insert(id.clone(), tree.clone());
             let mut agent = Agent::new(HOSTED_ADAPTER, &session, now);
             agent.hosted = true;
-            agent.cwd = Some(cwd.clone());
+            agent.cwd = Some(tree.path.clone());
             let detail = prompt.as_deref().and_then(|p| one_line(p, DETAIL_MAX));
             if prompt.is_some() {
                 agent.apply(&Activity::Working { tool: None }, detail, false, now);
@@ -438,22 +502,97 @@ impl AgentService {
             });
             self.publish(&mut inner);
         }
+        drop(creating);
 
-        let params = json!({"session": session, "cwd": cwd, "prompt": prompt, "resume": false});
+        let params =
+            json!({"session": session, "cwd": tree.path, "prompt": prompt, "resume": false});
         match Self::call_host(&conn, "agent.host.spawn", params).await {
             Ok(_) => {
                 if let Some(agent) = self.lock().agents.get_mut(&id) {
                     agent.loaded = true;
                 }
-                tracing::info!("spawned hosted agent {id} in {cwd}");
-                Ok(Spawned { agent: id, session })
+                tracing::info!("spawned hosted agent {id} in {}", tree.path);
+                Ok(Spawned {
+                    agent: id,
+                    session,
+                    worktree: tree.path,
+                    branch: tree.branch,
+                })
             }
             Err(err) => {
-                // Nothing started: the agent never existed.
+                // Nothing started: the agent never existed, and its worktree
+                // has nothing in it. One that cannot be removed stays
+                // recorded, so it is reported as orphaned rather than lost.
+                match self.remove_worktree(&tree).await {
+                    Ok(()) => self.drop_worktree(&id),
+                    Err(e) => tracing::warn!("cannot remove {}: {}", tree.path, e.message),
+                }
                 self.forget_locked(&mut self.lock(), &id);
                 Err(err)
             }
         }
+    }
+
+    /// Discards a hosted agent's work: stops its session, removes its
+    /// worktree and branch, and forgets it. Takes the id of an agent that
+    /// was already forgotten too, whose worktree was kept.
+    pub async fn discard(&self, id: &str) -> Result<(), RpcError> {
+        let (tree, loaded) = {
+            let inner = self.lock();
+            let tree = inner
+                .worktrees
+                .get(id)
+                .cloned()
+                .ok_or_else(|| RpcError::not_found(format!("{id} has no worktree")))?;
+            let loaded = inner.agents.get(id).is_some_and(|a| a.loaded);
+            (tree, loaded)
+        };
+        if loaded {
+            self.stop(id).await?;
+        }
+        self.remove_worktree(&tree).await?;
+        self.drop_worktree(id);
+        let mut inner = self.lock();
+        self.forget_locked(&mut inner, id);
+        self.publish(&mut inner);
+        tracing::info!("discarded {id} and its worktree {}", tree.path);
+        Ok(())
+    }
+
+    /// The worktrees strata made, with whether their agent still exists.
+    pub fn worktrees(&self) -> Vec<WorktreeInfo> {
+        let inner = self.lock();
+        let mut list: Vec<WorktreeInfo> = inner
+            .worktrees
+            .values()
+            .map(|w| WorktreeInfo {
+                worktree: w.clone(),
+                orphaned: !inner.agents.contains_key(&w.agent),
+                missing: std::path::Path::new(&w.path).symlink_metadata().is_err(),
+            })
+            .collect();
+        list.sort_by(|a, b| {
+            (a.worktree.created_at, &a.worktree.agent)
+                .cmp(&(b.worktree.created_at, &b.worktree.agent))
+        });
+        list
+    }
+
+    /// Forgets the record of `id`'s worktree (not the worktree itself).
+    fn drop_worktree(&self, id: &str) {
+        self.lock().worktrees.remove(id);
+        if let Err(err) = worktree::delete(&self.store.conn(), id) {
+            tracing::warn!("cannot delete the worktree of {id}: {err}");
+        }
+    }
+
+    async fn remove_worktree(&self, tree: &Worktree) -> Result<(), RpcError> {
+        let _removing = self.worktree_lock.lock().await;
+        let git = self.git();
+        let tree = tree.clone();
+        tokio::task::spawn_blocking(move || worktree::remove(&git, &tree))
+            .await
+            .map_err(|e| RpcError::internal(format!("removing the worktree failed: {e}")))?
     }
 
     /// Sends a hosted agent a prompt: a follow-up, or the first one after

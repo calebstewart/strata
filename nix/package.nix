@@ -4,6 +4,7 @@
   pkg-config,
   sqlite,
   dbus,
+  git,
 }:
 rustPlatform.buildRustPackage {
   pname = "strata";
@@ -27,8 +28,12 @@ rustPlatform.buildRustPackage {
   buildInputs = [ sqlite ];
 
   # The notification server tests run against a private dbus-daemon (and
-  # skip themselves without one).
-  nativeCheckInputs = [ dbus ];
+  # skip themselves without one); the worktree tests against scratch git
+  # repositories.
+  nativeCheckInputs = [
+    dbus
+    git
+  ];
 
   meta = {
     description = "Daemon (strata-core) and CLI (strata) for the strata desktop";

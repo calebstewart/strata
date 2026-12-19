@@ -1,7 +1,7 @@
 //! The `agent.*` methods: what hooks call (`agent.event`), what clients
 //! call (`agent.list`, `agent.forget`, and `agent.spawn`, `agent.prompt`,
-//! `agent.interrupt`, `agent.stop` for hosted agents), and what the agent
-//! host calls (`agent.host.*`).
+//! `agent.interrupt`, `agent.stop`, `agent.discard` and `agent.worktrees` for
+//! hosted agents), and what the agent host calls (`agent.host.*`).
 
 use std::sync::Arc;
 
@@ -42,6 +42,9 @@ struct SpawnParams {
     cwd: String,
     #[serde(default)]
     prompt: Option<String>,
+    /// The worktree's and branch's name; made from the prompt if absent.
+    #[serde(default)]
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -115,7 +118,7 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     let s = service.clone();
     registry.register("agent.spawn", move |p: SpawnParams| {
         let s = s.clone();
-        async move { s.spawn(p.cwd, p.prompt).await }
+        async move { s.spawn(p.cwd, p.prompt, p.name).await }
     });
     let s = service.clone();
     registry.register("agent.prompt", move |p: PromptParams| {
@@ -131,6 +134,16 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     registry.register("agent.stop", move |p: IdParams| {
         let s = s.clone();
         async move { s.stop(&p.id).await }
+    });
+    let s = service.clone();
+    registry.register("agent.discard", move |p: IdParams| {
+        let s = s.clone();
+        async move { s.discard(&p.id).await }
+    });
+    let s = service.clone();
+    registry.register("agent.worktrees", move |_: NoParams| {
+        let s = s.clone();
+        async move { Ok::<_, RpcError>(s.worktrees()) }
     });
 
     // The agent host. Attaching makes the calling connection the host:

@@ -152,7 +152,7 @@ Only state changes are sent, not every tool call. The router subscribes in `main
 
 ## Hosted agents
 
-Phase 3 adds agents that strata runs itself (see [design.md](design.md#phase-3-strata-hosted-agents-planned)). The foundation is in place: strata-core can start a Claude Code session with a prompt, follow it through the same state machine, and prompt, interrupt or stop it. The agent window, inbox, worktrees, approvals and spend build on it.
+Phase 3 adds agents that strata runs itself (see [design.md](design.md#phase-3-strata-hosted-agents-planned)). The foundation is in place: strata-core can start a Claude Code session with a prompt, follow it through the same state machine, and prompt, interrupt or stop it. Each one works in its own git worktree ([Worktrees](#worktrees)). The agent window, inbox, approvals and spend build on it.
 
 ```
 strata-core ──agent.host.spawn / prompt / interrupt / stop──▶ strata-sidecar ──Agent SDK──▶ claude (one per session)
@@ -180,7 +180,17 @@ strata-core ──agent.host.spawn / prompt / interrupt / stop──▶ strata-s
 | anything else (`stream_event`, `rate_limit_event`, other `system` subtypes) | ignored | |
 
 - **No double counting.** Claude Code's hooks still run inside hosted sessions (the user's settings install them); strata-core ignores every hook event for a hosted agent's session, its `SessionEnd` included.
-- **Lifetime.** A hosted agent stays until it is forgotten (`agent.forget`, which also stops its session). Stopping (`agent.stop`) closes its Claude Code process but keeps the agent and its conversation: the next prompt resumes the session from its transcript. It has no `pid` and is never swept as silent.
+- **Lifetime.** A hosted agent stays until it is forgotten (`agent.forget`, which also stops its session). Forgetting it keeps its worktree; discarding it (`agent.discard`) removes both. Stopping (`agent.stop`) closes its Claude Code process but keeps the agent and its conversation: the next prompt resumes the session from its transcript. It has no `pid` and is never swept as silent.
+
+### Worktrees
+
+Every hosted agent works in a git worktree of its own, never in your checkout (`agents/worktree.rs`). `agent.spawn` takes any directory inside a repository and creates `<repo>-wt/<name>` beside the repository's main worktree, on a new branch `<name>` made from the commit that directory's checkout is on (so spawning from `~/src/strata` makes `~/src/strata-wt/fix-the-login-bug`). The agent's directory is the worktree, which is also how it links to its project (see [Projects](#projects)).
+
+- **Names** come from the request (`name`) or from the prompt's first words, made of letters, digits, `.`, `_` and `-` so they are safe as directory and branch names. They are unique in their repository: a name whose branch, worktree or directory exists gets `-2`, `-3`...; a name asked for that is taken is refused.
+- **Worktrees outlive their agents.** A failed or finished agent keeps its worktree, and so does a forgotten one. Worktrees are recorded apart from the agents (`agent_worktrees`, migration `0009_agent_worktrees.sql`), with the agent, repository, branch and the commit they were made from.
+- **Discarding** (`agent.discard`, `strata agent discard <id>`) stops the agent, removes its worktree whatever is in it, deletes its branch and forgets the agent. It is the only thing that removes a worktree. Dismissing a review (#66) leaves both.
+- **Worktrees whose agent was forgotten** are reported, never deleted on their own: `agent.worktrees` and `strata agent worktrees` mark them `orphaned`, and the daemon logs each one when it starts. `strata agent discard <id>` removes one.
+- **git** is `git` on `PATH`, or the `git` field of strata-core's config, which the home-manager module sets to `programs.git.package`.
 
 ### Restarts
 

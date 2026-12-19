@@ -162,16 +162,18 @@ No params. Returns `[Agent]`, as in the `agents` part.
 
 ### `agent.forget`
 
-Params: `{"id": "claude-code:<session>"}`. Drops an agent whose end strata missed. A hosted agent's session is stopped first, if the host is attached (if not, the host stops it when it attaches). Returns `null`; -32001 if there is no such agent.
+Params: `{"id": "claude-code:<session>"}`. Drops an agent whose end strata missed. A hosted agent's session is stopped first, if the host is attached (if not, the host stops it when it attaches). Its worktree stays (see `agent.discard`). Returns `null`; -32001 if there is no such agent.
 
 ### Hosted agents
 
 Agents strata runs itself, through the [agent host](#agent-host) ([agents.md](agents.md#hosted-agents)). Each one is in the `agents` part with `hosted: true`. These fail with -32004 while no host is attached, -32001 for an unknown id, and -32602 for an agent that runs in a terminal (strata only watches those).
 
-- **`agent.spawn`** `{"cwd": "/abs/dir", "prompt"?: string}`: starts a new Claude Code session in `cwd` (an absolute directory), sending `prompt` as its first prompt. Returns `{"agent": "claude-code:<session>", "session": "<uuid>"}` once the host has started it; the agent is in the `agents` part from the start, `running` with a prompt and `idle` without. If the host cannot start it, the error is returned and no agent is left behind. Prompts are at most 256 KiB.
+- **`agent.spawn`** `{"cwd": "/abs/dir", "prompt"?: string, "name"?: string}`: starts a new Claude Code session in a new git worktree of the repository `cwd` (an absolute directory) is in: `<repo>-wt/<name>`, beside the repository's main worktree, on a new branch `<name>` made from the commit `cwd`'s checkout is on. `prompt` is its first prompt. `name` is up to 48 letters, digits, `.`, `_` or `-`, starting with a letter or digit; without one it is made from the prompt's first words (`agent` without a prompt), with `-2`, `-3`... added while a branch, worktree or directory of that name exists. A `name` that is taken is refused, as is a `cwd` outside a repository with a commit (-32602). Returns `{"agent": "claude-code:<session>", "session": "<uuid>", "worktree": "/abs/repo-wt/name", "branch": "name"}` once the host has started it; the agent is in the `agents` part from the start, `running` with a prompt and `idle` without. If the host cannot start it, the error is returned and no agent or worktree is left behind. Prompts are at most 256 KiB.
 - **`agent.prompt`** `{"id", "prompt"}`: sends a follow-up prompt. A stopped session is resumed from its transcript first. The agent turns `running` at once. Returns `null`.
 - **`agent.interrupt`** `{"id"}`: stops the running turn; the session stays open. The agent turns `idle`. Returns `null`.
 - **`agent.stop`** `{"id"}`: closes the session (and its Claude Code process), interrupting a turn. The agent stays, with its conversation; the next `agent.prompt` resumes it. Returns `null`.
+- **`agent.discard`** `{"id"}`: throws the agent's work away: stops its session (if open), removes its worktree with whatever is in it and deletes its branch, then forgets the agent. Also takes the id of a forgotten agent whose worktree was kept, and works without a host. Returns `null`; -32001 if strata made no worktree for `id`.
+- **`agent.worktrees`**: the worktrees strata made, oldest first: `[{"agent", "repo", "path", "branch", "base", "createdAt", "orphaned": bool, "missing": bool}]`. `base` is the commit it was made from. A worktree stays when its agent fails, finishes or is forgotten; `orphaned` marks one whose agent was forgotten, which only `agent.discard` removes. `missing`: its directory was removed by hand.
 
 ### Agent host
 
@@ -334,7 +336,9 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
   "since": 1797641854203,
   "startedAt": 1797641853871,
   "ended": false,
-  "hosted": false
+  "hosted": false,
+  "worktree": null,
+  "branch": null
 }
 ```
 
@@ -351,6 +355,7 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 | `pid` | The agent's process, if known. |
 | `ended` | The process died mid-turn (`state` is `failed`); the entry disappears after 10 minutes. |
 | `hosted` | strata runs this agent itself, through the [agent host](#agent-host); `false` for an agent in a terminal, watched through its hooks. A hosted agent has no `pid`. |
+| `worktree`, `branch` | A hosted agent's git worktree and the branch made for it (`agent.spawn`); `null` otherwise. |
 
 Later features add parts here.
 

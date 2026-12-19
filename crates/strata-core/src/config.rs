@@ -21,6 +21,8 @@ pub struct Config {
     /// `$XDG_DATA_HOME/strata/core.sqlite`).
     pub database: Option<String>,
     pub comms: CommsConfig,
+    /// The git that makes and removes hosted agents' worktrees.
+    pub git: String,
 }
 
 impl Default for Config {
@@ -32,6 +34,7 @@ impl Default for Config {
             snapshot_interval_secs: 15,
             database: None,
             comms: CommsConfig::default(),
+            git: "git".into(),
         }
     }
 }

@@ -71,6 +71,41 @@ fn hook(event: &str, extra: Value) -> Value {
     payload
 }
 
+/// Runs git in `dir` for a test, apart from the user's own git config.
+fn run_git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A scratch repository `<tmp>/proj` with one commit on `main`. Returns
+/// the directory holding it (which also gets `proj-wt`) and its path.
+fn scratch_repo() -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().canonicalize().unwrap().join("proj");
+    std::fs::create_dir(&repo).unwrap();
+    run_git(&repo, &["init", "--quiet", "--initial-branch", "main"]);
+    std::fs::write(repo.join("README"), "hello\n").unwrap();
+    run_git(&repo, &["add", "README"]);
+    run_git(&repo, &["commit", "--quiet", "--message", "init"]);
+    (dir, repo.to_str().unwrap().to_owned())
+}
+
 #[test]
 fn the_part_exists_before_any_agent() {
     let f = Fixture::new();
@@ -450,20 +485,22 @@ fn state_of(service: &AgentService, id: &str) -> (String, Option<String>) {
 async fn a_hosted_agent_is_spawned_prompted_and_stopped() {
     let f = Fixture::new();
     let service = f.service();
-    let dir = tempfile::tempdir().unwrap();
-    let cwd = dir.path().to_str().unwrap().to_owned();
+    let (_dir, cwd) = scratch_repo();
 
     let err = service
-        .spawn(cwd.clone(), Some("fix the bug".into()))
+        .spawn(cwd.clone(), Some("fix the bug".into()), None)
         .await
         .unwrap_err();
     assert_eq!(err.code, codes::AGENT_HOST_UNAVAILABLE);
     let (host, _, _) = attach(&service, vec![]);
-    let err = service.spawn("relative".into(), None).await.unwrap_err();
+    let err = service
+        .spawn("relative".into(), None, None)
+        .await
+        .unwrap_err();
     assert_eq!(err.code, codes::INVALID_PARAMS);
 
     let spawned = service
-        .spawn(cwd.clone(), Some("fix the bug\nthoroughly".into()))
+        .spawn(cwd.clone(), Some("fix the bug\nthoroughly".into()), None)
         .await
         .unwrap();
     let id = spawned.agent.clone();
@@ -472,7 +509,7 @@ async fn a_hosted_agent_is_spawned_prompted_and_stopped() {
         host.calls(),
         [(
             "agent.host.spawn".to_owned(),
-            json!({"session": spawned.session, "cwd": cwd, "prompt": "fix the bug\nthoroughly", "resume": false})
+            json!({"session": spawned.session, "cwd": format!("{cwd}-wt/fix-the-bug"), "prompt": "fix the bug\nthoroughly", "resume": false})
         )]
     );
     let part = &f.agents()[0];
@@ -554,36 +591,43 @@ async fn hosted_methods_refuse_terminal_agents_and_failed_spawns_leave_nothing()
     assert!(host.calls().is_empty());
 
     *host.fail.lock().unwrap() = Some(RpcError::internal("claude: not found"));
-    let dir = tempfile::tempdir().unwrap();
+    let (_dir, repo) = scratch_repo();
     let err = service
-        .spawn(dir.path().to_str().unwrap().into(), Some("hi".into()))
+        .spawn(repo.clone(), Some("hi".into()), None)
         .await
         .unwrap_err();
     assert_eq!(err.message, "claude: not found");
     assert_eq!(service.list().len(), 1, "only the terminal agent");
+    // Its worktree and branch went with it.
+    assert!(service.worktrees().is_empty());
+    assert!(!Path::new(&format!("{repo}-wt")).exists());
+    assert_eq!(run_git(Path::new(&repo), &["branch", "--list", "hi"]), "");
 }
 
 /// Spawns a hosted agent mid-turn and one that finished, then restarts the
 /// daemon: both are back, waiting for the host to attach.
-async fn two_hosted_agents(f: &Fixture) -> (String, String) {
+async fn two_hosted_agents(f: &Fixture) -> (String, String, tempfile::TempDir) {
     let service = f.service();
     let (_host, _, _) = attach(&service, vec![]);
-    let dir = f.db.path().to_str().unwrap().to_owned();
+    let (dir, repo) = scratch_repo();
     let busy = service
-        .spawn(dir.clone(), Some("work".into()))
+        .spawn(repo.clone(), Some("work".into()), None)
         .await
         .unwrap();
-    let done = service.spawn(dir, Some("quick".into())).await.unwrap();
+    let done = service
+        .spawn(repo, Some("quick".into()), None)
+        .await
+        .unwrap();
     service
         .host_message(&done.session, &sdk_turn()[6], 5)
         .unwrap();
-    (busy.session, done.session)
+    (busy.session, done.session, dir)
 }
 
 #[tokio::test]
 async fn a_daemon_restart_catches_up_from_the_host() {
     let f = Fixture::new();
-    let (busy, done) = two_hosted_agents(&f).await;
+    let (busy, done, _repo) = two_hosted_agents(&f).await;
     let service = f.service();
     let busy_id = format!("claude-code:{busy}");
     let done_id = format!("claude-code:{done}");
@@ -612,7 +656,7 @@ async fn a_daemon_restart_catches_up_from_the_host() {
 #[tokio::test]
 async fn a_host_restart_fails_the_turns_it_lost() {
     let f = Fixture::new();
-    let (busy, done) = two_hosted_agents(&f).await;
+    let (busy, done, _repo) = two_hosted_agents(&f).await;
     let service = f.service();
     let (host, generation, _) = attach(
         &service,
@@ -645,7 +689,7 @@ async fn a_host_restart_fails_the_turns_it_lost() {
 #[tokio::test]
 async fn without_a_host_turns_fail_after_the_grace_period() {
     let f = Fixture::new();
-    let (busy, _) = two_hosted_agents(&f).await;
+    let (busy, _, _repo) = two_hosted_agents(&f).await;
     let service = f.service();
     let busy_id = format!("claude-code:{busy}");
     // Nothing can be asked of it meanwhile; it can still be forgotten.
@@ -669,11 +713,8 @@ async fn a_session_that_closes_mid_turn_fails() {
     let f = Fixture::new();
     let service = f.service();
     let (host, _, _) = attach(&service, vec![]);
-    let dir = tempfile::tempdir().unwrap();
-    let spawned = service
-        .spawn(dir.path().to_str().unwrap().into(), Some("go".into()))
-        .await
-        .unwrap();
+    let (_dir, repo) = scratch_repo();
+    let spawned = service.spawn(repo, Some("go".into()), None).await.unwrap();
     host.calls();
     service
         .host_closed(
@@ -721,10 +762,16 @@ async fn host_methods() {
     assert_eq!(err.code, codes::NOT_FOUND);
 
     attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
     let spawned = registry
-        .call("agent.spawn", json!({"cwd": "/", "prompt": "hi"}))
+        .call(
+            "agent.spawn",
+            json!({"cwd": repo, "prompt": "hi", "name": "feature"}),
+        )
         .await
         .unwrap();
+    assert_eq!(spawned["worktree"], format!("{repo}-wt/feature"));
+    assert_eq!(spawned["branch"], "feature");
     let session = spawned["session"].as_str().unwrap();
     let reply = registry
         .call(
@@ -744,4 +791,197 @@ async fn host_methods() {
             .await
             .unwrap();
     }
+    let trees = registry.call("agent.worktrees", Value::Null).await.unwrap();
+    assert_eq!(trees[0]["agent"], spawned["agent"]);
+    assert_eq!(trees[0]["orphaned"], false);
+    registry
+        .call("agent.discard", json!({"id": spawned["agent"]}))
+        .await
+        .unwrap();
+    let err = registry
+        .call("agent.discard", json!({"id": spawned["agent"]}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+}
+
+/// The branch checked out in `dir`, and the commit it is on.
+fn checkout(dir: &str) -> (String, String) {
+    let dir = Path::new(dir);
+    (
+        run_git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        run_git(dir, &["rev-parse", "HEAD"]),
+    )
+}
+
+#[tokio::test]
+async fn two_agents_work_in_separate_worktrees_and_discarding_one_removes_only_its_own() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let head = run_git(Path::new(&repo), &["rev-parse", "HEAD"]);
+
+    // The same prompt twice: the second name gets a suffix. Spawning from
+    // a subdirectory still branches the whole repository.
+    std::fs::create_dir(format!("{repo}/sub")).unwrap();
+    let a = service
+        .spawn(repo.clone(), Some("Fix the bug".into()), None)
+        .await
+        .unwrap();
+    let b = service
+        .spawn(format!("{repo}/sub"), Some("fix the bug!".into()), None)
+        .await
+        .unwrap();
+    assert_eq!(a.worktree, format!("{repo}-wt/fix-the-bug"));
+    assert_eq!(b.worktree, format!("{repo}-wt/fix-the-bug-2"));
+    assert_eq!(checkout(&a.worktree), ("fix-the-bug".into(), head.clone()));
+    assert_eq!(
+        checkout(&b.worktree),
+        ("fix-the-bug-2".into(), head.clone())
+    );
+    let cwds: Vec<String> = host
+        .calls()
+        .into_iter()
+        .map(|(_, p)| p["cwd"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(cwds, [a.worktree.clone(), b.worktree.clone()]);
+    let part = f.agents();
+    assert_eq!(part[0]["name"], "fix-the-bug");
+    assert_eq!(part[0]["worktree"], a.worktree);
+    assert_eq!(part[1]["branch"], "fix-the-bug-2");
+
+    // Names already used by a branch or a directory are skipped; a name
+    // asked for is used as it is, or refused.
+    run_git(Path::new(&repo), &["branch", "taken"]);
+    std::fs::create_dir_all(format!("{repo}-wt/stray")).unwrap();
+    for (prompt, expected) in [("taken", "taken-2"), ("stray", "stray-2")] {
+        let c = service
+            .spawn(repo.clone(), Some(prompt.into()), None)
+            .await
+            .unwrap();
+        assert_eq!(c.branch, expected);
+        service.discard(&c.agent).await.unwrap();
+    }
+    for name in [
+        "fix-the-bug",
+        "taken",
+        "stray",
+        "../escape",
+        "a b",
+        "x.lock",
+    ] {
+        let err = service
+            .spawn(repo.clone(), None, Some(name.into()))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS, "{name}");
+    }
+    let named = service
+        .spawn(repo.clone(), None, Some("Mine_1.0".into()))
+        .await
+        .unwrap();
+    assert_eq!(named.branch, "Mine_1.0");
+    host.calls();
+
+    // Each agent's work stays in its worktree.
+    std::fs::write(format!("{}/scratch.txt", a.worktree), "a\n").unwrap();
+    std::fs::write(format!("{}/README", b.worktree), "b\n").unwrap();
+    run_git(Path::new(&b.worktree), &["commit", "-qam", "b's work"]);
+
+    // Discarding A stops it and removes its worktree and branch, whatever
+    // is in it; B and the checkout are untouched.
+    service.discard(&a.agent).await.unwrap();
+    assert_eq!(host.methods(), ["agent.host.stop"]);
+    assert!(!Path::new(&a.worktree).exists());
+    let branches = run_git(Path::new(&repo), &["branch", "--format=%(refname:short)"]);
+    assert_eq!(
+        branches.lines().collect::<Vec<_>>(),
+        ["Mine_1.0", "fix-the-bug-2", "main", "taken"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(format!("{}/README", b.worktree)).unwrap(),
+        "b\n"
+    );
+    assert_eq!(run_git(Path::new(&repo), &["status", "--porcelain"]), "");
+    assert_eq!(checkout(&repo), ("main".into(), head));
+    let ids: Vec<String> = service.list().into_iter().map(|a| a.id).collect();
+    assert_eq!(ids, [b.agent.clone(), named.agent.clone()]);
+    assert_eq!(service.worktrees().len(), 2);
+}
+
+#[tokio::test]
+async fn spawning_needs_a_repository_with_a_commit() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    let plain = tempfile::tempdir().unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    run_git(empty.path(), &["init", "--quiet"]);
+    for dir in [plain.path(), empty.path()] {
+        let err = service
+            .spawn(dir.to_str().unwrap().into(), Some("hi".into()), None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS, "{}", err.message);
+    }
+    assert!(host.calls().is_empty());
+    assert!(service.list().is_empty());
+}
+
+#[tokio::test]
+async fn worktrees_outlive_their_agents_and_are_reported() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (_host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let done = service
+        .spawn(repo.clone(), Some("done".into()), None)
+        .await
+        .unwrap();
+    let failed = service
+        .spawn(repo.clone(), Some("failed".into()), None)
+        .await
+        .unwrap();
+    service
+        .host_message(&done.session, &sdk_turn()[6], 5)
+        .unwrap();
+    service
+        .host_closed(&failed.session, Some("exit 1".into()), 6)
+        .unwrap();
+    assert_eq!(state_of(&service, &done.agent).0, "done");
+    assert_eq!(state_of(&service, &failed.agent).0, "failed");
+    assert!(Path::new(&done.worktree).is_dir());
+    assert!(Path::new(&failed.worktree).is_dir());
+
+    // Forgotten, an agent leaves its worktree behind, reported as such,
+    // also after a restart.
+    service.forget_agent(&done.agent).await.unwrap();
+    assert!(Path::new(&done.worktree).is_dir());
+    let service = f.service();
+    let report: Vec<(String, bool, bool)> = service
+        .worktrees()
+        .into_iter()
+        .map(|w| (w.worktree.branch, w.orphaned, w.missing))
+        .collect();
+    assert_eq!(
+        report,
+        [
+            ("done".to_owned(), true, false),
+            ("failed".to_owned(), false, false)
+        ]
+    );
+
+    // Discarding the orphan removes it, even after its directory was
+    // removed by hand.
+    std::fs::remove_dir_all(&done.worktree).unwrap();
+    assert!(service.worktrees()[0].missing);
+    service.discard(&done.agent).await.unwrap();
+    assert_eq!(run_git(Path::new(&repo), &["branch", "--list", "done"]), "");
+    assert!(!run_git(Path::new(&repo), &["worktree", "list"]).contains("/done"));
+    // Without a host, discarding still works: nothing of it runs.
+    service.discard(&failed.agent).await.unwrap();
+    assert!(service.worktrees().is_empty());
+    assert!(service.list().is_empty());
+    assert!(!Path::new(&format!("{repo}-wt")).exists());
 }
