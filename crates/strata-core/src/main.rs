@@ -162,7 +162,7 @@ fn register_core(registry: &mut Registry, hub: Arc<StateHub>) {
     });
 
     #[derive(serde::Deserialize, Default)]
-    #[serde(default)]
+    #[serde(default, deny_unknown_fields)]
     struct GetParams {
         parts: Option<Vec<String>>,
     }

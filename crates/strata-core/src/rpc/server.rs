@@ -72,7 +72,7 @@ pub async fn serve(listener: UnixListener, registry: Arc<Registry>, hub: Arc<Sta
 }
 
 #[derive(Deserialize, Default)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct SubscribeParams {
     /// Only stream these parts. All of them when absent.
     parts: Option<Vec<String>>,
@@ -346,6 +346,15 @@ mod tests {
     async fn state_stream() {
         let (_dir, path, hub) = start().await;
         let mut conn = Conn::open(&path).await;
+        // A misspelt filter is an error, not a subscription to everything.
+        conn.send(
+            r#"{"jsonrpc":"2.0","id":0,"method":"state.subscribe","params":{"part":["projects"]}}"#,
+        )
+        .await;
+        assert_eq!(
+            conn.recv().await["error"]["code"],
+            json!(codes::INVALID_PARAMS)
+        );
         conn.send(r#"{"jsonrpc":"2.0","id":1,"method":"state.subscribe","params":{"parts":["projects"]}}"#).await;
         let snapshot = conn.recv().await;
         assert_eq!(snapshot["result"], json!({"seq": 1, "state": {}}));
