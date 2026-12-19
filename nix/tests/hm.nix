@@ -24,6 +24,24 @@ let
           inherit configType;
         };
 
+        # Claude Code with a hook of the user's own, which strata's must
+        # join rather than replace. No package: it is unfree, and only the
+        # settings file is under test.
+        programs.claude-code = {
+          enable = true;
+          package = null;
+          settings.hooks.Stop = [
+            {
+              hooks = [
+                {
+                  type = "command";
+                  command = "notify-send done";
+                }
+              ];
+            }
+          ];
+        };
+
         programs.strata = {
           enable = true;
           layout = "zones";
@@ -119,6 +137,19 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and (.terminal.launcher[0] | endswith("/bin/systemd-run"))
     and .terminal.restoreCommands == ["nvim"]
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
+
+  # Claude Code reports to strata through a hook on every event the
+  # adapter reads, next to (not instead of) the user's own hooks.
+  claude=${files}/.claude/settings.json
+  test -e "$claude" || { echo "no Claude Code settings"; exit 1; }
+  ${pkgs.lib.getExe pkgs.jq} -e --argjson events '${builtins.toJSON hm.config.programs.strata.agents.claudeCode.events}' '
+    def strata: .hooks | any(.command | test("/bin/strata agent hook --adapter claude-code$"));
+    ($events | length) > 10
+    and ([$events[] as $e | .hooks[$e] | any(strata)] | all)
+    and (.hooks.Stop | any(.hooks | any(.command == "notify-send done")))
+    and (.hooks.Stop | length == 2)
+    and ([.hooks[][] | select(strata) | .hooks[] | .timeout] | all(. == 5))
+  ' "$claude" >/dev/null || { echo "unexpected Claude Code settings:"; cat "$claude"; exit 1; }
 
   grep -qx 'KillMode=process' "$units/strata-shell.service" \
     || { echo "strata-shell.service would kill the apps it launched"; exit 1; }
