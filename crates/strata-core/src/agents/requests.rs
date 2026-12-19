@@ -199,7 +199,17 @@ impl Request {
                 return q;
             }
         }
-        summarize_tool(&self.tool, &self.input)
+        let mut summary = summarize_tool(&self.tool, &self.input);
+        // The summary keeps the first line only. A surface that shows just
+        // it (a toast, the CLI) must not pass `git status\nrm -rf ~` off as
+        // `git status`: mark that there is more.
+        let more_lines = self
+            .target()
+            .is_some_and(|t| t.lines().filter(|l| !l.trim().is_empty()).count() > 1);
+        if more_lines && !summary.ends_with('…') {
+            summary.push('…');
+        }
+        summary
     }
 
     /// What the call acts on: the command, file path, URL or search.
@@ -1083,5 +1093,8 @@ mod tests {
         let r = request("WebFetch", json!({"url": "https://example.com"}));
         assert_eq!(r.target().as_deref(), Some("https://example.com"));
         assert_eq!(request("mcp__x__y", json!({})).target(), None);
+        // A command of several lines is never summarized as its first.
+        let r = request("Bash", json!({"command": "git status\nrm -rf ~"}));
+        assert_eq!(r.summary(), "Bash: git status…");
     }
 }
