@@ -130,9 +130,11 @@ Claude Code sessions report their state to strata through hooks (read-only for n
 
 ```sh
 strata agent list                  # agents, their state and project
+strata agent worktrees             # hosted agents' worktrees, and those no agent uses
+strata agent discard <id>          # stop a hosted agent, remove its worktree and branch
 ```
 
-Phase 3 adds agents strata runs itself. `programs.strata.agents.host.enable` (on with `programs.claude-code`) runs `strata-sidecar.service`, which runs them through the Agent SDK with your existing Claude Code login. For now they are started over the socket (`strata call agent.spawn '{"cwd": "/abs/dir", "prompt": "..."}'`) and show in the overlay like any other agent; the agent window, inbox and approvals come later in phase 3 ([`docs/agents.md`](docs/agents.md#hosted-agents)).
+Phase 3 adds agents strata runs itself. `programs.strata.agents.host.enable` (on with `programs.claude-code`) runs `strata-sidecar.service`, which runs them through the Agent SDK with your existing Claude Code login. Each works in a git worktree of its own, `<repo>-wt/<name>` on a new branch, never in your checkout. For now they are started over the socket (`strata call agent.spawn '{"cwd": "/abs/repo", "prompt": "..."}'`) and show in the overlay like any other agent; the agent window, inbox and approvals come later in phase 3 ([`docs/agents.md`](docs/agents.md#hosted-agents)).
 
 ## Development
 

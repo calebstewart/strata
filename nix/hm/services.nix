@@ -69,6 +69,8 @@ let
       # Activating a notification from one of these apps shows the comms space
       # on its window (crates/strata-core/src/attention/comms.rs).
       comms.classes = lib.optionals cfg.spaces.comms.enable cfg.spaces.comms.classes;
+      # Hosted agents' worktrees (crates/strata-core/src/agents/worktree.rs).
+      git = lib.getExe config.programs.git.package;
     }
   );
 in

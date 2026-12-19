@@ -306,8 +306,9 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
       || { echo "$unit is not wanted by strata.target"; exit 1; }
   done
   # The daemon runs with a config carrying this home's layout, the dispatch
-  # syntax for the Hyprland config format, the terminal it restores, and the
-  # comms apps whose notifications open the comms space.
+  # syntax for the Hyprland config format, the terminal it restores, the
+  # comms apps whose notifications open the comms space, and the git that
+  # makes hosted agents' worktrees.
   core=$(grep -o -- '--config /nix/store/[^ ]*' "$units/strata-core.service" | cut -d' ' -f2)
   test -n "$core" || { echo "strata-core.service has no --config"; cat "$units/strata-core.service"; exit 1; }
   ${pkgs.lib.getExe pkgs.jq} -e '
@@ -317,6 +318,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and (.terminal.launcher[0] | endswith("/bin/systemd-run"))
     and .terminal.restoreCommands == ["nvim"]
     and .comms.classes == ["signal", "vesktop", "equibop", "legcord", "discord"]
+    and (.git | endswith("/bin/git"))
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
 
   # Claude Code reports to strata through a hook on every event the

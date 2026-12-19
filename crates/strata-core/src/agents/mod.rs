@@ -8,6 +8,7 @@
 //! - `host`: agents strata runs itself, through the agent host (the Agent
 //!   SDK sidecar): spawning, prompting, interrupting and stopping them, and
 //!   the host attaching, reporting and going away.
+//! - `worktree`: the git worktree each hosted agent works in.
 //! - `sdk`: the host's Agent SDK messages mapped onto the machine, the
 //!   second source of state beside the hook adapters.
 //! - `rpc`: `agent.event` (what hooks call), `agent.list`, `agent.forget`,
@@ -35,10 +36,11 @@ pub mod machine;
 pub mod rpc;
 pub mod sdk;
 mod store;
+pub mod worktree;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -101,6 +103,9 @@ pub struct AgentInfo {
     /// strata runs this agent itself, through the agent host; otherwise it
     /// runs in a terminal and is only watched.
     pub hosted: bool,
+    /// A hosted agent's git worktree, and the branch checked out in it.
+    pub worktree: Option<String>,
+    pub branch: Option<String>,
 }
 
 /// A change to one agent, for the attention router (#5), which subscribes
@@ -140,6 +145,8 @@ struct Inner {
     /// cwd -> project, cleared whenever the project list changes: linking
     /// walks the file system.
     links: HashMap<String, Link>,
+    /// Hosted agents' worktrees, by agent id. They outlive their agents.
+    worktrees: BTreeMap<String, worktree::Worktree>,
 }
 
 pub struct AgentService {
@@ -152,6 +159,11 @@ pub struct AgentService {
     transitions: broadcast::Sender<Transition>,
     /// The attached agent host, if any. Never locked together with `inner`.
     host: Mutex<host::HostSlot>,
+    /// The git to run (`git` on `PATH` unless [`AgentService::use_git`]).
+    git: OnceLock<String>,
+    /// Held while a worktree is made or removed, so two spawns cannot pick
+    /// the same name.
+    worktree_lock: tokio::sync::Mutex<()>,
 }
 
 pub fn now_ms() -> i64 {
@@ -175,6 +187,24 @@ impl AgentService {
                 BTreeMap::new()
             }
         };
+        let worktrees: BTreeMap<String, worktree::Worktree> = match worktree::load(&store.conn()) {
+            Ok(rows) => rows.into_iter().map(|w| (w.agent.clone(), w)).collect(),
+            Err(err) => {
+                tracing::warn!("cannot load agent worktrees: {err}");
+                BTreeMap::new()
+            }
+        };
+        for w in worktrees
+            .values()
+            .filter(|w| !agents.contains_key(&w.agent))
+        {
+            tracing::warn!(
+                "worktree {} (branch {}) belongs to no agent; `strata agent discard {}` removes it",
+                w.path,
+                w.branch,
+                w.agent
+            );
+        }
         let (transitions, _) = broadcast::channel(64);
         let service = Arc::new(Self {
             store,
@@ -183,17 +213,30 @@ impl AgentService {
             proc_root: proc_root.into(),
             inner: Mutex::new(Inner {
                 agents,
+                worktrees,
                 ..Inner::default()
             }),
             transitions,
             // Hosted agents loaded from the database wait for the host to
             // attach and say which of them still run.
             host: Mutex::new(host::HostSlot::detached(now_ms())),
+            git: OnceLock::new(),
+            worktree_lock: tokio::sync::Mutex::new(()),
         });
         // The part exists from the start, so the shell can tell "no agents"
         // from "agents feature not running".
         service.publish(&mut service.lock());
         service
+    }
+
+    /// Runs `program` for git (worktrees) instead of `git` on `PATH`. Only
+    /// the first call counts.
+    pub fn use_git(&self, program: String) {
+        let _ = self.git.set(program);
+    }
+
+    fn git(&self) -> String {
+        self.git.get().cloned().unwrap_or_else(|| "git".into())
     }
 
     /// Agent state changes, for the attention router. Lagging receivers
@@ -368,6 +411,9 @@ impl AgentService {
         if let Err(err) = store::delete(&self.store.conn(), id) {
             tracing::warn!("cannot forget agent {id}: {err}");
         }
+        if let Some(w) = inner.worktrees.get(id) {
+            tracing::info!("forgot {id}; its worktree {} stays", w.path);
+        }
         let info = self.info(inner, &agent);
         let _ = self.transitions.send(Transition {
             agent: info,
@@ -491,6 +537,8 @@ impl AgentService {
             started_at: agent.started_at,
             ended: agent.ended_at.is_some(),
             hosted: agent.hosted,
+            worktree: inner.worktrees.get(&agent.id).map(|w| w.path.clone()),
+            branch: inner.worktrees.get(&agent.id).map(|w| w.branch.clone()),
         }
     }
 

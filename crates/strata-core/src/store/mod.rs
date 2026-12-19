@@ -62,6 +62,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "hosted_agents",
         sql: include_str!("migrations/0008_hosted_agents.sql"),
     },
+    Migration {
+        version: 9,
+        name: "agent_worktrees",
+        sql: include_str!("migrations/0009_agent_worktrees.sql"),
+    },
 ];
 
 /// A shared handle to the database. The daemon's queries are few and tiny,

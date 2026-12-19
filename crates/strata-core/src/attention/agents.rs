@@ -376,6 +376,8 @@ mod tests {
             started_at: 0,
             ended: false,
             hosted: false,
+            worktree: None,
+            branch: None,
         }
     }
 

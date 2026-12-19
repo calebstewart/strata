@@ -1,0 +1,391 @@
+//! The git worktrees hosted agents work in, so no agent ever edits your
+//! checkout.
+//!
+//! Spawning an agent in a repository `~/src/strata` creates
+//! `~/src/strata-wt/<name>`, a linked worktree on a new branch `<name>`
+//! made from the checkout's current `HEAD`. The name comes from the request
+//! or from the prompt's first words; it is made of letters, digits, `.`,
+//! `_` and `-`, so it is safe as a directory and a branch name, and unique
+//! in its repository (a directory, branch or worktree of that name already
+//! there makes it `<name>-2`, `-3`, ...).
+//!
+//! Worktrees are recorded in `agent_worktrees`
+//! (`store/migrations/0009_agent_worktrees.sql`), apart from the agents: a
+//! failed, finished or forgotten agent keeps its worktree and branch. Only
+//! discarding removes them, and a worktree whose agent is gone is reported
+//! (`agent.worktrees`, and in the log when the daemon starts), never
+//! deleted on its own.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use rusqlite::{params, Connection};
+use serde::Serialize;
+use strata_ipc::RpcError;
+
+/// Longest agent name, in bytes.
+pub const MAX_NAME_LEN: usize = 48;
+/// How long a name made from a prompt may be.
+const SLUG_LEN: usize = 32;
+/// How many `-2`, `-3`... suffixes are tried before giving up.
+const MAX_SUFFIX: u32 = 99;
+
+/// A worktree strata made for a hosted agent.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Worktree {
+    /// The agent's id. It may have been forgotten since.
+    pub agent: String,
+    /// The main worktree of the repository it was made from.
+    pub repo: String,
+    pub path: String,
+    pub branch: String,
+    /// The commit it was made from.
+    pub base: String,
+    pub created_at: i64,
+}
+
+/// Where a new worktree comes from: a repository and the commit its
+/// checkout is on.
+#[derive(Debug, Clone)]
+pub struct Origin {
+    /// The main worktree.
+    pub repo: PathBuf,
+    pub base: String,
+}
+
+// ---- The table ----
+
+pub fn load(conn: &Connection) -> rusqlite::Result<Vec<Worktree>> {
+    let mut stmt = conn.prepare(
+        "SELECT agent, repo, path, branch, base, created_at FROM agent_worktrees
+         ORDER BY created_at",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(Worktree {
+            agent: r.get(0)?,
+            repo: r.get(1)?,
+            path: r.get(2)?,
+            branch: r.get(3)?,
+            base: r.get(4)?,
+            created_at: r.get(5)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn save(conn: &Connection, w: &Worktree) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO agent_worktrees (agent, repo, path, branch, base, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![w.agent, w.repo, w.path, w.branch, w.base, w.created_at],
+    )?;
+    Ok(())
+}
+
+pub fn delete(conn: &Connection, agent: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM agent_worktrees WHERE agent = ?1", [agent])?;
+    Ok(())
+}
+
+// ---- Names ----
+
+/// A name from the first words of `prompt`: "Fix the login bug" makes
+/// `fix-the-login-bug`. "agent" without a prompt or usable words.
+pub fn slug(prompt: Option<&str>) -> String {
+    let first = prompt.and_then(|p| p.lines().find(|l| !l.trim().is_empty()));
+    let mut out = String::new();
+    for word in first
+        .unwrap_or_default()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+    {
+        let word = word.to_ascii_lowercase();
+        let extra = word.len() + usize::from(!out.is_empty());
+        if out.len() + extra > SLUG_LEN {
+            if out.is_empty() {
+                out = word[..SLUG_LEN].to_owned();
+            }
+            break;
+        }
+        if !out.is_empty() {
+            out.push('-');
+        }
+        out.push_str(&word);
+    }
+    if out.is_empty() {
+        "agent".into()
+    } else {
+        out
+    }
+}
+
+/// Refuses a name that is not safe as both a directory and a branch name.
+pub fn check_name(name: &str) -> Result<(), RpcError> {
+    let ok = !name.is_empty()
+        && name.len() <= MAX_NAME_LEN
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && !name.contains("..")
+        && !name.ends_with('.')
+        && !name.ends_with(".lock");
+    if ok {
+        Ok(())
+    } else {
+        Err(RpcError::invalid_params(format!(
+            "{name:?} is not a usable agent name: up to {MAX_NAME_LEN} letters, digits, \
+             '.', '_' or '-', starting with a letter or digit"
+        )))
+    }
+}
+
+// ---- git ----
+
+/// Runs `git -C dir args...`, returning its trimmed output or its error.
+fn git(program: &str, dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new(program)
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        // The daemon's own environment must not point git elsewhere.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run {program}: {e}"))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned());
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    let err = err.trim();
+    Err(if err.is_empty() {
+        format!("git {} failed", args.join(" "))
+    } else {
+        err.to_owned()
+    })
+}
+
+fn branch_exists(program: &str, repo: &Path, branch: &str) -> bool {
+    git(
+        program,
+        repo,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .is_ok()
+}
+
+/// The repository `cwd` is in, and the commit its checkout is on.
+pub fn locate(program: &str, cwd: &Path) -> Result<Origin, RpcError> {
+    let out = git(
+        program,
+        cwd,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+            "--show-toplevel",
+        ],
+    )
+    .map_err(|e| {
+        RpcError::invalid_params(format!(
+            "{} is not in a git repository ({e}); hosted agents work in a worktree",
+            cwd.display()
+        ))
+    })?;
+    let mut lines = out.lines();
+    let common = lines.next().map(PathBuf::from);
+    let top = lines.next().map(PathBuf::from);
+    // A bare repository has no checkout to branch from, nor a main
+    // worktree to put `<repo>-wt` beside.
+    let (Some(common), Some(top)) = (common, top) else {
+        return Err(RpcError::invalid_params(format!(
+            "{} is in a bare repository",
+            cwd.display()
+        )));
+    };
+    let repo = match (common.file_name(), common.parent()) {
+        (Some(n), Some(parent)) if n == ".git" => parent.to_owned(),
+        _ => {
+            return Err(RpcError::invalid_params(format!(
+                "{}'s repository has no main worktree",
+                cwd.display()
+            )))
+        }
+    };
+    let base = git(
+        program,
+        &top,
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+    )
+    .map_err(|_| RpcError::invalid_params(format!("{} has no commits yet", top.display())))?;
+    Ok(Origin { repo, base })
+}
+
+/// Where `repo`'s agents' worktrees go: `<repo>-wt` beside it.
+pub fn parent_dir(repo: &Path) -> PathBuf {
+    let name = repo
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "repo".into());
+    repo.with_file_name(format!("{name}-wt"))
+}
+
+/// Creates `<repo>-wt/<name>` on a new branch `<name>` from `origin.base`.
+/// A name in use (a directory or branch of that name, or a path in `taken`,
+/// the worktrees strata already recorded) gets a numeric suffix, unless
+/// `exact`, when it is refused. Returns the path and the branch.
+pub fn create(
+    program: &str,
+    origin: &Origin,
+    name: &str,
+    exact: bool,
+    taken: &[PathBuf],
+) -> Result<(PathBuf, String), RpcError> {
+    let parent = parent_dir(&origin.repo);
+    let free = |candidate: &str| {
+        let path = parent.join(candidate);
+        !taken.contains(&path)
+            && path.symlink_metadata().is_err()
+            && !branch_exists(program, &origin.repo, candidate)
+    };
+    let candidate = (1..=MAX_SUFFIX)
+        .map(|n| match n {
+            1 => name.to_owned(),
+            n => format!("{name}-{n}"),
+        })
+        .take(if exact { 1 } else { MAX_SUFFIX as usize })
+        .find(|c| free(c))
+        .ok_or_else(|| {
+            RpcError::invalid_params(format!(
+                "{name} is taken in {} (a branch, a worktree or a directory in {})",
+                origin.repo.display(),
+                parent.display()
+            ))
+        })?;
+    let path = parent.join(&candidate);
+    std::fs::create_dir_all(&parent)
+        .map_err(|e| RpcError::internal(format!("cannot create {}: {e}", parent.display())))?;
+    let path_arg = path.to_string_lossy();
+    git(
+        program,
+        &origin.repo,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            &candidate,
+            &path_arg,
+            &origin.base,
+        ],
+    )
+    .map_err(|e| RpcError::internal(format!("cannot create the worktree {path_arg}: {e}")))?;
+    Ok((path, candidate))
+}
+
+/// Removes a worktree, whatever is in it, and its branch. One already gone
+/// (removed by hand) is not an error.
+pub fn remove(program: &str, w: &Worktree) -> Result<(), RpcError> {
+    let repo = Path::new(&w.repo);
+    if !repo.is_dir() {
+        return Err(RpcError::internal(format!(
+            "the repository {} is gone; remove {} by hand",
+            w.repo, w.path
+        )));
+    }
+    let path = Path::new(&w.path);
+    if path.symlink_metadata().is_ok() {
+        // Twice: also when it is locked.
+        git(
+            program,
+            repo,
+            &["worktree", "remove", "--force", "--force", &w.path],
+        )
+        .map_err(|e| RpcError::internal(format!("cannot remove the worktree {}: {e}", w.path)))?;
+    } else {
+        // Removed by hand: git still lists it until pruned.
+        let _ = git(program, repo, &["worktree", "prune"]);
+    }
+    if branch_exists(program, repo, &w.branch) {
+        git(program, repo, &["branch", "-D", &w.branch]).map_err(|e| {
+            RpcError::internal(format!("cannot delete the branch {}: {e}", w.branch))
+        })?;
+    }
+    // `<repo>-wt` goes with its last worktree; anything else in it stays.
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::remove_dir(parent);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slugs_come_from_the_first_words() {
+        assert_eq!(slug(Some("Fix the login bug")), "fix-the-login-bug");
+        assert_eq!(
+            slug(Some(
+                "\n  Add a `--json` flag to strata agent list, please\nmore"
+            )),
+            "add-a-json-flag-to-strata-agent"
+        );
+        assert_eq!(slug(Some("¿Qué? 💥")), "qu");
+        assert_eq!(slug(Some("!!!")), "agent");
+        assert_eq!(slug(None), "agent");
+        assert_eq!(slug(Some(&"x".repeat(80))), "x".repeat(SLUG_LEN));
+        for s in ["Fix the login bug", "!!!", "a/b..c.lock"] {
+            check_name(&slug(Some(s))).unwrap();
+        }
+    }
+
+    #[test]
+    fn names_must_be_safe_as_directories_and_branches() {
+        for ok in ["feature", "fix-42", "v1.2_x", "A"] {
+            check_name(ok).unwrap();
+        }
+        let long = "x".repeat(MAX_NAME_LEN + 1);
+        for bad in [
+            "", "-x", ".x", "a/b", "a..b", "x.", "x.lock", "a b", "ü", "x~1", "x:y", &long,
+        ] {
+            assert!(check_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn worktrees_go_beside_the_repository() {
+        assert_eq!(
+            parent_dir(Path::new("/home/me/src/strata")),
+            Path::new("/home/me/src/strata-wt")
+        );
+    }
+
+    #[test]
+    fn round_trip() {
+        let store = crate::store::Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let w = Worktree {
+            agent: "claude-code:s1".into(),
+            repo: "/src/x".into(),
+            path: "/src/x-wt/fix".into(),
+            branch: "fix".into(),
+            base: "abc".into(),
+            created_at: 5,
+        };
+        save(&conn, &w).unwrap();
+        save(&conn, &w).unwrap();
+        assert_eq!(load(&conn).unwrap(), vec![w.clone()]);
+        delete(&conn, &w.agent).unwrap();
+        assert!(load(&conn).unwrap().is_empty());
+    }
+}

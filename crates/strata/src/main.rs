@@ -101,6 +101,13 @@ enum AgentCommand {
     List,
     /// Forget an agent whose end strata missed.
     Forget { id: String },
+    /// List the worktrees strata made for hosted agents, and which belong
+    /// to no agent any more.
+    Worktrees,
+    /// Throw away a hosted agent's work: stop it, remove its worktree and
+    /// its branch, and forget it. Also takes a forgotten agent's id, from
+    /// `strata agent worktrees`.
+    Discard { id: String },
     /// Run by an agent CLI's hooks: forwards the event JSON on stdin to
     /// strata-core. Never prints, never fails, gives up after a second:
     /// whatever happens to strata, the agent is not disturbed.
@@ -315,6 +322,41 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Agent(AgentCommand::Forget { id }) => {
             call(&mut client, "agent.forget", json!({ "id": id }))?;
+        }
+        Command::Agent(AgentCommand::Discard { id }) => {
+            call(&mut client, "agent.discard", json!({ "id": id }))?;
+        }
+        Command::Agent(AgentCommand::Worktrees) => {
+            let reply = call(&mut client, "agent.worktrees", Value::Null)?;
+            print_or(json_out, &reply, || {
+                reply
+                    .as_array()
+                    .map(|trees| {
+                        trees
+                            .iter()
+                            .map(|w| {
+                                let text = |k: &str| clean(w[k].as_str().unwrap_or("-"));
+                                let note = match (
+                                    w["orphaned"] == json!(true),
+                                    w["missing"] == json!(true),
+                                ) {
+                                    (true, true) => "  [no agent, directory gone]",
+                                    (true, false) => "  [no agent]",
+                                    (false, true) => "  [directory gone]",
+                                    (false, false) => "",
+                                };
+                                format!(
+                                    "{:<24} {}  ({}){note}",
+                                    text("branch"),
+                                    text("path"),
+                                    text("agent")
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default()
+            });
         }
         // Handled in main.
         Command::Agent(AgentCommand::Hook { .. }) => {}
