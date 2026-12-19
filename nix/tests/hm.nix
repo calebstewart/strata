@@ -34,7 +34,24 @@ let
   };
 
   files = hm.config.home-files;
-  hyprFile = if configType == "lua" then "hyprland.lua" else "hyprland.conf";
+  isLua = configType == "lua";
+  hyprFile = if isLua then "hyprland.lua" else "hyprland.conf";
+
+  # The same settings in each format's own spelling, so a border key written in
+  # the other format's shape (nested `col` vs `col.active_border`) fails here.
+  expected =
+    if isLua then
+      [
+        ''["layout"] = "master"''
+        ''["gaps_out"] = 0''
+        ''["active_border"] = "rgba(89b4faff)"''
+      ]
+    else
+      [
+        "layout=master"
+        "gaps_out=0"
+        "col.active_border=rgba(89b4faff)"
+      ];
 in
 pkgs.runCommand "strata-hm-${configType}" { } ''
   set -euo pipefail
@@ -46,6 +63,16 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   done
   test -e "$units/graphical-session.target.wants/strata.target" \
     || { echo "strata.target is not wanted by graphical-session.target"; exit 1; }
+  grep -qx 'BindsTo=graphical-session.target' "$units/strata.target" \
+    || { echo "strata.target is not bound to graphical-session.target"; exit 1; }
+  for unit in strata-core.service strata-shell.service; do
+    grep -qx 'PartOf=strata.target' "$units/$unit" \
+      || { echo "$unit is not PartOf strata.target"; exit 1; }
+    test -e "$units/strata.target.wants/$unit" \
+      || { echo "$unit is not wanted by strata.target"; exit 1; }
+  done
+  grep -qx 'KillMode=process' "$units/strata-shell.service" \
+    || { echo "strata-shell.service would kill the apps it launched"; exit 1; }
 
   grep -q '"scale":1.25' ${files}/.config/strata/theme.json \
     || { echo "theme.json lacks the scale"; cat ${files}/.config/strata/theme.json; exit 1; }
@@ -57,9 +84,10 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
 
   echo "--- $hypr"
   cat "$hypr"
-  grep -q 'master' "$hypr" || { echo "layout = master not in $hypr"; exit 1; }
-  grep -q 'gaps_out' "$hypr" || { echo "gaps_out not in $hypr"; exit 1; }
-  grep -q 'rgba(89b4faff)' "$hypr" || { echo "accent border colour not in $hypr"; exit 1; }
+  ${pkgs.lib.concatMapStrings (line: ''
+    grep -qF -- ${pkgs.lib.escapeShellArg line} "$hypr" \
+      || { echo ${pkgs.lib.escapeShellArg "missing from ${hyprFile}: ${line}"}; exit 1; }
+  '') expected}
 
   touch $out
 ''

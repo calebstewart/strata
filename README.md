@@ -4,7 +4,7 @@ A tiling desktop environment for Hyprland, built around three things: **terminal
 
 Strata organizes everything into **projects**. A project is a git repo together with its terminals, browser tabs and coding agents. There's no permanent bar. Status is shown by a 3px colour-only line, with full detail when you hold Alt. Agents are managed the way windows are: they have states, they ask for your attention when blocked, and they can be approved, reviewed, merged or discarded.
 
-> Status: design phase. Nothing is implemented yet.
+> Status: early phase 1. The flake and home-manager module work; the daemon, CLI and UI are placeholders.
 
 ## Target
 
