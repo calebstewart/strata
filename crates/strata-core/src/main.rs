@@ -12,6 +12,7 @@
 //!   publishes them with `StateHub::set`.
 //! - `hypr`: Hyprland's sockets. `project` consumes its events.
 //! - `project`: projects, their workspaces and terminals.
+//! - `palette`: palette ranking, frecency and app launching.
 //! - `agents`: coding agents (Claude Code), fed by their hooks.
 //!
 //! The wire protocol is documented in docs/protocol.md.
@@ -19,6 +20,7 @@
 mod agents;
 mod config;
 mod hypr;
+mod palette;
 mod project;
 mod rpc;
 mod spawn;
@@ -122,6 +124,11 @@ async fn run(config: Config) -> Result<(), String> {
     let (signals_tx, signals_rx) = mpsc::channel(256);
     tokio::spawn(hypr::events::run(hypr.locator().clone(), signals_tx));
 
+    let palette = palette::Palette::new(
+        store.clone(),
+        config.terminal.clone(),
+        Arc::new(spawn::ProcessSpawner),
+    );
     let agents = agents::AgentService::new(
         store.clone(),
         hub.clone(),
@@ -145,6 +152,7 @@ async fn run(config: Config) -> Result<(), String> {
     let mut registry = Registry::new();
     register_core(&mut registry, hub.clone());
     project::rpc::register(&mut registry, projects);
+    palette::register(&mut registry, palette);
     agents::rpc::register(&mut registry, agents);
 
     let listener = rpc::server::bind(&socket)

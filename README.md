@@ -52,6 +52,10 @@ programs.strata.lock = {
 
 For Hyprland's start-locked handover, pass `config.programs.strata.lock.command` as `--locked-cmd`. If another locker already answers logind, set `programs.strata.lock.enable = false`. Never run the lock config with plain `quickshell -p` in your own session; it locks it.
 
+## Palette
+
+`Alt+Space` (with `modifier = "ALT"`; the `palette` bind, `programs.strata.binds.palette`) opens one search over projects, windows, desktop apps and system actions, and replaces rofi. It runs `quickshell ipc ... call palette toggle`, so it is an ordinary Hyprland bind. Results are ranked by fuzzy match and frecency (what you pick often and recently floats up). Apps start in their own systemd scope, not strata's. Typing an absolute path (`/...` or `~/...`) offers to open it as a project. Reboot, power off and log out ask for a second Enter; lock and suspend run at once. Escape, a click outside, or losing keyboard focus closes it.
+
 ## Projects
 
 ```sh

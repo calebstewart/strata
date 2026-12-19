@@ -27,8 +27,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "projects",
         sql: include_str!("migrations/0001_projects.sql"),
     },
-    // 2 (notifications) and 3 (palette) are taken by parallel work; gaps
-    // are fine, every unapplied migration runs in order.
+    // 0002 is notifications (#5): the numbers were assigned up front, so a
+    // gap is expected until it merges.
+    Migration {
+        version: 3,
+        name: "palette",
+        sql: include_str!("migrations/0003_palette.sql"),
+    },
     Migration {
         version: 4,
         name: "agents",
