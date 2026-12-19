@@ -15,8 +15,9 @@
 # was tried first, but while a submap is active every bind outside it stops
 # working (workspaces, volume, lock, ...), including the user's own.
 #
-# Not here yet: "a message notification opens comms on that conversation"
-# (#23).
+# A message notification opens comms on its app: `comms.classes` reaches
+# strata-core through its config (services.nix), which matches notifications
+# against it (crates/strata-core/src/attention/comms.rs).
 {
   lib,
   config,
