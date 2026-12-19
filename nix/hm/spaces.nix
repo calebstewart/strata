@@ -6,7 +6,8 @@
 #   - a key binding per space, through `programs.strata.binds`;
 #   - window rules that send the apps to the space, in both Hyprland config
 #     formats (Lua `hl.window_rule`, hyprlang `windowrule`);
-#   - one systemd user unit per app, so the spaces are filled at every login.
+#   - one systemd user unit per app, so the spaces are filled at every login
+#     (at the first unlock when strata's lock is on; see lock.nix).
 #   - `Esc` to return from a space (Lua config only).
 #
 # Esc is one global bind whose callback checks the focused monitor's special
@@ -60,20 +61,28 @@ let
   };
   hyprlangRule = rule: "workspace ${rule.workspace} silent, match:class ${rule.class}";
 
+  # With strata's lock, apps start at the first unlock (lock.nix), not at
+  # login: Signal, Discord and Chromium read the login keyring as they start,
+  # and under a start-locked login it is still locked then.
+  startTarget = if cfg.lock.enable then "strata-unlocked.target" else "graphical-session.target";
+
   # A unit per app, in its own cgroup: apps must not live in strata-shell's.
   # They are tied to the graphical session, not strata.target, so stopping
   # strata does not close the user's chat windows.
   appUnit = description: wantedBy: command: {
     Unit = {
       Description = description;
-      After = [ "graphical-session.target" ];
+      After = lib.unique [
+        "graphical-session.target"
+        startTarget
+      ];
       PartOf = [ "graphical-session.target" ];
     };
     Service = {
       ExecStart = command;
       Restart = "no";
     };
-    Install.WantedBy = lib.optional wantedBy "graphical-session.target";
+    Install.WantedBy = lib.optional wantedBy startTarget;
   };
 
   toggleLua = name: ''hl.dsp.workspace.toggle_special("${name}")'';
@@ -164,7 +173,8 @@ in
           }
         '';
         description = ''
-          Commands started at login, each in its own user unit
+          Commands started at login (with strata's lock on, at the first unlock
+          after login, so the login keyring is open), each in its own user unit
           (`strata-comms-<name>.service`), so the space is restored after a
           reboot. There is no default because Signal is unfree in nixpkgs:
           the host picks the packages. Windows land in comms through
@@ -221,7 +231,7 @@ in
       autostart = lib.mkOption {
         type = lib.types.bool;
         default = true;
-        description = "Start the research browser with the graphical session.";
+        description = "Start the research browser at login (at the first unlock with strata's lock on).";
       };
     };
   };

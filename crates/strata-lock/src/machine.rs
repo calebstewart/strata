@@ -11,6 +11,10 @@
 //! session *should* be locked, so that a lock screen which restarted (and
 //! therefore came back up unlocked, behind the compositor's crash screen) is
 //! told to take the lock back.
+//!
+//! It also decides when the session has first been unlocked, so apps that
+//! read secrets at startup (the comms space) wait until a typed password has
+//! unlocked the keyring: see [`Action::SessionUnlocked`].
 
 /// What the lock screen reports about itself (its `getStatus` IPC function and
 /// `statusChanged` IPC signal).
@@ -58,6 +62,8 @@ pub enum Event {
     Ui(UiStatus),
     /// The lock screen stopped answering (crashed, restarting, not started).
     UiLost,
+    /// The timer from [`Action::StartGrace`] ran out.
+    GraceElapsed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,7 +76,21 @@ pub enum Action {
     ReleaseInhibitor,
     /// Mirror the lock state into logind's `LockedHint`.
     SetLockedHint(bool),
+    /// Send [`Event::GraceElapsed`] after [`UNLOCKED_GRACE`].
+    StartGrace,
+    /// The session is in use, unlocked, for the first time since this daemon
+    /// started: start what waits for that (`strata-unlocked.target`).
+    /// Emitted at most once per daemon. Starting an active unit does nothing,
+    /// so a restarted daemon emitting it again is harmless.
+    SessionUnlocked,
 }
+
+/// How long a session that came up unlocked must stay that way before it
+/// counts as unlocked. Hyprland's start-locked handover locks the lock screen
+/// moments after it first reports `Idle` (`strata-lockd lock` polls every
+/// 200 ms), and that lock must win: otherwise what waits for an unlock would
+/// start, and ask for the keyring, before anyone typed a password.
+pub const UNLOCKED_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Debug, Default)]
 pub struct Machine {
@@ -85,6 +105,10 @@ pub struct Machine {
     sleeping: bool,
     /// The `LockedHint` we last set, so it is only written on change.
     hint: Option<bool>,
+    /// [`Action::SessionUnlocked`] was emitted.
+    unlocked_once: bool,
+    /// A [`Action::StartGrace`] timer is running.
+    grace_running: bool,
 }
 
 impl Machine {
@@ -131,6 +155,17 @@ impl Machine {
                     vec![Action::TakeInhibitor]
                 }
             }
+            Event::GraceElapsed => {
+                self.grace_running = false;
+                // Still unlocked and no lock pending: nothing is going to
+                // lock this session at startup.
+                match self.ui {
+                    Some(UiStatus::Idle | UiStatus::Unlocked) if !self.want_locked => {
+                        self.mark_unlocked()
+                    }
+                    _ => Vec::new(),
+                }
+            }
             Event::UiLost => {
                 // The compositor keeps the session locked when a lock client
                 // dies, so nothing changes until the lock screen is back and
@@ -160,8 +195,13 @@ impl Machine {
             UiStatus::Idle => {
                 if self.want_locked {
                     vec![Action::RequestLock]
-                } else {
+                } else if self.unlocked_once || self.grace_running {
                     Vec::new()
+                } else {
+                    // Unlocked, but perhaps only until the start-locked
+                    // handover's lock arrives: wait before believing it.
+                    self.grace_running = true;
+                    vec![Action::StartGrace]
                 }
             }
             // Locks we did not ask for (the start-locked handover, a lockd
@@ -183,7 +223,9 @@ impl Machine {
                     vec![Action::RequestLock]
                 } else {
                     self.want_locked = false;
-                    self.set_hint(false)
+                    let mut actions = self.set_hint(false);
+                    actions.extend(self.mark_unlocked());
+                    actions
                 }
             }
         }
@@ -196,6 +238,15 @@ impl Machine {
             None => Vec::new(),
             Some(UiStatus::Locking | UiStatus::Locked) => Vec::new(),
             Some(UiStatus::Idle | UiStatus::Unlocked) => vec![Action::RequestLock],
+        }
+    }
+
+    fn mark_unlocked(&mut self) -> Vec<Action> {
+        if self.unlocked_once {
+            Vec::new()
+        } else {
+            self.unlocked_once = true;
+            vec![Action::SessionUnlocked]
         }
     }
 
@@ -258,7 +309,7 @@ mod tests {
     #[test]
     fn lock_signal_locks() {
         let mut machine = started(false);
-        assert_eq!(machine.handle(Ui(Idle)), vec![]);
+        assert_eq!(machine.handle(Ui(Idle)), vec![StartGrace]);
         assert_eq!(machine.handle(LockRequested), vec![RequestLock]);
         assert_eq!(machine.handle(Ui(Locking)), vec![]);
         assert_eq!(machine.handle(Ui(Locked)), vec![SetLockedHint(true)]);
@@ -298,7 +349,10 @@ mod tests {
         machine.handle(Ui(Idle));
         machine.handle(LockRequested);
         machine.handle(Ui(Locked));
-        assert_eq!(machine.handle(Ui(Unlocked)), vec![SetLockedHint(false)]);
+        assert_eq!(
+            machine.handle(Ui(Unlocked)),
+            vec![SetLockedHint(false), SessionUnlocked]
+        );
         assert!(!machine.wants_locked());
         // A later lock works again.
         assert_eq!(machine.handle(LockRequested), vec![RequestLock]);
@@ -411,5 +465,72 @@ mod tests {
         let mut machine = started(false);
         machine.handle(PrepareForSleep);
         assert_eq!(machine.handle(Resumed), vec![]);
+    }
+
+    #[test]
+    fn start_locked_handover_waits_for_the_password() {
+        // Hyprland's --locked-cmd locks just after the fresh lock screen
+        // reports idle; the grace period must not count that as unlocked.
+        let mut machine = started(false);
+        assert_eq!(machine.handle(Ui(Idle)), vec![StartGrace]);
+        machine.handle(Ui(Locking));
+        machine.handle(Ui(Locked));
+        assert_eq!(machine.handle(GraceElapsed), vec![]);
+        assert_eq!(
+            machine.handle(Ui(Unlocked)),
+            vec![SetLockedHint(false), SessionUnlocked]
+        );
+    }
+
+    #[test]
+    fn session_that_starts_unlocked_counts_after_the_grace() {
+        let mut machine = started(false);
+        assert_eq!(machine.handle(Ui(Idle)), vec![StartGrace]);
+        // Reported again (a reconnect): one timer is enough.
+        assert_eq!(machine.handle(Ui(Idle)), vec![]);
+        assert_eq!(machine.handle(GraceElapsed), vec![SessionUnlocked]);
+        // Only ever once.
+        machine.handle(LockRequested);
+        machine.handle(Ui(Locked));
+        assert_eq!(machine.handle(Ui(Unlocked)), vec![SetLockedHint(false)]);
+        machine.handle(UiLost);
+        assert_eq!(machine.handle(Ui(Idle)), vec![]);
+    }
+
+    #[test]
+    fn lock_requested_during_the_grace_wins() {
+        let mut machine = started(false);
+        machine.handle(Ui(Idle));
+        assert_eq!(machine.handle(LockRequested), vec![RequestLock]);
+        assert_eq!(machine.handle(GraceElapsed), vec![]);
+    }
+
+    #[test]
+    fn lock_screen_lost_during_the_grace_starts_it_again() {
+        let mut machine = started(false);
+        machine.handle(Ui(Idle));
+        machine.handle(UiLost);
+        assert_eq!(machine.handle(GraceElapsed), vec![]);
+        assert_eq!(machine.handle(Ui(Idle)), vec![StartGrace]);
+    }
+
+    #[test]
+    fn lockd_restart_while_locked_waits_for_the_unlock() {
+        let mut machine = started(true);
+        assert_eq!(machine.handle(Ui(Locked)), vec![]);
+        assert_eq!(
+            machine.handle(Ui(Unlocked)),
+            vec![SetLockedHint(false), SessionUnlocked]
+        );
+    }
+
+    #[test]
+    fn unlock_during_sleep_does_not_count() {
+        let mut machine = started(false);
+        machine.handle(Ui(Idle));
+        machine.handle(PrepareForSleep);
+        machine.handle(Ui(Locked));
+        assert_eq!(machine.handle(Ui(Unlocked)), vec![RequestLock]);
+        assert_eq!(machine.handle(GraceElapsed), vec![]);
     }
 }

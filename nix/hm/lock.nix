@@ -1,6 +1,7 @@
 # The lock screen: strata-lock.service (its own Quickshell instance) and
-# strata-lockd.service (logind -> lock screen), both under strata.target, plus
-# the one Hyprland setting the lock depends on.
+# strata-lockd.service (logind -> lock screen), both under strata.target,
+# strata-unlocked.target (reached at the first unlock), and the one Hyprland
+# setting the lock depends on.
 #
 # Why two units and not a lock in the main shell: the session must never
 # unlock because something crashed, and the smaller the process holding the
@@ -93,8 +94,21 @@ in
           Wants = [ "strata-lock.service" ];
           X-Restart-Triggers = [ lockConfig ];
         };
-        Service.ExecStart = "${lockd} daemon ${lockdArgs}";
+        Service.ExecStart = "${lockd} daemon ${lockdArgs} --unlocked-unit strata-unlocked.target";
         Install.WantedBy = [ "strata.target" ];
+      };
+
+      # Started by strata-lockd the first time the session is unlocked: after
+      # the password at a start-locked login, or a few seconds after a login
+      # that comes up unlocked. Apps that read secrets at startup (the comms
+      # and research spaces) hang off it, so they do not find the login
+      # keyring locked and leave an unlock prompt behind the lock screen.
+      # PartOf the graphical session, so the next login waits again.
+      systemd.user.targets.strata-unlocked.Unit = {
+        Description = "strata session unlocked since login";
+        Documentation = [ "https://github.com/calebstewart/strata" ];
+        After = [ "graphical-session.target" ];
+        PartOf = [ "graphical-session.target" ];
       };
     })
 

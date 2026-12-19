@@ -11,7 +11,10 @@
 //!   compositor has confirmed the lock, so resume never shows the desktop;
 //! - if the lock screen crashes while locked, the compositor keeps the session
 //!   locked (ext-session-lock) and this daemon tells the restarted instance to
-//!   take the lock back (Hyprland's `misc:allow_session_lock_restore`).
+//!   take the lock back (Hyprland's `misc:allow_session_lock_restore`);
+//! - with `--unlocked-unit`, the first time the session is unlocked it starts
+//!   that systemd user unit (`strata-unlocked.target`), so apps that read
+//!   secrets at login wait for the password that unlocks the keyring.
 //!
 //! It cannot unlock anything: the lock screen has no unlock IPC, and logind's
 //! `Unlock` signal is ignored. Only a successful PAM conversation inside the
@@ -23,6 +26,7 @@
 
 mod logind;
 mod machine;
+mod systemd;
 mod ui;
 
 use std::path::PathBuf;
@@ -34,7 +38,7 @@ use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::{mpsc, Notify};
 
 use crate::logind::Logind;
-use crate::machine::{Action, Event, Machine, UiStatus};
+use crate::machine::{Action, Event, Machine, UiStatus, UNLOCKED_GRACE};
 use crate::ui::Quickshell;
 
 /// Minimum gap between lock requests, so a compositor that keeps refusing the
@@ -43,6 +47,7 @@ const LOCK_RETRY_GAP: Duration = Duration::from_millis(500);
 
 const USAGE: &str = "\
 usage: strata-lockd daemon --quickshell <path> --config <dir> [--session <id>]
+                           [--unlocked-unit <unit>]
        strata-lockd lock   --quickshell <path> --config <dir> [--timeout <seconds>]
        strata-lockd --version
 
@@ -53,13 +58,18 @@ usage: strata-lockd daemon --quickshell <path> --config <dir> [--session <id>]
   --quickshell  the quickshell executable
   --config      the lock screen's Quickshell config directory
   --session     logind session id (default: $XDG_SESSION_ID, else logind's
-                \"auto\" session, the user's graphical session)";
+                \"auto\" session, the user's graphical session)
+  --unlocked-unit
+                systemd user unit to start the first time the session is
+                unlocked: by a password, or by coming up unlocked and staying
+                that way for a few seconds";
 
 #[derive(Debug, PartialEq)]
 enum Command {
     Daemon {
         quickshell: Quickshell,
         session: Option<String>,
+        unlocked_unit: Option<String>,
     },
     Lock {
         quickshell: Quickshell,
@@ -78,6 +88,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String
     let mut program = None;
     let mut config = None;
     let mut session = None;
+    let mut unlocked_unit = None;
     let mut timeout = Duration::from_secs(60);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -85,6 +96,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String
             "--quickshell" => program = Some(PathBuf::from(value()?)),
             "--config" => config = Some(PathBuf::from(value()?)),
             "--session" if verb == "daemon" => session = Some(value()?),
+            "--unlocked-unit" if verb == "daemon" => unlocked_unit = Some(value()?),
             "--timeout" if verb == "lock" => {
                 let raw = value()?;
                 let seconds: u64 = raw
@@ -104,6 +116,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String
         "daemon" => Ok(Command::Daemon {
             quickshell,
             session: session.or_else(|| std::env::var("XDG_SESSION_ID").ok()),
+            unlocked_unit,
         }),
         "lock" => Ok(Command::Lock {
             quickshell,
@@ -127,7 +140,8 @@ async fn main() -> ExitCode {
         Ok(Command::Daemon {
             quickshell,
             session,
-        }) => match daemon(quickshell, session).await {
+            unlocked_unit,
+        }) => match daemon(quickshell, session, unlocked_unit).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("strata-lockd: {error}");
@@ -166,7 +180,11 @@ async fn lock_once(quickshell: &Quickshell, timeout: Duration) -> ExitCode {
     }
 }
 
-async fn daemon(quickshell: Quickshell, session: Option<String>) -> Result<(), String> {
+async fn daemon(
+    quickshell: Quickshell,
+    session: Option<String>,
+    unlocked_unit: Option<String>,
+) -> Result<(), String> {
     let logind = Logind::connect(session.as_deref())
         .await
         .map_err(|e| format!("cannot reach logind: {e}"))?;
@@ -199,9 +217,14 @@ async fn daemon(quickshell: Quickshell, session: Option<String>) -> Result<(), S
     let mut interrupt = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
 
     let mut machine = Machine::new();
-    let mut inhibitor = None;
-    let startup = machine.start(hint);
-    perform(startup, &logind, &lock_wanted, &mut inhibitor).await;
+    let mut effects = Effects {
+        logind: &logind,
+        lock_wanted,
+        inhibitor: None,
+        events: events_tx.clone(),
+        unlocked_unit,
+    };
+    effects.perform(machine.start(hint)).await;
 
     let forward = logind.forward(events_tx);
     tokio::pin!(forward);
@@ -216,7 +239,7 @@ async fn daemon(quickshell: Quickshell, session: Option<String>) -> Result<(), S
                     );
                 }
                 let actions = machine.handle(event);
-                perform(actions, &logind, &lock_wanted, &mut inhibitor).await;
+                effects.perform(actions).await;
             }
             result = &mut forward => {
                 return Err(match result {
@@ -232,30 +255,56 @@ async fn daemon(quickshell: Quickshell, session: Option<String>) -> Result<(), S
     }
 }
 
-async fn perform(
-    actions: Vec<Action>,
-    logind: &Logind,
-    lock_wanted: &Notify,
-    inhibitor: &mut Option<zbus::zvariant::OwnedFd>,
-) {
-    for action in actions {
-        match action {
-            Action::RequestLock => lock_wanted.notify_one(),
-            Action::TakeInhibitor => {
-                if inhibitor.is_none() {
-                    match logind.inhibit_sleep().await {
-                        Ok(fd) => *inhibitor = Some(fd),
-                        Err(e) => eprintln!(
-                            "strata-lockd: cannot take a sleep delay inhibitor, \
-                             so suspend will not wait for the lock screen: {e}"
-                        ),
+/// Where the machine's actions go.
+struct Effects<'a> {
+    logind: &'a Logind,
+    lock_wanted: Arc<Notify>,
+    inhibitor: Option<zbus::zvariant::OwnedFd>,
+    events: mpsc::UnboundedSender<Event>,
+    unlocked_unit: Option<String>,
+}
+
+impl Effects<'_> {
+    async fn perform(&mut self, actions: Vec<Action>) {
+        for action in actions {
+            match action {
+                Action::RequestLock => self.lock_wanted.notify_one(),
+                Action::TakeInhibitor => {
+                    if self.inhibitor.is_none() {
+                        match self.logind.inhibit_sleep().await {
+                            Ok(fd) => self.inhibitor = Some(fd),
+                            Err(e) => eprintln!(
+                                "strata-lockd: cannot take a sleep delay inhibitor, \
+                                 so suspend will not wait for the lock screen: {e}"
+                            ),
+                        }
                     }
                 }
-            }
-            Action::ReleaseInhibitor => *inhibitor = None,
-            Action::SetLockedHint(locked) => {
-                if let Err(e) = logind.set_locked_hint(locked).await {
-                    eprintln!("strata-lockd: cannot set LockedHint to {locked}: {e}");
+                Action::ReleaseInhibitor => self.inhibitor = None,
+                Action::SetLockedHint(locked) => {
+                    if let Err(e) = self.logind.set_locked_hint(locked).await {
+                        eprintln!("strata-lockd: cannot set LockedHint to {locked}: {e}");
+                    }
+                }
+                Action::StartGrace => {
+                    let events = self.events.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(UNLOCKED_GRACE).await;
+                        let _ = events.send(Event::GraceElapsed);
+                    });
+                }
+                // In its own task: a slow systemd must not hold up locking.
+                Action::SessionUnlocked => {
+                    if let Some(unit) = self.unlocked_unit.clone() {
+                        tokio::spawn(async move {
+                            match systemd::start_unit(&unit).await {
+                                Ok(()) => {
+                                    eprintln!("strata-lockd: session unlocked, started {unit}")
+                                }
+                                Err(e) => eprintln!("strata-lockd: cannot start {unit}: {e}"),
+                            }
+                        });
+                    }
                 }
             }
         }
@@ -312,14 +361,31 @@ mod tests {
             "/cfg",
             "--session",
             "3",
+            "--unlocked-unit",
+            "strata-unlocked.target",
         ]));
         assert_eq!(
             parsed,
             Ok(Command::Daemon {
                 quickshell: qs(),
-                session: Some("3".into())
+                session: Some("3".into()),
+                unlocked_unit: Some("strata-unlocked.target".into()),
             })
         );
+    }
+
+    #[test]
+    fn unlocked_unit_is_daemon_only() {
+        assert!(parse_args(args(&[
+            "lock",
+            "--quickshell",
+            "q",
+            "--config",
+            "c",
+            "--unlocked-unit",
+            "x.target"
+        ]))
+        .is_err());
     }
 
     #[test]

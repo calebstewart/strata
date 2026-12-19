@@ -270,11 +270,18 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   grep -qx 'KillMode=process' "$units/strata-shell.service" \
     || { echo "strata-shell.service would kill the apps it launched"; exit 1; }
 
+  # With the lock on, the apps wait for the first unlock (strata-lockd starts
+  # strata-unlocked.target), so the login keyring is open when they start.
   for unit in strata-research strata-comms-signal; do
     test -e "$units/$unit.service" || { echo "missing $unit.service"; exit 1; }
-    test -e "$units/graphical-session.target.wants/$unit.service" \
-      || { echo "$unit is not wanted by graphical-session.target"; exit 1; }
+    test -e "$units/strata-unlocked.target.wants/$unit.service" \
+      || { echo "$unit is not wanted by strata-unlocked.target"; exit 1; }
+    test ! -e "$units/graphical-session.target.wants/$unit.service" \
+      || { echo "$unit starts at login, before the keyring is unlocked"; exit 1; }
   done
+  test -e "$units/strata-unlocked.target" || { echo "missing strata-unlocked.target"; exit 1; }
+  grep -qF -- "--unlocked-unit strata-unlocked.target" "$units/strata-lockd.service" \
+    || { echo "strata-lockd does not start strata-unlocked.target"; exit 1; }
   grep -q -- '--user-data-dir=/home/strata/.local/share/strata/research-chromium' "$units/strata-research.service" \
     || { echo "research browser lacks its own profile"; exit 1; }
   grep -q -- '--class=strata-research' "$units/strata-research.service" \
