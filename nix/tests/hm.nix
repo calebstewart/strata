@@ -61,6 +61,9 @@ let
         ''hl.bind("ALT + T", (hl.dsp.exec_cmd("true")))''
         ''hl.bind("ALT + C", (hl.dsp.workspace.toggle_special("comms")))''
         ''hl.bind("ALT + R", (hl.dsp.workspace.toggle_special("research")))''
+        ''call overlay press")), ({ ignore_mods = true, non_consuming = true }))''
+        ''call overlay release")), ({ release = true, ignore_mods = true, non_consuming = true }))''
+        ''hl.bind("Alt_L", ''
         ''["workspace"] = "special:comms silent"''
         ''["workspace"] = "special:research silent"''
         ''["class"] = "^strata-research$"''
@@ -75,6 +78,9 @@ let
         "bind=ALT, T, exec, true"
         "bind=ALT, C, togglespecialworkspace, comms"
         "bind=ALT, R, togglespecialworkspace, research"
+        "bindin=, Alt_L, exec, "
+        "bindinr=, Alt_L, exec, "
+        "call overlay release"
         "windowrule=workspace special:comms silent, match:class (?i)^(signal|vesktop|equibop|legcord|discord)$"
         "windowrule=workspace special:research silent, match:class ^strata-research$"
       ];

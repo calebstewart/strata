@@ -18,6 +18,25 @@ let
     }
   }/share/strata/shell";
 
+  # The hold-modifier overlay (shell/overlay/Overlay.qml). Hyprland has no
+  # "while held" binding, so the modifier key itself is bound twice: key-down
+  # calls `overlay press` and key-up calls `overlay release` over Quickshell
+  # IPC. `ignoreMods` makes the bind match the modifier key whatever else is
+  # held, and `nonConsuming` keeps the key event flowing to applications, so
+  # Alt+key chords behave exactly as without the overlay. The overlay itself
+  # waits a moment before appearing and never takes keyboard focus.
+  holdKey =
+    {
+      ALT = "Alt_L";
+      SUPER = "Super_L";
+      CTRL = "Control_L";
+      SHIFT = "Shift_L";
+    }
+    .${cfg.modifier} or cfg.modifier;
+  overlayIpc =
+    action:
+    "${lib.getExe' cfg.quickshellPackage "quickshell"} ipc -p ${shellConfig} call overlay ${action}";
+
   # strata-core's settings (crates/strata-core/src/config.rs), passed with
   # --config. A store file rather than one under ~/.config: a change is a new
   # path, so a switch restarts the daemon with it.
@@ -61,6 +80,31 @@ in
     ];
 
     home.packages = [ cfg.package ];
+
+    programs.strata.binds =
+      let
+        hold = action: {
+          key = lib.mkDefault holdKey;
+          mods = lib.mkDefault [ ];
+          lua = ''hl.dsp.exec_cmd("${overlayIpc action}")'';
+          hyprlang = "exec, ${overlayIpc action}";
+        };
+      in
+      {
+        overlay = (hold "press") // {
+          flags = [
+            "ignoreMods"
+            "nonConsuming"
+          ];
+        };
+        overlay-release = (hold "release") // {
+          flags = [
+            "release"
+            "ignoreMods"
+            "nonConsuming"
+          ];
+        };
+      };
 
     xdg.configFile."strata/theme.json".text = theme.mkThemeJson {
       inherit (cfg) palette;
