@@ -627,13 +627,10 @@ impl ProjectService {
             .any(|c| c.workspace.key() == project.workspace);
 
         let mut launched = 0;
-        if let Some(extra) = &extra {
-            self.launch(&mut inner, &project, None, extra)?;
-            launched += 1;
-        }
         // (Opening twice before the first terminal maps must not start a
         // second one.)
-        let launching = inner.launches.iter().any(|l| l.project_id == project.id);
+        let launching =
+            extra.is_some() || inner.launches.iter().any(|l| l.project_id == project.id);
         if rows.is_empty() && !on_workspace && parked.is_empty() && !launching {
             // A new project starts with one terminal at its root.
             self.launch(&mut inner, &project, None, &prepared.fresh)?;
@@ -657,6 +654,12 @@ impl ProjectService {
             .into_iter()
             .find(|p| p.id == project.id)
             .ok_or_else(|| RpcError::internal("project vanished"))?;
+        // Last, so that an error means it never started: a hand-off whose
+        // terminal fails is undone, and no terminal may resume the session.
+        if let Some(extra) = &extra {
+            self.launch(&mut inner, &project, None, extra)?;
+            launched += 1;
+        }
         Ok(OpenResult {
             project: info,
             shown: parked.len(),
