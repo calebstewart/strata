@@ -16,6 +16,34 @@ let
   ownPackages = self.packages.${system};
   theme = import ../theme.nix { inherit lib; };
 
+  # One of the UI's two font faces: a fontconfig family name and the package
+  # that provides it, installed with the home configuration.
+  fontOption =
+    {
+      what,
+      family,
+      package,
+    }:
+    {
+      family = lib.mkOption {
+        type = lib.types.str;
+        default = family;
+        example = "Noto Sans";
+        description = "Font family (as fontconfig names it) of strata's ${what}. The lock screen uses it too.";
+      };
+
+      package = lib.mkOption {
+        type = lib.types.nullOr lib.types.package;
+        default = pkgs.${package};
+        defaultText = lib.literalExpression "pkgs.${package}";
+        description = ''
+          Package providing the family above, installed into the home
+          profile. `null` installs nothing, for a font the system already
+          provides.
+        '';
+      };
+    };
+
   bindType = lib.types.submodule {
     options = {
       enable = lib.mkOption {
@@ -105,8 +133,9 @@ in
       default = ownPackages.strata-shell;
       defaultText = lib.literalExpression "strata.packages.\${system}.strata-shell";
       description = ''
-        The Quickshell configuration. It must accept `themePalette` and `uiScale`
-        through `.override`, which is how {option}`palette` and
+        The Quickshell configuration. It must accept `themePalette`, `uiScale`
+        and `uiFonts`
+        through `.override`, which is how {option}`palette`, {option}`fonts` and
         {option}`ui.scale` reach it.
       '';
     };
@@ -205,6 +234,19 @@ in
       '';
     };
 
+    fonts = {
+      sans = fontOption {
+        what = "sans-serif face, for nearly all of strata's UI text";
+        family = theme.defaultFonts.sans;
+        package = "inter";
+      };
+      mono = fontOption {
+        what = "monospace face, for hints, section headings and anything code-like";
+        family = theme.defaultFonts.mono;
+        package = "jetbrains-mono";
+      };
+    };
+
     hyprland.enable = lib.mkOption {
       type = lib.types.bool;
       default = config.wayland.windowManager.hyprland.enable;
@@ -271,7 +313,7 @@ in
         defaultText = lib.literalExpression "strata.packages.\${system}.strata-lock";
         description = ''
           The lock screen's Quickshell configuration. It must accept
-          `themePalette`, `uiScale`, `fingerprintPamModule` and
+          `themePalette`, `uiScale`, `uiFonts`, `fingerprintPamModule` and
           `keyringPamModule` through `.override`.
         '';
       };

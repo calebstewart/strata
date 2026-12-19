@@ -93,6 +93,16 @@
             configType = "hyprlang";
           };
 
+          # Every QML file takes its sizes, fonts, radii and durations from
+          # the generated Theme (nix/theme.nix), so none may spell one out.
+          qml-tokens = pkgs.runCommand "strata-qml-tokens" { } ''
+            if grep -rnE 'pixelSize|font\.family|"monospace"|Theme\.scale|(duration|radius): *[0-9]|format(Time|Date|DateTime)\([^,]*, *"' ${./shell}; then
+              echo "these QML lines hardcode a size, font, radius, duration or format; use Theme tokens"
+              exit 1
+            fi
+            touch $out
+          '';
+
           # treefmt --ci fails on any file its formatters would change. The
           # tree root is explicit: there is no git checkout in the sandbox.
           formatting =

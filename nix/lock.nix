@@ -12,7 +12,8 @@
 # Like the main shell, everything host-specific is an override argument, so
 # the home-manager module rebuilds only this runCommand:
 #
-#   themePalette, uiScale   as for strata-shell.
+#   themePalette, uiScale,  as for strata-shell: the lock screen gets the
+#   uiFonts                 same Theme.qml, generated from the same tokens.
 #   fingerprintPamModule    path to pam_fprintd.so, or null for no
 #                           fingerprint unlock.
 #   keyringPamModule        path to pam_gnome_keyring.so, or null. When set,
@@ -25,6 +26,7 @@
   runCommand,
   themePalette ? (import ./theme.nix { inherit lib; }).defaultPalette,
   uiScale ? 1.0,
+  uiFonts ? (import ./theme.nix { inherit lib; }).defaultFonts,
   fingerprintPamModule ? null,
   keyringPamModule ? null,
 }:
@@ -83,6 +85,7 @@ runCommand "strata-lock-0.1.0"
     themeQml = theme.mkThemeQml {
       palette = themePalette;
       scale = uiScale;
+      fonts = uiFonts;
     };
     inherit lockConfigQml passwordPam;
     fingerprintPam = lib.optionalString (fingerprintPamModule != null) fingerprintPam;
@@ -97,6 +100,7 @@ runCommand "strata-lock-0.1.0"
       inherit
         themePalette
         uiScale
+        uiFonts
         fingerprintPamModule
         keyringPamModule
         ;

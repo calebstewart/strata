@@ -56,6 +56,9 @@ let
           enable = true;
           layout = "zones";
           ui.scale = 1.25;
+          # A family of the user's own, which must reach both Theme.qml files;
+          # its package stays the default and is still installed.
+          fonts.mono.family = "Test Mono";
           modifier = "ALT";
           spaces.comms.apps.signal = "/bin/true";
           # Both optional PAM modules on, so their stacks are checked.
@@ -115,6 +118,11 @@ let
         )
       ];
     }).config.home-files;
+  # The UI fonts are installed where fontconfig finds them.
+  fontsInstalled =
+    builtins.elem pkgs.inter hm.config.home.packages
+    && builtins.elem pkgs.jetbrains-mono hm.config.home.packages
+    && hm.config.fonts.fontconfig.enable;
   hasEscapeWarning = pkgs.lib.any (pkgs.lib.hasInfix "Esc-to-close needs the Lua") hm.config.warnings;
   lockCommand = hm.config.programs.strata.lock.command;
   focusCommand = "${pkgs.lib.getExe' hm.config.programs.strata.package "strata"} notifications focus";
@@ -299,6 +307,13 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
 
   grep -q '"scale":1.25' ${files}/.config/strata/theme.json \
     || { echo "theme.json lacks the scale"; cat ${files}/.config/strata/theme.json; exit 1; }
+  ${pkgs.lib.getExe pkgs.jq} -e '
+    .fonts == { sans: "Inter", mono: "Test Mono" }
+    and .colours.text2 == "#a6adc8" and .colours.text3 == "#7f849c"
+    and .tokens.motion.fast == 120
+  ' ${files}/.config/strata/theme.json >/dev/null \
+    || { echo "theme.json lacks the fonts or tokens"; cat ${files}/.config/strata/theme.json; exit 1; }
+  ${if fontsInstalled then "" else ''echo "the UI fonts are not installed"; exit 1''}
 
   # Alacritty's colours come from the palette (Catppuccin Mocha here), and the
   # user's own settings win over, or sit next to, them.
@@ -341,6 +356,25 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "strata-lockd drives a different config than strata-lock runs"; exit 1; }
   grep -q 'property real scale: 1.25' "$lock/Theme.qml" \
     || { echo "the lock screen's Theme.qml lacks the scale"; exit 1; }
+
+  # Both instances get the same design tokens, with this home's fonts and
+  # the derived text tones.
+  for theme in "$shell/Theme.qml" "$lock/Theme.qml"; do
+    for want in \
+      'readonly property string sans: "Inter"' \
+      'readonly property string mono: "Test Mono"' \
+      'readonly property color text2: "#a6adc8"' \
+      'readonly property color text3: "#7f849c"' \
+      'readonly property font display: Qt.font({ family: sans, pixelSize: Math.round(64 * scale), weight: Font.ExtraLight' \
+      'readonly property real spaceXxl: 32 * scale' \
+      'readonly property real radiusPanel: 16 * scale' \
+      'readonly property real glassOpacity: 0.78' \
+      'readonly property int motionNormal: 220' \
+      'readonly property string clockFormat: "HH:mm"' \
+      'readonly property string dateFormat: "dddd, d MMMM"'; do
+      grep -qF -- "$want" "$theme" || { echo "$theme lacks: $want"; cat "$theme"; exit 1; }
+    done
+  done
   for file in shell.qml Auth.qml LockSurface.qml Counts.qml LockConfig.qml; do
     test -e "$lock/$file" || { echo "lock config lacks $file"; exit 1; }
   done
