@@ -50,13 +50,6 @@ let
           "lua"
         else
           "hyprlang";
-      # The submaps strata-core keeps Hyprland in while their special
-      # workspace is shown (workspace -> submap).
-      submaps = lib.optionalAttrs cfg.hyprland.enable (
-        lib.mapAttrs' (name: submap: lib.nameValuePair submap.workspace name) (
-          lib.filterAttrs (_: submap: submap.workspace != null) cfg.submaps
-        )
-      );
       terminal = {
         command = [ (lib.getExe cfg.terminal.package) ];
         # Each terminal gets its own scope, so restarting strata-core (whose

@@ -327,40 +327,5 @@ in
         dispatcher for the config format in use.
       '';
     };
-
-    submaps = lib.mkOption {
-      type = lib.types.attrsOf (
-        lib.types.submodule {
-          options = {
-            workspace = lib.mkOption {
-              type = lib.types.nullOr lib.types.str;
-              default = null;
-              example = "special:comms";
-              description = ''
-                A special workspace. While it is shown, strata-core keeps
-                Hyprland in this submap, and leaves it when the workspace is
-                hidden, however that happens.
-              '';
-            };
-            binds = lib.mkOption {
-              type = lib.types.attrsOf bindType;
-              default = { };
-              description = ''
-                Bindings that exist only in this submap. All of
-                {option}`programs.strata.binds` are repeated inside it (a
-                submap passes no other binds through), unless a bind of the
-                same name is given here.
-              '';
-            };
-          };
-        }
-      );
-      default = { };
-      description = ''
-        Hyprland submaps strata defines. A feature adds one for a mode with
-        keys of its own (for example `Esc` while a space is open), which
-        must not be bound globally.
-      '';
-    };
   };
 }

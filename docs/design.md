@@ -45,7 +45,7 @@ A from-scratch Hyprland desktop environment for someone who uses two apps, a ter
 
 Both are Hyprland special workspaces. They slide over the current project without changing its layout.
 
-- **Comms (`Alt+C`, `special:comms`).** Window rules place Signal and the Discord client (vesktop, equibop or legcord) side by side. Opening a message notification shows that conversation (#23), and `Esc` returns to where you were: it is bound in a submap that strata-core enters while the space is shown, so it is never a global bind. Messages follow the same attention rules and focus mode as everything else.
+- **Comms (`Alt+C`, `special:comms`).** Window rules place Signal and the Discord client (vesktop, equibop or legcord) side by side. Opening a message notification shows that conversation (#23), and `Esc` returns to where you were: one global Escape bind whose Lua callback closes a shown strata space and otherwise passes the key to the app. Messages follow the same attention rules and focus mode as everything else.
 - **Research (`Alt+R`, `special:research`).** Chromium with its own profile (`--user-data-dir`), restored across reboots; `Alt+R` restarts it if it was closed. `Alt+P` moves a tab into a project. "New project from research" creates a scratch project and takes the selected tabs with it. Research agents (phase 4) work here without a worktree, using CDP.
 
 ## Agent lifecycle

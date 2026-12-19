@@ -29,7 +29,6 @@ mod rpc;
 mod spawn;
 mod state;
 mod store;
-mod submap;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -127,12 +126,6 @@ async fn run(config: Config) -> Result<(), String> {
     let hypr = hypr::Hypr::new(hypr::Locator::Env, config.hyprland.dispatch_syntax);
     let (signals_tx, signals_rx) = mpsc::channel(256);
     tokio::spawn(hypr::events::run(hypr.locator().clone(), signals_tx));
-    if !config.submaps.is_empty() {
-        // Its own event connection: the project service owns the first.
-        let (tx, rx) = mpsc::channel(64);
-        tokio::spawn(hypr::events::run(hypr.locator().clone(), tx));
-        tokio::spawn(submap::run(hypr.clone(), config.submaps.clone(), rx));
-    }
 
     let notifications = notifications::Notifications::new(store.clone(), hub.clone())?;
     let palette = palette::Palette::new(
