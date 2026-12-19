@@ -124,8 +124,16 @@ impl ProcFs {
             if stat.tpgid <= 0 || stat.tpgid == stat.pgrp {
                 return None;
             }
-            self.cmdline(stat.tpgid)
-                .filter(|argv| is_allowed(&argv[0], allow))
+            let mut argv = self
+                .cmdline(stat.tpgid)
+                .filter(|argv| is_allowed(&argv[0], allow))?;
+            // Saved by name, not by the path it ran from: a store path is
+            // usually the *unwrapped* binary (home-manager's nvim runs
+            // `.../neovim-unwrapped/bin/nvim`), which skips the user's
+            // wrapper and is garbage-collected after an update; a relative
+            // path (`./bin/less`) would run whatever sits there at restore.
+            argv[0] = program_name(&argv[0]).to_owned();
+            Some(argv)
         });
         Some(TerminalSnapshot { cwd, command })
     }
@@ -167,7 +175,9 @@ pub fn launch_argv(config: &TerminalConfig, cwd: &Path, command: Option<&[String
         argv.push("-c".into());
         argv.push(r#""$@"; exec "${SHELL:-/bin/sh}""#.into());
         argv.push("strata-restore".into());
-        argv.extend(command.iter().cloned());
+        // By name, looked up on PATH, whatever was saved (see `terminal`).
+        argv.push(program_name(&command[0]).to_owned());
+        argv.extend(command[1..].iter().cloned());
     }
     argv
 }
@@ -194,12 +204,11 @@ mod tests {
         );
         let snap = ProcFs::new(root.path()).terminal(100, &allow()).unwrap();
         assert_eq!(snap.cwd, cwd.path());
+        // Saved by name, so a restore runs the user's (wrapped) nvim from
+        // PATH rather than a store path that may be gone by then.
         assert_eq!(
             snap.command,
-            Some(vec![
-                "/nix/store/x/bin/.nvim-wrapped".to_owned(),
-                "src/main.rs".to_owned()
-            ])
+            Some(vec!["nvim".to_owned(), "src/main.rs".to_owned()])
         );
     }
 
@@ -263,6 +272,10 @@ mod tests {
                 "$(touch pwned)",
             ]
         );
+        // A path is never run, only the name it was allowed by.
+        let local = vec!["./tools/nvim".to_owned(), "x".to_owned()];
+        let argv = launch_argv(&config, Path::new("/src/x"), Some(&local));
+        assert_eq!(argv[argv.len() - 2..], ["nvim", "x"]);
         // A command dropped from the allowlist since it was saved is not run.
         let rm = vec!["rm".to_owned(), "-rf".to_owned()];
         assert_eq!(launch_argv(&config, Path::new("/x"), Some(&rm)).len(), 6);
