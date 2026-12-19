@@ -1,4 +1,3 @@
-| `worktree`, `branch` | A hosted agent's git worktree and the branch made for it (`agent.spawn`); `null` otherwise. |
 # strata-core protocol
 
 How clients (the `strata` CLI, the Quickshell UI, agent hooks, the agent host) talk to `strata-core`. The Rust types are in [`crates/strata-ipc`](../crates/strata-ipc/src/lib.rs); this document is the reference for everything else.
@@ -356,6 +355,7 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 | `pid` | The agent's process, if known. |
 | `ended` | The process died mid-turn (`state` is `failed`); the entry disappears after 10 minutes. |
 | `hosted` | strata runs this agent itself, through the [agent host](#agent-host); `false` for an agent in a terminal, watched through its hooks. A hosted agent has no `pid`. |
+| `worktree`, `branch` | A hosted agent's git worktree and the branch made for it (`agent.spawn`); `null` otherwise. |
 
 Later features add parts here.
 
