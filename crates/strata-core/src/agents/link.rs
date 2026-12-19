@@ -77,7 +77,7 @@ mod tests {
             windows: 0,
             terminals: 0,
             last_opened_at: None,
-            color: 0,
+            color: None,
         }
     }
 

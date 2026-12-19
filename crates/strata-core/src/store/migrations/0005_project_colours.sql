@@ -2,9 +2,9 @@
 --
 -- `color` is an index into the theme's project palette (nix/theme.nix
 -- `projectColours`); the shell maps it to a colour, so a palette change
--- recolours every project. A project gets the smallest index no other
--- project holds when it is created, and keeps it until its row is deleted,
--- which frees the index for the next new project. The UNIQUE index makes a
+-- recolours every project. An open project holds the smallest index no other
+-- project holds, taken when it is opened and freed when it is closed (the
+-- column is NULL while closed; NULLs do not clash). The UNIQUE index makes a
 -- second holder an error rather than a silent clash.
 ALTER TABLE projects ADD COLUMN color INTEGER;
 

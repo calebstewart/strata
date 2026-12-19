@@ -11,8 +11,9 @@ pub struct ProjectRow {
     pub workspace: String,
     pub is_open: bool,
     pub last_opened_at: Option<i64>,
-    /// Index into the theme's project colours, unique among projects.
-    pub color: u32,
+    /// Index into the theme's project colours. Held only while the project
+    /// is open, and unique among projects; `None` when closed.
+    pub color: Option<u32>,
 }
 
 impl ProjectRow {
@@ -43,7 +44,7 @@ fn project(row: &Row) -> rusqlite::Result<ProjectRow> {
         workspace: row.get(3)?,
         is_open: row.get(4)?,
         last_opened_at: row.get(5)?,
-        color: row.get(6)?,
+        color: row.get::<_, Option<u32>>(6)?,
     })
 }
 
@@ -124,17 +125,14 @@ pub fn find(conn: &Connection, key: &str) -> rusqlite::Result<Option<ProjectRow>
 }
 
 /// The smallest colour index no project holds: 0 if that is free, else the
-/// lowest index just past a held one. A deleted project's index is handed
-/// out again before any higher one.
+/// lowest index just past a held one. A freed index is handed out again
+/// before any higher one.
 const FREE_COLOR: &str = "SELECT min(c) FROM (
          SELECT 0 AS c UNION ALL SELECT color + 1 FROM projects WHERE color IS NOT NULL
      ) WHERE c NOT IN (SELECT color FROM projects WHERE color IS NOT NULL)";
 
-/// The project at `path`, created if new. A new project takes the next free
-/// colour, chosen inside the INSERT itself so nothing can claim the same
-/// index in between (the unique index on `color` would refuse it anyway).
-/// The index stays with the project, open or closed, until its row is
-/// deleted.
+/// The project at `path`, created if new. A new project is closed and has
+/// no colour until `set_open`.
 pub fn upsert(conn: &Connection, path: &str, name: &str) -> rusqlite::Result<ProjectRow> {
     if let Some(existing) = find_by_path(conn, path)? {
         return Ok(existing);
@@ -151,10 +149,7 @@ pub fn upsert(conn: &Connection, path: &str, name: &str) -> rusqlite::Result<Pro
         n += 1;
     }
     conn.execute(
-        &format!(
-            "INSERT INTO projects (path, name, workspace, created_at, color)
-             VALUES (?1, ?2, ?3, ?4, ({FREE_COLOR}))"
-        ),
+        "INSERT INTO projects (path, name, workspace, created_at) VALUES (?1, ?2, ?3, ?4)",
         params![path, name, workspace, now()],
     )?;
     let id = conn.last_insert_rowid();
@@ -170,14 +165,49 @@ fn find_by_path(conn: &Connection, path: &str) -> rusqlite::Result<Option<Projec
     .optional()
 }
 
+/// Opens or closes a project. An open project holds a colour: it keeps the
+/// one it has, or takes the lowest free one (chosen inside the UPDATE, so
+/// nothing can claim the same index in between; the unique index would
+/// refuse it anyway). Closing frees the colour.
 pub fn set_open(conn: &Connection, id: i64, open: bool) -> rusqlite::Result<()> {
     if open {
         conn.execute(
-            "UPDATE projects SET is_open = 1, last_opened_at = ?2 WHERE id = ?1",
+            &format!(
+                "UPDATE projects SET is_open = 1, last_opened_at = ?2,
+                 color = COALESCE(color, ({FREE_COLOR})) WHERE id = ?1"
+            ),
             params![id, now()],
         )?;
     } else {
-        conn.execute("UPDATE projects SET is_open = 0 WHERE id = ?1", [id])?;
+        conn.execute(
+            "UPDATE projects SET is_open = 0, color = NULL WHERE id = ?1",
+            [id],
+        )?;
+    }
+    Ok(())
+}
+
+/// Brings colours in line with the open flag, at startup: closed projects
+/// hold none (databases from before colours were freed on close have them),
+/// and open projects without one get the lowest free index, in the order
+/// they were last opened.
+pub fn reconcile_colors(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE projects SET color = NULL WHERE is_open = 0 AND color IS NOT NULL",
+        [],
+    )?;
+    let uncoloured: Vec<i64> = conn
+        .prepare(
+            "SELECT id FROM projects WHERE is_open = 1 AND color IS NULL
+             ORDER BY last_opened_at, id",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in uncoloured {
+        conn.execute(
+            &format!("UPDATE projects SET color = ({FREE_COLOR}) WHERE id = ?1"),
+            [id],
+        )?;
     }
     Ok(())
 }
@@ -259,59 +289,68 @@ mod tests {
         assert_eq!(find(&conn, "strata-2").unwrap(), Some(b));
     }
 
+    fn colour_of(conn: &Connection, path: &str) -> Option<u32> {
+        find(conn, path).unwrap().unwrap().color
+    }
+
+    fn open_new(conn: &Connection, path: &str) -> ProjectRow {
+        let p = upsert(conn, path, path).unwrap();
+        set_open(conn, p.id, true).unwrap();
+        get(conn, p.id).unwrap().unwrap()
+    }
+
     #[test]
-    fn colours_are_assigned_in_order_and_reused_once_freed() {
+    fn colours_are_taken_on_open_and_freed_on_close() {
         let store = Store::open_in_memory().unwrap();
         let conn = store.conn();
-        let colors = |conn: &Connection| -> Vec<(String, u32)> {
-            let mut all: Vec<_> = list(conn)
-                .unwrap()
-                .into_iter()
-                .map(|p| (p.path, p.color))
-                .collect();
-            all.sort();
-            all
-        };
+        // A new project is closed, with no colour.
         let a = upsert(&conn, "/a", "a").unwrap();
-        let b = upsert(&conn, "/b", "b").unwrap();
-        let c = upsert(&conn, "/c", "c").unwrap();
-        assert_eq!((a.color, b.color, c.color), (0, 1, 2));
-        // Opening, closing and upserting again keep the colour.
-        set_open(&conn, b.id, true).unwrap();
-        set_open(&conn, b.id, false).unwrap();
-        assert_eq!(upsert(&conn, "/b", "b").unwrap().color, 1);
+        assert_eq!(a.color, None);
+        let a = open_new(&conn, "/a");
+        let b = open_new(&conn, "/b");
+        let c = open_new(&conn, "/c");
+        assert_eq!((a.color, b.color, c.color), (Some(0), Some(1), Some(2)));
 
-        // Removing a project frees its colour for the next new one, lowest
-        // first.
-        conn.execute("DELETE FROM projects WHERE id IN (?1, ?2)", [a.id, b.id])
-            .unwrap();
-        assert_eq!(upsert(&conn, "/d", "d").unwrap().color, 0);
-        assert_eq!(upsert(&conn, "/e", "e").unwrap().color, 1);
-        assert_eq!(upsert(&conn, "/f", "f").unwrap().color, 3);
-        assert_eq!(
-            colors(&conn),
-            [
-                ("/c".to_owned(), 2),
-                ("/d".to_owned(), 0),
-                ("/e".to_owned(), 1),
-                ("/f".to_owned(), 3)
-            ]
-        );
+        // Opening an open project again keeps its colour.
+        set_open(&conn, b.id, true).unwrap();
+        assert_eq!(colour_of(&conn, "/b"), Some(1));
+
+        // Closing frees the colour; the project has none while closed.
+        set_open(&conn, a.id, false).unwrap();
+        set_open(&conn, b.id, false).unwrap();
+        assert_eq!(colour_of(&conn, "/a"), None);
+        assert_eq!(colour_of(&conn, "/b"), None);
+        assert_eq!(colour_of(&conn, "/c"), Some(2));
+
+        // Freed colours go to whatever opens next, lowest first.
+        assert_eq!(open_new(&conn, "/d").color, Some(0));
+        assert_eq!(open_new(&conn, "/b").color, Some(1));
+        assert_eq!(open_new(&conn, "/a").color, Some(3));
+        let mut held: Vec<u32> = list(&conn)
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.color)
+            .collect();
+        held.sort();
+        assert_eq!(held, [0, 1, 2, 3]);
     }
 
     #[test]
     fn colours_are_unique() {
         let store = Store::open_in_memory().unwrap();
         let conn = store.conn();
-        let a = upsert(&conn, "/a", "a").unwrap();
-        upsert(&conn, "/b", "b").unwrap();
+        let a = open_new(&conn, "/a");
+        open_new(&conn, "/b");
         assert!(conn
             .execute("UPDATE projects SET color = 1 WHERE id = ?1", [a.id])
             .is_err());
+        // Several closed projects, all NULL, are fine.
+        upsert(&conn, "/c", "c").unwrap();
+        upsert(&conn, "/d", "d").unwrap();
     }
 
     #[test]
-    fn existing_projects_get_colours_in_creation_order() {
+    fn reconciling_frees_closed_colours_and_keeps_open_ones() {
         use crate::store::MIGRATIONS;
         let mut conn = Connection::open_in_memory().unwrap();
         // A database from before project colours, with ids out of name
@@ -319,11 +358,11 @@ mod tests {
         for m in MIGRATIONS.iter().filter(|m| m.version < 5) {
             conn.execute_batch(m.sql).unwrap();
         }
-        for (id, path) in [(7, "/a"), (3, "/c"), (5, "/b")] {
+        for (id, path, open) in [(7, "/a", 1), (3, "/c", 0), (5, "/b", 1)] {
             conn.execute(
-                "INSERT INTO projects (id, path, name, workspace, created_at)
-                 VALUES (?1, ?2, ?2, ?2, 0)",
-                params![id, path],
+                "INSERT INTO projects (id, path, name, workspace, created_at, is_open)
+                 VALUES (?1, ?2, ?2, ?2, 0, ?3)",
+                params![id, path, open],
             )
             .unwrap();
         }
@@ -331,15 +370,31 @@ mod tests {
         let colours = MIGRATIONS.iter().find(|m| m.version == 5).unwrap();
         tx.execute_batch(colours.sql).unwrap();
         tx.commit().unwrap();
-        let mut by_id: Vec<(i64, u32)> = list(&conn)
-            .unwrap()
-            .into_iter()
-            .map(|p| (p.id, p.color))
-            .collect();
-        by_id.sort();
-        assert_eq!(by_id, [(3, 0), (5, 1), (7, 2)]);
-        // And the next new project continues after them.
-        assert_eq!(upsert(&conn, "/d", "d").unwrap().color, 3);
+        // The migration numbers every project in creation order.
+        assert_eq!(colour_of(&conn, "/c"), Some(0));
+
+        reconcile_colors(&conn).unwrap();
+        assert_eq!(colour_of(&conn, "/c"), None);
+        assert_eq!(colour_of(&conn, "/b"), Some(1));
+        assert_eq!(colour_of(&conn, "/a"), Some(2));
+        // Reconciling again changes nothing, and the next open takes the
+        // freed colour.
+        reconcile_colors(&conn).unwrap();
+        assert_eq!(colour_of(&conn, "/b"), Some(1));
+        assert_eq!(open_new(&conn, "/c").color, Some(0));
+    }
+
+    #[test]
+    fn reconciling_colours_an_open_project_that_has_none() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let a = open_new(&conn, "/a");
+        let b = upsert(&conn, "/b", "b").unwrap();
+        conn.execute("UPDATE projects SET is_open = 1 WHERE id = ?1", [b.id])
+            .unwrap();
+        reconcile_colors(&conn).unwrap();
+        assert_eq!(colour_of(&conn, "/a"), a.color);
+        assert_eq!(colour_of(&conn, "/b"), Some(1));
     }
 
     #[test]

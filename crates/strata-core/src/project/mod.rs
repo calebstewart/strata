@@ -144,6 +144,9 @@ impl ProjectService {
             proc,
             inner: Mutex::new(Inner::default()),
         });
+        if let Err(err) = store::reconcile_colors(&service.store.conn()) {
+            tracing::warn!("cannot reconcile project colours: {err}");
+        }
         // Subscribers see both parts from the start, before Hyprland answers.
         service.publish(&Inner::default());
         service

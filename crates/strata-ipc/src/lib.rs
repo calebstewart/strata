@@ -173,10 +173,11 @@ pub struct ProjectInfo {
     /// Unix seconds.
     pub last_opened_at: Option<i64>,
     /// Index into the theme's project colours (`Theme.projectColor` in
-    /// QML), assigned when the project is created and unique among
-    /// projects. Defaults to 0 when talking to an older daemon.
+    /// QML), held while the project is open and unique among open
+    /// projects. `None` (JSON `null`) when closed; absent from an older
+    /// daemon.
     #[serde(default)]
-    pub color: u32,
+    pub color: Option<u32>,
 }
 
 /// A Hyprland window as the daemon tracks it (`window.list`).
@@ -354,7 +355,7 @@ mod tests {
             windows: 2,
             terminals: 1,
             last_opened_at: Some(5),
-            color: 3,
+            color: Some(3),
         };
         let value = serde_json::to_value(&info).unwrap();
         assert_eq!(value["lastOpenedAt"], json!(5));
@@ -368,6 +369,6 @@ mod tests {
             "open": true, "active": false, "windows": 0, "terminals": 0, "lastOpenedAt": null
         }))
         .unwrap();
-        assert_eq!(info.color, 0);
+        assert_eq!(info.color, None);
     }
 }
