@@ -1,12 +1,13 @@
 // strata's Quickshell entry point: the 3px status line on every screen,
-// the hold-Alt overlay, the palette, notification toasts and the agent
-// windows.
+// the hold-Alt overlay, the palette, notification toasts, the agent
+// windows and the agent inbox.
 import Quickshell
 import QtQuick
 import "palette"
 import "overlay"
 import "notifications"
 import "agents"
+import "inbox"
 
 ShellRoot {
     // QML singletons are created on first use. Touch StrataState here so the
@@ -20,6 +21,9 @@ ShellRoot {
 
     // The palette (#8): one hidden panel, opened over IPC.
     Palette {}
+
+    // The agent inbox (#64): another hidden panel, opened over IPC.
+    Inbox {}
 
     Variants {
         model: Quickshell.screens
