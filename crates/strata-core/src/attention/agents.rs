@@ -12,8 +12,11 @@
 //! otherwise get a toast every cycle. Within [`COOLDOWN`] of an agent's last
 //! toast, a new prompt still takes over that notification (same id, so one
 //! history row, shown in the history as open) but is raised at low urgency,
-//! which keeps it out of the toasts. The state is kept; only the interruption
-//! is withheld.
+//! which keeps it out of the toasts. The state is kept, and the interruption is
+//! deferred, not dropped: when the cooldown ends and the agent still waits on
+//! that prompt, the notification is raised again at normal urgency, so it
+//! toasts (Claude Code asks for permissions back to back, and the second must
+//! not go unseen). A withdrawal or a new state before then cancels it.
 //!
 //! Clicking the notification (its `default` action) focuses the agent's
 //! project. Dismissing it only silences that prompt: the agent gets a new
@@ -61,6 +64,8 @@ pub struct Bridge {
     /// Agent id -> the notification it last toasted, and when. Kept after the
     /// agent stops waiting, so a prompt that comes back soon can take it over.
     recent: HashMap<String, (u32, Instant)>,
+    /// Agent id -> a quiet prompt to toast when its cooldown ends, and when.
+    deferred: HashMap<String, (AgentInfo, Instant)>,
     cooldown: Duration,
 }
 
@@ -97,6 +102,7 @@ impl Bridge {
             sink,
             entries: HashMap::new(),
             recent: HashMap::new(),
+            deferred: HashMap::new(),
             cooldown: COOLDOWN,
         }
     }
@@ -105,21 +111,40 @@ impl Bridge {
         let now = Instant::now();
         self.recent
             .retain(|_, (_, at)| now.duration_since(*at) < self.cooldown);
-        let last = self.recent.get(&agent.id).copied();
-        // Within the cooldown of its last toast, the prompt takes over that
-        // notification quietly, even if it was withdrawn meanwhile.
-        let quiet = last.is_some();
+        self.deferred.remove(&agent.id);
         let open = self.entries.get(&agent.id).filter(|e| e.open).map(|e| e.id);
-        let replaces = open.or(last.map(|(id, _)| id));
+        match self.recent.get(&agent.id).copied() {
+            // Within the cooldown of its last toast, the prompt takes over that
+            // notification quietly (even if it was withdrawn meanwhile), and
+            // is toasted when the cooldown ends.
+            Some((last, at)) => {
+                if self.send(agent, open.or(Some(last)), true, at) {
+                    self.deferred
+                        .insert(agent.id.clone(), (agent.clone(), at + self.cooldown));
+                }
+            }
+            None => {
+                self.send(agent, open, false, now);
+            }
+        }
+    }
+
+    /// Notifies for `agent`, quietly or as a toast. `since` starts the
+    /// cooldown: a quiet raise keeps the old one, or an agent that keeps
+    /// flapping would never toast again.
+    fn send(
+        &mut self,
+        agent: &AgentInfo,
+        replaces: Option<u32>,
+        quiet: bool,
+        since: Instant,
+    ) -> bool {
         match self
             .router
             .notify(incoming(agent, replaces, quiet), Some(self.sink.clone()))
         {
             Ok(id) => {
-                // A quiet raise does not restart the cooldown, or an agent
-                // that keeps flapping would never toast again.
-                let at = last.map_or(now, |(_, at)| at);
-                self.recent.insert(agent.id.clone(), (id, at));
+                self.recent.insert(agent.id.clone(), (id, since));
                 self.entries.insert(
                     agent.id.clone(),
                     Entry {
@@ -129,12 +154,43 @@ impl Bridge {
                         open: true,
                     },
                 );
+                true
             }
-            Err(err) => tracing::warn!("cannot notify for agent {}: {}", agent.id, err.message),
+            Err(err) => {
+                tracing::warn!("cannot notify for agent {}: {}", agent.id, err.message);
+                false
+            }
+        }
+    }
+
+    /// When the next deferred toast is due.
+    pub fn next_due(&self) -> Option<Instant> {
+        self.deferred.values().map(|(_, at)| *at).min()
+    }
+
+    /// Toasts the quiet prompts whose cooldown has ended, if their agents
+    /// still wait on them. (Withdrawing or changing state cancels them, see
+    /// [`Self::settle`] and [`Self::raise`].)
+    pub fn fire_due(&mut self, now: Instant) {
+        let due: Vec<String> = self
+            .deferred
+            .iter()
+            .filter(|(_, (_, at))| *at <= now)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            let Some((agent, _)) = self.deferred.remove(&id) else {
+                continue;
+            };
+            let replaces = self.entries.get(&id).filter(|e| e.open).map(|e| e.id);
+            if replaces.is_some() {
+                self.send(&agent, replaces, false, now);
+            }
         }
     }
 
     fn settle(&mut self, agent_id: &str) {
+        self.deferred.remove(agent_id);
         if let Some(entry) = self.entries.remove(agent_id) {
             if entry.open {
                 self.router.withdraw(entry.id);
@@ -204,6 +260,14 @@ impl Bridge {
     }
 }
 
+/// Waits until `at`, or forever without one.
+async fn until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at.into()).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Runs the bridge for the daemon's lifetime.
 pub async fn run(agents: Arc<AgentService>, router: Arc<Notifications>, focus: FocusProject) {
     // Subscribe before listing, so no change falls in between.
@@ -229,6 +293,8 @@ pub async fn run(agents: Arc<AgentService>, router: Arc<Notifications>, focus: F
                 }
                 Err(broadcast::error::RecvError::Closed) => return,
             },
+            // Last: a transition that cancels a deferred toast goes first.
+            () = until(bridge.next_due()) => bridge.fire_due(Instant::now()),
         }
     }
 }
@@ -403,6 +469,104 @@ mod tests {
         f.bridge
             .on_transition(&to(&running, Some(AgentState::NeedsPermission)));
         assert_eq!(f.history()[0]["open"], false);
+    }
+
+    #[tokio::test]
+    async fn a_prompt_inside_the_cooldown_toasts_when_it_ends() {
+        let mut f = Fixture::new();
+        f.bridge.cooldown = Duration::from_secs(3600);
+        let running = agent("a", AgentState::Running, Some("1"));
+        let waiting = agent("a", AgentState::NeedsPermission, Some("1"));
+
+        // Tool A is asked for, and approved; tool B follows right away.
+        f.bridge
+            .on_transition(&to(&waiting, Some(AgentState::Running)));
+        f.bridge
+            .on_transition(&to(&running, Some(AgentState::NeedsPermission)));
+        f.toasts();
+        let id = f.history()[0]["id"].clone();
+        f.bridge
+            .on_transition(&to(&waiting, Some(AgentState::Running)));
+        assert!(f.toasts().iter().all(|(m, _)| m != "notifications.toast"));
+        assert_eq!(f.history()[0]["open"], true);
+        let due = f.bridge.next_due().expect("a deferred toast");
+
+        // Not yet due: nothing.
+        f.bridge.fire_due(due - Duration::from_secs(1));
+        assert!(f.toasts().is_empty());
+
+        // Due, and still waiting: toasted, under the same id.
+        f.bridge.fire_due(due);
+        let toasts = f.toasts();
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0].0, "notifications.toast");
+        assert_eq!(toasts[0].1["id"], id);
+        assert_eq!(f.history().len(), 1);
+        assert!(f.bridge.deferred.is_empty());
+        assert!(f.bridge.next_due().is_none());
+        assert!(f.bridge.entries["a"].open);
+    }
+
+    #[tokio::test]
+    async fn a_prompt_that_resolves_inside_the_cooldown_is_never_toasted() {
+        let mut f = Fixture::new();
+        f.bridge.cooldown = Duration::from_secs(3600);
+        let running = agent("a", AgentState::Running, Some("1"));
+        let waiting = agent("a", AgentState::NeedsPermission, Some("1"));
+        let question = agent("a", AgentState::WaitingInput, Some("1"));
+        let far = Instant::now() + Duration::from_secs(7200);
+
+        f.bridge.on_transition(&to(&waiting, None));
+        f.bridge.on_transition(&to(&running, None));
+        f.bridge.on_transition(&to(&waiting, None));
+        assert!(f.bridge.next_due().is_some());
+        // The agent moves on before the cooldown ends.
+        f.bridge.on_transition(&to(&running, None));
+        assert!(f.bridge.deferred.is_empty());
+        f.toasts();
+        f.bridge.fire_due(far);
+        assert!(f.toasts().is_empty());
+        assert_eq!(f.history()[0]["open"], false);
+
+        // Dismissed while deferred: not toasted either.
+        f.bridge.on_transition(&to(&waiting, None));
+        let id = f.bridge.entries["a"].id;
+        f.router.dismiss(id).unwrap();
+        f.pump();
+        f.toasts();
+        f.bridge.fire_due(far);
+        assert!(f.toasts().is_empty());
+        assert!(f.bridge.deferred.is_empty());
+
+        // A new prompt (another state) restarts the deferral for that one.
+        f.bridge.on_transition(&to(&running, None));
+        f.bridge.on_transition(&to(&waiting, None));
+        f.bridge.on_transition(&to(&question, None));
+        f.toasts();
+        f.bridge.fire_due(far);
+        let toasts = f.toasts();
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0].1["summary"], "feature is waiting for input");
+    }
+
+    #[tokio::test]
+    async fn forgetting_an_agent_drops_its_deferred_toast() {
+        let mut f = Fixture::new();
+        f.bridge.cooldown = Duration::from_secs(3600);
+        let running = agent("a", AgentState::Running, Some("1"));
+        let waiting = agent("a", AgentState::NeedsPermission, Some("1"));
+        f.bridge.on_transition(&to(&waiting, None));
+        f.bridge.on_transition(&to(&running, None));
+        f.bridge.on_transition(&to(&waiting, None));
+        assert!(!f.bridge.deferred.is_empty());
+        f.bridge.on_transition(&Transition {
+            agent: waiting.clone(),
+            from: Some(AgentState::NeedsPermission),
+            to: None,
+        });
+        assert!(f.bridge.deferred.is_empty());
+        assert!(f.bridge.recent.is_empty());
+        assert!(f.bridge.entries.is_empty());
     }
 
     #[tokio::test]
