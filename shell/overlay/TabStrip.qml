@@ -61,9 +61,11 @@ Item {
         return pct + " · " + duration(d.timeToEmpty) + (d.timeToEmpty < 3600 ? " left" : "");
     }
 
-    // Room under the labels, so they sit in the strip rather than on the
-    // edge where the shade begins.
-    readonly property real labelBottom: Theme.spaceM
+    // Room under the labels, the same as above them (labelTop), so they sit
+    // in the strip rather than on the edge where the shade begins. Inter's
+    // space above capitals and below the baseline are about equal, so equal
+    // padding reads as centred.
+    readonly property real labelBottom: Theme.spaceS
 
     implicitHeight: labelTop + label.implicitHeight + labelBottom
 
