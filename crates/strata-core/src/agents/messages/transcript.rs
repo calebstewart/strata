@@ -1,0 +1,392 @@
+//! A session's conversation from Claude Code's transcript.
+//!
+//! The transcript is a JSON Lines file Claude Code appends to as the
+//! session goes: one entry per prompt, per content block of each reply, per
+//! tool result, plus bookkeeping of its own (titles, API requests, file
+//! snapshots). Only `user` and `assistant` entries of the main thread are
+//! read here; everything else, and any field not named below, is ignored,
+//! since the format is Claude Code's own and changes between versions.
+//! The fixtures under `agents/fixtures/claude-code/transcript/` are
+//! synthetic.
+//!
+//! Read: `type`, `uuid`, `timestamp`, `isSidechain`, `isMeta`, and
+//! `message.content`: a string, or blocks of type `text`, `tool_use` (`id`,
+//! `name`, `input`) and `tool_result` (`tool_use_id`, `content`,
+//! `is_error`).
+
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use serde_json::Value;
+
+use super::super::claude_code::summarize_tool;
+use super::super::spend::transcript::parse_timestamp;
+use super::text::{bounded_value, clean_value, cut_bytes, cut_input, cut_text};
+use super::{Body, Item, INPUT_MAX_BYTES, OUTPUT_MAX, TEXT_MAX};
+
+/// The most a full tool call (`agent.messages.full`) sends of its output,
+/// and of its input, in bytes: under the socket's 1 MiB line together.
+const FULL_OUTPUT_MAX: usize = 512 * 1024;
+const FULL_INPUT_MAX: usize = 256 * 1024;
+
+/// Where a session's transcript is: the path its hooks named, or Claude
+/// Code's own place for it, `<config>/projects/<cwd, every character but
+/// letters and digits made ->/<session>.jsonl`, or failing that any
+/// `<config>/projects/*/<session>.jsonl` (a cwd Claude Code shortened or
+/// resolved differently). `<config>` is `$CLAUDE_CONFIG_DIR`, then
+/// `~/.claude`.
+#[derive(Debug, Clone, Default)]
+pub struct Locator {
+    pub session: String,
+    pub cwd: Option<String>,
+    pub recorded: Option<PathBuf>,
+    pub config_dirs: Vec<PathBuf>,
+}
+
+impl Locator {
+    /// The transcript's path, if it exists. `search` also looks through
+    /// every project directory, which costs a directory listing.
+    pub fn locate(&self, search: bool) -> Option<PathBuf> {
+        if let Some(p) = self.recorded.as_ref().filter(|p| p.is_file()) {
+            return Some(p.clone());
+        }
+        // The session id names a file: nothing that could climb out.
+        let safe = !self.session.is_empty()
+            && self.session.len() <= 128
+            && self
+                .session
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !safe {
+            return None;
+        }
+        let file = format!("{}.jsonl", self.session);
+        for dir in &self.config_dirs {
+            let projects = dir.join("projects");
+            if let Some(cwd) = &self.cwd {
+                let name: String = cwd
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                    .collect();
+                let p = projects.join(name).join(&file);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+            if !search {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(&projects) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path().join(&file);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+}
+
+/// The configuration directories Claude Code may use, as this process's
+/// environment says.
+pub fn config_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
+        dirs.push(PathBuf::from(dir));
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|d| !d.is_empty()) {
+        let dir = PathBuf::from(home).join(".claude");
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let start = text.find(open)? + open.len();
+    let end = text[start..].find(close)? + start;
+    Some(&text[start..end])
+}
+
+/// What a user entry's text is: a prompt, an interruption, or Claude Code's
+/// own bookkeeping (a local command's output), which is not shown.
+fn prompt(text: &str) -> Option<Body> {
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if t.starts_with("[Request interrupted by user") {
+        return Some(Body::Interrupted {});
+    }
+    // A slash command: `/compact keep the tests`.
+    if let Some(name) = between(t, "<command-name>", "</command-name>") {
+        let args = between(t, "<command-args>", "</command-args>").unwrap_or("");
+        let (text, truncated) =
+            cut_text(format!("{} {}", name.trim(), args.trim()).trim(), TEXT_MAX);
+        return Some(Body::Prompt { text, truncated });
+    }
+    if t.starts_with("<local-command-")
+        || t.starts_with("<command-message>")
+        || t.starts_with("<bash-stdout>")
+        || t.starts_with("<bash-stderr>")
+    {
+        return None;
+    }
+    // A shell command run with `!`.
+    if let Some(command) = between(t, "<bash-input>", "</bash-input>") {
+        let (text, truncated) = cut_text(&format!("!{command}"), TEXT_MAX);
+        return Some(Body::Prompt { text, truncated });
+    }
+    let (text, truncated) = cut_text(text, TEXT_MAX);
+    Some(Body::Prompt { text, truncated })
+}
+
+/// A tool result's content as text: a string, or its text blocks.
+fn result_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter_map(|b| match b.get("type").and_then(Value::as_str) {
+                Some("text") => b.get("text").and_then(Value::as_str).map(str::to_owned),
+                Some("image") => Some("[image]".to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// The main thread's `user` or `assistant` entry in `line`, or `None`.
+fn entry(line: &str) -> Option<Value> {
+    // Most lines are bookkeeping; skip them before parsing.
+    if !line.contains("\"user\"") && !line.contains("\"assistant\"") {
+        return None;
+    }
+    let entry: Value = serde_json::from_str(line).ok()?;
+    let kind = entry.get("type")?.as_str()?;
+    if !matches!(kind, "user" | "assistant") {
+        return None;
+    }
+    let flag = |f: &str| entry.get(f).and_then(Value::as_bool) == Some(true);
+    // Helper agents' threads, and text Claude Code adds for the model.
+    if flag("isSidechain") || flag("isMeta") {
+        return None;
+    }
+    Some(entry)
+}
+
+/// The items one transcript line holds. `fallback_id` names an entry with
+/// no `uuid`; `now` dates one with no `timestamp`.
+pub fn items(line: &str, fallback_id: &str, now: i64) -> Vec<Item> {
+    let Some(entry) = entry(line) else {
+        return Vec::new();
+    };
+    let uuid = entry
+        .get("uuid")
+        .and_then(Value::as_str)
+        .filter(|u| !u.is_empty() && u.len() <= 128)
+        .unwrap_or(fallback_id);
+    let at = entry
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .and_then(parse_timestamp)
+        .unwrap_or(now);
+    let content = entry.get("message").and_then(|m| m.get("content"));
+    let user = entry.get("type").and_then(Value::as_str) == Some("user");
+    let mut out = Vec::new();
+    let mut push = |i: usize, body: Body| {
+        out.push(Item {
+            id: format!("{uuid}:{i}"),
+            at,
+            body,
+        })
+    };
+    match content {
+        Some(Value::String(text)) if user => {
+            if let Some(body) = prompt(text) {
+                push(0, body);
+            }
+        }
+        Some(Value::Array(blocks)) => {
+            for (i, block) in blocks.iter().enumerate() {
+                let field = |f: &str| block.get(f).and_then(Value::as_str);
+                match (user, field("type")) {
+                    (true, Some("text")) => {
+                        if let Some(body) = field("text").and_then(prompt) {
+                            push(i, body);
+                        }
+                    }
+                    (true, Some("tool_result")) => {
+                        let (output, truncated) =
+                            cut_text(&result_text(block.get("content")), OUTPUT_MAX);
+                        push(
+                            i,
+                            Body::ToolResult {
+                                tool_use_id: clean_id(field("tool_use_id")),
+                                output,
+                                is_error: block.get("is_error").and_then(Value::as_bool)
+                                    == Some(true),
+                                truncated,
+                            },
+                        );
+                    }
+                    (false, Some("text")) => {
+                        let text = field("text").unwrap_or("");
+                        if text.trim().is_empty() {
+                            continue;
+                        }
+                        let (text, truncated) = cut_text(text, TEXT_MAX);
+                        push(i, Body::Reply { text, truncated });
+                    }
+                    (false, Some("tool_use")) => {
+                        let tool = field("name").unwrap_or("tool");
+                        let input = block.get("input").cloned().unwrap_or(Value::Null);
+                        push(i, tool_call(field("id"), tool, &input));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn clean_id(id: Option<&str>) -> String {
+    cut_text(id.unwrap_or(""), 256).0
+}
+
+/// One tool call as the stream shows it: its input's strings cut short.
+pub fn tool_call(id: Option<&str>, tool: &str, input: &Value) -> Body {
+    let (shown, truncated) = bounded_value(input, INPUT_MAX_BYTES);
+    Body::ToolCall {
+        tool_use_id: clean_id(id),
+        tool: cut_text(tool, 256).0,
+        summary: cut_input(&summarize_tool(tool, input), 1024).0,
+        input: shown,
+        truncated,
+    }
+}
+
+/// The complete lines of `path` from `offset` on, each with its offset, and
+/// the offset after them. A line still being written is left for later.
+pub fn lines_from(path: &Path, offset: u64) -> std::io::Result<(Vec<(u64, String)>, u64)> {
+    let (text, end) = super::super::spend::transcript::read_from(path, offset)?;
+    let mut at = offset;
+    let mut lines = Vec::new();
+    for line in text.split_inclusive('\n') {
+        lines.push((at, line.trim_end().to_owned()));
+        at += line.len() as u64;
+    }
+    Ok((lines, end))
+}
+
+/// The items of `path` before `end`: the last `keep`, and how many came
+/// before them.
+pub fn history(path: &Path, end: u64, keep: usize, now: i64) -> (VecDeque<Item>, usize) {
+    let mut items = VecDeque::new();
+    let mut omitted = 0;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return (items, 0);
+    };
+    let reader = BufReader::new((&mut file).take(end));
+    let mut at = 0u64;
+    for line in reader.split(b'\n') {
+        let Ok(bytes) = line else { break };
+        let len = bytes.len() as u64 + 1;
+        let line = String::from_utf8_lossy(&bytes);
+        for item in items_at(&line, at, now) {
+            items.push_back(item);
+            if items.len() > keep {
+                items.pop_front();
+                omitted += 1;
+            }
+        }
+        at += len;
+    }
+    (items, omitted)
+}
+
+/// [`items`] for the line at byte `offset`.
+pub fn items_at(line: &str, offset: u64, now: i64) -> Vec<Item> {
+    items(line, &format!("line-{offset}"), now)
+}
+
+/// One tool call in full (`agent.messages.full`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Full {
+    pub tool_use_id: String,
+    pub tool: Option<String>,
+    /// Its input, as the tool got it; `null` if the transcript does not
+    /// have the call.
+    pub input: Value,
+    /// Its result, `null` until there is one.
+    pub output: Option<String>,
+    pub is_error: bool,
+    /// Even so, something was cut: the output past 512 KiB, or the input's
+    /// strings past 256 KiB in all.
+    pub truncated: bool,
+}
+
+/// Finds the call `tool_use_id` in the transcript `path`, and its result.
+pub fn full(path: &Path, tool_use_id: &str) -> std::io::Result<Option<Full>> {
+    let mut file = std::fs::File::open(path)?;
+    file.seek(SeekFrom::Start(0))?;
+    let mut found: Option<Full> = None;
+    let needle = serde_json::to_string(tool_use_id).unwrap_or_default();
+    for line in BufReader::new(file).split(b'\n') {
+        let line = String::from_utf8_lossy(&line?).into_owned();
+        if !line.contains(&needle) {
+            continue;
+        }
+        let Some(entry) = entry(&line) else { continue };
+        let blocks = entry
+            .get("message")
+            .and_then(|m| m.get("content"))
+            .and_then(Value::as_array);
+        for block in blocks.into_iter().flatten() {
+            let field = |f: &str| block.get(f).and_then(Value::as_str);
+            let full = found.get_or_insert_with(|| Full {
+                tool_use_id: tool_use_id.to_owned(),
+                tool: None,
+                input: Value::Null,
+                output: None,
+                is_error: false,
+                truncated: false,
+            });
+            match field("type") {
+                Some("tool_use") if field("id") == Some(tool_use_id) => {
+                    full.tool = field("name").map(|n| cut_text(n, 256).0);
+                    let input = block.get("input").cloned().unwrap_or(Value::Null);
+                    let mut cut = false;
+                    let whole = clean_value(&input, usize::MAX, &mut cut);
+                    if whole.to_string().len() <= FULL_INPUT_MAX {
+                        full.input = whole;
+                    } else {
+                        let (input, _) = bounded_value(&input, FULL_INPUT_MAX);
+                        full.input = input;
+                        full.truncated = true;
+                    }
+                }
+                Some("tool_result") if field("tool_use_id") == Some(tool_use_id) => {
+                    let (text, _) = cut_text(&result_text(block.get("content")), usize::MAX);
+                    let (output, cut) = cut_bytes(&text, FULL_OUTPUT_MAX);
+                    full.output = Some(output);
+                    full.truncated |= cut;
+                    full.is_error = block.get("is_error").and_then(Value::as_bool) == Some(true);
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(found.filter(|f| f.tool.is_some() || f.output.is_some()))
+}

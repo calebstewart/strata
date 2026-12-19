@@ -122,6 +122,9 @@ pub struct HostRequest {
     /// Set when a helper agent inside the session asks.
     #[serde(default)]
     pub agent_id: Option<String>,
+    /// The host cut `input` short: the tool runs with more than is shown.
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 /// What `agent.host.request` returns: the request's id, and its answer if
@@ -171,6 +174,8 @@ pub(super) struct Request {
     pub decision_reason: Option<String>,
     pub subagent: bool,
     pub asked_at: i64,
+    /// `input` was cut short by the host.
+    pub truncated: bool,
     /// Given, but not yet received by the host.
     pub answer: Option<HostAnswer>,
 }
@@ -250,10 +255,17 @@ pub struct RequestInfo {
     /// The agent's name (its repository or worktree directory).
     pub agent_name: String,
     pub session: String,
+    /// The tool call's id: `agent.messages.full` takes it, for the input
+    /// in full.
+    pub tool_use_id: String,
     /// `permission` or `question`.
     pub kind: &'static str,
     pub tool: String,
     pub input: Value,
+    /// `input` was cut short (strings to 4096 characters, or more when it
+    /// was large): the tool runs with more than is shown. A surface should
+    /// say so, and offer the input in full before Allow.
+    pub truncated: bool,
     /// One line: `Bash: cargo test`, or the first question.
     pub summary: String,
     /// The command, file path, URL or search the call acts on.
@@ -435,35 +447,40 @@ impl AgentService {
             .collect();
         pending
             .into_iter()
-            .filter_map(|r| {
-                let agent = inner.agents.get(&r.agent)?.clone();
-                let info = self.info(inner, &agent);
-                let questions = r.questions().into_iter().cloned().collect();
-                let question = r.is_question();
-                Some(RequestInfo {
-                    id: r.id,
-                    agent: r.agent.clone(),
-                    agent_name: info.name,
-                    session: r.session.clone(),
-                    kind: if question { "question" } else { "permission" },
-                    summary: r.summary(),
-                    target: r.target(),
-                    tool: r.tool,
-                    input: r.input,
-                    title: r.title,
-                    description: r.description,
-                    blocked_path: r.blocked_path,
-                    decision_reason: r.decision_reason,
-                    questions,
-                    subagent: r.subagent,
-                    asked_at: r.asked_at,
-                    can_always_allow: info.project_id.is_some() && !question,
-                    project: info.project,
-                    project_id: info.project_id,
-                    project_name: info.project_name,
-                })
-            })
+            .filter_map(|r| self.request_info(inner, r))
             .collect()
+    }
+
+    /// One request as clients see it; `None` if its agent is gone.
+    pub(super) fn request_info(&self, inner: &mut Inner, r: Request) -> Option<RequestInfo> {
+        let agent = inner.agents.get(&r.agent)?.clone();
+        let info = self.info(inner, &agent);
+        let questions = r.questions().into_iter().cloned().collect();
+        let question = r.is_question();
+        Some(RequestInfo {
+            id: r.id,
+            agent: r.agent.clone(),
+            agent_name: info.name,
+            session: r.session.clone(),
+            tool_use_id: r.tool_use_id.clone(),
+            truncated: r.truncated,
+            kind: if question { "question" } else { "permission" },
+            summary: r.summary(),
+            target: r.target(),
+            tool: r.tool,
+            input: r.input,
+            title: r.title,
+            description: r.description,
+            blocked_path: r.blocked_path,
+            decision_reason: r.decision_reason,
+            questions,
+            subagent: r.subagent,
+            asked_at: r.asked_at,
+            can_always_allow: info.project_id.is_some() && !question,
+            project: info.project,
+            project_id: info.project_id,
+            project_name: info.project_name,
+        })
     }
 
     pub fn list_requests(&self) -> Vec<RequestInfo> {
@@ -507,6 +524,15 @@ impl AgentService {
         }
     }
 
+    /// Tells the agent's conversation that request `id` left the part, if
+    /// it was still waiting there.
+    fn closed(&self, inner: &Inner, id: i64, outcome: &'static str) {
+        if let Some(r) = inner.requests.get(&id).filter(|r| r.answer.is_none()) {
+            let item = super::messages::Item::request_closed(id, outcome, now_ms());
+            self.messages.push(&r.agent, item);
+        }
+    }
+
     /// Drops every request of `agent` (it was forgotten, stopped, or its
     /// session ended). Does not publish.
     pub(super) fn drop_requests_locked(&self, inner: &mut Inner, agent: &str) {
@@ -517,6 +543,7 @@ impl AgentService {
             .map(|r| r.id)
             .collect();
         for id in ids {
+            self.closed(inner, id, "dropped");
             inner.requests.remove(&id);
             self.delete_request_row(id);
         }
@@ -588,6 +615,7 @@ impl AgentService {
             decision_reason: r.decision_reason.clone(),
             subagent: r.agent_id.is_some(),
             asked_at: now,
+            truncated: r.truncated,
             answer: None,
         };
         request.id = store::insert(&self.store.conn(), &request)
@@ -595,6 +623,10 @@ impl AgentService {
         let detail = Some(request.summary());
         let activity = request.activity();
         let id = request.id;
+        if let Some(info) = self.request_info(inner, request.clone()) {
+            let item = super::messages::Item::request(info, now);
+            self.messages.push(agent, item);
+        }
         inner.requests.insert(id, request);
         self.apply_locked(inner, agent, &activity, detail, false, now);
         Ok(HostRequestResult {
@@ -640,6 +672,7 @@ impl AgentService {
             .find(|r| r.session == session && r.tool_use_id == tool_use_id)
             .map(|r| (r.id, r.key()));
         if let Some((rid, key)) = found {
+            self.closed(&inner, rid, "withdrawn");
             inner.requests.remove(&rid);
             self.delete_request_row(rid);
             self.settle_locked(&mut inner, &id, Some(key), now);
@@ -666,6 +699,7 @@ impl AgentService {
             .map(|r| r.id)
             .collect();
         for &rid in &stale {
+            self.closed(inner, rid, "dropped");
             inner.requests.remove(&rid);
             self.delete_request_row(rid);
         }
@@ -788,6 +822,12 @@ impl AgentService {
                 if let Err(err) = store::set_answer(&self.store.conn(), r.id, &answer) {
                     tracing::warn!("cannot store the answer to request {}: {err}", r.id);
                 }
+                let outcome = match (answer.decision.as_str(), r.is_question()) {
+                    ("allow", true) => "answered",
+                    ("allow", false) => "allowed",
+                    _ => "denied",
+                };
+                self.closed(&inner, r.id, outcome);
                 if let Some(stored) = inner.requests.get_mut(&r.id) {
                     stored.answer = Some(answer.clone());
                 }
@@ -819,6 +859,7 @@ impl AgentService {
             let mut deliveries = Vec::new();
             for id in ids {
                 let answer = HostAnswer::deny(message.to_owned(), true);
+                self.closed(&inner, id, "denied");
                 if let Some(r) = inner.requests.get_mut(&id) {
                     r.answer = Some(answer.clone());
                     deliveries.push(Delivery {
@@ -860,7 +901,7 @@ pub(super) mod store {
     use super::*;
 
     const COLUMNS: &str = "id, agent, session, tool_use_id, tool, input, title, description, \
-                           blocked_path, decision_reason, subagent, asked_at, answer";
+                           blocked_path, decision_reason, subagent, asked_at, answer, truncated";
 
     fn request(row: &Row) -> rusqlite::Result<Request> {
         let input: String = row.get(5)?;
@@ -879,6 +920,7 @@ pub(super) mod store {
             subagent: row.get(10)?,
             asked_at: row.get(11)?,
             answer: answer.and_then(|a| serde_json::from_str(&a).ok()),
+            truncated: row.get(13)?,
         })
     }
 
@@ -891,8 +933,8 @@ pub(super) mod store {
     pub fn insert(conn: &Connection, r: &Request) -> rusqlite::Result<i64> {
         conn.execute(
             "INSERT INTO agent_requests (agent, session, tool_use_id, tool, input, title,
-                 description, blocked_path, decision_reason, subagent, asked_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                 description, blocked_path, decision_reason, subagent, asked_at, truncated)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 r.agent,
                 r.session,
@@ -904,7 +946,8 @@ pub(super) mod store {
                 r.blocked_path,
                 r.decision_reason,
                 r.subagent,
-                r.asked_at
+                r.asked_at,
+                r.truncated
             ],
         )?;
         Ok(conn.last_insert_rowid())
@@ -989,6 +1032,7 @@ mod tests {
             decision_reason: None,
             subagent: false,
             asked_at: 0,
+            truncated: false,
             answer: None,
         }
     }

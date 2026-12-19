@@ -13,6 +13,8 @@
 //!   second source of state beside the hook adapters.
 //! - `requests`: hosted agents' permission requests and questions, the
 //!   answers clients give them, and "always allow" rules.
+//! - `messages`: each agent's conversation, from its transcript, for
+//!   clients to catch up on and follow (`agent.messages.*`).
 //! - `rpc`: `agent.event` (what hooks call), `agent.list`, `agent.forget`,
 //!   `agent.spawn` and the other hosted-agent methods, and `agent.host.*`.
 //!
@@ -35,6 +37,7 @@ pub mod claude_code;
 pub mod host;
 mod link;
 pub mod machine;
+pub mod messages;
 pub mod requests;
 pub mod rpc;
 pub mod sdk;
@@ -189,6 +192,9 @@ pub struct AgentService {
     worktree_lock: tokio::sync::Mutex<()>,
     /// What agents spend (the `spend` part). Never locks `inner`.
     spend: spend::Spend,
+    /// Each agent's conversation, for clients that follow it. Never locks
+    /// `inner`.
+    messages: Arc<messages::Streams>,
 }
 
 pub fn now_ms() -> i64 {
@@ -246,6 +252,7 @@ impl AgentService {
         let (transitions, _) = broadcast::channel(64);
         let service = Arc::new(Self {
             spend: spend::Spend::new(store.clone()),
+            messages: Arc::default(),
             store,
             hub,
             adapters,
@@ -455,6 +462,10 @@ impl AgentService {
             ));
         }
         let id = format!("{adapter}:{}", obs.session);
+        // Where its conversation is, hosted or not (`messages`).
+        if let Some(path) = obs.transcript.as_deref().and_then(spend::transcript_path) {
+            self.messages.note_path(&id, path);
+        }
         let mut inner = self.lock();
         // A session strata runs itself still has Claude Code's hooks (the
         // user's settings install them), but its state comes from the host:
@@ -563,6 +574,7 @@ impl AgentService {
         let Some(agent) = inner.agents.remove(id) else {
             return false;
         };
+        self.messages.end(id);
         if let Err(err) = store::delete(&self.store.conn(), id) {
             tracing::warn!("cannot forget agent {id}: {err}");
         }

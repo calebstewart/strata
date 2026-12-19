@@ -14,7 +14,8 @@ from typing import Any, Protocol
 # Asks the user about one tool call and waits for the answer:
 # `ask(tool, input, context)`, where `context` has the call's `toolUseId` and
 # whichever of `title`, `description`, `blockedPath`, `decisionReason` and
-# `agentId` the SDK gave. The answer is `{"decision": "allow" | "deny",
+# `agentId` the SDK gave, and `truncated: true` when `input` was cut short
+# (the tool runs with the whole of it). The answer is `{"decision": "allow" | "deny",
 # "message"?, "answers"?, "interrupt"?}` (see `Host.answer`).
 Ask = Callable[[str, dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]
 
