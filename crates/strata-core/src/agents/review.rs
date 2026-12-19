@@ -1,0 +1,1192 @@
+//! Diff review (#66): what a hosted agent changed in its worktree, by file
+//! and hunk (`agent.diff`), and what happens to its branch next. Merge
+//! brings it into the branch the repository's checkout is on, rebase moves
+//! it onto that branch, dismiss closes the review and leaves everything as
+//! it is, and discard (`agent.discard`, in `host`) throws it away.
+//!
+//! - **The diff is untrusted text.** It is what the agent wrote: plain
+//!   text, cleaned as tool input is (`clean_input`: control and bidi
+//!   characters go, one at a time, so nothing printable is hidden), with
+//!   long lines cut, and bounded in files, lines and bytes read.
+//! - **git gets nothing it could read as an option.** Branches go to it as
+//!   full refs (`refs/heads/<name>`), commits as ids, and paths only after
+//!   `--`. No external diff or textconv driver runs, and no editor.
+//! - **Merge and rebase never force.** A checkout with uncommitted changes,
+//!   one not on a branch, an operation already under way, an agent still
+//!   working or a conflict refuses them (`GIT_REFUSED`) with the reason,
+//!   before anything changes. A merge or rebase that stops anyway is
+//!   aborted, which puts everything back.
+//! - **The review state** is `reviewed_at` on the worktree: merging or
+//!   dismissing sets it. An agent awaits review while it is done and was
+//!   not reviewed since it became done.
+
+use std::collections::HashSet;
+use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::process::{Output, Stdio};
+
+use serde::Serialize;
+use strata_ipc::{codes, RpcError};
+
+use super::host::{Claim, ClaimKind};
+use super::messages::text::cut_input;
+use super::worktree::{self, DiffStat, Worktree};
+use super::{now_ms, AgentService};
+
+/// Files shown; the rest are counted in `omittedFiles`.
+pub const MAX_FILES: usize = 300;
+/// Lines shown in all, and in one file.
+pub const MAX_LINES: usize = 5000;
+pub const MAX_FILE_LINES: usize = 1500;
+/// Characters kept of one line.
+pub const MAX_LINE_CHARS: usize = 400;
+/// How much of the patch is read at most.
+const MAX_PATCH_BYTES: usize = 8 << 20;
+/// A new file larger than this is shown without its lines.
+const MAX_NEW_FILE_BYTES: u64 = 1 << 20;
+
+/// An agent's work: its worktree against the commit it was made from.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Diff {
+    pub agent: String,
+    pub branch: String,
+    pub base: String,
+    /// The branch the repository's checkout is on: what merge goes into
+    /// and rebase goes onto. `None` when the checkout is not on a branch.
+    pub target: Option<String>,
+    /// Commits on the branch since `base`.
+    pub commits: u64,
+    /// Commits on `target` that the branch does not have.
+    pub behind: u64,
+    /// Part of the work is not committed (changed or new files): merge
+    /// and rebase wait for it to be.
+    pub uncommitted: bool,
+    /// As `agent.diffStat` counts it, every file included.
+    pub stat: DiffStat,
+    pub files: Vec<FileDiff>,
+    /// Files past [`MAX_FILES`], not in `files`.
+    pub omitted_files: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FileStatus {
+    Added,
+    Deleted,
+    Modified,
+    Renamed,
+    Copied,
+    TypeChanged,
+    /// New and never added to git.
+    Untracked,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDiff {
+    pub path: String,
+    /// Where a renamed or copied file came from.
+    pub old_path: Option<String>,
+    pub status: FileStatus,
+    /// Its change, or part of it, is not committed.
+    pub uncommitted: bool,
+    pub binary: bool,
+    pub insertions: u64,
+    pub deletions: u64,
+    pub hunks: Vec<Hunk>,
+    /// Lines are missing: past the limits, cut short, or too large to read.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Hunk {
+    /// `@@ -12,7 +12,9 @@ fn context`.
+    pub header: String,
+    pub lines: Vec<Line>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LineKind {
+    Context,
+    Added,
+    Removed,
+    /// `\ No newline at end of file`.
+    Note,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Line {
+    pub kind: LineKind,
+    /// Line numbers before and after, where the line has one.
+    pub old: Option<u64>,
+    pub new: Option<u64>,
+    pub text: String,
+}
+
+/// What `agent.merge` returns.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Merged {
+    /// The branch it went into.
+    pub into: String,
+    /// That branch's commit now.
+    pub commit: String,
+    /// The branch had nothing it did not have already.
+    pub up_to_date: bool,
+    pub fast_forward: bool,
+}
+
+/// What `agent.rebase` returns.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rebased {
+    /// The branch it was rebased onto.
+    pub onto: String,
+    /// The worktree's base from now on: that branch's commit.
+    pub base: String,
+    /// The branch had that commit already; nothing changed.
+    pub up_to_date: bool,
+}
+
+fn refused(message: impl Into<String>) -> RpcError {
+    RpcError::new(codes::GIT_REFUSED, message)
+}
+
+// ---- git ----
+
+/// No editor and no prompt: git must never wait for a person here.
+const QUIET: &[(&str, &str)] = &[
+    ("GIT_EDITOR", ":"),
+    ("GIT_SEQUENCE_EDITOR", ":"),
+    ("GIT_MERGE_AUTOEDIT", "no"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+];
+
+fn run(program: &str, dir: &Path, args: &[&str]) -> Result<Output, String> {
+    worktree::command(program, dir)
+        .args(args)
+        .envs(QUIET.iter().copied())
+        .output()
+        .map_err(|e| format!("cannot run {program}: {e}"))
+}
+
+/// git's error output, or what it ran if it said nothing.
+fn error_of(out: &Output, args: &[&str]) -> String {
+    let err = String::from_utf8_lossy(&out.stderr);
+    let err = cut_input(err.trim(), 2000).0;
+    if err.is_empty() {
+        format!("git {} failed", args.join(" "))
+    } else {
+        err
+    }
+}
+
+/// Runs git and returns its output untrimmed (`-z` output may start with
+/// a space).
+fn run_ok(program: &str, dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = run(program, dir, args)?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        Err(error_of(&out, args))
+    }
+}
+
+/// Runs git and reads at most `max` bytes of its output; whether it had
+/// more.
+fn run_bounded(
+    program: &str,
+    dir: &Path,
+    args: &[&str],
+    max: usize,
+) -> Result<(Vec<u8>, bool), String> {
+    let mut child = worktree::command(program, dir)
+        .args(args)
+        .envs(QUIET.iter().copied())
+        .stdout(Stdio::piped())
+        // Not read: a full pipe would block git while this reads stdout.
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot run {program}: {e}"))?;
+    let mut out = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        stdout
+            .take(max as u64 + 1)
+            .read_to_end(&mut out)
+            .map_err(|e| format!("cannot read git's output: {e}"))?;
+    }
+    let cut = out.len() > max;
+    if cut {
+        out.truncate(max);
+        let _ = child.kill();
+    }
+    let status = child
+        .wait()
+        .map_err(|e| format!("cannot run {program}: {e}"))?;
+    if !cut && !status.success() {
+        return Err(format!("git {} failed", args.join(" ")));
+    }
+    Ok((out, cut))
+}
+
+/// `-z` output as its fields (the empty one after the last NUL dropped).
+fn fields(bytes: &[u8]) -> Vec<&[u8]> {
+    let mut out: Vec<&[u8]> = bytes.split(|&b| b == 0).collect();
+    if out.last().is_some_and(|f| f.is_empty()) {
+        out.pop();
+    }
+    out
+}
+
+fn text(bytes: &[u8]) -> String {
+    cut_input(&String::from_utf8_lossy(bytes), 4096).0
+}
+
+fn trimmed(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).trim().to_owned()
+}
+
+/// The ref the checkout at `dir` is on (`refs/heads/main`), or `None` when
+/// it is not on a branch.
+fn head_ref(program: &str, dir: &Path) -> Option<String> {
+    run_ok(program, dir, &["symbolic-ref", "--quiet", "HEAD"])
+        .ok()
+        .map(|o| trimmed(&o))
+        .filter(|r| r.starts_with("refs/heads/"))
+}
+
+fn short(reference: &str) -> String {
+    let name = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+    cut_input(name, 256).0
+}
+
+fn commit_of(program: &str, dir: &Path, rev: &str) -> Result<String, String> {
+    let spec = format!("{rev}^{{commit}}");
+    run_ok(
+        program,
+        dir,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &spec,
+        ],
+    )
+    .map(|o| trimmed(&o))
+}
+
+fn is_ancestor(program: &str, dir: &Path, ancestor: &str, of: &str) -> bool {
+    run(
+        program,
+        dir,
+        &[
+            "merge-base",
+            "--is-ancestor",
+            "--end-of-options",
+            ancestor,
+            of,
+        ],
+    )
+    .is_ok_and(|o| o.status.success())
+}
+
+fn count(program: &str, dir: &Path, range: &str) -> u64 {
+    run_ok(
+        program,
+        dir,
+        &["rev-list", "--count", "--end-of-options", range, "--"],
+    )
+    .ok()
+    .and_then(|o| trimmed(&o).parse().ok())
+    .unwrap_or(0)
+}
+
+/// "a, b and 3 more".
+fn some_of(paths: &[String]) -> String {
+    const SHOWN: usize = 3;
+    let mut out = paths
+        .iter()
+        .take(SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if paths.len() > SHOWN {
+        out.push_str(&format!(" and {} more", paths.len() - SHOWN));
+    }
+    out
+}
+
+/// The paths `git status --porcelain -z` lists.
+fn status_paths(out: &[u8]) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut entries = fields(out).into_iter();
+    while let Some(entry) = entries.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        paths.push(text(&entry[3..]));
+        // A rename or copy is followed by where it came from.
+        if matches!(entry[0], b'R' | b'C') || matches!(entry[1], b'R' | b'C') {
+            entries.next();
+        }
+    }
+    paths
+}
+
+/// The checkout at `dir` has no uncommitted changes (also new files, with
+/// `untracked`); else the changed paths.
+fn changes(program: &str, dir: &Path, untracked: bool) -> Result<Vec<String>, String> {
+    let mode = if untracked {
+        "--untracked-files=normal"
+    } else {
+        "--untracked-files=no"
+    };
+    let out = run_ok(program, dir, &["status", "--porcelain", "-z", mode])?;
+    Ok(status_paths(&out))
+}
+
+/// A merge, rebase, cherry-pick or revert under way in the checkout at
+/// `dir`.
+fn operation_under_way(program: &str, dir: &Path) -> Result<Option<&'static str>, String> {
+    const STATES: [(&str, &str); 5] = [
+        ("MERGE_HEAD", "a merge"),
+        ("rebase-merge", "a rebase"),
+        ("rebase-apply", "a rebase"),
+        ("CHERRY_PICK_HEAD", "a cherry-pick"),
+        ("REVERT_HEAD", "a revert"),
+    ];
+    let mut args = vec!["rev-parse", "--path-format=absolute"];
+    for (name, _) in STATES {
+        args.extend(["--git-path", name]);
+    }
+    let out = run_ok(program, dir, &args)?;
+    let out = String::from_utf8_lossy(&out);
+    Ok(out
+        .lines()
+        .zip(STATES)
+        .find(|(path, _)| Path::new(path).symlink_metadata().is_ok())
+        .map(|(_, (_, what))| what))
+}
+
+/// The repository and worktree directories, both still there, and the
+/// branch.
+fn check_tree(program: &str, w: &Worktree) -> Result<(), RpcError> {
+    if !Path::new(&w.repo).is_dir() {
+        return Err(RpcError::not_found(format!(
+            "the repository {} is gone",
+            w.repo
+        )));
+    }
+    if !Path::new(&w.path).is_dir() {
+        return Err(RpcError::not_found(format!(
+            "the worktree {} is gone",
+            w.path
+        )));
+    }
+    if !worktree::branch_exists(program, Path::new(&w.repo), &w.branch) {
+        return Err(RpcError::not_found(format!(
+            "the branch {} is gone",
+            w.branch
+        )));
+    }
+    Ok(())
+}
+
+/// The agent's work is all committed: merging or rebasing would leave the
+/// rest behind.
+fn check_committed(program: &str, w: &Worktree, verb: &str) -> Result<(), RpcError> {
+    let dir = Path::new(&w.path);
+    let dirty = changes(program, dir, true).map_err(RpcError::internal)?;
+    if !dirty.is_empty() {
+        return Err(refused(format!(
+            "{} has uncommitted changes ({}) in {}: ask the agent to commit them, then {verb} again",
+            w.branch,
+            some_of(&dirty),
+            w.path
+        )));
+    }
+    if let Some(what) = operation_under_way(program, dir).map_err(RpcError::internal)? {
+        return Err(refused(format!("{what} is under way in {}", w.path)));
+    }
+    Ok(())
+}
+
+/// The ref the repository's checkout is on: what merge and rebase aim at.
+fn target(program: &str, w: &Worktree) -> Result<String, RpcError> {
+    head_ref(program, Path::new(&w.repo)).ok_or_else(|| {
+        refused(format!(
+            "{} is not on a branch (its HEAD is detached): check out the branch to merge into first",
+            w.repo
+        ))
+    })
+}
+
+// ---- The diff ----
+
+struct Entry {
+    status: FileStatus,
+    path: Vec<u8>,
+    old_path: Option<Vec<u8>>,
+    insertions: u64,
+    deletions: u64,
+    binary: bool,
+}
+
+/// `git diff --name-status -z`: "M\0path\0", or "R100\0from\0to\0".
+fn name_status(out: &[u8]) -> Vec<(FileStatus, Vec<u8>, Option<Vec<u8>>)> {
+    let mut list = Vec::new();
+    let mut f = fields(out).into_iter();
+    while let Some(code) = f.next() {
+        let status = match code.first() {
+            Some(b'A') => FileStatus::Added,
+            Some(b'D') => FileStatus::Deleted,
+            Some(b'R') => FileStatus::Renamed,
+            Some(b'C') => FileStatus::Copied,
+            Some(b'T') => FileStatus::TypeChanged,
+            _ => FileStatus::Modified,
+        };
+        if matches!(status, FileStatus::Renamed | FileStatus::Copied) {
+            let (Some(from), Some(to)) = (f.next(), f.next()) else {
+                break;
+            };
+            list.push((status, to.to_vec(), Some(from.to_vec())));
+        } else if let Some(path) = f.next() {
+            list.push((status, path.to_vec(), None));
+        }
+    }
+    list
+}
+
+/// `git diff --numstat -z`: "added\tdeleted\tpath\0", or for a rename
+/// "added\tdeleted\t\0from\0to\0"; `-` counts for a binary file.
+fn numstat(out: &[u8]) -> Vec<(Option<u64>, Option<u64>)> {
+    let mut list = Vec::new();
+    let mut f = fields(out).into_iter();
+    while let Some(entry) = f.next() {
+        let mut cols = entry.splitn(3, |&b| b == b'\t');
+        let (Some(added), Some(deleted), Some(path)) = (cols.next(), cols.next(), cols.next())
+        else {
+            continue;
+        };
+        if path.is_empty() {
+            f.next();
+            f.next();
+        }
+        let n = |c: &[u8]| std::str::from_utf8(c).ok().and_then(|s| s.parse().ok());
+        list.push((n(added), n(deleted)));
+    }
+    list
+}
+
+/// One file's part of a patch.
+#[derive(Default)]
+struct Section {
+    binary: bool,
+    hunks: Vec<Hunk>,
+    truncated: bool,
+}
+
+/// How many lines may still be shown.
+struct Budget {
+    total: usize,
+}
+
+impl Budget {
+    /// Takes one line for a file that shows `shown` already.
+    fn take(&mut self, shown: usize) -> bool {
+        if self.total == 0 || shown >= MAX_FILE_LINES {
+            return false;
+        }
+        self.total -= 1;
+        true
+    }
+}
+
+/// `@@ -12,7 +12,9 @@`: the first old and new line numbers.
+fn hunk_start(header: &str) -> (u64, u64) {
+    let mut old = 0;
+    let mut new = 0;
+    for part in header.split_whitespace().skip(1).take(2) {
+        let n = part
+            .get(1..)
+            .unwrap_or_default()
+            .split(',')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0);
+        if part.starts_with('-') {
+            old = n;
+        } else if part.starts_with('+') {
+            new = n;
+        }
+    }
+    (old, new)
+}
+
+fn line(kind: LineKind, old: Option<u64>, new: Option<u64>, raw: &[u8]) -> (Line, bool) {
+    let (text, cut) = cut_input(&String::from_utf8_lossy(raw), MAX_LINE_CHARS);
+    (
+        Line {
+            kind,
+            old,
+            new,
+            text,
+        },
+        cut,
+    )
+}
+
+/// Splits a patch into its files (one per `diff --git` header, in the
+/// order git lists them) and their hunks, within `budget`. Only the first
+/// `files` files keep their lines.
+fn parse_patch(patch: &[u8], files: usize, budget: &mut Budget) -> Vec<Section> {
+    let mut sections: Vec<Section> = Vec::new();
+    let mut shown = 0;
+    let (mut old, mut new) = (0, 0);
+    let mut in_hunk = false;
+    // Its last line ends with a newline like the others.
+    let patch = patch.strip_suffix(b"\n").unwrap_or(patch);
+    for raw in patch.split(|&b| b == b'\n') {
+        if raw.starts_with(b"diff --git ") {
+            sections.push(Section::default());
+            shown = 0;
+            in_hunk = false;
+            continue;
+        }
+        let keep = sections.len() <= files;
+        let Some(section) = sections.last_mut() else {
+            continue;
+        };
+        if raw.starts_with(b"@@ ") {
+            in_hunk = true;
+            let header = String::from_utf8_lossy(raw);
+            (old, new) = hunk_start(&header);
+            if keep && budget.take(shown) {
+                shown += 1;
+                section.hunks.push(Hunk {
+                    header: cut_input(&header, MAX_LINE_CHARS).0,
+                    lines: Vec::new(),
+                });
+            } else {
+                section.truncated = true;
+            }
+            continue;
+        }
+        if !in_hunk {
+            if raw.starts_with(b"Binary files ") || raw.starts_with(b"GIT binary patch") {
+                section.binary = true;
+            }
+            continue;
+        }
+        let (kind, o, n, rest) = match raw.first() {
+            Some(b'+') => (LineKind::Added, None, Some(new), &raw[1..]),
+            Some(b'-') => (LineKind::Removed, Some(old), None, &raw[1..]),
+            Some(b'\\') => {
+                let note = &raw[1..];
+                (
+                    LineKind::Note,
+                    None,
+                    None,
+                    note.strip_prefix(b" ").unwrap_or(note),
+                )
+            }
+            // An empty context line (`diff.suppressBlankEmpty`).
+            None => (LineKind::Context, Some(old), Some(new), raw),
+            Some(_) => (LineKind::Context, Some(old), Some(new), &raw[1..]),
+        };
+        if o.is_some() {
+            old += 1;
+        }
+        if n.is_some() {
+            new += 1;
+        }
+        if !keep || section.truncated || !budget.take(shown) {
+            section.truncated = true;
+            continue;
+        }
+        shown += 1;
+        let (l, cut) = line(kind, o, n, rest);
+        section.truncated |= cut;
+        if let Some(hunk) = section.hunks.last_mut() {
+            hunk.lines.push(l);
+        }
+    }
+    sections
+}
+
+/// A new file nobody added, as one hunk of added lines.
+fn untracked_file(dir: &Path, path: &[u8], budget: &mut Budget) -> FileDiff {
+    let mut file = FileDiff {
+        path: text(path),
+        old_path: None,
+        status: FileStatus::Untracked,
+        uncommitted: true,
+        binary: false,
+        insertions: 0,
+        deletions: 0,
+        hunks: Vec::new(),
+        truncated: false,
+    };
+    let full = dir.join(std::ffi::OsStr::from_bytes(path));
+    let Ok(meta) = std::fs::symlink_metadata(&full) else {
+        return file;
+    };
+    if !meta.is_file() {
+        return file;
+    }
+    if meta.len() > MAX_NEW_FILE_BYTES {
+        file.truncated = true;
+        return file;
+    }
+    let Ok(bytes) = std::fs::read(&full) else {
+        file.truncated = true;
+        return file;
+    };
+    if bytes.contains(&0) {
+        file.binary = true;
+        return file;
+    }
+    let mut lines: Vec<&[u8]> = bytes.split(|&b| b == b'\n').collect();
+    let no_newline = !bytes.ends_with(b"\n");
+    if !no_newline || bytes.is_empty() {
+        lines.pop();
+    }
+    file.insertions = lines.len() as u64;
+    if lines.is_empty() {
+        return file;
+    }
+    let mut hunk = Hunk {
+        header: format!("@@ -0,0 +1,{} @@", lines.len()),
+        lines: Vec::new(),
+    };
+    for (i, raw) in lines.iter().enumerate() {
+        if !budget.take(hunk.lines.len()) {
+            file.truncated = true;
+            break;
+        }
+        let (l, cut) = line(LineKind::Added, None, Some(i as u64 + 1), raw);
+        file.truncated |= cut;
+        hunk.lines.push(l);
+    }
+    if no_newline && !file.truncated {
+        hunk.lines.push(Line {
+            kind: LineKind::Note,
+            old: None,
+            new: None,
+            text: "No newline at end of file".into(),
+        });
+    }
+    file.hunks.push(hunk);
+    file
+}
+
+/// The agent's work in its worktree against `w.base`: committed,
+/// uncommitted and new files, as [`worktree::diff_stat`] counts them.
+pub fn diff(program: &str, w: &Worktree) -> Result<Diff, RpcError> {
+    let dir = Path::new(&w.path);
+    if !dir.is_dir() {
+        return Err(RpcError::not_found(format!(
+            "the worktree {} is gone",
+            w.path
+        )));
+    }
+    let failed = |e: String| RpcError::internal(format!("cannot diff {}: {e}", w.path));
+    let stat = worktree::diff_stat(program, w)?;
+    let base = w.base.as_str();
+    let names = run_ok(
+        program,
+        dir,
+        &[
+            "diff",
+            "--name-status",
+            "-z",
+            "--find-renames",
+            "--end-of-options",
+            base,
+            "--",
+        ],
+    )
+    .map_err(failed)?;
+    let counts = run_ok(
+        program,
+        dir,
+        &[
+            "diff",
+            "--numstat",
+            "-z",
+            "--find-renames",
+            "--end-of-options",
+            base,
+            "--",
+        ],
+    )
+    .map_err(failed)?;
+    let (patch, patch_cut) = run_bounded(
+        program,
+        dir,
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--find-renames",
+            "--unified=3",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--end-of-options",
+            base,
+            "--",
+        ],
+        MAX_PATCH_BYTES,
+    )
+    .map_err(failed)?;
+    // What differs from the branch's last commit: not committed yet.
+    let changed: HashSet<Vec<u8>> = fields(
+        &run_ok(program, dir, &["diff", "--name-only", "-z", "HEAD", "--"]).map_err(failed)?,
+    )
+    .into_iter()
+    .map(<[u8]>::to_vec)
+    .collect();
+    let untracked = run_ok(
+        program,
+        dir,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    )
+    .map_err(failed)?;
+    let untracked = fields(&untracked);
+
+    let names = name_status(&names);
+    let counts = numstat(&counts);
+    if names.len() != counts.len() {
+        return Err(RpcError::internal(format!(
+            "{} changed while it was read; try again",
+            w.path
+        )));
+    }
+    let entries: Vec<Entry> = names
+        .into_iter()
+        .zip(counts)
+        .map(|((status, path, old_path), (ins, del))| Entry {
+            status,
+            path,
+            old_path,
+            insertions: ins.unwrap_or(0),
+            deletions: del.unwrap_or(0),
+            binary: ins.is_none() && del.is_none(),
+        })
+        .collect();
+
+    let mut budget = Budget { total: MAX_LINES };
+    let shown = entries.len().min(MAX_FILES);
+    let mut sections = parse_patch(&patch, shown, &mut budget).into_iter();
+    let mut files = Vec::new();
+    for entry in entries.iter().take(shown) {
+        let section = sections.next();
+        let uncommitted = changed.contains(&entry.path)
+            || entry.old_path.as_ref().is_some_and(|p| changed.contains(p));
+        let has_lines = !entry.binary && entry.insertions + entry.deletions > 0;
+        let (hunks, truncated, binary) = match section {
+            Some(s) => (s.hunks, s.truncated, entry.binary || s.binary),
+            // The patch was cut short before this file.
+            None => (Vec::new(), has_lines && patch_cut, entry.binary),
+        };
+        files.push(FileDiff {
+            path: text(&entry.path),
+            old_path: entry.old_path.as_deref().map(text),
+            status: entry.status,
+            uncommitted,
+            binary,
+            insertions: entry.insertions,
+            deletions: entry.deletions,
+            hunks,
+            truncated,
+        });
+    }
+    for path in untracked.iter().take(MAX_FILES.saturating_sub(files.len())) {
+        files.push(untracked_file(dir, path, &mut budget));
+    }
+    let omitted_files = (entries.len() + untracked.len()).saturating_sub(files.len()) as u64;
+
+    let repo = Path::new(&w.repo);
+    let target = head_ref(program, repo);
+    let behind = target
+        .as_ref()
+        .map(|t| count(program, dir, &format!("HEAD..{t}")))
+        .unwrap_or(0);
+    Ok(Diff {
+        agent: w.agent.clone(),
+        branch: w.branch.clone(),
+        base: w.base.clone(),
+        target: target.as_deref().map(short),
+        commits: count(program, dir, &format!("{base}..HEAD")),
+        behind,
+        uncommitted: !changed.is_empty() || !untracked.is_empty(),
+        stat,
+        files,
+        omitted_files,
+    })
+}
+
+// ---- Merge and rebase ----
+
+/// Merges the agent's branch into the branch the repository's checkout is
+/// on, in that checkout. Refused, with nothing changed, when either
+/// checkout has uncommitted changes, the repository's is not on a branch or
+/// has an operation under way, or the merge would conflict.
+pub fn merge(program: &str, w: &Worktree) -> Result<Merged, RpcError> {
+    check_tree(program, w)?;
+    check_committed(program, w, "merge")?;
+    let repo = Path::new(&w.repo);
+    let target = target(program, w)?;
+    let into = short(&target);
+    let dirty = changes(program, repo, false).map_err(RpcError::internal)?;
+    if !dirty.is_empty() {
+        return Err(refused(format!(
+            "{into} has uncommitted changes ({}) in {}: commit or stash them, then merge again",
+            some_of(&dirty),
+            w.repo
+        )));
+    }
+    if let Some(what) = operation_under_way(program, repo).map_err(RpcError::internal)? {
+        return Err(refused(format!("{what} is under way in {}", w.repo)));
+    }
+    let branch = format!("refs/heads/{}", w.branch);
+    let tip = commit_of(program, repo, &branch).map_err(RpcError::internal)?;
+    if is_ancestor(program, repo, &tip, "HEAD") {
+        let commit = commit_of(program, repo, "HEAD").map_err(RpcError::internal)?;
+        return Ok(Merged {
+            into,
+            commit,
+            up_to_date: true,
+            fast_forward: false,
+        });
+    }
+
+    // Would it conflict? merge-tree merges without touching the checkout.
+    let args = [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "-z",
+        "--end-of-options",
+        "HEAD",
+        &tip,
+    ];
+    let out = run(program, repo, &args).map_err(RpcError::internal)?;
+    match out.status.code() {
+        Some(0) => {}
+        Some(1) => {
+            // The tree, then the conflicted paths up to an empty field.
+            let mut paths: Vec<String> = Vec::new();
+            for f in out.stdout.split(|&b| b == 0).skip(1) {
+                if f.is_empty() {
+                    break;
+                }
+                let p = text(f);
+                if !paths.contains(&p) {
+                    paths.push(p);
+                }
+            }
+            return Err(refused(format!(
+                "merging {} into {into} would conflict in {}: nothing was changed; rebase it onto {into} with the agent's help, or merge by hand",
+                w.branch,
+                some_of(&paths)
+            )));
+        }
+        _ => {
+            return Err(RpcError::internal(format!(
+                "cannot check {} for conflicts: {}",
+                w.branch,
+                error_of(&out, &args)
+            )))
+        }
+    }
+
+    let args = [
+        "merge",
+        "--no-edit",
+        "--no-autostash",
+        "--quiet",
+        "--end-of-options",
+        &tip,
+    ];
+    let out = run(program, repo, &args).map_err(RpcError::internal)?;
+    if !out.status.success() {
+        let err = error_of(&out, &args);
+        if operation_under_way(program, repo).ok().flatten().is_some() {
+            let _ = run(program, repo, &["merge", "--abort"]);
+        }
+        return Err(refused(format!(
+            "git did not merge {} into {into}: {err}",
+            w.branch
+        )));
+    }
+    let commit = commit_of(program, repo, "HEAD").map_err(RpcError::internal)?;
+    tracing::info!("merged {} into {into} in {}", w.branch, w.repo);
+    Ok(Merged {
+        into,
+        fast_forward: commit == tip,
+        commit,
+        up_to_date: false,
+    })
+}
+
+/// Rebases the agent's branch, in its worktree, onto the branch the
+/// repository's checkout is on. Refused, with nothing changed, when the
+/// worktree has uncommitted changes or is not on the agent's branch, the
+/// checkout is not on a branch, or the rebase stops on a conflict (it is
+/// aborted).
+pub fn rebase(program: &str, w: &Worktree) -> Result<Rebased, RpcError> {
+    check_tree(program, w)?;
+    let dir = Path::new(&w.path);
+    let branch = format!("refs/heads/{}", w.branch);
+    if head_ref(program, dir).as_deref() != Some(branch.as_str()) {
+        return Err(refused(format!(
+            "{} is not on the branch {}: check it out there first",
+            w.path, w.branch
+        )));
+    }
+    check_committed(program, w, "rebase")?;
+    let target = target(program, w)?;
+    let onto = short(&target);
+    let commit = commit_of(program, dir, &target).map_err(RpcError::internal)?;
+    if is_ancestor(program, dir, &commit, "HEAD") {
+        return Ok(Rebased {
+            onto,
+            base: w.base.clone(),
+            up_to_date: true,
+        });
+    }
+    let args = [
+        "rebase",
+        "--no-autostash",
+        "--no-update-refs",
+        "--quiet",
+        "--end-of-options",
+        &commit,
+    ];
+    let out = run(program, dir, &args).map_err(RpcError::internal)?;
+    if !out.status.success() {
+        let err = error_of(&out, &args);
+        let conflicts = run_ok(
+            program,
+            dir,
+            &["diff", "--name-only", "--diff-filter=U", "-z", "--"],
+        )
+        .map(|o| fields(&o).into_iter().map(text).collect::<Vec<_>>())
+        .unwrap_or_default();
+        if operation_under_way(program, dir).ok().flatten().is_some() {
+            let _ = run(program, dir, &["rebase", "--abort"]);
+        }
+        return Err(refused(if conflicts.is_empty() {
+            format!("git did not rebase {} onto {onto}: {err}", w.branch)
+        } else {
+            format!(
+                "rebasing {} onto {onto} conflicts in {}: nothing was changed; ask the agent to rebase it and resolve them",
+                w.branch,
+                some_of(&conflicts)
+            )
+        }));
+    }
+    tracing::info!("rebased {} onto {onto} in {}", w.branch, w.path);
+    Ok(Rebased {
+        onto,
+        base: commit,
+        up_to_date: false,
+    })
+}
+
+// ---- The service ----
+
+impl AgentService {
+    fn tree(&self, id: &str) -> Result<Worktree, RpcError> {
+        self.lock()
+            .worktrees
+            .get(id)
+            .cloned()
+            .ok_or_else(|| RpcError::not_found(format!("{id} has no worktree")))
+    }
+
+    /// Claims `id` for a merge or rebase: refused while it works, a prompt
+    /// is on its way to it, or it is being handed off; prompts and
+    /// hand-offs are refused until the claim is dropped.
+    fn claim_review(&self, id: &str, w: &Worktree) -> Result<Claim<'_>, RpcError> {
+        let mut inner = self.lock();
+        let busy = inner.agents.get(id).is_some_and(|a| a.state.is_busy())
+            || inner.prompting.contains_key(id)
+            || inner.handing_off.contains(id);
+        if busy {
+            return Err(refused(format!(
+                "the agent is still working on {}: wait until it is done, or interrupt it",
+                w.branch
+            )));
+        }
+        if !inner.reviewing.insert(id.to_owned()) {
+            return Err(refused(format!(
+                "{} is being merged or rebased already",
+                w.branch
+            )));
+        }
+        Ok(Claim {
+            service: self,
+            id: id.to_owned(),
+            kind: ClaimKind::Review,
+        })
+    }
+
+    /// `agent.diff`.
+    pub async fn diff(&self, id: &str) -> Result<Diff, RpcError> {
+        let tree = self.tree(id)?;
+        let git = self.git();
+        tokio::task::spawn_blocking(move || diff(&git, &tree))
+            .await
+            .map_err(|e| RpcError::internal(format!("agent.diff failed: {e}")))?
+    }
+
+    /// `agent.merge`: merges and closes the review.
+    pub async fn merge(&self, id: &str) -> Result<Merged, RpcError> {
+        // One git operation on worktrees at a time: no discard removes the
+        // worktree meanwhile, and no two merges race in one checkout.
+        let _git = self.worktree_lock.lock().await;
+        let tree = self.tree(id)?;
+        let _claim = self.claim_review(id, &tree)?;
+        let git = self.git();
+        let merged = tokio::task::spawn_blocking(move || merge(&git, &tree))
+            .await
+            .map_err(|e| RpcError::internal(format!("agent.merge failed: {e}")))??;
+        self.mark_reviewed(id, now_ms());
+        Ok(merged)
+    }
+
+    /// `agent.rebase`: the worktree's base becomes the commit it was
+    /// rebased onto, so the diff keeps showing only the agent's work.
+    pub async fn rebase(&self, id: &str) -> Result<Rebased, RpcError> {
+        let _git = self.worktree_lock.lock().await;
+        let tree = self.tree(id)?;
+        let _claim = self.claim_review(id, &tree)?;
+        let git = self.git();
+        let rebased = tokio::task::spawn_blocking(move || rebase(&git, &tree))
+            .await
+            .map_err(|e| RpcError::internal(format!("agent.rebase failed: {e}")))??;
+        if !rebased.up_to_date {
+            let mut inner = self.lock();
+            if let Some(w) = inner.worktrees.get_mut(id) {
+                w.base = rebased.base.clone();
+                if let Err(err) = worktree::save(&self.store.conn(), w) {
+                    tracing::warn!("cannot save the worktree {}: {err}", w.path);
+                }
+            }
+        }
+        Ok(rebased)
+    }
+
+    /// `agent.dismiss`: closes the review, leaving the branch and worktree.
+    pub fn dismiss(&self, id: &str) -> Result<(), RpcError> {
+        self.tree(id)?;
+        self.mark_reviewed(id, now_ms());
+        Ok(())
+    }
+
+    fn mark_reviewed(&self, id: &str, now: i64) {
+        let mut inner = self.lock();
+        if let Some(w) = inner.worktrees.get_mut(id) {
+            w.reviewed_at = Some(now);
+            if let Err(err) = worktree::save(&self.store.conn(), w) {
+                tracing::warn!("cannot save the worktree {}: {err}", w.path);
+            }
+        }
+        self.publish(&mut inner);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patches_split_into_files_hunks_and_lines() {
+        let patch = [
+            "diff --git a/x b/x",
+            "index 1..2 100644",
+            "--- a/x",
+            "+++ b/x",
+            "@@ -1,3 +1,3 @@ fn main",
+            " one",
+            "-two",
+            "+deux",
+            " three",
+            "@@ -10,2 +10,3 @@",
+            " ten",
+            "+\x1b[31mred\u{202e}",
+            "\\ No newline at end of file",
+            "diff --git a/img b/img",
+            "Binary files a/img and b/img differ",
+            "diff --git a/y b/y",
+            "@@ -1 +1 @@",
+            "-a",
+            "+b",
+            "",
+        ]
+        .join("\n");
+        let patch = patch.as_bytes();
+        let mut budget = Budget { total: MAX_LINES };
+        let s = parse_patch(patch, 3, &mut budget);
+        assert_eq!(s.len(), 3);
+        assert_eq!(s[0].hunks.len(), 2);
+        assert_eq!(s[0].hunks[0].header, "@@ -1,3 +1,3 @@ fn main");
+        let first: Vec<(LineKind, Option<u64>, Option<u64>, &str)> = s[0].hunks[0]
+            .lines
+            .iter()
+            .map(|l| (l.kind, l.old, l.new, l.text.as_str()))
+            .collect();
+        assert_eq!(
+            first,
+            [
+                (LineKind::Context, Some(1), Some(1), "one"),
+                (LineKind::Removed, Some(2), None, "two"),
+                (LineKind::Added, None, Some(2), "deux"),
+                (LineKind::Context, Some(3), Some(3), "three"),
+            ]
+        );
+        let second = &s[0].hunks[1].lines;
+        assert_eq!(
+            (second[1].new, second[1].text.as_str()),
+            (Some(11), "[31mred")
+        );
+        assert_eq!(second[2].kind, LineKind::Note);
+        assert_eq!(second[2].text, "No newline at end of file");
+        assert!(s[1].binary && s[1].hunks.is_empty());
+        assert_eq!(s[2].hunks[0].lines.len(), 2);
+        assert!(!s.iter().any(|s| s.truncated));
+
+        // Only the first files keep lines, within the budget.
+        let mut budget = Budget { total: 3 };
+        let s = parse_patch(patch, 1, &mut budget);
+        assert_eq!(s[0].hunks[0].lines.len(), 2);
+        assert!(s[0].truncated);
+        assert!(s[2].hunks.is_empty() && s[2].truncated);
+    }
+
+    #[test]
+    fn hunk_headers_give_line_numbers() {
+        assert_eq!(hunk_start("@@ -12,7 +14,9 @@ fn x"), (12, 14));
+        assert_eq!(hunk_start("@@ -1 +1 @@"), (1, 1));
+        assert_eq!(hunk_start("@@ -0,0 +1,3 @@"), (0, 1));
+    }
+
+    #[test]
+    fn status_lists_paths_once() {
+        let out = b" M a.rs\0R  new.rs\0old.rs\0?? n\xe2\x80\xaeew\0";
+        assert_eq!(status_paths(out), ["a.rs", "new.rs", "new"]);
+        assert_eq!(
+            some_of(&["a", "b", "c", "d", "e"].map(String::from)),
+            "a, b, c and 2 more"
+        );
+    }
+}

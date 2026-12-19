@@ -383,6 +383,8 @@ mod tests {
             handed_off_at: None,
             worktree: None,
             branch: None,
+            reviewed_at: None,
+            awaiting_review: false,
         }
     }
 

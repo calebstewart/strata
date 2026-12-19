@@ -152,6 +152,10 @@ pub mod codes {
     /// No agent host (the Agent SDK sidecar) is attached to run hosted
     /// agents.
     pub const AGENT_HOST_UNAVAILABLE: i64 = -32004;
+    /// git refused, or strata refused for it, to merge or rebase an
+    /// agent's branch: a checkout with uncommitted changes, a conflict, a
+    /// detached checkout. Nothing was changed; the message says why.
+    pub const GIT_REFUSED: i64 = -32005;
 }
 
 /// A project as the daemon reports it (`project.list`, the `projects` part

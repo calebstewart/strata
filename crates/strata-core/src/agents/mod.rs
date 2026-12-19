@@ -9,6 +9,8 @@
 //!   SDK sidecar): spawning, prompting, interrupting and stopping them, and
 //!   the host attaching, reporting and going away.
 //! - `worktree`: the git worktree each hosted agent works in.
+//! - `review`: diff review of a hosted agent's worktree, and merging,
+//!   rebasing and dismissing its branch.
 //! - `sdk`: the host's Agent SDK messages mapped onto the machine, the
 //!   second source of state beside the hook adapters.
 //! - `requests`: hosted agents' permission requests and questions, the
@@ -39,6 +41,7 @@ mod link;
 pub mod machine;
 pub mod messages;
 pub mod requests;
+pub mod review;
 pub mod rpc;
 pub mod sdk;
 pub mod spend;
@@ -117,6 +120,12 @@ pub struct AgentInfo {
     /// A hosted agent's git worktree, and the branch checked out in it.
     pub worktree: Option<String>,
     pub branch: Option<String>,
+    /// When its review was last closed (merged or dismissed), unix
+    /// milliseconds; `null` if never.
+    pub reviewed_at: Option<i64>,
+    /// Done, with a worktree, and not reviewed since it became done: the
+    /// inbox's "done · review" group.
+    pub awaiting_review: bool,
 }
 
 /// A change to one agent, for the attention router (#5), which subscribes
@@ -168,6 +177,9 @@ struct Inner {
     /// while one is, since the prompt could start the session again after
     /// the hand-off stopped it.
     prompting: HashMap<String, usize>,
+    /// Agents whose branch is being merged or rebased (`review`): prompts
+    /// and hand-offs are refused for them meanwhile.
+    reviewing: HashSet<String>,
 }
 
 pub struct AgentService {
@@ -728,6 +740,7 @@ impl AgentService {
                 .find(|p| p.id == id)
                 .map(|p| p.name.clone())
         });
+        let tree = inner.worktrees.get(&agent.id);
         AgentInfo {
             id: agent.id.clone(),
             project: project_id.map(|id| id.to_string()),
@@ -753,8 +766,12 @@ impl AgentService {
             ended: agent.ended_at.is_some(),
             hosted: agent.hosted,
             handed_off_at: agent.handed_off_at,
-            worktree: inner.worktrees.get(&agent.id).map(|w| w.path.clone()),
-            branch: inner.worktrees.get(&agent.id).map(|w| w.branch.clone()),
+            worktree: tree.map(|w| w.path.clone()),
+            branch: tree.map(|w| w.branch.clone()),
+            reviewed_at: tree.and_then(|w| w.reviewed_at),
+            awaiting_review: tree.is_some_and(|w| {
+                agent.state == AgentState::Done && w.reviewed_at.is_none_or(|at| at < agent.since)
+            }),
         }
     }
 

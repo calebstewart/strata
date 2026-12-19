@@ -43,6 +43,9 @@ pub struct Worktree {
     /// The commit it was made from.
     pub base: String,
     pub created_at: i64,
+    /// When its review was last closed (merged or dismissed), unix
+    /// milliseconds.
+    pub reviewed_at: Option<i64>,
 }
 
 /// Where a new worktree comes from: a repository and the commit its
@@ -58,7 +61,7 @@ pub struct Origin {
 
 pub fn load(conn: &Connection) -> rusqlite::Result<Vec<Worktree>> {
     let mut stmt = conn.prepare(
-        "SELECT agent, repo, path, branch, base, created_at FROM agent_worktrees
+        "SELECT agent, repo, path, branch, base, created_at, reviewed_at FROM agent_worktrees
          ORDER BY created_at",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -69,6 +72,7 @@ pub fn load(conn: &Connection) -> rusqlite::Result<Vec<Worktree>> {
             branch: r.get(3)?,
             base: r.get(4)?,
             created_at: r.get(5)?,
+            reviewed_at: r.get(6)?,
         })
     })?;
     rows.collect()
@@ -76,9 +80,18 @@ pub fn load(conn: &Connection) -> rusqlite::Result<Vec<Worktree>> {
 
 pub fn save(conn: &Connection, w: &Worktree) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT OR REPLACE INTO agent_worktrees (agent, repo, path, branch, base, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![w.agent, w.repo, w.path, w.branch, w.base, w.created_at],
+        "INSERT OR REPLACE INTO agent_worktrees
+             (agent, repo, path, branch, base, created_at, reviewed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            w.agent,
+            w.repo,
+            w.path,
+            w.branch,
+            w.base,
+            w.created_at,
+            w.reviewed_at
+        ],
     )?;
     Ok(())
 }
@@ -143,18 +156,24 @@ pub fn check_name(name: &str) -> Result<(), RpcError> {
 
 // ---- git ----
 
-/// Runs `git -C dir args...`, returning its trimmed output or its error.
-fn git(program: &str, dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new(program)
-        .arg("-C")
+/// `git -C dir`, with no input, and none of the daemon's own environment
+/// pointing it at another repository.
+pub(super) fn command(program: &str, dir: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.arg("-C")
         .arg(dir)
-        .args(args)
-        // The daemon's own environment must not point git elsewhere.
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_COMMON_DIR")
-        .stdin(Stdio::null())
+        .stdin(Stdio::null());
+    cmd
+}
+
+/// Runs `git -C dir args...`, returning its trimmed output or its error.
+pub(super) fn git(program: &str, dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = command(program, dir)
+        .args(args)
         .output()
         .map_err(|e| format!("cannot run {program}: {e}"))?;
     if out.status.success() {
@@ -169,7 +188,7 @@ fn git(program: &str, dir: &Path, args: &[&str]) -> Result<String, String> {
     })
 }
 
-fn branch_exists(program: &str, repo: &Path, branch: &str) -> bool {
+pub(super) fn branch_exists(program: &str, repo: &Path, branch: &str) -> bool {
     git(
         program,
         repo,
@@ -395,7 +414,7 @@ pub fn diff_stat(program: &str, w: &Worktree) -> Result<DiffStat, RpcError> {
 
 /// Lines in a small text file, as git counts them (a last line without a
 /// newline counts); 0 for a binary, large or unreadable one.
-fn text_lines(path: &Path) -> u64 {
+pub(super) fn text_lines(path: &Path) -> u64 {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return 0;
     };
@@ -466,6 +485,7 @@ mod tests {
             branch: "fix".into(),
             base: "abc".into(),
             created_at: 5,
+            reviewed_at: Some(6),
         };
         save(&conn, &w).unwrap();
         save(&conn, &w).unwrap();

@@ -2509,3 +2509,376 @@ async fn opening_the_agent_window_is_announced_for_the_shell() {
     // Refusals announce nothing.
     assert!(events.try_recv().is_err());
 }
+
+// ---- Diff review (#66) ----
+
+/// A git for the service that leaves the user's own config alone (no
+/// signing, hooks or aliases of theirs), with an identity for merge
+/// commits.
+fn isolated_git(dir: &Path) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("isolated-git");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\n\
+         export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+         GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com \
+         GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com\n\
+         exec git \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+/// A service with a fake host, an agent spawned in a scratch repository
+/// and finished (`done`), and the registry. The agent has made no change.
+struct Review {
+    _f: Fixture,
+    _dir: tempfile::TempDir,
+    service: Arc<AgentService>,
+    registry: Registry,
+    host: Arc<FakeHost>,
+    repo: String,
+    agent: host::Spawned,
+}
+
+impl Review {
+    async fn new() -> Self {
+        let f = Fixture::new();
+        let service = f.service();
+        service.use_git(isolated_git(f.db.path()));
+        let mut registry = Registry::new();
+        rpc::register(&mut registry, service.clone());
+        let (host, _, _) = attach(&service, vec![]);
+        let (dir, repo) = scratch_repo();
+        let agent = service
+            .spawn(repo.clone(), Some("lock footer".into()), None)
+            .await
+            .unwrap();
+        service
+            .host_message(&agent.session, &sdk_turn()[6], now_ms())
+            .unwrap();
+        host.calls();
+        Self {
+            _f: f,
+            _dir: dir,
+            service,
+            registry,
+            host,
+            repo,
+            agent,
+        }
+    }
+
+    fn wt(&self) -> &Path {
+        Path::new(&self.agent.worktree)
+    }
+
+    fn repo(&self) -> &Path {
+        Path::new(&self.repo)
+    }
+
+    async fn call(&self, method: &str) -> Result<Value, RpcError> {
+        self.registry
+            .call(method, json!({"id": self.agent.agent}))
+            .await
+    }
+
+    /// Commits `content` to `file` in `dir`.
+    fn commit(dir: &Path, file: &str, content: &str) {
+        if let Some(parent) = Path::new(file).parent() {
+            std::fs::create_dir_all(dir.join(parent)).unwrap();
+        }
+        std::fs::write(dir.join(file), content).unwrap();
+        run_git(dir, &["add", "--", file]);
+        run_git(dir, &["commit", "-qm", file]);
+    }
+
+    fn part(&self) -> Value {
+        self.service
+            .list()
+            .into_iter()
+            .find(|a| a.id == self.agent.agent)
+            .map(|a| serde_json::to_value(a).unwrap())
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn the_diff_shows_each_file_and_hunk_as_plain_text() {
+    let r = Review::new().await;
+    std::fs::write(r.repo().join("lib.rs"), "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n").unwrap();
+    run_git(r.repo(), &["add", "lib.rs"]);
+    run_git(r.repo(), &["commit", "-qm", "lib"]);
+    // The worktree was made before that commit: main is one ahead.
+    let empty = r.call("agent.diff").await.unwrap();
+    assert_eq!(empty["files"], json!([]));
+    assert_eq!(empty["target"], "main");
+    assert_eq!(empty["behind"], 1);
+    assert_eq!(empty["uncommitted"], false);
+
+    // Committed: README changed. Uncommitted: README again and a deleted
+    // file. New: a file with an escape and a bidi override in it, and a
+    // name with them too.
+    Review::commit(r.wt(), "README", "hello\nworld\n");
+    Review::commit(r.wt(), "gone.txt", "x\n");
+    std::fs::remove_file(r.wt().join("gone.txt")).unwrap();
+    run_git(r.wt(), &["commit", "-qam", "gone"]);
+    Review::commit(r.wt(), "keep.txt", "k\n");
+    std::fs::remove_file(r.wt().join("keep.txt")).unwrap();
+    std::fs::write(
+        r.wt().join("new\u{202e}.sh"),
+        "echo \u{1b}[31mred\u{202e}\nlast",
+    )
+    .unwrap();
+    std::fs::write(r.wt().join("blob.bin"), [0u8, 1, 2]).unwrap();
+
+    let d = r.call("agent.diff").await.unwrap();
+    assert_eq!(d["branch"], "lock-footer");
+    assert_eq!(d["commits"], 4);
+    assert_eq!(d["uncommitted"], true);
+    assert_eq!(d["stat"]["files"], 3);
+    let files = d["files"].as_array().unwrap();
+    let summary: Vec<(&str, &str, bool, u64, u64)> = files
+        .iter()
+        .map(|f| {
+            (
+                f["path"].as_str().unwrap(),
+                f["status"].as_str().unwrap(),
+                f["uncommitted"].as_bool().unwrap(),
+                f["insertions"].as_u64().unwrap(),
+                f["deletions"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        // keep.txt was added and removed: no change against the base.
+        [
+            ("README", "modified", false, 1, 0),
+            ("blob.bin", "untracked", true, 0, 0),
+            ("new.sh", "untracked", true, 2, 0),
+        ]
+    );
+    let readme = &files[0]["hunks"][0];
+    assert_eq!(readme["header"], "@@ -1 +1,2 @@");
+    assert_eq!(
+        readme["lines"],
+        json!([
+            {"kind": "context", "old": 1, "new": 1, "text": "hello"},
+            {"kind": "added", "old": null, "new": 2, "text": "world"},
+        ])
+    );
+    assert_eq!(files[1]["binary"], true);
+    let new = &files[2]["hunks"][0];
+    assert_eq!(new["header"], "@@ -0,0 +1,2 @@");
+    assert_eq!(new["lines"][0]["text"], "echo [31mred");
+    assert_eq!(new["lines"][1]["text"], "last");
+    assert_eq!(new["lines"][2]["kind"], "note");
+
+    // Unknown agents and missing worktrees.
+    let err = r
+        .registry
+        .call("agent.diff", json!({"id": "claude-code:nobody"}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn merging_refuses_uncommitted_work_a_dirty_checkout_and_conflicts() {
+    let r = Review::new().await;
+    let main_head = || run_git(Path::new(&r.repo), &["rev-parse", "HEAD"]);
+    let before = main_head();
+    Review::commit(r.wt(), "footer.qml", "Footer {}\n");
+
+    // The agent left a change uncommitted.
+    std::fs::write(r.wt().join("footer.qml"), "Footer { x: 1 }\n").unwrap();
+    let err = r.call("agent.merge").await.unwrap_err();
+    assert_eq!(err.code, codes::GIT_REFUSED);
+    assert!(
+        err.message.contains("uncommitted changes (footer.qml)"),
+        "{}",
+        err.message
+    );
+    run_git(r.wt(), &["checkout", "--", "footer.qml"]);
+
+    // The project's checkout has a change of its own.
+    std::fs::write(r.repo().join("README"), "mine\n").unwrap();
+    let err = r.call("agent.merge").await.unwrap_err();
+    assert_eq!(err.code, codes::GIT_REFUSED);
+    assert!(
+        err.message
+            .contains("main has uncommitted changes (README)"),
+        "{}",
+        err.message
+    );
+    run_git(r.repo(), &["checkout", "--", "README"]);
+
+    // Not on a branch.
+    run_git(r.repo(), &["checkout", "-q", "--detach"]);
+    let err = r.call("agent.merge").await.unwrap_err();
+    assert_eq!(err.code, codes::GIT_REFUSED);
+    assert!(err.message.contains("not on a branch"), "{}", err.message);
+    run_git(r.repo(), &["checkout", "-q", "main"]);
+
+    // A conflict: both changed the same line. Nothing changes.
+    Review::commit(r.wt(), "README", "agent\n");
+    Review::commit(r.repo(), "README", "user\n");
+    let conflicted = main_head();
+    let err = r.call("agent.merge").await.unwrap_err();
+    assert_eq!(err.code, codes::GIT_REFUSED);
+    assert!(
+        err.message.contains("conflict in README"),
+        "{}",
+        err.message
+    );
+    assert_eq!(main_head(), conflicted);
+    assert_eq!(run_git(r.repo(), &["status", "--porcelain"]), "");
+    assert_eq!(r.part()["awaitingReview"], true);
+    assert_ne!(conflicted, before);
+}
+
+#[tokio::test]
+async fn merging_brings_the_branch_into_the_checkout_and_closes_the_review() {
+    let r = Review::new().await;
+    Review::commit(r.wt(), "footer.qml", "Footer {}\n");
+    Review::commit(r.repo(), "other.txt", "o\n");
+    assert_eq!(r.part()["awaitingReview"], true);
+    assert_eq!(r.part()["reviewedAt"], Value::Null);
+
+    let merged = r.call("agent.merge").await.unwrap();
+    assert_eq!(merged["into"], "main");
+    assert_eq!(merged["upToDate"], false);
+    assert_eq!(merged["fastForward"], false);
+    assert_eq!(
+        std::fs::read_to_string(r.repo().join("footer.qml")).unwrap(),
+        "Footer {}\n"
+    );
+    assert_eq!(run_git(r.repo(), &["rev-parse", "HEAD"]), merged["commit"]);
+    assert_eq!(run_git(r.repo(), &["status", "--porcelain"]), "");
+    // The review is closed; branch and worktree stay.
+    assert_eq!(r.part()["awaitingReview"], false);
+    assert!(r.part()["reviewedAt"].is_i64());
+    assert!(r.wt().is_dir());
+    assert_eq!(
+        run_git(
+            r.repo(),
+            &[
+                "branch",
+                "--list",
+                "--format=%(refname:short)",
+                "lock-footer"
+            ]
+        ),
+        "lock-footer"
+    );
+
+    // Again: nothing to merge.
+    let again = r.call("agent.merge").await.unwrap();
+    assert_eq!(again["upToDate"], true);
+    assert_eq!(again["commit"], merged["commit"]);
+}
+
+#[tokio::test]
+async fn merging_or_rebasing_waits_for_the_agent_to_finish() {
+    let r = Review::new().await;
+    Review::commit(r.wt(), "footer.qml", "Footer {}\n");
+    r.service
+        .prompt(&r.agent.agent, "one more thing".into())
+        .await
+        .unwrap();
+    assert_eq!(r.host.methods(), ["agent.host.prompt"]);
+    for method in ["agent.merge", "agent.rebase"] {
+        let err = r.call(method).await.unwrap_err();
+        assert_eq!(err.code, codes::GIT_REFUSED, "{method}");
+        assert!(err.message.contains("still working"), "{}", err.message);
+    }
+    assert!(!r.repo().join("footer.qml").exists());
+}
+
+#[tokio::test]
+async fn rebasing_moves_the_branch_onto_the_checkouts_branch() {
+    let r = Review::new().await;
+    Review::commit(r.wt(), "footer.qml", "Footer {}\n");
+    Review::commit(r.repo(), "other.txt", "o\n");
+    let main = run_git(r.repo(), &["rev-parse", "HEAD"]);
+    assert_eq!(r.call("agent.diff").await.unwrap()["behind"], 1);
+
+    let rebased = r.call("agent.rebase").await.unwrap();
+    assert_eq!(rebased["onto"], "main");
+    assert_eq!(rebased["base"], main);
+    assert_eq!(rebased["upToDate"], false);
+    assert_eq!(run_git(r.wt(), &["rev-parse", "HEAD~1"]), main);
+    // The diff is still the agent's work alone, against the new base.
+    let d = r.call("agent.diff").await.unwrap();
+    assert_eq!(d["base"], main);
+    assert_eq!(d["behind"], 0);
+    assert_eq!(d["commits"], 1);
+    assert_eq!(d["files"][0]["path"], "footer.qml");
+    assert_eq!(d["files"].as_array().unwrap().len(), 1);
+    // Kept across a restart.
+    assert_eq!(r._f.service().worktrees()[0].worktree.base, main);
+    // A rebase does not close the review.
+    assert_eq!(r.part()["awaitingReview"], true);
+    assert_eq!(r.call("agent.rebase").await.unwrap()["upToDate"], true);
+
+    // A conflict is aborted: the branch stays as it was.
+    Review::commit(r.wt(), "README", "agent\n");
+    Review::commit(r.repo(), "README", "user\n");
+    let head = run_git(r.wt(), &["rev-parse", "HEAD"]);
+    let err = r.call("agent.rebase").await.unwrap_err();
+    assert_eq!(err.code, codes::GIT_REFUSED);
+    assert!(
+        err.message.contains("conflicts in README"),
+        "{}",
+        err.message
+    );
+    assert_eq!(run_git(r.wt(), &["rev-parse", "HEAD"]), head);
+    assert_eq!(run_git(r.wt(), &["status", "--porcelain"]), "");
+    assert_eq!(
+        run_git(r.wt(), &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "lock-footer"
+    );
+
+    // Uncommitted work is not left behind.
+    std::fs::write(r.wt().join("wip.txt"), "w\n").unwrap();
+    let err = r.call("agent.rebase").await.unwrap_err();
+    assert!(
+        err.message.contains("uncommitted changes (wip.txt)"),
+        "{}",
+        err.message
+    );
+}
+
+#[tokio::test]
+async fn dismissing_closes_the_review_until_the_agent_is_done_again() {
+    let r = Review::new().await;
+    assert_eq!(r.part()["awaitingReview"], true);
+    r.call("agent.dismiss").await.unwrap();
+    assert_eq!(r.part()["awaitingReview"], false);
+    assert!(r.wt().is_dir());
+    // Kept across a restart.
+    let service = r._f.service();
+    let after: Vec<bool> = service.list().iter().map(|a| a.awaiting_review).collect();
+    assert_eq!(after, [false]);
+
+    // It works again and finishes: a new review.
+    r.service
+        .prompt(&r.agent.agent, "and the header".into())
+        .await
+        .unwrap();
+    assert_eq!(r.part()["awaitingReview"], false);
+    r.service
+        .host_message(&r.agent.session, &sdk_turn()[6], now_ms() + 1000)
+        .unwrap();
+    assert_eq!(r.part()["awaitingReview"], true);
+
+    let err = r
+        .registry
+        .call("agent.dismiss", json!({"id": "claude-code:nobody"}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+}

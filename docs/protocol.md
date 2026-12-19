@@ -53,6 +53,7 @@ Request (daemon → client): only to a client that asked for it, the [agent host
 | -32002 | Hyprland is unavailable: not running, or its socket did not answer. |
 | -32003 | Hyprland refused a dispatcher. |
 | -32004 | No agent host is attached, so hosted agents cannot be spawned, prompted, interrupted, stopped or (in its first 30 seconds away) handed off. |
+| -32005 | Merging or rebasing an agent's branch was refused: a checkout with uncommitted changes, a conflict, a checkout not on a branch, an agent still working. Nothing was changed; the message says why. |
 
 Codes -32000 to -32099 are strata's; new ones are added here.
 
@@ -182,9 +183,18 @@ Agents strata runs itself, through the [agent host](#agent-host) ([agents.md](ag
 - **`agent.interrupt`** `{"id"}`: stops the running turn; the session stays open. The agent turns `idle`. Returns `null`.
 - **`agent.stop`** `{"id"}`: closes the session (and its Claude Code process), interrupting a turn. The agent stays, with its conversation; the next `agent.prompt` resumes it. Returns `null`.
 - **`agent.discard`** `{"id"}`: throws the agent's work away: stops its session (if open), removes its worktree with whatever is in it and deletes its branch, then forgets the agent. Also takes the id of a forgotten agent whose worktree was kept, and works without a host. Returns `null`; -32001 if strata made no worktree for `id`.
-- **`agent.worktrees`**: the worktrees strata made, oldest first: `[{"agent", "repo", "path", "branch", "base", "createdAt", "orphaned": bool, "missing": bool}]`. `base` is the commit it was made from. A worktree stays when its agent fails, finishes or is forgotten; `orphaned` marks one whose agent was forgotten, which only `agent.discard` removes. `missing`: its directory was removed by hand.
+- **`agent.worktrees`**: the worktrees strata made, oldest first: `[{"agent", "repo", "path", "branch", "base", "createdAt", "reviewedAt", "orphaned": bool, "missing": bool}]`. `base` is the commit it was made from (or last rebased onto, by `agent.rebase`); `reviewedAt` as in the `agents` part. A worktree stays when its agent fails, finishes or is forgotten; `orphaned` marks one whose agent was forgotten, which only `agent.discard` removes. `missing`: its directory was removed by hand.
 - **`agent.diffStat`** `{"id"}`: how much the agent changed in its worktree since the commit it was made from (`base`): what it committed, what it left uncommitted and new files it has not added (not ignored ones), as `git diff --stat` counts them. Returns `{"files": int, "insertions": int, "deletions": int}`; binary files count as files with no lines. -32001 if strata made no worktree for `id`, or its directory is gone. Works without a host. The inbox shows it on agents that are done.
 - **`agent.handOff`** `{"id"}`: hands the session over to a terminal. The session is stopped in the host first, so two processes never drive it; then the agent becomes a terminal agent under the same id (`hosted: false`, `handedOffAt` set), and a terminal (`terminal.command`, as projects start theirs) opens in its worktree running `claude --resume <session>`, then the user's shell. With a project, the project is opened and the terminal placed on its workspace. The `claude` is the daemon config's `claude` (the home-manager module sets it to `programs.strata.agents.host.claude`, the agent host's), else `claude` on `PATH`. Needs the host, except once it has been gone for 30 seconds (its sessions went with it; one it still reports when it comes back is stopped). The agent's pending permission requests and questions are dropped with the session. -32602 while a prompt for it is on its way to the host, or another hand-off of it is under way; `agent.prompt` is refused (-32602) while one is. If the terminal cannot be started, the agent stays hosted, stopped. Returns `{"agent", "cwd", "command": [string]}`.
+
+Diff review ([agents.md](agents.md#diff-review)): what a hosted agent changed, and what happens to its branch. These work without a host, for any agent strata made a worktree for (-32001 otherwise, or when its directory or branch is gone). The repository's checkout is the main worktree of the repository the agent's worktree was made from; its branch is what merge goes into and rebase goes onto.
+
+- **`agent.diff`** `{"id"}`: the agent's work against the commit its worktree was made from (`base`), as `agent.diffStat` counts it: what it committed, what it left uncommitted and new files it has not added. Returns `{"agent", "branch", "base", "target": string | null, "commits": int, "behind": int, "uncommitted": bool, "stat": {"files", "insertions", "deletions"}, "files": [File], "omittedFiles": int}`. `target` is the branch the repository's checkout is on (`null` when it is not on one), `commits` the commits on the branch since `base`, `behind` the commits on `target` the branch does not have, `uncommitted` whether any of the work is not committed. A `File` is `{"path", "oldPath": string | null, "status", "uncommitted": bool, "binary": bool, "insertions", "deletions", "hunks": [{"header", "lines": [{"kind", "old": int | null, "new": int | null, "text"}]}], "truncated": bool}`: `status` is `added`, `deleted`, `modified`, `renamed`, `copied`, `typeChanged` or `untracked` (new and never added); a line's `kind` is `context`, `added`, `removed` or `note` (`No newline at end of file`), with its line numbers before and after. Bounded: at most 300 files (the rest counted in `omittedFiles`), 5000 lines in all and 1500 in one file, 400 characters a line and 8 MiB of patch read; a file missing lines for any of these has `truncated: true`. All text (paths too) is the agent's, plain text with control and bidirectional formatting characters removed (one at a time, so nothing printable is hidden).
+- **`agent.merge`** `{"id"}`: merges the agent's branch into `target`, in the repository's checkout (as `git merge --no-edit`: a fast-forward when it can be, else a merge commit), and closes the review (`reviewedAt`). Refused with -32005, before anything changes, when the agent is working (or a prompt or hand-off of it is under way), its worktree has uncommitted changes or new files (they would be left behind), the checkout is not on a branch, has uncommitted changes to tracked files or a merge, rebase, cherry-pick or revert under way, or the merge would conflict (checked with `git merge-tree` first); the message says which, naming up to three files. A merge git stops anyway is aborted. Never forced. Returns `{"into", "commit", "upToDate": bool, "fastForward": bool}`: the branch it went into and its commit now; `upToDate` when it had the agent's branch already (nothing changed).
+- **`agent.rebase`** `{"id"}`: rebases the agent's branch onto `target`, in the agent's worktree, and makes `target`'s commit the worktree's `base`, so `agent.diff` keeps showing the agent's work alone. The review stays open. Refused with -32005 as merge is (the agent working, uncommitted work, a checkout not on a branch, the worktree not on the agent's branch), and when it conflicts: the rebase is aborted, so the branch is as it was, and the message names the files. Never forced. Returns `{"onto", "base", "upToDate": bool}`; `upToDate` when the branch had `target`'s commit already (nothing changed).
+- **`agent.dismiss`** `{"id"}`: closes the review (`reviewedAt`), leaving the branch and worktree as they are, so the conversation can carry on. Returns `null`.
+
+Merges, rebases, discards and new worktrees run one at a time, and prompts and hand-offs of an agent are refused (-32602) while its branch is being merged or rebased.
 
 What hosted agents ask ([agents.md](agents.md#permission-requests)): permission requests and questions, each in the [`agentRequests` part](#parts) until answered. These work without a host attached (an answer is delivered when it comes back).
 
@@ -389,7 +399,9 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
   "hosted": false,
   "handedOffAt": null,
   "worktree": null,
-  "branch": null
+  "branch": null,
+  "reviewedAt": null,
+  "awaitingReview": false
 }
 ```
 
@@ -408,6 +420,8 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 | `hosted` | strata runs this agent itself, through the [agent host](#agent-host); `false` for an agent in a terminal, watched through its hooks. A hosted agent has no `pid`. |
 | `handedOffAt` | When a hosted agent was handed over to a terminal (`agent.handOff`), unix milliseconds; `null` if it never was. Such an agent has `hosted: false` from then on and is watched through its hooks; it is never hosted again. Spend does not use it: a handed-off session's transcript is counted from after its last SDK result. |
 | `worktree`, `branch` | A hosted agent's git worktree and the branch made for it (`agent.spawn`); `null` otherwise (a handed-off agent keeps them). |
+| `reviewedAt` | When its review was last closed, by `agent.merge` or `agent.dismiss` (unix milliseconds); `null` if never, or without a worktree. |
+| `awaitingReview` | It is `done`, has a worktree, and was not reviewed since it became done (`reviewedAt` before `since`): the inbox's "done · review" group. Finishing again asks for a new review. |
 
 **`spend`**: what agents spent this week (since Monday, local time), from hosted agents' SDK results and terminal agents' transcripts ([agents.md](agents.md#spend)). Recomputed as spend arrives and every 10 seconds, so it rolls over to a new week on its own.
 
