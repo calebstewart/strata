@@ -1,14 +1,22 @@
 """The seam between the host and the Agent SDK.
 
 The host only needs to open a session, send it prompts, interrupt it, close
-it and read what it says. `claude.ClaudeBackend` does that with the SDK;
-the tests use a fake, so they never start Claude Code or reach the API.
+it, read what it says and answer what it asks. `claude.ClaudeBackend` does
+that with the SDK; the tests use a fake, so they never start Claude Code or
+reach the API.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Protocol
+
+# Asks the user about one tool call and waits for the answer:
+# `ask(tool, input, context)`, where `context` has the call's `toolUseId` and
+# whichever of `title`, `description`, `blockedPath`, `decisionReason` and
+# `agentId` the SDK gave. The answer is `{"decision": "allow" | "deny",
+# "message"?, "answers"?, "interrupt"?}` (see `Host.answer`).
+Ask = Callable[[str, dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]
 
 
 class Session(Protocol):
@@ -35,8 +43,10 @@ class Session(Protocol):
 
 
 class Backend(Protocol):
-    async def open(self, session: str, cwd: str, resume: bool) -> Session:
+    async def open(self, session: str, cwd: str, resume: bool, ask: Ask) -> Session:
         """Starts Claude Code in `cwd` with the session id `session`: a new
         session, or (`resume`) the existing one with that id, from its
-        transcript. Raises if it cannot be started."""
+        transcript. Raises if it cannot be started. Whenever Claude Code
+        wants a tool its settings do not already allow, or has a question
+        for the user, the session calls `ask` and waits."""
         ...

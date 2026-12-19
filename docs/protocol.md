@@ -179,15 +179,24 @@ Agents strata runs itself, through the [agent host](#agent-host) ([agents.md](ag
 - **`agent.discard`** `{"id"}`: throws the agent's work away: stops its session (if open), removes its worktree with whatever is in it and deletes its branch, then forgets the agent. Also takes the id of a forgotten agent whose worktree was kept, and works without a host. Returns `null`; -32001 if strata made no worktree for `id`.
 - **`agent.worktrees`**: the worktrees strata made, oldest first: `[{"agent", "repo", "path", "branch", "base", "createdAt", "orphaned": bool, "missing": bool}]`. `base` is the commit it was made from. A worktree stays when its agent fails, finishes or is forgotten; `orphaned` marks one whose agent was forgotten, which only `agent.discard` removes. `missing`: its directory was removed by hand.
 
+What hosted agents ask ([agents.md](agents.md#permission-requests)): permission requests and questions, each in the [`agentRequests` part](#parts) until answered. These work without a host attached (an answer is delivered when it comes back).
+
+- **`agent.request.list`**: no params. Returns `[Request]`, as in the part.
+- **`agent.request.answer`** `{"id": int, "decision"?: "allow" | "allowAlways" | "deny", "reason"?: string, "text"?: string, "answers"?: [string]}`: answers a request. A permission takes `decision`; `allowAlways` also makes a rule for the tool in the agent's project (-32602 for an agent in no project), and answers that project's other requests for the tool; `reason` goes with `deny` only, and the agent reads it. A question takes `text` (when it asks one thing) or `answers` (one per question, in order), or `decision: "deny"`. Strings are at most 16 KiB. Returns `{"answered": true}`, or `{"answered": false}` when the request was answered already or does not exist: the first answer wins, and a later one changes nothing. -32602 for an answer that does not fit the request.
+- **`agent.rule.list`**: no params. "Always allow" rules, by project and tool: `[{"id", "projectId", "projectName", "projectPath", "tool", "createdAt"}]` (`createdAt` in unix milliseconds).
+- **`agent.rule.revoke`** `{"id": int}`: deletes a rule; the tool asks again. Returns `null`; -32001 for an unknown id.
+
 ### Agent host
 
 The agent host (`strata-sidecar`, [agents.md](agents.md#hosted-agents)) is a client that runs hosted agents' Claude Code sessions. It calls `agent.host.attach`, and from then on the daemon also sends it requests over that connection, until it closes. Only one host is attached at a time.
 
 The host calls:
 
-- **`agent.host.attach`** `{"sessions": [{"session", "busy": bool, "lastResult": Message | null}]}`: makes this connection the host. `sessions` are the ones it has open (after a daemon restart, the ones it kept running): `busy` when a turn is running, `lastResult` the last turn's `result` message. The daemon brings its agents up to date from them, and stops (`agent.host.stop`) any session it does not know. Returns `{}`; -32602 if another host is attached, or the call came without a connection to call back.
+- **`agent.host.attach`** `{"sessions": [{"session", "busy": bool, "lastResult": Message | null, "requests": [HostRequest]}]}`: makes this connection the host. `sessions` are the ones it has open (after a daemon restart, the ones it kept running): `busy` when a turn is running, `lastResult` the last turn's `result` message, `requests` what the session waits on. Requests strata has stored for a session that the host does not list are dropped, and answers given meanwhile are sent (`agent.host.answer`). The daemon brings its agents up to date from them, and stops (`agent.host.stop`) any session it does not know. Returns `{}`; -32602 if another host is attached, or the call came without a connection to call back.
 - **`agent.host.message`** `{"session", "message": Message}`: one message from a session, in order. Returns `{"agent", "state"}` as `agent.event` does; -32001 for an unknown session, -32602 for one whose agent is not hosted.
 - **`agent.host.closed`** `{"session", "error"?: string}`: a session ended without being asked to (Claude Code exited). An agent mid-turn turns `failed` with `error`. Returns `null`.
+- **`agent.host.request`** `{"session", "toolUseId", "tool", "input": {...}, "title"?, "description"?, "blockedPath"?, "decisionReason"?, "agentId"?}` (a `HostRequest` and its session): the session's permission callback was called (a question is the tool `AskUserQuestion`), and the host waits for the answer. `toolUseId` is the SDK's id for the call; `agentId` is set when a helper agent asks. Returns `{"id": int | null, "answer": Answer | null}`: the request's id and, when a rule allows the tool already, the answer (then nothing is stored). The same `toolUseId` again returns the same request. -32602 for a session that is not hosted, a tool name that is not 1 to 128 letters, digits, `_`, `-`, `.` or `:`, an input that is not an object or is over 256 KiB, other fields over 4 KiB, or too many requests waiting (32 per agent, 256 in all); the host denies the call then. -32001 for an unknown session.
+- **`agent.host.withdraw`** `{"session", "toolUseId"}`: the host stopped waiting (the SDK cancelled the callback). Returns `null`, also when there was nothing to withdraw.
 
 The daemon calls (each answered `{}` when done, or with an error):
 
@@ -195,6 +204,7 @@ The daemon calls (each answered `{}` when done, or with an error):
 - **`agent.host.prompt`** `{"session", "prompt"}`: -32001 if the session is not open (the daemon then spawns it with `resume`).
 - **`agent.host.interrupt`** `{"session"}`.
 - **`agent.host.stop`** `{"session"}`: closes it; no `agent.host.closed` follows. Closing one that is not open is not an error.
+- **`agent.host.answer`** `{"session", "toolUseId", "decision": "allow" | "deny", "message"?: string, "answers"?: [string], "interrupt"?: bool}` (an `Answer` and what it is for): the answer to a request. `message` is what the agent reads on a denial; `answers` answer a question's questions in order; `interrupt` (sent when the user interrupts the turn) also stops it. -32001 if the session no longer waits on it; the daemon then forgets the request.
 
 The daemon waits up to 90 seconds for an answer. A `Message` is an Agent SDK message as JSON: the SDK's message object with a `type` (`system`, `assistant`, `user`, `result`, `stream_event`, `rate_limit_event`, or a snake_case name made from the class of a newer one) and its fields under their Python SDK names, content blocks tagged the same way (`text`, `thinking`, `tool_use`, `tool_result`, `server_tool_use`, `server_tool_result`). Strings are cut to 4096 characters. For example:
 
@@ -379,6 +389,47 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 | `*Tokens` | Input, output, cache read and cache write tokens. |
 | `estimate` | Always `true`: label the number as an estimate. |
 | `projects` | Each project's share, most expensive first; `project: null` is spend outside every project. |
+
+**`agentRequests`**: `[Request]`, what hosted agents wait on: permission requests and questions not yet answered, oldest first ([agents.md](agents.md#permission-requests)). Always present while the daemon runs. A request leaves the part as soon as it is answered, from anywhere.
+
+```json
+{
+  "id": 12,
+  "agent": "claude-code:8f2c61b0-3e9a-4c1d-9a57-2b6f0e4d1c3a",
+  "agentName": "feature",
+  "session": "8f2c61b0-3e9a-4c1d-9a57-2b6f0e4d1c3a",
+  "kind": "permission",
+  "tool": "Bash",
+  "input": {"command": "rm -r target", "description": "Clean the build"},
+  "summary": "Bash: rm -r target",
+  "target": "rm -r target",
+  "title": "Claude wants to run rm -r target",
+  "description": null,
+  "blockedPath": null,
+  "decisionReason": null,
+  "questions": [],
+  "subagent": false,
+  "askedAt": 1797641854203,
+  "project": "1",
+  "projectId": 1,
+  "projectName": "strata",
+  "canAlwaysAllow": true
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | What `agent.request.answer` takes. |
+| `kind` | `permission`, or `question` (the tool `AskUserQuestion`). |
+| `input` | The tool's input as the agent gave it, strings cut to 4096 characters. Text from the agent: show it as plain text. |
+| `summary` | One line: the tool and what it acts on, or a question's first question. |
+| `target` | The command (`Bash`), file path (`Read`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`), URL (`WebFetch`), search (`WebSearch`) or pattern (`Grep`, `Glob`), or `null`. |
+| `title`, `description`, `blockedPath`, `decisionReason` | What the SDK says about the request ("Claude wants to read foo.txt", the path outside the allowed directories, why a hook asked), or `null`. |
+| `questions` | For a question: the `questions` of its input (each `{"question", "header", "options": [{"label", "description"}], "multiSelect"}`), answered in order. Empty for a permission. |
+| `subagent` | A helper agent inside the session asked. |
+| `askedAt` | Unix milliseconds. |
+| `project`, `projectId`, `projectName` | The agent's project, as in the `agents` part. |
+| `canAlwaysAllow` | "Always allow" can be offered: a permission, from an agent in a project. |
 
 Later features add parts here.
 

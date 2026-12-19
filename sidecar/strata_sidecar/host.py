@@ -6,6 +6,13 @@ enough to tell strata-core where things stand when it (re)attaches: which
 sessions are open, whether a turn is running, and the last turn's result.
 That is how a restart of strata-core loses nothing: the next attach brings
 it up to date.
+
+When a session wants a tool its settings do not allow, or asks the user a
+question, the SDK's permission callback (`Host._ask`) reports it to
+strata-core (`agent.host.request`) and waits until strata-core sends the
+answer (`agent.host.answer`). The requests a session waits on are part of
+what each attach reports, so they survive strata-core restarting. Nothing is
+allowed unless strata-core says so: a request it refuses is denied.
 """
 
 from __future__ import annotations
@@ -13,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from .backend import Backend, Session
@@ -32,6 +40,17 @@ class Hosted:
     # strata-core asked for it to close, so its end is no news.
     closing: bool = False
     pump: asyncio.Task[None] | None = field(default=None, repr=False)
+    # What it waits on, by tool call id.
+    requests: dict[str, Waiting] = field(default_factory=dict, repr=False)
+
+
+@dataclass
+class Waiting:
+    """One request a session waits on: what strata-core was told, and the
+    answer to come."""
+
+    request: dict[str, Any]
+    answer: asyncio.Future[dict[str, Any]]
 
 
 def _str(params: dict[str, Any], name: str, optional: bool = False) -> str | None:
@@ -54,6 +73,8 @@ class Host:
         # Opening a session takes a while; two spawns of one session must
         # not both open it.
         self._opening: dict[str, asyncio.Lock] = {}
+        # Withdrawals in flight, so they are not collected half-way.
+        self._tasks: set[asyncio.Task[None]] = set()
 
     @property
     def handlers(self):
@@ -62,6 +83,7 @@ class Host:
             "agent.host.prompt": self.prompt,
             "agent.host.interrupt": self.interrupt,
             "agent.host.stop": self.stop,
+            "agent.host.answer": self.answer,
         }
 
     # ---- strata-core's connection ----
@@ -73,7 +95,12 @@ class Host:
         # and the attachment can be lost.
         async with self._report_lock:
             sessions = [
-                {"session": h.session, "busy": h.busy, "lastResult": h.last_result}
+                {
+                    "session": h.session,
+                    "busy": h.busy,
+                    "lastResult": h.last_result,
+                    "requests": [w.request for w in h.requests.values()],
+                }
                 for h in self.sessions.values()
             ]
             await core.call("agent.host.attach", {"sessions": sessions})
@@ -113,7 +140,9 @@ class Host:
             if hosted is None:
                 log.info("%s session %s in %s", "resuming" if resume else "starting", session, cwd)
                 try:
-                    handle = await self._backend.open(session, cwd, resume)
+                    handle = await self._backend.open(
+                        session, cwd, resume, partial(self._ask, session)
+                    )
                 except Exception as err:
                     log.warning("cannot start session %s: %s", session, err)
                     raise RpcError(INTERNAL_ERROR, f"cannot start Claude Code: {err}") from err
@@ -142,6 +171,36 @@ class Host:
         hosted = self.sessions.pop(session or "", None)
         if hosted is not None:
             await self._close(hosted)
+        return {}
+
+    async def answer(self, params: dict[str, Any]) -> dict[str, Any]:
+        """strata-core's answer to a request: `{"session", "toolUseId",
+        "decision": "allow" | "deny", "message"?, "answers"?, "interrupt"?}`.
+        -32001 if the session no longer waits on it."""
+        hosted = self._get(_str(params, "session"))
+        tool_use_id = _str(params, "toolUseId")
+        waiting = hosted.requests.get(tool_use_id or "")
+        if waiting is None or waiting.answer.done():
+            raise RpcError(NOT_FOUND, f"session {hosted.session} is not waiting on {tool_use_id}")
+        decision = params.get("decision")
+        if decision not in ("allow", "deny"):
+            raise RpcError(INVALID_PARAMS, "decision must be allow or deny")
+        message = params.get("message")
+        answers = params.get("answers")
+        if message is not None and not isinstance(message, str):
+            raise RpcError(INVALID_PARAMS, "message must be a string")
+        if answers is not None and (
+            not isinstance(answers, list) or not all(isinstance(a, str) for a in answers)
+        ):
+            raise RpcError(INVALID_PARAMS, "answers must be a list of strings")
+        waiting.answer.set_result(
+            {
+                "decision": decision,
+                "message": message,
+                "answers": answers,
+                "interrupt": params.get("interrupt") is True,
+            }
+        )
         return {}
 
     async def stop_all(self) -> None:
@@ -175,6 +234,63 @@ class Host:
         finally:
             if hosted.pump is not None:
                 await asyncio.gather(hosted.pump, return_exceptions=True)
+
+    async def _ask(
+        self, session: str, tool: str, input: dict[str, Any], context: dict[str, Any]
+    ) -> dict[str, Any]:
+        """One permission request or question from a session: reported to
+        strata-core, then waited on until it answers. Cancelled (the turn
+        was interrupted, the session closed), it is withdrawn."""
+        hosted = self.sessions.get(session)
+        tool_use_id = context.get("toolUseId")
+        if hosted is None or not isinstance(tool_use_id, str) or not tool_use_id:
+            return {"decision": "deny", "message": "strata cannot ask about this tool call."}
+        request = {**context, "tool": tool, "input": input}
+        waiting = Waiting(request, asyncio.get_running_loop().create_future())
+        hosted.requests[tool_use_id] = waiting
+        settled = False
+        try:
+            try:
+                reply = await self._request(session, request)
+            except RpcError as err:
+                # strata-core refused it (a tool name it does not accept,
+                # too many waiting): nothing may run unasked.
+                log.warning("strata-core refused a request from %s: %s", session, err.message)
+                settled = True
+                return {"decision": "deny", "message": f"strata refused this request: {err.message}"}
+            except Exception as err:
+                log.exception("cannot report a request from %s", session)
+                settled = True
+                return {"decision": "deny", "message": f"strata cannot ask about this tool call: {err}"}
+            if reply is not None and isinstance(reply.get("answer"), dict):
+                if not waiting.answer.done():
+                    waiting.answer.set_result(reply["answer"])
+            answer = await waiting.answer
+            settled = True
+            return answer
+        finally:
+            if hosted.requests.get(tool_use_id) is waiting:
+                del hosted.requests[tool_use_id]
+            if not settled and not hosted.closing:
+                task = asyncio.get_running_loop().create_task(
+                    self._report(
+                        "agent.host.withdraw", {"session": session, "toolUseId": tool_use_id}
+                    )
+                )
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
+
+    async def _request(self, session: str, request: dict[str, Any]) -> dict[str, Any] | None:
+        """Reports a request. `None` while strata-core is away: the next
+        attach carries it."""
+        async with self._report_lock:
+            core = self._core
+            if core is None or core.closed:
+                return None
+            try:
+                return await core.call("agent.host.request", {"session": session, **request})
+            except ConnectionClosed:
+                return None
 
     async def _pump(self, hosted: Hosted) -> None:
         """Forwards one session's messages until it ends."""

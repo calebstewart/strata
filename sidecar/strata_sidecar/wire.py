@@ -65,6 +65,11 @@ def _tag(obj: Any, table: list[tuple[type, str]]) -> str | None:
     return None
 
 
+def plain(value: Any) -> Any:
+    """`value` as JSON, strings cut to `MAX_STRING` characters."""
+    return _value(value)
+
+
 def _value(value: Any) -> Any:
     if isinstance(value, str):
         return value if len(value) <= MAX_STRING else value[:MAX_STRING] + "…"

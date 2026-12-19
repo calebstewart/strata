@@ -1,19 +1,34 @@
-"""The SDK backend's options, built without connecting: nothing here starts
-Claude Code."""
+"""The SDK backend's options and permission callback, built without
+connecting: nothing here starts Claude Code."""
 
 from __future__ import annotations
 
 import unittest
+from typing import Any
 
-from claude_agent_sdk import PermissionResultDeny, ToolPermissionContext
+from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny, ToolPermissionContext
 
-from strata_sidecar.claude import ClaudeBackend
+from strata_sidecar.claude import ClaudeBackend, permission_result
+
+
+class Asked:
+    """A stand-in for the host's `ask`: records the question, gives a set
+    answer."""
+
+    def __init__(self, answer: dict[str, Any]):
+        self.answer = answer
+        self.calls: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+
+    async def __call__(self, tool: str, input: dict[str, Any], context: dict[str, Any]):
+        self.calls.append((tool, input, context))
+        return self.answer
 
 
 class OptionsTest(unittest.IsolatedAsyncioTestCase):
     def test_new_and_resumed_sessions(self) -> None:
         backend = ClaudeBackend("/nix/store/x-claude-code/bin/claude")
-        new = backend.options("s1", "/src/x", resume=False)
+        ask = Asked({"decision": "deny"})
+        new = backend.options("s1", "/src/x", resume=False, ask=ask)
         self.assertEqual((new.session_id, new.resume), ("s1", None))
         self.assertEqual(str(new.cwd), "/src/x")
         self.assertEqual(str(new.cli_path), "/nix/store/x-claude-code/bin/claude")
@@ -22,16 +37,48 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(new.setting_sources)
         self.assertNotIn("ANTHROPIC_API_KEY", new.env)
         self.assertNotIn("CLAUDE_CONFIG_DIR", new.env)
-        resumed = backend.options("s1", "/src/x", resume=True)
+        resumed = backend.options("s1", "/src/x", resume=True, ask=ask)
         self.assertEqual((resumed.session_id, resumed.resume), (None, "s1"))
-        self.assertIsNone(ClaudeBackend().options("s", "/", False).cli_path)
+        self.assertIsNone(ClaudeBackend().options("s", "/", False, ask).cli_path)
 
-    async def test_nothing_is_approved_yet(self) -> None:
-        options = ClaudeBackend().options("s1", "/src/x", resume=False)
+    async def test_the_callback_asks_and_waits(self) -> None:
+        ask = Asked({"decision": "deny", "message": "use trash"})
+        options = ClaudeBackend().options("s1", "/src/x", resume=False, ask=ask)
         assert options.can_use_tool is not None
-        answer = await options.can_use_tool("Bash", {"command": "rm -r x"}, ToolPermissionContext())
+        context = ToolPermissionContext(tool_use_id="toolu_1", title="Claude wants to run rm", agent_id=None)
+        answer = await options.can_use_tool("Bash", {"command": "rm -r x" + "y" * 5000}, context)
         self.assertIsInstance(answer, PermissionResultDeny)
-        self.assertIn("Bash", answer.message)
+        assert isinstance(answer, PermissionResultDeny)
+        self.assertEqual(answer.message, "use trash")
+        ((tool, input, ctx),) = ask.calls
+        self.assertEqual(tool, "Bash")
+        # strata-core gets the input cut short, and the context it shows.
+        self.assertLess(len(input["command"]), 4200)
+        self.assertEqual(ctx, {"toolUseId": "toolu_1", "title": "Claude wants to run rm"})
+
+
+class ResultTest(unittest.TestCase):
+    def test_allow_and_deny(self) -> None:
+        allowed = permission_result({"command": "ls"}, {"decision": "allow"})
+        self.assertIsInstance(allowed, PermissionResultAllow)
+        assert isinstance(allowed, PermissionResultAllow)
+        # The input as Claude Code sent it, unchanged.
+        self.assertIsNone(allowed.updated_input)
+        denied = permission_result({}, {"decision": "deny", "interrupt": True})
+        assert isinstance(denied, PermissionResultDeny)
+        self.assertTrue(denied.interrupt)
+        self.assertTrue(denied.message)
+        # Anything but allow is a denial.
+        self.assertIsInstance(permission_result({}, {}), PermissionResultDeny)
+
+    def test_questions_get_their_answers(self) -> None:
+        input = {"questions": [{"question": "Which DB?", "options": []}, {"question": "Why?"}]}
+        result = permission_result(input, {"decision": "allow", "answers": ["sqlite", "small"]})
+        assert isinstance(result, PermissionResultAllow)
+        self.assertEqual(
+            result.updated_input,
+            {**input, "answers": {"Which DB?": "sqlite", "Why?": "small"}},
+        )
 
 
 if __name__ == "__main__":

@@ -117,8 +117,8 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             sorted(params["sessions"], key=lambda s: s["session"]),
             [
-                {"session": "s1", "busy": False, "lastResult": RESULT},
-                {"session": "s2", "busy": False, "lastResult": RESULT},
+                {"session": "s1", "busy": False, "lastResult": RESULT, "requests": []},
+                {"session": "s2", "busy": False, "lastResult": RESULT, "requests": []},
             ],
         )
         # The sessions kept running throughout.
@@ -131,6 +131,106 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.core.next())[0], "agent.host.attach")
         del self.core.errors["agent.host.attach"]
         self.assertEqual((await self.core.next())[0], "agent.host.attach")
+
+    # ---- Permission requests and questions ----
+
+    async def ask(self, session, tool: str = "Bash", input=None, **context):
+        """Makes the session ask; returns the task waiting on the answer."""
+        context.setdefault("toolUseId", "t1")
+        return asyncio.create_task(session.ask(tool, input or {"command": "ls"}, context))
+
+    async def test_a_request_waits_for_its_answer(self) -> None:
+        await self.spawn()
+        (session,) = self.backend.sessions
+        waiting = await self.ask(session, title="Claude wants to run ls")
+        self.assertEqual(
+            await self.core.next(),
+            (
+                "agent.host.request",
+                {
+                    "session": "s1",
+                    "toolUseId": "t1",
+                    "title": "Claude wants to run ls",
+                    "tool": "Bash",
+                    "input": {"command": "ls"},
+                },
+            ),
+        )
+        await asyncio.sleep(0.05)
+        self.assertFalse(waiting.done())
+        answer = {"session": "s1", "toolUseId": "t1", "decision": "deny", "message": "no"}
+        self.assertEqual((await self.core.call("agent.host.answer", answer))["result"], {})
+        self.assertEqual(
+            await asyncio.wait_for(waiting, 5),
+            {"decision": "deny", "message": "no", "answers": None, "interrupt": False},
+        )
+        # Answered once; a second answer finds nothing waiting.
+        reply = await self.core.call("agent.host.answer", {**answer, "decision": "allow"})
+        self.assertEqual(reply["error"]["code"], NOT_FOUND)
+        self.assertEqual(self.host.sessions["s1"].requests, {})
+
+    async def test_bad_answers_are_refused(self) -> None:
+        await self.spawn()
+        waiting = await self.ask(self.backend.sessions[0])
+        await self.core.next()
+        for bad in [{"decision": "maybe"}, {"decision": "allow", "answers": [1]}, {"decision": "deny", "message": 3}]:
+            reply = await self.core.call("agent.host.answer", {"session": "s1", "toolUseId": "t1", **bad})
+            self.assertEqual(reply["error"]["code"], INVALID_PARAMS, bad)
+        self.assertFalse(waiting.done())
+        waiting.cancel()
+
+    async def test_an_answer_in_the_reply_needs_no_wait(self) -> None:
+        # An "always allow" rule answers at once.
+        self.core.results["agent.host.request"] = {"id": None, "answer": {"decision": "allow"}}
+        await self.spawn()
+        waiting = await self.ask(self.backend.sessions[0])
+        self.assertEqual(await asyncio.wait_for(waiting, 5), {"decision": "allow"})
+        self.assertEqual(self.host.sessions["s1"].requests, {})
+
+    async def test_a_refused_request_is_denied(self) -> None:
+        self.core.errors["agent.host.request"] = {"code": INVALID_PARAMS, "message": "too many requests are waiting"}
+        await self.spawn()
+        waiting = await self.ask(self.backend.sessions[0])
+        answer = await asyncio.wait_for(waiting, 5)
+        self.assertEqual(answer["decision"], "deny")
+        self.assertIn("too many requests", answer["message"])
+
+    async def test_a_cancelled_request_is_withdrawn(self) -> None:
+        await self.spawn()
+        waiting = await self.ask(self.backend.sessions[0])
+        await self.core.next()
+        # The SDK cancels the callback when the turn is interrupted.
+        waiting.cancel()
+        self.assertEqual(
+            await self.core.next(), ("agent.host.withdraw", {"session": "s1", "toolUseId": "t1"})
+        )
+        self.assertEqual(self.host.sessions["s1"].requests, {})
+
+    async def test_requests_outlive_a_core_restart(self) -> None:
+        await self.spawn()
+        (session,) = self.backend.sessions
+        first = await self.ask(session)
+        await self.core.next()
+        await self.core.stop()
+        # Asked while strata-core is away: the attach carries both.
+        second = await self.ask(
+            session, "AskUserQuestion", {"questions": [{"question": "Which?"}]}, toolUseId="t2"
+        )
+        await asyncio.sleep(0.1)
+        await self.core.start()
+        method, params = await self.core.next()
+        self.assertEqual(method, "agent.host.attach")
+        (s1,) = params["sessions"]
+        self.assertEqual([r["toolUseId"] for r in s1["requests"]], ["t1", "t2"])
+        self.assertEqual(s1["requests"][1]["input"], {"questions": [{"question": "Which?"}]})
+        reply = await self.core.call(
+            "agent.host.answer",
+            {"session": "s1", "toolUseId": "t2", "decision": "allow", "answers": ["this"]},
+        )
+        self.assertEqual(reply["result"], {})
+        self.assertEqual((await asyncio.wait_for(second, 5))["answers"], ["this"])
+        self.assertFalse(first.done())
+        first.cancel()
 
 
 if __name__ == "__main__":

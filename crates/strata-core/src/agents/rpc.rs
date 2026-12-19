@@ -1,8 +1,8 @@
 //! The `agent.*` methods: what hooks call (`agent.event`), what clients
 //! call (`agent.list`, `agent.forget`, `agent.spend`, and `agent.spawn`,
 //! `agent.prompt`, `agent.interrupt`, `agent.stop`, `agent.discard` and
-//! `agent.worktrees` for hosted agents), and what the agent host calls
-//! (`agent.host.*`).
+//! `agent.worktrees` for hosted agents, `agent.request.*` and `agent.rule.*`
+//! for what they ask), and what the agent host calls (`agent.host.*`).
 
 use std::sync::Arc;
 
@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use strata_ipc::RpcError;
 
 use super::host::{HostedSession, PeerHost};
+use super::requests::{AnswerParams, HostRequest};
 use super::{now_ms, AgentService};
 use crate::rpc::Registry;
 
@@ -76,6 +77,34 @@ struct AttachParams {
 struct MessageParams {
     session: String,
     message: Value,
+}
+
+/// `agent.host.request`'s params: a [`HostRequest`] and its `session`.
+/// (serde cannot flatten a struct that refuses unknown fields.)
+fn request_params(params: Value) -> Result<(String, HostRequest), RpcError> {
+    let Value::Object(mut map) = params else {
+        return Err(RpcError::invalid_params("params must be an object"));
+    };
+    let session = match map.remove("session") {
+        Some(Value::String(s)) => s,
+        _ => return Err(RpcError::invalid_params("session must be a string")),
+    };
+    let request = serde_json::from_value(Value::Object(map))
+        .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+    Ok((session, request))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WithdrawParams {
+    session: String,
+    tool_use_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleParams {
+    id: i64,
 }
 
 #[derive(Deserialize)]
@@ -177,7 +206,7 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
                     "agent.host.attach needs a connection to call back",
                 ));
             }
-            let (generation, orphans) =
+            let (generation, orphans, deliveries) =
                 s.host_attach(Arc::new(PeerHost(peer.clone())), p.sessions, now_ms())?;
             let watch = s.clone();
             tokio::spawn(async move {
@@ -187,6 +216,10 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
             if !orphans.is_empty() {
                 let s = s.clone();
                 tokio::spawn(async move { s.stop_orphans(orphans).await });
+            }
+            if !deliveries.is_empty() {
+                let s = s.clone();
+                tokio::spawn(async move { s.deliver(deliveries).await });
             }
             Ok::<_, RpcError>(json!({}))
         }
@@ -206,13 +239,61 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
         }
     });
 
-    let s = service;
+    let s = service.clone();
+    let o = order.clone();
     registry.register("agent.host.closed", move |p: ClosedParams| {
         let s = s.clone();
-        let order = order.clone();
+        let order = o.clone();
         async move {
             let _turn = order.lock().await;
             s.host_closed(&p.session, p.error, now_ms())
         }
+    });
+
+    // What hosted sessions ask the user. Requests take the same turn as
+    // messages: a request follows the tool call it is about.
+    let s = service.clone();
+    let o = order.clone();
+    registry.register("agent.host.request", move |p: Value| {
+        let s = s.clone();
+        let order = o.clone();
+        async move {
+            let (session, request) = request_params(p)?;
+            let _turn = order.lock().await;
+            let now = now_ms();
+            tokio::task::spawn_blocking(move || s.host_request(&session, &request, now))
+                .await
+                .map_err(|e| RpcError::internal(format!("agent.host.request failed: {e}")))?
+        }
+    });
+    let s = service.clone();
+    registry.register("agent.host.withdraw", move |p: WithdrawParams| {
+        let s = s.clone();
+        let order = order.clone();
+        async move {
+            let _turn = order.lock().await;
+            s.host_withdraw(&p.session, &p.tool_use_id, now_ms())
+        }
+    });
+
+    let s = service.clone();
+    registry.register("agent.request.list", move |_: NoParams| {
+        let s = s.clone();
+        async move { Ok::<_, RpcError>(s.list_requests()) }
+    });
+    let s = service.clone();
+    registry.register("agent.request.answer", move |p: AnswerParams| {
+        let s = s.clone();
+        async move { s.answer_request(p).await }
+    });
+    let s = service.clone();
+    registry.register("agent.rule.list", move |_: NoParams| {
+        let s = s.clone();
+        async move { s.list_rules() }
+    });
+    let s = service;
+    registry.register("agent.rule.revoke", move |p: RuleParams| {
+        let s = s.clone();
+        async move { s.revoke_rule(p.id).map(|()| Value::Null) }
     });
 }

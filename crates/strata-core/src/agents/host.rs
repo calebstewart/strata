@@ -4,9 +4,11 @@
 //! every hosted Claude Code session. It connects to strata-core's socket like
 //! any client and calls `agent.host.attach`; from then on strata-core sends
 //! it requests down the same connection (`agent.host.spawn`, `.prompt`,
-//! `.interrupt`, `.stop`) and it reports back with `agent.host.message` (each
-//! SDK message, mapped onto the state machine by [`super::sdk`]) and
-//! `agent.host.closed`. docs/protocol.md has the methods.
+//! `.interrupt`, `.stop`, `.answer`) and it reports back with
+//! `agent.host.message` (each SDK message, mapped onto the state machine by
+//! [`super::sdk`]), `agent.host.closed`, and `agent.host.request` and
+//! `.withdraw` for what a session asks the user ([`super::requests`]).
+//! docs/protocol.md has the methods.
 //!
 //! A hosted agent's id is `claude-code:<session>`, the same id its hooks
 //! would give it: Claude Code's hooks still run inside hosted sessions (the
@@ -20,8 +22,8 @@
 //!
 //! - **strata-core restarts**: the host keeps running its sessions and
 //!   reconnects. Its attach lists each open session, whether a turn is
-//!   running and the last turn's result, so the agents catch up on what they
-//!   did meanwhile.
+//!   running, the last turn's result and the requests it waits on, so the
+//!   agents catch up on what they did meanwhile.
 //! - **The host restarts**: its sessions died with it (systemd stops the
 //!   whole unit). It attaches with none; an agent that was mid-turn fails,
 //!   the others stay as they were, and the next prompt resumes the session
@@ -45,6 +47,7 @@ use strata_ipc::{codes, RpcError};
 use super::adapter::util::one_line;
 use super::claude_code::DETAIL_MAX;
 use super::machine::{Activity, Agent, AgentState};
+use super::requests::{Delivery, HostRequest};
 use super::worktree::{self, Worktree};
 use super::{now_ms, sdk, store, AgentService, EventResult, Inner, Transition, MAX_AGENTS};
 use crate::rpc::{HandlerFuture, Peer};
@@ -108,6 +111,9 @@ pub struct HostedSession {
     /// The last turn's `result` message, if a turn has finished.
     #[serde(default)]
     pub last_result: Option<Value>,
+    /// The permission requests and questions it waits on.
+    #[serde(default)]
+    pub requests: Vec<HostRequest>,
 }
 
 /// What `agent.spawn` returns.
@@ -140,7 +146,7 @@ fn unavailable() -> RpcError {
     )
 }
 
-fn hosted_id(session: &str) -> String {
+pub(super) fn hosted_id(session: &str) -> String {
     format!("{HOSTED_ADAPTER}:{session}")
 }
 
@@ -182,7 +188,7 @@ impl AgentService {
         self.host.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn connection(&self) -> Result<Arc<dyn HostConnection>, RpcError> {
+    pub(super) fn connection(&self) -> Result<Arc<dyn HostConnection>, RpcError> {
         self.host().conn.clone().ok_or_else(unavailable)
     }
 
@@ -193,7 +199,7 @@ impl AgentService {
             .is_some_and(|since| now - since >= HOST_GRACE_MS)
     }
 
-    async fn call_host(
+    pub(super) async fn call_host(
         conn: &Arc<dyn HostConnection>,
         method: &'static str,
         params: Value,
@@ -209,7 +215,7 @@ impl AgentService {
     /// Applies `activity` to the agent `id` and records the change: the
     /// database (when the state changed), the attention router and the
     /// `agents` part. Returns the previous state if it changed.
-    fn apply_locked(
+    pub(super) fn apply_locked(
         &self,
         inner: &mut Inner,
         id: &str,
@@ -241,7 +247,7 @@ impl AgentService {
     }
 
     /// The hosted agent `id`, or why there is none.
-    fn hosted<'a>(inner: &'a mut Inner, id: &str) -> Result<&'a mut Agent, RpcError> {
+    pub(super) fn hosted<'a>(inner: &'a mut Inner, id: &str) -> Result<&'a mut Agent, RpcError> {
         let agent = inner
             .agents
             .get_mut(id)
@@ -257,8 +263,9 @@ impl AgentService {
     // ---- The host's side: attach, report, go away ----
 
     /// The host attached (or came back): `sessions` are the ones it has
-    /// open. Returns the attachment's generation, for [`host_detach`], and
-    /// the sessions strata does not know, which the caller stops.
+    /// open. Returns the attachment's generation, for [`host_detach`], the
+    /// sessions strata does not know, which the caller stops, and the
+    /// answers the host is waiting for, which the caller delivers.
     ///
     /// [`host_detach`]: Self::host_detach
     pub fn host_attach(
@@ -266,7 +273,7 @@ impl AgentService {
         conn: Arc<dyn HostConnection>,
         sessions: Vec<HostedSession>,
         now: i64,
-    ) -> Result<(u64, Vec<String>), RpcError> {
+    ) -> Result<(u64, Vec<String>, Vec<Delivery>), RpcError> {
         let generation = {
             let mut host = self.host();
             if host.conn.is_some() {
@@ -282,6 +289,7 @@ impl AgentService {
 
         let mut inner = self.lock();
         let mut orphans = Vec::new();
+        let mut deliveries = Vec::new();
         for reported in &sessions {
             let id = hosted_id(&reported.session);
             match inner.agents.get_mut(&id) {
@@ -328,6 +336,8 @@ impl AgentService {
                     if let Some(agent) = inner.agents.get_mut(&id) {
                         agent.loaded = false;
                     }
+                    // What it asked went with the session.
+                    self.drop_requests_locked(&mut inner, &id);
                     if state.is_busy() {
                         self.apply_locked(
                             &mut inner,
@@ -339,6 +349,16 @@ impl AgentService {
                         );
                     }
                 }
+            }
+            // What it waits on now: matched up with what strata has stored.
+            if let Some(s) = report {
+                deliveries.extend(self.reconcile_requests_locked(
+                    &mut inner,
+                    &id,
+                    &s.session,
+                    &s.requests,
+                    now,
+                ));
             }
         }
         // Results of turns that ended while strata-core was away. One it
@@ -365,7 +385,7 @@ impl AgentService {
             sessions.len(),
             orphans.len()
         );
-        Ok((generation, orphans))
+        Ok((generation, orphans, deliveries))
     }
 
     /// The host's connection closed. Its sessions may still be running (it
@@ -399,6 +419,23 @@ impl AgentService {
         let agent = Self::hosted(&mut inner, &id)?;
         agent.loaded = true;
         if let Some(obs) = sdk::interpret(message) {
+            // The host forwards messages and permission requests on separate
+            // paths, so the message announcing a tool call can arrive after
+            // the request about it. It must not end the dialog it began.
+            if let Activity::Working { tool: Some(key) } = &obs.activity {
+                let asked = key.id.as_ref().is_some_and(|call| {
+                    inner
+                        .requests
+                        .values()
+                        .any(|r| r.agent == id && r.answer.is_none() && &r.tool_use_id == call)
+                });
+                if asked {
+                    return Ok(EventResult {
+                        agent: Some(id.clone()),
+                        state: inner.agents.get(&id).map(|a| a.state),
+                    });
+                }
+            }
             self.apply_locked(
                 &mut inner,
                 &id,
@@ -437,7 +474,12 @@ impl AgentService {
         let mut inner = self.lock();
         let agent = Self::hosted(&mut inner, &id)?;
         agent.loaded = false;
-        if agent.state.is_busy() {
+        let busy = agent.state.is_busy();
+        // Nothing waits on its requests any more.
+        self.drop_requests_locked(&mut inner, &id);
+        if !busy {
+            self.publish(&mut inner);
+        } else {
             let detail = error
                 .as_deref()
                 .and_then(|e| one_line(e, DETAIL_MAX))
@@ -691,6 +733,8 @@ impl AgentService {
         };
         if loaded {
             Self::call_host(&conn, "agent.host.interrupt", json!({"session": session})).await?;
+            // Whatever the turn was waiting on is denied with it.
+            self.deny_all(id, "The user interrupted the turn.").await;
         }
         let mut inner = self.lock();
         if inner.agents.get(id).is_some_and(|a| a.state.is_busy()) {
@@ -723,6 +767,7 @@ impl AgentService {
             Self::call_host(&conn, "agent.host.stop", json!({"session": session})).await?;
         }
         let mut inner = self.lock();
+        self.drop_requests_locked(&mut inner, id);
         if let Some(agent) = inner.agents.get_mut(id) {
             agent.loaded = false;
             if agent.state.is_busy() {
@@ -736,6 +781,7 @@ impl AgentService {
                 );
             }
         }
+        self.publish(&mut inner);
         Ok(())
     }
 

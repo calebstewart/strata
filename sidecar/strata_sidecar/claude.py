@@ -20,12 +20,15 @@ from typing import Any
 from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKClient,
+    PermissionResult,
+    PermissionResultAllow,
     PermissionResultDeny,
     ToolPermissionContext,
 )
 
 from . import __version__
-from .wire import to_wire
+from .backend import Ask
+from .wire import MAX_STRING, plain, to_wire
 
 log = logging.getLogger(__name__)
 
@@ -33,16 +36,60 @@ log = logging.getLogger(__name__)
 CLOSE_TIMEOUT = 10.0
 
 
-async def _no_permissions(
-    tool: str, _input: dict[str, Any], _context: ToolPermissionContext
-) -> PermissionResultDeny:
-    # Answering permission requests comes with strata's permission queue.
-    # Until then nothing is allowed that the user's own settings (allow
-    # rules, permission mode) do not already allow: never more than a
-    # terminal session would do unattended.
+# The context fields strata-core takes, by their SDK names.
+_CONTEXT = [
+    ("title", "title"),
+    ("description", "description"),
+    ("blockedPath", "blocked_path"),
+    ("decisionReason", "decision_reason"),
+    ("agentId", "agent_id"),
+]
+
+
+def context(ctx: ToolPermissionContext) -> dict[str, Any]:
+    """What strata-core shows about a permission request, besides the tool
+    and its input."""
+    out: dict[str, Any] = {"toolUseId": ctx.tool_use_id or ""}
+    for key, attr in _CONTEXT:
+        value = getattr(ctx, attr, None)
+        if isinstance(value, str) and value:
+            out[key] = value[:MAX_STRING]
+    return out
+
+
+def permission_result(input: dict[str, Any], answer: dict[str, Any]) -> PermissionResult:
+    """The SDK's result for strata's answer. A question (`AskUserQuestion`)
+    is allowed with its answers added to its input, keyed by each question's
+    text, as Claude Code reads them."""
+    if answer.get("decision") == "allow":
+        answers = answer.get("answers")
+        if not isinstance(answers, list):
+            return PermissionResultAllow()
+        questions = input.get("questions")
+        if isinstance(questions, list):
+            texts = [q.get("question", "") if isinstance(q, dict) else "" for q in questions]
+        else:
+            texts = [input.get("question", "")]
+        keyed = {str(text): str(a) for text, a in zip(texts, answers, strict=False)}
+        return PermissionResultAllow(updated_input={**input, "answers": keyed})
     return PermissionResultDeny(
-        message=f"strata cannot approve {tool} yet; it needs the user's permission.",
+        message=str(answer.get("message") or "The user denied this tool call."),
+        interrupt=bool(answer.get("interrupt", False)),
     )
+
+
+def can_use_tool(ask: Ask):
+    """The SDK's permission callback: asks strata (through the host) and
+    waits for the user's answer. Nothing is allowed here without one; what
+    the user's own settings allow never reaches this."""
+
+    async def callback(
+        tool: str, input: dict[str, Any], ctx: ToolPermissionContext
+    ) -> PermissionResult:
+        answer = await ask(tool, plain(input), context(ctx))
+        return permission_result(input, answer)
+
+    return callback
 
 
 class ClaudeBackend:
@@ -50,7 +97,7 @@ class ClaudeBackend:
         # None: the SDK looks for `claude` (its bundled one, then PATH).
         self._cli_path = cli_path
 
-    def options(self, session: str, cwd: str, resume: bool) -> ClaudeAgentOptions:
+    def options(self, session: str, cwd: str, resume: bool, ask: Ask) -> ClaudeAgentOptions:
         return ClaudeAgentOptions(
             cwd=cwd,
             # A new session takes the id strata chose; a resumed one keeps
@@ -58,7 +105,7 @@ class ClaudeBackend:
             session_id=None if resume else session,
             resume=session if resume else None,
             cli_path=self._cli_path,
-            can_use_tool=_no_permissions,
+            can_use_tool=can_use_tool(ask),
             # The user's, the project's and local settings, as in a
             # terminal: CLAUDE.md, permission rules, hooks (strata-core
             # ignores its own hooks for hosted sessions).
@@ -67,8 +114,8 @@ class ClaudeBackend:
             stderr=lambda line: log.debug("claude %s: %s", session[:8], line.rstrip()),
         )
 
-    async def open(self, session: str, cwd: str, resume: bool) -> ClaudeSession:
-        s = ClaudeSession(self.options(session, cwd, resume))
+    async def open(self, session: str, cwd: str, resume: bool, ask: Ask) -> ClaudeSession:
+        s = ClaudeSession(self.options(session, cwd, resume, ask))
         await s.start()
         return s
 

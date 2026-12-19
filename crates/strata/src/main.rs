@@ -115,6 +115,27 @@ enum AgentCommand {
         #[arg(long)]
         since: Option<String>,
     },
+    /// List what hosted agents are waiting on: permission requests and
+    /// questions.
+    Requests,
+    /// Answer a request: allow, always (allow this tool in this project
+    /// from now on), or deny. A question takes --text instead.
+    Answer {
+        /// The request's id, from `strata agent requests`.
+        id: i64,
+        decision: Option<CliDecision>,
+        /// Why, with deny: the agent reads it.
+        #[arg(long, requires = "decision")]
+        reason: Option<String>,
+        /// The answer to a question; once per question if it asks several.
+        #[arg(long, conflicts_with = "decision")]
+        text: Vec<String>,
+    },
+    /// List "always allow" rules, or revoke one.
+    Rules {
+        #[command(subcommand)]
+        command: Option<RulesCommand>,
+    },
     /// Run by an agent CLI's hooks: forwards the event JSON on stdin to
     /// strata-core. Never prints, never fails, gives up after a second:
     /// whatever happens to strata, the agent is not disturbed.
@@ -123,6 +144,22 @@ enum AgentCommand {
         #[arg(long, default_value = "claude-code")]
         adapter: String,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum CliDecision {
+    Allow,
+    /// Allow, and from now on this tool in this project.
+    Always,
+    Deny,
+}
+
+#[derive(Subcommand)]
+enum RulesCommand {
+    /// List the rules (the default).
+    List,
+    /// Revoke a rule: that tool asks again.
+    Revoke { id: i64 },
 }
 
 #[derive(Subcommand)]
@@ -373,6 +410,81 @@ fn run(cli: Cli) -> Result<(), String> {
             let reply = call(&mut client, "agent.spend", params)?;
             print_or(json_out, &reply, || spend_lines(&reply));
         }
+        Command::Agent(AgentCommand::Requests) => {
+            let reply = call(&mut client, "agent.request.list", Value::Null)?;
+            print_or(json_out, &reply, || {
+                let now = now_ms();
+                reply
+                    .as_array()
+                    .map(|rows| {
+                        rows.iter()
+                            .map(|r| request_line(r, now))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default()
+            });
+        }
+        Command::Agent(AgentCommand::Answer {
+            id,
+            decision,
+            reason,
+            text,
+        }) => {
+            let mut params = json!({ "id": id });
+            if let Some(decision) = decision {
+                params["decision"] = json!(match decision {
+                    CliDecision::Allow => "allow",
+                    CliDecision::Always => "allowAlways",
+                    CliDecision::Deny => "deny",
+                });
+            }
+            if let Some(reason) = reason {
+                params["reason"] = json!(reason);
+            }
+            match text.len() {
+                0 => {}
+                1 => params["text"] = json!(text[0]),
+                _ => params["answers"] = json!(text),
+            }
+            let reply = call(&mut client, "agent.request.answer", params)?;
+            print_or(json_out, &reply, || {
+                if reply["answered"] == json!(true) {
+                    String::new()
+                } else {
+                    format!("request {id} was answered already, or does not exist")
+                }
+            });
+        }
+        Command::Agent(AgentCommand::Rules { command }) => match command {
+            None | Some(RulesCommand::List) => {
+                let reply = call(&mut client, "agent.rule.list", Value::Null)?;
+                print_or(json_out, &reply, || {
+                    reply
+                        .as_array()
+                        .map(|rules| {
+                            rules
+                                .iter()
+                                .map(|r| {
+                                    let text = |k: &str| clean(r[k].as_str().unwrap_or("-"));
+                                    format!(
+                                        "{:<4} {:<20} {:<24} {}",
+                                        r["id"].as_i64().unwrap_or(0),
+                                        text("projectName"),
+                                        text("tool"),
+                                        text("projectPath"),
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        })
+                        .unwrap_or_default()
+                });
+            }
+            Some(RulesCommand::Revoke { id }) => {
+                call(&mut client, "agent.rule.revoke", json!({ "id": id }))?;
+            }
+        },
         // Handled in main.
         Command::Agent(AgentCommand::Hook { .. }) => {}
         Command::State { watch, parts } => {
@@ -427,15 +539,44 @@ fn parse<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, String> {
     serde_json::from_value(value.clone()).map_err(|e| format!("unexpected reply: {e}"))
 }
 
-/// One history entry: `* 5m  app: summary — body`, `*` when unread.
-fn history_line(n: &Value, now_ms: i64) -> String {
-    let age = (now_ms - n["time"].as_i64().unwrap_or(now_ms)).max(0) / 1000;
-    let age = match age {
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// How long ago `then` (unix milliseconds) was: `5s`, `3m`, `2h`, `4d`.
+fn age(then: i64, now_ms: i64) -> String {
+    match (now_ms - then).max(0) / 1000 {
         s if s < 60 => format!("{s}s"),
         s if s < 3600 => format!("{}m", s / 60),
         s if s < 86400 => format!("{}h", s / 3600),
         s => format!("{}d", s / 86400),
+    }
+}
+
+/// One waiting request: `12   3m  strata  feature  Bash: cargo test`.
+fn request_line(r: &Value, now_ms: i64) -> String {
+    let text = |k: &str| clean(r[k].as_str().unwrap_or("-"));
+    let kind = if r["kind"] == json!("question") {
+        "?"
+    } else {
+        " "
     };
+    format!(
+        "{:<4} {kind} {:>4}  {:<16} {:<16} {}",
+        r["id"].as_i64().unwrap_or(0),
+        age(r["askedAt"].as_i64().unwrap_or(now_ms), now_ms),
+        text("projectName"),
+        text("agentName"),
+        text("summary"),
+    )
+}
+
+/// One history entry: `* 5m  app: summary — body`, `*` when unread.
+fn history_line(n: &Value, now_ms: i64) -> String {
+    let age = age(n["time"].as_i64().unwrap_or(now_ms), now_ms);
     let unread = if n["read"] == json!(false) { "*" } else { " " };
     let mut line = format!(
         "{unread} {age:>4}  {}: {}",
@@ -557,6 +698,22 @@ mod tests {
         assert!(
             Cli::try_parse_from(["strata", "notifications", "focus", "--on", "--off"]).is_err()
         );
+        assert!(Cli::try_parse_from(["strata", "agent", "answer", "3", "always"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["strata", "agent", "answer", "3", "deny", "--reason", "no"])
+                .is_ok()
+        );
+        assert!(Cli::try_parse_from([
+            "strata", "agent", "answer", "3", "--text", "a", "--text", "b"
+        ])
+        .is_ok());
+        assert!(
+            Cli::try_parse_from(["strata", "agent", "answer", "3", "allow", "--text", "a"])
+                .is_err()
+        );
+        assert!(Cli::try_parse_from(["strata", "agent", "answer", "3", "--reason", "no"]).is_err());
+        assert!(Cli::try_parse_from(["strata", "agent", "rules"]).is_ok());
+        assert!(Cli::try_parse_from(["strata", "agent", "rules", "revoke", "2"]).is_ok());
         let cli =
             Cli::try_parse_from(["strata", "notifications", "focus", "notes", "--off"]).unwrap();
         assert!(matches!(
@@ -586,6 +743,21 @@ mod tests {
         assert_eq!(
             lines[5],
             "     $1.25  feature          strata           claude-code:s1"
+        );
+    }
+
+    #[test]
+    fn request_lines() {
+        let r = json!({"id": 12, "kind": "permission", "askedAt": 0, "projectName": "strata",
+                       "agentName": "feature", "summary": "Bash: rm -r \u{1b}[2Jx"});
+        assert_eq!(
+            request_line(&r, 180_000),
+            "12       3m  strata           feature          Bash: rm -r  [2Jx"
+        );
+        let q = json!({"id": 3, "kind": "question", "askedAt": 0, "summary": "Which?"});
+        assert_eq!(
+            request_line(&q, 0),
+            "3    ?   0s  -                -                Which?"
         );
     }
 
