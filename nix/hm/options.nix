@@ -34,6 +34,25 @@ let
         description = "Modifiers, as Hyprland spells them (`SUPER`, `ALT`, `CTRL`, `SHIFT`). Empty for none.";
       };
 
+      flags = lib.mkOption {
+        type = lib.types.listOf (
+          lib.types.enum [
+            "release"
+            "ignoreMods"
+            "nonConsuming"
+          ]
+        );
+        default = [ ];
+        example = [ "release" ];
+        description = ''
+          How the binding fires. `release` triggers on key-up instead of
+          key-down; `ignoreMods` matches whatever modifiers are held;
+          `nonConsuming` lets the key event reach the focused window too. In
+          the Lua config these become bind options, in hyprlang the `r`, `i`
+          and `n` flags on `bind`.
+        '';
+      };
+
       lua = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
         default = null;

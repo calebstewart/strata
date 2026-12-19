@@ -1,9 +1,8 @@
-// strata's Quickshell entry point.
-//
-// For now this only draws the 3px status line, blank, on every screen. Its
-// segments, the Alt overlay and everything else arrive in #4 onwards.
+// strata's Quickshell entry point: the 3px status line on every screen and
+// the hold-Alt overlay.
 import Quickshell
 import QtQuick
+import "overlay"
 
 ShellRoot {
     // QML singletons are created on first use. Touch StrataState here so the
@@ -16,4 +15,6 @@ ShellRoot {
 
         StatusLine {}
     }
+
+    Overlay {}
 }
