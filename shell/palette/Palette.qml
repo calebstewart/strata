@@ -39,6 +39,14 @@ PanelWindow {
     property int confirming: -1
     property string status: ""
     property var windows: []
+    // The project a new agent is being written for: while set, the input
+    // holds that agent's prompt (or its name, after Tab) instead of a search.
+    property var spawning: null
+    property string spawnField: "prompt"
+    property string spawnPrompt: ""
+    property string spawnName: ""
+    property bool spawnNameEdited: false
+    property bool spawnBusy: false
 
     // Bumped on every ranking request; an answer for an older one is stale.
     property int rankSeq: 0
@@ -111,6 +119,8 @@ PanelWindow {
         current = 0;
         confirming = -1;
         status = "";
+        spawning = null;
+        spawnBusy = false;
         focusSeen = false;
         activateWhenRanked = false;
         windows = [];
@@ -179,6 +189,19 @@ PanelWindow {
                 extra: w.class,
                 hint: projectName(w.project) || w.class,
                 window: w
+            });
+        }
+        // A new agent in each project, the active one first.
+        const byActive = StrataState.projects.slice().sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0));
+        for (const p of byActive) {
+            out.push({
+                kind: "action",
+                key: "new-agent:" + p.path,
+                glyph: "+",
+                label: "New agent in " + p.name,
+                extra: "spawn start claude " + p.path,
+                hint: "agent.spawn",
+                spawn: p
             });
         }
         // Hosted agents can be handed over to a terminal (agent.handOff).
@@ -315,6 +338,8 @@ PanelWindow {
                 cwd: app.workingDirectory || undefined,
                 terminal: app.runInTerminal
             }, err => err ? fail("Cannot launch " + app.name + ": " + err.message) : done(entry));
+        } else if (entry.spawn) {
+            beginSpawn(entry.spawn);
         } else if (entry.handOff) {
             // The palette closes when it is done: the terminal takes focus.
             StrataState.call("agent.handOff", { id: entry.handOff.id }, err => err ? fail(err.message) : close());
@@ -325,6 +350,103 @@ PanelWindow {
         } else if (entry.path) {
             StrataState.call("project.open", { path: entry.path }, err => err ? fail(err.message) : close());
         }
+    }
+
+    // --- new agent -------------------------------------------------------
+
+    // The name strata-core makes from a prompt (worktree.rs `slug`), so the
+    // palette can show it before the agent starts. Only a preview: when the
+    // name is left alone the daemon picks it, and adds -2, -3 if it is taken.
+    function slug(prompt) {
+        const line = prompt.split("\n").find(l => l.trim() !== "") ?? "";
+        let out = "";
+        for (const word of line.split(/[^A-Za-z0-9]+/).filter(w => w !== "")) {
+            const w = word.toLowerCase();
+            if (out.length + w.length + (out ? 1 : 0) > 32) {
+                if (!out)
+                    out = w.slice(0, 32);
+                break;
+            }
+            out += (out ? "-" : "") + w;
+        }
+        return out || "agent";
+    }
+
+    function beginSpawn(project) {
+        spawning = project;
+        spawnField = "prompt";
+        spawnPrompt = "";
+        spawnName = "";
+        spawnNameEdited = false;
+        spawnBusy = false;
+        status = "";
+        input.text = "";
+    }
+
+    function endSpawn() {
+        spawning = null;
+        status = "";
+        input.text = "";
+        refresh(true);
+    }
+
+    // Keeps what the input holds in the field it belongs to.
+    function storeSpawnField() {
+        if (spawnField === "prompt") {
+            spawnPrompt = input.text;
+        } else {
+            spawnName = input.text;
+            spawnNameEdited = spawnName.trim() !== "" && spawnName !== slug(spawnPrompt);
+        }
+    }
+
+    // Tab moves between the prompt and the name.
+    function switchSpawnField() {
+        storeSpawnField();
+        if (spawnField === "prompt") {
+            spawnField = "name";
+            input.text = spawnNameEdited ? spawnName : slug(spawnPrompt);
+        } else {
+            spawnField = "prompt";
+            input.text = spawnPrompt;
+        }
+        input.cursorPosition = input.text.length;
+    }
+
+    function submitSpawn() {
+        if (spawnBusy)
+            return;
+        storeSpawnField();
+        const prompt = spawnPrompt.trim();
+        if (!prompt) {
+            status = "Type a prompt for the agent first.";
+            return;
+        }
+        const params = { cwd: spawning.path, prompt: prompt };
+        // Only a name the user changed is sent; otherwise the daemon names it.
+        if (spawnNameEdited)
+            params.name = spawnName.trim();
+        spawnBusy = true;
+        status = "";
+        StrataState.call("agent.spawn", params, (err, result) => {
+            spawnBusy = false;
+            if (!open || !spawning)
+                return;
+            // Kept open with the text intact, so a name taken or a project
+            // outside a repository can be fixed and tried again.
+            if (err) {
+                status = err.message;
+                return;
+            }
+            StrataState.call("agent.window.open", { agent: result.agent }, openErr => {
+                if (openErr) {
+                    spawning = null;
+                    fail("Started " + result.agent + ", but cannot open its window: " + openErr.message);
+                } else {
+                    close();
+                }
+            });
+        });
     }
 
     function move(delta) {
@@ -415,6 +537,9 @@ PanelWindow {
                     focus: true
 
                     onTextChanged: {
+                        // Writing an agent's prompt: nothing to search.
+                        if (root.spawning)
+                            return;
                         root.query = text;
                         root.status = "";
                         // An Enter waiting for the old query's ranking must
@@ -432,7 +557,16 @@ PanelWindow {
 
                     Keys.onPressed: event => {
                         const ctrl = event.modifiers & Qt.ControlModifier;
-                        if (event.key === Qt.Key_Escape) {
+                        if (root.spawning) {
+                            if (event.key === Qt.Key_Escape)
+                                root.endSpawn();
+                            else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                root.submitSpawn();
+                            else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)
+                                root.switchSpawnField();
+                            else
+                                return;
+                        } else if (event.key === Qt.Key_Escape) {
                             root.close();
                         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             root.activate(root.current);
@@ -461,8 +595,9 @@ PanelWindow {
             ListView {
                 id: list
 
+                visible: !root.spawning
                 width: parent.width
-                height: Math.min(count, root.maxRows) * Theme.rowHeight + (count > 0 ? 2 * Theme.spaceXs : 0)
+                height: root.spawning ? 0 : Math.min(count, root.maxRows) * Theme.rowHeight + (count > 0 ? 2 * Theme.spaceXs : 0)
                 topMargin: Theme.spaceXs
                 bottomMargin: Theme.spaceXs
                 clip: true
@@ -586,6 +721,38 @@ PanelWindow {
                         }
                         onClicked: root.activate(row.index)
                     }
+                }
+            }
+
+            // Writing a new agent: which project, and the name it will get.
+            Item {
+                visible: root.spawning !== null
+                width: parent.width
+                height: visible ? 2 * Theme.rowHeight : 0
+
+                Text {
+                    x: Theme.spaceL + Theme.spaceXs
+                    width: parent.width - 2 * x
+                    height: Theme.rowHeight
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: root.spawning ? "New agent in " + root.spawning.name + (root.spawnBusy ? " - starting..." : "") : ""
+                    color: Theme.text2
+                    font: Theme.body
+                }
+
+                Text {
+                    y: Theme.rowHeight
+                    x: Theme.spaceL + Theme.spaceXs
+                    width: parent.width - 2 * x
+                    height: Theme.rowHeight
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: root.spawnField === "name" ? "Editing the branch name  -  Tab prompt  -  Enter start  -  Esc back" : "Branch " + (root.spawnNameEdited ? root.spawnName : root.slug(input.text)) + "  -  Tab edit name  -  Enter start  -  Esc back"
+                    color: Theme.text3
+                    font: Theme.hint
                 }
             }
 
