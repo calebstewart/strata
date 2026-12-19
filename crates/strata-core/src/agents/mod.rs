@@ -42,7 +42,7 @@ pub mod spend;
 mod store;
 pub mod worktree;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -158,6 +158,13 @@ struct Inner {
     /// Hosted agents' permission requests and questions, by id: waiting
     /// for an answer, or answered and not yet received by the host.
     requests: BTreeMap<i64, requests::Request>,
+    /// Hosted agents being handed off: a prompt is refused for them, so
+    /// none reaches the host between the stop and the hand-off.
+    handing_off: HashSet<String>,
+    /// Prompts on their way to the host, by agent: a hand-off is refused
+    /// while one is, since the prompt could start the session again after
+    /// the hand-off stopped it.
+    prompting: HashMap<String, usize>,
 }
 
 pub struct AgentService {

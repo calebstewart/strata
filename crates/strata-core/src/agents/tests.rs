@@ -430,6 +430,8 @@ use strata_ipc::codes;
 struct FakeHost {
     calls: Mutex<Vec<(String, Value)>>,
     fail: Mutex<Option<RpcError>>,
+    /// Runs as the next call comes in: what happens meanwhile.
+    during: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl FakeHost {
@@ -445,6 +447,9 @@ impl FakeHost {
 impl HostConnection for FakeHost {
     fn call(&self, method: &'static str, params: Value) -> crate::rpc::HandlerFuture {
         self.calls.lock().unwrap().push((method.to_owned(), params));
+        if let Some(during) = self.during.lock().unwrap().take() {
+            during();
+        }
         let result = match self.fail.lock().unwrap().clone() {
             Some(err) => Err(err),
             None => Ok(json!({})),
@@ -1615,7 +1620,6 @@ async fn request_methods() {
     assert_eq!(err.code, codes::NOT_FOUND);
 }
 
-
 /// A terminal a hand-off asked for: project, directory, command.
 type Opened = (Option<i64>, PathBuf, Vec<String>);
 
@@ -1852,4 +1856,111 @@ async fn a_hand_off_needs_the_host_and_a_terminal() {
         .unwrap();
     let err = service.hand_off("claude-code:s1").await.unwrap_err();
     assert_eq!(err.code, codes::INVALID_PARAMS);
+}
+
+#[tokio::test]
+async fn a_hand_off_leaves_no_request_waiting() {
+    let f = Fixture::new();
+    let service = f.service();
+    let opened = terminals(&service);
+    let (host, generation, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let a = spawn_in(&service, &repo).await;
+    let b = spawn_in(&service, &repo).await;
+    host.calls();
+    let asked = |s: &host::Spawned, tool_use_id: &str| {
+        service
+            .host_request(&s.session, &bash(tool_use_id, "make"), 1)
+            .unwrap()
+            .id
+            .unwrap()
+    };
+    let first = asked(&a, "toolu_a");
+    asked(&b, "toolu_b");
+    assert_eq!(requests_part(&f).len(), 2);
+
+    // With the host there, the stop drops what the agent asked.
+    service.hand_off(&a.agent).await.unwrap();
+    assert_eq!(host.methods(), ["agent.host.stop"]);
+    let part = requests_part(&f);
+    assert_eq!(part.len(), 1);
+    assert_eq!(part[0]["agent"], json!(b.agent));
+
+    // With the host gone for good there is no stop, and the hand-off drops
+    // them itself.
+    service.host_detach(generation, now_ms() - HOST_GRACE_MS - 1000);
+    service.hand_off(&b.agent).await.unwrap();
+    assert_eq!(opened.opened().len(), 2);
+    assert_eq!(requests_part(&f), Vec::<Value>::new());
+    assert!(service.list_requests().is_empty());
+    let count: i64 = service
+        .store
+        .conn()
+        .query_row("SELECT count(*) FROM agent_requests", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+
+    // An answer from a surface that had not caught up changes nothing, and
+    // the host can ask nothing for a handed-off agent.
+    let reply = service
+        .answer_request(answer(first, json!({"decision": "allow"})))
+        .await
+        .unwrap();
+    assert!(!reply.answered);
+    let (host, _, _) = attach(&service, vec![]);
+    for s in [&a, &b] {
+        let err = service
+            .host_request(&s.session, &bash("toolu_c", "make"), 2)
+            .unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS);
+        let err = service.host_withdraw(&s.session, "toolu_c", 2).unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS);
+    }
+    assert!(requests_part(&f).is_empty());
+    assert!(host.calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_prompt_and_a_hand_off_do_not_cross() {
+    use futures_util::FutureExt;
+
+    let f = Fixture::new();
+    let service = f.service();
+    let opened = terminals(&service);
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let spawned = service.spawn(repo, None, None).await.unwrap();
+    let id = spawned.agent.clone();
+    host.calls();
+
+    // A hand-off while a prompt is on its way to the host is refused: the
+    // prompt could start the session again after the stop.
+    let (s, agent) = (service.clone(), id.clone());
+    let refused = Arc::new(Mutex::new(None));
+    let r = refused.clone();
+    *host.during.lock().unwrap() = Some(Box::new(move || {
+        *r.lock().unwrap() = s.hand_off(&agent).now_or_never().map(|r| r.map(drop));
+    }));
+    service.prompt(&id, "more".into()).await.unwrap();
+    let err = refused.lock().unwrap().take().unwrap().unwrap_err();
+    assert!(
+        err.message.contains("prompt is on its way"),
+        "{}",
+        err.message
+    );
+    assert_eq!(host.methods(), ["agent.host.prompt"]);
+    assert!(opened.opened().is_empty());
+
+    // A prompt between the hand-off's stop and the hand-off itself is
+    // refused: nothing starts the session again.
+    let (s, agent) = (service.clone(), id.clone());
+    let r = refused.clone();
+    *host.during.lock().unwrap() = Some(Box::new(move || {
+        *r.lock().unwrap() = s.prompt(&agent, "late".into()).now_or_never();
+    }));
+    service.hand_off(&id).await.unwrap();
+    let err = refused.lock().unwrap().take().unwrap().unwrap_err();
+    assert!(err.message.contains("being handed off"), "{}", err.message);
+    assert_eq!(host.methods(), ["agent.host.stop"]);
+    assert_eq!(f.agents()[0]["hosted"], false);
 }

@@ -164,6 +164,39 @@ pub struct WorktreeInfo {
     pub missing: bool,
 }
 
+/// What a [`Claim`] holds an agent for.
+enum ClaimKind {
+    Prompt,
+    HandOff,
+}
+
+/// A prompt on its way to the host, or a hand-off under way, for one
+/// agent; released when dropped, however the call returns.
+struct Claim<'a> {
+    service: &'a AgentService,
+    id: String,
+    kind: ClaimKind,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.service.lock();
+        match self.kind {
+            ClaimKind::HandOff => {
+                inner.handing_off.remove(&self.id);
+            }
+            ClaimKind::Prompt => {
+                if let Some(n) = inner.prompting.get_mut(&self.id) {
+                    *n -= 1;
+                    if *n == 0 {
+                        inner.prompting.remove(&self.id);
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn unavailable() -> RpcError {
     RpcError::new(
         codes::AGENT_HOST_UNAVAILABLE,
@@ -695,10 +728,24 @@ impl AgentService {
     pub async fn prompt(&self, id: &str, prompt: String) -> Result<(), RpcError> {
         check_prompt(&prompt)?;
         let conn = self.connection()?;
+        let _claim;
         let (session, cwd, loaded) = {
             let mut inner = self.lock();
             let agent = Self::hosted(&mut inner, id)?;
             let found = (agent.session.clone(), agent.cwd.clone(), agent.loaded);
+            // A hand-off under way has stopped the session, or is about to:
+            // a prompt now would start it again.
+            if inner.handing_off.contains(id) {
+                return Err(RpcError::invalid_params(format!(
+                    "{id} is being handed off to a terminal"
+                )));
+            }
+            *inner.prompting.entry(id.to_owned()).or_default() += 1;
+            _claim = Claim {
+                service: self,
+                id: id.to_owned(),
+                kind: ClaimKind::Prompt,
+            };
             let detail = one_line(&prompt, DETAIL_MAX);
             self.apply_locked(
                 &mut inner,
@@ -832,6 +879,7 @@ impl AgentService {
             .get()
             .cloned()
             .ok_or_else(|| RpcError::internal("strata-core cannot open terminals"))?;
+        let _claim;
         let (session, cwd) = {
             let mut inner = self.lock();
             let agent = Self::hosted(&mut inner, id)?;
@@ -839,7 +887,25 @@ impl AgentService {
                 .cwd
                 .clone()
                 .ok_or_else(|| RpcError::internal(format!("{id} has no directory")))?;
-            (agent.session.clone(), cwd)
+            let session = agent.session.clone();
+            // A prompt on its way could start the session again after the
+            // stop below.
+            if inner.prompting.contains_key(id) {
+                return Err(RpcError::invalid_params(format!(
+                    "a prompt is on its way to {id}; hand it off once it is sent"
+                )));
+            }
+            if !inner.handing_off.insert(id.to_owned()) {
+                return Err(RpcError::invalid_params(format!(
+                    "{id} is being handed off already"
+                )));
+            }
+            _claim = Claim {
+                service: self,
+                id: id.to_owned(),
+                kind: ClaimKind::HandOff,
+            };
+            (session, cwd)
         };
         match self.connection() {
             Ok(_) => self.stop(id).await?,
@@ -863,6 +929,10 @@ impl AgentService {
             agent.seen_at = now;
             let agent = agent.clone();
             self.save(&agent);
+            // Nothing it asked may wait on a session the host no longer
+            // runs. The stop dropped its requests, unless the host was gone
+            // (its sessions, and what they asked, went with it).
+            self.drop_requests_locked(&mut inner, id);
             let project = self.info(&mut inner, &agent).project_id;
             self.publish(&mut inner);
             project
