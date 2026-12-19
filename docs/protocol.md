@@ -108,6 +108,18 @@ No params. Returns every mapped Hyprland window:
 
 Params: `{"address": "0x..."}`. Focuses the window. If it belongs to a closed project, the project is opened first. Returns `null`.
 
+### `agent.event`
+
+Params: `{"adapter": "claude-code", "payload": {...}, "pid"?: int}`. What an agent CLI's hook sends (through `strata agent hook`): `payload` is the CLI's raw event, `pid` the agent's process if the hook could find it. Returns `{"agent": "claude-code:<session>", "state": "running"}`; `agent` is `null` for an event that means nothing to strata, `state` is `null` once the session has ended. Errors with -32602 for an unknown adapter or a payload the adapter cannot read. The mapping of each Claude Code hook event is in [agents.md](agents.md#event-mapping).
+
+### `agent.list`
+
+No params. Returns `[Agent]`, as in the `agents` part.
+
+### `agent.forget`
+
+Params: `{"id": "claude-code:<session>"}`. Drops an agent whose end strata missed. Returns `null`; -32001 if there is no such agent.
+
 ### Types
 
 `Project`:
@@ -167,7 +179,43 @@ After `state.subscribe`, the daemon sends:
 
 **`projects`**: `[Project]`, as `project.list` returns it.
 
-Later features add parts here (notifications, agents, ...).
+**`agents`**: `[Agent]`, coding agents known from their hooks ([agents.md](agents.md)), oldest first. Always present (`[]` with no agents) while the daemon runs.
+
+```json
+{
+  "id": "claude-code:8f2c61b0-3e9a-4c1d-9a57-2b6f0e4d1c3a",
+  "project": "1",
+  "name": "feature",
+  "state": "needs_permission",
+  "detail": "Bash: cargo test",
+  "updatedAt": 1797641854203,
+  "projectId": 1,
+  "projectName": "strata",
+  "adapter": "claude-code",
+  "adapterLabel": "Claude Code",
+  "session": "8f2c61b0-3e9a-4c1d-9a57-2b6f0e4d1c3a",
+  "cwd": "/home/me/src/strata-wt/feature",
+  "pid": 217326,
+  "since": 1797641854203,
+  "startedAt": 1797641853871,
+  "ended": false
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | `<adapter>:<session id>`. |
+| `project` | The project's id as a string (the shared schema's type), or `null` outside every project. `projectId` is the same as a number, matching `projects[].id`. Linked by working directory or git worktree. |
+| `name` | The repository or worktree directory the agent works in. |
+| `state` | `idle`, `running`, `needs_permission`, `waiting_input`, `done` or `failed`. The status line pulses while any agent is `needs_permission` or `waiting_input`. |
+| `detail` | One line: the tool call, the question, the last reply's first line, the error. May be `null`. |
+| `updatedAt` | When `state` or `detail` last changed, unix milliseconds. |
+| `since` | When the current `state` began, unix milliseconds. |
+| `startedAt` | When strata first heard of the agent. |
+| `pid` | The agent's process, if known. |
+| `ended` | The process died mid-turn (`state` is `failed`); the entry disappears after 10 minutes. |
+
+Later features add parts here (notifications, ...).
 
 ## QML
 

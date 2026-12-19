@@ -63,6 +63,14 @@ strata state --watch               # the state stream the UI draws
 
 Each project gets a Hyprland workspace named after its directory. Closing a project hides its windows on a special workspace rather than closing them; opening it brings them back. Alacritty windows on a project's workspace are remembered with their working directory (and, for programs in `programs.strata.terminal.restoreCommands` such as `nvim`, the files they had open; options are never replayed) and started again when the project is opened after a reboot.
 
+## Agents
+
+Claude Code sessions report their state to strata through hooks (read-only for now: nothing is approved from strata yet). With home-manager's `programs.claude-code` enabled, `programs.strata.agents.claudeCode.enable` (on by default then) adds the hooks next to your own; otherwise see [`docs/agents.md`](docs/agents.md) for the snippet.
+
+```sh
+strata agent list                  # agents, their state and project
+```
+
 ## Development
 
 ```sh
@@ -76,4 +84,5 @@ nix flake check      # packages (with cargo tests), home-manager evaluation (lua
 
 - [`docs/design.md`](docs/design.md): the written design (principles, model, architecture, decisions, phases, risks)
 - [`docs/protocol.md`](docs/protocol.md): the strata-core socket protocol (JSON-RPC methods, state stream), for the UI, the CLI and hooks
+- [`docs/agents.md`](docs/agents.md): agent states, the Claude Code hook mapping, and the adapter interface
 - [`docs/design.html`](docs/design.html): the interactive design review, including clickable UI mockups. Open it in a browser.
