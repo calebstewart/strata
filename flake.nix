@@ -95,12 +95,23 @@
 
           # Every QML file takes its sizes, fonts, radii and durations from
           # the generated Theme (nix/theme.nix), so none may spell one out.
+          # The second pattern catches a bare pixel literal (above 1, so
+          # spacers and `spacing: 0` pass) on a geometry property, the
+          # likely slip now that `* Theme.scale` is itself forbidden.
           qml-tokens = pkgs.runCommand "strata-qml-tokens" { } ''
-            if grep -rnE 'pixelSize|font\.family|"monospace"|Theme\.scale|(duration|radius): *[0-9]|format(Time|Date|DateTime)\([^,]*, *"' ${./shell}; then
-              echo "these QML lines hardcode a size, font, radius, duration or format; use Theme tokens"
-              exit 1
-            fi
-            touch $out
+            status=0
+            grep -rnE \
+              -e 'pixelSize|font\.family|"monospace"|Theme\.scale|(duration|radius): *[0-9]|format(Time|Date|DateTime)\([^,]*, *"' \
+              -e '(^|[^A-Za-z])(x|y|width|height|implicitWidth|implicitHeight|spacing|rowSpacing|columnSpacing|padding|[a-z]+Padding|margins|[a-z]+Margin|top|right|bottom|left|letterSpacing): *-?([2-9]|[1-9][0-9]+)(\.[0-9]+)? *;? *(//.*)?$' \
+              ${./shell} || status=$?
+            case $status in
+              0)
+                echo "these QML lines hardcode a size, font, radius, duration or format; use Theme tokens"
+                exit 1
+                ;;
+              1) touch $out ;;
+              *) exit "$status" ;;
+            esac
           '';
 
           # treefmt --ci fails on any file its formatters would change. The
