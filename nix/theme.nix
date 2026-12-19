@@ -88,10 +88,12 @@ rec {
 
   # Project colours (#35), in the order strata-core hands out their indices
   # (a project's `color`). First the hues no signal uses: blue, peach, green,
-  # flamingo, lavender. Then a pale variant of each, 2/5 of the way to the
-  # foreground, and a deep one, 7/20 of the way to the background. Pale comes
-  # first because a deep colour is the closer match for a dimmed (inactive)
-  # base one. Never cyan (unread), mauve (agent), yellow or red (battery).
+  # flamingo, lavender. Then a deep variant of each, 7/20 of the way to the
+  # background, and a pale one, 2/5 of the way to the foreground. Deep comes
+  # first: base16 palettes are often pastel (Catppuccin is), and there the
+  # pale variants sit too close to their base hue and to each other (Mocha's
+  # lavender and pale blue are about 2.5 apart in OKLab, x100) to tell apart
+  # on a 3px line. With up to 10 projects open, no pale colour is used. Never cyan (unread), mauve (agent), yellow or red (battery).
   # QML wraps an index past the end back to the start.
   projectHues = [
     "base0D"
@@ -105,7 +107,7 @@ rec {
     let
       hues = map (slot: palette.${slot}) projectHues;
     in
-    hues ++ map (c: mix 3 5 c palette.base05) hues ++ map (c: mix 13 20 c palette.base00) hues;
+    hues ++ map (c: mix 13 20 c palette.base00) hues ++ map (c: mix 3 5 c palette.base05) hues;
 
   # The font families the UI is set in. The home-manager module passes its
   # `programs.strata.fonts.*.family` options here, and installs the fonts.

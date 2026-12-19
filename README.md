@@ -13,7 +13,7 @@ One design system drives the shell, the lock screen, Hyprland's blur and Alacrit
 - **Fonts.** `programs.strata.fonts.sans` and `fonts.mono` (each a `family` and a `package`) set the UI and monospace fonts. They default to Inter and JetBrains Mono, installed with the home configuration (a `package` of `null` installs nothing).
 - **Glass and motion.** The overlay, palette and toasts are translucent panels with a shadow, blurred by Hyprland layer rules. They fade or slide in and out with shared durations.
 - **Alacritty.** The palette's colours and the mono font are written to `programs.alacritty.settings` as defaults when `programs.strata.enable` is true. They only take effect when `programs.alacritty.enable` is true, because strata does not enable Alacritty itself. Your own `colors.*` or `font.*` settings win.
-- **Project colours.** Each open project gets the next free colour from hues no signal uses (blue, peach, green, flamingo, lavender, then paler and deeper variants of them), kept across restarts. The colour is freed when the project closes, and a reopened project takes the lowest free one. Cyan (unread), mauve (an agent needs you) and the battery colours are never used for projects.
+- **Project colours.** Each open project gets the next free colour from hues no signal uses (blue, peach, green, flamingo, lavender, then deeper and paler variants of them), kept across restarts. The colour is freed when the project closes, and a reopened project takes the lowest free one. Cyan (unread), mauve (an agent needs you) and the battery colours are never used for projects.
 
 ## Target
 
