@@ -75,11 +75,15 @@ let
     release = "release";
     ignoreMods = "ignore_mods";
     nonConsuming = "non_consuming";
+    autoConsuming = "auto_consuming";
   };
   hyprlangFlagLetters = {
     release = "r";
     ignoreMods = "i";
     nonConsuming = "n";
+    # Lua only: hyprlang has no such flag. The assertion below rejects the
+    # combination, so this letter is never rendered.
+    autoConsuming = "";
   };
 
   luaCombo = bind: lib.concatStringsSep " + " (bind.mods ++ [ bind.key ]);
@@ -118,6 +122,7 @@ let
       ++ lib.optional (lib.elem "release" bind.flags) "release"
     )
   ) binds;
+  luaOnly = lib.filter (bind: lib.elem "autoConsuming" bind.flags) binds;
   duplicates = lib.unique (lib.filter (combo: lib.count (c: c == combo) combos > 1) combos);
 in
 {
@@ -138,6 +143,12 @@ in
           format: ${lib.concatMapStringsSep ", " (bind: bind.name) missing}.
           Set programs.strata.binds.<name>.${format}.
         '';
+      }
+      {
+        assertion = isLua || luaOnly == [ ];
+        message = "These programs.strata.binds set the autoConsuming flag, which only the Lua config has: ${
+          lib.concatMapStringsSep ", " (bind: bind.name) luaOnly
+        }.";
       }
       {
         assertion = duplicates == [ ];

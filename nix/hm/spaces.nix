@@ -258,6 +258,10 @@ in
       key = "Escape";
       mods = [ ];
       lua = escapeLua;
+      # A failing callback must not swallow the key: with auto_consuming Hyprland
+      # consumes only when the callback succeeds (`return nil` still consumes,
+      # `pass_event` still passes).
+      flags = [ "autoConsuming" ];
     };
 
     warnings = lib.optional (escapeActive && cfg.hyprland.enable && !isLua) ''

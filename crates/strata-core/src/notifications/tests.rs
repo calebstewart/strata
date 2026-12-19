@@ -731,6 +731,45 @@ async fn unlocking_shows_one_summary_toast() {
 }
 
 #[tokio::test]
+async fn the_unlock_summary_reaches_a_focused_project_with_a_waiting_agent() {
+    let mut f = Fixture::new();
+    f.focus_project(Some(1));
+    f.router.set_focus(None, None).unwrap();
+    f.router.set_locked(true);
+    f.notify(app("mail", Urgency::Normal));
+    f.router.set_locked(false);
+    assert!(
+        f.event().is_none(),
+        "focus mode holds the summary back with no agent waiting"
+    );
+
+    // An agent waiting in another project does not count.
+    f.router.set_locked(true);
+    f.notify(app("mail", Urgency::Normal));
+    f.hub.set(
+        "agents",
+        json!([{"state": "needs_permission", "project": "2"}]),
+    );
+    f.router.set_locked(false);
+    assert!(f.event().is_none());
+
+    // One in the focused project does.
+    f.router.set_locked(true);
+    f.notify(app("mail", Urgency::Normal));
+    f.hub.set(
+        "agents",
+        json!([
+            {"state": "needs_permission", "project": "2"},
+            {"state": "waiting_input", "project": "1"}
+        ]),
+    );
+    f.router.set_locked(false);
+    let (method, toast) = f.event().expect("a summary toast");
+    assert_eq!(method, "notifications.toast");
+    assert_eq!(toast["summary"], "1 notification, 2 agents waiting");
+}
+
+#[tokio::test]
 async fn the_part_lists_the_toasts_up() {
     let f = Fixture::new();
     let mut n = app("chat", Urgency::Critical);

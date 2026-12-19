@@ -8,6 +8,13 @@
 //! a new prompt from an agent that already has one replaces it in place
 //! (same id, one toast), rather than stacking another.
 //!
+//! An agent that flaps (`running` and back to waiting every few seconds) would
+//! otherwise get a toast every cycle. Within [`COOLDOWN`] of an agent's last
+//! toast, a new prompt still takes over that notification (same id, so one
+//! history row, shown in the history as open) but is raised at low urgency,
+//! which keeps it out of the toasts. The state is kept; only the interruption
+//! is withheld.
+//!
 //! Clicking the notification (its `default` action) focuses the agent's
 //! project. Dismissing it only silences that prompt: the agent gets a new
 //! notification when it next starts waiting, not before.
@@ -19,12 +26,16 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, mpsc};
 
 use crate::agents::machine::AgentState;
 use crate::agents::{AgentInfo, AgentService, Transition};
-use crate::notifications::{Action, Incoming, Notifications, Outcome, Sink};
+use crate::notifications::{Action, Incoming, Notifications, Outcome, Sink, Urgency};
+
+/// How long after an agent's toast its further prompts stay quiet.
+pub const COOLDOWN: Duration = Duration::from_secs(5);
 
 /// Focuses a project, by id.
 pub type FocusProject =
@@ -47,10 +58,14 @@ pub struct Bridge {
     sink: Sink,
     /// Agent id -> its notification, for agents that wait for the user.
     entries: HashMap<String, Entry>,
+    /// Agent id -> the notification it last toasted, and when. Kept after the
+    /// agent stops waiting, so a prompt that comes back soon can take it over.
+    recent: HashMap<String, (u32, Instant)>,
+    cooldown: Duration,
 }
 
 /// The notification for an agent that needs the user.
-fn incoming(agent: &AgentInfo, replaces: Option<u32>) -> Incoming {
+fn incoming(agent: &AgentInfo, replaces: Option<u32>, quiet: bool) -> Incoming {
     let summary = match agent.state {
         AgentState::NeedsPermission => format!("{} needs permission", agent.name),
         _ => format!("{} is waiting for input", agent.name),
@@ -69,6 +84,9 @@ fn incoming(agent: &AgentInfo, replaces: Option<u32>) -> Incoming {
         });
     }
     n.replaces = replaces;
+    if quiet {
+        n.urgency = Urgency::Low;
+    }
     n
 }
 
@@ -78,16 +96,30 @@ impl Bridge {
             router,
             sink,
             entries: HashMap::new(),
+            recent: HashMap::new(),
+            cooldown: COOLDOWN,
         }
     }
 
     fn raise(&mut self, agent: &AgentInfo) {
-        let replaces = self.entries.get(&agent.id).filter(|e| e.open).map(|e| e.id);
+        let now = Instant::now();
+        self.recent
+            .retain(|_, (_, at)| now.duration_since(*at) < self.cooldown);
+        let last = self.recent.get(&agent.id).copied();
+        // Within the cooldown of its last toast, the prompt takes over that
+        // notification quietly, even if it was withdrawn meanwhile.
+        let quiet = last.is_some();
+        let open = self.entries.get(&agent.id).filter(|e| e.open).map(|e| e.id);
+        let replaces = open.or(last.map(|(id, _)| id));
         match self
             .router
-            .notify(incoming(agent, replaces), Some(self.sink.clone()))
+            .notify(incoming(agent, replaces, quiet), Some(self.sink.clone()))
         {
             Ok(id) => {
+                // A quiet raise does not restart the cooldown, or an agent
+                // that keeps flapping would never toast again.
+                let at = last.map_or(now, |(_, at)| at);
+                self.recent.insert(agent.id.clone(), (id, at));
                 self.entries.insert(
                     agent.id.clone(),
                     Entry {
@@ -119,7 +151,12 @@ impl Bridge {
                     self.raise(&t.agent);
                 }
             }
-            _ => self.settle(&t.agent.id),
+            _ => {
+                if t.to.is_none() {
+                    self.recent.remove(&t.agent.id);
+                }
+                self.settle(&t.agent.id)
+            }
         }
     }
 
@@ -220,8 +257,10 @@ mod tests {
             let events = hub.events();
             let router = Notifications::new(Store::open_in_memory().unwrap(), hub.clone()).unwrap();
             let (sink, outcomes) = mpsc::unbounded_channel();
+            let mut bridge = Bridge::new(router.clone(), sink);
+            bridge.cooldown = Duration::ZERO;
             Self {
-                bridge: Bridge::new(router.clone(), sink),
+                bridge,
                 hub,
                 router,
                 outcomes,
@@ -329,6 +368,64 @@ mod tests {
         );
         assert!(f.pump().is_empty());
         assert!(f.bridge.entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_flapping_agent_toasts_once_per_cooldown() {
+        let mut f = Fixture::new();
+        f.bridge.cooldown = Duration::from_secs(3600);
+        let running = agent("a", AgentState::Running, Some("1"));
+        let waiting = agent("a", AgentState::NeedsPermission, Some("1"));
+
+        f.bridge
+            .on_transition(&to(&waiting, Some(AgentState::Running)));
+        assert_eq!(f.toasts().len(), 1);
+        let id = f.history()[0]["id"].clone();
+
+        for _ in 0..3 {
+            f.bridge
+                .on_transition(&to(&running, Some(AgentState::NeedsPermission)));
+            f.bridge
+                .on_transition(&to(&waiting, Some(AgentState::Running)));
+        }
+        // One history row, the same id, open and current, and no new toast.
+        let history = f.history();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0]["id"], id);
+        assert_eq!(history[0]["open"], true);
+        assert_eq!(history[0]["summary"], "feature needs permission");
+        assert!(
+            f.toasts().iter().all(|(m, _)| m != "notifications.toast"),
+            "no toast while flapping"
+        );
+        // Still tracked: clicking works, and moving on withdraws it.
+        assert!(f.bridge.entries["a"].open);
+        f.bridge
+            .on_transition(&to(&running, Some(AgentState::NeedsPermission)));
+        assert_eq!(f.history()[0]["open"], false);
+    }
+
+    #[tokio::test]
+    async fn the_cooldown_is_per_agent_and_ends() {
+        let mut f = Fixture::new();
+        f.bridge.cooldown = Duration::from_secs(3600);
+        let waiting = |id: &str| agent(id, AgentState::NeedsPermission, Some("1"));
+        let running = agent("a", AgentState::Running, Some("1"));
+
+        f.bridge.on_transition(&to(&waiting("a"), None));
+        f.bridge.on_transition(&to(&running, None));
+        // Another agent is not held back by the first one's cooldown.
+        f.toasts();
+        f.bridge.on_transition(&to(&waiting("b"), None));
+        assert_eq!(f.toasts()[0].0, "notifications.toast");
+        assert_eq!(f.history().len(), 2);
+
+        // After the cooldown, a prompt toasts again, as a new row.
+        let past = Instant::now() - Duration::from_secs(7200);
+        f.bridge.recent.get_mut("a").unwrap().1 = past;
+        f.bridge.on_transition(&to(&waiting("a"), None));
+        assert_eq!(f.history().len(), 3);
+        assert_eq!(f.toasts()[0].0, "notifications.toast");
     }
 
     #[tokio::test]
