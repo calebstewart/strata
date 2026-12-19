@@ -878,6 +878,7 @@ fn project_infos(inner: &Inner, projects: &[ProjectRow], rows: &[TerminalRow]) -
                     .filter(|r| r.project_id == p.id && !inner.removals.contains_key(&r.id))
                     .count(),
                 last_opened_at: p.last_opened_at,
+                color: p.color,
             }
         })
         .collect()

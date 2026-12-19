@@ -1,7 +1,8 @@
 // The 3px colour-only status line along the top of one screen.
 //
 // One track, read left to right as colour only:
-//   - accent: where you are, one slot per project, the focused one lit;
+//   - project colours: where you are, one slot per open project in its own
+//     colour (Theme.projectColor), the focused one bright, the rest dimmed;
 //   - cyan: unread notifications;
 //   - pulsing mauve (attention, base0E): an agent is blocked on you (needs
 //     permission or input);
@@ -32,14 +33,9 @@ PanelWindow {
     // Width of each of the fixed-size status segments, as a share of the line.
     readonly property real segmentShare: 0.1
 
-    readonly property var projects: StrataState.projects ?? []
-    readonly property int activeIndex: {
-        for (let i = 0; i < projects.length; i++) {
-            if (projects[i].active)
-                return i;
-        }
-        return -1;
-    }
+    // Open projects (and the focused one), in colour order: a project's
+    // colour index never changes, so neither does its slot.
+    readonly property var projects: (StrataState.projects ?? []).filter(p => p.open || p.active).sort((a, b) => (a.color ?? 0) - (b.color ?? 0))
 
     readonly property bool unread: (StrataState.parts.notifications?.unread ?? 0) > 0
     readonly property bool needsYou: {
@@ -52,18 +48,26 @@ PanelWindow {
     readonly property real charge: hasBattery ? Math.max(0, Math.min(1, battery.percentage > 1 ? battery.percentage / 100 : battery.percentage)) : 0
     readonly property bool charging: hasBattery && (battery.state === UPowerDeviceState.Charging || battery.state === UPowerDeviceState.FullyCharged || battery.state === UPowerDeviceState.PendingCharge)
 
-    // Position: one slot per project, so the lit slot moves as you switch.
-    Rectangle {
-        visible: root.activeIndex >= 0
-        height: parent.height
-        width: root.width / Math.max(1, root.projects.length)
-        x: Math.max(0, root.activeIndex) * width
-        color: Theme.accent
+    // Position: one slot per open project in its own colour, the focused
+    // one bright and the rest dimmed.
+    Repeater {
+        model: root.projects
 
-        Behavior on x {
-            NumberAnimation {
-                duration: Theme.motionFast
-                easing.type: Theme.motionEasing
+        Rectangle {
+            required property var modelData
+            required property int index
+
+            height: parent.height
+            width: root.width / root.projects.length
+            x: index * width
+            color: Theme.projectColor(modelData.color ?? 0)
+            opacity: modelData.active ? 1 : Theme.projectDimOpacity
+
+            Behavior on opacity {
+                NumberAnimation {
+                    duration: Theme.motionFast
+                    easing.type: Theme.motionEasing
+                }
             }
         }
     }

@@ -173,7 +173,8 @@ Params: `{"id": "claude-code:<session>"}`. Drops an agent whose end strata misse
   "active": true,
   "windows": 3,
   "terminals": 2,
-  "lastOpenedAt": 1797000000
+  "lastOpenedAt": 1797000000,
+  "color": 0
 }
 ```
 
@@ -186,6 +187,7 @@ Params: `{"id": "claude-code:<session>"}`. Drops an agent whose end strata misse
 | `windows` | Live windows on its workspace or hidden for it. |
 | `terminals` | Saved terminals: live, or waiting to be restored. |
 | `lastOpenedAt` | Unix seconds, or `null` if never opened. |
+| `color` | Index into the theme's project colours (`Theme.projectColor(index)` in QML): the smallest index no other project held when the project was created. It is kept across restarts, open or closed, and freed only when the project is removed from the database. The theme wraps it around its palette, so colours repeat only past the palette's length. |
 
 ## State stream
 
