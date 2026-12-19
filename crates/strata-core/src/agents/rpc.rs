@@ -39,7 +39,13 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
             if !p.payload.is_object() {
                 return Err(RpcError::invalid_params("payload must be an object"));
             }
-            s.ingest(&p.adapter, &p.payload, p.pid, now_ms())
+            // `ingest` reads /proc, walks the file system for the project and
+            // writes sqlite, so it runs on the blocking pool, not on a
+            // runtime thread (hooks can arrive in bursts).
+            let now = now_ms();
+            tokio::task::spawn_blocking(move || s.ingest(&p.adapter, &p.payload, p.pid, now))
+                .await
+                .map_err(|e| RpcError::internal(format!("agent.event failed: {e}")))?
         }
     });
 

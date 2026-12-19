@@ -80,9 +80,9 @@ let
       (luaCombo bind)
       (lib.generators.mkLuaInline bind.lua)
     ]
-    ++ lib.optional (bind.flags != [ ]) (
+    ++ lib.optional ((lib.unique bind.flags) != [ ]) (
       lib.generators.mkLuaInline "{ ${
-        lib.concatMapStringsSep ", " (flag: "${luaOptionNames.${flag}} = true") bind.flags
+        lib.concatMapStringsSep ", " (flag: "${luaOptionNames.${flag}} = true") (lib.unique bind.flags)
       } }"
     );
   };
@@ -93,7 +93,9 @@ let
   hyprlangKeyword =
     bind:
     "bind"
-    + lib.concatMapStrings (flag: hyprlangFlagLetters.${flag}) (lib.sort lib.lessThan bind.flags);
+    + lib.concatMapStrings (flag: hyprlangFlagLetters.${flag}) (
+      lib.sort lib.lessThan (lib.unique bind.flags)
+    );
   hyprlangBinds = lib.mapAttrs (_: map hyprlangBind) (lib.groupBy hyprlangKeyword binds);
 
   combos = map (

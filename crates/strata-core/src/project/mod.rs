@@ -98,6 +98,20 @@ pub struct OpenResult {
     pub launched: usize,
 }
 
+/// A terminal start, ready to hand to the spawner.
+struct Launch {
+    argv: Vec<String>,
+    cwd: PathBuf,
+}
+
+/// What `open` may start, worked out before it takes the lock.
+struct Prepared {
+    /// By terminal row id.
+    saved: HashMap<i64, Launch>,
+    /// The first terminal of a project that has none.
+    fresh: Launch,
+}
+
 pub struct ProjectService {
     config: Config,
     store: Store,
@@ -411,7 +425,7 @@ impl ProjectService {
                 }
             }
         }
-        changed.extend(self.sample_terminals(inner, &projects, &mut rows));
+        changed.extend(self.sample_terminals(inner, &projects, &mut rows).await);
         {
             let conn = self.store.conn();
             changed.sort_by_key(|r| r.id);
@@ -443,16 +457,20 @@ impl ProjectService {
 
     /// Reads cwd, foreground program and column order of every live
     /// terminal on a project workspace. Returns the rows that changed.
-    fn sample_terminals(
+    ///
+    /// The `/proc` reads and the file checks behind a restored command's
+    /// arguments are blocking, so they run on the blocking pool rather than
+    /// on a runtime thread.
+    async fn sample_terminals(
         &self,
         inner: &Inner,
         projects: &[ProjectRow],
         rows: &mut [TerminalRow],
     ) -> Vec<TerminalRow> {
-        let mut changed = Vec::new();
+        // (row index, position, pid) of live, visible terminals in
+        // left-to-right order. Parked ones keep their last position.
+        let mut jobs: Vec<(usize, i64, i64)> = Vec::new();
         for project in projects {
-            // Live, visible terminals in left-to-right order. Parked ones
-            // keep their last position.
             let mut live: Vec<(&hypr::Client, usize)> = rows
                 .iter()
                 .enumerate()
@@ -464,20 +482,34 @@ impl ProjectService {
                 .collect();
             live.sort_by_key(|(c, _)| (c.at[0], c.at[1]));
             for (position, (client, i)) in live.into_iter().enumerate() {
-                let row = &mut rows[i];
-                let mut next = row.clone();
-                next.position = position as i64;
-                if let Some(snap) = self
-                    .proc
-                    .terminal(client.pid, &self.config.terminal.restore_commands)
-                {
-                    next.cwd = snap.cwd.to_string_lossy().into_owned();
-                    next.command = snap.command;
-                }
-                if next != *row {
-                    *row = next.clone();
-                    changed.push(next);
-                }
+                jobs.push((i, position as i64, client.pid));
+            }
+        }
+        let proc = self.proc.clone();
+        let allow = self.config.terminal.restore_commands.clone();
+        let snapshots = tokio::task::spawn_blocking(move || {
+            jobs.into_iter()
+                .map(|(i, position, pid)| (i, position, proc.terminal(pid, &allow)))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_else(|err| {
+            tracing::warn!("terminal sampling failed: {err}");
+            Vec::new()
+        });
+
+        let mut changed = Vec::new();
+        for (i, position, snap) in snapshots {
+            let row = &mut rows[i];
+            let mut next = row.clone();
+            next.position = position;
+            if let Some(snap) = snap {
+                next.cwd = snap.cwd.to_string_lossy().into_owned();
+                next.command = snap.command;
+            }
+            if next != *row {
+                *row = next.clone();
+                changed.push(next);
             }
         }
         changed
@@ -503,6 +535,10 @@ impl ProjectService {
     }
 
     async fn open(&self, project: ProjectRow) -> Result<OpenResult, RpcError> {
+        // The path checks behind each restored command are blocking file
+        // I/O, so they are done before the lock is taken, on the blocking
+        // pool.
+        let prepared = self.prepare_launches(&project).await?;
         let mut inner = self.inner.lock().await;
         self.refresh(&mut inner).await?;
 
@@ -558,23 +594,16 @@ impl ProjectService {
         let launching = inner.launches.iter().any(|l| l.project_id == project.id);
         if rows.is_empty() && !on_workspace && parked.is_empty() && !launching {
             // A new project starts with one terminal at its root.
-            self.launch(&mut inner, &project, None, Path::new(&project.path), None)?;
+            self.launch(&mut inner, &project, None, &prepared.fresh)?;
             launched += 1;
         }
         for row in detached {
-            let cwd = Path::new(&row.cwd);
-            let cwd = if cwd.is_dir() {
-                cwd
-            } else {
-                Path::new(&project.path)
+            // A row saved after the snapshot was prepared has no launch
+            // yet; it is restored by the next open.
+            let Some(launch) = prepared.saved.get(&row.id) else {
+                continue;
             };
-            self.launch(
-                &mut inner,
-                &project,
-                Some(row.id),
-                cwd,
-                row.command.as_deref(),
-            )?;
+            self.launch(&mut inner, &project, Some(row.id), launch)?;
             launched += 1;
         }
 
@@ -593,18 +622,53 @@ impl ProjectService {
         })
     }
 
+    /// The launches `open` may need, for the project's saved terminals and
+    /// for a first one at its root, with their arguments already sanitised.
+    async fn prepare_launches(&self, project: &ProjectRow) -> Result<Prepared, RpcError> {
+        let rows: Vec<TerminalRow> = store::terminals(&self.store.conn())
+            .map_err(db_err)?
+            .into_iter()
+            .filter(|r| r.project_id == project.id)
+            .collect();
+        let config = self.config.terminal.clone();
+        let root = PathBuf::from(&project.path);
+        tokio::task::spawn_blocking(move || {
+            let saved = rows
+                .iter()
+                .map(|row| {
+                    let cwd = Path::new(&row.cwd);
+                    let cwd = if cwd.is_dir() { cwd } else { root.as_path() };
+                    let argv = terminal::launch_argv(&config, cwd, row.command.as_deref());
+                    (
+                        row.id,
+                        Launch {
+                            cwd: cwd.to_owned(),
+                            argv,
+                        },
+                    )
+                })
+                .collect();
+            let fresh = Launch {
+                argv: terminal::launch_argv(&config, &root, None),
+                cwd: root.clone(),
+            };
+            Prepared { saved, fresh }
+        })
+        .await
+        .map_err(|e| RpcError::internal(format!("cannot prepare terminals: {e}")))
+    }
+
     fn launch(
         &self,
         inner: &mut Inner,
         project: &ProjectRow,
         terminal_id: Option<i64>,
-        cwd: &Path,
-        command: Option<&[String]>,
+        launch: &Launch,
     ) -> Result<(), RpcError> {
-        let argv = terminal::launch_argv(&self.config.terminal, cwd, command);
+        let Launch { argv, cwd } = launch;
         let pid = self
             .spawner
-            .spawn(&argv, cwd)
+            .spawn(argv, cwd)
             .map_err(|e| RpcError::internal(format!("cannot start {}: {e}", argv.join(" "))))?;
         inner.launches.push(PendingLaunch {
             pid,
