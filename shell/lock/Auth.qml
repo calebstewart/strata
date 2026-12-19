@@ -68,7 +68,10 @@ Scope {
             // the password-only hint; errors stay.
             if (!messageIsError)
                 message = "";
-        } else if (active && !fingerprint.active) {
+        } else if (active && LockConfig.fingerprint && !fingerprint.active) {
+            // A build without fingerprint has no pam.d/fingerprint to start.
+            // LockConfig.fingerprint, not fingerprintAllowed: that binding
+            // may not have caught up with passwordRequired in this handler.
             fingerprintRetry.errors = 0;
             fingerprint.start();
         }
