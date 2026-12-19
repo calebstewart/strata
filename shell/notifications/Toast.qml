@@ -387,6 +387,10 @@ GlassPanel {
 
                         label: modelData.label || modelData.key
                         primary: card.request && modelData.key.startsWith("allow:")
+                        // Never Allow for text the block above had to cut
+                        // short (wide characters wrap sooner than core
+                        // counts): only what was seen whole is allowed.
+                        visible: !(card.request && modelData.key.startsWith("allow:") && requestText.truncated)
                         onClicked: card.invoke(modelData.key)
                     }
                 }
