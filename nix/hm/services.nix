@@ -70,88 +70,92 @@ let
   );
 in
 {
-  config = lib.mkIf cfg.enable {
-    # Shared with hm/palette.nix, which needs the same path to address the
-    # running shell over IPC.
-    _module.args.strataShellConfig = shellConfig;
-
-    assertions = [
-      {
-        assertion = pkgs.stdenv.hostPlatform.isLinux;
-        message = "programs.strata only runs on Linux.";
-      }
-      {
-        assertion = theme.missingSlots cfg.palette == [ ];
-        message = "programs.strata.palette is missing ${lib.concatStringsSep ", " (theme.missingSlots cfg.palette)}.";
-      }
-    ];
-
-    home.packages = [ cfg.package ];
-
-    programs.strata.binds.overlay = {
-      key = lib.mkDefault holdKey;
-      mods = lib.mkDefault [ ];
-      flags = lib.mkDefault [
-        "ignoreMods"
-        "nonConsuming"
+  # Shared with hm/palette.nix, which needs the same path to address the
+  # running shell over IPC. Set unconditionally: `_module.args` must not
+  # depend on `cfg.enable`, or a module that sets `programs.strata.enable`
+  # and takes `pkgs` recurses (pkgs comes from _module.args). The value is
+  # lazy, so nothing is built unless the palette bind reads it.
+  config = lib.mkMerge [
+    { _module.args.strataShellConfig = shellConfig; }
+    (lib.mkIf cfg.enable {
+      assertions = [
+        {
+          assertion = pkgs.stdenv.hostPlatform.isLinux;
+          message = "programs.strata only runs on Linux.";
+        }
+        {
+          assertion = theme.missingSlots cfg.palette == [ ];
+          message = "programs.strata.palette is missing ${lib.concatStringsSep ", " (theme.missingSlots cfg.palette)}.";
+        }
       ];
-      lua = lib.mkDefault ''hl.dsp.global("strata:overlay")'';
-      hyprlang = lib.mkDefault "global, strata:overlay";
-    };
 
-    xdg.configFile."strata/theme.json".text = theme.mkThemeJson {
-      inherit (cfg) palette;
-      inherit (cfg.ui) scale;
-    };
+      home.packages = [ cfg.package ];
 
-    systemd.user.targets.strata = {
-      Unit = {
-        Description = "strata desktop";
-        Documentation = [ "https://github.com/calebstewart/strata" ];
-        BindsTo = [ "graphical-session.target" ];
-        After = [ "graphical-session.target" ];
-      };
-      Install.WantedBy = lib.optional cfg.systemd.autostart "graphical-session.target";
-    };
-
-    systemd.user.services.strata-core = {
-      Unit = {
-        Description = "strata desktop daemon";
-        PartOf = [ "strata.target" ];
-        After = [ "graphical-session.target" ];
-      };
-      Service = {
-        ExecStart = "${lib.getExe' cfg.package "strata-core"} --config ${coreConfig}";
-        Restart = "on-failure";
-      };
-      Install.WantedBy = [ "strata.target" ];
-    };
-
-    systemd.user.services.strata-shell = {
-      Unit = {
-        Description = "strata Quickshell UI";
-        PartOf = [ "strata.target" ];
-        After = [
-          "graphical-session.target"
-          "strata-core.service"
+      programs.strata.binds.overlay = {
+        key = lib.mkDefault holdKey;
+        mods = lib.mkDefault [ ];
+        flags = lib.mkDefault [
+          "ignoreMods"
+          "nonConsuming"
         ];
-        Wants = [ "strata-core.service" ];
-        # A new palette or scale is a new store path, so a switch
-        # restarts the shell.
-        X-Restart-Triggers = [ shellConfig ];
+        lua = lib.mkDefault ''hl.dsp.global("strata:overlay")'';
+        hyprlang = lib.mkDefault "global, strata:overlay";
       };
-      Service = {
-        ExecStart = "${lib.getExe' cfg.quickshellPackage "quickshell"} -p ${shellConfig}";
-        Restart = "on-failure";
 
-        # Restarting the UI must not kill what it launched. Quickshell
-        # leaves spawned processes in its own cgroup, and systemd's default
-        # KillMode=control-group would SIGTERM all of them (caelestia hit
-        # exactly this with Chromium). The palette (#8) should also start
-        # apps in their own scopes; this is the safety net.
-        KillMode = "process";
+      xdg.configFile."strata/theme.json".text = theme.mkThemeJson {
+        inherit (cfg) palette;
+        inherit (cfg.ui) scale;
       };
-      Install.WantedBy = [ "strata.target" ];
-    };
-  };
+
+      systemd.user.targets.strata = {
+        Unit = {
+          Description = "strata desktop";
+          Documentation = [ "https://github.com/calebstewart/strata" ];
+          BindsTo = [ "graphical-session.target" ];
+          After = [ "graphical-session.target" ];
+        };
+        Install.WantedBy = lib.optional cfg.systemd.autostart "graphical-session.target";
+      };
+
+      systemd.user.services.strata-core = {
+        Unit = {
+          Description = "strata desktop daemon";
+          PartOf = [ "strata.target" ];
+          After = [ "graphical-session.target" ];
+        };
+        Service = {
+          ExecStart = "${lib.getExe' cfg.package "strata-core"} --config ${coreConfig}";
+          Restart = "on-failure";
+        };
+        Install.WantedBy = [ "strata.target" ];
+      };
+
+      systemd.user.services.strata-shell = {
+        Unit = {
+          Description = "strata Quickshell UI";
+          PartOf = [ "strata.target" ];
+          After = [
+            "graphical-session.target"
+            "strata-core.service"
+          ];
+          Wants = [ "strata-core.service" ];
+          # A new palette or scale is a new store path, so a switch
+          # restarts the shell.
+          X-Restart-Triggers = [ shellConfig ];
+        };
+        Service = {
+          ExecStart = "${lib.getExe' cfg.quickshellPackage "quickshell"} -p ${shellConfig}";
+          Restart = "on-failure";
+
+          # Restarting the UI must not kill what it launched. Quickshell
+          # leaves spawned processes in its own cgroup, and systemd's default
+          # KillMode=control-group would SIGTERM all of them (caelestia hit
+          # exactly this with Chromium). The palette (#8) should also start
+          # apps in their own scopes; this is the safety net.
+          KillMode = "process";
+        };
+        Install.WantedBy = [ "strata.target" ];
+      };
+    })
+  ];
 }
