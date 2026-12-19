@@ -1,0 +1,361 @@
+//! Hyprland IPC: the request socket (`.socket.sock`: queries and
+//! dispatchers) and the event socket (`.socket2.sock`, in [`events`]).
+//!
+//! Everything goes through a socket directory, so tests point it at a mock
+//! Hyprland (see `hypr::mock`) and never touch a real compositor.
+
+pub mod events;
+#[cfg(test)]
+pub mod mock;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::Deserialize;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+
+use crate::config::DispatchSyntax;
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[derive(Debug)]
+pub enum HyprError {
+    /// No Hyprland instance found, or its socket refused us.
+    Unavailable(String),
+    /// Hyprland answered with something other than what we asked for.
+    Failed(String),
+}
+
+impl std::fmt::Display for HyprError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable(msg) => write!(f, "Hyprland is unavailable: {msg}"),
+            Self::Failed(msg) => write!(f, "Hyprland refused the request: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for HyprError {}
+
+impl From<HyprError> for strata_ipc::RpcError {
+    fn from(err: HyprError) -> Self {
+        let code = match err {
+            HyprError::Unavailable(_) => strata_ipc::codes::HYPRLAND_UNAVAILABLE,
+            HyprError::Failed(_) => strata_ipc::codes::HYPRLAND_FAILED,
+        };
+        Self::new(code, err.to_string())
+    }
+}
+
+/// Where the sockets are.
+#[derive(Debug, Clone)]
+pub enum Locator {
+    /// A fixed directory (tests).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Dir(PathBuf),
+    /// `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE`, resolved again
+    /// on every connection so a daemon started before Hyprland finds it
+    /// later.
+    Env,
+}
+
+impl Locator {
+    pub fn dir(&self) -> Result<PathBuf, HyprError> {
+        match self {
+            Self::Dir(dir) => Ok(dir.clone()),
+            Self::Env => {
+                let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+                    .ok_or_else(|| HyprError::Unavailable("XDG_RUNTIME_DIR is not set".into()))?;
+                let base = Path::new(&runtime).join("hypr");
+                if let Some(sig) = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE") {
+                    return Ok(base.join(sig));
+                }
+                // The user manager may not have the variable (it depends on
+                // the session importing it). Fall back to the newest
+                // instance, which is the one running in this session.
+                newest_instance(&base).ok_or_else(|| {
+                    HyprError::Unavailable(
+                        "HYPRLAND_INSTANCE_SIGNATURE is not set and no instance was found".into(),
+                    )
+                })
+            }
+        }
+    }
+}
+
+fn newest_instance(base: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(base)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|dir| dir.join(".socket.sock").exists())
+        .max_by_key(|dir| {
+            std::fs::metadata(dir.join(".socket.sock"))
+                .and_then(|m| m.modified())
+                .ok()
+        })
+}
+
+/// A window as `j/clients` reports it. Only the fields strata uses; the rest
+/// are ignored so new Hyprland fields do not break parsing.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Client {
+    pub address: String,
+    #[serde(default)]
+    pub class: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub pid: i64,
+    #[serde(default)]
+    pub at: [i32; 2],
+    #[serde(default = "yes")]
+    pub mapped: bool,
+    pub workspace: WorkspaceRef,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct WorkspaceRef {
+    #[serde(default)]
+    pub id: i64,
+    #[serde(default)]
+    pub name: String,
+    /// Hyprland 0.57+: the name used in selectors and events (`strata`,
+    /// `special:foo`, `3`). Older releases only have `name`, which then
+    /// holds the same thing.
+    #[serde(default)]
+    pub address: Option<String>,
+}
+
+impl WorkspaceRef {
+    pub fn key(&self) -> &str {
+        self.address.as_deref().unwrap_or(&self.name)
+    }
+}
+
+/// The selector for a named workspace (`name:strata`). Special workspace
+/// names (`special:x`) are already selectors.
+pub fn workspace_selector(name: &str) -> String {
+    if name.starts_with("special:") {
+        name.to_owned()
+    } else {
+        format!("name:{name}")
+    }
+}
+
+/// Hyprland prints addresses as `0x...` in JSON but without the prefix in
+/// events. strata uses the `0x` form everywhere.
+pub fn normalize_address(address: &str) -> String {
+    let bare = address.trim().trim_start_matches("0x");
+    format!("0x{bare}")
+}
+
+/// The dispatchers strata sends. Rendered per config syntax.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dispatch {
+    FocusWorkspace {
+        /// A workspace name; see [`workspace_selector`].
+        workspace: String,
+    },
+    /// Moves a window to a workspace without following it.
+    MoveWindowSilent {
+        address: String,
+        workspace: String,
+    },
+    FocusWindow {
+        address: String,
+    },
+}
+
+impl Dispatch {
+    pub fn render(&self, syntax: DispatchSyntax) -> String {
+        match (syntax, self) {
+            (DispatchSyntax::Lua, Self::FocusWorkspace { workspace }) => format!(
+                "hl.dsp.focus({{ workspace = {} }})",
+                lua_str(&workspace_selector(workspace))
+            ),
+            (DispatchSyntax::Lua, Self::MoveWindowSilent { address, workspace }) => format!(
+                "hl.dsp.window.move({{ window = {}, workspace = {}, follow = false }})",
+                lua_str(&format!("address:{address}")),
+                lua_str(&workspace_selector(workspace))
+            ),
+            (DispatchSyntax::Lua, Self::FocusWindow { address }) => format!(
+                "hl.dsp.focus({{ window = {} }})",
+                lua_str(&format!("address:{address}"))
+            ),
+            (DispatchSyntax::Hyprlang, Self::FocusWorkspace { workspace }) => {
+                format!("workspace {}", workspace_selector(workspace))
+            }
+            (DispatchSyntax::Hyprlang, Self::MoveWindowSilent { address, workspace }) => format!(
+                "movetoworkspacesilent {},address:{address}",
+                workspace_selector(workspace)
+            ),
+            (DispatchSyntax::Hyprlang, Self::FocusWindow { address }) => {
+                format!("focuswindow address:{address}")
+            }
+        }
+    }
+}
+
+/// A Lua string literal. strata's names are slugs, but quoting properly
+/// costs nothing and keeps a bad name from becoming code.
+fn lua_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\0' => out.push_str("\\0"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The request-socket client. Cheap to clone.
+#[derive(Clone)]
+pub struct Hypr {
+    locator: Arc<Locator>,
+    syntax: DispatchSyntax,
+}
+
+impl Hypr {
+    pub fn new(locator: Locator, syntax: DispatchSyntax) -> Self {
+        Self {
+            locator: Arc::new(locator),
+            syntax,
+        }
+    }
+
+    pub fn locator(&self) -> &Locator {
+        &self.locator
+    }
+
+    /// One request, one connection: that is how Hyprland's socket works.
+    pub async fn request(&self, command: &str) -> Result<String, HyprError> {
+        let path = self.locator.dir()?.join(".socket.sock");
+        let exchange = async {
+            let mut stream = UnixStream::connect(&path).await?;
+            stream.write_all(command.as_bytes()).await?;
+            let mut reply = Vec::new();
+            stream.read_to_end(&mut reply).await?;
+            Ok::<_, std::io::Error>(reply)
+        };
+        let reply = tokio::time::timeout(REQUEST_TIMEOUT, exchange)
+            .await
+            .map_err(|_| HyprError::Unavailable(format!("{} timed out", path.display())))?
+            .map_err(|e| HyprError::Unavailable(format!("{}: {e}", path.display())))?;
+        Ok(String::from_utf8_lossy(&reply).into_owned())
+    }
+
+    async fn json<T: serde::de::DeserializeOwned>(&self, what: &str) -> Result<T, HyprError> {
+        let reply = self.request(&format!("j/{what}")).await?;
+        serde_json::from_str(&reply)
+            .map_err(|e| HyprError::Failed(format!("unexpected {what} reply: {e}")))
+    }
+
+    pub async fn clients(&self) -> Result<Vec<Client>, HyprError> {
+        self.json("clients").await
+    }
+
+    /// The focused workspace's name (selector form, see [`WorkspaceRef::key`]).
+    pub async fn active_workspace(&self) -> Result<String, HyprError> {
+        let ws: WorkspaceRef = self.json("activeworkspace").await?;
+        Ok(ws.key().to_owned())
+    }
+
+    /// The focused window, if any. Hyprland answers `{}` when there is none.
+    pub async fn active_window(&self) -> Result<Option<Client>, HyprError> {
+        let value: serde_json::Value = self.json("activewindow").await?;
+        if value.get("address").is_none() {
+            return Ok(None);
+        }
+        serde_json::from_value(value)
+            .map(Some)
+            .map_err(|e| HyprError::Failed(format!("unexpected activewindow reply: {e}")))
+    }
+
+    pub async fn dispatch(&self, dispatch: &Dispatch) -> Result<(), HyprError> {
+        let rendered = dispatch.render(self.syntax);
+        tracing::debug!("dispatch {rendered}");
+        let reply = self.request(&format!("dispatch {rendered}")).await?;
+        if reply.trim() == "ok" {
+            Ok(())
+        } else {
+            Err(HyprError::Failed(format!("{rendered}: {}", reply.trim())))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lua_dispatchers() {
+        let focus = Dispatch::FocusWorkspace {
+            workspace: "strata".into(),
+        };
+        assert_eq!(
+            focus.render(DispatchSyntax::Lua),
+            r#"hl.dsp.focus({ workspace = "name:strata" })"#
+        );
+        let park = Dispatch::MoveWindowSilent {
+            address: "0xabc".into(),
+            workspace: "special:strata-hidden-strata".into(),
+        };
+        assert_eq!(
+            park.render(DispatchSyntax::Lua),
+            r#"hl.dsp.window.move({ window = "address:0xabc", workspace = "special:strata-hidden-strata", follow = false })"#
+        );
+    }
+
+    #[test]
+    fn hyprlang_dispatchers() {
+        let park = Dispatch::MoveWindowSilent {
+            address: "0xabc".into(),
+            workspace: "strata".into(),
+        };
+        assert_eq!(
+            park.render(DispatchSyntax::Hyprlang),
+            "movetoworkspacesilent name:strata,address:0xabc"
+        );
+    }
+
+    #[test]
+    fn lua_strings_cannot_escape() {
+        assert_eq!(lua_str(r#"a"b\c"#), r#""a\"b\\c""#);
+    }
+
+    #[test]
+    fn addresses_normalize() {
+        assert_eq!(normalize_address("5c2e12c94360"), "0x5c2e12c94360");
+        assert_eq!(normalize_address("0x5c2e12c94360"), "0x5c2e12c94360");
+    }
+
+    #[test]
+    fn parses_hyprland_057_clients() {
+        // Trimmed from `hyprctl -j clients` on Hyprland 0.57.2.
+        let json = r#"[{
+            "address": "0x5c2e12c94360", "mapped": true, "hidden": false,
+            "at": [60, 10], "size": [1730, 1180],
+            "workspace": {"address": "2", "id": 2, "type": "normal", "name": "2"},
+            "floating": false, "monitor": 0, "class": "Alacritty", "title": "Alacritty",
+            "pid": 33558, "stableId": "1800000b"
+        }]"#;
+        let clients: Vec<Client> = serde_json::from_str(json).unwrap();
+        assert_eq!(clients[0].workspace.key(), "2");
+        assert_eq!(clients[0].pid, 33558);
+        assert_eq!(clients[0].at, [60, 10]);
+    }
+}

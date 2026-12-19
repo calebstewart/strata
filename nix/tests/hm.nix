@@ -33,6 +33,7 @@ let
           # Both optional PAM modules on, so their stacks are checked.
           lock.fingerprint.enable = true;
           lock.gnomeKeyring.enable = true;
+          terminal.restoreCommands = [ "nvim" ];
           binds.test = {
             key = "T";
             lua = ''hl.dsp.exec_cmd("true")'';
@@ -96,6 +97,18 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     test -e "$units/strata.target.wants/$unit" \
       || { echo "$unit is not wanted by strata.target"; exit 1; }
   done
+  # The daemon runs with a config carrying this home's layout, the dispatch
+  # syntax for the Hyprland config format, and the terminal it restores.
+  core=$(grep -o -- '--config /nix/store/[^ ]*' "$units/strata-core.service" | cut -d' ' -f2)
+  test -n "$core" || { echo "strata-core.service has no --config"; cat "$units/strata-core.service"; exit 1; }
+  ${pkgs.lib.getExe pkgs.jq} -e '
+    .layout == "zones"
+    and .hyprland.dispatchSyntax == "${if isLua then "lua" else "hyprlang"}"
+    and (.terminal.command[0] | endswith("/bin/alacritty"))
+    and (.terminal.launcher[0] | endswith("/bin/systemd-run"))
+    and .terminal.restoreCommands == ["nvim"]
+  ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
+
   grep -qx 'KillMode=process' "$units/strata-shell.service" \
     || { echo "strata-shell.service would kill the apps it launched"; exit 1; }
 

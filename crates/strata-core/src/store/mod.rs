@@ -1,0 +1,179 @@
+//! The sqlite database and its migrations.
+//!
+//! Schema changes are numbered SQL files under `store/migrations/`, listed in
+//! [`MIGRATIONS`]. A feature that needs tables adds the next number (its own
+//! file, its own line) and never edits an existing migration: those have
+//! already run on someone's machine. Each migration runs once, inside a
+//! transaction, and is recorded in `schema_migrations`.
+//!
+//! Queries live with the feature that owns the tables (see
+//! `project::store`), not here.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use rusqlite::{Connection, OptionalExtension};
+
+pub struct Migration {
+    pub version: i64,
+    pub name: &'static str,
+    pub sql: &'static str,
+}
+
+/// Every migration, in order. Append only.
+pub const MIGRATIONS: &[Migration] = &[Migration {
+    version: 1,
+    name: "projects",
+    sql: include_str!("migrations/0001_projects.sql"),
+}];
+
+/// A shared handle to the database. The daemon's queries are few and tiny,
+/// so one connection behind a mutex is enough; hold the guard briefly and
+/// never across an `.await`.
+#[derive(Clone)]
+pub struct Store {
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        if let Some(dir) = path.parent() {
+            // Let rusqlite report the failure if this does not work.
+            let _ = std::fs::create_dir_all(dir);
+        }
+        Self::init(Connection::open(path)?)
+    }
+
+    #[cfg(test)]
+    pub fn open_in_memory() -> rusqlite::Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(mut conn: Connection) -> rusqlite::Result<Self> {
+        conn.pragma_update(None, "foreign_keys", true)?;
+        // WAL lets a future reader (a debugging sqlite3 shell) look without
+        // blocking the daemon.
+        conn.pragma_update(None, "journal_mode", "wal")?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        migrate(&mut conn, MIGRATIONS)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    pub fn conn(&self) -> MutexGuard<'_, Connection> {
+        // A panic while holding the lock leaves the connection usable;
+        // sqlite rolls back any open transaction on its own.
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn migrate(conn: &mut Connection, migrations: &[Migration]) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+             version    INTEGER PRIMARY KEY,
+             name       TEXT    NOT NULL,
+             applied_at INTEGER NOT NULL DEFAULT (unixepoch())
+         )",
+    )?;
+    for migration in migrations {
+        let applied: Option<String> = conn
+            .query_row(
+                "SELECT name FROM schema_migrations WHERE version = ?1",
+                [migration.version],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match applied {
+            Some(name) if name == migration.name => continue,
+            // Two branches that both took this number, and the database
+            // ran the other one: skipping it would leave tables missing.
+            Some(name) => {
+                return Err(rusqlite::Error::InvalidParameterName(format!(
+                    "migration {} is {} in this build but {name} in the database",
+                    migration.version, migration.name
+                )))
+            }
+            None => {}
+        }
+        tracing::info!(
+            "applying migration {} ({})",
+            migration.version,
+            migration.name
+        );
+        let tx = conn.transaction()?;
+        tx.execute_batch(migration.sql)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name) VALUES (?1, ?2)",
+            (migration.version, migration.name),
+        )?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migration_versions_are_strictly_increasing() {
+        // Two features that both picked the next number merge cleanly in
+        // git; this is what catches it.
+        let versions: Vec<i64> = MIGRATIONS.iter().map(|m| m.version).collect();
+        assert!(versions.windows(2).all(|w| w[0] < w[1]), "{versions:?}");
+        assert_eq!(versions.first(), Some(&1));
+    }
+
+    #[test]
+    fn migrations_run_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("core.sqlite");
+        Store::open(&path).unwrap();
+        // Reopening must not re-run (CREATE TABLE would fail).
+        let store = Store::open(&path).unwrap();
+        let count: i64 = store
+            .conn()
+            .query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, MIGRATIONS.len() as i64);
+    }
+
+    #[test]
+    fn a_different_migration_under_the_same_number_is_refused() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let ours = [Migration {
+            version: 1,
+            name: "notifications",
+            sql: "CREATE TABLE n (x);",
+        }];
+        let theirs = [Migration {
+            version: 1,
+            name: "frecency",
+            sql: "CREATE TABLE f (x);",
+        }];
+        migrate(&mut conn, &ours).unwrap();
+        migrate(&mut conn, &ours).unwrap();
+        let err = migrate(&mut conn, &theirs).unwrap_err().to_string();
+        assert!(err.contains("frecency"), "{err}");
+    }
+
+    #[test]
+    fn failed_migration_rolls_back() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let bad = [Migration {
+            version: 1,
+            name: "bad",
+            sql: "CREATE TABLE t (x); SELECT nope FROM missing;",
+        }];
+        assert!(migrate(&mut conn, &bad).is_err());
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 't')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!exists);
+    }
+}

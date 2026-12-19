@@ -18,8 +18,8 @@ let
   colours = theme.roles cfg.palette;
 
   # "zones" has no layout of its own in Hyprland. Until strata-core places
-  # windows into zones itself (#3), master is the closest built-in shape:
-  # one large area plus a stack.
+  # windows into zones itself (a follow-up to #3), master is the closest
+  # built-in shape: one large area plus a stack.
   hyprLayout =
     {
       scrolling = "scrolling";

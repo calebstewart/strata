@@ -1,0 +1,10 @@
+[package]
+name = "strata-ipc"
+description = "Wire protocol and client for the strata-core socket"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

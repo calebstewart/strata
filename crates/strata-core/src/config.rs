@@ -1,0 +1,143 @@
+//! The daemon's configuration, read from a JSON file the home-manager module
+//! writes (`--config`). Every field has a default, so the daemon also runs
+//! without one (from a checkout, or under a hand-written unit).
+
+use std::path::Path;
+
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct Config {
+    /// `programs.strata.layout`: "scrolling" or "zones". Reported in the
+    /// state stream; the compositor side of it is in the Hyprland config.
+    pub layout: Layout,
+    pub hyprland: HyprlandConfig,
+    pub terminal: TerminalConfig,
+    /// How often terminal working directories are sampled, in seconds. A
+    /// `cd` produces no compositor event, so this is the only way to see it.
+    pub snapshot_interval_secs: u64,
+    /// Overrides the database location (default
+    /// `$XDG_DATA_HOME/strata/core.sqlite`).
+    pub database: Option<String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            layout: Layout::Scrolling,
+            hyprland: HyprlandConfig::default(),
+            terminal: TerminalConfig::default(),
+            snapshot_interval_secs: 15,
+            database: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Layout {
+    Scrolling,
+    Zones,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct HyprlandConfig {
+    pub dispatch_syntax: DispatchSyntax,
+}
+
+/// How dispatchers are spelled on Hyprland's request socket. Hyprland 0.55+
+/// with a Lua config only accepts Lua (`hl.dsp.*`); older releases take the
+/// hyprlang form (`workspace name:x`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DispatchSyntax {
+    #[default]
+    Lua,
+    Hyprlang,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct TerminalConfig {
+    /// The terminal and any fixed arguments. strata appends
+    /// `--working-directory <dir>` and, when restoring a command, `-e ...`,
+    /// so it must be Alacritty or accept the same flags.
+    pub command: Vec<String>,
+    /// The window class that marks a window as a strata terminal.
+    pub class: String,
+    /// Prefix for everything strata launches, so apps get their own systemd
+    /// scope instead of living (and dying) in strata-core's cgroup. Empty to
+    /// launch directly.
+    pub launcher: Vec<String>,
+    /// Programs (by executable name) whose command line is saved and re-run
+    /// when a terminal is restored. Anything else restores to a shell in the
+    /// saved directory. Only list programs that are safe to start again
+    /// unattended: viewers and editors, never anything that writes or
+    /// deletes on its own.
+    pub restore_commands: Vec<String>,
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self {
+            command: vec!["alacritty".into()],
+            class: "Alacritty".into(),
+            launcher: vec![
+                "systemd-run".into(),
+                "--user".into(),
+                "--scope".into(),
+                "--quiet".into(),
+                "--collect".into(),
+            ],
+            restore_commands: ["nvim", "vim", "hx", "less", "man", "htop", "btop", "top"]
+                .map(String::from)
+                .to_vec(),
+        }
+    }
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        serde_json::from_str(&text).map_err(|e| format!("invalid {}: {e}", path.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_object_is_the_default() {
+        let config: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.layout, Layout::Scrolling);
+        assert_eq!(config.hyprland.dispatch_syntax, DispatchSyntax::Lua);
+        assert_eq!(config.terminal.class, "Alacritty");
+    }
+
+    #[test]
+    fn module_shape_parses() {
+        let config: Config = serde_json::from_str(
+            r#"{
+                "layout": "zones",
+                "hyprland": {"dispatchSyntax": "hyprlang"},
+                "terminal": {"command": ["/bin/alacritty"], "restoreCommands": ["nvim"]},
+                "snapshotIntervalSecs": 5
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(config.layout, Layout::Zones);
+        assert_eq!(config.hyprland.dispatch_syntax, DispatchSyntax::Hyprlang);
+        assert_eq!(config.terminal.restore_commands, vec!["nvim"]);
+        // Unset nested fields keep their defaults.
+        assert_eq!(config.terminal.class, "Alacritty");
+    }
+
+    #[test]
+    fn typos_are_rejected() {
+        assert!(serde_json::from_str::<Config>(r#"{"layuot": "zones"}"#).is_err());
+    }
+}

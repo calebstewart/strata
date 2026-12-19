@@ -1,0 +1,103 @@
+//! The `project.*` and `window.*` methods.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::Deserialize;
+use strata_ipc::RpcError;
+
+use super::ProjectService;
+use crate::rpc::Registry;
+
+/// A project by id, or by path, workspace name or display name.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ProjectKey {
+    Id(i64),
+    Name(String),
+}
+
+impl ProjectKey {
+    fn as_string(&self) -> String {
+        match self {
+            Self::Id(id) => id.to_string(),
+            Self::Name(name) => name.clone(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenParams {
+    /// A directory; the project is the git repository containing it.
+    #[serde(default)]
+    path: Option<PathBuf>,
+    /// An existing project instead of a path.
+    #[serde(default)]
+    project: Option<ProjectKey>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CloseParams {
+    /// Defaults to the project on the focused workspace.
+    #[serde(default)]
+    project: Option<ProjectKey>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoParams {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FocusParams {
+    address: String,
+}
+
+pub fn register(registry: &mut Registry, service: Arc<ProjectService>) {
+    let s = service.clone();
+    registry.register("project.open", move |p: OpenParams| {
+        let s = s.clone();
+        async move {
+            match (p.path, p.project) {
+                (Some(path), None) => {
+                    if !path.is_absolute() {
+                        return Err(RpcError::invalid_params(
+                            "path must be absolute (the daemon has no working directory of yours)",
+                        ));
+                    }
+                    s.open_path(&path).await
+                }
+                (None, Some(key)) => s.open_key(&key.as_string()).await,
+                _ => Err(RpcError::invalid_params(
+                    "give exactly one of path and project",
+                )),
+            }
+        }
+    });
+
+    let s = service.clone();
+    registry.register("project.close", move |p: CloseParams| {
+        let s = s.clone();
+        async move { s.close(p.project.map(|k| k.as_string()).as_deref()).await }
+    });
+
+    let s = service.clone();
+    registry.register("project.list", move |_: NoParams| {
+        let s = s.clone();
+        async move { s.list().await }
+    });
+
+    let s = service.clone();
+    registry.register("window.list", move |_: NoParams| {
+        let s = s.clone();
+        async move { s.windows().await }
+    });
+
+    let s = service;
+    registry.register("window.focus", move |p: FocusParams| {
+        let s = s.clone();
+        async move { s.focus_window(&p.address).await }
+    });
+}

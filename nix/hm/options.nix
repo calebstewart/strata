@@ -108,6 +108,45 @@ in
       '';
     };
 
+    terminal = {
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = pkgs.alacritty;
+        defaultText = lib.literalExpression "pkgs.alacritty";
+        description = ''
+          The terminal strata-core starts for projects and restores when a
+          project opens. It is run as `<exe> --working-directory <dir>
+          [-e <command>]`, which is Alacritty's interface.
+        '';
+      };
+
+      restoreCommands = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [
+          "nvim"
+          "vim"
+          "hx"
+          "less"
+          "man"
+          "htop"
+          "btop"
+          "top"
+        ];
+        example = [
+          "nvim"
+          "lazygit"
+        ];
+        description = ''
+          Programs (by executable name) that are started again, with their
+          arguments, when a project's terminal is restored. A terminal running
+          anything else comes back as a shell in its last working directory.
+          Only list programs that are safe to re-run unattended: viewers and
+          editors, never anything that changes state on its own. Command lines
+          of other programs are never saved.
+        '';
+      };
+    };
+
     ui.scale = lib.mkOption {
       type = lib.types.numbers.positive;
       default = 1.0;
