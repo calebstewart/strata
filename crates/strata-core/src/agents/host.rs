@@ -731,6 +731,21 @@ impl AgentService {
         list
     }
 
+    /// How much `id` changed in its worktree, against the commit the
+    /// worktree was made from.
+    pub async fn diff_stat(&self, id: &str) -> Result<worktree::DiffStat, RpcError> {
+        let tree = self
+            .lock()
+            .worktrees
+            .get(id)
+            .cloned()
+            .ok_or_else(|| RpcError::not_found(format!("{id} has no worktree")))?;
+        let git = self.git();
+        tokio::task::spawn_blocking(move || worktree::diff_stat(&git, &tree))
+            .await
+            .map_err(|e| RpcError::internal(format!("agent.diffStat failed: {e}")))?
+    }
+
     /// Forgets the record of `id`'s worktree (not the worktree itself).
     fn drop_worktree(&self, id: &str) {
         self.lock().worktrees.remove(id);
