@@ -448,9 +448,8 @@ async fn title_and_focus_events_update_state_without_a_refresh() {
     .expect("movewindowv2 did not refresh");
 }
 
-#[tokio::test]
-async fn projects_keep_their_colour_across_restarts() {
-    let f = Fixture::new().await;
+/// Three git repositories: the fixture's own and two more.
+fn three_repos(f: &Fixture) -> (Vec<tempfile::TempDir>, Vec<PathBuf>) {
     let others: Vec<tempfile::TempDir> = (0..2)
         .map(|_| {
             let dir = tempfile::tempdir().unwrap();
@@ -458,16 +457,33 @@ async fn projects_keep_their_colour_across_restarts() {
             dir
         })
         .collect();
-    let paths: Vec<PathBuf> = std::iter::once(f.repo_path())
+    let paths = std::iter::once(f.repo_path())
         .chain(others.iter().map(|d| d.path().canonicalize().unwrap()))
         .collect();
+    (others, paths)
+}
 
-    // Colours follow the order projects are first opened in.
+async fn colours(service: &ProjectService) -> BTreeMap<i64, Option<u32>> {
+    service
+        .list()
+        .await
+        .unwrap()
+        .iter()
+        .map(|p| (p.id, p.color))
+        .collect()
+}
+
+#[tokio::test]
+async fn open_projects_keep_their_colour_across_restarts() {
+    let f = Fixture::new().await;
+    let (_keep, paths) = three_repos(&f);
+
+    // Colours follow the order projects are opened in.
     let service = f.service();
     let mut ids = Vec::new();
     for (i, path) in paths.iter().enumerate() {
         let project = service.open_path(path).await.unwrap().project;
-        assert_eq!(project.color, i as u32);
+        assert_eq!(project.color, Some(i as u32));
         ids.push(project.id);
     }
     // The state stream carries them, whatever order it lists projects in.
@@ -482,23 +498,87 @@ async fn projects_keep_their_colour_across_restarts() {
         assert_eq!(entry["color"], json!(i));
     }
 
-    // A restart, then the projects reopened in the opposite order: each
-    // keeps its colour.
+    // Close the middle one, then restart: the two open projects keep their
+    // colours and the closed one has none.
+    service.close(Some(&ids[1].to_string())).await.unwrap();
     drop(service);
     let service = f.service();
-    for (i, path) in paths.iter().enumerate().rev() {
-        let project = service.open_path(path).await.unwrap().project;
-        assert_eq!((project.id, project.color), (ids[i], i as u32));
+    assert_eq!(
+        colours(&service).await,
+        BTreeMap::from([(ids[0], Some(0)), (ids[1], None), (ids[2], Some(2))])
+    );
+    // Reopening it takes the lowest free colour, and the others stay.
+    let reopened = service.open_key(&ids[1].to_string()).await.unwrap();
+    assert_eq!(reopened.project.color, Some(1));
+    assert_eq!(
+        colours(&service).await,
+        BTreeMap::from([(ids[0], Some(0)), (ids[1], Some(1)), (ids[2], Some(2))])
+    );
+}
+
+#[tokio::test]
+async fn closing_frees_a_colour_and_reopening_takes_the_lowest_free_one() {
+    let f = Fixture::new().await;
+    let (_keep, paths) = three_repos(&f);
+    let service = f.service();
+    let mut ids = Vec::new();
+    for path in &paths {
+        ids.push(service.open_path(path).await.unwrap().project.id);
     }
-    let mut colours: Vec<(i64, u32)> = service
-        .list()
-        .await
+
+    // Close the first two: colours 0 and 1 are free, 2 stays held.
+    let a = service.close(Some(&ids[0].to_string())).await.unwrap();
+    service.close(Some(&ids[1].to_string())).await.unwrap();
+    assert_eq!(a.color, None, "a closed project has no colour");
+    assert_eq!(
+        colours(&service).await,
+        BTreeMap::from([(ids[0], None), (ids[1], None), (ids[2], Some(2))])
+    );
+    // The closed project's entry in the state stream says null too.
+    let part = f.hub.snapshot().parts["projects"].clone();
+    let entry = part
+        .as_array()
         .unwrap()
         .iter()
-        .map(|p| (p.id, p.color))
-        .collect();
-    colours.sort();
-    assert_eq!(colours, [(ids[0], 0), (ids[1], 1), (ids[2], 2)]);
+        .find(|p| p["id"] == json!(ids[0]))
+        .unwrap();
+    assert_eq!(entry["color"], json!(null));
+
+    // They reopen in the other order and take the lowest free colours, so
+    // the second project now holds 0.
+    let b = service.open_key(&ids[1].to_string()).await.unwrap().project;
+    let a = service.open_key(&ids[0].to_string()).await.unwrap().project;
+    assert_eq!((b.color, a.color), (Some(0), Some(1)));
+
+    // No two open projects share a colour.
+    let mut open: Vec<u32> = colours(&service).await.into_values().flatten().collect();
+    open.sort();
+    open.dedup();
+    assert_eq!(open.len(), 3);
+}
+
+#[tokio::test]
+async fn colours_of_closed_projects_are_freed_at_startup() {
+    let f = Fixture::new().await;
+    let (_keep, paths) = three_repos(&f);
+    let service = f.service();
+    let a = service.open_path(&paths[0]).await.unwrap().project;
+    let b = service.open_path(&paths[1]).await.unwrap().project;
+    // Simulate a database from before colours were freed on close: the
+    // closed project still holds one.
+    service.close(Some(&b.id.to_string())).await.unwrap();
+    service
+        .store
+        .conn()
+        .execute("UPDATE projects SET color = 5 WHERE id = ?1", [b.id])
+        .unwrap();
+    drop(service);
+
+    let service = f.service();
+    assert_eq!(
+        colours(&service).await,
+        BTreeMap::from([(a.id, Some(0)), (b.id, None)])
+    );
 }
 
 #[tokio::test]

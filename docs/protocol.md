@@ -187,7 +187,7 @@ Params: `{"id": "claude-code:<session>"}`. Drops an agent whose end strata misse
 | `windows` | Live windows on its workspace or hidden for it. |
 | `terminals` | Saved terminals: live, or waiting to be restored. |
 | `lastOpenedAt` | Unix seconds, or `null` if never opened. |
-| `color` | Index into the theme's project colours (`Theme.projectColor(index)` in QML): the smallest index no other project held when the project was created. It is kept across restarts, open or closed, and freed only when the project is removed from the database. The theme wraps it around its palette, so colours repeat only past the palette's length. |
+| `color` | Index into the theme's project colours (`Theme.projectColor(index)` in QML), or `null`. An open project holds the smallest index no other open project holds, taken when it is opened and kept until it is closed, including across a daemon restart. A closed project has `null`: its colour is freed for others, and it gets the lowest free one when opened again. Show a neutral swatch for `null`. The theme wraps the index around its palette, so colours repeat only past the palette's length. |
 
 ## State stream
 
