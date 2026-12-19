@@ -410,6 +410,33 @@ async fn title_and_focus_events_update_state_without_a_refresh() {
         "title/focus events queried Hyprland"
     );
 
+    // A new window is focused as it opens: the focus event comes before the
+    // refresh has read the window, and must not publish it as null.
+    f.hypr.emit("activewindowv2>>a1");
+    wait_for_hyprland(&f.hub, |h| h["activeWindow"]["address"] == json!("0xa1")).await;
+    f.hypr.add_client("0xc1", "Alacritty", 3000, &ws, 1800);
+    f.hypr.state.lock().unwrap().active_window = Some("0xc1".into());
+    let (mut updates, _) = f.hub.subscribe();
+    f.hypr
+        .emit(&format!("openwindow>>c1,{ws},Alacritty,Alacritty"));
+    f.hypr.emit("activewindowv2>>c1");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let update = updates.recv().await.unwrap();
+            if update.part != "hyprland" {
+                continue;
+            }
+            let window = &update.value["activeWindow"];
+            assert!(!window.is_null(), "a known window was published as null");
+            if window["address"] == json!("0xc1") {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the new window never became active");
+    let baseline = f.hypr.requests();
+
     // Structural events still refresh.
     f.hypr.emit(&format!("movewindowv2>>a1,{ws},{ws}"));
     tokio::time::timeout(Duration::from_secs(5), async {

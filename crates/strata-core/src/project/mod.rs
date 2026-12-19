@@ -165,7 +165,12 @@ impl ProjectService {
                         self.publish(&inner);
                     }
                     Some(Signal::Event(event)) => {
-                        if self.apply_event(&event).await {
+                        // While a refresh is pending (workspacev2 or
+                        // openwindow came first), publishing from memory would
+                        // pair the new window with the old workspace and
+                        // project, or show a new window as null; the refresh
+                        // publishes the consistent picture instead.
+                        if self.apply_event(&event, deadline.is_none()).await {
                             continue;
                         }
                         if REFRESH_EVENTS.contains(&event.name.as_str()) && deadline.is_none() {
@@ -185,8 +190,9 @@ impl ProjectService {
 
     /// Applies a title or focus change straight from the event, without a
     /// refresh: no compositor requests, no `/proc` or database reads.
-    /// Returns whether the event was one of those.
-    async fn apply_event(&self, event: &crate::hypr::events::Event) -> bool {
+    /// Publishes the `hyprland` part only if `publish`. Returns whether the
+    /// event was one of those.
+    async fn apply_event(&self, event: &crate::hypr::events::Event, publish: bool) -> bool {
         match event.name.as_str() {
             "windowtitlev2" => {
                 // ADDRESS,TITLE; the title may itself contain commas.
@@ -200,7 +206,7 @@ impl ProjectService {
                     return true;
                 };
                 client.title = title.to_owned();
-                if inner.active_window.as_deref() == Some(address.as_str()) {
+                if publish && inner.active_window.as_deref() == Some(address.as_str()) {
                     self.publish_hyprland(&inner);
                 }
                 true
@@ -211,7 +217,9 @@ impl ProjectService {
                 let data = event.data.trim();
                 let mut inner = self.inner.lock().await;
                 inner.active_window = (!data.is_empty()).then(|| hypr::normalize_address(data));
-                self.publish_hyprland(&inner);
+                if publish {
+                    self.publish_hyprland(&inner);
+                }
                 true
             }
             _ => false,
