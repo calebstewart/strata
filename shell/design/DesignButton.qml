@@ -1,0 +1,46 @@
+// A button in the design window, as the agent window draws its own
+// (ChatButton): outlined, or filled for the primary one. Clicking never
+// moves keyboard focus.
+import QtQuick
+
+Rectangle {
+    id: button
+
+    property string label
+    property bool primary: false
+    property bool available: true
+    property color tone: Theme.attention
+    signal clicked
+
+    implicitWidth: text.implicitWidth + 2 * Theme.spaceM
+    implicitHeight: text.implicitHeight + 2 * Theme.spaceXs + Theme.spaceXs
+    radius: Theme.radiusRow
+    opacity: available ? 1 : 0.45
+    color: primary ? button.tone : area.containsMouse && available ? Theme.surfaceHigh : "transparent"
+    border.width: Theme.hairline
+    border.color: primary ? button.tone : Theme.surfaceHigh
+
+    Text {
+        id: text
+
+        anchors.centerIn: parent
+        text: button.label
+        textFormat: Text.PlainText
+        color: button.primary ? Theme.background : Theme.text2
+        font: button.primary ? Theme.withFont(Theme.label, {
+            weight: Font.DemiBold
+        }) : Theme.label
+    }
+
+    MouseArea {
+        id: area
+
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: button.available ? Qt.PointingHandCursor : Qt.ArrowCursor
+        onClicked: {
+            if (button.available)
+                button.clicked();
+        }
+    }
+}
