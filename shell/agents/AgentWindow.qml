@@ -245,7 +245,7 @@ FloatingWindow {
             commands = result.commands ?? [];
             const borrowed = !!result.agent && result.agent !== tab;
             const from = borrowed ? sessions.find(a => a.id === result.agent) : null;
-            commandsFrom = !borrowed ? "" : from ? from.name : "another session";
+            commandsFrom = !borrowed ? "" : from ? (from.title || from.name) : "another session";
         });
     }
 
