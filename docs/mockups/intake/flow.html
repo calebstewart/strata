@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="size" content="1040x1060">
+<title>Project intake: lifecycle and records</title>
+<link rel="stylesheet" href="mock.css">
+<style>.ttl { font: 600 11px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--text-3); margin: 0 0 8px; } .figure + .ttl { margin-top: 22px; }</style>
+</head>
+<body>
+<p class="ttl">The life of one intake conversation</p>
+<div class="figure">
+    <svg viewBox="0 0 900 350" role="img" aria-labelledby="lc-title" style="width:100%">
+      <title id="lc-title">Intake conversation states</title>
+      <defs>
+        <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#a6adc8"/></marker>
+        <marker id="ar-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#a6e3a1"/></marker>
+        <marker id="ar-dim" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#585b70"/></marker>
+      </defs>
+
+      <!-- reset loops -->
+      <g id="edge-reset-spawned"><title>After a spawn, the tab resets to a new conversation</title>
+        <path d="M770,48 V22 H90 V124" fill="none" stroke="#585b70" stroke-width="1.5" stroke-dasharray="5 5" marker-end="url(#ar-dim)"/>
+        <text x="430" y="16" fill="#7f849c" font-size="12" text-anchor="middle">tab resets: new conversation, fresh snapshot</text>
+      </g>
+      <g id="edge-reset-abandoned"><title>After an abandon, the tab resets too</title>
+        <path d="M770,256 V332 H90 V178" fill="none" stroke="#585b70" stroke-width="1.5" stroke-dasharray="5 5" marker-end="url(#ar-dim)"/>
+      </g>
+
+      <!-- edges -->
+      <g id="edge-type"><title>You type into the blank tab</title>
+        <path d="M152,150 H218" stroke="#a6adc8" stroke-width="1.5" marker-end="url(#ar)"/>
+        <text x="185" y="142" fill="#a6adc8" font-size="12" text-anchor="middle">you type</text>
+      </g>
+      <g id="edge-propose"><title>The orchestrator proposes a name and brief</title>
+        <path d="M362,150 H438" stroke="#a6adc8" stroke-width="1.5" marker-end="url(#ar)"/>
+        <text x="400" y="142" fill="#a6adc8" font-size="12" text-anchor="middle">proposes</text>
+      </g>
+      <g id="edge-refine"><title>Edit or keep talking returns to the conversation</title>
+        <path d="M515,124 C515,86 290,86 290,122" fill="none" stroke="#a6adc8" stroke-width="1.5" marker-end="url(#ar)"/>
+        <text x="402" y="82" fill="#a6adc8" font-size="12" text-anchor="middle">keep talking</text>
+      </g>
+      <g id="edge-start"><title>Start: only on your click</title>
+        <path d="M592,138 L688,82" stroke="#a6e3a1" stroke-width="2" marker-end="url(#ar-ok)"/>
+        <text x="640" y="130" fill="#a6e3a1" font-size="12">Start (your click)</text>
+      </g>
+      <g id="edge-park"><title>Park the idea for later</title>
+        <path d="M300,176 L438,262" stroke="#a6adc8" stroke-width="1.5" marker-end="url(#ar)"/>
+        <text x="392" y="212" fill="#a6adc8" font-size="12">Park · idle 4 h</text>
+      </g>
+      <g id="edge-resume"><title>Resume a parked idea into a conversation</title>
+        <path d="M444,282 C360,300 262,250 270,178" fill="none" stroke="#a6adc8" stroke-width="1.5" marker-end="url(#ar)"/>
+        <text x="300" y="296" fill="#a6adc8" font-size="12">Resume</text>
+      </g>
+      <g id="edge-abandon"><title>You close it (idle conversations are parked, not closed)</title>
+        <path d="M592,164 L688,222" stroke="#a6adc8" stroke-width="1.5" marker-end="url(#ar)"/>
+        <text x="626" y="214" fill="#a6adc8" font-size="12">close</text>
+      </g>
+
+      <!-- nodes -->
+      <g id="node-new"><title>Blank tab: a new conversation showing the snapshot</title>
+        <rect x="30" y="126" width="120" height="48" rx="10" fill="#181825" stroke="#585b70"/>
+        <text x="90" y="148" fill="#cdd6f4" font-size="14" font-weight="600" text-anchor="middle">New</text>
+        <text x="90" y="164" fill="#7f849c" font-size="11" text-anchor="middle">snapshot shown</text>
+      </g>
+      <g id="node-talking"><title>Talking: a few turns about the idea</title>
+        <rect x="220" y="126" width="140" height="48" rx="10" fill="#181825" stroke="#89b4fa"/>
+        <text x="290" y="148" fill="#cdd6f4" font-size="14" font-weight="600" text-anchor="middle">Talking</text>
+        <text x="290" y="164" fill="#7f849c" font-size="11" text-anchor="middle">a few turns</text>
+      </g>
+      <g id="node-proposed"><title>Proposed: a card with a name and brief you can edit</title>
+        <rect x="440" y="126" width="150" height="48" rx="10" fill="#181825" stroke="#89b4fa" stroke-width="2"/>
+        <text x="515" y="148" fill="#cdd6f4" font-size="14" font-weight="600" text-anchor="middle">Proposed</text>
+        <text x="515" y="164" fill="#7f849c" font-size="11" text-anchor="middle">title + brief card</text>
+      </g>
+      <g id="node-spawned"><title>Spawned: the brief is stored with the new agent</title>
+        <rect x="690" y="50" width="170" height="48" rx="10" fill="#181825" stroke="#a6e3a1"/>
+        <text x="775" y="72" fill="#cdd6f4" font-size="14" font-weight="600" text-anchor="middle">Spawned</text>
+        <text x="775" y="88" fill="#7f849c" font-size="11" text-anchor="middle">→ session_briefs</text>
+      </g>
+      <g id="node-parked"><title>Parked: an idea with a draft brief and a short transcript</title>
+        <rect x="440" y="252" width="150" height="48" rx="10" fill="#181825" stroke="#f9e2af"/>
+        <text x="515" y="274" fill="#cdd6f4" font-size="14" font-weight="600" text-anchor="middle">Parked</text>
+        <text x="515" y="290" fill="#7f849c" font-size="11" text-anchor="middle">→ project_ideas</text>
+      </g>
+      <g id="node-abandoned"><title>Closed: the transcript is archived and searchable, never resumed</title>
+        <rect x="690" y="208" width="170" height="48" rx="10" fill="#181825" stroke="#585b70"/>
+        <text x="775" y="230" fill="#cdd6f4" font-size="14" font-weight="600" text-anchor="middle">Closed</text>
+        <text x="775" y="246" fill="#7f849c" font-size="11" text-anchor="middle">→ intake_archive</text>
+      </g>
+    </svg>
+    <div class="legend">
+      <span><i class="sw" style="border-color:#a6adc8"></i>transition</span>
+      <span><i class="sw" style="border-color:#a6e3a1"></i>the only path that creates a worktree</span>
+      <span><i class="sw d" style="border-color:#585b70"></i>tab resets</span>
+    </div>
+    <p class="figcap">Questions ("what's in flight?", "is anyone touching the lock screen?") are a Talking conversation that ends in a close. They're cheap because the answer comes from the snapshot.</p>
+  </div>
+<p class="ttl">Where the knowledge lives</p>
+<div class="figure">
+    <svg viewBox="0 0 900 300" role="img" aria-labelledby="kn-title" style="width:100%">
+      <title id="kn-title">How an intake conversation's output becomes the next one's input</title>
+      <defs>
+        <marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#a6adc8"/></marker>
+        <marker id="ar2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#89b4fa"/></marker>
+      </defs>
+
+      <g id="kn-conv"><title>The current intake conversation: short and disposable</title>
+        <rect x="20" y="60" width="200" height="180" rx="12" fill="#181825" stroke="#89b4fa"/>
+        <text x="120" y="88" fill="#cdd6f4" font-size="14" font-weight="600" text-anchor="middle">Intake conversation</text>
+        <text x="120" y="106" fill="#7f849c" font-size="11.5" text-anchor="middle">a few turns · disposable</text>
+        <rect x="40" y="124" width="160" height="22" rx="5" fill="#313244"/>
+        <rect x="70" y="152" width="130" height="22" rx="5" fill="#313244"/>
+        <rect x="40" y="180" width="160" height="34" rx="6" fill="none" stroke="#89b4fa" stroke-dasharray="3 3"/>
+        <text x="120" y="201" fill="#89b4fa" font-size="11.5" text-anchor="middle">proposal card</text>
+      </g>
+
+      <g id="kn-store"><title>strata-core's database: live state and three new records</title>
+        <rect x="320" y="20" width="270" height="262" rx="12" fill="#11111b" stroke="#45475a"/>
+        <text x="455" y="44" fill="#7f849c" font-size="11" text-anchor="middle" letter-spacing="1.2">STRATA-CORE</text>
+        <g id="kn-live"><title>Already exists: agents, titles, states, diff stats, worktrees</title>
+          <rect x="336" y="56" width="238" height="52" rx="8" fill="#181825" stroke="#45475a"/>
+          <text x="350" y="78" fill="#cdd6f4" font-size="13" font-weight="500">live state</text>
+          <text x="350" y="96" fill="#7f849c" font-size="11">agents · titles · states · diffStat · worktrees</text>
+        </g>
+        <g id="kn-brief"><title>New: the title and brief each session was started with, kept after the agent is forgotten</title>
+          <rect x="336" y="118" width="238" height="44" rx="8" fill="#181825" stroke="#a6e3a1"/>
+          <text x="350" y="138" fill="#cdd6f4" font-size="13" font-weight="500">session_briefs</text>
+          <text x="350" y="154" fill="#7f849c" font-size="11">title + brief · outlives the agent</text>
+        </g>
+        <g id="kn-ideas"><title>New: parked ideas, each with a draft brief and a short transcript</title>
+          <rect x="336" y="170" width="238" height="44" rx="8" fill="#181825" stroke="#f9e2af"/>
+          <text x="350" y="190" fill="#cdd6f4" font-size="13" font-weight="500">project_ideas</text>
+          <text x="350" y="206" fill="#7f849c" font-size="11">parked: title, draft brief, transcript</text>
+        </g>
+        <g id="kn-notes"><title>New: closed intake conversations, full-text indexed, searched on demand and never preloaded</title>
+          <rect x="336" y="222" width="238" height="44" rx="8" fill="#181825" stroke="#cba6f7"/>
+          <text x="350" y="242" fill="#cdd6f4" font-size="13" font-weight="500">intake_archive</text>
+          <text x="350" y="258" fill="#7f849c" font-size="11">closed conversations · FTS5 · dated</text>
+        </g>
+      </g>
+
+      <g id="kn-e-start"><title>Start writes the brief</title>
+        <path d="M222,180 C270,180 280,140 334,140" fill="none" stroke="#a6e3a1" stroke-width="1.5" marker-end="url(#ar2)"/>
+        <text x="236" y="150" fill="#a6e3a1" font-size="11">Start</text>
+      </g>
+      <g id="kn-e-park"><title>Park writes an idea</title>
+        <path d="M222,200 C270,200 290,192 334,192" fill="none" stroke="#f9e2af" stroke-width="1.5" marker-end="url(#ar2)"/>
+        <text x="250" y="216" fill="#f9e2af" font-size="11">Park</text>
+      </g>
+      <g id="kn-e-note"><title>Closing archives the conversation</title>
+        <path d="M222,226 C270,226 290,244 334,244" fill="none" stroke="#cba6f7" stroke-width="1.5" marker-end="url(#ar2)"/>
+        <text x="250" y="256" fill="#cba6f7" font-size="11">Close</text>
+      </g>
+      <g id="kn-e-search"><title>search_history: on demand, when you ask about the past</title>
+        <path d="M592,246 C640,246 650,232 678,226" fill="none" stroke="#cba6f7" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#ar2)"/>
+        <text x="600" y="272" fill="#cba6f7" font-size="11">search_history</text>
+      </g>
+
+      <g id="kn-snap"><title>Snapshot builder: bounded, sanitised, rebuilt for every conversation</title>
+        <rect x="680" y="60" width="200" height="66" rx="10" fill="#181825" stroke="#89b4fa"/>
+        <text x="780" y="86" fill="#cdd6f4" font-size="14" font-weight="600" text-anchor="middle">Snapshot</text>
+        <text x="780" y="104" fill="#7f849c" font-size="11" text-anchor="middle">bounded · ~1.5k tokens</text>
+      </g>
+      <g id="kn-e-snap"><title>Everything in strata-core feeds the snapshot</title>
+        <path d="M592,120 C630,120 640,93 678,93" fill="none" stroke="#89b4fa" stroke-width="1.5" marker-end="url(#ar2a)"/>
+      </g>
+      <g id="kn-next"><title>The next intake conversation starts from the snapshot</title>
+        <rect x="680" y="180" width="200" height="66" rx="10" fill="#181825" stroke="#89b4fa" stroke-dasharray="5 4"/>
+        <text x="780" y="206" fill="#cdd6f4" font-size="14" font-weight="600" text-anchor="middle">Next conversation</text>
+        <text x="780" y="224" fill="#7f849c" font-size="11" text-anchor="middle">appended system prompt</text>
+      </g>
+      <g id="kn-e-next"><title>The snapshot seeds the next conversation</title>
+        <path d="M780,128 V178" stroke="#89b4fa" stroke-width="1.5" marker-end="url(#ar2a)"/>
+      </g>
+    </svg>
+    <p class="figcap">Nothing from an old transcript is <i>preloaded</i>. The snapshot (solid arrow) is the only thing every conversation starts with. The archive (dashed) is read only when you ask about the past, through a tool call, and only the matching parts come back. A parked idea's own transcript is reopened only when you resume that idea.</p>
+  </div>
+</body>
+</html>

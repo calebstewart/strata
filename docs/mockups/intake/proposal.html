@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="size" content="1040x700">
+<title>Project intake: proposal</title>
+<link rel="stylesheet" href="mock.css">
+</head>
+<body>
+<div class="win">
+        <div class="tabs">
+          <span class="proj"><span class="dot" style="background:var(--p1)"></span>strata · agents</span>
+          <span class="tab pin on">◆ Project</span>
+          <span class="sep"></span>
+          <span class="tab"><span class="dot spin"></span>Toast deny test</span>
+          <span class="tab"><span class="dot" style="background:var(--attention)"></span>Lock footer</span>
+          <span class="tab"><span class="dot" style="background:var(--ok)"></span>Bump deps</span>
+          <span class="tab new">+ new</span>
+        </div>
+        <div class="head">
+          <span class="who">Project · strata</span><span class="where">main checkout · read-only</span>
+          <span class="r">turn 3 · 4.1k tokens · $0.01 <span class="b">Park</span><span class="b">Close</span></span>
+        </div>
+        <div class="body">
+          <div class="you">I want the notification drawer to be able to group by project instead of by app. Probably a toggle, app stays the default.</div>
+          <div class="tool"><span class="ok">✓</span> Read: shell/notifications/Drawer.qml</div>
+          <div class="md"><p>The drawer groups by <code>app</code> in <code>Drawer.qml</code>, and notifications don't carry a project today, so the daemon has to attach one first. Nobody in flight touches the drawer. <b>Toast deny test</b> is in the toast code, which shares <code>NotificationCard.qml</code>, so a rebase may be needed.</p></div>
+          <div class="prop">
+            <div class="ph"><span class="t">Proposed session</span><span class="r">nothing is created until Start</span></div>
+            <div class="field" data-lavish-revision="r1"><span>title</span><div class="in" style="font-family:var(--sans)">Drawer: group by project</div></div>
+            <div class="field"><span>branch</span><div class="in">drawer-group-by-project</div></div>
+            <div class="field"><span>brief</span><div class="in ta"><b>Goal:</b> the notification drawer can group by project as well as by app, with a toggle. App stays the default.
+<b>Known:</b> grouping is in shell/notifications/Drawer.qml. Notifications have no project yet, so strata-core must attach one (the focused window's project when it arrived?) and the protocol doc must say so.
+<b>Watch:</b> the "Toast deny test" session edits NotificationCard.qml.
+<b>First:</b> propose how a notification gets its project before writing code.</div></div>
+            <div class="field"><span>model</span><div class="in" style="justify-self:start">default · ask before edits</div></div>
+            <div class="btns"><span class="primary">Start<kbd>Ctrl+Enter</kbd></span><span>Keep talking</span><span>Park</span><span class="note">brief editable in place</span></div>
+          </div>
+        </div>
+        <div class="composer">
+          <div class="box">Edit the brief above, or keep talking…<span class="send">↑</span></div>
+        </div>
+      </div>
+</body>
+</html>
