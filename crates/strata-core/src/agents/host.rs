@@ -841,6 +841,7 @@ impl AgentService {
             agent.cwd = Some(tree.path.clone());
             agent.model = start.model.clone();
             agent.permission_mode = start.mode.clone();
+            agent.start_mode = start.mode.clone();
             agent.title = title.clone();
             let detail = prompt.as_deref().and_then(|p| one_line(p, DETAIL_MAX));
             if prompt.is_some() {

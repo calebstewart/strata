@@ -8,8 +8,16 @@
 //! colour. It is closed when the agent leaves the mode or is forgotten, but
 //! stays in the history (read): an agent that ran without asking while the
 //! user was away is still worth knowing about afterwards.
-//! Clicking it opens the agent's window. Agents already in such a mode when
-//! strata-core starts are not announced again.
+//! Clicking it opens the agent's window.
+//!
+//! Only a change after the start counts. The mode an agent's session
+//! started in (`AgentInfo::start_mode`: a pick at spawn, its project's
+//! default, or Claude Code's own settings when neither set one) is not
+//! announced, nor is the mode of an agent already there when strata-core
+//! starts. The toast is for an agent that moves into such a mode afterwards,
+//! by hand or by the model: compared with the start mode, not with the
+//! first mode this bridge sees, so a switch made before the bridge first
+//! looks still counts.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -46,8 +54,6 @@ pub struct Bridge {
     router: Arc<Notifications>,
     sink: Sink,
     entries: HashMap<String, Entry>,
-    /// The first sync only learns where agents stand.
-    primed: bool,
 }
 
 impl Bridge {
@@ -56,7 +62,6 @@ impl Bridge {
             router,
             sink,
             entries: HashMap::new(),
-            primed: false,
         }
     }
 
@@ -80,7 +85,13 @@ impl Bridge {
             if known.is_some_and(|e| e.mode == mode) {
                 continue;
             }
-            let fresh = known.is_some() || self.primed;
+            // The mode its session started in is not news: whether first
+            // seen in it, or seen with none until its session reported it.
+            let started = mode == agent.start_mode;
+            let fresh = match known {
+                None => !started,
+                Some(e) => !(e.mode.is_none() && started),
+            };
             let old = known.and_then(|e| e.notification);
             let mut notification = None;
             match mode.as_deref().and_then(about) {
@@ -114,7 +125,6 @@ impl Bridge {
             self.entries
                 .insert(agent.id.clone(), Entry { mode, notification });
         }
-        self.primed = true;
     }
 
     /// The agent whose window a click opens, if it was a click on ours.
@@ -170,7 +180,12 @@ mod tests {
     use crate::agents::machine::AgentState;
     use crate::store::Store;
 
+    /// An agent in `mode` that started in it.
     fn agent(id: &str, mode: Option<&str>) -> AgentInfo {
+        started(id, mode, mode)
+    }
+
+    fn started(id: &str, mode: Option<&str>, start: Option<&str>) -> AgentInfo {
         AgentInfo {
             id: id.into(),
             project: Some("1".into()),
@@ -199,6 +214,7 @@ mod tests {
             live: None,
             model: None,
             permission_mode: mode.map(String::from),
+            start_mode: start.map(String::from),
             intake: false,
         }
     }
@@ -242,44 +258,42 @@ mod tests {
 
     #[tokio::test]
     async fn entering_bypass_or_auto_toasts_once() {
+        // `a` started in auto; `b` with no mode of its own.
+        let a = |mode| started("a", mode, Some("auto"));
+        let b = |mode| started("b", mode, None);
         let mut f = Fixture::new();
         // Where things stand at startup is not news.
-        f.bridge.sync(&[agent("a", Some("auto")), agent("b", None)]);
+        f.bridge.sync(&[a(Some("auto")), b(None)]);
         assert!(f.history().is_empty());
 
-        f.bridge.sync(&[
-            agent("a", Some("auto")),
-            agent("b", Some("bypassPermissions")),
-        ]);
+        f.bridge
+            .sync(&[a(Some("auto")), b(Some("bypassPermissions"))]);
         assert_eq!(f.open(), ["Fix the bug is in Bypass mode"]);
         // The same again: nothing new.
-        f.bridge.sync(&[
-            agent("a", Some("auto")),
-            agent("b", Some("bypassPermissions")),
-        ]);
+        f.bridge
+            .sync(&[a(Some("auto")), b(Some("bypassPermissions"))]);
         assert_eq!(f.history().len(), 1);
         // Bypass to auto: the toast says so, in place.
-        f.bridge
-            .sync(&[agent("a", Some("auto")), agent("b", Some("auto"))]);
+        f.bridge.sync(&[a(Some("auto")), b(Some("auto"))]);
         assert_eq!(f.open(), ["Fix the bug is in Auto mode"]);
         assert_eq!(f.history().len(), 1);
         // Leaving it closes it, but it stays in the history, read; so does
         // going away.
-        f.bridge
-            .sync(&[agent("a", Some("default")), agent("b", Some("plan"))]);
+        f.bridge.sync(&[a(Some("default")), b(Some("plan"))]);
         assert!(f.open().is_empty());
         let history = f.history();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0]["summary"], "Fix the bug is in Auto mode");
         assert_eq!(history[0]["read"], true);
-        f.bridge.sync(&[agent("b", Some("bypassPermissions"))]);
+        // Back into the mode it started in, after leaving it: news.
+        f.bridge.sync(&[a(Some("auto")), b(Some("plan"))]);
         assert_eq!(f.open().len(), 1);
         f.bridge.sync(&[]);
         assert!(f.open().is_empty());
         assert_eq!(f.history().len(), 2);
 
         // Agents in terminals are not ours.
-        let mut terminal = agent("c", Some("bypassPermissions"));
+        let mut terminal = started("c", Some("bypassPermissions"), None);
         terminal.hosted = false;
         f.bridge.sync(&[agent("c", None)]);
         f.bridge.sync(&[terminal]);
@@ -287,19 +301,69 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_new_agent_that_starts_in_auto_toasts() {
-        // As one spawned in its project's default mode does (#175).
+    async fn a_new_agent_that_starts_in_auto_or_bypass_does_not_toast() {
+        // As one spawned in its project's default mode, or with a mode
+        // picked at spawn, does.
         let mut f = Fixture::new();
         f.bridge.sync(&[]);
         f.bridge.sync(&[agent("a", Some("auto"))]);
+        f.bridge.sync(&[
+            agent("a", Some("auto")),
+            agent("b", Some("bypassPermissions")),
+        ]);
+        assert!(f.history().is_empty());
+        // A change afterwards still does.
+        f.bridge.sync(&[
+            started("a", Some("bypassPermissions"), Some("auto")),
+            agent("b", Some("bypassPermissions")),
+        ]);
+        assert_eq!(f.open(), ["Fix the bug is in Bypass mode"]);
+    }
+
+    #[tokio::test]
+    async fn a_new_agent_that_moves_into_auto_toasts() {
+        let mut f = Fixture::new();
+        f.bridge.sync(&[]);
+        f.bridge.sync(&[agent("a", Some("default"))]);
+        assert!(f.history().is_empty());
+        f.bridge
+            .sync(&[started("a", Some("auto"), Some("default"))]);
         assert_eq!(f.open(), ["Fix the bug is in Auto mode"]);
+    }
+
+    #[tokio::test]
+    async fn a_switch_before_the_first_sync_toasts() {
+        // Spawned in default and switched to bypass at once, or a lagged
+        // update: the bridge first sees it already switched.
+        let mut f = Fixture::new();
+        f.bridge.sync(&[]);
+        f.bridge
+            .sync(&[started("a", Some("bypassPermissions"), Some("default"))]);
+        assert_eq!(f.open(), ["Fix the bug is in Bypass mode"]);
+    }
+
+    #[tokio::test]
+    async fn the_mode_claude_code_starts_it_in_does_not_toast() {
+        // No mode of its own: Claude Code's settings put it in auto, which
+        // its session reports.
+        let mut f = Fixture::new();
+        f.bridge.sync(&[]);
+        f.bridge.sync(&[started("a", None, None)]);
+        f.bridge.sync(&[agent("a", Some("auto"))]);
+        assert!(f.history().is_empty());
+        // Switched by hand before its session reported a mode: news.
+        f.bridge.sync(&[started("b", None, None)]);
+        f.bridge
+            .sync(&[started("b", Some("bypassPermissions"), None)]);
+        assert_eq!(f.open(), ["Fix the bug is in Bypass mode"]);
     }
 
     #[tokio::test]
     async fn a_click_opens_the_agent() {
         let mut f = Fixture::new();
         f.bridge.sync(&[agent("a", None)]);
-        f.bridge.sync(&[agent("a", Some("bypassPermissions"))]);
+        f.bridge
+            .sync(&[started("a", Some("bypassPermissions"), None)]);
         let id = f.history()[0]["id"].as_u64().unwrap() as u32;
         assert_eq!(
             f.bridge.on_outcome(id, &Outcome::Action("default".into())),

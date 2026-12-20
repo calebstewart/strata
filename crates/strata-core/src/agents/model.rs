@@ -366,6 +366,11 @@ impl AgentService {
                 .get_mut(id)
                 .filter(|a| a.permission_mode.as_deref() != Some(mode))
             {
+                // Nothing chose a mode for it (a pick or a switch would have
+                // set one): the first it reports is the one it started in.
+                if agent.permission_mode.is_none() {
+                    agent.start_mode = Some(mode.to_owned());
+                }
                 agent.permission_mode = Some(mode.to_owned());
                 let agent = agent.clone();
                 self.save(&agent);

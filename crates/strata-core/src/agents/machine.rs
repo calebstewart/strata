@@ -164,6 +164,12 @@ pub struct Agent {
     /// its session starts with. `None`: Claude Code's settings decide.
     pub model: Option<String>,
     pub permission_mode: Option<String>,
+    /// The permission mode its session started in, as far as strata knows:
+    /// the one picked at spawn or the project's default, else the first its
+    /// session reports (Claude Code's settings), else, for an agent loaded
+    /// from the store, the one stored. Not stored. The Auto and Bypass toast
+    /// (`attention::modes`) announces only a change from it.
+    pub start_mode: Option<String>,
     /// For an intake agent (`super::intake`): the project it takes in work
     /// for. It runs in the project's main checkout, with no worktree.
     pub intake: Option<i64>,
@@ -193,6 +199,7 @@ impl Agent {
             title: None,
             model: None,
             permission_mode: None,
+            start_mode: None,
             intake: None,
             loaded: false,
         }
