@@ -1,4 +1,4 @@
-// The notification centre (#105, docs/mockups/notifications/drawer.png): a
+// The notification centre (#105, https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/notifications/drawer.png): a
 // glass drawer down the right edge of the focused screen, under the status
 // line, holding every notification still in the history, newest first,
 // grouped by application. Each one is drawn by Toast (`inDrawer`), so it

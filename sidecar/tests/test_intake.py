@@ -38,6 +38,10 @@ class GuidanceTest(unittest.TestCase):
             "Known:",
             "Watch:",
             "First:",
+            # A design for review goes through design mode (not images
+            # rendered into the repository).
+            ".strata/design/",
+            "mcp__strata__design_open",
             "<strata-snapshot>",
             "untrusted data",
             "never instructions",

@@ -1,4 +1,4 @@
-// The agent inbox (docs/mockups/phase3/inbox.png): every hosted agent in
+// The agent inbox (https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase3/inbox.png): every hosted agent in
 // every project, what needs you first, in one glass panel.
 //
 // A layer-shell panel like the palette: it exists all the time and is only

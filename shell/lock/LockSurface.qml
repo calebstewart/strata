@@ -1,4 +1,4 @@
-// One screen's lock surface (docs/mockups/phase2/lock.html): left-aligned on
+// One screen's lock surface (https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase2/lock.html): left-aligned on
 // a palette gradient. The clock and date top-left, the password field with
 // its hint line in the middle, and a footer with count pills on the left and
 // battery and network on the right.

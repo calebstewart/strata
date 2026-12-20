@@ -1,5 +1,5 @@
 // A finished agent's changes, in its agent window
-// (docs/mockups/phase3/diff-review.png): what its branch and worktree hold
+// (https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase3/diff-review.png): what its branch and worktree hold
 // against the commit the worktree was made from (agent.diff), files on the
 // left and the selected file's hunks on the right, and what to do with the
 // branch below: merge, rebase, discard or dismiss (Reviews).

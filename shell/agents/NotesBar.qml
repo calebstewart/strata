@@ -1,5 +1,5 @@
 // The unsent design notes of the selected session (#130), above the reply
-// box, which joins it (docs/mockups/phase3/design-mode.png):
+// box, which joins it (https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase3/design-mode.png):
 //
 //   ◧ 2 notes on settings.html                    clear all · Ctrl+Backspace
 //   (1) button.primary "Save changes"  Should be secondary until…          ×

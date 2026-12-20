@@ -1,5 +1,5 @@
 // A permission request or a question, inline in the conversation where it
-// happened (docs/mockups/phase3/agent-window.png).
+// happened (https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase3/agent-window.png).
 //
 // While the request waits (it is in the agentRequests part) it offers the
 // answers: Allow, Always allow (only where strata-core says it can), Deny,

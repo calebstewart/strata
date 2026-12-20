@@ -175,4 +175,4 @@ nix flake check      # packages (with cargo and sidecar tests), home-manager eva
 - [`docs/protocol.md`](docs/protocol.md): the strata-core socket protocol (JSON-RPC methods, state stream), for the UI, the CLI and hooks
 - [`docs/agents.md`](docs/agents.md): agent states, the Claude Code hook mapping, and the adapter interface
 - [`docs/design.html`](docs/design.html): the interactive design review, including clickable UI mockups. Open it in a browser. It is the phase 1 mockup and predates phase 2.
-- [`docs/mockups/phase2/`](docs/mockups/phase2/): the phase 2 design mockups (HTML sources and rendered PNGs)
+- [`docs/mockups/phase2/`](https://github.com/calebstewart/strata/tree/716b2b4/docs/mockups/phase2): the phase 2 design mockups (HTML sources and rendered PNGs)

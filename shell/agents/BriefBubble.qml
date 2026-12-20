@@ -1,5 +1,5 @@
 // The first message of a session started from project intake (#149,
-// docs/mockups/intake/spawned.png): its brief, marked as such, on the right
+// https://github.com/calebstewart/strata/blob/da4d7f5/docs/mockups/intake/spawned.png): its brief, marked as such, on the right
 // like any prompt. A long brief folds to its first line and "… N more
 // lines"; a click unfolds it, and folds it again.
 //

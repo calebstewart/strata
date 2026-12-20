@@ -128,7 +128,7 @@ rec {
     mono = "JetBrains Mono";
   };
 
-  # strata's design tokens (docs/mockups/phase2/design-system.html), in
+  # strata's design tokens (https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase2/design-system.html), in
   # unscaled pixels and milliseconds. mkThemeQml turns them into the Theme
   # singleton; they are here, not only in QML, so anything else drawing
   # strata's surfaces (Hyprland's blur in #34, say) reads the same numbers.

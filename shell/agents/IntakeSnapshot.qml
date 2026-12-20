@@ -1,5 +1,5 @@
 // The project tab while its conversation is blank (#149,
-// docs/mockups/intake/project-tab.png): what the orchestrator is given, in
+// https://github.com/calebstewart/strata/blob/da4d7f5/docs/mockups/intake/project-tab.png): what the orchestrator is given, in
 // two columns, a one-line hint, and the project's default mode (#175).
 //
 //   IN FLIGHT 3                               PARKED IDEAS 2

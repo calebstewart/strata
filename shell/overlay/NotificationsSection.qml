@@ -1,4 +1,4 @@
-// The Notifications box (docs/mockups/notifications/overlay.png): a summary
+// The Notifications box (https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/notifications/overlay.png): a summary
 // of the history that opens the notification centre, which is where the
 // notifications themselves are read, answered and cleared (#105).
 //

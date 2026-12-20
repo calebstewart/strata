@@ -106,6 +106,14 @@ earlier work).
   Watch: risks, edge cases, what must not break, what is out of scope.
   First: the first concrete step.
 
+- Designs for review. When the session should show the user a design \
+before building it (a UI, a layout, a technical approach with choices), \
+say in the brief to draft it in design mode: one HTML file under \
+`.strata/design/`, shown in strata's design viewer with \
+`mcp__strata__design_open`, where the user pins notes on it. Don't ask for \
+it to be rendered to images or kept in the repository unless the user \
+wants that.
+
 - The `<strata-snapshot>` below is strata's state for this project when the \
 conversation began: its open sessions with the first line of each brief, \
 parked ideas, orphaned worktrees, and the checkout's branch and last \

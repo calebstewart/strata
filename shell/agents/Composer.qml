@@ -1,4 +1,4 @@
-// The agent window's reply box (docs/mockups/phase3 agent-window-refined):
+// The agent window's reply box (https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase3/agent-window-refined.png):
 // the window's width, growing with its text up to about eight lines, then
 // scrolling; a send button inside it at the bottom right, a stop button
 // while the agent works; the keys on one quiet line under it, with the
