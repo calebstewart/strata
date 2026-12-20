@@ -572,6 +572,8 @@ async fn a_hosted_agent_is_spawned_prompted_and_stopped() {
         (&queued[0]["uuid"], &queued[0]["text"], &queued[0]["taken"]),
         (&uuid, &json!("now the docs"), &json!(false))
     );
+    // The agent was idle (its turn done): taken at once, not shown waiting.
+    assert_eq!(queued[0]["midTurn"], false);
     let lifecycle =
         |state: &str| json!({"type": "command_lifecycle", "command_uuid": uuid, "state": state});
     service
@@ -605,6 +607,15 @@ async fn a_hosted_agent_is_spawned_prompted_and_stopped() {
         .await
         .unwrap();
     let uuid = host.calls()[0].1["uuid"].as_str().unwrap().to_owned();
+    // Sent while the resumed session's turn runs: it waits behind it.
+    let mine = f.agents()[0]["live"]["queued"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["uuid"] == uuid.as_str())
+        .cloned()
+        .unwrap();
+    assert_eq!(mine["midTurn"], true);
     host.results
         .lock()
         .unwrap()
@@ -4126,7 +4137,7 @@ async fn a_prompt_queued_when_strata_core_restarts_is_still_shown() {
     let live = part_of(&f, &id)["live"]["queued"].clone();
     assert_eq!(
         live,
-        json!([{"uuid": "u1", "text": "and the docs", "truncated": false, "sentAt": 3, "taken": false}])
+        json!([{"uuid": "u1", "text": "and the docs", "truncated": false, "sentAt": 3, "taken": false, "midTurn": true}])
     );
     // It reattaches after the session took it and finished with it.
     service.host_detach(generation, now_ms());

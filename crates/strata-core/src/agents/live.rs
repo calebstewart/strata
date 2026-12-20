@@ -133,6 +133,9 @@ pub struct Queued {
     /// The session took it: into the running turn, or as a turn of its own.
     /// Until then it waits, and can be withdrawn.
     pub taken: bool,
+    /// It was sent while a turn ran, so it waits behind it. One sent to an
+    /// idle agent is taken at once: clients need not show it as waiting.
+    pub mid_turn: bool,
     /// What to give back if it is never sent: the user's whole text (what
     /// the host kept, after a restart of strata-core). Not shown.
     #[serde(skip)]
@@ -339,8 +342,8 @@ impl Live {
     /// A prompt sent with `uuid`: queued until the session reports it done.
     /// `text` is what to show of it, `whole` what to give back if it is
     /// never sent (the user's text; empty for design notes alone, which
-    /// are not given back).
-    pub fn queue(&mut self, uuid: &str, text: &str, whole: &str, now: i64) {
+    /// are not given back), `mid_turn` whether a turn ran when it was sent.
+    pub fn queue(&mut self, uuid: &str, text: &str, whole: &str, mid_turn: bool, now: i64) {
         let (text, truncated) = cut_text(text, MAX_QUEUED_TEXT);
         self.queued.retain(|q| q.uuid != uuid);
         self.queued.push(Queued {
@@ -349,6 +352,7 @@ impl Live {
             truncated,
             sent_at: now,
             taken: false,
+            mid_turn,
             whole: whole.to_owned(),
             whole_truncated: false,
             seen: false,
@@ -408,6 +412,8 @@ impl Live {
                         truncated,
                         sent_at: r.sent_at.filter(|&at| at > 0 && at <= now).unwrap_or(now),
                         taken: false,
+                        // Still waiting when strata-core came back.
+                        mid_turn: true,
                         whole: r.prompt.clone(),
                         whole_truncated: r.truncated,
                         seen: true,
@@ -878,8 +884,8 @@ mod tests {
                 5,
             )
         };
-        live.queue("u1", "first\u{1b}[31m", "first", 1);
-        live.queue("u2", &"y".repeat(MAX_QUEUED_TEXT + 5), "y", 2);
+        live.queue("u1", "first\u{1b}[31m", "first", true, 1);
+        live.queue("u2", &"y".repeat(MAX_QUEUED_TEXT + 5), "y", true, 2);
         assert_eq!(live.queued[0].text, "first");
         assert!(live.queued[1].truncated);
         assert!(say(&mut live, "u1", "queued"));
@@ -894,13 +900,13 @@ mod tests {
         assert!(live.queued.is_empty());
         assert!(!say(&mut live, "u9", "completed"));
         // A new turn keeps them.
-        live.queue("u3", "third", "third", 6);
+        live.queue("u3", "third", "third", true, 6);
         live.begin_turn(7);
         assert_eq!(live.queued.len(), 1);
         assert!(live.unqueue("u3"));
         assert!(!live.unqueue("u3"));
         for i in 0..MAX_QUEUED + 2 {
-            live.queue(&format!("q{i}"), "x", "x", 10);
+            live.queue(&format!("q{i}"), "x", "x", true, 10);
         }
         assert_eq!(live.queued.len(), MAX_QUEUED);
         assert_eq!(live.queued[0].uuid, "q2");
@@ -911,7 +917,7 @@ mod tests {
         // A host older than uuids: no lifecycle comes. Answered, the turn
         // ends, and it is not given back when the session stops.
         let mut live = Live::default();
-        live.queue("u1", "fix the tests", "fix the tests", 1);
+        live.queue("u1", "fix the tests", "fix the tests", true, 1);
         live.sent("u1");
         live.begin_turn(2);
         assert_eq!(live.queued.len(), 1);
@@ -930,10 +936,10 @@ mod tests {
                 4,
             );
         };
-        live.queue("u1", "taken", "taken", 1);
-        live.queue("u2", "waiting", "waiting\nwhole", 2);
-        live.queue("u3", "Design notes (2)", "", 3);
-        live.queue("u4", "on its way", "on its way", 3);
+        live.queue("u1", "taken", "taken", true, 1);
+        live.queue("u2", "waiting", "waiting\nwhole", true, 2);
+        live.queue("u3", "Design notes (2)", "", true, 3);
+        live.queue("u4", "on its way", "on its way", true, 3);
         for uuid in ["u1", "u2", "u3"] {
             live.sent(uuid);
             say(&mut live, uuid, "queued");
@@ -952,7 +958,7 @@ mod tests {
         let unsent = serde_json::to_value(&live).unwrap()["unsent"].clone();
         assert_eq!(
             unsent,
-            json!([{"uuid": "u2", "text": "waiting", "truncated": false, "sentAt": 2, "taken": false}])
+            json!([{"uuid": "u2", "text": "waiting", "truncated": false, "sentAt": 2, "taken": false, "midTurn": true}])
         );
         // A new turn keeps them; taking them back does not.
         live.begin_turn(6);
@@ -994,8 +1000,8 @@ mod tests {
     #[test]
     fn the_host_says_what_is_still_queued() {
         let mut live = Live::default();
-        live.queue("u1", "what I wrote", "", 1);
-        live.queue("u2", "gone meanwhile", "", 2);
+        live.queue("u1", "what I wrote", "", true, 1);
+        live.queue("u2", "gone meanwhile", "", true, 2);
         let reported = [
             HostQueued {
                 uuid: "u1".into(),

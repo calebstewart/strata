@@ -174,9 +174,10 @@ FloatingWindow {
     }
     readonly property bool busy: !!agent && ["running", "needs_permission", "waiting_input"].indexOf(agent.state) >= 0
     // Replies sent that have not reached the conversation yet: the agent's
-    // queued prompts (`live.queued`) not taken yet, less the ones its
-    // conversation (the kept one shown, once it is) has.
-    readonly property var queued: !agent || handedOff || !agent.live ? [] : (agent.live.queued ?? []).filter(q => !q.taken && !(conversation && conversation.agentId === agent.id && conversation.rev >= 0 && conversation.delivered[q.uuid]))
+    // queued prompts (`live.queued`) sent mid-turn and not taken yet (one
+    // sent to an idle agent is taken at once, and would only flash), less
+    // the ones its conversation (the kept one shown, once it is) has.
+    readonly property var queued: !agent || handedOff || !agent.live ? [] : (agent.live.queued ?? []).filter(q => q.midTurn === true && !q.taken && !(conversation && conversation.agentId === agent.id && conversation.rev >= 0 && conversation.delivered[q.uuid]))
     // Replies the selected session ended without taking (`live.unsent`):
     // they go back into its reply box (restoreUnsent). Another tab's wait
     // in strata-core until that tab is shown.

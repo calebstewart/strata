@@ -1043,6 +1043,9 @@ impl AgentService {
                 model: agent.model.clone(),
                 mode: agent.permission_mode.clone(),
             };
+            // Sent while a turn runs, it waits behind it; sent to an idle
+            // agent, it is taken at once and never shown as waiting.
+            let mid_turn = agent.state.is_busy();
             let found = (
                 agent.session.clone(),
                 agent.cwd.clone(),
@@ -1079,11 +1082,13 @@ impl AgentService {
             } else {
                 text.clone()
             };
-            inner
-                .live
-                .entry(id.to_owned())
-                .or_default()
-                .queue(&uuid, &shown, &text, now_ms());
+            inner.live.entry(id.to_owned()).or_default().queue(
+                &uuid,
+                &shown,
+                &text,
+                mid_turn,
+                now_ms(),
+            );
             self.apply_locked(
                 &mut inner,
                 id,
