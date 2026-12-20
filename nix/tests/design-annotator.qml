@@ -421,5 +421,30 @@ Item {
             compare(page.unplaced, ["changed"]);
             page.notes = [];
         }
+
+        function test_6_select_change_relocates() {
+            page.notes = [];
+            page.exploring = false;
+            show("joined.html");
+            const n = picks.count;
+            dragAcross("[data-t=rule]", "Alert", "[data-t=notify]", "Notify");
+            tryVerify(() => picks.count === n + 1, 3000, "picked");
+            compare(lastPick().quote, "Alert rule When A deploy fails Notify");
+            page.notes = [Object.assign(page.noteInput(lastPick(), "across the select"), {
+                    id: "s",
+                    n: 1
+                })];
+            tryVerify(() => page.placement.s, 3000, "placed");
+
+            // Another option shown, with no node changed: by a user's
+            // change, the note no longer reads as it did; by the page
+            // putting it back (and telling us), it does again.
+            const choose = (index, type) => js("(() => { const s = document.querySelector('select'); s.selectedIndex = " + index + "; s.dispatchEvent(new Event('" + type + "', { bubbles: true })); })()");
+            choose(2, "change");
+            tryVerify(() => page.unplaced.indexOf("s") >= 0, 3000, "unplaced when another option is shown");
+            choose(0, "input");
+            tryVerify(() => page.placement.s && page.unplaced.indexOf("s") < 0, 3000, "placed again");
+            page.notes = [];
+        }
     }
 }
