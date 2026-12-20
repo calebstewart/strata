@@ -15,11 +15,54 @@ from claude_agent_sdk import (
     ToolUseBlock,
     UserMessage,
 )
+from claude_agent_sdk._internal.message_parser import parse_message
 
 from strata_sidecar.wire import MAX_MESSAGE, MAX_STRING, fit, to_wire
 
 
 class WireTest(unittest.TestCase):
+    def test_task_messages_keep_their_fields_and_raw_data(self) -> None:
+        # The status strip's tasks (#86): strata-core reads the typed fields
+        # and, for what the SDK does not type (`subagent_type`), `data`.
+        raw = {
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "a1",
+            "description": "Find the toasts",
+            "uuid": "u",
+            "session_id": "s",
+            "task_type": "local_agent",
+            "subagent_type": "Explore",
+        }
+        message = to_wire(parse_message(raw))
+        self.assertEqual(message["type"], "system")
+        self.assertEqual(message["subtype"], "task_started")
+        self.assertEqual(message["task_id"], "a1")
+        self.assertEqual(message["task_type"], "local_agent")
+        self.assertEqual(message["data"]["subagent_type"], "Explore")
+        progress = to_wire(
+            parse_message(
+                {
+                    "type": "system",
+                    "subtype": "task_progress",
+                    "task_id": "a1",
+                    "description": "Find the toasts",
+                    "usage": {"total_tokens": 10, "tool_uses": 6, "duration_ms": 1},
+                    "last_tool_name": "Grep",
+                    "uuid": "u",
+                    "session_id": "s",
+                }
+            )
+        )
+        self.assertEqual(progress["usage"]["tool_uses"], 6)
+        self.assertEqual(progress["last_tool_name"], "Grep")
+        updated = to_wire(
+            parse_message(
+                {"type": "system", "subtype": "task_updated", "task_id": "b1", "patch": {"status": "killed"}}
+            )
+        )
+        self.assertEqual((updated["subtype"], updated["status"]), ("task_updated", "killed"))
+
     def test_messages_and_blocks_are_tagged(self) -> None:
         self.assertEqual(
             to_wire(SystemMessage(subtype="init", data={"session_id": "s", "cwd": "/x"})),

@@ -1,0 +1,384 @@
+// The status strip under an agent window's header (#86, the refined
+// mockup's note 2): what the session is doing, and one line per sub-agent
+// and background task under it.
+//
+//   ◜ Working  Bash: cargo test -p strata-core   turn 1m 42s · 18.4k tokens · $0.21  [Stop turn · Esc]
+//   ◜ sub-agent · Explore   Find where toasts handle Deny clicks          0:38 · 6 tools
+//   ● sub-agent · Plan      Outline the test                              done 0:52
+//
+// It reads the agent's `live` field (docs/protocol.md): the tool it runs,
+// the turn's start and end, tokens and estimated cost, and its tasks. A
+// task that ended stays until the next turn begins. More than MAX_LINES
+// tasks collapse to a count, which a click opens.
+//
+// Everything here the agent wrote comes cleaned from strata-core, and is
+// shown as plain text on one line.
+import QtQuick
+import ".."
+
+Column {
+    id: strip
+
+    // The selected session (an element of the agents part).
+    property var agent: null
+    // Stop turn · Esc was clicked.
+    signal stop
+
+    // Task lines shown before they collapse to a count.
+    readonly property int maxLines: 4
+    property bool expanded: false
+
+    readonly property var live: agent && agent.live ? agent.live : null
+    readonly property var tasks: live ? (live.tasks ?? []) : []
+    readonly property int runningTasks: tasks.filter(t => t.status === "running").length
+    readonly property bool handedOff: !!agent && !agent.hosted
+    readonly property bool working: !!agent && !handedOff && agent.state === "running"
+    readonly property bool waiting: !!agent && !handedOff && (agent.state === "needs_permission" || agent.state === "waiting_input")
+    readonly property bool busy: working || waiting
+
+    // The clock the elapsed times count from, ticking while anything runs.
+    property real now: Date.now()
+
+    Timer {
+        interval: 1000
+        repeat: true
+        running: strip.visible && (strip.busy || strip.runningTasks > 0)
+        triggeredOnStart: true
+        onTriggered: strip.now = Date.now()
+    }
+
+    onAgentChanged: {
+        now = Date.now();
+    }
+
+    // ---- Formatting ----
+
+    function stateLabel() {
+        if (!agent)
+            return "";
+        if (handedOff)
+            return "Handed off";
+        return ({
+                running: "Working",
+                needs_permission: "Waiting on you",
+                waiting_input: "Waiting on you",
+                done: agent.awaitingReview === true ? "Done · review" : "Done",
+                failed: "Failed",
+                idle: "Idle"
+            })[agent.state] ?? agent.state;
+    }
+
+    function stateColor() {
+        if (!agent || handedOff)
+            return Theme.text3;
+        if (working)
+            return Theme.accent;
+        if (waiting)
+            return Theme.attention;
+        return ({
+                done: Theme.ok,
+                failed: Theme.error
+            })[agent.state] ?? Theme.text3;
+    }
+
+    // What follows the state: the tool while working, else what the agent
+    // last said (a question, a result, an error).
+    function detail() {
+        if (!agent)
+            return "";
+        if (handedOff)
+            return "continues in a terminal";
+        if (working)
+            return live && live.tool ? live.tool : "";
+        return agent.detail ?? "";
+    }
+
+    // 1m 42s, 12s, 1h 3m.
+    function longDuration(ms) {
+        const s = Math.max(0, Math.floor(ms / 1000));
+        if (s < 60)
+            return s + "s";
+        if (s < 3600)
+            return Math.floor(s / 60) + "m " + (s % 60) + "s";
+        return Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m";
+    }
+
+    // 0:38, 12:05, 1:02:09.
+    function clock(ms) {
+        const s = Math.max(0, Math.floor(ms / 1000));
+        const pad = n => (n < 10 ? "0" : "") + n;
+        if (s < 3600)
+            return Math.floor(s / 60) + ":" + pad(s % 60);
+        return Math.floor(s / 3600) + ":" + pad(Math.floor((s % 3600) / 60)) + ":" + pad(s % 60);
+    }
+
+    function tokens(n) {
+        if (n < 1000)
+            return n + " tokens";
+        if (n < 1000000)
+            return (n / 1000).toFixed(n < 100000 ? 1 : 0) + "k tokens";
+        return (n / 1000000).toFixed(1) + "M tokens";
+    }
+
+    function cost(usd) {
+        if (!(usd > 0))
+            return "";
+        return usd < 0.01 ? "<$0.01" : "$" + usd.toFixed(2);
+    }
+
+    // turn 1m 42s · 18.4k tokens · $0.21
+    function stats() {
+        if (!live || typeof live.turnStartedAt !== "number")
+            return "";
+        const end = typeof live.turnEndedAt === "number" ? live.turnEndedAt : now;
+        const parts = ["turn " + longDuration(end - live.turnStartedAt)];
+        if (live.tokens > 0)
+            parts.push(tokens(live.tokens));
+        const c = cost(live.costUsd);
+        if (c !== "")
+            parts.push(c);
+        return parts.join(" · ");
+    }
+
+    function taskKind(t) {
+        const kind = t.kind === "agent" ? "sub-agent" : "background";
+        return t.type ? kind + " · " + t.type : kind;
+    }
+
+    function taskStats(t) {
+        const end = typeof t.endedAt === "number" ? t.endedAt : now;
+        let text = clock(end - t.startedAt);
+        if (typeof t.tools === "number" && t.tools > 0)
+            text += " · " + t.tools + (t.tools === 1 ? " tool" : " tools");
+        if (t.status === "done")
+            return "done " + text;
+        if (t.status === "failed")
+            return "failed " + text;
+        if (t.status === "stopped")
+            return "stopped " + text;
+        return text;
+    }
+
+    function taskColor(t) {
+        return ({
+                done: Theme.ok,
+                failed: Theme.error,
+                stopped: Theme.text3
+            })[t.status] ?? (t.kind === "agent" ? Theme.accent : Theme.notify);
+    }
+
+    // ---- The strip ----
+
+    Rectangle {
+        width: strip.width
+        height: Theme.controlHeight
+        color: strip.busy ? Qt.alpha(strip.stateColor(), 0.08) : "transparent"
+
+        Row {
+            id: lead
+
+            anchors.left: parent.left
+            anchors.leftMargin: Theme.spaceL + Theme.spaceXs
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Theme.spaceS
+
+            Item {
+                anchors.verticalCenter: parent.verticalCenter
+                width: spin.implicitWidth
+                height: spin.implicitHeight
+
+                Spinner {
+                    id: spin
+
+                    anchors.centerIn: parent
+                    visible: strip.working
+                    color: strip.stateColor()
+                }
+
+                Rectangle {
+                    visible: !strip.working
+                    anchors.centerIn: parent
+                    width: Theme.dotSize
+                    height: Theme.dotSize
+                    radius: Theme.radiusPill
+                    color: strip.stateColor()
+                }
+            }
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: strip.stateLabel()
+                color: strip.stateColor()
+                font: Theme.withFont(Theme.label, { weight: Font.DemiBold })
+            }
+        }
+
+        Text {
+            anchors.left: lead.right
+            anchors.leftMargin: Theme.spaceM
+            anchors.right: right.left
+            anchors.rightMargin: Theme.spaceM
+            anchors.verticalCenter: parent.verticalCenter
+            elide: Text.ElideRight
+            maximumLineCount: 1
+            textFormat: Text.PlainText
+            text: strip.detail()
+            color: Theme.text2
+            font: Theme.hint
+        }
+
+        Row {
+            id: right
+
+            anchors.right: parent.right
+            anchors.rightMargin: Theme.spaceL + Theme.spaceXs
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Theme.spaceM
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: strip.stats()
+                color: Theme.text3
+                font: Theme.hint
+            }
+
+            ChatButton {
+                visible: strip.busy
+                anchors.verticalCenter: parent.verticalCenter
+                label: "Stop turn · Esc"
+                onClicked: strip.stop()
+            }
+        }
+
+        Rectangle {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: Theme.hairline
+            color: Theme.surfaceHigh
+        }
+    }
+
+    // ---- One line per task, or a count ----
+
+    Column {
+        visible: strip.tasks.length > 0
+        width: strip.width
+        topPadding: Theme.spaceXs
+        bottomPadding: Theme.spaceXs
+
+        // More than maxLines: a count, which opens the list.
+        Item {
+            visible: strip.tasks.length > strip.maxLines
+            width: parent.width
+            height: Theme.rowHeight * 0.7
+
+            Text {
+                anchors.left: parent.left
+                anchors.leftMargin: Theme.spaceL + Theme.spaceXs
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: (strip.expanded ? "▾ " : "▸ ") + strip.tasks.length + " sub-agents and tasks · " + strip.runningTasks + " running"
+                color: countArea.containsMouse ? Theme.foreground : Theme.text3
+                font: Theme.hint
+            }
+
+            MouseArea {
+                id: countArea
+
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: strip.expanded = !strip.expanded
+            }
+        }
+
+        Repeater {
+            model: strip.tasks.length <= strip.maxLines || strip.expanded ? strip.tasks : []
+
+            Item {
+                id: line
+
+                required property var modelData
+
+                width: strip.width
+                height: Theme.rowHeight * 0.7
+
+                Item {
+                    id: mark
+
+                    anchors.left: parent.left
+                    anchors.leftMargin: Theme.spaceL + Theme.spaceXs
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: taskSpin.implicitWidth
+                    height: taskSpin.implicitHeight
+
+                    Spinner {
+                        id: taskSpin
+
+                        anchors.centerIn: parent
+                        visible: line.modelData.status === "running"
+                        color: strip.taskColor(line.modelData)
+                    }
+
+                    Rectangle {
+                        visible: line.modelData.status !== "running"
+                        anchors.centerIn: parent
+                        width: Theme.dotSize
+                        height: Theme.dotSize
+                        radius: Theme.radiusPill
+                        color: strip.taskColor(line.modelData)
+                    }
+                }
+
+                Text {
+                    id: kind
+
+                    anchors.left: mark.right
+                    anchors.leftMargin: Theme.spaceM
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(implicitWidth, strip.width * 0.25)
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: strip.taskKind(line.modelData)
+                    color: Theme.text3
+                    font: Theme.hint
+                }
+
+                Text {
+                    anchors.left: parent.left
+                    anchors.leftMargin: Math.max(kind.x + kind.width + Theme.spaceL, strip.width * 0.2)
+                    anchors.right: taskStats.left
+                    anchors.rightMargin: Theme.spaceM
+                    anchors.verticalCenter: parent.verticalCenter
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    textFormat: Text.PlainText
+                    text: line.modelData.description || line.modelData.lastTool || ""
+                    color: line.modelData.status === "running" ? Theme.text2 : Theme.text3
+                    font: Theme.hint
+                }
+
+                Text {
+                    id: taskStats
+
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.spaceL + Theme.spaceXs
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: strip.taskStats(line.modelData)
+                    color: Theme.text3
+                    font: Theme.hint
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        visible: strip.tasks.length > 0
+        width: strip.width
+        height: Theme.hairline
+        color: Theme.surfaceHigh
+    }
+}

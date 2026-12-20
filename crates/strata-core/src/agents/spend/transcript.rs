@@ -31,13 +31,6 @@ pub struct Entry {
     pub usage: Usage,
 }
 
-fn u64_at(value: &Value, path: &[&str]) -> u64 {
-    path.iter()
-        .try_fold(value, |v, k| v.get(k))
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-}
-
 /// Reads one line. `None` for anything that is not an API response with
 /// usage.
 pub fn parse_line(line: &str, now: i64) -> Option<Entry> {
@@ -65,18 +58,7 @@ pub fn parse_line(line: &str, now: i64) -> Option<Entry> {
         .and_then(Value::as_str)
         .and_then(parse_timestamp)
         .unwrap_or(now);
-    let cache_write = u64_at(usage, &["cache_creation_input_tokens"]);
-    let usage = Usage {
-        input: u64_at(usage, &["input_tokens"]),
-        output: u64_at(usage, &["output_tokens"]),
-        cache_read: u64_at(usage, &["cache_read_input_tokens"]),
-        cache_write,
-        // Without the split, every write is priced as a 5-minute one.
-        cache_write_1h: u64_at(usage, &["cache_creation", "ephemeral_1h_input_tokens"]),
-        web_searches: u64_at(usage, &["server_tool_use", "web_search_requests"]),
-        fast: usage.get("speed").and_then(Value::as_str) == Some("fast"),
-        us_only: usage.get("inference_geo").and_then(Value::as_str) == Some("us"),
-    };
+    let usage = Usage::from_json(usage);
     Some(Entry {
         key,
         at,

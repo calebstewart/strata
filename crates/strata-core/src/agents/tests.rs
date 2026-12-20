@@ -3171,3 +3171,99 @@ async fn a_suggestion_lasts_for_the_turn_it_follows() {
     assert_eq!(f.agents()[0]["state"], "done");
     assert_eq!(f.agents()[0]["suggestion"], Value::Null);
 }
+
+#[tokio::test]
+async fn the_live_status_follows_the_turn_and_its_tasks() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (_host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let spawned = service
+        .spawn(repo, Some("work".into()), None)
+        .await
+        .unwrap();
+    let live = || f.agents()[0]["live"].clone();
+    let started = live()["turnStartedAt"].as_i64().unwrap();
+    assert_eq!(live()["turnEndedAt"], Value::Null);
+    let turn = sdk_turn();
+    let send = |m: &Value, at: i64| service.host_message(&spawned.session, m, at).unwrap();
+
+    // The tool runs until its result comes.
+    for m in &turn[..3] {
+        send(m, started + 1);
+    }
+    assert_eq!(live()["tool"], "Bash: cargo test");
+    assert_eq!(live()["tokens"], 9);
+    assert!(live()["costUsd"].as_f64().unwrap() > 0.0);
+    send(
+        &json!({"type": "system", "subtype": "task_started", "task_id": "a1",
+            "description": "Find\u{202e} the toasts", "uuid": "u", "session_id": "s",
+            "task_type": "local_agent", "data": {"subagent_type": "Explore"}}),
+        started + 2,
+    );
+    send(
+        &json!({"type": "system", "subtype": "task_started", "task_id": "b1",
+            "description": "nix build", "uuid": "u", "session_id": "s", "task_type": "local_bash"}),
+        started + 2,
+    );
+    send(
+        &json!({"type": "system", "subtype": "task_notification", "task_id": "a1", "status": "completed",
+            "output_file": "", "summary": "", "uuid": "u", "session_id": "s",
+            "usage": {"total_tokens": 1, "tool_uses": 6, "duration_ms": 1}}),
+        started + 3,
+    );
+    let tasks = live()["tasks"].clone();
+    assert_eq!(
+        tasks[0],
+        json!({"id": "a1", "kind": "agent", "type": "Explore", "description": "Find the toasts",
+            "status": "done", "startedAt": started + 2, "endedAt": started + 3, "tools": 6, "lastTool": null})
+    );
+    assert_eq!(
+        (&tasks[1]["kind"], &tasks[1]["type"], &tasks[1]["status"]),
+        (&json!("background"), &json!("Bash"), &json!("running"))
+    );
+    send(&turn[3], started + 4);
+    assert_eq!(live()["tool"], Value::Null);
+
+    // The turn ends with the result; the tasks stay until the next one.
+    for m in &turn[4..] {
+        send(m, started + 5);
+    }
+    assert_eq!(live()["turnEndedAt"], started + 5);
+    assert_eq!(live()["tasks"].as_array().unwrap().len(), 2);
+    send(&turn[2], started + 6);
+    assert_eq!(live()["turnStartedAt"], started + 6);
+    assert_eq!(live()["turnEndedAt"], Value::Null);
+    assert_eq!(live()["tokens"], 0);
+    let ids: Vec<Value> = live()["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].clone())
+        .collect();
+    assert_eq!(ids, [json!("b1")]);
+
+    // Stopping the session ends the turn and what still ran in it.
+    service.stop(&spawned.agent).await.unwrap();
+    assert!(live()["turnEndedAt"].is_i64());
+    assert_eq!(live()["tool"], Value::Null);
+    assert_eq!(live()["tasks"][0]["status"], "stopped");
+
+    // Agents in terminals have none.
+    service
+        .ingest(
+            "claude-code",
+            &hook("UserPromptSubmit", json!({"prompt": "hi"})),
+            None,
+            1,
+        )
+        .unwrap();
+    let agents = f.agents();
+    let terminal = agents
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["hosted"] == false)
+        .unwrap();
+    assert_eq!(terminal["live"], Value::Null);
+}

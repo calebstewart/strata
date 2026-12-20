@@ -46,14 +46,33 @@ fn is_invisible(c: char) -> bool {
 /// invisible formatting characters, cut to [`MAX_TITLE_CHARS`]. `None` if
 /// nothing is left.
 pub fn clean(raw: &str) -> Option<String> {
+    let mut out: String = clean_line(raw, usize::MAX)?
+        .chars()
+        .take(MAX_TITLE_CHARS)
+        .collect();
+    out.truncate(out.trim_end().len());
+    (!out.is_empty()).then_some(out)
+}
+
+/// `raw` as one line of plain text, cleaned as a title is, and cut to
+/// `max` characters with `…` when longer. `None` if nothing is left. For
+/// other short labels the agent writes (`live`).
+pub fn clean_line(raw: &str, max: usize) -> Option<String> {
     let text: String = super::messages::text::clean(raw)
         .chars()
         .filter(|&c| !is_invisible(c))
         .collect();
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out: String = line.chars().take(MAX_TITLE_CHARS).collect();
+    if line.is_empty() {
+        return None;
+    }
+    if line.chars().count() <= max {
+        return Some(line);
+    }
+    let mut out: String = line.chars().take(max).collect();
     out.truncate(out.trim_end().len());
-    (!out.is_empty()).then_some(out)
+    out.push('…');
+    Some(out)
 }
 
 /// Where Claude Code's session got a title strata sent it.

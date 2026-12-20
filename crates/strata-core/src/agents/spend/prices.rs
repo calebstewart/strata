@@ -145,6 +145,31 @@ pub struct Usage {
     pub us_only: bool,
 }
 
+impl Usage {
+    /// An API response's `usage` object, as transcripts and the Agent SDK's
+    /// assistant messages carry it. Missing counts are zero.
+    pub fn from_json(usage: &serde_json::Value) -> Self {
+        use serde_json::Value;
+        let at = |path: &[&str]| {
+            path.iter()
+                .try_fold(usage, |v, k| v.get(k))
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+        };
+        Usage {
+            input: at(&["input_tokens"]),
+            output: at(&["output_tokens"]),
+            cache_read: at(&["cache_read_input_tokens"]),
+            cache_write: at(&["cache_creation_input_tokens"]),
+            // Without the split, every write is priced as a 5-minute one.
+            cache_write_1h: at(&["cache_creation", "ephemeral_1h_input_tokens"]),
+            web_searches: at(&["server_tool_use", "web_search_requests"]),
+            fast: usage.get("speed").and_then(Value::as_str) == Some("fast"),
+            us_only: usage.get("inference_geo").and_then(Value::as_str) == Some("us"),
+        }
+    }
+}
+
 /// What `usage` cost on `price`'s model, in US dollars.
 pub fn cost(price: &ModelPrice, usage: &Usage) -> f64 {
     let prompt = usage.input + usage.cache_read + usage.cache_write;
