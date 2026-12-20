@@ -36,6 +36,7 @@ Rectangle {
         property string backlightName: "intel_backlight"
         property int brightnessPercent: 40
         property var sinks: twoSinks
+        property var bluetooth: bt
 
         // What the tiles asked for, in order.
         property var calls: []
@@ -71,6 +72,40 @@ Rectangle {
         { name: "Home-5G", signal: 0.7, saved: true, connected: true, secure: true, connecting: false, error: "" },
         { name: "Café Lumen", signal: 0.8, saved: true, connected: false, secure: false, connecting: false, error: "" }
     ]
+
+    // BluetoothInfo, as the tiles see it.
+    QtObject {
+        id: bt
+
+        property bool present: false
+        property bool enabled: true
+        property string pending: ""
+        property var devices: []
+        property var calls: []
+
+        function setEnabled(on) {
+            calls.push(["enabled", on]);
+        }
+        function toggleDevice(address) {
+            calls.push(["toggle", address]);
+        }
+    }
+
+    // Paired devices, in no order: two connected, one with its battery.
+    readonly property var pairedDevices: [
+        { address: "AA:01", name: "Kitchen speaker", icon: "audio-card", connected: false, state: "disconnected", battery: -1, pending: "", error: "" },
+        { address: "AA:02", name: "WH-1000XM4", icon: "audio-headset", connected: true, state: "connected", battery: 80, pending: "", error: "" },
+        { address: "AA:03", name: "Pixel Buds Pro", icon: "audio-headphones", connected: false, state: "disconnected", battery: -1, pending: "", error: "" },
+        { address: "AA:04", name: "MX Master 3", icon: "input-mouse", connected: true, state: "connected", battery: -1, pending: "", error: "" }
+    ]
+
+    // Plain requests, with no BlueZ behind them.
+    BluetoothRequests {
+        id: requests
+
+        powerTimeout: 300
+        deviceTimeout: 300
+    }
 
     readonly property var twoSinks: [
         { id: 41, name: "Speakers", kind: "built-in", bluetooth: false, isDefault: true },
@@ -178,7 +213,11 @@ Rectangle {
     }
 
     function spendTile() {
-        return tiles()[1];
+        return tiles().find(t => t.eyebrow === "Spend · week");
+    }
+
+    function bluetoothTile() {
+        return tiles().find(t => t.eyebrow === "Bluetooth");
     }
 
     TestCase {
@@ -203,8 +242,15 @@ Rectangle {
             sys.volumePercent = 62;
             sys.sinks = twoSinks;
             sys.calls = [];
+            bt.present = false;
+            bt.enabled = true;
+            bt.pending = "";
+            bt.devices = pairedDevices;
+            bt.calls = [];
             host.calls = [];
             block.closeList();
+            // The lists a test left open close on the next polish.
+            tryCompare(block, "height", Theme.sliderHeight + Theme.spaceS + Theme.tileHeight);
             panel.activations = [];
             mouseMove(block, block.width / 2, block.height + 50);
             block.spend = null;
@@ -221,6 +267,21 @@ Rectangle {
 
         function knobOf(v) {
             return find(v, Rectangle, []).find(r => r.objectName === "knob");
+        }
+
+        // An adapter appears, and the row makes room for its tile on the
+        // next polish.
+        function showBluetooth() {
+            bt.present = true;
+            tryVerify(() => bluetoothTile().x > network().x + network().width && spendTile().x > bluetoothTile().x + bluetoothTile().width);
+        }
+
+        // The open list, once the column has laid it out below the rows.
+        function openedList() {
+            const list = find(block, ListPanel, [])[0];
+            const closedHeight = Theme.sliderHeight + Theme.spaceS + Theme.tileHeight;
+            tryVerify(() => list.visible && list.height > Theme.rowHeight && list.y > closedHeight && block.height === closedHeight + Theme.spaceS + list.height);
+            return list;
         }
 
         function rowsOf(list) {
@@ -670,14 +731,6 @@ Rectangle {
             verify(!row("NETGEAR-71").hovered);
         }
 
-        // The open list, once the column has laid it out below the rows.
-        function openedList() {
-            const list = find(block, ListPanel, [])[0];
-            const closedHeight = Theme.sliderHeight + Theme.spaceS + Theme.tileHeight;
-            tryVerify(() => list.visible && list.height > Theme.rowHeight && list.y > closedHeight && block.height === closedHeight + Theme.spaceS + list.height);
-            return list;
-        }
-
         // A row by its name, once the grid has placed it (a changed list's
         // rows are new); the old rows are out of the grid, waiting to be
         // deleted.
@@ -808,15 +861,326 @@ Rectangle {
             glyph.name = "wifi";
         }
 
-        function test_a_glyph_draws() {
-            tryVerify(() => {
-                const img = grabImage(canvasHost);
-                for (let x = 0; x < img.width; x++)
-                    for (let y = 0; y < img.height; y++)
-                        if (img.red(x, y) > 128)
-                            return true;
-                return false;
+        function test_no_adapter_no_bluetooth_tile() {
+            verify(!bluetoothTile().visible);
+            compare(network().width, (block.width - Theme.spaceS) / 2);
+            // An adapter appears: three tiles share the row.
+            showBluetooth();
+            verify(bluetoothTile().visible);
+            const third = (block.width - 2 * Theme.spaceS) / 3;
+            compare(network().width, third);
+            compare(bluetoothTile().width, third);
+            compare(spendTile().width, third);
+            // Between the network and spend.
+            verify(network().x < bluetoothTile().x && bluetoothTile().x < spendTile().x);
+            bt.present = false;
+            verify(!bluetoothTile().visible);
+            compare(spendTile().width, (block.width - Theme.spaceS) / 2);
+        }
+
+        function test_bluetooth_connected_devices() {
+            showBluetooth();
+            const t = bluetoothTile();
+            // The first connected device by name, then "+N".
+            compare(texts(t, []), ["Bluetooth", "MX Master 3", "+1 device"]);
+            verify(t.connected);
+            compare(t.iconKind, "on");
+            compare(t.glyph, "bt");
+            verify(t.chevron);
+            verify(t.clickable);
+            // Its battery, when it reports one.
+            const only = pairedDevices.filter(d => d.address !== "AA:04");
+            bt.devices = only;
+            compare(texts(t, []), ["Bluetooth", "WH-1000XM4", "80%"]);
+            bt.devices = only.map(d => Object.assign({}, d, { connected: true, state: "connected" }));
+            compare(texts(t, []), ["Bluetooth", "Kitchen speaker", "+2 devices"]);
+            bt.devices = pairedDevices.map(d => d.address === "AA:04" ? Object.assign({}, d, { battery: 55 }) : d);
+            compare(texts(t, []), ["Bluetooth", "MX Master 3", "+1 device · 55%"]);
+        }
+
+        function test_bluetooth_on_with_nothing_connected() {
+            showBluetooth();
+            bt.devices = pairedDevices.map(d => Object.assign({}, d, { connected: false, state: "disconnected" }));
+            const t = bluetoothTile();
+            compare(texts(t, []), ["Bluetooth", "On", "no devices connected"]);
+            compare(t.valueColor, Theme.text2);
+            verify(!t.connected);
+            compare(t.iconKind, "on");
+            verify(t.chevron);
+        }
+
+        function test_bluetooth_off_has_no_list() {
+            showBluetooth();
+            bt.enabled = false;
+            const t = bluetoothTile();
+            compare(texts(t, []), ["Bluetooth", "Off", "4 paired"]);
+            compare(t.iconKind, "off");
+            compare(t.glyph, "bt-off");
+            compare(t.valueColor, Theme.text3);
+            verify(!t.connected);
+            verify(!t.chevron);
+            mouseClick(t, t.width / 2, t.height / 2);
+            compare(block.openList, "");
+            compare(host.calls, []);
+        }
+
+        function test_bluetooth_turning_on_and_off() {
+            showBluetooth();
+            bt.enabled = false;
+            bt.pending = "on";
+            const t = bluetoothTile();
+            compare(texts(t, []), ["Bluetooth", "Turning on…"]);
+            compare(t.iconKind, "on");
+            compare(t.glyph, "bt");
+            compare(t.valueColor, Theme.text2);
+            verify(!t.chevron);
+            // The button waits for BlueZ.
+            mouseClick(find(t, TileIcon, [])[0]);
+            compare(bt.calls, []);
+            bt.enabled = true;
+            bt.pending = "off";
+            compare(texts(t, []), ["Bluetooth", "Turning off…"]);
+            compare(t.iconKind, "off");
+            compare(t.glyph, "bt-off");
+            verify(!t.connected);
+            verify(!t.chevron);
+        }
+
+        function test_the_bluetooth_button_toggles_the_adapter() {
+            showBluetooth();
+            const t = bluetoothTile();
+            mouseClick(find(t, TileIcon, [])[0]);
+            compare(bt.calls, [["enabled", false]]);
+            // The button is its own target: no list.
+            compare(block.openList, "");
+            compare(host.calls, ["pressed", "released", "interact"]);
+            bt.enabled = false;
+            mouseClick(find(t, TileIcon, [])[0]);
+            compare(bt.calls[1], ["enabled", true]);
+        }
+
+        function test_the_bluetooth_list() {
+            showBluetooth();
+            const t = bluetoothTile();
+            mouseClick(t, t.width / 2, t.height - 4);
+            compare(block.openList, "bluetooth");
+            verify(t.open);
+            compare(host.calls, ["pressed", "released", "pin"]);
+            const list = openedList();
+            // Connected first, then by name.
+            compare(rowsOf(list), ["MX Master 3", "WH-1000XM4", "Kitchen speaker", "Pixel Buds Pro"]);
+            compare(list.title, "Bluetooth · 4 paired");
+            compare(list.rows.map(r => r.glyph), ["mouse", "headphones", "bt", "headphones"]);
+            compare(list.rows.map(r => r.meta), ["connected", "80% · connected", "paired", "paired"]);
+            compare(list.rows.map(r => r.current), [true, true, false, false]);
+            const row = name => find(list, Text, []).find(x => x.text === name).parent;
+            mouseMove(row("Pixel Buds Pro"), 10, 10);
+            tryCompare(row("Pixel Buds Pro"), "meta", "paired · connect");
+            mouseMove(row("WH-1000XM4"), 10, 10);
+            tryCompare(row("WH-1000XM4"), "meta", "80% · connected · disconnect");
+            // A row connects or disconnects its device.
+            mouseClick(row("Pixel Buds Pro"));
+            mouseClick(row("WH-1000XM4"));
+            compare(bt.calls, [["toggle", "AA:03"], ["toggle", "AA:02"]]);
+            // The tile closes it again; nothing unpins.
+            host.calls = [];
+            mouseClick(t, t.width / 2, t.height - 4);
+            compare(block.openList, "");
+            verify(!list.visible);
+            verify(!host.calls.includes("pin"));
+        }
+
+        function test_bluetooth_rows_pending_and_failed() {
+            showBluetooth();
+            bt.devices = pairedDevices.map(d => {
+                switch (d.address) {
+                case "AA:01":
+                    return Object.assign({}, d, { error: "couldn't connect" });
+                case "AA:03":
+                    return Object.assign({}, d, { pending: "connect", state: "connecting" });
+                case "AA:04":
+                    // Going by itself, not asked.
+                    return Object.assign({}, d, { state: "disconnecting" });
+                default:
+                    return d;
+                }
             });
+            block.toggleList("bluetooth");
+            const list = openedList();
+            const rows = {};
+            for (const r of list.rows)
+                rows[r.name] = r;
+            compare(rows["Pixel Buds Pro"].meta, "connecting…");
+            verify(rows["Pixel Buds Pro"].pending);
+            compare(rows["MX Master 3"].meta, "disconnecting…");
+            verify(rows["MX Master 3"].pending);
+            compare(rows["Kitchen speaker"].error, "couldn't connect");
+            verify(!rows["Kitchen speaker"].pending);
+            // Pending rows take no click; a failed one can try again.
+            const row = name => find(list, Text, []).find(x => x.text === name).parent;
+            for (const n of ["Pixel Buds Pro", "MX Master 3", "Kitchen speaker"])
+                mouseClick(row(n));
+            compare(bt.calls, [["toggle", "AA:01"]]);
+            verify(find(row("Kitchen speaker"), Text, []).some(x => x.text === "couldn't connect" && x.color === Theme.error));
+        }
+
+        function test_the_bluetooth_list_closes_with_the_adapter() {
+            showBluetooth();
+            const list = () => find(block, ListPanel, [])[0];
+            block.toggleList("bluetooth");
+            bt.pending = "off";
+            compare(block.openList, "");
+            bt.pending = "";
+            block.toggleList("bluetooth");
+            bt.enabled = false;
+            compare(block.openList, "");
+            bt.enabled = true;
+            block.toggleList("bluetooth");
+            verify(list().visible);
+            // The adapter goes away: no list, no tile.
+            bt.present = false;
+            compare(block.openList, "");
+            verify(!list().visible);
+            verify(!bluetoothTile().visible);
+            // Another list stays open through Bluetooth changes.
+            showBluetooth();
+            block.toggleList("output");
+            bt.enabled = false;
+            compare(block.openList, "output");
+        }
+
+        function test_the_wheel_does_nothing_on_bluetooth() {
+            showBluetooth();
+            const t = bluetoothTile();
+            mouseWheel(t, t.width / 2, t.height / 2, 0, 120);
+            mouseWheel(t, t.width / 2, t.height / 2, 0, -120);
+            compare(bt.calls, []);
+            compare(sys.calls, []);
+            compare(block.openList, "");
+        }
+
+        function test_a_glyph_draws() {
+            for (const name of ["wifi", "bt", "bt-off", "mouse"]) {
+                glyph.name = name;
+                tryVerify(() => {
+                    const img = grabImage(canvasHost);
+                    for (let x = 0; x < img.width; x++)
+                        for (let y = 0; y < img.height; y++)
+                            if (img.red(x, y) > 128)
+                                return true;
+                    return false;
+                }, 5000, name);
+            }
+        }
+    }
+
+    TestCase {
+        name: "BluetoothRequests"
+
+        function init() {
+            requests.target = "";
+            requests.byAddress = {};
+            requests.power = "off";
+            requests.devices = [];
+        }
+
+        function device(state) {
+            return { address: "AA:01", connected: state === "connected" || state === "disconnecting", state: state };
+        }
+
+        function test_a_toggle_is_pending_until_bluez_answers() {
+            verify(requests.requestPower(true));
+            compare(requests.pending, "on");
+            // Asked again while it turns: nothing.
+            verify(!requests.requestPower(false));
+            requests.power = "enabling";
+            compare(requests.pending, "on");
+            requests.power = "on";
+            compare(requests.pending, "");
+            verify(requests.requestPower(false));
+            compare(requests.pending, "off");
+            requests.power = "off";
+            compare(requests.pending, "");
+        }
+
+        function test_turning_by_itself_is_pending() {
+            requests.power = "enabling";
+            compare(requests.pending, "on");
+            verify(!requests.requestPower(false));
+            requests.power = "disabling";
+            compare(requests.pending, "off");
+        }
+
+        function test_a_refused_toggle_snaps_back() {
+            requests.requestPower(true);
+            requests.power = "enabling";
+            requests.power = "off";
+            compare(requests.pending, "");
+            // Blocked by rfkill: nothing to send.
+            requests.power = "blocked";
+            verify(!requests.requestPower(true));
+            compare(requests.pending, "");
+        }
+
+        function test_an_unanswered_toggle_snaps_back() {
+            requests.requestPower(true);
+            compare(requests.pending, "on");
+            tryCompare(requests, "pending", "", 3000);
+        }
+
+        function test_a_device_connects() {
+            requests.devices = [device("disconnected")];
+            verify(requests.requestDevice("AA:01", true));
+            compare(requests.status("AA:01"), { pending: "connect", error: "" });
+            verify(!requests.requestDevice("AA:01", true));
+            requests.devices = [device("connecting")];
+            compare(requests.status("AA:01").pending, "connect");
+            requests.devices = [device("connected")];
+            compare(requests.status("AA:01"), { pending: "", error: "" });
+            compare(Object.keys(requests.byAddress), []);
+            // And disconnects.
+            verify(requests.requestDevice("AA:01", false));
+            compare(requests.status("AA:01").pending, "disconnect");
+            requests.devices = [device("disconnecting")];
+            requests.devices = [device("disconnected")];
+            compare(requests.status("AA:01"), { pending: "", error: "" });
+        }
+
+        function test_a_failed_connect_shows_until_tried_again() {
+            requests.devices = [device("disconnected")];
+            requests.requestDevice("AA:01", true);
+            requests.devices = [device("connecting")];
+            requests.devices = [device("disconnected")];
+            compare(requests.status("AA:01"), { pending: "", error: "couldn't connect" });
+            // Trying again clears it.
+            verify(requests.requestDevice("AA:01", true));
+            compare(requests.status("AA:01"), { pending: "connect", error: "" });
+            requests.devices = [device("connecting")];
+            requests.devices = [device("disconnected")];
+            // The overlay hiding clears it.
+            requests.clearErrors();
+            compare(requests.status("AA:01"), { pending: "", error: "" });
+        }
+
+        function test_a_failed_disconnect() {
+            requests.devices = [device("connected")];
+            requests.requestDevice("AA:01", false);
+            requests.devices = [device("disconnecting")];
+            requests.devices = [device("connected")];
+            compare(requests.status("AA:01"), { pending: "", error: "couldn't disconnect" });
+        }
+
+        function test_an_unanswered_connect_fails() {
+            requests.devices = [device("disconnected")];
+            requests.requestDevice("AA:01", true);
+            tryVerify(() => requests.status("AA:01").error === "couldn't connect", 3000);
+        }
+
+        function test_a_device_that_goes_away_is_forgotten() {
+            requests.devices = [device("disconnected")];
+            requests.requestDevice("AA:01", true);
+            requests.devices = [];
+            compare(Object.keys(requests.byAddress), []);
         }
     }
 

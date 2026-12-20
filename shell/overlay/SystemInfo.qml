@@ -1,14 +1,16 @@
-// Network, volume and brightness for the overlay's system tiles
+// Network, Bluetooth, volume and brightness for the overlay's system tiles
 // (SystemTiles), as plain values (the battery is the shared Battery
 // singleton).
 //
-// Quickshell's own services cover network (the NetworkManager backend) and
-// volume (PipeWire). Brightness has no Quickshell service, so it
-// reads the kernel's backlight in sysfs, which needs no extra package and no
-// permission: /sys/class/backlight/*/brightness is world-readable. Sysfs sends
-// no change events, so it is only polled while the overlay is visible. A Wi-Fi
-// network's band is not in Quickshell's API either; it comes from nmcli, once
-// per network while the overlay is up, and is left out if nmcli is missing.
+// Quickshell's own services cover network (the NetworkManager backend),
+// Bluetooth (BlueZ, in BluetoothInfo) and volume (PipeWire). Brightness has
+// no Quickshell service, so it reads the kernel's backlight in sysfs, which
+// needs no extra package and no permission:
+// /sys/class/backlight/*/brightness is world-readable. Sysfs sends no change
+// events, so it is only polled while the overlay is visible. A Wi-Fi
+// network's band is not in Quickshell's API either; it comes from nmcli,
+// once per network while the overlay is up, and is left out if nmcli is
+// missing.
 //
 // Brightness is written through logind, not brightnessctl: the backlight's
 // sysfs file is root-owned, so brightnessctl needs a udev rule or a setuid
@@ -262,6 +264,15 @@ Scope {
             else
                 joinEnded();
         }
+    }
+
+    // Bluetooth: the default adapter and its paired devices (BluetoothInfo).
+    readonly property alias bluetooth: bluetoothInfo
+
+    BluetoothInfo {
+        id: bluetoothInfo
+
+        active: root.active
     }
 
     // Volume of the default sink; -1 when PipeWire is not running.
