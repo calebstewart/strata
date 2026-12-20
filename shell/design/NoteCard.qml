@@ -1,5 +1,5 @@
 // A note being written or edited, at its anchor in the design (#129, as in
-// docs/mockups/phase3/design-mode.png): the anchor line (the quote, or the
+// https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase3/design-mode.png): the anchor line (the quote, or the
 // element's selector and text), a text box, and Cancel and Save note.
 // Ctrl+Enter saves, Esc cancels. A saved note's card also has Remove.
 //

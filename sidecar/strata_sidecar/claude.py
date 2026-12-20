@@ -35,6 +35,7 @@ from typing import Any
 from claude_agent_sdk import (
     CanUseToolShadowedWarning,
     ClaudeAgentOptions,
+    CLIJSONDecodeError,
     ClaudeSDKClient,
     PermissionResult,
     PermissionResultAllow,
@@ -66,6 +67,12 @@ CLOSE_TIMEOUT = 10.0
 # A request's input as strata-core is shown it, in bytes (it takes up to
 # 256 KiB).
 MAX_REQUEST_INPUT = 128 * 1024
+# The largest single message read from Claude Code, in bytes. The SDK's
+# default (1 MiB) is less than one tool result holding a screenshot or a
+# long command's output, and a message over it ends the session. Bounded
+# all the same: the whole message is held in memory until it is parsed.
+# (Messages are cut down to size again before strata-core sees them.)
+MAX_MESSAGE = 64 * 1024 * 1024
 
 # The design and intake tools are allowed outright on purpose
 # (`design.TOOLS`, `intake.TOOLS`), which the SDK warns shadows the
@@ -309,6 +316,7 @@ class ClaudeBackend:
             allowed_tools=allowed,
             disallowed_tools=disallowed,
             extra_args=extra,
+            max_buffer_size=MAX_MESSAGE,
             env={"CLAUDE_AGENT_SDK_CLIENT_APP": f"strata-sidecar/{__version__}"},
             stderr=lambda line: log.debug("claude %s: %s", session[:8], line.rstrip()),
         )
@@ -359,6 +367,7 @@ class ClaudeBackend:
             max_turns=1,
             setting_sources=[],
             extra_args={"no-session-persistence": None},
+            max_buffer_size=MAX_MESSAGE,
             env={"CLAUDE_AGENT_SDK_CLIENT_APP": f"strata-sidecar/{__version__}"},
             stderr=lambda line: log.debug("claude title: %s", line.rstrip()),
         )
@@ -378,6 +387,17 @@ class ClaudeBackend:
         except FileNotFoundError:
             return False
         return True
+
+
+def read_error(err: Exception) -> str:
+    """Why reading Claude Code's output stopped, as the user is told it."""
+    if isinstance(err, CLIJSONDecodeError) and "maximum buffer size" in err.line:
+        log.warning("message over the limit: %s", err.original_error)
+        return (
+            f"Claude Code sent a message larger than {MAX_MESSAGE // (1024 * 1024)} MiB, "
+            "more than strata reads, so the session stopped."
+        )
+    return str(err) or repr(err)
 
 
 class ClaudeSession:
@@ -524,6 +544,6 @@ class ClaudeSession:
         except asyncio.CancelledError:
             raise
         except Exception as err:
-            self._error = str(err) or repr(err)
+            self._error = read_error(err)
         # Claude Code is gone: let the owner shut the client down.
         self._commands.put_nowait(("ended", None, None))

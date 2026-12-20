@@ -1,9 +1,9 @@
-// A project's agent window (docs/mockups/phase3/agent-window.png): tabs for
+// A project's agent window (https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase3/agent-window.png): tabs for
 // the project's hosted sessions (their dots turn while they work), the
 // selected one's status strip (StatusStrip: state, tool, turn, sub-agents and
 // background tasks), its conversation, and a reply box.
 //
-// The first tab is the project itself (#149, docs/mockups/intake/): its
+// The first tab is the project itself (#149, https://github.com/calebstewart/strata/tree/da4d7f5/docs/mockups/intake): its
 // colour and name, where its intake conversation is (docs/agents.md,
 // "Project intake"). Blank, it shows what the orchestrator was given
 // (IntakeSnapshot: sessions in flight, parked ideas); once talked to, the
@@ -62,7 +62,7 @@
 // tabs closes them.
 //
 // Conversation | Changes in the header switches a session with a worktree to
-// its diff review (DiffReview, docs/mockups/phase3/diff-review.png), which
+// its diff review (DiffReview, https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase3/diff-review.png), which
 // takes the keyboard until Esc brings the conversation back. The inbox's
 // `d` opens the window there (AgentWindows.review).
 //

@@ -1,6 +1,6 @@
 # Strata: design
 
-Draft v1, 18 Dec 2026; describes the shell as built through phase 3 (diff review, deliverable 8, is described where it is built). The interactive phase 1 version with UI mockups is [`design.html`](design.html) (it predates phase 2; the phase 2 mockups are in [`mockups/phase2/`](mockups/phase2/), and the phase 3 ones in [`mockups/phase3/`](mockups/phase3/)).
+Draft v1, 18 Dec 2026; describes the shell as built through phase 3 (diff review, deliverable 8, is described where it is built). The interactive phase 1 version with UI mockups is [`design.html`](design.html) (it predates phase 2; the phase 2 mockups are in [`mockups/phase2/`](https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase2/), and the phase 3 ones in [`mockups/phase3/`](https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase3/)).
 
 ## Goal
 
@@ -81,7 +81,7 @@ spawn → running ⇄ needs permission
 
 ### Notification centre
 
-`Alt+N` (the `notifications` bind) opens a glass drawer down the right edge of the focused monitor, at full height under the status line, as in [`mockups/notifications/drawer.png`](mockups/notifications/drawer.png) (#105). The same key or `Esc` closes it, and so does a click outside it. It takes the keyboard only while open.
+`Alt+N` (the `notifications` bind) opens a glass drawer down the right edge of the focused monitor, at full height under the status line, as in [`mockups/notifications/drawer.png`](https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/notifications/drawer.png) (#105). The same key or `Esc` closes it, and so does a click outside it. It takes the keyboard only while open.
 
 - **It holds every notification still in the history** (up to the 500 kept), newest first, **grouped by app**. Groups holding a critical notification come first, then by their newest notification. Each group shows its newest 3; "+N older · show" shows the rest until the drawer closes, and its caret folds it away.
 - **Each notification is drawn and works as its toast** (the same QML): icon or image, summary, body in the same safe markup subset, age, action buttons, inline reply and ×. Clicking it runs its default action while its sender still listens, otherwise opens its project, otherwise focuses the sending app's window; opened, it leaves the history (unless it is resident and still open). × removes it from the history. An agent's permission request keeps its toast's rules: Allow only for input shown whole, never "always allow", answered with the pointer only.
@@ -90,7 +90,7 @@ spawn → running ⇄ needs permission
 - **While it is open, toasts do not show:** new notifications appear in the drawer instead, live, as the history changes. Nothing is held back or lost: every notification but a transient one is in the history the drawer lists, the toasts' timers run on as usual in `strata-core`, and a toast still up when the drawer closes (a critical one, an agent's request) shows again. Transient notifications, which the history never holds, are listed at the top of the drawer under "Now" while their toast would be up.
 - **Read state:** as with the overlay before it, what the drawer showed is marked read when it closes (not when it opens, so the dots and the cyan segment still say what was new while you look); what arrives during a lock stays unread. The Alt overlay now only shows counts and the newest line, and marks nothing read.
 - The header shows the count and apps, and a "Focus mode" toggle chip for the focused project (filled with the accent when on, outlined when off; click to toggle). Focus mode and the lock screen apply as for toasts: the drawer closes when the session locks and does not open while it is locked.
-- **The Alt overlay's Notifications box** is a summary ([`mockups/notifications/overlay.png`](mockups/notifications/overlay.png)): the count, how many apps, how many unread, one icon and count per app (a critical app in red) and the newest line. Clicking it opens the drawer; clicking an app's icon opens it at that app.
+- **The Alt overlay's Notifications box** is a summary ([`mockups/notifications/overlay.png`](https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/notifications/overlay.png)): the count, how many apps, how many unread, one icon and count per app (a critical app in red) and the newest line. Clicking it opens the drawer; clicking an app's icon opens it at that app.
 
 ## Lock screen
 
@@ -143,7 +143,7 @@ spawn → running ⇄ needs permission
 
 ### Phase 2: make the UI match the design (done)
 
-Phase 1 worked, but it didn't look like the mockups in [`design.html`](design.html): no blur, flat square toasts with no icons, a centred lock screen on a plain background, and a clunky overlay (#31). Phase 2 was polish and cleanup, with no new subsystems. The mockups are in [`mockups/phase2/`](mockups/phase2/). What was built:
+Phase 1 worked, but it didn't look like the mockups in [`design.html`](design.html): no blur, flat square toasts with no icons, a centred lock screen on a plain background, and a clunky overlay (#31). Phase 2 was polish and cleanup, with no new subsystems. The mockups are in [`mockups/phase2/`](https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase2/). What was built:
 
 | # | Deliverable | As built |
 |---|---|---|
@@ -177,9 +177,9 @@ Decisions made in phase 2:
 
 Status: built, apart from diff review (deliverable 8). The mockups are still the design mockups; real screenshots are to come.
 
-Today Claude Code runs in your terminals, and strata only watches it through hooks. In phase 3 strata starts agents itself, through the Agent SDK, each in its own git worktree. You talk to them in a per-project agent window, answer their permission prompts inline, from an inbox or from a toast, review their diffs, hand a session to a terminal, and see real spend. Agents you start in a terminal keep working as they do today: watched through hooks, read-only. The mockups are in [`mockups/phase3/`](mockups/phase3/).
+Today Claude Code runs in your terminals, and strata only watches it through hooks. In phase 3 strata starts agents itself, through the Agent SDK, each in its own git worktree. You talk to them in a per-project agent window, answer their permission prompts inline, from an inbox or from a toast, review their diffs, hand a session to a terminal, and see real spend. Agents you start in a terminal keep working as they do today: watched through hooks, read-only. The mockups are in [`mockups/phase3/`](https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase3/).
 
-![How the pieces fit](mockups/phase3/architecture.png)
+![How the pieces fit](https://github.com/calebstewart/strata/raw/716b2b4/docs/mockups/phase3/architecture.png)
 
 | # | Deliverable | Done when |
 |---|---|---|

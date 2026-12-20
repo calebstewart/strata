@@ -1,4 +1,4 @@
-// A session tab's menu (docs/mockups/phase3/agent-window-refined-menus.png):
+// A session tab's menu (https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase3/agent-window-refined-menus.png):
 // Stop, Close, Rename…, Open design… and Delete…, each saying what it does.
 // The ⋯ on the selected tab opens it, and so does a right-click on any tab.
 // On the project tab (an intake conversation, #149) it has Close

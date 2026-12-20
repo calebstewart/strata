@@ -1,5 +1,5 @@
 // The proposal card on the project tab (#149,
-// docs/mockups/intake/proposal.png): the session the orchestrator proposed
+// https://github.com/calebstewart/strata/blob/da4d7f5/docs/mockups/intake/proposal.png): the session the orchestrator proposed
 // (`propose_session`), editable in place before anything is created.
 //
 //   PROPOSED SESSION                         nothing is created until Start
