@@ -20,8 +20,8 @@ session that starts in it, so a switch into it needs a restart.
 Each session runs with Claude Code's own system prompt, with design mode's
 guidance appended, and the `strata` MCP server (`design`), whose tools open
 and close the session's design through strata-core. An intake session
-(`intake`) has read-only tools instead, and the intake guidance and its
-snapshot appended.
+(`intake`) has read-only tools instead, the `strata` server's intake tools
+(`intake.server`), and the intake guidance and its snapshot appended.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ from claude_agent_sdk import (
 )
 
 from . import __version__, design, intake, titles
-from .backend import BYPASS, Ask, Design
+from .backend import BYPASS, Ask, Design, IntakeTool
 from .commands import described
 from .wire import MAX_STRING, fit, to_wire
 
@@ -67,14 +67,15 @@ CLOSE_TIMEOUT = 10.0
 # 256 KiB).
 MAX_REQUEST_INPUT = 128 * 1024
 
-# The design tools are allowed outright on purpose (`design.TOOLS`), which
-# the SDK warns shadows the permission callback; every other tool still
-# reaches it.
-warnings.filterwarnings(
-    "ignore",
-    message="can_use_tool will not be invoked for: " + ", ".join(design.TOOLS) + r"\.",
-    category=CanUseToolShadowedWarning,
-)
+# The design and intake tools are allowed outright on purpose
+# (`design.TOOLS`, `intake.TOOLS`), which the SDK warns shadows the
+# permission callback; every other tool still reaches it.
+for _tools in (design.TOOLS, intake.TOOLS):
+    warnings.filterwarnings(
+        "ignore",
+        message="can_use_tool will not be invoked for: " + ", ".join(_tools) + r"\.",
+        category=CanUseToolShadowedWarning,
+    )
 
 
 # The context fields strata-core takes, by their SDK names.
@@ -202,6 +203,7 @@ class ClaudeBackend:
         mode: str | None = None,
         design_tool: Design | None = None,
         intake_snapshot: str | None = None,
+        intake_tool: IntakeTool | None = None,
     ) -> ClaudeAgentOptions:
         extra: dict[str, str | None] = {
             # After each turn Claude Code predicts the next prompt (a
@@ -226,10 +228,14 @@ class ClaudeBackend:
         if intake_snapshot is not None:
             # Project intake: read-only, whatever the user's settings allow
             # (they are loaded all the same), and none of their MCP servers.
-            # The intake tools' `strata` server joins in #146.
-            tools = [*intake.READ_ONLY, *intake.TOOLS]
+            # `tools` (`--tools`) is the built-in set; the `strata` server's
+            # tools come from the in-process server, which is in the SDK's
+            # own `--mcp-config` and so survives `--strict-mcp-config`.
+            tools = list(intake.READ_ONLY)
             disallowed = list(intake.DISALLOWED)
-            allowed = list(intake.TOOLS)
+            if intake_tool is not None:
+                servers[intake.SERVER] = intake.server(intake_tool)
+                allowed = list(intake.TOOLS)
             prompt["append"] = intake.system_prompt(intake_snapshot)
         elif design_tool is not None:
             servers[design.SERVER] = design.server(design_tool)
@@ -274,9 +280,12 @@ class ClaudeBackend:
         mode: str | None = None,
         design_tool: Design | None = None,
         intake_snapshot: str | None = None,
+        intake_tool: IntakeTool | None = None,
     ) -> ClaudeSession:
         s = ClaudeSession(
-            self.options(session, cwd, resume, ask, model, mode, design_tool, intake_snapshot)
+            self.options(
+                session, cwd, resume, ask, model, mode, design_tool, intake_snapshot, intake_tool
+            )
         )
         await s.start()
         return s

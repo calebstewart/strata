@@ -105,6 +105,21 @@ pub fn get(conn: &Connection, agent: &str) -> rusqlite::Result<Option<Brief>> {
     .optional()
 }
 
+/// The brief of `project`'s session `key`, an agent id or a branch: the
+/// newest, if several share a branch.
+pub fn find(conn: &Connection, project: i64, key: &str) -> rusqlite::Result<Option<Brief>> {
+    conn.query_row(
+        &format!(
+            "SELECT {COLUMNS} FROM session_briefs
+             WHERE project = ?1 AND (agent = ?2 OR branch = ?2)
+             ORDER BY created_at DESC LIMIT 1"
+        ),
+        params![project, key],
+        brief,
+    )
+    .optional()
+}
+
 /// Keeps the agent's title with its brief (an agent without a brief has
 /// nothing to update).
 pub fn set_title(conn: &Connection, agent: &str, title: &str) -> rusqlite::Result<()> {

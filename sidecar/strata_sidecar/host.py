@@ -37,7 +37,8 @@ behind with the session; strata-core closes the design itself.
 
 A spawn with `intake` starts a project's intake conversation (`intake`):
 read-only tools, no design tools, and the snapshot strata-core built for it
-in its system prompt.
+in its system prompt. Its orchestrator's tools call strata-core the same
+way (`agent.host.intake`, `Host._intake`).
 """
 
 from __future__ import annotations
@@ -292,6 +293,7 @@ class Host:
                         # from.
                         design_tool=None if snapshot is not None else partial(self._design, session),
                         intake_snapshot=snapshot,
+                        intake_tool=None if snapshot is None else partial(self._intake, session),
                     )
                 except Exception as err:
                     log.warning("cannot start session %s: %s", session, err)
@@ -535,6 +537,20 @@ class Host:
                 raise RuntimeError("strata-core is not connected; try again shortly")
             try:
                 return await core.call("agent.host.design", params)
+            except ConnectionClosed:
+                raise RuntimeError("strata-core went away; try again shortly") from None
+
+    async def _intake(self, session: str, action: str, args: dict[str, Any]) -> Any:
+        """An intake session's orchestrator calls one of its tools (the
+        `strata` MCP server's intake tools): `agent.host.intake`, and
+        strata-core's answer. Raises as `_design` does."""
+        params: dict[str, Any] = {**args, "session": session, "action": action}
+        async with self._report_lock:
+            core = self._core
+            if core is None or core.closed:
+                raise RuntimeError("strata-core is not connected; try again shortly")
+            try:
+                return await core.call("agent.host.intake", params)
             except ConnectionClosed:
                 raise RuntimeError("strata-core went away; try again shortly") from None
 

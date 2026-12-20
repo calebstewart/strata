@@ -261,6 +261,9 @@ struct Inner {
     designs: BTreeMap<String, design::Design>,
     /// Each project's current intake conversation, by project ([`intake`]).
     intakes: BTreeMap<i64, intake::Intake>,
+    /// Projects whose intake is starting a session (`project.intake.start`),
+    /// so a second Start waits for the first.
+    intake_starting: HashSet<i64>,
 }
 
 pub struct AgentService {

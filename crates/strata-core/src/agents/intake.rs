@@ -17,20 +17,34 @@
 //! - **Ending one resets the project's intake**: `project.intake.close`
 //!   stops its session, forgets its agent (the transcript stays on disk)
 //!   and opens a new, blank conversation, so the tab is never empty.
-//!   [`AgentService::reset_intake`] does the same after a Start or a Park
-//!   (#146, #147); the archive is #148's.
+//!   [`AgentService::reset_intake`] does the same after a Start, and
+//!   (#147) a Park; the archive is #148's.
 //! - **The snapshot** ([`Snapshot`]) is what the conversation starts from:
 //!   the project's open sessions, parked ideas (none until #147), orphaned
 //!   worktrees, and the checkout's branch and last commits. It is built when
 //!   the conversation opens, again when its session first starts, and on
 //!   [`AgentService::refresh_snapshot`] (the orchestrator's
-//!   `refresh_snapshot` tool, #146). Every part has a cap, so it stays
+//!   `refresh_snapshot` tool). Every part has a cap, so it stays
 //!   around 1.5k tokens however long the project runs, and every value in
 //!   it is cleaned as titles are and quoted as data ([`Snapshot::render`]):
 //!   most of it was written by agents.
 //! - **The `intake` part** has, for each project with a conversation, its
 //!   agent and the snapshot as structured data: the tab shows exactly what
 //!   the orchestrator was given.
+//!
+//! - **The orchestrator's tools** (#146) reach strata-core as
+//!   `agent.host.intake {session, action, ...}`, from the sidecar's `strata`
+//!   MCP server, and only for a session that is a project's current intake
+//!   conversation ([`AgentService::host_intake`]). None changes anything:
+//!   `refresh_snapshot`, `get_brief` and `get_diff_stat` read, and
+//!   `propose_session` only publishes a [`Proposal`] (the card), cleaned,
+//!   in the `intake` part. A second proposal replaces the first.
+//! - **Start** is the user's: `project.intake.start` (the card's Start, or
+//!   `strata intake start`) spawns the session as `agent.spawn` does, with
+//!   the values as the user edited them, records the conversation in its
+//!   brief, and ends the conversation as [`Outcome::Started`]. The agent
+//!   host's own connection cannot call it ([`AgentService::start_intake`]),
+//!   so nothing an agent says can start a session.
 //!
 //! An intake agent is in the `agents` part with `intake: true`. It is left
 //! out of the inbox and the overlay's agent list, never awaits review, and
@@ -47,12 +61,14 @@ use serde_json::{json, Value};
 use strata_ipc::RpcError;
 
 use super::design::quote;
+use super::host::Spawned;
 use super::host::{hosted_id, new_session_id, HOSTED_ADAPTER};
 use super::machine::{Agent, AgentState};
+use super::model::{check_model, Start};
 use super::title::{self, MAX_TITLE_CHARS};
 use super::worktree::{self, DiffStat};
 use super::{brief, link, now_ms, AgentService, Inner, Transition, MAX_AGENTS};
-use crate::rpc::Registry;
+use crate::rpc::{Peer, Registry};
 
 /// The model an intake conversation starts on, unless the user picks
 /// another for it.
@@ -72,12 +88,62 @@ pub const BRIEF_LINE_CHARS: usize = 120;
 /// A commit subject, in characters.
 const SUBJECT_CHARS: usize = 100;
 
-/// How an intake conversation ended. #146 adds `Started`, #147 `Parked`;
-/// #148 archives the conversation with it.
+/// How an intake conversation ended. #147 adds `Parked`; #148 archives
+/// the conversation with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     /// The user closed it.
     Closed,
+    /// The user started the session it proposed (`project.intake.start`).
+    Started,
+}
+
+/// A session the orchestrator proposes (`propose_session`), or the user
+/// starts (`project.intake.start`): the proposal card. Cleaned: the title
+/// as titles are, the branch checked as `agent.spawn` checks a name, the
+/// brief as briefs are ([`brief::clean`]), the model as `agent.model`
+/// checks one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Proposal {
+    pub title: String,
+    pub branch: String,
+    pub brief: String,
+    /// `None`: Claude Code's default.
+    pub model: Option<String>,
+    /// Unix milliseconds.
+    pub proposed_at: i64,
+}
+
+impl Proposal {
+    /// The card from raw values, or why they cannot be one.
+    pub fn checked(
+        title: &str,
+        branch: &str,
+        brief: &str,
+        model: Option<&str>,
+        now: i64,
+    ) -> Result<Self, RpcError> {
+        let title =
+            title::clean(title).ok_or_else(|| RpcError::invalid_params("the title is empty"))?;
+        let branch = branch.trim();
+        worktree::check_name(branch)?;
+        let brief = brief::clean(brief);
+        if brief.is_empty() {
+            return Err(RpcError::invalid_params("the brief is empty"));
+        }
+        let model = match model {
+            Some(m) => check_model(m)?,
+            None => None,
+        };
+        Ok(Self {
+            title,
+            branch: branch.to_owned(),
+            brief,
+            model,
+            proposed_at: now,
+        })
+    }
 }
 
 /// One project's current intake conversation.
@@ -92,6 +158,9 @@ pub(super) struct Intake {
     /// What it was (or will be) given. Not stored: built again after a
     /// restart, when it is next needed.
     pub snapshot: Option<Snapshot>,
+    /// The orchestrator's latest proposal, until it is started or the
+    /// conversation ends.
+    pub proposal: Option<Proposal>,
 }
 
 /// A project's intake conversation, as `project.intake.open` returns it and
@@ -106,6 +175,8 @@ pub struct IntakeInfo {
     /// `null` only after a restart of strata-core, until the conversation
     /// is opened or prompted again.
     pub snapshot: Option<Snapshot>,
+    /// The proposal card; `null` until the orchestrator proposes a session.
+    pub proposal: Option<Proposal>,
 }
 
 impl Intake {
@@ -116,6 +187,7 @@ impl Intake {
             started_at: self.started_at,
             last_activity: self.last_activity,
             snapshot: self.snapshot.clone(),
+            proposal: self.proposal.clone(),
         }
     }
 }
@@ -343,26 +415,36 @@ fn checkout(program: &str, repo: &Path) -> (Option<String>, Vec<String>) {
 // ---- The table ----
 
 pub(super) fn load(conn: &Connection) -> rusqlite::Result<Vec<Intake>> {
-    let mut stmt =
-        conn.prepare("SELECT project, session, started_at, last_activity FROM project_intakes")?;
+    let mut stmt = conn.prepare(
+        "SELECT project, session, started_at, last_activity, proposal FROM project_intakes",
+    )?;
     let rows = stmt.query_map([], |r| {
         let session: String = r.get(1)?;
+        let proposal: Option<String> = r.get(4)?;
         Ok(Intake {
             project: r.get(0)?,
             agent: hosted_id(&session),
             started_at: r.get(2)?,
             last_activity: r.get(3)?,
             snapshot: None,
+            // One this build cannot read is dropped: the orchestrator can
+            // propose again.
+            proposal: proposal.and_then(|p| serde_json::from_str(&p).ok()),
         })
     })?;
     rows.collect()
 }
 
 fn save(conn: &Connection, session: &str, i: &Intake) -> rusqlite::Result<()> {
+    let proposal = i
+        .proposal
+        .as_ref()
+        .and_then(|p| serde_json::to_string(p).ok());
     conn.execute(
-        "INSERT OR REPLACE INTO project_intakes (project, session, started_at, last_activity)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![i.project, session, i.started_at, i.last_activity],
+        "INSERT OR REPLACE INTO project_intakes
+             (project, session, started_at, last_activity, proposal)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![i.project, session, i.started_at, i.last_activity, proposal],
     )?;
     Ok(())
 }
@@ -453,6 +535,7 @@ impl AgentService {
             started_at: None,
             last_activity: now,
             snapshot: Some(snapshot),
+            proposal: None,
         };
         if let Err(err) = save(&self.store.conn(), &session, &intake) {
             tracing::warn!("cannot save project {project}'s intake: {err}");
@@ -478,7 +561,7 @@ impl AgentService {
     /// Ends the project's current intake conversation (`outcome` says how):
     /// stops its session, if it runs, and forgets its agent; its transcript
     /// stays on disk. Then opens a new, blank one and returns it. Called
-    /// after a Close, and (#146, #147) a Start or a Park. -32001 when the
+    /// after a Close or a Start, and (#147) a Park. -32001 when the
     /// project has no conversation, -32602 while a prompt for it is on its
     /// way to the host.
     pub async fn reset_intake(
@@ -527,7 +610,7 @@ impl AgentService {
 
     /// Builds the project's snapshot again and gives it to its current
     /// conversation (the `intake` part shows it). What the orchestrator's
-    /// `refresh_snapshot` tool (#146) returns, rendered.
+    /// `refresh_snapshot` tool returns, rendered.
     pub async fn refresh_snapshot(&self, project: i64) -> Result<Snapshot, RpcError> {
         let repo = {
             let inner = self.lock();
@@ -766,6 +849,253 @@ impl AgentService {
         }
     }
 
+    /// The project whose current intake conversation is the hosted
+    /// session `session`; refused for any other session.
+    fn intake_project(&self, session: &str) -> Result<(i64, String), RpcError> {
+        let id = hosted_id(session);
+        let inner = self.lock();
+        let agent = inner
+            .agents
+            .get(&id)
+            .ok_or_else(|| RpcError::not_found(format!("no hosted session {session}")))?;
+        let project = agent
+            .intake
+            .filter(|p| inner.intakes.get(p).is_some_and(|i| i.agent == id))
+            .ok_or_else(|| {
+                RpcError::invalid_params(format!(
+                    "{id} is not a project's intake conversation: the intake tools are only theirs"
+                ))
+            })?;
+        Ok((project, id))
+    }
+
+    /// `agent.host.intake`: an intake conversation's orchestrator calls one
+    /// of its tools (the sidecar's `strata` MCP server). Each reads, or
+    /// (`propose_session`) only publishes the card; none spawns, and none
+    /// is available to any other session.
+    pub async fn host_intake(&self, p: HostIntakeParams) -> Result<Value, RpcError> {
+        let (project, id) = self.intake_project(&p.session)?;
+        let key = || {
+            p.agent
+                .as_deref()
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .ok_or_else(|| RpcError::invalid_params(format!("{} needs an agent", p.action)))
+        };
+        match p.action.as_str() {
+            "refresh_snapshot" => {
+                let snapshot = self.refresh_snapshot(project).await?;
+                Ok(json!({"snapshot": snapshot.render()}))
+            }
+            "get_brief" => {
+                let b = self.project_brief(project, key()?)?;
+                Ok(json!({
+                    "agent": b.agent,
+                    "title": b.title,
+                    "branch": b.branch,
+                    "brief": b.brief,
+                    "createdAt": b.created_at,
+                }))
+            }
+            "get_diff_stat" => {
+                let (tree, stat) = self.project_diff_stat(project, key()?).await?;
+                Ok(json!({
+                    "agent": tree.agent,
+                    "branch": tree.branch,
+                    "files": stat.files,
+                    "insertions": stat.insertions,
+                    "deletions": stat.deletions,
+                }))
+            }
+            "propose_session" => {
+                let field = |v: &Option<String>, name: &str| {
+                    v.clone()
+                        .ok_or_else(|| RpcError::invalid_params(format!("{name} is missing")))
+                };
+                let proposal = Proposal::checked(
+                    &field(&p.title, "title")?,
+                    &field(&p.branch, "branch")?,
+                    &field(&p.brief, "brief")?,
+                    p.model.as_deref(),
+                    now_ms(),
+                )?;
+                self.propose(project, &id, proposal).await
+            }
+            other => Err(RpcError::invalid_params(format!(
+                "unknown intake action {other:?}"
+            ))),
+        }
+    }
+
+    /// The brief of one session of `project`, named by its agent id or its
+    /// branch (the snapshot shows branches), the newest if several share a
+    /// branch. Briefs outlive their agents, so a forgotten one's is found.
+    fn project_brief(&self, project: i64, key: &str) -> Result<brief::Brief, RpcError> {
+        brief::find(&self.store.conn(), project, key)
+            .map_err(|e| RpcError::internal(format!("cannot read the brief: {e}")))?
+            .ok_or_else(|| {
+                RpcError::not_found(format!(
+                    "no session {key:?} in this project (name one by its branch)"
+                ))
+            })
+    }
+
+    /// The diff stat of one of `project`'s worktrees, named by its agent id
+    /// or its branch.
+    async fn project_diff_stat(
+        &self,
+        project: i64,
+        key: &str,
+    ) -> Result<(worktree::Worktree, DiffStat), RpcError> {
+        let tree = {
+            let inner = self.lock();
+            inner
+                .worktrees
+                .values()
+                .filter(|w| w.agent == key || w.branch == key)
+                .filter(|w| link::project_for(Path::new(&w.path), &inner.projects) == Some(project))
+                .max_by_key(|w| w.created_at)
+                .cloned()
+                .ok_or_else(|| {
+                    RpcError::not_found(format!(
+                        "no session {key:?} with a worktree in this project (name one by its branch)"
+                    ))
+                })?
+        };
+        let git = self.git();
+        let t = tree.clone();
+        let stat = tokio::task::spawn_blocking(move || worktree::diff_stat(&git, &t))
+            .await
+            .map_err(|e| RpcError::internal(format!("cannot diff {}: {e}", tree.path)))??;
+        Ok((tree, stat))
+    }
+
+    /// Publishes `proposal` as `project`'s card, replacing any before it,
+    /// once its branch is free in the project's repository: the
+    /// orchestrator is told to pick another rather than have Start fail.
+    async fn propose(&self, project: i64, id: &str, proposal: Proposal) -> Result<Value, RpcError> {
+        let (repo, taken) = {
+            let inner = self.lock();
+            let repo = inner
+                .agents
+                .get(id)
+                .and_then(|a| a.cwd.clone())
+                .ok_or_else(|| RpcError::internal(format!("{id} has no directory")))?;
+            let taken: Vec<PathBuf> = inner
+                .worktrees
+                .values()
+                .map(|w| PathBuf::from(&w.path))
+                .collect();
+            (repo, taken)
+        };
+        let git = self.git();
+        let branch = proposal.branch.clone();
+        let free = tokio::task::spawn_blocking(move || {
+            worktree::name_free(&git, Path::new(&repo), &branch, &taken)
+        })
+        .await
+        .map_err(|e| RpcError::internal(format!("propose_session failed: {e}")))?;
+        if !free {
+            return Err(RpcError::invalid_params(format!(
+                "the branch {:?} is taken in this repository (a branch, a worktree or a \
+                 directory); propose another",
+                proposal.branch
+            )));
+        }
+        let mut inner = self.lock();
+        let intake = inner
+            .intakes
+            .get_mut(&project)
+            .filter(|i| i.agent == id)
+            .ok_or_else(|| RpcError::invalid_params(format!("{id}'s intake ended")))?;
+        intake.proposal = Some(proposal.clone());
+        self.save_intake_locked(&mut inner, id);
+        self.publish(&mut inner);
+        tracing::info!("intake {id} proposed a session on {}", proposal.branch);
+        Ok(serde_json::to_value(proposal).unwrap_or_default())
+    }
+
+    /// `project.intake.start`: the user pressed Start on `project`'s card,
+    /// whose values (as they edited them, not necessarily the proposal's)
+    /// are `card`. Spawns the session as `agent.spawn` does in the
+    /// project's directory, with the card's title, branch (exactly: one
+    /// taken is refused), brief as its first prompt, and model; records the
+    /// conversation in its brief; then ends the conversation as started
+    /// and opens a new one. A failed spawn changes nothing: the card stays.
+    pub async fn start_intake(&self, project: i64, card: Proposal) -> Result<Started, RpcError> {
+        let (cwd, intake) = {
+            let mut inner = self.lock();
+            let intake = inner
+                .intakes
+                .get(&project)
+                .map(|i| i.agent.clone())
+                .ok_or_else(|| {
+                    RpcError::not_found(format!("project {project} has no intake conversation"))
+                })?;
+            let cwd = inner
+                .projects
+                .iter()
+                .find(|p| p.id == project)
+                .map(|p| p.path.clone())
+                .ok_or_else(|| RpcError::not_found(format!("no project {project}")))?;
+            if !inner.intake_starting.insert(project) {
+                return Err(RpcError::invalid_params(format!(
+                    "project {project}'s intake is starting a session already"
+                )));
+            }
+            (cwd, intake)
+        };
+        let _starting = Starting {
+            service: self,
+            project,
+        };
+        let start = Start {
+            model: card.model.clone(),
+            mode: None,
+        };
+        let spawned = self
+            .spawn_from(
+                cwd,
+                Some(card.brief),
+                Some(card.branch),
+                Some(card.title),
+                start,
+                Some(intake.clone()),
+            )
+            .await?;
+        tracing::info!("intake {intake} started {}", spawned.agent);
+
+        // Started: the card is spent, even if the conversation cannot end
+        // yet, so a second Start cannot start it again.
+        {
+            let mut inner = self.lock();
+            if let Some(i) = inner
+                .intakes
+                .get_mut(&project)
+                .filter(|i| i.agent == intake)
+            {
+                i.proposal = None;
+                self.save_intake_locked(&mut inner, &intake);
+                self.publish(&mut inner);
+            }
+        }
+        let next = match self.reset_intake(project, Outcome::Started).await {
+            Ok(next) => Some(next),
+            Err(err) => {
+                tracing::warn!(
+                    "started {}, but cannot end intake {intake}: {}",
+                    spawned.agent,
+                    err.message
+                );
+                None
+            }
+        };
+        Ok(Started {
+            spawned,
+            intake: next,
+        })
+    }
+
     /// The `intake` part: each project's conversation, by project.
     pub(super) fn publish_intakes(&self, inner: &Inner) {
         let list: Vec<IntakeInfo> = inner.intakes.values().map(Intake::info).collect();
@@ -780,17 +1110,100 @@ struct ProjectParams {
     project: i64,
 }
 
+/// A Start in progress for a project; ends with the guard.
+struct Starting<'a> {
+    service: &'a AgentService,
+    project: i64,
+}
+
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        self.service.lock().intake_starting.remove(&self.project);
+    }
+}
+
+/// What `project.intake.start` returns: the new agent, as `agent.spawn`
+/// returns it, and the project's new intake conversation (`null` if the
+/// old one could not be ended yet).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Started {
+    #[serde(flatten)]
+    pub spawned: Spawned,
+    pub intake: Option<IntakeInfo>,
+}
+
+/// `agent.host.intake`'s params: the session, the tool, and its arguments.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostIntakeParams {
+    pub session: String,
+    /// `refresh_snapshot`, `get_brief`, `get_diff_stat` or
+    /// `propose_session`.
+    pub action: String,
+    /// `get_brief`, `get_diff_stat`: an agent id or a branch.
+    #[serde(default)]
+    pub agent: Option<String>,
+    /// `propose_session`'s.
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub brief: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartParams {
+    project: i64,
+    title: String,
+    branch: String,
+    brief: String,
+    #[serde(default)]
+    model: Option<String>,
+}
+
 pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     let s = service.clone();
     registry.register("project.intake.open", move |p: ProjectParams| {
         let s = s.clone();
         async move { s.open_intake(p.project).await }
     });
-    let s = service;
+    let s = service.clone();
     registry.register("project.intake.close", move |p: ProjectParams| {
         let s = s.clone();
         async move { s.close_intake(p.project).await }
     });
+    // The user's alone: the agent host's connection, which every hosted
+    // agent's tool calls come through, is refused.
+    let s = service.clone();
+    registry.register_peer("project.intake.start", move |p: StartParams, peer| {
+        let s = s.clone();
+        async move { s.start_intake_from(&peer, p).await }
+    });
+    let s = service;
+    registry.register("agent.host.intake", move |p: HostIntakeParams| {
+        let s = s.clone();
+        async move { s.host_intake(p).await }
+    });
+}
+
+impl AgentService {
+    async fn start_intake_from(
+        &self,
+        peer: &Arc<Peer>,
+        p: StartParams,
+    ) -> Result<Started, RpcError> {
+        if self.is_host(peer) {
+            return Err(RpcError::invalid_params(
+                "project.intake.start is the user's: the agent host cannot call it",
+            ));
+        }
+        let card = Proposal::checked(&p.title, &p.branch, &p.brief, p.model.as_deref(), now_ms())?;
+        self.start_intake(p.project, card).await
+    }
 }
 
 #[cfg(test)]

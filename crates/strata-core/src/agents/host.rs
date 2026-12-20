@@ -75,6 +75,11 @@ const MAX_PROMPT_LEN: usize = 256 * 1024;
 pub trait HostConnection: Send + Sync {
     /// Sends one request to the host and waits for its answer.
     fn call(&self, method: &'static str, params: Value) -> HandlerFuture;
+
+    /// Whether the host is the client on the connection `peer`.
+    fn is_peer(&self, _peer: &Arc<Peer>) -> bool {
+        false
+    }
 }
 
 /// Opens a terminal for a hand-off: a seam so tests open none.
@@ -106,6 +111,10 @@ impl HostConnection for PeerHost {
     fn call(&self, method: &'static str, params: Value) -> HandlerFuture {
         let peer = self.0.clone();
         Box::pin(async move { peer.request(method, params).await })
+    }
+
+    fn is_peer(&self, peer: &Arc<Peer>) -> bool {
+        Arc::ptr_eq(&self.0, peer)
     }
 }
 
@@ -290,6 +299,12 @@ impl AgentService {
 
     pub(super) fn connection(&self) -> Result<Arc<dyn HostConnection>, RpcError> {
         self.host().conn.clone().ok_or_else(unavailable)
+    }
+
+    /// Whether `peer` is the attached agent host's connection: what its
+    /// sessions' agents can reach, and so not the user.
+    pub(super) fn is_host(&self, peer: &Arc<Peer>) -> bool {
+        self.host().conn.as_ref().is_some_and(|c| c.is_peer(peer))
     }
 
     /// No host has been attached for [`HOST_GRACE_MS`].
@@ -696,6 +711,21 @@ impl AgentService {
         title: Option<String>,
         start: Start,
     ) -> Result<Spawned, RpcError> {
+        self.spawn_from(cwd, prompt, name, title, start, None).await
+    }
+
+    /// [`spawn_with`](Self::spawn_with), for a session started from the
+    /// intake conversation `intake` (its agent id), which its brief
+    /// records.
+    pub(super) async fn spawn_from(
+        &self,
+        cwd: String,
+        prompt: Option<String>,
+        name: Option<String>,
+        title: Option<String>,
+        start: Start,
+        intake: Option<String>,
+    ) -> Result<Spawned, RpcError> {
         if !cwd.starts_with('/') || !std::path::Path::new(&cwd).is_dir() {
             return Err(RpcError::invalid_params(format!(
                 "{cwd} is not an absolute directory"
@@ -854,7 +884,7 @@ impl AgentService {
                     branch: tree.branch.clone(),
                     title: inner.agents.get(&id).and_then(|a| a.title.clone()),
                     brief: prompt.as_deref().map(brief::clean).unwrap_or_default(),
-                    intake: None,
+                    intake,
                     created_at: now,
                 };
                 if let Err(err) = brief::save(&self.store.conn(), &brief) {

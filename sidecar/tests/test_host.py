@@ -533,9 +533,29 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.intake_snapshot, "<strata-snapshot>...</strata-snapshot>")
         self.assertIsNone(session.design_tool)
         self.assertEqual(session.model, "sonnet")
-        # Any other session has its design tool and no snapshot.
+        # Its tools call strata-core for its session.
+        proposal = {"title": "Drawer", "branch": "drawer", "brief": "Goal: x"}
+        self.core.results["agent.host.intake"] = {**proposal, "model": None}
+        self.assertEqual(await session.intake_tool("propose_session", proposal), {**proposal, "model": None})
+        self.assertEqual(
+            await self.core.next(),
+            ("agent.host.intake", {**proposal, "session": "s1", "action": "propose_session"}),
+        )
+        # The session is the host's to say, not the arguments'.
+        await session.intake_tool("get_brief", {"agent": "drawer", "session": "s9"})
+        self.assertEqual(
+            await self.core.next(),
+            ("agent.host.intake", {"agent": "drawer", "session": "s1", "action": "get_brief"}),
+        )
+        self.core.errors_once["agent.host.intake"] = {"code": INVALID_PARAMS, "message": "taken"}
+        with self.assertRaises(RpcError):
+            await session.intake_tool("propose_session", proposal)
+        await self.core.next()
+        # Any other session has its design tool, and no snapshot or intake
+        # tools.
         await self.spawn(session="s2")
         self.assertIsNone(self.backend.sessions[1].intake_snapshot)
+        self.assertIsNone(self.backend.sessions[1].intake_tool)
         self.assertIsNotNone(self.backend.sessions[1].design_tool)
         for bad in ({"snapshot": 3}, "text", {}):
             reply = await self.spawn(session="s3", intake=bad)

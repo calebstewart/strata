@@ -3,6 +3,7 @@ connecting: nothing here starts Claude Code."""
 
 from __future__ import annotations
 
+import json
 import unittest
 import warnings
 from typing import Any
@@ -109,10 +110,20 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
         async def design_tool(action: str, path: str | None) -> Any:
             return None
 
+        async def intake_tool(action: str, args: dict[str, Any]) -> Any:
+            return None
+
         ask = Asked({"decision": "deny"})
         snapshot = '<strata-snapshot project="strata">\nOpen sessions: none.\n</strata-snapshot>'
         options = ClaudeBackend("/bin/claude").options(
-            "s1", "/src/x", False, ask, model="sonnet", design_tool=design_tool, intake_snapshot=snapshot
+            "s1",
+            "/src/x",
+            False,
+            ask,
+            model="sonnet",
+            design_tool=design_tool,
+            intake_snapshot=snapshot,
+            intake_tool=intake_tool,
         )
         # Read-only tools are its whole tool set, the write tools denied on
         # top, and none of the user's MCP servers: their settings are still
@@ -124,9 +135,33 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(tool, options.tools)  # type: ignore[operator]
             self.assertIn(tool, options.disallowed_tools)
         self.assertTrue(options.strict_mcp_config)
-        # No design tools (it has no worktree); the intake tools come with
-        # their server.
-        self.assertEqual((options.mcp_servers, options.allowed_tools), ({}, intake.TOOLS))
+        # No design tools (it has no worktree): the `strata` server has the
+        # intake tools, allowed outright, and only those.
+        self.assertEqual(list(options.mcp_servers), ["strata"])  # type: ignore[arg-type]
+        self.assertEqual(options.mcp_servers["strata"]["type"], "sdk")  # type: ignore[index]
+        self.assertEqual(
+            options.allowed_tools,
+            [
+                "mcp__strata__refresh_snapshot",
+                "mcp__strata__get_brief",
+                "mcp__strata__get_diff_stat",
+                "mcp__strata__propose_session",
+            ],
+        )
+        self.assertFalse(set(options.allowed_tools) & set(options.disallowed_tools))
+        # The SDK's warning that they skip the permission callback is
+        # expected, and silenced.
+        message = _get_can_use_tool_shadowed_warning(None, options.allowed_tools)
+        assert message is not None
+        self.assertTrue(
+            any(
+                action == "ignore"
+                and category is CanUseToolShadowedWarning
+                and regex is not None
+                and regex.match(message)
+                for action, regex, category, _, _ in warnings.filters
+            )
+        )
         self.assertEqual(options.model, "sonnet")
         # Claude Code's own system prompt, then the guidance and the snapshot.
         self.assertEqual(options.system_prompt["preset"], "claude_code")  # type: ignore[index]
@@ -137,8 +172,16 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
         command = SubprocessCLITransport("", options)._build_command()
         self.assertEqual(command[command.index("--tools") + 1], "Read,Grep,Glob")
         self.assertIn("Bash", command[command.index("--disallowedTools") + 1].split(","))
+        # Under --strict-mcp-config the in-process server is still there:
+        # it is in the SDK's own --mcp-config.
         self.assertIn("--strict-mcp-config", command)
-        self.assertNotIn("--allowedTools", command)
+        mcp = json.loads(command[command.index("--mcp-config") + 1])
+        self.assertEqual(list(mcp["mcpServers"]), ["strata"])
+        self.assertEqual(mcp["mcpServers"]["strata"]["type"], "sdk")
+        self.assertEqual(command[command.index("--allowedTools") + 1].split(","), intake.TOOLS)
+        # Without a way to reach strata-core, no server and nothing allowed.
+        bare = ClaudeBackend().options("s1", "/src/x", False, ask, intake_snapshot=snapshot)
+        self.assertEqual((bare.mcp_servers, bare.allowed_tools), ({}, []))
 
         # Other sessions keep every tool and the user's MCP servers.
         other = ClaudeBackend().options("s1", "/src/x", False, ask)

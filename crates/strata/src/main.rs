@@ -43,6 +43,9 @@ enum Command {
     /// Coding agents (Claude Code) and the hook they report through.
     #[command(subcommand)]
     Agent(AgentCommand),
+    /// Project intake: each project's orchestrator conversation.
+    #[command(subcommand)]
+    Intake(IntakeCommand),
     /// Print the state the UI draws (and follow it with --watch).
     State {
         /// Keep printing updates, one JSON object per line.
@@ -244,6 +247,17 @@ enum AgentCommand {
         /// Which CLI is calling.
         #[arg(long, default_value = "claude-code")]
         adapter: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum IntakeCommand {
+    /// Start the session the project's intake conversation proposes, as
+    /// its proposal card's Start does, and open it in the project's agent
+    /// window. The conversation then begins anew.
+    Start {
+        /// A project's name, id or path (see `strata project list`).
+        project: String,
     },
 }
 
@@ -635,6 +649,28 @@ fn run(cli: Cli) -> Result<(), String> {
                 ))
             });
         }
+        Command::Intake(IntakeCommand::Start { project }) => {
+            let projects = call(&mut client, "project.list", Value::Null)?;
+            let id = project_id(&projects, &project)?;
+            let intake = call(&mut client, "project.intake.open", json!({ "project": id }))?;
+            let params = start_params(id, &intake["proposal"]).ok_or_else(|| {
+                format!("the intake conversation of {project:?} has proposed no session yet")
+            })?;
+            let reply = call(&mut client, "project.intake.start", params)?;
+            if let Some(agent) = reply["agent"].as_str() {
+                if let Err(e) = call(&mut client, "agent.window.open", json!({ "agent": agent })) {
+                    eprintln!("strata: started, but could not open its window: {e}");
+                }
+            }
+            print_or(json_out, &reply, || {
+                clean(&format!(
+                    "{} started on branch {} in {}",
+                    reply["agent"].as_str().unwrap_or("?"),
+                    reply["branch"].as_str().unwrap_or("?"),
+                    reply["worktree"].as_str().unwrap_or("?")
+                ))
+            });
+        }
         Command::Agent(AgentCommand::HandOff { id }) => {
             let reply = call(&mut client, "agent.handOff", json!({ "id": id }))?;
             print_or(json_out, &reply, || {
@@ -831,6 +867,36 @@ fn project_dir(projects: &Value, target: &str) -> Result<String, String> {
         .ok_or_else(|| format!("no project {target:?} (see `strata project list`)"))
 }
 
+/// The id of the project `target` names (its name, id or path), from a
+/// `project.list` reply.
+fn project_id(projects: &Value, target: &str) -> Result<i64, String> {
+    let list = projects.as_array().map(Vec::as_slice).unwrap_or_default();
+    list.iter()
+        .find(|p| {
+            p["name"].as_str() == Some(target)
+                || target.parse::<i64>().is_ok_and(|id| p["id"] == id)
+        })
+        .or_else(|| list.iter().find(|p| p["path"].as_str() == Some(target)))
+        .and_then(|p| p["id"].as_i64())
+        .ok_or_else(|| format!("no project {target:?} (see `strata project list`)"))
+}
+
+/// `project.intake.start`'s params for project `id` from its intake's
+/// `proposal`; `None` without one.
+fn start_params(id: i64, proposal: &Value) -> Option<Value> {
+    let text = |k: &str| proposal[k].as_str().map(str::to_owned);
+    let mut params = json!({
+        "project": id,
+        "title": text("title")?,
+        "branch": text("branch")?,
+        "brief": text("brief")?,
+    });
+    if let Some(model) = text("model") {
+        params["model"] = json!(model);
+    }
+    Some(params)
+}
+
 fn parse<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, String> {
     serde_json::from_value(value.clone()).map_err(|e| format!("unexpected reply: {e}"))
 }
@@ -970,6 +1036,33 @@ mod tests {
         assert!(params["path"].as_str().unwrap().starts_with('/'));
         let params = open_params(Some("no-such-dir-strata-test".into())).unwrap();
         assert_eq!(params, json!({ "project": "no-such-dir-strata-test" }));
+    }
+
+    #[test]
+    fn intake_start_takes_the_current_proposal() {
+        let cli = Cli::try_parse_from(["strata", "intake", "start", "strata"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Intake(IntakeCommand::Start { project }) if project == "strata"
+        ));
+        let projects = json!([
+            {"id": 1, "name": "strata", "path": "/src/strata"},
+            {"id": 2, "name": "other", "path": "/src/other"},
+        ]);
+        assert_eq!(project_id(&projects, "strata"), Ok(1));
+        assert_eq!(project_id(&projects, "2"), Ok(2));
+        assert_eq!(project_id(&projects, "/src/other"), Ok(2));
+        assert!(project_id(&projects, "nope").is_err());
+
+        let proposal = json!({"title": "Drawer", "branch": "drawer", "brief": "Goal: x",
+                              "model": null, "proposedAt": 5});
+        assert_eq!(
+            start_params(1, &proposal),
+            Some(json!({"project": 1, "title": "Drawer", "branch": "drawer", "brief": "Goal: x"}))
+        );
+        let with_model = json!({"title": "T", "branch": "b", "brief": "x", "model": "opus"});
+        assert_eq!(start_params(1, &with_model).unwrap()["model"], "opus");
+        assert_eq!(start_params(1, &Value::Null), None);
     }
 
     #[test]
