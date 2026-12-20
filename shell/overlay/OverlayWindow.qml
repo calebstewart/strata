@@ -5,7 +5,7 @@
 // the work below it stays visible. It is as tall as its content, at most 60%
 // of the screen; past that, the boxes show what fits and say how many more
 // there are. Its top is the status line grown into tabs (TabStrip), lying
-// exactly over the line. Below: the clock and date, read-only tiles, and the
+// exactly over the line. Below: the clock and date, the system tiles, and the
 // Agents and Notifications boxes.
 //
 // Unpinned, the layer surface never takes keyboard focus, so Alt chords keep
@@ -162,11 +162,10 @@ PanelWindow {
                     }
                 }
 
-                // Read-only tiles, four abreast beside the clock.
-                Row {
+                // The control block beside the clock: volume and brightness
+                // over the network and spend (SystemTiles).
+                SystemTiles {
                     id: tiles
-
-                    readonly property real tileWidth: (width - 3 * spacing) / 4
 
                     anchors {
                         left: clock.right
@@ -174,34 +173,9 @@ PanelWindow {
                         right: parent.right
                         top: parent.top
                     }
-                    spacing: Theme.spaceS
-
-                    Tile {
-                        width: tiles.tileWidth
-                        value: root.host.system.networkName
-                        caption: root.host.system.networkDetail
-                    }
-                    Tile {
-                        width: tiles.tileWidth
-                        value: root.host.system.hasVolume ? (root.host.system.muted ? "muted" : root.host.system.volumePercent + "%") : "--"
-                        caption: "volume"
-                    }
-                    Tile {
-                        width: tiles.tileWidth
-                        value: root.host.system.brightnessPercent >= 0 ? root.host.system.brightnessPercent + "%" : "--"
-                        caption: "brightness"
-                    }
-                    // What agents spent since Monday (the `spend` part):
-                    // estimated from API list prices, which on a subscription
-                    // is a measure of usage, not a bill. The caption says so.
-                    Tile {
-                        readonly property var spend: StrataState.parts.spend ?? null
-
-                        width: tiles.tileWidth
-                        value: spend ? "$" + spend.costUsd.toFixed(2) : "--"
-                        valueColor: spend ? Theme.foreground : Theme.text3
-                        caption: "est. spend this week"
-                    }
+                    system: root.host.system
+                    spend: StrataState.parts.spend ?? null
+                    projects: StrataState.projects
                 }
 
                 Row {

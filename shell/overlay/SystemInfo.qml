@@ -1,11 +1,14 @@
-// Network, volume and brightness for the overlay's tiles, as plain values
-// (the battery is the shared Battery singleton).
+// Network, volume and brightness for the overlay's system tiles
+// (SystemTiles), as plain values (the battery is the shared Battery
+// singleton).
 //
 // Quickshell's own services cover network (the NetworkManager backend) and
 // volume (PipeWire). Brightness has no Quickshell service, so it
 // reads the kernel's backlight in sysfs, which needs no extra package and no
 // permission: /sys/class/backlight/*/brightness is world-readable. Sysfs sends
-// no change events, so it is only polled while the overlay is visible.
+// no change events, so it is only polled while the overlay is visible. A Wi-Fi
+// network's band is not in Quickshell's API either; it comes from nmcli, once
+// per network while the overlay is up, and is left out if nmcli is missing.
 import Quickshell
 import Quickshell.Io
 import Quickshell.Networking
@@ -18,19 +21,55 @@ Scope {
     // Brightness is polled, and the sink tracked, only while the overlay is up.
     property bool active: false
 
-    // Network: the first connected device, preferring its Wi-Fi network name.
+    // Network. Without NetworkManager there are no devices, and the tile
+    // reads "--".
+    readonly property bool hasNetworkManager: Networking.backend === NetworkBackendType.NetworkManager
     readonly property var netDevices: Networking.devices?.values ?? []
-    readonly property var netDevice: netDevices.find(d => d.connected) ?? null
-    readonly property string networkName: {
-        if (!netDevice)
-            return "offline";
-        if (netDevice.type === DeviceType.Wifi) {
-            const net = (netDevice.networks?.values ?? []).find(n => n.connected);
-            return net ? net.name : "Wi-Fi";
+
+    // Wi-Fi: the first Wi-Fi device, its radio, and the network it is on.
+    readonly property var wifiDevice: netDevices.find(d => d.type === DeviceType.Wifi) ?? null
+    readonly property bool hasWifi: wifiDevice !== null
+    readonly property bool wifiEnabled: hasWifi && Networking.wifiEnabled
+    readonly property var wifiNetworks: wifiDevice?.networks?.values ?? []
+    readonly property var wifiNetwork: wifiNetworks.find(n => n.connected) ?? null
+    readonly property bool wifiConnected: wifiNetwork !== null
+    readonly property string wifiName: wifiNetwork?.name ?? ""
+    // 0..1.
+    readonly property real wifiSignal: wifiNetwork?.signalStrength ?? 0
+    readonly property int wifiNearby: wifiNetworks.length
+    // "2.4 GHz", "5 GHz" or "6 GHz"; empty until nmcli has answered.
+    property string wifiBand: ""
+
+    // Wired: the first connected Ethernet device, its interface name and
+    // link speed in Mb/s (0 when unknown).
+    readonly property var wiredDevice: netDevices.find(d => d.type === DeviceType.Wired && d.connected) ?? null
+    readonly property bool wiredConnected: wiredDevice !== null
+    readonly property string wiredInterface: wiredDevice?.name ?? ""
+    readonly property int wiredSpeed: wiredDevice?.linkSpeed ?? 0
+
+    onWifiNameChanged: refreshBand()
+    onActiveChanged: refreshBand()
+
+    function refreshBand() {
+        wifiBand = "";
+        if (active && wifiConnected && wifiDevice.name) {
+            band.command = ["nmcli", "-t", "-f", "IN-USE,FREQ", "device", "wifi", "list", "ifname", wifiDevice.name, "--rescan", "no"];
+            band.running = true;
         }
-        return "Wired";
     }
-    readonly property string networkDetail: !netDevice ? "network" : netDevice.type === DeviceType.Wifi ? "wifi" : "ethernet"
+
+    Process {
+        id: band
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                // "*:5180 MHz" marks the network in use.
+                const line = text.split("\n").find(l => l.startsWith("*:"));
+                const mhz = line ? parseInt(line.slice(2)) : NaN;
+                root.wifiBand = !(mhz > 0) ? "" : mhz < 3000 ? "2.4 GHz" : mhz < 5925 ? "5 GHz" : "6 GHz";
+            }
+        }
+    }
 
     // Volume of the default sink; -1 when PipeWire is not running.
     readonly property var sink: Pipewire.defaultAudioSink
@@ -42,21 +81,32 @@ Scope {
     readonly property bool hasVolume: sink !== null && sink.audio !== null
     readonly property int volumePercent: hasVolume ? Math.round(sink.audio.volume * 100) : -1
     readonly property bool muted: hasVolume && sink.audio.muted
+    // The sink's name for people ("Speakers"), for the tile's detail.
+    readonly property string sinkName: sink ? (sink.description || sink.nickname || sink.name) : ""
 
-    // Brightness in percent; -1 with no backlight (an external monitor only).
+    // The backlight: its device name in sysfs ("intel_backlight"), empty
+    // with none (an external monitor only), and its level in percent, -1
+    // until read. Read once at startup, so a tile that is absent never shows
+    // up a moment after the overlay does.
+    property string backlightName: ""
+    readonly property bool hasBacklight: backlightName !== ""
     property int brightnessPercent: -1
 
     Process {
         id: backlight
 
-        command: ["sh", "-c", "for d in /sys/class/backlight/*; do [ -r \"$d/brightness\" ] && echo \"$(cat \"$d/brightness\") $(cat \"$d/max_brightness\")\" && exit 0; done; exit 1"]
+        command: ["sh", "-c", "for d in /sys/class/backlight/*; do [ -r \"$d/brightness\" ] && echo \"${d##*/} $(cat \"$d/brightness\") $(cat \"$d/max_brightness\")\" && exit 0; done; exit 1"]
         stdout: StdioCollector {
             onStreamFinished: {
-                const [cur, max] = text.trim().split(" ").map(Number);
-                root.brightnessPercent = max > 0 ? Math.round(100 * cur / max) : -1;
+                const [name, cur, max] = text.trim().split(" ");
+                const ok = Number(max) > 0;
+                root.backlightName = ok ? name : "";
+                root.brightnessPercent = ok ? Math.round(100 * Number(cur) / Number(max)) : -1;
             }
         }
     }
+
+    Component.onCompleted: backlight.running = true
 
     Timer {
         interval: 1000
