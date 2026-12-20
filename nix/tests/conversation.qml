@@ -111,31 +111,64 @@ Item {
             tryVerify(() => list.atYEnd && !list.moving, 2000);
         }
 
-        // Opening a call at the end, with the view there, leaves its line
-        // where it was: the view does not follow the detail down. It
-        // still follows: the next item takes it to the end.
+        // Opening a call at the end leaves its line where it was clicked,
+        // and the view, now short of the end, stops following so the call
+        // can be read: its result, a resize or a new item leave the line
+        // where it is. Back at the end, the view follows again.
         function test_openingACallKeepsItsLine() {
             const items = [];
             for (let i = 0; i < 40; i++)
                 items.push({ id: "p" + i, at: 0, kind: "prompt", text: "prompt " + i, truncated: false });
-            const lines = [];
-            for (let i = 0; i < 200; i++)
-                lines.push("line " + i);
+            // Still running: no result yet.
             items.push({ id: "big", at: 0, kind: "toolCall", toolUseId: "ubig", tool: "Bash", summary: "Bash: long", input: { command: "long" }, truncated: false, code: [] });
-            items.push({ id: "bigr", at: 0, kind: "toolResult", toolUseId: "ubig", output: lines.join("\n"), isError: false, truncated: false });
             for (let i = 0; i < 3; i++)
                 items.push({ id: "q" + i, at: 0, kind: "prompt", text: "after " + i, truncated: false });
             history(items);
             tryVerify(() => list.atYEnd, 2000);
             wait(500);
             const summary = find(list.contentItem, c => c.text === "Bash: long")[0];
-            const y = Math.round(summary.mapToItem(top, 0, 0).y);
+            const lineY = () => Math.round(summary.mapToItem(top, 0, 0).y);
+            const y = lineY();
             conv.toggle("big");
-            wait(300);
-            compare(Math.round(summary.mapToItem(top, 0, 0).y), y);
+            wait(500);
+            compare(lineY(), y);
             verify(!list.atYEnd);
-            verify(conv.pinned);
+            verify(!conv.pinned);
+
+            const lines = [];
+            for (let i = 0; i < 200; i++)
+                lines.push("line " + i);
+            push({ id: "bigr", at: 0, kind: "toolResult", toolUseId: "ubig", output: lines.join("\n"), isError: false, truncated: false });
+            wait(300);
+            compare(lineY(), y, "its result does not move it");
+            top.height = 500;
+            wait(300);
+            compare(lineY(), y, "a resize does not move it");
             push({ id: "next", at: 0, kind: "prompt", text: "next", truncated: false });
+            wait(300);
+            compare(lineY(), y, "a new item does not move it");
+            top.height = 600;
+
+            tryVerify(() => {
+                list.flick(0, -5000);
+                return conv.pinned && list.atYEnd;
+            }, 5000, "back at the end, it follows again");
+            push({ id: "later", at: 0, kind: "prompt", text: "later", truncated: false });
+            tryVerify(() => list.atYEnd && !list.moving, 2000);
+        }
+
+        // Opening the last call stops the follow; folding it again, back
+        // at the end, follows on.
+        function test_foldingAtTheEndFollows() {
+            verify(list.atYEnd);
+            conv.toggle("t1");
+            wait(500);
+            verify(!conv.pinned);
+            conv.toggle("t1");
+            tryVerify(() => list.atYEnd, 2000);
+            wait(400);
+            verify(conv.pinned);
+            push(reply("after", 2));
             tryVerify(() => list.atYEnd, 2000);
         }
 

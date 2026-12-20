@@ -121,18 +121,19 @@ Item {
             StrataState.call("agent.messages.unsubscribe", { id: subscribed });
     }
 
+    // Adds an item; true when it made a row.
     function add(item) {
         if (!item || typeof item.kind !== "string")
-            return;
+            return false;
         switch (item.kind) {
         case "toolResult":
             results[item.toolUseId] = item;
             rev++;
-            return;
+            return false;
         case "requestClosed":
             outcomes[String(item.requestId)] = item.outcome;
             rev++;
-            return;
+            return false;
         case "prompt":
         case "reply":
         case "toolCall":
@@ -144,11 +145,11 @@ Item {
             break;
         default:
             // A kind added later: skip it, as the protocol says.
-            return;
+            return false;
         }
         const key = String(item.id);
         if (items[key] !== undefined)
-            return;
+            return false;
         items[key] = item;
         if (item.kind === "prompt") {
             if (prompts === 0 && omitted === 0)
@@ -163,21 +164,28 @@ Item {
             rows.remove(0);
             omitted++;
         }
+        return true;
     }
 
     // The view follows the end until the user scrolls away from it, and
-    // again once they scroll back to it. While it follows, any change of
-    // the content's height (new rows settling, text wrapping to a new
-    // width, a card changing, the view resized) moves it to the end again. The exception is
-    // a row the user opens or closes (a tool call, "Show all"): that change
-    // is `held`, so the row's line stays where it was clicked; the view
-    // still follows, and moves to the end with the next item.
+    // again once they scroll back to it. While it follows, a new row, or
+    // any change of the content's height (new rows settling, text wrapping
+    // to a new width, a card changing, the view resized), moves it to the
+    // end again. A row the user opens or closes (a tool call, "Show all")
+    // is the exception: that change is `held`, so the row's line stays
+    // where it was clicked, and then the view follows if it is at the end:
+    // opened, the row leaves it short of the end, so it stops following
+    // and what was opened can be read; folded again, it follows on.
     property bool pinned: true
 
     Timer {
         id: held
 
         interval: 300
+        onTriggered: {
+            if (!list.moving)
+                root.pinned = list.atYEnd;
+        }
     }
 
     function hold() {
@@ -194,20 +202,19 @@ Item {
         list.contentY = Math.max(list.contentY, list.originY + list.contentHeight + list.bottomMargin - list.height);
     }
 
-    // The content's height changed with the view still.
-    function heightChanged() {
+    // The content's or the view's height changed with the view still.
+    function refollow() {
         if (pinned && !held.running)
             Qt.callLater(root.toEnd);
     }
 
+    // Adds an item with `fn`, which says whether it made a row: only a new
+    // row moves the view, not a result or outcome folded into one.
     function follow(fn) {
         if (rows.count === 0)
             pinned = true;
-        fn();
-        if (pinned) {
-            held.stop();
+        if (fn() && pinned)
             Qt.callLater(root.toEnd);
-        }
     }
 
     Connections {
@@ -319,12 +326,12 @@ Item {
         onMovementEnded: root.pinned = atYEnd
         onContentHeightChanged: {
             if (!moving)
-                root.heightChanged();
+                root.refollow();
         }
         // The view itself got shorter or taller (a card above the reply box).
         onHeightChanged: {
             if (!moving)
-                root.heightChanged();
+                root.refollow();
         }
         // Delegates are not recycled while near the view, so expanded tool
         // calls and half-typed reasons survive scrolling a little.
