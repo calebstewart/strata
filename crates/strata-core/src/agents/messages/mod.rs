@@ -31,6 +31,7 @@
 //! cut short with `truncated` set, and `agent.messages.full` fetches one
 //! tool call whole from the transcript.
 
+pub mod code;
 pub mod highlight;
 pub mod markdown;
 pub mod text;
@@ -109,20 +110,30 @@ pub enum Body {
         truncated: bool,
         blocks: Vec<markdown::Block>,
     },
-    /// A tool call: its input with strings cut short, and one line.
+    /// A tool call: its input with strings cut short, and one line. `code`
+    /// names the input's fields that are code, with their syntax colours
+    /// ([`code`]).
     ToolCall {
         tool_use_id: String,
         tool: String,
         input: Value,
         summary: String,
         truncated: bool,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        code: Vec<code::Code>,
     },
-    /// A tool call's result (matched by `toolUseId`), cut short.
+    /// A tool call's result (matched by `toolUseId`), cut short. A Read's
+    /// output has `spans` in its file's language ([`code::read_spans`]).
     ToolResult {
         tool_use_id: String,
         output: String,
         is_error: bool,
         truncated: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        spans: Option<Vec<highlight::Span>>,
+        /// The language of the file a Read returned, for `spans`; not sent.
+        #[serde(skip)]
+        lang: Option<String>,
     },
     /// The user interrupted the turn.
     Interrupted {},
@@ -413,6 +424,8 @@ struct Follow {
     /// Lines before this are history; the next read starts here.
     offset: u64,
     searched: Option<Instant>,
+    /// Read calls before `offset` still waiting for their results.
+    calls: code::Calls,
 }
 
 impl Follow {
@@ -422,6 +435,7 @@ impl Follow {
             path: None,
             offset: 0,
             searched: None,
+            calls: code::Calls::default(),
         }
     }
 
@@ -451,7 +465,9 @@ impl Follow {
                 let items = if parse && !reset {
                     lines
                         .iter()
-                        .flat_map(|(at, line)| transcript::items_at(line, *at, now))
+                        .flat_map(|(at, line)| {
+                            transcript::items_at(line, *at, now, &mut self.calls)
+                        })
                         .collect()
                 } else {
                     Vec::new()
@@ -530,10 +546,19 @@ async fn follow(
                 };
                 let rx = bus.subscribe();
                 let read = tokio::task::spawn_blocking(move || {
+                    let mut s = s;
+                    // The history's Read calls are noted for the results
+                    // that follow it: until now nobody may have listened,
+                    // and nothing was parsed.
                     let (history, omitted) = match &s.path {
-                        Some(path) => {
-                            transcript::history(path, s.offset, HISTORY_MAX, limit, now_ms())
-                        }
+                        Some(path) => transcript::history(
+                            path,
+                            s.offset,
+                            HISTORY_MAX,
+                            limit,
+                            now_ms(),
+                            &mut s.calls,
+                        ),
                         None => (VecDeque::new(), 0),
                     };
                     (s, history, omitted)
@@ -589,7 +614,8 @@ struct FullParams {
 }
 
 /// The history a subscriber is sent: the last `limit` items, fewer if they
-/// would pass [`HISTORY_BYTES`], and how many were left out.
+/// would pass [`HISTORY_BYTES`] (syntax spans included), and how many were
+/// left out.
 fn trim(mut items: VecDeque<Item>, mut omitted: usize, limit: usize) -> (Vec<Item>, usize) {
     while items.len() > limit {
         items.pop_front();

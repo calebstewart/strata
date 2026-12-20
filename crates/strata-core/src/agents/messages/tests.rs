@@ -15,7 +15,7 @@ const SESSION: &str = include_str!("../fixtures/claude-code/conversation/session
 fn all(text: &str) -> Vec<Item> {
     text.lines()
         .enumerate()
-        .flat_map(|(i, l)| transcript::items_at(l, i as u64, 0))
+        .flat_map(|(i, l)| transcript::items_at(l, i as u64, 0, &mut Default::default()))
         .collect()
 }
 
@@ -48,7 +48,8 @@ fn a_transcript_reads_as_a_conversation() {
     assert_eq!(
         items[2],
         json!({"id": "a3:0", "at": 1_797_238_805_400i64, "kind": "toolCall", "toolUseId": "toolu_1", "tool": "Bash",
-               "input": {"command": "make test", "description": "Run the tests"}, "summary": "Bash: make test", "truncated": false})
+               "input": {"command": "make test", "description": "Run the tests"}, "summary": "Bash: make test", "truncated": false,
+               "code": [{"field": "command", "lang": "sh", "spans": [[9, ""]]}]})
     );
     // Colours gone, the error kept.
     assert_eq!(items[3]["output"], "FAIL tests/it.rs\n1 failed, 11 passed");
@@ -67,7 +68,8 @@ fn long_text_is_cut_and_marked() {
         {"type": "tool_result", "tool_use_id": "t", "content": "x".repeat(10_000)}
     ]}})
     .to_string();
-    let item = serde_json::to_value(&transcript::items_at(&line, 0, 5)[0]).unwrap();
+    let item = serde_json::to_value(&transcript::items_at(&line, 0, 5, &mut Default::default())[0])
+        .unwrap();
     assert_eq!(item["truncated"], true);
     assert_eq!(
         item["output"].as_str().unwrap().chars().count(),
@@ -79,7 +81,9 @@ fn long_text_is_cut_and_marked() {
         {"type": "tool_use", "id": "t", "name": "Write", "input": {"file_path": "/a", "content": "y".repeat(10_000)}}
     ]}})
     .to_string();
-    let item = serde_json::to_value(&transcript::items_at(&line, 42, 0)[0]).unwrap();
+    let item =
+        serde_json::to_value(&transcript::items_at(&line, 42, 0, &mut Default::default())[0])
+            .unwrap();
     assert_eq!(item["id"], "line-42:0", "no uuid: the line's offset");
     assert_eq!(item["truncated"], true);
     assert_eq!(item["input"]["file_path"], "/a");
@@ -92,16 +96,20 @@ fn history_keeps_the_newest_and_counts_the_rest() {
     let path = dir.path().join("s.jsonl");
     std::fs::write(&path, SESSION).unwrap();
     let len = SESSION.len() as u64;
-    let (items, omitted) = transcript::history(&path, len, 3, 3, 0);
+    let (items, omitted) = transcript::history(&path, len, 3, 3, 0, &mut Default::default());
     assert_eq!(omitted, 7);
     let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, ["c1:0", "p2:0", "a5:0"]);
     // Only what lies before `end`.
     let end = SESSION.find("{\"type\":\"user\",\"uuid\":\"r1\"").unwrap() as u64;
-    let (items, omitted) = transcript::history(&path, end, 100, 100, 0);
+    let (items, omitted) = transcript::history(&path, end, 100, 100, 0, &mut Default::default());
     assert_eq!((items.len(), omitted), (3, 0));
 
-    let (items, omitted) = trim(transcript::history(&path, len, 100, 100, 0).0, 0, 4);
+    let (items, omitted) = trim(
+        transcript::history(&path, len, 100, 100, 0, &mut Default::default()).0,
+        0,
+        4,
+    );
     assert_eq!((items.len(), omitted), (4, 6));
     assert_eq!(items[3].id, "a5:0");
 }
@@ -187,7 +195,7 @@ fn results_carry_cost_and_tokens() {
 }
 
 fn item(entry: Value) -> Vec<Value> {
-    transcript::items_at(&entry.to_string(), 0, 0)
+    transcript::items_at(&entry.to_string(), 0, 0, &mut Default::default())
         .iter()
         .map(|i| serde_json::to_value(i).unwrap())
         .collect()
