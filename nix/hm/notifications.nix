@@ -1,9 +1,11 @@
-# Notifications: the focus-mode binding. The notification server itself runs
-# inside strata-core and the toasts inside the shell, so there is nothing
-# else to configure here.
+# Notifications: the focus-mode and notification-centre bindings. The
+# notification server itself runs inside strata-core, and the toasts and the
+# notification centre inside the shell, so there is nothing else to
+# configure here.
 {
   lib,
   config,
+  strataShellConfig,
   ...
 }:
 let
@@ -12,7 +14,13 @@ let
   # The full store path rather than `strata` from PATH: Hyprland's exec
   # environment is whatever started the compositor, which need not include
   # the home profile.
-  toggle = "${lib.getExe' cfg.package "strata"} notifications focus";
+  toggleFocus = "${lib.getExe' cfg.package "strata"} notifications focus";
+
+  # The notification centre (#105) lives in the shell (shell/notifications):
+  # the bind asks the running shell to toggle it through `quickshell ipc`,
+  # like the inbox's. strata-shell.service's own config path (services.nix):
+  # `quickshell ipc` finds the running instance by it.
+  toggleCentre = "${lib.getExe' cfg.quickshellPackage "quickshell"} ipc -p ${strataShellConfig} call notifications toggle";
 in
 {
   config = lib.mkIf cfg.enable {
@@ -21,8 +29,16 @@ in
     # still interrupt.
     programs.strata.binds.focus-mode = {
       key = lib.mkDefault "F";
-      lua = ''hl.dsp.exec_cmd("${toggle}")'';
-      hyprlang = "exec, ${toggle}";
+      lua = ''hl.dsp.exec_cmd("${toggleFocus}")'';
+      hyprlang = "exec, ${toggleFocus}";
+    };
+
+    # Opens and closes the notification centre: Mod+N (Alt+N with the
+    # author's modifier; Super+N by default).
+    programs.strata.binds.notifications = {
+      key = lib.mkDefault "N";
+      lua = lib.mkDefault ''hl.dsp.exec_cmd("${toggleCentre}")'';
+      hyprlang = lib.mkDefault "exec, ${toggleCentre}";
     };
   };
 }

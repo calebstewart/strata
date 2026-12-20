@@ -150,6 +150,68 @@ pub fn clear(conn: &Connection) -> rusqlite::Result<usize> {
     conn.execute("DELETE FROM notifications", [])
 }
 
+/// Deletes one application's rows. Returns how many there were.
+pub fn clear_app(conn: &Connection, app: &str) -> rusqlite::Result<usize> {
+    conn.execute("DELETE FROM notifications WHERE app = ?1", [app])
+}
+
+/// How many rows the history holds.
+pub fn count(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("SELECT count(*) FROM notifications", [], |r| r.get(0))
+}
+
+/// One application's share of the history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppRow {
+    pub app: String,
+    pub count: i64,
+    pub unread: i64,
+    /// Holds at least one critical notification.
+    pub critical: bool,
+    /// Unix milliseconds of its newest notification.
+    pub newest: i64,
+    /// From its newest notification, for drawing the app's icon.
+    pub source: Source,
+    pub desktop_entry: Option<String>,
+    pub app_icon: Option<String>,
+}
+
+/// The history by application: those with a critical notification first,
+/// then the rest, each newest first (how the notification centre orders its
+/// groups).
+pub fn apps(conn: &Connection) -> rusqlite::Result<Vec<AppRow>> {
+    let mut stmt = conn.prepare_cached(
+        "WITH g AS (
+             SELECT app, count(*) AS n, sum(read = 0) AS unread,
+                    max(urgency = 'critical') AS critical, max(created_at) AS newest
+             FROM notifications GROUP BY app
+         ),
+         latest AS (
+             SELECT app, source, desktop_entry, app_icon,
+                    row_number() OVER (PARTITION BY app ORDER BY created_at DESC, id DESC) AS rank
+             FROM notifications
+         )
+         SELECT g.app, g.n, g.unread, g.critical, g.newest,
+                latest.source, latest.desktop_entry, latest.app_icon
+         FROM g JOIN latest ON latest.app = g.app AND latest.rank = 1
+         ORDER BY g.critical DESC, g.newest DESC, g.app",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let source: String = row.get(5)?;
+        Ok(AppRow {
+            app: row.get(0)?,
+            count: row.get(1)?,
+            unread: row.get(2)?,
+            critical: row.get(3)?,
+            newest: row.get(4)?,
+            source: Source::parse(&source).unwrap_or(Source::App),
+            desktop_entry: row.get(6)?,
+            app_icon: row.get(7)?,
+        })
+    })?;
+    rows.collect()
+}
+
 pub fn max_id(conn: &Connection) -> rusqlite::Result<u32> {
     conn.query_row("SELECT coalesce(max(id), 0) FROM notifications", [], |r| {
         r.get(0)
@@ -227,6 +289,39 @@ mod tests {
         put(&conn, &replaced, 10).unwrap();
         let rows = recent(&conn, 10).unwrap();
         assert_eq!(rows, [replaced]);
+    }
+
+    #[test]
+    fn apps_are_summed_up_critical_first_then_newest() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let mut a1 = row(1, 10);
+        a1.app = "a".into();
+        a1.app_icon = Some("old".into());
+        let mut a2 = row(2, 30);
+        a2.app = "a".into();
+        a2.app_icon = Some("new".into());
+        a2.read = true;
+        let mut b = row(3, 20);
+        b.app = "b".into();
+        b.urgency = Urgency::Critical;
+        let mut c = row(4, 40);
+        c.app = "c".into();
+        for r in [&a1, &a2, &b, &c] {
+            put(&conn, r, 10).unwrap();
+        }
+        let apps = apps(&conn).unwrap();
+        let names: Vec<&str> = apps.iter().map(|a| a.app.as_str()).collect();
+        assert_eq!(names, ["b", "c", "a"]);
+        assert!(apps[0].critical);
+        let a = &apps[2];
+        assert_eq!((a.count, a.unread, a.newest), (2, 1, 30));
+        assert_eq!(a.app_icon.as_deref(), Some("new"));
+        assert_eq!(count(&conn).unwrap(), 4);
+
+        assert_eq!(clear_app(&conn, "a").unwrap(), 2);
+        assert_eq!(clear_app(&conn, "a").unwrap(), 0);
+        assert_eq!(count(&conn).unwrap(), 2);
     }
 
     #[test]

@@ -25,7 +25,8 @@ let
     # shell/lock is the lock screen, a separate Quickshell instance with its
     # own package (nix/lock.nix).
     fileset = lib.fileset.difference (lib.fileset.fileFilter (
-      file: file.hasExt "qml"
+      # QML, and the JavaScript libraries it imports.
+      file: file.hasExt "qml" || file.hasExt "js"
     ) ../shell) ../shell/lock;
   };
 in

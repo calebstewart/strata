@@ -1,0 +1,75 @@
+// The notification centre's list (shell/notifications/centre.js); run by
+// nix/tests/notification-centre.nix. The notifications are synthetic.
+import QtQuick
+import QtTest
+import "../notifications/centre.js" as Centre
+
+TestCase {
+    name: "NotificationCentre"
+
+    // Newest first, as the history is.
+    function note(id, app, time, urgency) {
+        return { id: id, app: app, summary: "n" + id, time: time, urgency: urgency ?? "normal", read: false };
+    }
+
+    readonly property var history: [
+        note(9, "Signal", 900),
+        note(8, "strata", 800),
+        note(7, "Signal", 700),
+        note(6, "Firefox", 600),
+        note(5, "Signal", 500),
+        note(4, "Signal", 400),
+        note(3, "Signal", 300),
+        note(2, "battery", 200, "critical"),
+        note(1, "strata", 100)
+    ]
+
+    function keys(rows) {
+        return rows.map(r => r.key);
+    }
+
+    function test_groups_critical_first_then_by_newest() {
+        const g = Centre.groups(history);
+        compare(g.map(x => x.app), ["battery", "Signal", "strata", "Firefox"]);
+        verify(g[0].critical);
+        compare(g[1].items.map(n => n.id), [9, 7, 5, 4, 3]);
+        compare(g[1].newest, 900);
+    }
+
+    function test_each_group_shows_its_newest_three() {
+        const rows = Centre.rows(Centre.groups(history), [], {}, {}, 3);
+        compare(keys(rows), ["h:battery", "n:2", "h:Signal", "n:9", "n:7", "n:5", "f:Signal", "h:strata", "n:8", "n:1", "h:Firefox", "n:6"]);
+        const fold = rows.find(r => r.kind === "fold");
+        compare(fold.hidden, 2);
+        compare(rows.find(r => r.key === "h:Signal").count, 5);
+    }
+
+    function test_expanding_and_folding() {
+        const g = Centre.groups(history);
+        let rows = Centre.rows(g, [], { Signal: true }, {}, 3);
+        compare(rows.filter(r => r.app === "Signal").map(r => r.key), ["h:Signal", "n:9", "n:7", "n:5", "n:4", "n:3"]);
+        rows = Centre.rows(g, [], {}, { Signal: true }, 3);
+        compare(rows.filter(r => r.app === "Signal").map(r => r.key), ["h:Signal"]);
+        verify(rows.find(r => r.key === "h:Signal").folded);
+    }
+
+    function test_transient_toasts_come_first_and_stay_open() {
+        const live = [{ id: 40, app: "volume", summary: "50%", timeoutMs: 1500, transient: true }];
+        const rows = Centre.rows(Centre.groups(history.slice(0, 1)), live, {}, {}, 3);
+        compare(keys(rows), ["l", "t:40", "h:Signal", "n:9"]);
+        verify(rows[0].live);
+        verify(rows[1].n.open);
+        compare(rows[1].n.timeoutMs, undefined);
+    }
+
+    function test_only_notifications_and_folds_are_selectable() {
+        const rows = Centre.rows(Centre.groups(history), [], {}, {}, 3);
+        // 7 notifications shown, and Signal's "+2 older".
+        compare(rows.filter(r => Centre.selectable(r)).length, 8);
+        verify(!Centre.selectable(rows[0]));
+    }
+
+    function test_empty() {
+        compare(Centre.rows(Centre.groups([]), [], {}, {}, 3), []);
+    }
+}

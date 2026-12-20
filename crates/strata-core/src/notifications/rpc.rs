@@ -77,9 +77,13 @@ struct ListParams {
     limit: Option<usize>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NoParams {}
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct ClearParams {
+    /// Only this application's notifications (as their `app`); all of
+    /// them when absent.
+    app: Option<String>,
+}
 
 pub fn register(registry: &mut Registry, service: Arc<Notifications>) {
     let s = service.clone();
@@ -144,8 +148,8 @@ pub fn register(registry: &mut Registry, service: Arc<Notifications>) {
     });
 
     let s = service;
-    registry.register("notifications.clear", move |_: NoParams| {
+    registry.register("notifications.clear", move |p: ClearParams| {
         let s = s.clone();
-        async move { s.clear().map(|n| json!({ "removed": n })) }
+        async move { s.clear(p.app.as_deref()).map(|n| json!({ "removed": n })) }
     });
 }

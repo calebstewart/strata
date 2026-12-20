@@ -310,6 +310,7 @@ A hosted agent that waits on the user gets a toast, from `strata-core` (`attenti
 - **Several requests from one agent fold into one toast**: "flaky-test: 3 requests". It shows the oldest, and Allow and Deny answer that one; the toast then moves on to the next, until none is left.
 - **Clicking the body** opens the project's agent window on that session (`agent.window.open`), so the toast also works as a way in from another workspace. Focus mode and the lock screen apply as for any agent toast.
 - **Agent text is plain text.** The agent's name, the command and the question reach the screen as text, never through the notification markup subset. Toasts never take the keyboard to approve: Allow and Deny are pointer buttons.
+- **In the notification centre** (`Mod+N`, [design.md](design.md#notification-centre)) a request still open is drawn by the same toast code with the same rules: Allow only for input shown whole, never "always allow", and its keys (`Enter` opens it, `x` dismisses it) never allow anything.
 
 ### Diff review
 

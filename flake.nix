@@ -100,6 +100,12 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The notification centre's grouping and folding, offscreen.
+          notification-centre = import ./nix/tests/notification-centre.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The agent window's status strip and task lines, offscreen.
           status-strip = import ./nix/tests/status-strip.nix {
             inherit pkgs;

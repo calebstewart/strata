@@ -14,6 +14,9 @@ Rectangle {
 
     // How far the shadow reaches past the panel's edge.
     readonly property real shadowRoom: Theme.shadowRadius + Theme.shadowOffsetY
+    // Off for panels drawn on another glass panel (the notification
+    // centre's notifications), which casts the shadow for them.
+    property bool shadowed: true
 
     radius: Theme.radiusPanel
     color: Theme.glass
@@ -21,6 +24,7 @@ Rectangle {
     border.color: Theme.glassBorder
 
     RectangularShadow {
+        visible: panel.shadowed
         anchors.fill: parent
         z: -1
         radius: panel.radius
