@@ -112,6 +112,20 @@ Item {
             compare(overlay.pinned, true);
         }
 
+        // interact() restarts the safety timer by hand; pinning afterwards
+        // must still stop it.
+        function test_pinAfterInteractStopsTimeout() {
+            held();
+            overlay.interact();
+            overlay.pointerPressed();
+            overlay.pin();
+            overlay.release();
+            overlay.pointerReleased();
+            wait(overlay.maxVisible * 2);
+            compare(overlay.shown, true);
+            compare(overlay.pinned, true);
+        }
+
         function test_closeEndsPinned() {
             held();
             overlay.pin();
