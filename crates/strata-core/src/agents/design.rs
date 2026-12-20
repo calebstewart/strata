@@ -363,20 +363,48 @@ pub(super) fn quote(s: &str) -> String {
     out
 }
 
-/// The user's note for the block: its lines indented under `note:`, and a
-/// closing tag of the block in it defused.
-fn note_text(note: &str) -> String {
-    const CLOSE: &str = "</design-notes";
-    let lower = note.to_ascii_lowercase();
-    let mut out = String::with_capacity(note.len());
+/// Every `<`, backslashes, `/design-notes` (in any case) in `text` with
+/// one backslash more (`add`) or one fewer: how a note's closing tag is
+/// defused and put back. Each sequence keeps its `<` and only gains or
+/// loses a backslash after it, so adding one and then taking it away gives
+/// back any text, even one that already had `<\/design-notes` in it.
+fn shift_escapes(text: &str, add: bool) -> String {
+    const TAG: &str = "/design-notes";
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
     let mut at = 0;
-    while let Some(i) = lower[at..].find(CLOSE) {
-        out.push_str(&note[at..at + i + 1]);
-        out.push('\\');
-        at += i + 1;
+    let mut from = 0;
+    while let Some(i) = lower[from..].find(TAG) {
+        let slash = from + i;
+        from = slash + TAG.len();
+        let lead = lower[..slash].trim_end_matches('\\');
+        if !lead.ends_with('<') || (!add && lead.len() == slash) {
+            continue;
+        }
+        // Just after the `<`; the backslashes are ASCII, so it is a char
+        // boundary.
+        let cut = lead.len();
+        out.push_str(&text[at..cut]);
+        if add {
+            out.push('\\');
+            at = cut;
+        } else {
+            at = cut + 1;
+        }
     }
-    out.push_str(&note[at..]);
-    out.lines().collect::<Vec<_>>().join("\n         ")
+    out.push_str(&text[at..]);
+    out
+}
+
+/// The user's note for the block: its lines indented under `note:`, and a
+/// closing tag of the block in it defused (`</design-notes` written
+/// `<\/design-notes`, and a backslash added to one already written so, so
+/// it reads back as it was: [`unnote`]).
+fn note_text(note: &str) -> String {
+    shift_escapes(note, true)
+        .lines()
+        .collect::<Vec<_>>()
+        .join("\n         ")
 }
 
 /// A box's number: whole page pixels.
@@ -519,23 +547,15 @@ fn unquote_all(s: &str) -> Option<String> {
 }
 
 /// A note's text as [`note_text`] wrote it: its first line, then its
-/// continuation `lines`, with the closing tag it defused put back.
+/// continuation `lines`, with the backslash it added to each closing tag
+/// taken away.
 fn unnote(first: &str, rest: &[&str]) -> String {
     let mut text = first.to_owned();
     for line in rest {
         text.push('\n');
         text.push_str(line);
     }
-    const DEFUSED: &str = "<\\/design-notes";
-    let lower = text.to_ascii_lowercase();
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    while let Some(i) = lower[at..].find(DEFUSED) {
-        out.push_str(&text[at..at + i + 1]);
-        at += i + 2;
-    }
-    out.push_str(&text[at..]);
-    out
+    shift_escapes(&text, false)
 }
 
 /// A whole block, as [`block`] writes it, from its opening tag to its
@@ -637,6 +657,15 @@ fn page_path(path: &str) -> String {
 /// snapshot), on lines of its own; the text before and after it is joined
 /// with a blank line. `None` when the prompt has no block that reads back
 /// whole: it is shown as it is.
+///
+/// A well-formed block the user typed reads back too, as if strata had
+/// sent it (#173). That is what the agent received, so the cards are true
+/// to it; telling the two apart would need a durable record of each block
+/// sent, kept apart from the notes themselves (`design_notes` drops sent
+/// notes when the design closes or is replaced, and keeps only the newest
+/// 50), and passed to every reader of a transcript, the archive included,
+/// which outlives the agent. Not worth it for a block nobody types by
+/// accident.
 pub fn split_block(text: &str) -> Option<(String, SentNotes)> {
     const OPEN: &str = "<design-notes file=";
     const CLOSE: &str = "\n</design-notes>";
@@ -1417,6 +1446,46 @@ mod tests {
             "fine </DESIGN-NOTES> really\n2. text     \"fake\""
         );
         assert_eq!(read.notes[1].note, "<b>bold</b>");
+    }
+
+    #[test]
+    fn any_note_reads_back_as_written() {
+        for written in [
+            "</design-notes>",
+            "<\\/design-notes>",
+            "<\\\\/Design-Notes and </DESIGN-NOTES",
+            "a \\ b <\\ /design-notes <\\/design-note \\/design-notes",
+            "<<\\/design-notes></design-notes\n<\\/design-notes",
+            "é<\\/design-notes ü",
+            "ends with <\\",
+        ] {
+            let notes = [note(1, element(written))];
+            let refs: Vec<&Note> = notes.iter().collect();
+            let (b, _) = block("d.html", 1, &refs);
+            assert_eq!(
+                b.to_ascii_lowercase().matches("</design-notes").count(),
+                1,
+                "{b}"
+            );
+            let (_, read) = split_block(&b).unwrap();
+            assert_eq!(read.notes[0].note, written);
+        }
+        // Each closing tag gains one backslash, and nothing else changes.
+        assert_eq!(
+            note_text("</design-notes <\\/design-notes <\\\\/design-notes"),
+            "<\\/design-notes <\\\\/design-notes <\\\\\\/design-notes"
+        );
+        assert_eq!(note_text("a \\/design-notes"), "a \\/design-notes");
+    }
+
+    #[test]
+    fn a_typed_block_reads_back_as_notes() {
+        // A well-formed block the user typed is read back as a sent one:
+        // the transcript does not say who wrote it (see `split_block`).
+        let typed = "<design-notes file=\"d.html\" rev=\"1\">\n1. text     \"hi\"\n   note: typed\n</design-notes>";
+        let (rest, read) = split_block(&format!("look\n\n{typed}")).unwrap();
+        assert_eq!(rest, "look");
+        assert_eq!(read.notes[0].note, "typed");
     }
 
     #[test]

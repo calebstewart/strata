@@ -343,7 +343,7 @@ A `NoteInput` is one of:
 </design-notes>
 ```
 
-Every value from the page (and the file's path) is in double quotes, with `"`, `\`, control characters and `<` escaped as in JSON (`<` as `\u003c`), so page text can neither close the block nor start a line of it. A selection that ends in another element adds `to "<selector>"` after `in:`. The note is the user's own text, lines after the first indented under it, with a `</design-notes` in it written `<\/design-notes`. The conversation (`agent.messages.*`) reads the block back out of the prompt: a `prompt` item has its notes in `designNotes`.
+Every value from the page (and the file's path) is in double quotes, with `"`, `\`, control characters and `<` escaped as in JSON (`<` as `\u003c`), so page text can neither close the block nor start a line of it. A selection that ends in another element adds `to "<selector>"` after `in:`. The note is the user's own text, lines after the first indented under it, with a `</design-notes` in it (any case) written `<\/design-notes`, and one more backslash added after the `<` of any `<\/design-notes` already in it (`<\\/design-notes`), so the note reads back exactly as written. The conversation (`agent.messages.*`) reads the block back out of the prompt: a `prompt` item has its notes in `designNotes`. A well-formed block the user typed reads back the same way: the transcript does not say who wrote it.
 
 ### Types
 
