@@ -21,13 +21,15 @@ The `strata` MCP server (`server`) gets the intake tools instead of the
 design tools. It is in-process (the SDK's), so it is part of the
 `--mcp-config` the SDK passes and `--strict-mcp-config` keeps it. `TOOLS`
 lists them as Claude Code names them, allowed outright: none of them
-changes anything.
+creates, starts or removes anything (a parked idea can be resumed).
 
 - `refresh_snapshot`: the snapshot as it is now.
 - `get_brief`, `get_diff_stat`: one session's full brief, and what it has
   changed so far.
 - `propose_session`: publishes the proposal card. It does not spawn;
   only the user's Start does, and no tool can press it.
+- `park_idea`: parks the conversation as an idea with its title and
+  brief, once the turn ends; the user can resume it later.
 
 Each calls strata-core through the host (`agent.host.intake`,
 `Host._intake`), which answers only an intake conversation's session. A
@@ -56,7 +58,8 @@ REFRESH = f"mcp__{SERVER}__refresh_snapshot"
 GET_BRIEF = f"mcp__{SERVER}__get_brief"
 GET_DIFF_STAT = f"mcp__{SERVER}__get_diff_stat"
 PROPOSE = f"mcp__{SERVER}__propose_session"
-TOOLS = [REFRESH, GET_BRIEF, GET_DIFF_STAT, PROPOSE]
+PARK = f"mcp__{SERVER}__park_idea"
+TOOLS = [REFRESH, GET_BRIEF, GET_DIFF_STAT, PROPOSE, PARK]
 # The longest snapshot taken from strata-core, in characters.
 MAX_SNAPSHOT = 32 * 1024
 
@@ -84,6 +87,11 @@ created until the user presses Start, and you can never start, stop, merge \
 or discard a session yourself. Never say a session was started.
 - Keep it short: a few turns, one idea per session. If the user brings \
 several, take them one at a time.
+- Parking. When the user wants to set an idea aside for later, or strata \
+asks you to, call `{PARK}` with a short title and a brief of the idea as it \
+stands, in the four parts below (what is still open goes under Watch). The \
+conversation is parked when your turn ends and the user can resume it later, \
+so end the turn there.
 - The brief is what the new session's agent reads first. Write it in four \
 short parts:
 
@@ -239,6 +247,34 @@ def server(intake_tool: IntakeTool) -> McpSdkServerConfig:
             + json.dumps({k: shown[k] for k in ("title", "branch", "model") if k in shown})
         )
 
+    @tool(
+        "park_idea",
+        "Park this conversation as an idea to come back to later, with a title and a brief "
+        "of the idea as it stands. It is parked when this turn ends: end the turn after it. "
+        "The user can resume it, with this conversation, from the Project tab.",
+        {
+            "type": "object",
+            "properties": {
+                "title": _string_schema("A short title, at most 60 characters"),
+                "brief": _string_schema(
+                    "The idea as it stands, in four parts: Goal, Known, Watch (with what is "
+                    "still open), First"
+                ),
+            },
+            "required": ["title", "brief"],
+        },
+    )
+    async def park_idea(args: dict[str, Any]) -> dict[str, Any]:
+        checked = _strings(args, "title", "brief")
+        if isinstance(checked, str):
+            return _text(checked, error=True)
+        _, error = await _call(intake_tool, "park_idea", checked)
+        if error is not None:
+            return _text(error, error=True)
+        return _text(
+            "The conversation will be parked as an idea when this turn ends. End the turn now."
+        )
+
     return create_sdk_mcp_server(
-        SERVER, tools=[refresh_snapshot, get_brief, get_diff_stat, propose_session]
+        SERVER, tools=[refresh_snapshot, get_brief, get_diff_stat, propose_session, park_idea]
     )

@@ -999,7 +999,7 @@ impl AgentService {
         if notes.is_none() || !text.trim().is_empty() {
             check_prompt(&text)?;
         }
-        let (prompt, sent) = match notes {
+        let (mut prompt, sent) = match notes {
             Some((block, ids)) if text.trim().is_empty() => (block, ids),
             Some((block, ids)) => (format!("{}\n\n{block}", text.trim_end()), ids),
             None => (text.clone(), Vec::new()),
@@ -1008,6 +1008,10 @@ impl AgentService {
         // An intake conversation's session starts (or resumes) with its
         // snapshot and read-only tools.
         let intake = self.intake_launch(id).await?;
+        // A resumed idea's first new prompt carries a fresh snapshot.
+        if let Some(append) = intake.as_ref().and_then(|l| l.append.as_deref()) {
+            prompt = format!("{}\n\n{append}", prompt.trim_end());
+        }
         let _claim;
         let (session, cwd, loaded, start) = {
             let mut inner = self.lock();
@@ -1091,7 +1095,7 @@ impl AgentService {
                     self.mark_notes_sent(id, &sent, now_ms());
                 }
                 if intake.is_some() {
-                    self.note_intake_prompt(id, now_ms());
+                    self.note_intake_prompt(id, &text, now_ms());
                 }
                 self.note_prompt_model(id, &text);
                 Ok(())

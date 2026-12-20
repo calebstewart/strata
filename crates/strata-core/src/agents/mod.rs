@@ -32,6 +32,8 @@
 //! - `intake`: project intake: each project's intake conversation (a
 //!   read-only hosted agent in its main checkout) and the snapshot it
 //!   starts from.
+//! - `idea`: parked ideas: intake conversations set aside to resume
+//!   later, and parking idle ones.
 //! - `rpc`: `agent.event` (what hooks call), `agent.list`, `agent.forget`,
 //!   `agent.spawn` and the other hosted-agent methods, and `agent.host.*`.
 //!
@@ -55,6 +57,7 @@ pub mod claude_code;
 pub mod commands;
 pub mod design;
 pub mod host;
+pub mod idea;
 pub mod intake;
 mod link;
 pub mod live;
@@ -264,6 +267,14 @@ struct Inner {
     /// Projects whose intake is starting a session (`project.intake.start`),
     /// so a second Start waits for the first.
     intake_starting: HashSet<i64>,
+    /// Each project's parked ideas, most recently touched first ([`idea`]):
+    /// the `intake` part and the snapshot list them.
+    ideas: BTreeMap<i64, Vec<idea::IdeaRecord>>,
+    /// Projects whose intake conversation is being parked.
+    parking: HashSet<i64>,
+    /// A park waiting on the orchestrator's turn, by project: the turn's
+    /// end sends what its `park_idea` gave, if anything ([`idea`]).
+    park_waiters: HashMap<i64, tokio::sync::oneshot::Sender<Option<(String, String)>>>,
 }
 
 pub struct AgentService {
@@ -355,6 +366,10 @@ impl AgentService {
             }
             keep
         });
+        let ideas = idea::load_parked(&store.conn()).unwrap_or_else(|err| {
+            tracing::warn!("cannot load parked ideas: {err}");
+            BTreeMap::new()
+        });
         let worktrees: BTreeMap<String, worktree::Worktree> = match worktree::load(&store.conn()) {
             Ok(rows) => rows.into_iter().map(|w| (w.agent.clone(), w)).collect(),
             Err(err) => {
@@ -420,6 +435,7 @@ impl AgentService {
                 requests,
                 designs,
                 intakes,
+                ideas,
                 ..Inner::default()
             }),
             transitions,
@@ -485,6 +501,10 @@ impl AgentService {
                 _ = sweep.tick() => {
                     let now = now_ms();
                     self.sweep(now);
+                    // Idle intake conversations are parked, off the loop:
+                    // the orchestrator is asked for a title and brief.
+                    let s = self.clone();
+                    tokio::spawn(async move { s.auto_park(now).await });
                     if now - pruned_at >= 60 * 60 * 1000 {
                         self.spend.prune(now);
                         pruned_at = now;
