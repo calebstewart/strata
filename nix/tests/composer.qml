@@ -131,5 +131,44 @@ Rectangle {
             c.text = "see /cost";
             verify(!c.popupOpen);
         }
+
+        function test_a_suggestion_is_taken_with_tab_or_right_and_never_sent() {
+            c.text = "";
+            c.suggestion = "run the tests";
+            verify(c.suggesting);
+            submits.clear();
+            keyClick(Qt.Key_Tab);
+            compare(c.text, "run the tests");
+            compare(submits.count, 0);
+            verify(!c.suggesting);
+
+            // Emptied again, it stays hidden: it was typed over.
+            c.text = "";
+            verify(!c.suggesting);
+            // A new one shows, and Right takes it.
+            c.suggestion = "commit it";
+            verify(c.suggesting);
+            keyClick(Qt.Key_Right);
+            compare(c.text, "commit it");
+
+            // Typing anything hides it; Tab is then a tab character again.
+            c.text = "";
+            c.suggestion = "push";
+            keyClick("x");
+            compare(c.text, "x");
+            verify(!c.suggesting);
+            keyClick(Qt.Key_Tab);
+            compare(c.text, "x\t");
+
+            // Not offered when nothing can be typed, or when there is none.
+            c.text = "";
+            c.suggestion = "later";
+            c.readOnly = true;
+            verify(!c.suggesting);
+            c.readOnly = false;
+            c.suggestion = "";
+            verify(!c.suggesting);
+            c.text = "";
+        }
     }
 }

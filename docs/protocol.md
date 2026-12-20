@@ -420,6 +420,7 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
   "reviewedAt": null,
   "awaitingReview": false,
   "title": "Fix the flaky test"
+  "suggestion": null
 }
 ```
 
@@ -441,6 +442,7 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 | `reviewedAt` | When its review was last closed, by `agent.merge` or `agent.dismiss` (unix milliseconds); `null` if never, or without a worktree. |
 | `awaitingReview` | It is `done`, has a worktree, and was not reviewed since it became done (`reviewedAt` before `since`): the inbox's "done · review" group. Finishing again asks for a new review. |
 | `title` | What surfaces call the agent: a hosted agent's title ([agents.md](agents.md#titles)), also its Claude Code session's name, else `name`. Never empty; plain text, at most 60 characters. |
+| `suggestion` | A hosted agent's suggested next prompt (one plain paragraph, at most 500 characters), while it is `done` and until its next turn; else `null`. See [agents.md](agents.md#suggested-replies). |
 
 **`spend`**: what agents spent this week (since Monday, local time), from hosted agents' SDK results and terminal agents' transcripts ([agents.md](agents.md#spend)). Recomputed as spend arrives and every 10 seconds, so it rolls over to a new week on its own.
 

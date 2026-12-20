@@ -137,6 +137,29 @@ async def rename_running(client: Any, session: str, title: str) -> bool:
         log.info("Claude Code did not take the rename of %s: %s", session, err)
         return False
     return True
+class SuggestingClient(ClaudeSDKClient):
+    """A client that also yields `prompt_suggestion` messages.
+
+    Claude Code sends one after a turn when started with `--prompt-suggestions`
+    (`{"type": "prompt_suggestion", "suggestion": "..."}`). The SDK this was
+    written against (0.2.180) has no type for it and drops it as unknown, so
+    it is taken from the raw stream. A newer SDK that parses it is used as is.
+    """
+
+    async def receive_messages(self) -> AsyncIterator[Any]:
+        query = getattr(self, "_query", None)
+        if query is None:
+            async for message in super().receive_messages():
+                yield message
+            return
+        from claude_agent_sdk._internal.message_parser import parse_message
+
+        async for data in query.receive_messages():
+            message = parse_message(data)
+            if message is not None:
+                yield message
+            elif isinstance(data, dict) and data.get("type") == "prompt_suggestion":
+                yield data
 
 
 class ClaudeBackend:
@@ -157,6 +180,10 @@ class ClaudeBackend:
             # terminal: CLAUDE.md, permission rules, hooks (strata-core
             # ignores its own hooks for hosted sessions).
             setting_sources=None,
+            # After each turn Claude Code predicts the next prompt (a
+            # `prompt_suggestion` message; the user's `promptSuggestionEnabled`
+            # setting still turns it off).
+            extra_args={"prompt-suggestions": None},
             env={"CLAUDE_AGENT_SDK_CLIENT_APP": f"strata-sidecar/{__version__}"},
             stderr=lambda line: log.debug("claude %s: %s", session[:8], line.rstrip()),
         )
@@ -267,7 +294,7 @@ class ClaudeSession:
 
     async def _run(self) -> None:
         assert self._ready is not None
-        client = ClaudeSDKClient(options=self._options)
+        client = SuggestingClient(options=self._options)
         try:
             await client.connect()
         except BaseException as err:

@@ -43,12 +43,18 @@ FocusScope {
     // session's own, or the session they were borrowed from.
     property var commands: []
     property string commandsFrom: ""
+    // The agent's suggested next reply (untrusted plain text, cleaned by
+    // strata-core), shown dimmed in the empty box: Tab or Right takes it into
+    // the box (it is not sent); typing anything hides it.
+    property string suggestion: ""
 
     signal submit
     signal stop
     signal cycle(int delta)
     // A /command is being typed: time to refresh `commands`.
     signal commandsWanted
+    // The suggestion was taken into the box.
+    signal suggestionTaken
 
     function focusInput() {
         root.forceActiveFocus();
@@ -182,6 +188,26 @@ FocusScope {
     readonly property bool hasBold: highlighted.some(r => r[1] === "bold")
     // The copy is shown unless an input method is composing.
     readonly property bool shaded: !edit.inputMethodComposing
+
+    // ---- Suggestion ----
+
+    // A suggestion that was typed over stays hidden until a new one comes,
+    // even if the box is emptied again.
+    property string ignored: ""
+    readonly property bool suggesting: suggestion !== "" && suggestion !== ignored && edit.text === "" && !readOnly && !edit.inputMethodComposing
+    onSuggestionChanged: {
+        if (suggestion === "")
+            ignored = "";
+    }
+
+    function takeSuggestion() {
+        if (!suggesting)
+            return false;
+        edit.text = suggestion;
+        edit.cursorPosition = edit.length;
+        suggestionTaken();
+        return true;
+    }
 
     // ---- Slash commands ----
 
@@ -383,7 +409,10 @@ FocusScope {
                     const ctrl = event.modifiers & Qt.ControlModifier;
                     const shift = event.modifiers & Qt.ShiftModifier;
                     const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
-                    if (root.popupOpen && !ctrl && root.matches.length > 0 && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
+                    const plain = !(event.modifiers & (Qt.ControlModifier | Qt.ShiftModifier | Qt.AltModifier | Qt.MetaModifier));
+                    if (plain && (event.key === Qt.Key_Tab || event.key === Qt.Key_Right) && root.takeSuggestion()) {
+                        // Taken into the box, not sent.
+                    } else if (root.popupOpen && !ctrl && root.matches.length > 0 && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
                         const n = root.matches.length;
                         root.chosen = (root.chosen + (event.key === Qt.Key_Up ? n - 1 : 1)) % n;
                     } else if (root.popupOpen && !ctrl && root.matches.length > 0 && (event.key === Qt.Key_Tab || (enter && !shift))) {
@@ -404,8 +433,25 @@ FocusScope {
                     event.accepted = true;
                 }
 
+                onTextChanged: {
+                    if (text !== "" && root.suggestion !== "")
+                        root.ignored = root.suggestion;
+                }
+
+                // The suggestion, after the caret.
                 Text {
-                    visible: !edit.text && !edit.inputMethodComposing
+                    visible: root.suggesting
+                    x: Theme.hairline * 3
+                    width: parent.width - x
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: root.suggestion
+                    color: Theme.text2
+                    font: Theme.body
+                }
+
+                Text {
+                    visible: !edit.text && !edit.inputMethodComposing && !root.suggesting
                     width: parent.width
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
@@ -498,6 +544,11 @@ FocusScope {
                     label: "commands"
                 }
             ];
+            if (root.suggesting)
+                out.unshift({
+                    key: "Tab",
+                    label: "take suggestion"
+                });
             if (root.busy)
                 out.push({
                     key: "Esc",

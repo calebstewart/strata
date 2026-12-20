@@ -37,6 +37,8 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(new.setting_sources)
         self.assertNotIn("ANTHROPIC_API_KEY", new.env)
         self.assertNotIn("CLAUDE_CONFIG_DIR", new.env)
+        # Claude Code predicts the next prompt after each turn.
+        self.assertEqual(new.extra_args, {"prompt-suggestions": None})
         resumed = backend.options("s1", "/src/x", resume=True, ask=ask)
         self.assertEqual((resumed.session_id, resumed.resume), (None, "s1"))
         self.assertIsNone(ClaudeBackend().options("s", "/", False, ask).cli_path)
@@ -87,3 +89,26 @@ class ResultTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SuggestionsTest(unittest.IsolatedAsyncioTestCase):
+    async def test_the_raw_suggestion_is_not_dropped(self) -> None:
+        from strata_sidecar.claude import SuggestingClient
+        from strata_sidecar.wire import to_wire
+
+        stream = [
+            {"type": "system", "subtype": "init", "session_id": "s1", "data": {}},
+            {"type": "prompt_suggestion", "suggestion": "run the tests", "uuid": "u", "session_id": "s1"},
+            {"type": "something_new", "x": 1},
+        ]
+
+        class Query:
+            async def receive_messages(self):
+                for data in stream:
+                    yield data
+
+        client = SuggestingClient()
+        client._query = Query()  # type: ignore[assignment]
+        seen = [to_wire(m) async for m in client.receive_messages()]
+        self.assertEqual([m["type"] for m in seen], ["system", "prompt_suggestion"])
+        self.assertEqual(seen[1]["suggestion"], "run the tests")

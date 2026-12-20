@@ -18,6 +18,7 @@
 //! - `messages`: each agent's conversation, from its transcript, for
 //!   clients to catch up on and follow (`agent.messages.*`).
 //! - `commands`: hosted agents' slash commands, as the host reports them.
+//! - `suggestion`: a hosted agent's suggested next prompt.
 //! - `rpc`: `agent.event` (what hooks call), `agent.list`, `agent.forget`,
 //!   `agent.spawn` and the other hosted-agent methods, and `agent.host.*`.
 //!
@@ -49,6 +50,7 @@ pub mod sdk;
 pub mod spend;
 mod store;
 pub mod title;
+pub mod suggestion;
 pub mod worktree;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -132,6 +134,9 @@ pub struct AgentInfo {
     /// What surfaces call the agent: a hosted agent's title (its Claude Code
     /// session's name too), else `name`. Never empty.
     pub title: String,
+    /// A hosted agent's suggested next prompt while it is done (one plain
+    /// paragraph), else `null`.
+    pub suggestion: Option<String>,
 }
 
 /// A change to one agent, for the attention router (#5), which subscribes
@@ -195,6 +200,9 @@ struct Inner {
     /// Agents whose Claude Code session does not have their title yet: it
     /// is sent again after their next turn.
     title_pending: HashSet<String>,
+    /// Hosted agents' suggested next prompts, each with the `since` of the
+    /// state it arrived in ([`suggestion`]).
+    suggestions: HashMap<String, (String, i64)>,
 }
 
 pub struct AgentService {
@@ -646,6 +654,7 @@ impl AgentService {
         inner.commands.remove(id);
         inner.titling.remove(id);
         inner.title_pending.remove(id);
+        inner.suggestions.remove(id);
         if let Err(err) = store::delete(&self.store.conn(), id) {
             tracing::warn!("cannot forget agent {id}: {err}");
         }
@@ -792,6 +801,11 @@ impl AgentService {
                 agent.state == AgentState::Done && w.reviewed_at.is_none_or(|at| at < agent.since)
             }),
             title: agent.title.clone().unwrap_or_else(|| name.clone()),
+            suggestion: inner
+                .suggestions
+                .get(&agent.id)
+                .filter(|(_, since)| agent.state == AgentState::Done && *since == agent.since)
+                .map(|(text, _)| text.clone()),
         }
     }
 
