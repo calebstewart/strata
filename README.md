@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/strata.svg" width="96" height="96" alt="strata logo"></p>
+
 # strata
 
 A calm, gapless Hyprland desktop for terminals, a browser and coding agents.
