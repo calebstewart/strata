@@ -727,3 +727,53 @@ async fn a_design_window_is_moved_to_its_agents_project_once() {
         Some(format!("special:strata-hidden-{}", project.workspace))
     );
 }
+
+#[tokio::test]
+async fn a_project_has_a_default_mode_but_never_bypass() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let project = service.open_path(&f.repo_path()).await.unwrap().project;
+    assert_eq!(project.default_permission_mode, None);
+    let key = project.workspace.clone();
+
+    let set = service.set_default_mode(&key, Some("auto")).await.unwrap();
+    assert_eq!(set.default_permission_mode.as_deref(), Some("auto"));
+    // Published, and kept across a restart.
+    let part = &f.hub.snapshot().parts["projects"];
+    assert_eq!(part[0]["defaultPermissionMode"], "auto");
+    let service = f.service();
+    let listed = service.list().await.unwrap();
+    assert_eq!(listed[0].default_permission_mode.as_deref(), Some("auto"));
+
+    // Bypass is refused, and leaves the default as it was.
+    let err = service
+        .set_default_mode(&project.id.to_string(), Some("bypassPermissions"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, strata_ipc::codes::INVALID_PARAMS);
+    assert!(
+        err.message.contains("cannot be a project's default"),
+        "{}",
+        err.message
+    );
+    let err = service
+        .set_default_mode(&key, Some("sideways"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, strata_ipc::codes::INVALID_PARAMS);
+    let err = service
+        .set_default_mode("nope", Some("plan"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, strata_ipc::codes::NOT_FOUND);
+    let listed = service.list().await.unwrap();
+    assert_eq!(listed[0].default_permission_mode.as_deref(), Some("auto"));
+
+    // Cleared, by null or `none`.
+    service.set_default_mode(&key, Some("plan")).await.unwrap();
+    let cleared = service.set_default_mode(&key, Some("none")).await.unwrap();
+    assert_eq!(cleared.default_permission_mode, None);
+    service.set_default_mode(&key, Some("plan")).await.unwrap();
+    let cleared = service.set_default_mode(&key, None).await.unwrap();
+    assert_eq!(cleared.default_permission_mode, None);
+}

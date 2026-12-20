@@ -47,6 +47,15 @@ struct CloseParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct DefaultModeParams {
+    project: ProjectKey,
+    /// A permission mode other than `bypassPermissions`; `null` (or
+    /// `none`) clears it.
+    mode: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct NoParams {}
 
 #[derive(Deserialize)]
@@ -87,6 +96,15 @@ pub fn register(registry: &mut Registry, service: Arc<ProjectService>) {
     registry.register("project.list", move |_: NoParams| {
         let s = s.clone();
         async move { s.list().await }
+    });
+
+    let s = service.clone();
+    registry.register("project.defaultMode", move |p: DefaultModeParams| {
+        let s = s.clone();
+        async move {
+            s.set_default_mode(&p.project.as_string(), p.mode.as_deref())
+                .await
+        }
     });
 
     let s = service.clone();

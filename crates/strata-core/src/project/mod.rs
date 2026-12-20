@@ -855,6 +855,32 @@ impl ProjectService {
         })
     }
 
+    /// `project.defaultMode`: sets (or, with `None` or `none`, clears) the
+    /// permission mode new hosted sessions in the project start in when none
+    /// is picked for them (#175). Any of Claude Code's modes but
+    /// `bypassPermissions`, which stays a per-agent, confirmed choice.
+    /// Sessions that exist already keep their own mode.
+    pub async fn set_default_mode(
+        &self,
+        key: &str,
+        mode: Option<&str>,
+    ) -> Result<ProjectInfo, RpcError> {
+        let mode = crate::agents::model::check_default_mode(mode)?;
+        let project = self.resolve(Some(key)).await?;
+        store::set_default_mode(&self.store.conn(), project.id, mode).map_err(db_err)?;
+        tracing::info!(
+            "project {} starts new sessions in {}",
+            project.name,
+            mode.unwrap_or("Claude Code's default mode")
+        );
+        let inner = self.inner.lock().await;
+        self.publish(&inner);
+        self.infos(&inner)?
+            .into_iter()
+            .find(|p| p.id == project.id)
+            .ok_or_else(|| RpcError::internal("project vanished"))
+    }
+
     pub async fn list(&self) -> Result<Vec<ProjectInfo>, RpcError> {
         let inner = self.inner.lock().await;
         self.infos(&inner)
@@ -979,6 +1005,7 @@ fn project_infos(inner: &Inner, projects: &[ProjectRow], rows: &[TerminalRow]) -
                     .count(),
                 last_opened_at: p.last_opened_at,
                 color: p.color,
+                default_permission_mode: p.default_permission_mode.clone(),
             }
         })
         .collect()

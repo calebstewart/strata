@@ -38,7 +38,7 @@
 //! `agent.spawn` creates it, `agent.discard` removes it with its branch.
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
@@ -51,6 +51,7 @@ use super::adapter::util::one_line;
 use super::brief;
 use super::claude_code::DETAIL_MAX;
 use super::commands::Command;
+use super::link;
 use super::live::RunningTask;
 use super::machine::{Activity, Agent, AgentState};
 use super::model::Start;
@@ -701,8 +702,9 @@ impl AgentService {
     /// first words do. `title` is its title from the start (cleaned as
     /// `agent.rename` cleans one), so none is asked for; Claude Code gets it
     /// after the first turn. `start` is the model and permission mode its
-    /// session starts with ([`super::model`]). The prompt is kept as its
-    /// brief ([`brief`]).
+    /// session starts with ([`super::model`]); without a mode of its own, it
+    /// starts in its project's default mode, if the project has one
+    /// (`project.defaultMode`). The prompt is kept as its brief ([`brief`]).
     pub async fn spawn_with(
         &self,
         cwd: String,
@@ -723,7 +725,7 @@ impl AgentService {
         prompt: Option<String>,
         name: Option<String>,
         title: Option<String>,
-        start: Start,
+        mut start: Start,
         intake: Option<String>,
     ) -> Result<Spawned, RpcError> {
         if !cwd.starts_with('/') || !std::path::Path::new(&cwd).is_dir() {
@@ -814,6 +816,13 @@ impl AgentService {
             let mut inner = self.lock();
             if let Err(err) = worktree::save(&self.store.conn(), &tree) {
                 tracing::warn!("cannot save the worktree {}: {err}", tree.path);
+            }
+            // The project's default mode, unless one was picked: read from
+            // the store, so a default set a moment ago counts.
+            if start.mode.is_none() {
+                let default = link::project_for(Path::new(&tree.path), &inner.projects)
+                    .and_then(|p| self.project_default_mode(p));
+                start = start.or_default_mode(default);
             }
             inner.worktrees.insert(id.clone(), tree.clone());
             let mut agent = Agent::new(HOSTED_ADAPTER, &session, now);

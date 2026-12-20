@@ -1,3 +1,4 @@
+| `defaultPermissionMode` | The permission mode new hosted sessions in it start in when none is picked for them (`project.defaultMode`), or `null`: Claude Code's settings decide. Never `bypassPermissions`. Absent from an older daemon. |
 # strata-core protocol
 
 How clients (the `strata` CLI, the Quickshell UI, agent hooks, the agent host) talk to `strata-core`. The Rust types are in [`crates/strata-ipc`](../crates/strata-ipc/src/lib.rs); this document is the reference for everything else.
@@ -98,6 +99,10 @@ Errors with -32001 when no key is given and the focused workspace is not a proje
 
 No params. Returns `[Project]`, most recently opened first.
 
+### `project.defaultMode`
+
+Params: `{"project": <key>, "mode": string | null}`. Sets the permission mode new hosted sessions in the project start in when none is picked for them ([agents.md](agents.md#a-projects-default-mode)): `default` (ask), `acceptEdits`, `plan`, `auto` or `dontAsk`; `null` (or `"none"`) clears it, leaving it to Claude Code's settings. `bypassPermissions` is refused (-32602): bypass is confirmed for each agent (`agent.spawn`'s `confirm`), never a default. So is an unknown mode; -32001 for an unknown project. Stored (`projects.default_permission_mode`) and published in the `projects` part. Sessions that exist already keep their own mode. Returns the `Project`.
+
 ### `window.list`
 
 No params. Returns every mapped Hyprland window:
@@ -178,7 +183,7 @@ Params: `{"since"?: "YYYY-MM-DD"}`, the first day to count (local time), by defa
 
 Agents strata runs itself, through the [agent host](#agent-host) ([agents.md](agents.md#hosted-agents)). Each one is in the `agents` part with `hosted: true`. These fail with -32004 while no host is attached, -32001 for an unknown id, and -32602 for an agent that runs in a terminal (strata only watches those).
 
-- **`agent.spawn`** `{"cwd": "/abs/dir", "prompt"?: string, "name"?: string, "title"?: string, "model"?: string, "permissionMode"?: string, "confirm"?: bool}`: starts a new Claude Code session in a new git worktree of the repository `cwd` (an absolute directory) is in: `<repo>-wt/<name>`, beside the repository's main worktree, on a new branch `<name>` made from the commit `cwd`'s checkout is on. `prompt` is its first prompt. `name` is up to 48 letters, digits, `.`, `_` or `-`, starting with a letter or digit; without one it is made from the prompt's first words (`agent` without a prompt), with `-2`, `-3`... added while a branch, worktree or directory of that name exists. A `name` that is taken is refused, as is a `cwd` outside a repository with a commit (-32602). Returns `{"agent": "claude-code:<session>", "session": "<uuid>", "worktree": "/abs/repo-wt/name", "branch": "name"}` once the host has started it; the agent is in the `agents` part from the start, `running` with a prompt and `idle` without. If the host cannot start it, the error is returned and no agent or worktree is left behind. Prompts are at most 256 KiB. `model` and `permissionMode` are what its session starts with, as `agent.model` and `agent.mode` take them; without them Claude Code's settings decide. `permissionMode: "bypassPermissions"` needs `confirm: true` (-32602 otherwise). `title` is its [title](agents.md#titles) from the start, cleaned as `agent.rename` cleans one (-32602 if nothing is left): it is in the `agents` part at once and stored, none is asked for after the first reply, and Claude Code's session gets it after its first turn ends. Every spawn records the agent's [brief](agents.md#briefs) (`agent.brief`).
+- **`agent.spawn`** `{"cwd": "/abs/dir", "prompt"?: string, "name"?: string, "title"?: string, "model"?: string, "permissionMode"?: string, "confirm"?: bool}`: starts a new Claude Code session in a new git worktree of the repository `cwd` (an absolute directory) is in: `<repo>-wt/<name>`, beside the repository's main worktree, on a new branch `<name>` made from the commit `cwd`'s checkout is on. `prompt` is its first prompt. `name` is up to 48 letters, digits, `.`, `_` or `-`, starting with a letter or digit; without one it is made from the prompt's first words (`agent` without a prompt), with `-2`, `-3`... added while a branch, worktree or directory of that name exists. A `name` that is taken is refused, as is a `cwd` outside a repository with a commit (-32602). Returns `{"agent": "claude-code:<session>", "session": "<uuid>", "worktree": "/abs/repo-wt/name", "branch": "name"}` once the host has started it; the agent is in the `agents` part from the start, `running` with a prompt and `idle` without. If the host cannot start it, the error is returned and no agent or worktree is left behind. Prompts are at most 256 KiB. `model` and `permissionMode` are what its session starts with, as `agent.model` and `agent.mode` take them. Without `permissionMode` it starts in its project's default mode (`Project.defaultPermissionMode`, set with [`project.defaultMode`](#projectdefaultmode)), stored as the agent's own; without either, and without `model`, Claude Code's settings decide. `permissionMode: "bypassPermissions"` needs `confirm: true` (-32602 otherwise). `title` is its [title](agents.md#titles) from the start, cleaned as `agent.rename` cleans one (-32602 if nothing is left): it is in the `agents` part at once and stored, none is asked for after the first reply, and Claude Code's session gets it after its first turn ends. Every spawn records the agent's [brief](agents.md#briefs) (`agent.brief`).
 - **`agent.prompt`** `{"id", "prompt"}`: sends a follow-up prompt. A stopped session is resumed from its transcript first. The agent turns `running` at once. The unsent notes of the agent's open design go with it, after the text ([Design mode](#design-mode)); with notes, `prompt` may be empty. Returns `null`.
 - **`agent.interrupt`** `{"id"}`: stops the running turn; the session stays open. The agent turns `idle`. Returns `null`.
 - **`agent.stop`** `{"id"}`: closes the session (and its Claude Code process), interrupting a turn. The agent stays, with its conversation; the next `agent.prompt` resumes it. Returns `null`.
@@ -360,7 +365,8 @@ Every value from the page (and the file's path) is in double quotes, with `"`, `
   "windows": 3,
   "terminals": 2,
   "lastOpenedAt": 1797000000,
-  "color": 0
+  "color": 0,
+  "defaultPermissionMode": "auto"
 }
 ```
 
