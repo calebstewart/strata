@@ -101,6 +101,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # An agent's conversation: following the end, and tool calls
+          # built only when opened, offscreen.
+          conversation = import ./nix/tests/conversation.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The agent window's project tab: the tab, the blank tab, the
           # proposal card and a brief from intake, offscreen.
           intake-tab = import ./nix/tests/intake-tab.nix {

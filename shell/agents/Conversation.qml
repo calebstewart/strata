@@ -164,11 +164,25 @@ Item {
         }
     }
 
+    // The view follows the end: it was there (or a history was just
+    // shown) and has not been scrolled away from since. Rows change height
+    // once built (the view guesses at the ones it has not built), so the
+    // end is kept by moving to it again whenever the content's height
+    // changes, not by being at it once.
+    property bool pinned: true
+
+    function toEnd() {
+        list.positionViewAtEnd();
+        // positionViewAtEnd stops short of the bottom margin, where a
+        // scroll to the end stops (and atYEnd is true).
+        list.contentY = Math.max(list.contentY, list.originY + list.contentHeight + list.bottomMargin - list.height);
+    }
+
     function follow(fn) {
-        const atEnd = list.atYEnd || rows.count === 0;
+        const atEnd = pinned || rows.count === 0;
         fn();
         if (atEnd)
-            Qt.callLater(() => list.positionViewAtEnd());
+            Qt.callLater(root.toEnd);
     }
 
     Connections {
@@ -182,7 +196,8 @@ Item {
                 root.omitted = params.omitted ?? 0;
                 for (const item of params.items ?? [])
                     root.add(item);
-                Qt.callLater(() => list.positionViewAtEnd());
+                root.pinned = true;
+                Qt.callLater(root.toEnd);
             } else if (method === "agent.message") {
                 root.follow(() => root.add(params.item));
             } else if (method === "agent.messages.ended") {
@@ -225,6 +240,20 @@ Item {
         return "design_open" + (parts.length > 0 ? " " + parts[parts.length - 1] : "");
     }
 
+    // A tool call's input as its copy button gives it: as ToolDetail's
+    // `inputText`, without building one.
+    function pretty(value) {
+        if (value === undefined || value === null)
+            return "";
+        if (typeof value === "string")
+            return value;
+        try {
+            return JSON.stringify(value, null, 2);
+        } catch (e) {
+            return String(value);
+        }
+    }
+
     function money(usd) {
         return typeof usd === "number" ? "$" + usd.toFixed(2) : "";
     }
@@ -239,6 +268,14 @@ Item {
         clip: true
         model: rows
         boundsBehavior: Flickable.StopAtBounds
+        // Scrolling (a drag, a flick or the wheel) unpins the view; ending
+        // at the end pins it again.
+        onMovementStarted: root.pinned = false
+        onMovementEnded: root.pinned = atYEnd
+        onContentHeightChanged: {
+            if (root.pinned && !moving)
+                Qt.callLater(root.toEnd);
+        }
         // Delegates are not recycled while near the view, so expanded tool
         // calls and half-typed reasons survive scrolling a little.
         cacheBuffer: Math.max(0, height * 2)
@@ -408,6 +445,12 @@ Item {
                     readonly property bool open: root.rev >= 0 && !!root.expanded[row.key]
                     readonly property var whole: root.rev >= 0 ? root.full[row.item.toolUseId] ?? null : null
                     readonly property string design: root.designLine(row.item)
+                    // What the expanded call shows: the whole call once
+                    // fetched, else the stream's.
+                    readonly property var source: whole && !whole.error ? whole : row.item
+                    readonly property bool wholeOutput: !!whole && !whole.error && typeof whole.output === "string"
+                    readonly property bool hasOutput: !!result || wholeOutput
+                    readonly property string output: wholeOutput ? whole.output : result ? result.output ?? "" : ""
 
                     width: row.inner
                     spacing: Theme.spaceXs
@@ -450,14 +493,15 @@ Item {
                         }
 
                         // Over the end of the line: the line, then the whole
-                        // input and the output as shown, folded or not (not
-                        // `visible`: that is false while the call is folded).
+                        // input and the output as shown, folded or not. Made
+                        // only while the button shows, so a folded call
+                        // costs nothing for it.
                         CopyButton {
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
                             opacity: row.hovered || done ? 1 : 0
                             enabled: opacity > 0
-                            payload: [row.item.summary ?? row.item.tool ?? "", toolDetail.inputText, toolDetail.hasOutput ? toolDetail.output : ""].filter(s => s !== "").join("\n\n")
+                            payload: enabled ? [row.item.summary ?? row.item.tool ?? "", root.pretty(tool.source.input), tool.hasOutput ? tool.output : ""].filter(s => s !== "").join("\n\n") : ""
                         }
                     }
 
@@ -478,21 +522,22 @@ Item {
                             spacing: Theme.spaceS
 
                             // Its code fields highlighted, the rest of the
-                            // input as JSON, then the output.
-                            ToolDetail {
-                                id: toolDetail
-
-                                readonly property var source: tool.whole && !tool.whole.error ? tool.whole : row.item
-                                readonly property bool wholeOutput: !!tool.whole && !tool.whole.error && typeof tool.whole.output === "string"
-
+                            // input as JSON, then the output. Built only
+                            // while the call is open: a folded call is one
+                            // line, and building every call's detail made
+                            // a long conversation slow to show.
+                            Loader {
                                 width: parent.width
-                                input: source.input
-                                code: source.code ?? []
-                                hasOutput: !!tool.result || wholeOutput
-                                output: wholeOutput ? tool.whole.output : tool.result ? tool.result.output ?? "" : ""
-                                outputSpans: wholeOutput ? tool.whole.spans ?? null : tool.result ? tool.result.spans ?? null : null
-                                isError: wholeOutput ? tool.whole.isError === true : !!tool.result && tool.result.isError === true
-                                onEscaped: root.requestReleased()
+                                active: tool.open
+                                sourceComponent: ToolDetail {
+                                    input: tool.source.input
+                                    code: tool.source.code ?? []
+                                    hasOutput: tool.hasOutput
+                                    output: tool.output
+                                    outputSpans: tool.wholeOutput ? tool.whole.spans ?? null : tool.result ? tool.result.spans ?? null : null
+                                    isError: tool.wholeOutput ? tool.whole.isError === true : !!tool.result && tool.result.isError === true
+                                    onEscaped: root.requestReleased()
+                                }
                             }
 
                             // Cut short for the stream: fetch it whole.
