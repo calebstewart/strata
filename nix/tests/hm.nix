@@ -234,6 +234,13 @@ let
     else
       "^bind=ALT, A, exec, .*/bin/quickshell ipc ";
 
+  # The notification centre's (#105).
+  centreBind =
+    if isLua then
+      ''hl\.bind\("ALT \+ N", \(hl\.dsp\.exec_cmd\(".*/bin/quickshell ipc ''
+    else
+      "^bind=ALT, N, exec, .*/bin/quickshell ipc ";
+
   # The same settings in each format's own spelling, so a border key written in
   # the other format's shape (nested `col` vs `col.active_border`) fails here.
   expected =
@@ -247,7 +254,7 @@ let
         "hl.layer_rule({"
         ''["blur"] = true,''
         ''["ignore_alpha"] = 0.6,''
-        ''["namespace"] = "^strata-(overlay|palette|toasts|peek|inbox)$"''
+        ''["namespace"] = "^strata-(overlay|palette|toasts|peek|inbox|notifications)$"''
         ''["active_border"] = "rgba(89b4faff)"''
         ''["allow_session_lock_restore"] = true''
         ''hl.bind("ALT + T", (hl.dsp.exec_cmd("true")))''
@@ -277,8 +284,8 @@ let
         # Blur behind the glass layer surfaces (not the lock screen), at the
         # theme's strength.
         "size=14"
-        "layerrule=blur on, match:namespace ^strata-(overlay|palette|toasts|peek|inbox)$"
-        "layerrule=ignore_alpha 0.6, match:namespace ^strata-(overlay|palette|toasts|peek|inbox)$"
+        "layerrule=blur on, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|notifications)$"
+        "layerrule=ignore_alpha 0.6, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|notifications)$"
         "col.active_border=rgba(89b4faff)"
         "allow_session_lock_restore=true"
         "bind=ALT, T, exec, true"
@@ -545,6 +552,10 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "no inbox bind on ALT+A"; exit 1; }
   grep -qF -- "ipc -p $shell call inbox toggle" "$hypr" \
     || { echo "the inbox bind does not target the running shell config"; exit 1; }
+  grep -qE -- ${pkgs.lib.escapeShellArg centreBind} "$hypr" \
+    || { echo "no notification centre bind on ALT+N"; exit 1; }
+  grep -qF -- "ipc -p $shell call notifications toggle" "$hypr" \
+    || { echo "the notification centre bind does not target the running shell config"; exit 1; }
 
   # Esc closes a strata space, and passes through to the app otherwise.
   # Lua only: hyprlang has no callback, so there it is not bound at all (a
