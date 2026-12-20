@@ -75,7 +75,7 @@ Item {
             "--strata-error": String(Theme.error),
             "--strata-font-sans": family(Theme.sans, "system-ui, sans-serif"),
             "--strata-font-mono": family(Theme.mono, "ui-monospace, monospace"),
-            "--strata-font-size": Theme.body.pixelSize + "px",
+            "--strata-font-size": Theme.bodySize + "px",
             "--strata-radius-chip": Theme.radiusChip + "px",
             "--strata-radius-row": Theme.radiusRow + "px",
             "--strata-radius-card": Theme.radiusCard + "px",
