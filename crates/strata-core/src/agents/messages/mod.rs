@@ -73,6 +73,11 @@ pub const INPUT_MAX_BYTES: usize = 16 * 1024;
 pub const HISTORY_DEFAULT: usize = 200;
 pub const HISTORY_MAX: usize = 2000;
 const HISTORY_BYTES: usize = 512 * 1024;
+/// Bytes of code highlighted in one history, at most, newest replies first:
+/// two replies at [`markdown::MAX_HIGHLIGHT`]. However long the session, a
+/// join costs at most this much highlighting; older replies' code stays
+/// plain.
+pub const HISTORY_HIGHLIGHT: usize = 2 * markdown::MAX_HIGHLIGHT;
 /// Items a subscriber may fall behind by before it gets the history again.
 const BUS: usize = 1024;
 
@@ -270,7 +275,8 @@ struct Joined {
 }
 
 enum Command {
-    Join(oneshot::Sender<Joined>),
+    /// Joins, wanting the last `.1` items of history.
+    Join(oneshot::Sender<Joined>, usize),
     Push(Box<Item>),
     End,
 }
@@ -357,19 +363,24 @@ impl Streams {
 
     /// Joins the agent's follower (starting one): the history so far, and
     /// what comes after it.
-    fn join(self: &Arc<Self>, agent: &str, locator: Locator) -> oneshot::Receiver<Joined> {
+    fn join(
+        self: &Arc<Self>,
+        agent: &str,
+        locator: Locator,
+        limit: usize,
+    ) -> oneshot::Receiver<Joined> {
         let (reply, rx) = oneshot::channel();
         let mut followers = lock(&self.followers);
         let reply = match followers.get(agent) {
-            Some((_, tx)) => match tx.send(Command::Join(reply)) {
+            Some((_, tx)) => match tx.send(Command::Join(reply, limit)) {
                 Ok(()) => return rx,
-                Err(mpsc::error::SendError(Command::Join(reply))) => reply,
+                Err(mpsc::error::SendError(Command::Join(reply, _))) => reply,
                 Err(_) => unreachable!(),
             },
             None => reply,
         };
         let (tx, cmds) = mpsc::unbounded_channel();
-        let _ = tx.send(Command::Join(reply));
+        let _ = tx.send(Command::Join(reply, limit));
         let generation = self.next.fetch_add(1, Ordering::Relaxed);
         followers.insert(agent.to_owned(), (generation, tx));
         tokio::spawn(follow(
@@ -513,14 +524,16 @@ async fn follow(
                 state = s;
                 let _ = bus.send(Event::Item(item));
             }
-            Some(Command::Join(reply)) => {
+            Some(Command::Join(reply, limit)) => {
                 let Some(s) = catch_up(state, &bus).await else {
                     break;
                 };
                 let rx = bus.subscribe();
                 let read = tokio::task::spawn_blocking(move || {
                     let (history, omitted) = match &s.path {
-                        Some(path) => transcript::history(path, s.offset, HISTORY_MAX, now_ms()),
+                        Some(path) => {
+                            transcript::history(path, s.offset, HISTORY_MAX, limit, now_ms())
+                        }
                         None => (VecDeque::new(), 0),
                     };
                     (s, history, omitted)
@@ -606,6 +619,7 @@ impl AgentService {
     fn join_messages(
         &self,
         id: &str,
+        limit: usize,
     ) -> Result<(oneshot::Receiver<Joined>, Vec<RequestInfo>), RpcError> {
         let mut inner = self.lock();
         let agent = inner
@@ -626,7 +640,7 @@ impl AgentService {
         let locator = self
             .messages
             .locator(id, &agent.session, agent.cwd.as_deref());
-        Ok((self.messages.join(id, locator), pending))
+        Ok((self.messages.join(id, locator, limit), pending))
     }
 
     async fn history(
@@ -634,7 +648,7 @@ impl AgentService {
         id: &str,
         limit: usize,
     ) -> Result<(Value, broadcast::Receiver<Event>), RpcError> {
-        let (joined, pending) = self.join_messages(id)?;
+        let (joined, pending) = self.join_messages(id, limit)?;
         let joined = joined
             .await
             .map_err(|_| RpcError::not_found(format!("no agent {id}")))?;

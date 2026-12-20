@@ -10,6 +10,10 @@
   --ok: #a6e3a1; --warn: #f9e2af; --error: #f38ba8;
   /* derived tones the design system adds (P2-1) */
   --text-2: #a6adc8; --text-3: #7f849c; --crust: #11111b;
+  /* syntax roles: code coloured by syntax (comments are text 3, italic) */
+  --syntax-keyword: #cba6f7; --syntax-type: #f9e2af; --syntax-function: #89b4fa;
+  --syntax-string: #a6e3a1; --syntax-constant: #fab387; --syntax-meta: #94e2d5;
+  --syntax-comment: #7f849c;
   /* project hues: base0D, base09, base0B, base0F, base07 */
   --p1: #89b4fa; --p2: #fab387; --p3: #a6e3a1; --p4: #f2cdcd; --p5: #b4befe;
   --mono: "JetBrains Mono", ui-monospace, monospace;

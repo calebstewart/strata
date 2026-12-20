@@ -8,7 +8,10 @@
 // StyledText: escaped text with b, i, s, code, br and http/https/mailto
 // links, written by strata-core and never copied from the reply), a code
 // block (plain `text`, with its `lang`), a table (cells are markup) or a
-// rule. `indent`, `marker` and `quote` place it in lists and quotes. A link
+// rule. A code block's `spans`, when strata-core sends them, colour its
+// text by syntax (syntax.js); without them it is one colour, as from an
+// older strata-core. `indent`, `marker` and `quote` place it in lists and
+// quotes. A link
 // opens only when clicked, through Qt.openUrlExternally, and its scheme is
 // checked again here; the address it opens is the text that is shown.
 //
@@ -166,7 +169,8 @@ Column {
                 }
             }
 
-            // Plain text in a box, its language in the corner.
+            // Plain text in a box, coloured by syntax when it has spans, its
+            // language in the corner.
             Component {
                 id: codeBlock
 
@@ -221,6 +225,7 @@ Column {
                         width: parent.width - 2 * Theme.spaceM - corner.width - Theme.spaceS
                         wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
                         content: blk.block.text ?? ""
+                        runs: blk.block.spans ?? null
                         color: Theme.text2
                         font: Theme.hint
                         onEscaped: root.escaped()

@@ -244,11 +244,13 @@ A `Block` is one block of a reply parsed as markdown by strata-core ([agents.md]
 |---|---|
 | `paragraph` | `markup` |
 | `heading` | `level` (1 to 6), `markup` |
-| `code` | `lang` (the fence's first word, or `null`), `text` (plain text) |
+| `code` | `lang` (the fence's first word, or `null`), `text` (plain text), `spans`? (its syntax colours, below) |
 | `table` | `align` (per column: `left`, `center`, `right` or `""`), `header` and `rows` (`[markup]` and `[[markup]]`) |
 | `rule` | |
 
 `markup` is a fixed subset of Qt's StyledText that strata-core writes itself: the reply's text with `&`, `<` and `>` escaped, and only the tags `<b>`, `<i>`, `<s>`, `<code>` (inline code; StyledText ignores it, so a client swaps it for a `<font color>`), `<br>` and `<a href="...">`, properly nested and all closed. A link's href is http, https or mailto (without a query), percent-encoded so it has no quotes, spaces or angle brackets, and the link's text is always that same address; a link's own text is shown before it as text. HTML in the reply is escaped text, and an image is its description and address as text. At most 400 blocks and 128 KiB of markup and text: past that, the rest of the reply is one last paragraph of plain text. A type this list does not name may be added later: show the reply's `text` for it, or skip it.
+
+`spans` colours a code block's `text` by syntax: `[[len, role], ...]`, contiguous runs that cover the text exactly, `len` in UTF-16 code units. A `role` is one of `keyword`, `type`, `function`, `string`, `constant`, `meta` (annotations, macros, escapes), `comment`, `added`, `removed`, `hunk` (a diff's lines and `@@` headers), `gutter` (line numbers) or `""` (plain). Spans carry no markup and no colours: a client escapes the text itself and picks each role's colour. Only a fence whose language strata-core knows gets them; a fence without a language, indented code and HTML blocks never do, and the language is never guessed. They are also left out for code over 16 KiB, with a line over 1,000 characters or making over 2,000 runs, past the first 32 KiB of a reply's code, in history past the first 64 KiB of code counting from the newest reply (only the items sent are highlighted), and where they would take the reply past its 128 KiB (a run counts 8 bytes). Without `spans`, draw the text plain; a client that does not know the field ignores it. A role this list does not name may be added later: draw that text plain, or all of it.
 
 ### Agent host
 

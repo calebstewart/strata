@@ -28,8 +28,9 @@ use serde_json::Value;
 
 use super::super::claude_code::summarize_tool;
 use super::super::spend::transcript::parse_timestamp;
+use super::markdown;
 use super::text::{bounded_value, clean_value, cut_bytes, cut_input, cut_text};
-use super::{Body, Item, INPUT_MAX_BYTES, OUTPUT_MAX, TEXT_MAX};
+use super::{Body, Item, HISTORY_HIGHLIGHT, INPUT_MAX_BYTES, OUTPUT_MAX, TEXT_MAX};
 
 /// The most a full tool call (`agent.messages.full`) sends of its output,
 /// and of its input, in bytes: under the socket's 1 MiB line together.
@@ -280,8 +281,14 @@ fn entry(line: &str) -> Option<Value> {
 }
 
 /// The items one transcript line holds. `fallback_id` names an entry with
-/// no `uuid`; `now` dates one with no `timestamp`.
+/// no `uuid`; `now` dates one with no `timestamp`. A reply's code is
+/// highlighted, which can be slow: call it off the async runtime.
 pub fn items(line: &str, fallback_id: &str, now: i64) -> Vec<Item> {
+    parse(line, fallback_id, now, true)
+}
+
+/// [`items`], highlighting replies' code only if `highlight`.
+fn parse(line: &str, fallback_id: &str, now: i64, highlight: bool) -> Vec<Item> {
     let Some(entry) = entry(line) else {
         return Vec::new();
     };
@@ -358,7 +365,11 @@ pub fn items(line: &str, fallback_id: &str, now: i64) -> Vec<Item> {
                             continue;
                         }
                         let (text, truncated) = cut_text(text, TEXT_MAX);
-                        let blocks = super::markdown::render(&text);
+                        let blocks = if highlight {
+                            markdown::render(&text)
+                        } else {
+                            markdown::render_plain(&text)
+                        };
                         push(
                             i,
                             Body::Reply {
@@ -412,8 +423,17 @@ pub fn lines_from(path: &Path, offset: u64) -> std::io::Result<(Vec<(u64, String
 }
 
 /// The items of `path` before `end`: the last `keep`, and how many came
-/// before them.
-pub fn history(path: &Path, end: u64, keep: usize, now: i64) -> (VecDeque<Item>, usize) {
+/// before them. Only the replies among the newest `shown` items are
+/// highlighted (what a subscriber asked to be sent), newest first, and
+/// within [`HISTORY_HIGHLIGHT`] bytes of code in all; older replies' code
+/// stays plain.
+pub fn history(
+    path: &Path,
+    end: u64,
+    keep: usize,
+    shown: usize,
+    now: i64,
+) -> (VecDeque<Item>, usize) {
     let mut items = VecDeque::new();
     let mut omitted = 0;
     let Ok(mut file) = std::fs::File::open(path) else {
@@ -425,7 +445,7 @@ pub fn history(path: &Path, end: u64, keep: usize, now: i64) -> (VecDeque<Item>,
         let Ok(bytes) = line else { break };
         let len = bytes.len() as u64 + 1;
         let line = String::from_utf8_lossy(&bytes);
-        for item in items_at(&line, at, now) {
+        for item in parse(&line, &format!("line-{at}"), now, false) {
             items.push_back(item);
             if items.len() > keep {
                 items.pop_front();
@@ -433,6 +453,15 @@ pub fn history(path: &Path, end: u64, keep: usize, now: i64) -> (VecDeque<Item>,
             }
         }
         at += len;
+    }
+    let mut left = HISTORY_HIGHLIGHT;
+    for item in items.iter_mut().rev().take(shown) {
+        if left == 0 {
+            break;
+        }
+        if let Body::Reply { blocks, .. } = &mut item.body {
+            left -= markdown::highlight_within(blocks, left);
+        }
     }
     (items, omitted)
 }

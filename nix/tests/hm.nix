@@ -416,6 +416,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   ${pkgs.lib.getExe pkgs.jq} -e '
     .fonts == { sans: "Inter", mono: "Test Mono" }
     and .colours.text2 == "#a6adc8" and .colours.text3 == "#7f849c"
+    and .colours.syntaxKeyword == "#cba6f7" and .colours.syntaxComment == "#7f849c"
     and .tokens.motion.fast == 120
   ' ${files}/.config/strata/theme.json >/dev/null \
     || { echo "theme.json lacks the fonts or tokens"; cat ${files}/.config/strata/theme.json; exit 1; }
@@ -503,6 +504,8 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
       'readonly property string mono: "Test Mono"' \
       'readonly property color text2: "#a6adc8"' \
       'readonly property color text3: "#7f849c"' \
+      'readonly property color syntaxKeyword: "#cba6f7"' \
+      'readonly property color syntaxComment: "#7f849c"' \
       'readonly property font display: Qt.font({ family: sans, pixelSize: Math.round(64 * scale), weight: Font.ExtraLight' \
       'readonly property real spaceXxl: 32 * scale' \
       'readonly property real radiusPanel: 16 * scale' \

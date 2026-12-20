@@ -12,7 +12,8 @@
 //!   only tags are `<b>`, `<i>`, `<s>`, `<code>` (inline code; the shell
 //!   swaps it for a colour), `<br>` and `<a href="...">` with an http, https
 //!   or mailto URL ([`safe_href`]), properly nested and all closed;
-//! - **text** (code blocks): plain text.
+//! - **text** (code blocks): plain text, with [`Span`]s colouring it by
+//!   syntax when the fence names a language ([`highlight`](super::highlight)).
 //!
 //! What the subset does not have is shown as text, never interpreted:
 //!
@@ -37,12 +38,24 @@
 //! Lists and quotes deeper than [`MAX_INDENT`] and [`MAX_QUOTE`] are drawn
 //! at that depth, inline styles deeper than [`MAX_INLINE`] are dropped
 //! (their text stays), and a code block's language is one short word.
+//!
+//! **Highlighted.** A fenced code block with a language gets spans; an
+//! indented one, an HTML block, or a fence without a language never does,
+//! and the language is never guessed. Spans count toward [`MAX_BYTES`]
+//! ([`SPAN_BYTES`] a run) and are left off a block they would not fit
+//! beside. At most [`MAX_HIGHLIGHT`] bytes of a reply's code are
+//! highlighted; the blocks past that stay plain. Highlighting can take a
+//! second or more on hostile code, so replies are rendered off the async
+//! runtime (the transcript is read in `spawn_blocking`). A history
+//! highlights only the items it sends, newest first, within
+//! [`HISTORY_HIGHLIGHT`](super::HISTORY_HIGHLIGHT) bytes of code.
 
 use pulldown_cmark::{
     Alignment, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
 };
 use serde::Serialize;
 
+use super::highlight::{self, Span};
 use super::text::clean_input;
 use crate::notifications::markup::{escape, safe_href};
 
@@ -60,6 +73,13 @@ pub const MAX_QUOTE: usize = 4;
 pub const MAX_INLINE: usize = 8;
 /// A code block's language label, in characters.
 const LANG_MAX: usize = 24;
+/// Bytes of code highlighted in one reply, at most: two blocks at the
+/// highlighter's own limit ([`highlight::MAX_BYTES`]). Ordinary code takes
+/// milliseconds; this bounds what one reply of hostile code can cost (a
+/// few seconds, off the runtime).
+pub const MAX_HIGHLIGHT: usize = 32 * 1024;
+/// What one span costs against [`MAX_BYTES`], about its size as JSON.
+pub const SPAN_BYTES: usize = 8;
 
 /// One block of a reply, with where it sits: in how many lists (`indent`),
 /// with the list item's marker (`•`, `3.`) on its first block, and in how
@@ -91,10 +111,13 @@ pub enum Kind {
         level: u8,
         markup: String,
     },
-    /// Plain text; `lang` is the fence's first word, if any.
+    /// Plain text; `lang` is the fence's first word, if any, and `spans`
+    /// colour the text by syntax when that language is known.
     Code {
         lang: Option<String>,
         text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        spans: Option<Vec<Span>>,
     },
     /// Cells are markup; `align` is `left`, `center`, `right` or `""` per
     /// column.
@@ -106,8 +129,15 @@ pub enum Kind {
     Rule {},
 }
 
-/// `text` (a reply) as blocks; see the module docs.
+/// `text` (a reply) as blocks, its code highlighted; see the module docs.
 pub fn render(text: &str) -> Vec<Block> {
+    let mut blocks = render_plain(text);
+    highlight(&mut blocks);
+    blocks
+}
+
+/// `text` as blocks, without highlighting its code: [`highlight`] adds it.
+pub fn render_plain(text: &str) -> Vec<Block> {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
@@ -360,7 +390,14 @@ impl Renderer {
                         text.pop();
                     }
                     let at = self.block_start;
-                    self.push_at(Kind::Code { lang, text }, at);
+                    self.push_at(
+                        Kind::Code {
+                            lang,
+                            text,
+                            spans: None,
+                        },
+                        at,
+                    );
                 }
             }
             TagEnd::List(_) => {
@@ -588,7 +625,11 @@ impl Kind {
     fn size(&self) -> usize {
         match self {
             Kind::Paragraph { markup } | Kind::Heading { markup, .. } => markup.len(),
-            Kind::Code { lang, text } => text.len() + lang.as_ref().map_or(0, String::len),
+            Kind::Code { lang, text, spans } => {
+                text.len()
+                    + lang.as_ref().map_or(0, String::len)
+                    + spans.as_ref().map_or(0, |s| s.len() * SPAN_BYTES)
+            }
             Kind::Table { header, rows, .. } => header
                 .iter()
                 .chain(rows.iter().flatten())
@@ -597,6 +638,45 @@ impl Kind {
             Kind::Rule {} => 0,
         }
     }
+}
+
+/// Colours the code blocks of one reply's `blocks` ([`render_plain`]) that
+/// name a language, within [`MAX_HIGHLIGHT`] and [`MAX_BYTES`]. Only a fence
+/// has a language: indented code and HTML blocks have none.
+pub fn highlight(blocks: &mut [Block]) {
+    highlight_within(blocks, MAX_HIGHLIGHT);
+}
+
+/// [`highlight`] with at most `budget` bytes of code (and never more than
+/// [`MAX_HIGHLIGHT`]); returns the bytes of code it spent.
+pub fn highlight_within(blocks: &mut [Block], budget: usize) -> usize {
+    let mut bytes: usize = blocks.iter().map(|b| b.kind.size()).sum();
+    let budget = budget.min(MAX_HIGHLIGHT);
+    let mut left = budget;
+    for block in blocks {
+        let Kind::Code {
+            lang: Some(lang),
+            text,
+            spans: spans @ None,
+        } = &mut block.kind
+        else {
+            continue;
+        };
+        // Past the highlighter's own limit it would refuse at once.
+        if text.len() > highlight::MAX_BYTES || text.len() > left {
+            continue;
+        }
+        left -= text.len();
+        let Some(runs) = highlight::spans(lang, text) else {
+            continue;
+        };
+        let size = runs.len() * SPAN_BYTES;
+        if bytes + size <= MAX_BYTES {
+            bytes += size;
+            *spans = Some(runs);
+        }
+    }
+    budget - left
 }
 
 fn anchor(markup: &mut String, href: &str) {

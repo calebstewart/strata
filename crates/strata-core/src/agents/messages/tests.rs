@@ -92,16 +92,16 @@ fn history_keeps_the_newest_and_counts_the_rest() {
     let path = dir.path().join("s.jsonl");
     std::fs::write(&path, SESSION).unwrap();
     let len = SESSION.len() as u64;
-    let (items, omitted) = transcript::history(&path, len, 3, 0);
+    let (items, omitted) = transcript::history(&path, len, 3, 3, 0);
     assert_eq!(omitted, 7);
     let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, ["c1:0", "p2:0", "a5:0"]);
     // Only what lies before `end`.
     let end = SESSION.find("{\"type\":\"user\",\"uuid\":\"r1\"").unwrap() as u64;
-    let (items, omitted) = transcript::history(&path, end, 100, 0);
+    let (items, omitted) = transcript::history(&path, end, 100, 100, 0);
     assert_eq!((items.len(), omitted), (3, 0));
 
-    let (items, omitted) = trim(transcript::history(&path, len, 100, 0).0, 0, 4);
+    let (items, omitted) = trim(transcript::history(&path, len, 100, 100, 0).0, 0, 4);
     assert_eq!((items.len(), omitted), (4, 6));
     assert_eq!(items[3].id, "a5:0");
 }
