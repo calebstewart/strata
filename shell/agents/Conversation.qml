@@ -104,6 +104,7 @@ Item {
         reset();
         ended = false;
         error = "";
+        stale = false;
         subscribed = agentId;
         if (!agentId)
             return;
@@ -165,24 +166,53 @@ Item {
     }
 
     // The view follows the end: it was there (or a history was just
-    // shown) and has not been scrolled away from since. Rows change height
-    // once built (the view guesses at the ones it has not built), so the
-    // end is kept by moving to it again whenever the content's height
-    // changes, not by being at it once.
+    // shown) and has not been scrolled away from since. New rows change
+    // height once built (the view guesses at the ones it has not built),
+    // so for a moment after items come (`settling`) the end is kept by
+    // moving to it again as the content's height changes. Outside that, a
+    // row that grows (a tool call opened, "Show all", a reason typed)
+    // leaves the view where it is, and the view is pinned when it is at
+    // the end after the change (a call folded again, say).
     property bool pinned: true
 
+    Timer {
+        id: settling
+
+        interval: 1000
+    }
+
     function toEnd() {
+        // Scrolled away since this was queued.
+        if (!pinned)
+            return;
         list.positionViewAtEnd();
         // positionViewAtEnd stops short of the bottom margin, where a
         // scroll to the end stops (and atYEnd is true).
         list.contentY = Math.max(list.contentY, list.originY + list.contentHeight + list.bottomMargin - list.height);
     }
 
-    function follow(fn) {
-        const atEnd = pinned || rows.count === 0;
-        fn();
-        if (atEnd)
+    // The content's height changed with the view still: follow it while
+    // new rows settle, else see whether the view is (still) at the end.
+    function heightChanged() {
+        if (pinned && settling.running)
             Qt.callLater(root.toEnd);
+        else
+            Qt.callLater(root.recheck);
+    }
+
+    function recheck() {
+        if (!list.moving)
+            pinned = list.atYEnd;
+    }
+
+    function follow(fn) {
+        if (rows.count === 0)
+            pinned = true;
+        fn();
+        if (pinned) {
+            settling.restart();
+            Qt.callLater(root.toEnd);
+        }
     }
 
     Connections {
@@ -197,6 +227,7 @@ Item {
                 for (const item of params.items ?? [])
                     root.add(item);
                 root.pinned = true;
+                settling.restart();
                 Qt.callLater(root.toEnd);
             } else if (method === "agent.message") {
                 root.follow(() => root.add(params.item));
@@ -208,19 +239,38 @@ Item {
 
         // Reconnected (subscriptions went with the old connection), or
         // resynced after lagging: subscribe again for a fresh history.
+        // One not `active` (a tab not shown) waits until it is, so a
+        // window of kept tabs does not ask for every history at once.
         function onResynced() {
-            if (root.agentId && !root.ended)
+            if (!root.agentId || root.ended)
+                return;
+            if (root.active)
                 root.subscribe(true);
+            else
+                root.stale = true;
         }
     }
 
+    // Shown, or about to be: false holds a resync's fresh history back
+    // until it is (`stale` until then).
+    property bool active: true
+    property bool stale: false
+
+    onActiveChanged: {
+        if (active && stale && agentId && !ended)
+            subscribe(true);
+    }
+
+    // Opening or closing a row is the user's: the view stays where it is.
     function toggle(key) {
+        settling.stop();
         expanded[key] = !expanded[key];
         rev++;
     }
 
     function fetchFull(toolUseId) {
         StrataState.call("agent.messages.full", { id: agentId, toolUseId: toolUseId }, (err, result) => {
+            settling.stop();
             full[toolUseId] = err ? { error: err.message } : result;
             rev++;
         });
@@ -273,8 +323,8 @@ Item {
         onMovementStarted: root.pinned = false
         onMovementEnded: root.pinned = atYEnd
         onContentHeightChanged: {
-            if (root.pinned && !moving)
-                Qt.callLater(root.toEnd);
+            if (!moving)
+                root.heightChanged();
         }
         // Delegates are not recycled while near the view, so expanded tool
         // calls and half-typed reasons survive scrolling a little.

@@ -2,8 +2,9 @@
 # qmltestrunner, offscreen: no window opens, no Quickshell runs, and no
 # strata-core. It checks that the view settles at the very end of a history
 # and follows new items there, that scrolling up leaves it where it is until
-# it is scrolled back down, and that a folded tool call builds no detail
-# (#168). The items are synthetic.
+# it is scrolled back down, that opening a call does not move it, that a
+# resync waits for a hidden conversation to show, and that a folded tool
+# call builds no detail (#168). The items are synthetic.
 #
 # The view uses QtQuick alone, besides the Theme and StrataState: the
 # generated Theme is a Quickshell Singleton, so the test gets the same file
@@ -53,7 +54,7 @@ pkgs.runCommand "strata-conversation-test"
       echo 'singleton Theme 1.0 Theme.qml'
       echo 'singleton StrataState 1.0 StrataState.qml'
     } > t/qmldir
-    cp ${shell}/share/strata/shell/agents/{Conversation,Markdown,ToolDetail,CopyButton,SelectableText,BriefBubble,RequestCard,ChatButton}.qml \
+    cp ${shell}/share/strata/shell/agents/{Conversation,Markdown,ToolDetail,CopyButton,SelectableText,BriefBubble,RequestCard,ChatButton,PromptNotes}.qml \
       ${shell}/share/strata/shell/agents/syntax.js t/agents/
     cp ${./conversation.qml} t/tests/tst_conversation.qml
     qmltestrunner -input t/tests

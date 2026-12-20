@@ -61,8 +61,9 @@ Item {
             items.push({ id: "t1r", at: 0, kind: "toolResult", toolUseId: "u1", output: "ok: 3 passed", isError: false, truncated: false });
             history(items);
             tryVerify(() => list.atYEnd, 2000, "a history is shown from its end");
-            // Rows settle their heights over a few frames.
-            wait(500);
+            // Rows settle their heights over a few frames, and the view
+            // stops following height changes a second after items came.
+            wait(1200);
         }
 
         // The view settles at the very end once rows have their heights,
@@ -109,6 +110,51 @@ Item {
             }, 5000, "back at the end, it follows again");
             push({ id: "later", at: 0, kind: "prompt", text: "later", truncated: false });
             tryVerify(() => list.atYEnd && !list.moving, 2000);
+        }
+
+        // Opening a call at the end, with the view there, leaves its line
+        // where it was: the view does not follow the detail down.
+        function test_openingACallKeepsItsLine() {
+            const items = [];
+            for (let i = 0; i < 40; i++)
+                items.push({ id: "p" + i, at: 0, kind: "prompt", text: "prompt " + i, truncated: false });
+            const lines = [];
+            for (let i = 0; i < 200; i++)
+                lines.push("line " + i);
+            items.push({ id: "big", at: 0, kind: "toolCall", toolUseId: "ubig", tool: "Bash", summary: "Bash: long", input: { command: "long" }, truncated: false, code: [] });
+            items.push({ id: "bigr", at: 0, kind: "toolResult", toolUseId: "ubig", output: lines.join("\n"), isError: false, truncated: false });
+            for (let i = 0; i < 3; i++)
+                items.push({ id: "q" + i, at: 0, kind: "prompt", text: "after " + i, truncated: false });
+            history(items);
+            tryVerify(() => list.atYEnd, 2000);
+            wait(1200);
+            const summary = find(list.contentItem, c => c.text === "Bash: long")[0];
+            const y = Math.round(summary.mapToItem(top, 0, 0).y);
+            conv.toggle("big");
+            wait(300);
+            compare(Math.round(summary.mapToItem(top, 0, 0).y), y);
+            verify(!list.atYEnd);
+            verify(!conv.pinned);
+            // Folded again, the view is back at the end, and follows.
+            conv.toggle("big");
+            tryVerify(() => list.atYEnd && conv.pinned, 2000);
+        }
+
+        // A resync asks a shown conversation for its history again at
+        // once, and one not shown only once it is.
+        function test_resyncWaitsUntilActive() {
+            StrataState.calls = [];
+            conv.active = false;
+            StrataState.resynced();
+            compare(StrataState.calls.length, 0);
+            verify(conv.stale);
+            conv.active = true;
+            compare(StrataState.calls.length, 1);
+            compare(StrataState.calls[0].method, "agent.messages.subscribe");
+            compare(StrataState.calls[0].params.id, "a");
+            verify(!conv.stale);
+            StrataState.resynced();
+            compare(StrataState.calls.length, 2);
         }
 
         // A folded tool call builds no detail; opening it does. Its copy

@@ -25,7 +25,8 @@
 // scrolled to and history past what a fresh subscribe sends. A tab's
 // conversation goes, unsubscribing, when its agent leaves the window
 // (closed, forgotten, or a Start or Close replacing the intake
-// conversation).
+// conversation). After a resync only the shown one asks for its history
+// again at once; the others do when they are next shown.
 //
 // The keyboard: the reply box has it whenever the window has focus, as any
 // text window would. Nothing here moves focus when a message arrives: only
@@ -1179,6 +1180,8 @@ FloatingWindow {
                 width: parent.width
                 pending: win.pendingFor[agentId] ?? ({})
                 fromIntake: win.fromIntake[agentId] === true
+                // A resync's fresh history waits until the tab shows.
+                active: shown
                 onRequestReleased: reply.forceActiveFocus()
 
                 onShownChanged: {
