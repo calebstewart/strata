@@ -152,6 +152,7 @@
           design-page = import ./nix/tests/design-page.nix {
             inherit pkgs;
             design = (mkPackages pkgs).strata-design;
+            guidance = ./sidecar/strata_sidecar/design.py;
           };
 
           # Every QML file takes its sizes, fonts, radii and durations from
