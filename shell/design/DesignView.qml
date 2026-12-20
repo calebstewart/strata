@@ -16,6 +16,16 @@
 //
 // `exploring` is the header's Annotate | Explore (#129): in Annotate the
 // annotator takes the clicks, in Explore they reach the page.
+//
+// Notes (#129). A click or a drag in Annotate mode opens a NoteCard at the
+// anchor; saving it adds the note (`design.note.add`, the anchor's fields
+// cut to their bounds). A click on a note's pin opens its card again, to
+// edit it (the note is added again with the new text and the old one
+// removed: strata-core has no edit) or remove it (`design.note.remove`).
+// The annotator draws the notes and finds them again after every load;
+// the ones it cannot place are `unplacedNotes`, which the footer lists.
+// Only the user's own clicks and keys open, save or remove a note: the
+// page can do neither (DesignPage).
 import QtQuick
 import Quickshell.Io
 
@@ -39,11 +49,97 @@ Item {
     // Another check was asked for while one ran.
     property bool recheck: false
 
+    // The design's unsent notes, oldest first: their numbers are their
+    // places here, as in the agent window's notes bar and the prompt.
+    readonly property var notes: design?.notes ?? []
+    // The note being written or edited: {anchor, id} (`id` 0 for a new
+    // one, else the saved note's), or null.
+    property var draft: null
+    // The notes the annotator could not place on the page as it is now.
+    readonly property var unplacedNotes: page.placed ? notes.filter(n => page.unplaced.indexOf(String(n.id)) >= 0) : []
+    // A line for the footer about the notes ("" for none).
+    property string noteStatus: ""
+
+    onNotesChanged: {
+        // An edited note sent (or removed) meanwhile: nothing to edit.
+        if (draft && draft.id !== 0 && !notes.some(n => n.id === draft.id))
+            closeDraft();
+    }
+
     onFileChanged: settle.restart()
     onWorktreeChanged: settle.restart()
     onRevChanged: settle.restart()
     onRemoteChanged: settle.restart()
     Component.onCompleted: reload()
+
+    // Opens the card on `anchor` (a new note, id 0) or a saved note, unless
+    // another card has words in it.
+    function openDraft(anchor, id, text) {
+        if (draft && card.text.trim() !== "" && !(draft.id !== 0 && draft.id === id)) {
+            noteStatus = "Save or cancel the note you are writing first.";
+            card.focusText();
+            return;
+        }
+        noteStatus = "";
+        card.error = "";
+        card.busy = false;
+        draft = {
+            anchor,
+            id
+        };
+        card.text = text;
+        Qt.callLater(card.focusText);
+    }
+
+    function closeDraft() {
+        draft = null;
+        card.text = "";
+        card.error = "";
+        card.busy = false;
+    }
+
+    // The card for saved note `id` (a pin, or the footer's unplaced list).
+    function openNote(id) {
+        const note = notes.find(n => n.id === id);
+        if (note)
+            openDraft(note, note.id, note.note);
+    }
+
+    function saveDraft(text) {
+        const d = draft;
+        if (!d)
+            return;
+        if (d.id !== 0 && text === d.anchor.note) {
+            closeDraft();
+            return;
+        }
+        card.busy = true;
+        card.error = "";
+        StrataState.call("design.note.add", {
+            agent: agentId,
+            note: page.noteInput(d.anchor, text)
+        }, err => {
+            if (draft !== d)
+                return;
+            card.busy = false;
+            if (err) {
+                card.error = err.message ?? "Could not save the note.";
+                return;
+            }
+            if (d.id !== 0)
+                removeNote(d.id);
+            closeDraft();
+        });
+    }
+
+    function removeNote(id) {
+        StrataState.call("design.note.remove", {
+            agent: agentId,
+            id
+        }, err => {
+            noteStatus = err ? "Could not remove note: " + (err.message ?? "failed") : "";
+        });
+    }
 
     // Checks the file again, then loads or reloads it.
     function reload() {
@@ -116,11 +212,48 @@ Item {
         anchors.fill: parent
         backgroundColor: Theme.background
         remote: root.remote
+        exploring: root.exploring
+        markColor: Theme.attention
+        markInk: Theme.background
+        // Each note with its number, and the one being written.
+        notes: root.notes.map((n, i) => Object.assign({}, n, {
+                id: String(n.id),
+                n: i + 1
+            })).concat(root.draft && root.draft.id === 0 ? [Object.assign(page.noteInput(root.draft.anchor, ""), {
+                    id: "draft",
+                    n: 0
+                })] : [])
+
+        onPicked: anchor => root.openDraft(anchor, 0, "")
+        onPinClicked: id => root.openNote(Number(id))
 
         onLoadFailed: error => root.problem = "Cannot load " + (root.design?.path ?? "the design") + ": " + error
         onRendererStopped: how => {
             root.crash = "The page's renderer " + how + ".";
             console.warn("strata-design:", root.agentId, root.crash);
+        }
+    }
+
+    NoteCard {
+        id: card
+
+        // Where its anchor is in the view now, if the page shows it.
+        readonly property var at: root.draft ? page.placement[root.draft.id === 0 ? "draft" : String(root.draft.id)] ?? null : null
+        readonly property real room: root.height - Theme.spaceM
+
+        visible: root.draft !== null
+        anchor: root.draft?.anchor ?? null
+        number: root.draft && root.draft.id !== 0 ? root.notes.findIndex(n => n.id === root.draft.id) + 1 : 0
+        width: Math.min(implicitWidth, root.width - 2 * Theme.spaceM)
+        x: Math.max(Theme.spaceM, Math.min((at ? at.x : (root.width - width) / 2), root.width - width - Theme.spaceM))
+        // Under the anchor, else over it; at the top when it is not shown.
+        y: !at ? Theme.spaceM : at.y + at.height + Theme.spaceS + height <= room ? Math.max(Theme.spaceM, at.y + at.height + Theme.spaceS) : Math.max(Theme.spaceM, at.y - height - Theme.spaceS)
+
+        onSave: text => root.saveDraft(text)
+        onCancel: root.closeDraft()
+        onRemove: {
+            root.removeNote(root.draft.id);
+            root.closeDraft();
         }
     }
 
