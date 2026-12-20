@@ -30,6 +30,29 @@ OPEN = f"mcp__{SERVER}__design_open"
 CLOSE = f"mcp__{SERVER}__design_close"
 TOOLS = [OPEN, CLOSE]
 
+# The CSS custom properties the viewer puts on every design's :root, from
+# strata's theme (shell/design/DesignView.qml `themeVars`; docs/agents.md).
+THEME_VARIABLES = [
+    "--strata-background",
+    "--strata-surface",
+    "--strata-surface-high",
+    "--strata-text",
+    "--strata-text-2",
+    "--strata-text-3",
+    "--strata-border",
+    "--strata-accent",
+    "--strata-ok",
+    "--strata-warning",
+    "--strata-error",
+    "--strata-font-sans",
+    "--strata-font-mono",
+    "--strata-font-size",
+    "--strata-radius-chip",
+    "--strata-radius-row",
+    "--strata-radius-card",
+    "--strata-radius-panel",
+]
+
 # Appended to Claude Code's own system prompt (the `claude_code` preset).
 GUIDANCE = f"""\
 # Design mode (strata)
@@ -59,6 +82,19 @@ before and after). Draw them in the look of the product they mock (its \
 colours, type, spacing, components; read its styles first), not the \
 document's own.
 - **Open questions** the user needs to answer, each on its own, last.
+
+Style the document itself (page, headings, prose, decision lists, the \
+frames around mockups) in strata's theme, so it fits beside the agent \
+window whatever palette the user has. The viewer defines these CSS custom \
+properties on `:root` before your styles run: {", ".join(f"`{v}`" for v in THEME_VARIABLES)}. \
+Use each as `var(--strata-background, #1e1e2e)`, with a fallback, so the \
+file still reads outside the viewer; never hard-code the document's \
+colours or fonts. `-text-2` and `-text-3` are secondary and tertiary text, \
+`-surface-high` a raised surface, `-border` a hairline, `-accent` the \
+highlight; sizes are in px. Mockups are the exception: keep them in their \
+own colours (the product's, not these), each set apart in its frame. \
+The page's background is still yours to set, as `var(--strata-background, \
+…)`.
 
 Give each section and mockup a stable `id` and keep it across revisions, \
 so notes stay pinned to it. When a note settles a question, fold the \
