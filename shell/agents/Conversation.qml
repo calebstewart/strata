@@ -375,13 +375,14 @@ Item {
                         }
 
                         // Over the end of the line: the line, then the input
-                        // and output as shown.
+                        // and output as shown, folded or not (`content`: an
+                        // item's `visible` is false while the call is folded).
                         CopyButton {
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
                             opacity: row.hovered || done ? 1 : 0
                             enabled: opacity > 0
-                            payload: [row.item.summary ?? row.item.tool ?? "", toolInput.text, toolOutput.visible ? toolOutput.text : ""].filter(s => s !== "").join("\n\n")
+                            payload: [row.item.summary ?? row.item.tool ?? "", toolInput.content, toolOutput.content].filter(s => s !== "").join("\n\n")
                         }
                     }
 
