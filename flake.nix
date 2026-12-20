@@ -159,6 +159,12 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The overlay's system tiles in every display state, offscreen.
+          system-tiles = import ./nix/tests/system-tiles.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # An expanded tool call: code fields and Read output coloured by
           # syntax, and copied exactly, offscreen.
           tool-detail = import ./nix/tests/tool-detail.nix {

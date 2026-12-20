@@ -197,13 +197,20 @@ rec {
     };
 
     # Component sizes more than one surface shares: a list row, a text field
-    # or control, a status dot, the toast column, the palette box.
+    # or control, a status dot, the toast column, the palette box. And the
+    # overlay's system tiles: a tile, a wide slider tile, the round icon on
+    # one, an icon glyph, and the track along a slider tile's bottom edge.
     size = {
       row = 40;
       control = 44;
       dot = 8;
       toast = 360;
       palette = 760;
+      tile = 88;
+      slider = 56;
+      tileIcon = 28;
+      icon = 16;
+      track = 3;
     };
 
     # Glass: the surface colour at `opacity`, a border of `subtle` at
@@ -414,6 +421,14 @@ rec {
           // The toast column and the palette box.
           readonly property real toastWidth: ${num t.size.toast} * scale
           readonly property real paletteWidth: ${num t.size.palette} * scale
+          // The overlay's system tiles: a tile and a wide slider tile, the
+          // round icon on one (a button when filled), an icon glyph, and the
+          // track along a slider tile's bottom edge.
+          readonly property real tileHeight: ${num t.size.tile} * scale
+          readonly property real sliderHeight: ${num t.size.slider} * scale
+          readonly property real tileIconSize: ${num t.size.tileIcon} * scale
+          readonly property real iconSize: ${num t.size.icon} * scale
+          readonly property real trackHeight: ${num t.size.track} * scale
 
           // Surfaces. Solid is `surface`. Glass is `surface` at
           // `glassOpacity` with a `glassBorder` hairline and a drop shadow;
