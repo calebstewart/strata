@@ -446,5 +446,56 @@ Item {
             tryVerify(() => page.placement.s && page.unplaced.indexOf("s") < 0, 3000, "placed again");
             page.notes = [];
         }
+
+        // A note, from a drag across `selector`'s `part` to `toSelector`'s
+        // `toPart`, with its quote, prefix and suffix as given.
+        function oldNote(id, n, from, part, to, toPart, quote) {
+            const count = picks.count;
+            dragAcross(from, part, to, toPart);
+            tryVerify(() => picks.count === count + 1, 3000, "picked " + id);
+            return Object.assign(page.noteInput(lastPick(), id), {
+                id,
+                n,
+                quote,
+                prefix: "",
+                suffix: ""
+            });
+        }
+
+        function test_7_text_index_edges() {
+            page.notes = [];
+            page.exploring = false;
+            show("edges.html");
+
+            // A deep page (built by script) still has its text indexed.
+            js("(() => { let el = document.body; for (let i = 0; i < 8000; i++) { const c = document.createElement('i'); c.style.display = 'contents'; el.appendChild(c); el = c; } })()");
+
+            // A closed <details> shows its summary only; an open one all.
+            let n = picks.count;
+            dragAcross("[data-t=summary]", "Summary", "[data-t=tail]", "Tail");
+            tryVerify(() => picks.count === n + 1, 3000, "picked across the closed details");
+            compare(lastPick().quote, "Summary Open summary Inside open Tail", "closed details: no hidden text in the quote");
+            js("document.querySelector('[data-t=closed]').open = true");
+            n = picks.count;
+            dragAcross("[data-t=summary]", "Summary", "[data-t=tail]", "Tail");
+            tryVerify(() => picks.count === n + 1, 3000, "picked across the open details");
+            compare(lastPick().quote, "Summary Inside secret Open summary Inside open Tail", "open details: all its text");
+            js("document.querySelector('[data-t=closed]').open = false");
+
+            // Old notes: across a <script> and <style>, and cut to the
+            // bound. Both read as the page does, quoted with no spaces.
+            js("(() => { for (const t of ['long1', 'long2']) document.querySelector('[data-t=' + t + ']').textContent = (t + ' ').repeat(100); })()");
+            const spans = oldNote("span", 2, "[data-t=before]", "Before", "[data-t=after]", "After", "BeforeAfter");
+            const joined = ("long1 ".repeat(100).trim() + "long2 ".repeat(100).trim());
+            compare(joined.length > 1000, true);
+            const cut = oldNote("cut", 3, "[data-t=long1]", "long1", "[data-t=long2]", "long2 ".repeat(100).trim(), joined.slice(0, 1000));
+            // Cut or changed, not both: a quote that is not the text.
+            const other = oldNote("other", 4, "[data-t=before]", "Before", "[data-t=after]", "After", "BeforeMore");
+            page.notes = [spans, cut, other];
+            tryVerify(() => page.placement.span, 5000, "placed the note across a script and style");
+            tryVerify(() => page.placement.cut, 5000, "placed the note cut to the bound");
+            compare(page.unplaced, ["other"]);
+            page.notes = [];
+        }
     }
 }

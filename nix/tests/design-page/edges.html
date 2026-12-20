@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- Text index edge cases for nix/tests/design-annotator.qml: a <script>
+     and a <style> between two paragraphs, two long blocks, and a closed
+     and an open <details>. data-t only lets the test find elements. -->
+<html>
+<head>
+<style>
+  body { margin: 0; font: 16px/24px sans-serif; background: #fff; color: #000; }
+  p, details, div { margin: 8px; }
+</style>
+</head>
+<body>
+<p data-t="before">Before</p><script>window.ranScript = "scriptsecret";</script><style>.x { color: red; } /* stylesecret */</style><p data-t="after">After</p>
+<div data-t="long1"></div><div data-t="long2"></div>
+<details data-t="closed"><summary data-t="summary">Summary</summary><p data-t="inside">Inside secret</p></details>
+<details open data-t="open"><summary>Open summary</summary><p data-t="inside-open">Inside open</p></details>
+<p data-t="tail">Tail</p>
+</body>
+</html>
