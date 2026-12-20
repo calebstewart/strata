@@ -732,6 +732,7 @@ FloatingWindow {
             statusIsError: win.status !== ""
             commands: win.commands
             commandsFrom: win.commandsFrom
+            suggestion: win.agent && win.selectedId !== "new" && !win.handedOff ? (win.agent.suggestion ?? "") : ""
             placeholder: {
                 if (win.selectedId === "new")
                     return "What should the new agent do?";

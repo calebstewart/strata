@@ -3130,3 +3130,44 @@ async fn slash_commands_are_kept_per_agent_and_shared_in_a_project() {
     service.forget(&c_id).unwrap();
     assert!(service.commands(None, Some(2)).unwrap().agent.is_none());
 }
+
+#[tokio::test]
+async fn a_suggestion_lasts_for_the_turn_it_follows() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (_host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let spawned = service
+        .spawn(repo, Some("work".into()), None)
+        .await
+        .unwrap();
+    let suggest = |text: &str| json!({"type": "prompt_suggestion", "suggestion": text});
+    let turn = sdk_turn();
+
+    // Mid-turn, a message is kept for later only if the turn is over.
+    service.host_message(&spawned.session, &turn[0], 5).unwrap();
+    service
+        .host_message(&spawned.session, &suggest("too early"), 6)
+        .unwrap();
+    assert_eq!(f.agents()[0]["suggestion"], Value::Null);
+
+    for message in &turn {
+        service.host_message(&spawned.session, message, 7).unwrap();
+    }
+    assert_eq!(f.agents()[0]["state"], "done");
+    assert_eq!(f.agents()[0]["suggestion"], Value::Null);
+    service
+        .host_message(&spawned.session, &suggest("  commit it\u{202e}\n now "), 8)
+        .unwrap();
+    assert_eq!(f.agents()[0]["suggestion"], "commit it now");
+
+    // The next turn drops it, and a turn without one does not bring it back.
+    service.host_message(&spawned.session, &turn[2], 9).unwrap();
+    assert_eq!(f.agents()[0]["state"], "running");
+    assert_eq!(f.agents()[0]["suggestion"], Value::Null);
+    service
+        .host_message(&spawned.session, &turn[6], 10)
+        .unwrap();
+    assert_eq!(f.agents()[0]["state"], "done");
+    assert_eq!(f.agents()[0]["suggestion"], Value::Null);
+}

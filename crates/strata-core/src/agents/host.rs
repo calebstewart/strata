@@ -528,6 +528,10 @@ impl AgentService {
                 now,
             );
         }
+        if let Some(text) = super::suggestion::from_message(message) {
+            self.set_suggestion_locked(&mut inner, &id, text);
+            self.publish(&mut inner);
+        }
         // A result carries what the session has spent so far.
         let mut spent = false;
         if let Some(agent) = inner.agents.get(&id).cloned() {
