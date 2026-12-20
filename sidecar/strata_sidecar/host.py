@@ -7,6 +7,11 @@ sessions are open, whether a turn is running, and the last turn's result.
 That is how a restart of strata-core loses nothing: the next attach brings
 it up to date.
 
+A session starts with the model and permission mode strata-core gives it
+(`agent.host.spawn`), and strata-core switches them while it runs
+(`agent.host.model`, `agent.host.mode`). What a session runs with, it says
+itself, in its messages (`init`, `status`): the host keeps nothing of it.
+
 Each session's slash commands (`commands`) are reported when they change
 (`agent.host.commands`): once it is open, and when an init message changes
 them. Each attach carries them too.
@@ -27,7 +32,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
-from .backend import Backend, Session
+from .backend import BYPASS, MODES, Backend, Session
 from .commands import merge
 from .core import INTERNAL_ERROR, INVALID_PARAMS, NOT_FOUND, Connection, ConnectionClosed, RpcError
 from .wire import fit
@@ -75,6 +80,16 @@ def _str(params: dict[str, Any], name: str, optional: bool = False) -> str | Non
     return value
 
 
+def _mode(params: dict[str, Any], name: str, optional: bool = False) -> str | None:
+    """The permission mode `params[name]`: one of `MODES`."""
+    value = params.get(name)
+    if value is None and optional:
+        return None
+    if value not in MODES:
+        raise RpcError(INVALID_PARAMS, f"{name} must be one of {', '.join(MODES)}")
+    return value
+
+
 class Host:
     def __init__(self, backend: Backend):
         self._backend = backend
@@ -99,6 +114,8 @@ class Host:
             "agent.host.answer": self.answer,
             "agent.host.title": self.title,
             "agent.host.rename": self.rename,
+            "agent.host.model": self.set_model,
+            "agent.host.mode": self.set_mode,
         }
 
     # ---- strata-core's connection ----
@@ -149,15 +166,19 @@ class Host:
         cwd = _str(params, "cwd")
         prompt = _str(params, "prompt", optional=True)
         resume = bool(params.get("resume", False))
+        model = _str(params, "model", optional=True)
+        mode = _mode(params, "permissionMode", optional=True)
         assert session is not None and cwd is not None
         lock = self._opening.setdefault(session, asyncio.Lock())
         async with lock:
             hosted = self.sessions.get(session)
             if hosted is None:
                 log.info("%s session %s in %s", "resuming" if resume else "starting", session, cwd)
+                if mode == BYPASS:
+                    log.warning("session %s starts in bypass: every tool runs unasked", session)
                 try:
                     handle = await self._backend.open(
-                        session, cwd, resume, partial(self._ask, session)
+                        session, cwd, resume, partial(self._ask, session), model=model, mode=mode
                     )
                 except Exception as err:
                     log.warning("cannot start session %s: %s", session, err)
@@ -261,6 +282,40 @@ class Host:
         except Exception as err:
             raise RpcError(INTERNAL_ERROR, f"cannot rename the session: {err}") from err
         return {"renamed": "transcript" if stored else None}
+
+    async def set_model(self, params: dict[str, Any]) -> dict[str, Any]:
+        """`{"session", "model"}`: switches the open session's model (an
+        alias or a full id; null or "default" for Claude Code's default).
+        -32001 if the session is not open: strata-core keeps the model for
+        its next start."""
+        hosted = self._get(_str(params, "session"))
+        model = params.get("model")
+        if model is not None and (not isinstance(model, str) or not model):
+            raise RpcError(INVALID_PARAMS, "model must be a non-empty string or null")
+        try:
+            await hosted.handle.set_model(None if model == "default" else model)
+        except Exception as err:
+            raise RpcError(INTERNAL_ERROR, f"Claude Code did not take the model: {err}") from err
+        return {}
+
+    async def set_mode(self, params: dict[str, Any]) -> dict[str, Any]:
+        """`{"session", "mode"}`: switches the open session's permission
+        mode. Returns `{"applied": false}`, with nothing changed, for bypass
+        in a session that was not started in it (Claude Code needs a
+        restart for that), else `{"applied": true}`. -32001 if the session
+        is not open."""
+        hosted = self._get(_str(params, "session"))
+        mode = _mode(params, "mode")
+        assert mode is not None
+        try:
+            applied = await hosted.handle.set_mode(mode)
+        except Exception as err:
+            raise RpcError(
+                INTERNAL_ERROR, f"Claude Code did not take the permission mode: {err}"
+            ) from err
+        if applied and mode == BYPASS:
+            log.warning("session %s is in bypass: every tool runs unasked", hosted.session)
+        return {"applied": applied}
 
     async def stop_all(self) -> None:
         """Closes every session (the sidecar is shutting down), so no Claude

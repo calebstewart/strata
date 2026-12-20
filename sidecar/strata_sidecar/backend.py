@@ -11,6 +11,10 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Protocol
 
+# Claude Code's permission modes, as the SDK names them.
+MODES = ("default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions")
+BYPASS = "bypassPermissions"
+
 # Asks the user about one tool call and waits for the answer:
 # `ask(tool, input, context)`, where `context` has the call's `toolUseId` and
 # whichever of `title`, `description`, `blockedPath`, `decisionReason` and
@@ -33,6 +37,17 @@ class Session(Protocol):
         """Renames the running session, through its process (as Claude
         Code's `/rename` does). False if it refused."""
 
+    async def set_model(self, model: str | None) -> None:
+        """Switches the running session to `model` (an alias such as
+        `sonnet`, or a full model id) from its next request on; `None` goes
+        back to Claude Code's default."""
+
+    async def set_mode(self, mode: str) -> bool:
+        """Switches the running session's permission mode (one of `MODES`).
+        False, with nothing changed, for `bypassPermissions` in a session
+        that was not started allowing it: Claude Code only takes it from a
+        session started with it, so it needs a restart."""
+
     async def close(self) -> None:
         """Ends the session. `messages()` then ends."""
 
@@ -54,12 +69,23 @@ class Session(Protocol):
 
 
 class Backend(Protocol):
-    async def open(self, session: str, cwd: str, resume: bool, ask: Ask) -> Session:
+    async def open(
+        self,
+        session: str,
+        cwd: str,
+        resume: bool,
+        ask: Ask,
+        model: str | None = None,
+        mode: str | None = None,
+    ) -> Session:
         """Starts Claude Code in `cwd` with the session id `session`: a new
         session, or (`resume`) the existing one with that id, from its
         transcript. Raises if it cannot be started. Whenever Claude Code
         wants a tool its settings do not already allow, or has a question
-        for the user, the session calls `ask` and waits."""
+        for the user, the session calls `ask` and waits.
+
+        `model` and `mode` (one of `MODES`) are what it starts with; `None`
+        leaves them to Claude Code's settings."""
         ...
 
     async def title(self, session: str, cwd: str) -> str | None:

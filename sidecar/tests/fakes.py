@@ -11,10 +11,23 @@ from typing import Any
 
 
 class FakeSession:
-    def __init__(self, session: str, cwd: str, resume: bool, ask: Any = None):
+    def __init__(
+        self,
+        session: str,
+        cwd: str,
+        resume: bool,
+        ask: Any = None,
+        model: str | None = None,
+        mode: str | None = None,
+    ):
         self.session = session
         self.cwd = cwd
         self.resume = resume
+        # What it started with, and the switches it took since.
+        self.model = model
+        self.mode = mode
+        self.models: list[str | None] = []
+        self.modes: list[str] = []
         # The permission callback, as the SDK would call it: tests call it
         # (in a task) to make the session ask something.
         self.ask = ask
@@ -52,6 +65,16 @@ class FakeSession:
         self.renames.append(title)
         return True
 
+    async def set_model(self, model: str | None) -> None:
+        self.models.append(model)
+
+    async def set_mode(self, mode: str) -> bool:
+        # As Claude Code: bypass only in a session started in it.
+        if mode == "bypassPermissions" and self.mode != "bypassPermissions":
+            return False
+        self.modes.append(mode)
+        return True
+
     async def close(self) -> None:
         self.closed = True
         self._queue.put_nowait(None)
@@ -72,10 +95,18 @@ class FakeBackend:
         self.the_title: str | None = None
         self.stored: dict[str, str] | None = {}
 
-    async def open(self, session: str, cwd: str, resume: bool, ask: Any) -> FakeSession:
+    async def open(
+        self,
+        session: str,
+        cwd: str,
+        resume: bool,
+        ask: Any,
+        model: str | None = None,
+        mode: str | None = None,
+    ) -> FakeSession:
         if self.fail:
             raise RuntimeError(self.fail)
-        s = FakeSession(session, cwd, resume, ask)
+        s = FakeSession(session, cwd, resume, ask, model, mode)
         s.commands = list(self.commands)
         self.sessions.append(s)
         return s
