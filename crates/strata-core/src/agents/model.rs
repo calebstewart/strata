@@ -6,6 +6,11 @@
 //!
 //! - **Starting**: `agent.spawn` takes them, and every start of the session
 //!   (`agent.host.spawn`, the first one and each resume) passes them on.
+//! - **A project's default mode** (#175, `project.defaultMode`): a new
+//!   session spawned without a mode starts in it (an explicit mode wins;
+//!   without either, Claude Code's settings decide). It is stored as the
+//!   agent's own mode at the spawn, so changing the default later leaves
+//!   existing agents alone. It is never bypass ([`check_default_mode`]).
 //! - **Changing** (`agent.model`, `agent.mode`): stored at once, and sent to
 //!   the running session (`agent.host.model`, `agent.host.mode`, the SDK's
 //!   `set_model` and `set_permission_mode`); a session that is not running
@@ -65,6 +70,26 @@ pub fn check_mode(mode: &str) -> Result<&'static str, RpcError> {
     })
 }
 
+/// A project's default permission mode (`project.defaultMode`): a known
+/// mode other than bypass, or `None` (empty, or `none`) to clear it.
+/// Bypass stays a choice made, and confirmed, for one agent at a time.
+pub fn check_default_mode(mode: Option<&str>) -> Result<Option<&'static str>, RpcError> {
+    let Some(mode) = mode
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && *m != "none")
+    else {
+        return Ok(None);
+    };
+    let mode = check_mode(mode)?;
+    if mode == BYPASS {
+        return Err(RpcError::invalid_params(
+            "bypassPermissions cannot be a project's default: it runs every tool without asking, \
+             so it is confirmed for each agent (strata agent spawn --mode bypassPermissions --yes)",
+        ));
+    }
+    Ok(Some(mode))
+}
+
 /// A model name as Claude Code takes it: an alias (`sonnet`, `opus[1m]`) or
 /// a full id (`claude-opus-5-5`, a Bedrock or Vertex id). `default` (or
 /// nothing) is `None`: Claude Code's default.
@@ -107,6 +132,19 @@ impl Start {
             return Err(bypass_unconfirmed());
         }
         Ok(Self { model, mode })
+    }
+
+    /// Without a mode of its own, the project's default (`default`, as
+    /// stored; checked again, so a bypass that reached the column some
+    /// other way is still never used).
+    pub(super) fn or_default_mode(mut self, default: Option<String>) -> Self {
+        if self.mode.is_none() {
+            self.mode = check_default_mode(default.as_deref())
+                .ok()
+                .flatten()
+                .map(str::to_owned);
+        }
+        self
     }
 
     /// Adds them to `agent.host.spawn`'s params, where set.
@@ -186,6 +224,15 @@ pub fn from_prompt(prompt: &str) -> Option<Option<String>> {
 }
 
 impl AgentService {
+    /// The permission mode new sessions in `project` start in, if it has
+    /// one (`projects.default_permission_mode`).
+    pub(super) fn project_default_mode(&self, project: i64) -> Option<String> {
+        crate::project::store::default_mode(&self.store.conn(), project).unwrap_or_else(|err| {
+            tracing::warn!("cannot read project {project}'s default mode: {err}");
+            None
+        })
+    }
+
     /// `agent.model`: sets a hosted agent's model.
     pub async fn set_model(&self, id: &str, model: &str) -> Result<ModelSet, RpcError> {
         let model = check_model(model)?;
@@ -382,6 +429,30 @@ mod tests {
         let mut params = json!({});
         Start::default().add_to(&mut params);
         assert_eq!(params, json!({}));
+    }
+
+    #[test]
+    fn a_project_default_is_any_mode_but_bypass() {
+        assert_eq!(check_default_mode(Some("auto")).unwrap(), Some("auto"));
+        assert_eq!(check_default_mode(Some("plan")).unwrap(), Some("plan"));
+        assert_eq!(check_default_mode(None).unwrap(), None);
+        assert_eq!(check_default_mode(Some("none")).unwrap(), None);
+        assert_eq!(check_default_mode(Some(" ")).unwrap(), None);
+        let err = check_default_mode(Some(BYPASS)).unwrap_err();
+        assert!(err.message.contains("cannot be a project's default"));
+        assert!(check_default_mode(Some("sideways")).is_err());
+
+        // An explicit mode wins; without one, the default; never bypass.
+        let start = Start::new(None, Some("plan"), false).unwrap();
+        assert_eq!(
+            start.or_default_mode(Some("auto".into())).mode.as_deref(),
+            Some("plan")
+        );
+        let start = Start::default().or_default_mode(Some("auto".into()));
+        assert_eq!(start.mode.as_deref(), Some("auto"));
+        assert_eq!(Start::default().or_default_mode(None).mode, None);
+        let start = Start::default().or_default_mode(Some(BYPASS.into()));
+        assert_eq!(start.mode, None);
     }
 
     #[test]

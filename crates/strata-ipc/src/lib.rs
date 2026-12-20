@@ -185,6 +185,12 @@ pub struct ProjectInfo {
     /// daemon.
     #[serde(default)]
     pub color: Option<u32>,
+    /// The permission mode new hosted sessions in it start in when none is
+    /// picked for them (`project.defaultMode`); never `bypassPermissions`.
+    /// `None` (JSON `null`): Claude Code's settings decide. Absent from an
+    /// older daemon.
+    #[serde(default)]
+    pub default_permission_mode: Option<String>,
 }
 
 /// A Hyprland window as the daemon tracks it (`window.list`).
@@ -363,10 +369,12 @@ mod tests {
             terminals: 1,
             last_opened_at: Some(5),
             color: Some(3),
+            default_permission_mode: Some("auto".into()),
         };
         let value = serde_json::to_value(&info).unwrap();
         assert_eq!(value["lastOpenedAt"], json!(5));
         assert_eq!(value["color"], json!(3));
+        assert_eq!(value["defaultPermissionMode"], json!("auto"));
     }
 
     #[test]
@@ -377,5 +385,6 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(info.color, None);
+        assert_eq!(info.default_permission_mode, None);
     }
 }

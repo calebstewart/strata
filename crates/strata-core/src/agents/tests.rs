@@ -3498,6 +3498,110 @@ async fn an_agent_starts_and_resumes_with_its_model_and_mode() {
     );
 }
 
+fn set_project_mode(service: &AgentService, project: i64, mode: Option<&str>) {
+    crate::project::store::set_default_mode(&service.store.conn(), project, mode).unwrap();
+}
+
+/// The `permissionMode` the host was asked to start the last spawn in.
+fn spawned_mode(host: &FakeHost) -> Value {
+    let (method, params) = host.calls().remove(0);
+    assert_eq!(method, "agent.host.spawn");
+    params["permissionMode"].clone()
+}
+
+#[tokio::test]
+async fn a_new_session_starts_in_its_projects_default_mode() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let dirs = project(&f, &service, &[(1, "strata"), (2, "other")]);
+    let (host, _, _) = attach(&service, vec![]);
+
+    // No default: Claude Code's settings decide, as before.
+    let before = spawn_in(&service, &dirs[0]).await;
+    assert_eq!(spawned_mode(&host), Value::Null);
+    assert_eq!(part_of(&f, &before.agent)["permissionMode"], Value::Null);
+
+    // With one, a spawn without a mode starts in it, and keeps it.
+    set_project_mode(&service, 1, Some("auto"));
+    let auto = spawn_in(&service, &dirs[0]).await;
+    assert_eq!(spawned_mode(&host), "auto");
+    assert_eq!(part_of(&f, &auto.agent)["permissionMode"], "auto");
+    // From a subdirectory of the checkout too.
+    let sub = Path::new(&dirs[0]).join("src");
+    std::fs::create_dir(&sub).unwrap();
+    spawn_in(&service, sub.to_str().unwrap()).await;
+    assert_eq!(spawned_mode(&host), "auto");
+
+    // An explicit mode wins, Ask (`default`) included.
+    for mode in ["default", "plan"] {
+        registry
+            .call(
+                "agent.spawn",
+                json!({"cwd": dirs[0], "prompt": "go", "permissionMode": mode}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(spawned_mode(&host), mode);
+    }
+
+    // Another project's default is its own.
+    spawn_in(&service, &dirs[1]).await;
+    assert_eq!(spawned_mode(&host), Value::Null);
+
+    // A session its intake conversation starts follows it too.
+    let opened = service.open_intake(1).await.unwrap();
+    tool(
+        &registry,
+        &intake_session(&opened.agent),
+        "propose_session",
+        json!({"title": "Drawer", "branch": "drawer", "brief": "Goal: x"}),
+    )
+    .await
+    .unwrap();
+    host.calls();
+    let started = registry
+        .call(
+            "project.intake.start",
+            json!({"project": 1, "title": "Drawer", "branch": "drawer", "brief": "Goal: x"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(spawned_mode(&host), "auto");
+    assert_eq!(
+        part_of(&f, started["agent"].as_str().unwrap())["permissionMode"],
+        "auto"
+    );
+
+    // Changing the default leaves existing agents as they are, and their
+    // resumes too.
+    set_project_mode(&service, 1, Some("acceptEdits"));
+    assert_eq!(part_of(&f, &before.agent)["permissionMode"], Value::Null);
+    assert_eq!(part_of(&f, &auto.agent)["permissionMode"], "auto");
+    service.stop(&before.agent).await.unwrap();
+    host.calls();
+    service.prompt(&before.agent, "more".into()).await.unwrap();
+    let (method, params) = host.calls().remove(0);
+    assert_eq!(
+        (method.as_str(), params["resume"].clone()),
+        ("agent.host.spawn", json!(true))
+    );
+    assert_eq!(params["permissionMode"], Value::Null);
+    spawn_in(&service, &dirs[0]).await;
+    assert_eq!(spawned_mode(&host), "acceptEdits");
+
+    // Bypass is never a default, even one written to the store by hand.
+    set_project_mode(&service, 1, Some(model::BYPASS));
+    spawn_in(&service, &dirs[0]).await;
+    assert_eq!(spawned_mode(&host), Value::Null);
+
+    // Cleared: back to Claude Code's settings.
+    set_project_mode(&service, 1, None);
+    spawn_in(&service, &dirs[0]).await;
+    assert_eq!(spawned_mode(&host), Value::Null);
+}
+
 #[tokio::test]
 async fn the_model_and_mode_change_in_the_session_or_for_its_next_start() {
     let f = Fixture::new();

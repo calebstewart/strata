@@ -1,5 +1,6 @@
 //! Queries on the `projects` and `project_terminals` tables
-//! (`store/migrations/0001_projects.sql`, `0005_project_colours.sql`).
+//! (`store/migrations/0001_projects.sql`, `0005_project_colours.sql`,
+//! `0023_project_default_mode.sql`).
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
@@ -14,6 +15,10 @@ pub struct ProjectRow {
     /// Index into the theme's project colours. Held only while the project
     /// is open, and unique among projects; `None` when closed.
     pub color: Option<u32>,
+    /// The permission mode new hosted sessions in it start in, when none is
+    /// picked for them (#175); never `bypassPermissions`. `None`: Claude
+    /// Code's settings decide.
+    pub default_permission_mode: Option<String>,
 }
 
 impl ProjectRow {
@@ -33,7 +38,8 @@ pub struct TerminalRow {
     pub position: i64,
 }
 
-const PROJECT_COLUMNS: &str = "id, path, name, workspace, is_open, last_opened_at, color";
+const PROJECT_COLUMNS: &str =
+    "id, path, name, workspace, is_open, last_opened_at, color, default_permission_mode";
 const TERMINAL_COLUMNS: &str = "id, project_id, window_address, cwd, command, position";
 
 fn project(row: &Row) -> rusqlite::Result<ProjectRow> {
@@ -45,6 +51,7 @@ fn project(row: &Row) -> rusqlite::Result<ProjectRow> {
         is_open: row.get(4)?,
         last_opened_at: row.get(5)?,
         color: row.get::<_, Option<u32>>(6)?,
+        default_permission_mode: row.get(7)?,
     })
 }
 
@@ -187,6 +194,27 @@ pub fn set_open(conn: &Connection, id: i64, open: bool) -> rusqlite::Result<()> 
     Ok(())
 }
 
+/// Sets (or, with `None`, clears) the permission mode new hosted sessions
+/// in the project start in. The caller checks the mode.
+pub fn set_default_mode(conn: &Connection, id: i64, mode: Option<&str>) -> rusqlite::Result<bool> {
+    let changed = conn.execute(
+        "UPDATE projects SET default_permission_mode = ?2 WHERE id = ?1",
+        params![id, mode],
+    )?;
+    Ok(changed > 0)
+}
+
+/// The permission mode new hosted sessions in project `id` start in.
+pub fn default_mode(conn: &Connection, id: i64) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT default_permission_mode FROM projects WHERE id = ?1",
+        [id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map(Option::flatten)
+}
+
 /// Brings colours in line with the open flag, at startup: closed projects
 /// hold none (databases from before colours were freed on close have them),
 /// and open projects without one get the lowest free index, in the order
@@ -289,6 +317,16 @@ mod tests {
         assert_eq!(find(&conn, "strata-2").unwrap(), Some(b));
     }
 
+    /// Adds the column a later migration gives `projects` (0023), which the
+    /// queries read, to a database migrated only part of the way.
+    fn later_project_columns(conn: &Connection) {
+        let m = crate::store::MIGRATIONS
+            .iter()
+            .find(|m| m.version == 23)
+            .unwrap();
+        conn.execute_batch(m.sql).unwrap();
+    }
+
     fn colour_of(conn: &Connection, path: &str) -> Option<u32> {
         find(conn, path).unwrap().unwrap().color
     }
@@ -370,6 +408,7 @@ mod tests {
         let colours = MIGRATIONS.iter().find(|m| m.version == 5).unwrap();
         tx.execute_batch(colours.sql).unwrap();
         tx.commit().unwrap();
+        later_project_columns(&conn);
         // The migration numbers every project in creation order.
         assert_eq!(colour_of(&conn, "/c"), Some(0));
 
@@ -420,6 +459,7 @@ mod tests {
         let compact = MIGRATIONS.iter().find(|m| m.version == 7).unwrap();
         tx.execute_batch(compact.sql).unwrap();
         tx.commit().unwrap();
+        later_project_columns(&conn);
 
         let colours: Vec<(String, Option<u32>)> = list(&conn)
             .unwrap()

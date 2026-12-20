@@ -78,6 +78,7 @@ mod tests {
             terminals: 0,
             last_opened_at: None,
             color: None,
+            default_permission_mode: None,
         }
     }
 

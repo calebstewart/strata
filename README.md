@@ -126,6 +126,7 @@ There are no numbered workspaces: each project is its own workspace, reached thr
 strata project open ~/src/strata   # create or switch to the project, restoring its terminals
 strata project list
 strata project close               # hide the focused project's windows
+strata project mode strata auto    # new hosted sessions in it start in Auto (none: Claude Code's settings)
 strata state --watch               # the state stream the UI draws
 ```
 

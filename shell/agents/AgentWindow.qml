@@ -44,7 +44,9 @@
 // The status strip shows the session's model and permission mode as two
 // controls; a click opens a menu of models (Claude Code's aliases, or
 // "Other…" for a full id) or of modes. Bypass asks first (BypassConfirm).
-// The + new tab has the same controls for the agent it starts.
+// The + new tab has the same controls for the agent it starts; its mode
+// starts as the project's default (project.defaultMode), which the link
+// beside them shows and changes (any mode but Bypass).
 //
 // Each tab has a menu (SessionMenu: ⋯ on the selected tab, or a right-click)
 // with those and Delete…, which confirms first (DeleteConfirm). × on the other
@@ -172,10 +174,14 @@ FloatingWindow {
     property string commandsFrom: ""
     // The session whose title is being edited in the header, or "".
     property string renaming: ""
-    // The model and mode the + new tab's agent starts with ("": Claude
+    // The model and mode the + new tab's agent starts with, as picked there
+    // ("": not picked; the mode then is the project's default, else Claude
     // Code's settings decide).
     property string newModel: ""
     property string newMode: ""
+    // The project's default mode for new sessions (project.defaultMode, #175;
+    // "": none). Never bypass.
+    readonly property string projectMode: project ? (project.defaultPermissionMode ?? "") : ""
     // The tab the model or mode menu (or the Bypass confirm) is for.
     property string pickFor: ""
     // The session the design path is asked for.
@@ -585,7 +591,9 @@ FloatingWindow {
 
     function modeOf(tab) {
         if (tab === "new")
-            return newMode;
+            return newMode || projectMode;
+        if (tab === "project")
+            return projectMode || "none";
         const a = agentFor(tab);
         return a ? (a.permissionMode ?? "") : "";
     }
@@ -605,8 +613,25 @@ FloatingWindow {
 
     function openModeMenu(chip) {
         pickFor = selectedId;
+        modeMenu.heading = "";
         modeMenu.items = chips.modes;
         modeMenu.current = modeOf(pickFor) || "default";
+        modeMenu.show(chip.mapToItem(modeMenu, 0, chip.height + Theme.spaceXs));
+    }
+
+    // The project's default mode, from the + new tab: any mode but Bypass,
+    // which is confirmed per agent and never a default.
+    function openProjectModeMenu(chip) {
+        pickFor = "project";
+        modeMenu.heading = "New sessions in " + (project ? project.name : "this project") + " start in, unless you pick a mode for one:";
+        modeMenu.items = [
+            {
+                value: "none",
+                label: "Claude Code's settings",
+                about: "No project default: your permissions.defaultMode decides."
+            }
+        ].concat(chips.modes.filter(m => m.value !== "bypassPermissions"));
+        modeMenu.current = modeOf("project");
         modeMenu.show(chip.mapToItem(modeMenu, 0, chip.height + Theme.spaceXs));
     }
 
@@ -638,6 +663,13 @@ FloatingWindow {
 
     // `confirmed`: Bypass was confirmed (BypassConfirm).
     function setMode(tab, value, confirmed) {
+        if (tab === "project") {
+            StrataState.call("project.defaultMode", {
+                project: projectId,
+                mode: value === "none" ? null : value
+            }, err => report(err));
+            return;
+        }
         const bypass = value === "bypassPermissions";
         if (bypass && !confirmed) {
             pickFor = tab;
@@ -646,7 +678,10 @@ FloatingWindow {
             return;
         }
         if (tab === "new") {
-            newMode = value === "default" ? "" : value;
+            // The project's default (or, without one, Ask) is "not picked":
+            // anything else, Ask in a project with a default included, is
+            // sent, and wins over the default.
+            newMode = value === (projectMode || "default") ? "" : value;
             return;
         }
         const target = agentFor(tab);
@@ -1197,9 +1232,29 @@ FloatingWindow {
 
                     anchors.verticalCenter: parent.verticalCenter
                     model: win.newModel
-                    mode: win.newMode
+                    mode: win.modeOf("new")
                     onModelClicked: chip => win.openModelMenu(chip)
                     onModeClicked: chip => win.openModeMenu(chip)
+                }
+
+                // The project's default mode, and where it is changed.
+                Text {
+                    id: projectModeLink
+
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: win.projectMode === "" ? "· set a project default" : win.newMode === "" ? "· the project's default · change" : "· project default: " + chips.modeLabel(win.projectMode)
+                    color: projectModeArea.containsMouse ? Theme.foreground : Theme.text3
+                    font: Theme.hint
+
+                    MouseArea {
+                        id: projectModeArea
+
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: win.openProjectModeMenu(projectModeLink)
+                    }
                 }
             }
         }

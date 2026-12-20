@@ -79,6 +79,17 @@ enum ProjectCommand {
     List,
     /// Hide a project's windows. Defaults to the focused project.
     Close { project: Option<String> },
+    /// Show or set the permission mode new hosted sessions in a project
+    /// start in when none is picked for them: default (ask), acceptEdits,
+    /// plan, auto or dontAsk (see `strata agent mode`), or none to leave it
+    /// to Claude Code's settings. Never bypassPermissions, which is
+    /// confirmed per agent. Existing sessions keep their own mode.
+    Mode {
+        /// A project's name, id or path (see `strata project list`).
+        project: String,
+        /// The mode; without one, shows the current default.
+        mode: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -388,6 +399,38 @@ fn run(cli: Cli) -> Result<(), String> {
             let reply = call(&mut client, "project.close", params)?;
             print_or(json_out, &reply, || {
                 format!("closed {}", clean(reply["name"].as_str().unwrap_or("?")))
+            });
+        }
+        Command::Project(ProjectCommand::Mode { project, mode }) => {
+            let reply = match mode {
+                Some(mode) => {
+                    let mode = if mode == "none" {
+                        Value::Null
+                    } else {
+                        json!(mode)
+                    };
+                    call(
+                        &mut client,
+                        "project.defaultMode",
+                        json!({ "project": project, "mode": mode }),
+                    )?
+                }
+                None => {
+                    let projects = call(&mut client, "project.list", Value::Null)?;
+                    let id = project_id(&projects, &project)?;
+                    projects
+                        .as_array()
+                        .and_then(|l| l.iter().find(|p| p["id"] == id))
+                        .cloned()
+                        .unwrap_or_default()
+                }
+            };
+            print_or(json_out, &reply, || {
+                let name = clean(reply["name"].as_str().unwrap_or("?"));
+                match reply["defaultPermissionMode"].as_str() {
+                    Some(mode) => format!("new sessions in {name} start in {}", clean(mode)),
+                    None => format!("new sessions in {name} start in Claude Code's default mode"),
+                }
             });
         }
         Command::Window(WindowCommand::List) => {
@@ -1071,6 +1114,14 @@ mod tests {
         Cli::command().debug_assert();
         let cli = Cli::try_parse_from(["strata", "project", "close", "strata", "--json"]).unwrap();
         assert!(cli.json);
+        let cli = Cli::try_parse_from(["strata", "project", "mode", "strata", "auto"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Project(ProjectCommand::Mode { ref project, mode: Some(ref m) })
+                if project == "strata" && m == "auto"
+        ));
+        assert!(Cli::try_parse_from(["strata", "project", "mode", "strata"]).is_ok());
+        assert!(Cli::try_parse_from(["strata", "project", "mode"]).is_err());
         let cli = Cli::try_parse_from(["strata", "agent", "hook"]).unwrap();
         assert!(matches!(
             cli.command,

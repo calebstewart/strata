@@ -287,6 +287,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_new_agent_that_starts_in_auto_toasts() {
+        // As one spawned in its project's default mode does (#175).
+        let mut f = Fixture::new();
+        f.bridge.sync(&[]);
+        f.bridge.sync(&[agent("a", Some("auto"))]);
+        assert_eq!(f.open(), ["Fix the bug is in Auto mode"]);
+    }
+
+    #[tokio::test]
     async fn a_click_opens_the_agent() {
         let mut f = Fixture::new();
         f.bridge.sync(&[agent("a", None)]);
