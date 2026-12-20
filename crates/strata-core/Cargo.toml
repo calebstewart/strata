@@ -14,6 +14,12 @@ rusqlite = "0.37"
 serde.workspace = true
 serde_json.workspace = true
 strata-ipc.workspace = true
+# Code in the agent window is coloured by syntax here, never in the shell
+# (agents/messages/highlight.rs): syntect parses with Sublime grammars, and
+# two-face brings bat's newer ones (TOML, TypeScript, Nix, Dockerfile...).
+# Pure Rust regexes, no themes, no HTML writer.
+syntect = { version = "5", default-features = false, features = ["parsing", "dump-load", "regex-fancy"] }
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros", "signal", "process"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
