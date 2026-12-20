@@ -367,7 +367,8 @@ PanelWindow {
         } else if (mods) {
             return false;
         } else if (text === "C") {
-            if (history.length > 0)
+            // Not on auto-repeat: a held `C` would arm and then clear all.
+            if (!event.isAutoRepeat && history.length > 0)
                 clear(null);
         } else if (!row) {
             return false;
