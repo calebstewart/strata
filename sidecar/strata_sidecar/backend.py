@@ -29,6 +29,12 @@ Ask = Callable[[str, dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]
 # `design.Design`).
 Design = Callable[[str, str | None], Awaitable[Any]]
 
+# An intake session's tools reach strata-core (project intake):
+# `intake_tool(action, args)`, `action` one of `refresh_snapshot`,
+# `get_brief`, `get_diff_stat` or `propose_session` with its arguments.
+# Returns strata-core's answer; raises `core.RpcError` when it refuses.
+IntakeTool = Callable[[str, dict[str, Any]], Awaitable[Any]]
+
 
 class Session(Protocol):
     """One open Claude Code session."""
@@ -85,6 +91,7 @@ class Backend(Protocol):
         mode: str | None = None,
         design_tool: Design | None = None,
         intake_snapshot: str | None = None,
+        intake_tool: IntakeTool | None = None,
     ) -> Session:
         """Starts Claude Code in `cwd` with the session id `session`: a new
         session, or (`resume`) the existing one with that id, from its
@@ -100,7 +107,8 @@ class Backend(Protocol):
         With `intake_snapshot`, it is a project's intake conversation
         (`intake`): read-only tools whatever the user's settings allow, and
         the intake guidance and that snapshot after Claude Code's own system
-        prompt."""
+        prompt. Its orchestrator's tools call `intake_tool`; without it, it
+        has none."""
         ...
 
     async def title(self, session: str, cwd: str) -> str | None:

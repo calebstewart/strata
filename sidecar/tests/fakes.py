@@ -21,6 +21,7 @@ class FakeSession:
         mode: str | None = None,
         design_tool: Any = None,
         intake_snapshot: str | None = None,
+        intake_tool: Any = None,
     ):
         self.session = session
         self.cwd = cwd
@@ -37,6 +38,9 @@ class FakeSession:
         self.design_tool = design_tool
         # The snapshot of an intake session.
         self.intake_snapshot = intake_snapshot
+        # An intake session's tools, as the `strata` MCP server would call
+        # them.
+        self.intake_tool = intake_tool
         self.prompts: list[str] = []
         self.interrupts = 0
         # Renames it took through its process; `takes_renames` False is a
@@ -111,10 +115,11 @@ class FakeBackend:
         mode: str | None = None,
         design_tool: Any = None,
         intake_snapshot: str | None = None,
+        intake_tool: Any = None,
     ) -> FakeSession:
         if self.fail:
             raise RuntimeError(self.fail)
-        s = FakeSession(session, cwd, resume, ask, model, mode, design_tool, intake_snapshot)
+        s = FakeSession(session, cwd, resume, ask, model, mode, design_tool, intake_snapshot, intake_tool)
         s.commands = list(self.commands)
         self.sessions.append(s)
         return s
