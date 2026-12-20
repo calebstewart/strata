@@ -15,7 +15,7 @@
 // - A renderer that dies shows a line with Reload, never a blank page.
 //
 // Theme (#162). The page gets the agent UI's colours, fonts and radii as
-// --strata-* custom properties (`themeVars`, from Theme only; DesignPage
+// --strata-* custom properties (DesignTheme's `vars`; DesignPage
 // puts them on :root). The names are in docs/agents.md ("Design mode") and
 // the agent's guidance (sidecar/strata_sidecar/design.py).
 //
@@ -54,33 +54,10 @@ Item {
     // Another check was asked for while one ran.
     property bool recheck: false
 
-    // A CSS font-family list: the family quoted, then a generic fallback.
-    function family(name, generic) {
-        return '"' + String(name).replace(/[\\"]/g, "") + '", ' + generic;
+    // What the page is given of the theme (DesignTheme).
+    DesignTheme {
+        id: theme
     }
-
-    // What the page is given of the theme: --strata-* names to CSS values,
-    // from Theme alone.
-    readonly property var themeVars: ({
-            "--strata-background": String(Theme.background),
-            "--strata-surface": String(Theme.surface),
-            "--strata-surface-high": String(Theme.surfaceHigh),
-            "--strata-text": String(Theme.foreground),
-            "--strata-text-2": String(Theme.text2),
-            "--strata-text-3": String(Theme.text3),
-            "--strata-border": String(Theme.muted),
-            "--strata-accent": String(Theme.accent),
-            "--strata-ok": String(Theme.ok),
-            "--strata-warning": String(Theme.warn),
-            "--strata-error": String(Theme.error),
-            "--strata-font-sans": family(Theme.sans, "system-ui, sans-serif"),
-            "--strata-font-mono": family(Theme.mono, "ui-monospace, monospace"),
-            "--strata-font-size": Theme.bodySize + "px",
-            "--strata-radius-chip": Theme.radiusChip + "px",
-            "--strata-radius-row": Theme.radiusRow + "px",
-            "--strata-radius-card": Theme.radiusCard + "px",
-            "--strata-radius-panel": Theme.radiusPanel + "px"
-        })
 
     // The design's unsent notes, oldest first: their numbers are their
     // places here, as in the agent window's notes bar and the prompt.
@@ -244,7 +221,7 @@ Item {
 
         anchors.fill: parent
         backgroundColor: Theme.background
-        themeVars: root.themeVars
+        themeVars: theme.vars
         remote: root.remote
         exploring: root.exploring
         markColor: Theme.attention

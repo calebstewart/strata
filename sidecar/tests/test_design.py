@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 import unittest
-from pathlib import Path
 from typing import Any
 
 from claude_agent_sdk._internal.sdk_mcp_bridge import SdkMcpBridge
@@ -161,18 +160,14 @@ class GuidanceTest(unittest.TestCase):
 
     def test_the_theme_variables(self) -> None:
         # The document is styled in strata's theme, mockups in their own
-        # colours (#162); every variable is named, and is one the viewer
-        # defines.
+        # colours (#162); every variable is named. (That the viewer defines each
+        # one is nix/tests/design-page.nix's check: shell/ is not in the
+        # sidecar's own build.)
         guidance = design.GUIDANCE
         for name in design.THEME_VARIABLES:
             self.assertIn(f"`{name}`", guidance)
         self.assertIn("var(--strata-background, #1e1e2e)", guidance)
         self.assertIn("Mockups are the exception", guidance)
-        view = Path(__file__).resolve().parents[2] / "shell" / "design" / "DesignView.qml"
-        if view.exists():
-            source = view.read_text()
-            for name in design.THEME_VARIABLES:
-                self.assertIn(f'"{name}"', source)
 
 
 if __name__ == "__main__":
