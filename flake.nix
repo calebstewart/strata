@@ -126,6 +126,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The "Delete…" confirm wakes up once it can say what is lost
+          # (#178), offscreen.
+          delete-confirm = import ./nix/tests/delete-confirm.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # Code blocks coloured by syntax, and copied exactly, offscreen.
           syntax = import ./nix/tests/syntax.nix {
             inherit pkgs;
