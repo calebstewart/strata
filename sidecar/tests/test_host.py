@@ -11,7 +11,7 @@ from pathlib import Path
 
 from strata_sidecar import store_path
 from strata_sidecar.core import INVALID_PARAMS, METHOD_NOT_FOUND, NOT_FOUND
-from strata_sidecar.host import Host
+from strata_sidecar.host import Host, track_task
 from strata_sidecar.main import run
 
 from .fakes import FakeBackend, FakeCore
@@ -130,8 +130,8 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             sorted(params["sessions"], key=lambda s: s["session"]),
             [
-                {"session": "s1", "busy": False, "lastResult": RESULT, "requests": [], "commands": []},
-                {"session": "s2", "busy": False, "lastResult": RESULT, "requests": [], "commands": []},
+                {"session": "s1", "busy": False, "lastResult": RESULT, "requests": [], "commands": [], "tasks": []},
+                {"session": "s2", "busy": False, "lastResult": RESULT, "requests": [], "commands": [], "tasks": []},
             ],
         )
         # The sessions kept running throughout.
@@ -215,6 +215,79 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.core.next(), ("agent.host.attach", {"sessions": []}))
         # Attached: it answers strata-core.
         self.assertEqual((await self.spawn())["result"], {})
+
+    async def test_an_older_core_is_attached_without_the_tasks(self) -> None:
+        await self.spawn(prompt=None)
+        await self.core.stop()
+        # It refuses the sessions' new field first: the build goes too.
+        self.core.errors_once["agent.host.attach"] = {
+            "code": INVALID_PARAMS,
+            "message": "unknown field `tasks`, expected one of `session`, `busy`",
+        }
+        self.host._build = "/nix/store/abc-strata-sidecar-0.1.0"
+        await self.core.start()
+        self.assertIn("tasks", (await self.core.next())[1]["sessions"][0])
+        method, params = await self.core.next()
+        self.assertEqual(method, "agent.host.attach")
+        self.assertNotIn("build", params)
+        self.assertNotIn("tasks", params["sessions"][0])
+
+    async def test_the_tasks_still_running_are_reported_when_it_attaches(self) -> None:
+        await self.spawn()
+        (session,) = self.backend.sessions
+        started = {
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "b1",
+            "description": "nix build",
+            "task_type": "local_bash",
+            "data": {"subagent_type": None},
+        }
+        session.say(started)
+        session.say({**started, "task_id": "a1", "task_type": "local_agent", "data": {"subagent_type": "Explore"}})
+        session.say(RESULT)
+        for _ in range(3):
+            await self.core.next()
+        # The turn is over; the background task is not.
+        await self.core.stop()
+        await self.core.start()
+        method, params = await self.core.next()
+        self.assertEqual(method, "agent.host.attach")
+        tasks = params["sessions"][0]["tasks"]
+        self.assertEqual(
+            [{k: v for k, v in t.items() if k != "startedAt"} for t in tasks],
+            [
+                {"taskId": "b1", "taskType": "local_bash", "description": "nix build"},
+                {"taskId": "a1", "taskType": "local_agent", "subagentType": "Explore", "description": "nix build"},
+            ],
+        )
+        self.assertTrue(all(isinstance(t["startedAt"], int) for t in tasks))
+
+    def test_task_messages_are_followed_until_the_task_ends(self) -> None:
+        tasks: dict = {}
+
+        def say(subtype: str, task_id: str, **fields) -> None:
+            track_task(tasks, {"type": "system", "subtype": subtype, "task_id": task_id, **fields}, 7)
+
+        say("task_started", "a", task_type="local_bash", description="x" * 500)
+        self.assertEqual(len(tasks["a"]["description"]), 160)
+        say("task_progress", "b")  # its start was missed
+        say("task_started", "c")
+        say("task_started", "d")
+        self.assertEqual(list(tasks), ["a", "b", "c", "d"])
+        say("task_notification", "a", status="completed")
+        say("task_updated", "b", patch={"status": "killed"})
+        say("task_updated", "c", status="running")
+        say("task_updated", "d", status="failed")
+        self.assertEqual(list(tasks), ["c"])
+        # Fields in the raw data count too; other messages do not.
+        track_task(tasks, {"type": "system", "subtype": "task_notification", "data": {"task_id": "c"}}, 8)
+        track_task(tasks, {"type": "assistant", "subtype": "task_started", "task_id": "z"}, 8)
+        self.assertEqual(tasks, {})
+        for n in range(40):
+            say("task_started", f"t{n}")
+        self.assertEqual(len(tasks), 32)
+        self.assertNotIn("t0", tasks)
 
     async def reattach(self, host: Host) -> None:
         """Runs `host` instead of the one set up."""
