@@ -8,9 +8,20 @@
 // compositor setups. The overlay appears only once the
 // key has been held for `holdDelay`, so a quick Alt+key chord never flashes
 // it, and it hides again if the focused window or workspace changes
-// (something was triggered with the held key). Its windows take no keyboard
-// focus, so chords always reach the focused application. `open`, `close` and
-// `toggle` exist for manual use and as a fallback bind.
+// (something was triggered with the held key). `open`, `close` and `toggle`
+// exist for manual use and as a fallback bind.
+//
+// The tiles work with the pointer while the key is held. Releasing it in the
+// middle of a drag keeps the shade until the button comes up, and using a
+// tile restarts the safety timeout. A tile's list pins the shade: it then
+// stays after the key is released, takes the keyboard so Escape reaches it,
+// and closes on Escape, on losing focus (a click outside it) or on a focus or
+// workspace change. Unpinned, its windows take no keyboard focus, so chords
+// always reach the focused application. OverlayState holds these rules.
+//
+// For tiles (through OverlayWindow's `host`): `pin()` when a list opens,
+// `pointerPressed()` and `pointerReleased()` around a press on a tile, and
+// `interact()` for any other use (a drag step, the wheel).
 //
 // The shade opens on the screen that has focus when it opens, and stays
 // there until it has closed, so it never jumps screens while it moves.
@@ -25,43 +36,57 @@ import ".."
 Scope {
     id: root
 
-    property bool shown: false
+    readonly property alias shown: machine.shown
+    readonly property alias pinned: machine.pinned
     // The screen the shade is (or was last) open on.
     property var screen: null
     property var now: new Date()
 
     readonly property alias system: system
 
-    // Long enough that a chord does not flash the overlay, short enough to
-    // feel immediate when you mean it.
-    readonly property int holdDelay: 300
-    // A release that never arrives (for instance a missed key-up during a
-    // lock) must not leave the overlay stuck on screen.
-    readonly property int maxVisible: 20000
-
     function press() {
-        if (!shown)
-            holdTimer.restart();
+        machine.press();
     }
 
     function release() {
-        holdTimer.stop();
-        hide();
+        machine.release();
     }
 
     function show() {
-        holdTimer.stop();
-        if (shown)
-            return;
-        now = new Date();
-        screen = FocusedScreen.screen;
-        shown = true;
+        machine.show();
     }
 
     function hide() {
-        if (!shown)
-            return;
-        shown = false;
+        machine.hide();
+    }
+
+    function close() {
+        machine.close();
+    }
+
+    function pin() {
+        machine.pin();
+    }
+
+    function interact() {
+        machine.interact();
+    }
+
+    function pointerPressed() {
+        machine.pointerPressed();
+    }
+
+    function pointerReleased() {
+        machine.pointerReleased();
+    }
+
+    OverlayState {
+        id: machine
+
+        onShowing: {
+            root.now = new Date();
+            root.screen = FocusedScreen.screen;
+        }
     }
 
     IpcHandler {
@@ -77,13 +102,10 @@ Scope {
             root.show();
         }
         function close(): void {
-            root.release();
+            root.close();
         }
         function toggle(): void {
-            if (root.shown)
-                root.hide();
-            else
-                root.show();
+            machine.toggle();
         }
     }
 
@@ -103,19 +125,6 @@ Scope {
         active: root.shown
     }
 
-    Timer {
-        id: holdTimer
-
-        interval: root.holdDelay
-        onTriggered: root.show()
-    }
-
-    Timer {
-        interval: root.maxVisible
-        running: root.shown
-        onTriggered: root.hide()
-    }
-
     // Keep the clock current while visible.
     Timer {
         interval: 1000
@@ -124,12 +133,12 @@ Scope {
         onTriggered: root.now = new Date()
     }
 
-    // Anything that moves focus while the key is held was a chord.
+    // Anything that moves focus while the key is held was a chord. Pinned,
+    // the shade's own keyboard focus does not count: Hyprland gives a layer
+    // surface the keyboard without changing its active window (no
+    // activewindowv2 event), so this still only fires for a real change.
     readonly property string focusKey: JSON.stringify([StrataState.hyprland?.activeWorkspace, StrataState.hyprland?.activeWindow?.address])
-    onFocusKeyChanged: {
-        holdTimer.stop();
-        hide();
-    }
+    onFocusKeyChanged: machine.close()
 
     Variants {
         model: Quickshell.screens

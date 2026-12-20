@@ -152,6 +152,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # When the overlay is up: the hold delay, the drag grace, the
+          # pinned shade and the safety timeout, offscreen.
+          overlay-state = import ./nix/tests/overlay-state.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # An expanded tool call: code fields and Read output coloured by
           # syntax, and copied exactly, offscreen.
           tool-detail = import ./nix/tests/tool-detail.nix {
