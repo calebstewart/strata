@@ -1,0 +1,36 @@
+<!doctype html>
+<!-- A design written to the guidance: it styles its document with
+     var(--strata-*, fallback) and keeps its mockup in its own colours.
+     Run by nix/tests/design-page.qml, which reads what each resolved to. -->
+<html>
+<head>
+<style>
+body { background: var(--strata-background, #ffffff); color: var(--strata-text, #000000);
+       font-family: var(--strata-font-sans, serif); font-size: var(--strata-font-size, 16px); }
+#card { background: var(--strata-surface, #eeeeee); border: 1px solid var(--strata-border, #cccccc);
+        border-radius: var(--strata-radius-card, 0); }
+#mock { background: #112233; color: #ffeedd; }
+</style>
+</head>
+<body>
+<div id="card">document</div>
+<div id="mock">mockup</div>
+<div id="unknown" style="color: var(--strata-nothing, rgb(1, 2, 3))">fallback</div>
+<script>
+const css = (id, prop) => getComputedStyle(document.getElementById(id)).getPropertyValue(prop);
+const root = getComputedStyle(document.documentElement);
+try { window.results = {
+  background: getComputedStyle(document.body).backgroundColor,
+  text: getComputedStyle(document.body).color,
+  family: getComputedStyle(document.body).fontFamily,
+  size: getComputedStyle(document.body).fontSize,
+  surface: css("card", "background-color"),
+  radius: css("card", "border-top-left-radius"),
+  mock: css("mock", "background-color"),
+  unknown: css("unknown", "color"),
+  mono: root.getPropertyValue("--strata-font-mono").trim(),
+  done: true
+}; } catch (e) { window.results = { error: String(e), done: true }; }
+</script>
+</body>
+</html>

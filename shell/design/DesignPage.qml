@@ -30,6 +30,13 @@
 //   in a closed shadow root that scrolls with the page, re-anchored after
 //   every load (`placement`). The page's console is never read for any of
 //   it. Both are made again with the view.
+// - Theme (#162). `themeVars` (--strata-* names and values, DesignView's
+//   from Theme alone) go onto the page's :root by a script in the
+//   isolated world at DocumentCreation, before the page's own styles, in
+//   the main frame only: mockups in frames of their own are left alone.
+//   The values are set as CSS declarations, never spliced into CSS text,
+//   and the page has no way to give or change any. The theme is fixed
+//   while the viewer runs, so every load carries it.
 import QtQuick
 import QtWebChannel
 import QtWebEngine
@@ -49,6 +56,8 @@ Item {
     // The highlights' and pins' colour.
     property color markColor: "#cba6f7"
     property color markInk: "#1e1e2e"
+    // The theme for the page: {"--strata-name": "css value"}.
+    property var themeVars: ({})
 
     // Where each note is in the view (item px), by id, once the annotator
     // placed them on the current page (`placed`); the ids it could not
@@ -56,6 +65,9 @@ Item {
     property var placement: ({})
     property var unplaced: []
     property bool placed: false
+
+    // The script that gives the page `themeVars`.
+    readonly property string themeScript: "(() => {const vars = " + JSON.stringify(themeVars ?? {}) + ";" + "const sheet = new CSSStyleSheet(); sheet.insertRule(':root {}');" + "const style = sheet.cssRules[0].style;" + "for (const name of Object.keys(vars)) style.setProperty(name, String(vars[name]));" + "document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];})();"
 
     // The file shown (resolved, checked by DesignView), "" for none.
     readonly property alias pagePath: shown.pagePath
@@ -257,6 +269,13 @@ Item {
                     worldId: WebEngineScript.ApplicationWorld,
                     injectionPoint: WebEngineScript.DocumentCreation,
                     sourceUrl: "qrc:/qtwebchannel/qwebchannel.js"
+                },
+                {
+                    name: "strata-theme",
+                    worldId: WebEngineScript.ApplicationWorld,
+                    injectionPoint: WebEngineScript.DocumentCreation,
+                    runsOnSubFrames: false,
+                    sourceCode: page.themeScript
                 },
                 {
                     name: "strata-annotator",

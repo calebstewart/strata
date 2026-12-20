@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import unittest
+from pathlib import Path
 from typing import Any
 
 from claude_agent_sdk._internal.sdk_mcp_bridge import SdkMcpBridge
@@ -148,6 +149,21 @@ class GuidanceTest(unittest.TestCase):
             self.assertIn(needed, guidance)
         # It no longer steers the agent away from plans.
         self.assertNotIn("plans in words", guidance)
+
+    def test_the_theme_variables(self) -> None:
+        # The document is styled in strata's theme, mockups in their own
+        # colours (#162); every variable is named, and is one the viewer
+        # defines.
+        guidance = design.GUIDANCE
+        for name in design.THEME_VARIABLES:
+            self.assertIn(f"`{name}`", guidance)
+        self.assertIn("var(--strata-background, #1e1e2e)", guidance)
+        self.assertIn("Mockups are the exception", guidance)
+        view = Path(__file__).resolve().parents[2] / "shell" / "design" / "DesignView.qml"
+        if view.exists():
+            source = view.read_text()
+            for name in design.THEME_VARIABLES:
+                self.assertIn(f'"{name}"', source)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,10 @@
 //   and profile.
 // - Two designs share no storage and no BroadcastChannel.
 //
+// - A page written to the guidance gets the theme as --strata-* variables
+//   (#162): its document takes the theme's values, a mockup of its own
+//   keeps its own colours, and a name nobody set falls back.
+//
 // Each comes with a control (a plain view with file access, two views on
 // one profile with the design's settings, a reload in the same view) that shows the probe would see
 // the leak if it were there.
@@ -174,6 +178,48 @@ Item {
             compare(results(two.view).heard.length, 0, "no BroadcastChannel between designs");
             verify(one.view.profile !== two.view.profile);
             verify(a.mine !== b.mine);
+        }
+
+        function test_5_theme_variables() {
+            // The theme is given as the view is made, as DesignView does.
+            const themed = designPage.createObject(top, {
+                y: 200,
+                width: 150,
+                height: 100,
+                themeVars: {
+                    "--strata-background": "#102030",
+                    "--strata-text": "#a0b0c0",
+                    "--strata-surface": "#203040",
+                    "--strata-border": "#304050",
+                    "--strata-font-sans": '"Inter", system-ui, sans-serif',
+                    "--strata-font-mono": '"JetBrains Mono", monospace',
+                    "--strata-font-size": "15px",
+                    "--strata-radius-card": "12px"
+                }
+            });
+            show(themed, "theme.html");
+            const r = results(themed.view);
+            verify(!r.error, "the page: " + r.error);
+            compare(r.background, "rgb(16, 32, 48)", "the page's background is the theme's");
+            compare(r.text, "rgb(160, 176, 192)");
+            compare(r.surface, "rgb(32, 48, 64)");
+            compare(r.radius, "12px");
+            compare(r.size, "15px");
+            verify(r.family.indexOf("Inter") >= 0, "the theme's font: " + r.family);
+            compare(r.mono, '"JetBrains Mono", monospace');
+            compare(r.mock, "rgb(17, 34, 51)", "a mockup keeps its own colours");
+            compare(r.unknown, "rgb(1, 2, 3)", "a variable nobody set falls back");
+
+            // Without a theme the page takes its fallbacks.
+            const bare = designPage.createObject(top, {
+                y: 200,
+                width: 150,
+                height: 100
+            });
+            show(bare, "theme.html");
+            compare(results(bare.view).background, "rgb(255, 255, 255)", "no theme, the fallback");
+            themed.destroy();
+            bare.destroy();
         }
 
         // Several designs come and go, one allowed on the way, as in a
