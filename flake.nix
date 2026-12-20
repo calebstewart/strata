@@ -112,6 +112,12 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # Code blocks coloured by syntax, and copied exactly, offscreen.
+          syntax = import ./nix/tests/syntax.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The overlay tab strip's hovered project, offscreen.
           tab-strip = import ./nix/tests/tab-strip.nix {
             inherit pkgs;

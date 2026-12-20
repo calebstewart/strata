@@ -63,7 +63,7 @@ rec {
       2
     ];
 
-  roles = palette: {
+  roles = palette: rec {
     background = palette.base00;
     surface = palette.base01;
     surfaceHigh = palette.base02;
@@ -84,6 +84,18 @@ rec {
     ok = palette.base0B;
     warn = palette.base0A;
     error = palette.base08;
+
+    # Code coloured by syntax (strata-core's span roles), from base16's usual
+    # syntax slots so a palette's own code colours apply. Comments are text3
+    # (drawn italic): base03 is too faint to read as text. A diff's roles
+    # reuse ok, error, accent and text3 (shell/agents/syntax.js).
+    syntaxKeyword = palette.base0E;
+    syntaxType = palette.base0A;
+    syntaxFunction = palette.base0D;
+    syntaxString = palette.base0B;
+    syntaxConstant = palette.base09;
+    syntaxMeta = palette.base0C;
+    syntaxComment = text3;
   };
 
   # Project colours (#35), in the order strata-core hands out their indices
@@ -304,6 +316,7 @@ rec {
           // focus and position, notify (cyan) unread, attention (mauve,
           // base0E) an agent needs you. text2 and text3 are secondary and
           // tertiary text; subtle and muted are for lines and fills.
+          // syntax* colour code by role (shell/agents/syntax.js).
       ${lib.concatStringsSep "\n" colourLines}
 
           // Project colours (nix/theme.nix `projectColours`), by the index

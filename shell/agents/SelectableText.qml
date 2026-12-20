@@ -12,8 +12,16 @@
 // `rich` is for strata-core's markup subset only (Markdown.qml). Rich text
 // can read HTML and load images, so it is never given anything but that
 // subset: see `safe`.
+//
+// `runs` colours plain `content` by syntax: strata-core's spans for it
+// ([[len, role], ...]). Only their lengths and role names are read; the
+// text itself is escaped character by character in syntax.js, never passed
+// through `safe`, and each character stays one character of what is drawn,
+// so selecting and copying are as for plain text. Spans that do not fit the
+// text are ignored and the text is drawn plain.
 import QtQuick
 import ".."
+import "syntax.js" as Syntax
 
 TextEdit {
     id: edit
@@ -22,6 +30,8 @@ TextEdit {
     property color linkColor: Theme.accent
     // The text as it is shown: markup when `rich`, plain text otherwise.
     property string content: ""
+    // Syntax spans for plain `content`; null for none.
+    property var runs: null
     signal escaped
 
     // Markup that is only strata-core's tags, without attributes: b, i, s,
@@ -34,14 +44,15 @@ TextEdit {
     }
 
     readonly property bool asMarkup: rich && safe(content)
+    readonly property string runMarkup: !rich && runs ? Syntax.markup(content, runs, Theme) : ""
 
     readOnly: true
     selectByMouse: true
     activeFocusOnPress: true
     persistentSelection: false
     wrapMode: TextEdit.Wrap
-    textFormat: asMarkup ? TextEdit.RichText : TextEdit.PlainText
-    text: asMarkup ? content.replace(/<a href=/g, "<a style=\"color:" + linkColor + "\" href=") : content
+    textFormat: asMarkup || runMarkup !== "" ? TextEdit.RichText : TextEdit.PlainText
+    text: runMarkup !== "" ? runMarkup : asMarkup ? content.replace(/<a href=/g, "<a style=\"color:" + linkColor + "\" href=") : content
     color: Theme.foreground
     selectionColor: Theme.accent
     selectedTextColor: Theme.background
