@@ -8,8 +8,15 @@
 //   brief   [Goal: …                             ]
 //           [Known: …                            ]
 //   model   [Default]
+//   mode    [Auto]  the project's default for new sessions · not this conversation
 //   [Start Ctrl+Enter] [Keep talking] [Park]
 //   <the spawn's error, if it failed>
+//
+// The mode is not the card's own: a session started from it takes the
+// project's default (#175; project.intake.start has no mode), so the chip
+// shows that default and a click opens the window's project-default menu,
+// which changes it for every new session in the project, as the + new
+// tab's link does.
 //
 // Start sends the card as edited (the window calls project.intake.start);
 // Ctrl+Enter in any field does the same. A new proposal replaces the edits.
@@ -27,6 +34,9 @@ Rectangle {
     // the window's model menu (`modelClicked`), and how to name one.
     property string model: ""
     property var modelLabel: m => m === "" ? "Default" : m
+    // The project's default mode, as named ("": none, so Claude Code's
+    // settings decide), changed through the window's menu (`modeClicked`).
+    property string defaultMode: ""
     // Start is under way; the error the last Start ended with.
     property bool starting: false
     property string error: ""
@@ -40,6 +50,7 @@ Rectangle {
     signal keepTalking
     signal park
     signal modelClicked(Item chip)
+    signal modeClicked(Item chip)
 
     // The proposal the fields were filled from. The part sends a new
     // object whenever anything in it changes; only a new proposal (the
@@ -289,6 +300,39 @@ Rectangle {
                 objectName: "model"
                 label: card.modelLabel(card.model)
                 onClicked: card.modelClicked(modelChip)
+            }
+        }
+
+        Row {
+            width: parent.width
+            spacing: Theme.spaceM
+
+            Text {
+                width: labels.width
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: "mode"
+                color: Theme.text3
+                font: Theme.hint
+            }
+
+            ChatButton {
+                id: modeChip
+
+                objectName: "mode"
+                label: card.defaultMode === "" ? "Claude Code's settings" : card.defaultMode
+                onClicked: card.modeClicked(modeChip)
+            }
+
+            Text {
+                objectName: "modeAbout"
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(0, parent.width - labels.width - modeChip.width - 2 * parent.spacing)
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: "the project's default for new sessions · not this conversation"
+                color: Theme.text3
+                font: Theme.hint
             }
         }
 

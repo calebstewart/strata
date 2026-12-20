@@ -732,8 +732,9 @@ FloatingWindow {
         modeMenu.show(chip.mapToItem(modeMenu, 0, chip.height + Theme.spaceXs));
     }
 
-    // The project's default mode, from the + new tab: any mode but Bypass,
-    // which is confirmed per agent and never a default.
+    // The project's default mode, from the + new tab, the blank project tab
+    // or the proposal card: any mode but Bypass, which is confirmed per
+    // agent and never a default.
     function openProjectModeMenu(chip) {
         pickFor = "project";
         modeMenu.heading = "New sessions in " + (project ? project.name : "this project") + " start in, unless you pick a mode for one:";
@@ -1285,6 +1286,9 @@ FloatingWindow {
                 onOpenSession: id => win.selectTab(id)
                 onResumeIdea: id => win.resumeIdea(id)
                 onDropIdea: id => win.dropIdea(id)
+                projectName: win.project ? win.project.name : ""
+                defaultMode: win.projectMode === "" ? "" : chips.modeLabel(win.projectMode)
+                onDefaultModeClicked: link => win.openProjectModeMenu(link)
             }
 
             Text {
@@ -1317,6 +1321,10 @@ FloatingWindow {
             onKeepTalking: reply.forceActiveFocus()
             onPark: win.park()
             onModelClicked: chip => win.openModelMenu(chip, "proposal")
+            // Start takes the project's default mode: the card shows it and
+            // changes it, through the + new tab's menu.
+            defaultMode: win.projectMode === "" ? "" : chips.modeLabel(win.projectMode)
+            onModeClicked: chip => win.openProjectModeMenu(chip)
         }
 
         DiffReview {

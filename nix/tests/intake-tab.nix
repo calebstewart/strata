@@ -2,7 +2,8 @@
 # window opens, no Quickshell runs, and no session starts. It checks the
 # pieces with synthetic data: the project tab (a tab without a close), the
 # blank tab's sessions in flight and parked ideas, the proposal card (edits
-# kept, Start sending them, plain text), a brief from intake folding, and
+# kept, Start sending them, plain text), the project's default mode on the
+# blank tab and the card (#175), a brief from intake folding, and
 # the tab's menu.
 #
 # The pieces use QtQuick alone, besides the Theme; the generated Theme is a

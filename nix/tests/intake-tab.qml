@@ -72,6 +72,8 @@ Rectangle {
     SignalSpy { id: starts; target: card; signalName: "start" }
     SignalSpy { id: talks; target: card; signalName: "keepTalking" }
     SignalSpy { id: parks; target: card; signalName: "park" }
+    SignalSpy { id: modeClicks; target: card; signalName: "modeClicked" }
+    SignalSpy { id: snapModeClicks; target: snap; signalName: "defaultModeClicked" }
     SignalSpy { id: toggles; target: brief; signalName: "toggle" }
     SignalSpy { id: picks; target: menu; signalName: "picked" }
 
@@ -144,6 +146,8 @@ Rectangle {
             starts.clear();
             talks.clear();
             parks.clear();
+            modeClicks.clear();
+            snapModeClicks.clear();
             toggles.clear();
             picks.clear();
         }
@@ -260,6 +264,27 @@ Rectangle {
             verify(t.indexOf("Reading the project…") >= 0, t);
         }
 
+        function test_the_blank_tab_shows_the_project_default_mode() {
+            snap.snapshot = snapshot();
+            snap.projectName = "strata";
+            snap.defaultMode = "";
+            let t = texts(snap, []);
+            verify(t.indexOf("New sessions in strata follow Claude Code's settings · ") >= 0, t);
+            compare(find(snap, "defaultModeLink").text, "set a project default");
+            snap.defaultMode = "Auto";
+            t = texts(snap, []);
+            verify(t.indexOf("New sessions in strata start in Auto, the project's default · ") >= 0, t);
+            const link = find(snap, "defaultModeLink");
+            compare(link.text, "change");
+            // Inside the panel, under the hint.
+            verify(link.mapToItem(snap, 0, 0).y + link.height <= snap.implicitHeight);
+            waitForRendering(snap);
+            mouseClick(link, 2, 2);
+            compare(snapModeClicks.count, 1);
+            compare(snapModeClicks.signalArguments[0][0], link);
+            snap.defaultMode = "";
+        }
+
         // ---- The proposal card ----
 
         function proposal(extra) {
@@ -288,6 +313,23 @@ Rectangle {
             compare(starts.signalArguments[0][1], "drawer-group-by-project");
             compare(starts.signalArguments[0][2], "Goal: group.\nKnown: Drawer.qml.\nWatch: toasts.\nFirst: propose.");
             compare(starts.signalArguments[0][3], "opus");
+        }
+
+        function test_the_cards_mode_is_the_project_default() {
+            card.proposal = proposal({ proposedAt: 8 });
+            card.defaultMode = "";
+            const chip = find(card, "mode");
+            compare(chip.label, "Claude Code's settings");
+            compare(find(card, "modeAbout").text, "the project's default for new sessions · not this conversation");
+            card.defaultMode = "Auto";
+            compare(chip.label, "Auto");
+            chip.clicked();
+            compare(modeClicks.count, 1);
+            compare(modeClicks.signalArguments[0][0], chip);
+            // Start sends no mode of its own: the session takes the default.
+            find(card, "start").clicked();
+            compare(starts.signalArguments[0].length, 4);
+            card.defaultMode = "";
         }
 
         function test_the_same_proposal_again_keeps_the_edits() {

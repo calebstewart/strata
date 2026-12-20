@@ -1,11 +1,18 @@
 // The project tab while its conversation is blank (#149,
 // docs/mockups/intake/project-tab.png): what the orchestrator is given, in
-// two columns, and a one-line hint.
+// two columns, a one-line hint, and the project's default mode (#175).
 //
 //   IN FLIGHT 3                               PARKED IDEAS 2
 //   ◜ Toast deny test     working · +84 -12   ● Per-project spend caps     9d
 //     Check the toast's Deny path reaches…      Warn, then pause hosted…
 //                                               [Resume] [Drop]
+//   ──────────────────────────────────────────────────────────────────────
+//        Describe something you want to work on, or ask about the project…
+//        New sessions in strata start in Auto, the project's default · change
+//
+// The last line is the default for sessions started in the project (from
+// here by Start, or from + new), not for this conversation; its link opens
+// the window's project-default menu (`defaultModeClicked`).
 //
 // The rows come from the `intake` part's snapshot (docs/protocol.md,
 // "Project intake"), which is the same snapshot the orchestrator read. A
@@ -29,16 +36,21 @@ Item {
     property var agents: []
     // The clock ages count from.
     property real now: Date.now()
+    // The project's name, and its default mode as named ("": none, so
+    // Claude Code's settings decide).
+    property string projectName: ""
+    property string defaultMode: ""
 
     signal openSession(string agent)
     signal resumeIdea(var id)
     signal dropIdea(var id)
+    signal defaultModeClicked(Item link)
 
     readonly property var sessions: snapshot ? snapshot.sessions ?? [] : []
     readonly property int sessionsTotal: snapshot ? snapshot.sessionsTotal ?? sessions.length : 0
     readonly property int ideasTotal: Math.max(ideas.length, snapshot ? snapshot.ideasTotal ?? 0 : 0)
 
-    implicitHeight: columns.height + hint.implicitHeight + 4 * Theme.spaceL
+    implicitHeight: columns.height + hint.implicitHeight + Theme.spaceS + modeLine.implicitHeight + 4 * Theme.spaceL
 
     function live(agentId) {
         return agents.find(a => a.id === agentId) ?? null;
@@ -379,8 +391,8 @@ Item {
     Text {
         id: hint
 
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: Theme.spaceL
+        anchors.bottom: modeLine.top
+        anchors.bottomMargin: Theme.spaceS
         x: Theme.spaceL + Theme.spaceXs
         width: parent.width - 2 * x
         horizontalAlignment: Text.AlignHCenter
@@ -389,5 +401,45 @@ Item {
         text: "Describe something you want to work on, or ask about the project. Nothing carries over from earlier conversations except what is listed above."
         color: Theme.text3
         font: Theme.label
+    }
+
+    // The project's default mode for new sessions, and where it is changed.
+    Row {
+        id: modeLine
+
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: Theme.spaceL
+        anchors.horizontalCenter: parent.horizontalCenter
+        spacing: 0
+
+        Text {
+            objectName: "defaultMode"
+            textFormat: Text.PlainText
+            text: {
+                const where = "New sessions in " + (root.projectName || "this project");
+                return root.defaultMode === "" ? where + " follow Claude Code's settings · " : where + " start in " + root.defaultMode + ", the project's default · ";
+            }
+            color: Theme.text3
+            font: Theme.hint
+        }
+
+        Text {
+            id: modeLink
+
+            objectName: "defaultModeLink"
+            textFormat: Text.PlainText
+            text: root.defaultMode === "" ? "set a project default" : "change"
+            color: modeArea.containsMouse ? Theme.foreground : Theme.text3
+            font: Theme.hint
+
+            MouseArea {
+                id: modeArea
+
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.defaultModeClicked(modeLink)
+            }
+        }
     }
 }
