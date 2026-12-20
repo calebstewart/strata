@@ -49,8 +49,8 @@ pub mod rpc;
 pub mod sdk;
 pub mod spend;
 mod store;
-pub mod title;
 pub mod suggestion;
+pub mod title;
 pub mod worktree;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
