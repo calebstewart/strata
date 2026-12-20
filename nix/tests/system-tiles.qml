@@ -395,6 +395,12 @@ Rectangle {
             compare(sys.calls[2], ["volume", 1]);
             mouseWheel(v, v.width / 2, v.height / 2, 0, 120);
             compare(sys.calls.length, 3);
+            // Boosted past 100% elsewhere: up leaves it, down comes to 100%.
+            sys.volumePercent = 120;
+            mouseWheel(v, v.width / 2, v.height / 2, 0, 120);
+            compare(sys.calls.length, 3);
+            mouseWheel(v, v.width / 2, v.height / 2, 0, -120);
+            compare(sys.calls[3], ["volume", 1]);
         }
 
         function test_hover_shows_the_knob() {

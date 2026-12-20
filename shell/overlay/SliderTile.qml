@@ -117,8 +117,11 @@ Rectangle {
             if (d === 0)
                 return;
             tile.host?.interact();
+            const from = Math.round(tile.level * 100) / 100;
             const l = tile.wheelLevel(Math.max(0, tile.level), d);
-            if (l !== Math.round(tile.level * 100) / 100)
+            // Only in the wheel's direction: up from past 100% (a volume
+            // boosted elsewhere) must not clamp it down to 100%.
+            if (d > 0 ? l > from : l < from)
                 tile.moved(l);
         }
     }
