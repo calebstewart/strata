@@ -1,5 +1,6 @@
-// A system tile's icon. A filled round icon is a button (it toggles Wi-Fi or
-// mutes; the issues after #197 make it respond); a bare one is a label.
+// A system tile's icon. A filled round icon is a button: it emits `clicked`
+// (volume mutes; Wi-Fi and Bluetooth toggle their radio) and shrinks while
+// pressed. A bare one is a label and takes no clicks, nor does a disabled one.
 //
 // `kind`:
 //   label     bare, in text2 (brightness, spend, a wired-only network)
@@ -7,6 +8,9 @@
 //   on        an accent fill (a radio that is on)
 //   off       an outline in subtle (a radio that is off, muted)
 //   disabled  an outline in muted, the glyph in subtle (its service is down)
+//
+// `host` is the overlay (Overlay.qml) or null: a press holds the shade
+// through a release of the key (pointerPressed / pointerReleased).
 import QtQuick
 import ".."
 
@@ -15,15 +19,32 @@ Rectangle {
 
     property string glyph
     property string kind: "label"
+    property var host: null
 
     readonly property bool button: kind !== "label"
+    // Takes clicks: a button whose service is up.
+    readonly property bool clickable: button && kind !== "disabled"
+    readonly property alias pressed: area.pressed
+
+    signal clicked
 
     implicitWidth: Theme.tileIconSize
     implicitHeight: Theme.tileIconSize
     radius: Theme.radiusPill
-    color: kind === "on" ? Theme.accent : kind === "neutral" ? Theme.muted : "transparent"
+    color: {
+        const base = kind === "on" ? Theme.accent : kind === "neutral" ? Theme.muted : "transparent";
+        return pressed && base !== "transparent" ? Qt.darker(base, 1.18) : base;
+    }
     border.width: kind === "off" || kind === "disabled" ? Theme.hairline : 0
     border.color: kind === "disabled" ? Theme.muted : Theme.subtle
+    scale: pressed ? 0.88 : 1
+
+    Behavior on scale {
+        NumberAnimation {
+            duration: Theme.motionFast
+            easing.type: Theme.motionEasing
+        }
+    }
 
     Glyph {
         anchors.centerIn: parent
@@ -42,5 +63,17 @@ Rectangle {
                 return Theme.text2;
             }
         }
+    }
+
+    MouseArea {
+        id: area
+
+        anchors.fill: parent
+        enabled: icon.clickable
+        cursorShape: Qt.PointingHandCursor
+        onPressed: icon.host?.pointerPressed()
+        onReleased: icon.host?.pointerReleased()
+        onCanceled: icon.host?.pointerReleased()
+        onClicked: icon.clicked()
     }
 }

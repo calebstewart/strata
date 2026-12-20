@@ -1,6 +1,6 @@
 // The overlay's system tiles (shell/overlay/SystemTiles.qml); run by
-// nix/tests/system-tiles.nix. `sys` stands in for SystemInfo; nothing reads
-// real hardware or services.
+// nix/tests/system-tiles.nix. `sys` stands in for SystemInfo and `host` for
+// the overlay; nothing reads real hardware or services.
 import QtQuick
 import QtTest
 import "../overlay"
@@ -8,7 +8,7 @@ import ".."
 
 Rectangle {
     width: 1000
-    height: 300
+    height: 700
     color: Theme.background
 
     QtObject {
@@ -32,6 +32,47 @@ Rectangle {
         property bool hasBacklight: true
         property string backlightName: "intel_backlight"
         property int brightnessPercent: 40
+        property var sinks: twoSinks
+
+        // What the tiles asked for, in order.
+        property var calls: []
+
+        function setVolume(level) {
+            calls.push(["volume", level]);
+            volumePercent = Math.round(level * 100);
+        }
+        function setMuted(m) {
+            calls.push(["muted", m]);
+            muted = m;
+        }
+        function setDefaultSink(id) {
+            calls.push(["default", id]);
+        }
+    }
+
+    readonly property var twoSinks: [
+        { id: 41, name: "Speakers", kind: "built-in", bluetooth: false, isDefault: true },
+        { id: 57, name: "WH-1000XM4", kind: "Bluetooth", bluetooth: true, isDefault: false }
+    ]
+
+    // The overlay, as the tiles see it.
+    QtObject {
+        id: host
+
+        property var calls: []
+
+        function pin() {
+            calls.push("pin");
+        }
+        function interact() {
+            calls.push("interact");
+        }
+        function pointerPressed() {
+            calls.push("pressed");
+        }
+        function pointerReleased() {
+            calls.push("released");
+        }
     }
 
     SystemTiles {
@@ -39,10 +80,30 @@ Rectangle {
 
         width: 800
         system: sys
+        host: host
         projects: [
             { id: 1, name: "strata", color: 0 },
             { id: 2, name: "stewos", color: 1 }
         ]
+    }
+
+    // A list on its own, with a row in every state.
+    ListPanel {
+        id: panel
+
+        property var activations: []
+
+        y: 400
+        width: 600
+        title: "Wi-Fi · 4 networks"
+        rows: [
+            { key: "a", glyph: "check", name: "Home-5G", meta: "connected", current: true },
+            { key: "b", glyph: "wifi", name: "Home-2.4", meta: "saved", hoverMeta: "connect" },
+            { key: "c", glyph: "wifi", name: "Café Lumen", meta: "connecting…", pending: true },
+            { key: "d", glyph: "wifi", name: "NETGEAR-71", meta: "not saved", dim: true },
+            { key: "e", glyph: "wifi", name: "Office", meta: "saved", error: "wrong password" }
+        ]
+        onActivated: row => activations.push(row.key)
     }
 
     Item {
@@ -50,7 +111,7 @@ Rectangle {
 
         width: Theme.iconSize * 2
         height: Theme.iconSize * 2
-        y: 250
+        y: 640
 
         Glyph {
             id: glyph
@@ -114,11 +175,36 @@ Rectangle {
             sys.muted = false;
             sys.hasBacklight = true;
             sys.brightnessPercent = 40;
+            sys.volumePercent = 62;
+            sys.sinks = twoSinks;
+            sys.calls = [];
+            host.calls = [];
+            block.closeList();
+            panel.activations = [];
+            mouseMove(block, block.width / 2, block.height + 50);
             block.spend = null;
         }
 
+        // Where on the volume tile the pointer sets `level`, at mid-height.
+        function volumeX(v, level) {
+            return v.trackStart + level * v.trackLength;
+        }
+
+        function chevronOf(v) {
+            return find(v, ChevronButton, []).find(c => c.objectName === "chevron");
+        }
+
+        function knobOf(v) {
+            return find(v, Rectangle, []).find(r => r.objectName === "knob");
+        }
+
+        function rowsOf(list) {
+            return find(list, Text, []).filter(t => t.font.family === Theme.body.family && t.font.pixelSize === Theme.body.pixelSize).map(t => t.text);
+        }
+
         function test_two_rows_beside_the_clock() {
-            compare(block.height, Theme.sliderHeight + Theme.spaceS + Theme.tileHeight);
+            // The column lays out on the next polish.
+            tryCompare(block, "height", Theme.sliderHeight + Theme.spaceS + Theme.tileHeight);
             const [volume, brightness] = sliders();
             compare(volume.width, (block.width - Theme.spaceS) / 2);
             compare(brightness.width, volume.width);
@@ -260,14 +346,241 @@ Rectangle {
 
         function test_a_chevron_only_when_asked() {
             const t = network();
-            const v = sliders()[0];
             const chevrons = () => find(block, Glyph, []).filter(g => g.name === "chevron" && g.visible);
+            // Volume's needs two outputs.
+            sys.sinks = [twoSinks[0]];
             compare(chevrons().length, 0);
             t.chevron = true;
-            v.chevron = true;
+            compare(chevrons().length, 1);
+            sys.sinks = twoSinks;
             compare(chevrons().length, 2);
             t.chevron = false;
-            v.chevron = false;
+        }
+
+        function test_drag_sets_the_volume_as_it_moves() {
+            const v = sliders()[0];
+            const y = v.height / 2;
+            mousePress(v, volumeX(v, 0.3), y);
+            compare(sys.calls, [["volume", 0.3]]);
+            verify(v.dragging);
+            mouseMove(v, volumeX(v, 0.84), y);
+            compare(sys.calls, [["volume", 0.3], ["volume", 0.84]]);
+            // The value follows in the accent, the knob on the track.
+            compare(texts(v, [])[2], "84%");
+            const value = find(v, Text, []).find(t => t.text === "84%");
+            compare(value.color, Theme.accent);
+            verify(knobOf(v).visible);
+            fuzzyCompare(v.fillWidth, v.width * 0.84, 0.01);
+            // Past the ends it stops at 0 and 100%.
+            mouseMove(v, v.width + 40, y);
+            mouseMove(v, -40, y);
+            mouseRelease(v, -40, y);
+            compare(sys.calls.slice(-2), [["volume", 1], ["volume", 0]]);
+            verify(!v.dragging);
+            // The shade is held through the drag.
+            compare(host.calls[0], "pressed");
+            compare(host.calls[host.calls.length - 1], "released");
+        }
+
+        function test_wheel_steps_five_percent() {
+            const v = sliders()[0];
+            mouseWheel(v, v.width / 2, v.height / 2, 0, 120);
+            compare(sys.calls, [["volume", 0.67]]);
+            mouseWheel(v, v.width / 2, v.height / 2, 0, -240);
+            compare(sys.calls[1], ["volume", 0.57]);
+            verify(host.calls.includes("interact"));
+            // It stops at 100%, and at 100% asks for nothing more.
+            sys.volumePercent = 98;
+            mouseWheel(v, v.width / 2, v.height / 2, 0, 120);
+            compare(sys.calls[2], ["volume", 1]);
+            mouseWheel(v, v.width / 2, v.height / 2, 0, 120);
+            compare(sys.calls.length, 3);
+        }
+
+        function test_hover_shows_the_knob() {
+            const v = sliders()[0];
+            verify(!knobOf(v).visible);
+            mouseMove(v, v.width / 2, v.height / 2);
+            tryVerify(() => v.hovered);
+            verify(knobOf(v).visible);
+            // At the level, on the track.
+            const k = knobOf(v);
+            fuzzyCompare(k.x + k.width / 2, 0.62 * v.trackLength, 0.5);
+            mouseMove(block, block.width / 2, block.height + 50);
+            tryVerify(() => !v.hovered);
+            verify(!knobOf(v).visible);
+        }
+
+        function test_the_round_button_mutes_and_dragging_unmutes() {
+            const v = sliders()[0];
+            const icon = find(v, TileIcon, [])[0];
+            mouseClick(icon);
+            compare(sys.calls, [["muted", true]]);
+            compare(v.iconKind, "off");
+            compare(texts(v, []).slice(2), ["Muted", "62%"]);
+            // The button is its own target: the level stays.
+            compare(host.calls.slice(0, 2), ["pressed", "released"]);
+            mouseClick(icon);
+            compare(sys.calls[1], ["muted", false]);
+            sys.muted = true;
+            sys.calls = [];
+            mousePress(v, volumeX(v, 0.5), v.height / 2);
+            compare(sys.calls, [["volume", 0.5], ["muted", false]]);
+            mouseRelease(v, volumeX(v, 0.5), v.height / 2);
+            verify(!v.muted);
+        }
+
+        function test_no_pipewire_takes_no_input() {
+            sys.hasVolume = false;
+            const v = sliders()[0];
+            mouseClick(v, v.width / 2, v.height / 2);
+            mouseWheel(v, v.width / 2, v.height / 2, 0, 120);
+            mouseClick(find(v, TileIcon, [])[0]);
+            compare(sys.calls, []);
+            compare(host.calls, []);
+            verify(!chevronOf(v).visible);
+        }
+
+        function test_the_output_chevron_needs_two_outputs() {
+            const v = sliders()[0];
+            verify(chevronOf(v).visible);
+            sys.sinks = [twoSinks[0]];
+            verify(!chevronOf(v).visible);
+            sys.sinks = [];
+            verify(!chevronOf(v).visible);
+        }
+
+        function test_the_chevron_opens_the_output_list_and_pins() {
+            const v = sliders()[0];
+            const closedHeight = Theme.sliderHeight + Theme.spaceS + Theme.tileHeight;
+            tryCompare(block, "height", closedHeight);
+            mouseClick(chevronOf(v));
+            compare(block.openList, "output");
+            verify(v.open);
+            verify(chevronOf(v).open);
+            compare(host.calls, ["pressed", "released", "pin"]);
+            // No level was set.
+            compare(sys.calls, []);
+            const list = find(block, ListPanel, [])[0];
+            verify(list.visible);
+            tryVerify(() => list.height > Theme.rowHeight && block.height === closedHeight + Theme.spaceS + list.height);
+            compare(rowsOf(list), ["Speakers", "WH-1000XM4"]);
+            compare(list.rows[0].glyph, "check");
+            verify(list.rows[0].current);
+            compare(list.rows[0].meta, "built-in · default");
+            compare(list.rows[1].glyph, "headphones");
+            compare(list.rows[1].meta, "Bluetooth");
+            compare(list.title, "Output · 2 devices");
+            // A row makes its output the default.
+            const row = find(list, Text, []).find(t => t.text === "WH-1000XM4").parent;
+            mouseClick(row);
+            compare(sys.calls, [["default", 57]]);
+            // A second click on the chevron collapses the list; nothing
+            // unpins.
+            host.calls = [];
+            mouseClick(chevronOf(v));
+            compare(block.openList, "");
+            verify(!list.visible);
+            tryCompare(block, "height", closedHeight);
+            verify(!host.calls.includes("pin"));
+        }
+
+        function test_the_chevron_hits_wider_than_it_draws() {
+            const v = sliders()[0];
+            const c = chevronOf(v);
+            // The tile's top right corner, outside the drawn chevron.
+            const p = c.mapFromItem(v, v.width - 2, 2);
+            verify(p.x > c.width || p.y < 0);
+            mouseClick(v, v.width - 2, 2);
+            compare(block.openList, "output");
+            compare(sys.calls, []);
+        }
+
+        function test_outputs_coming_and_going_update_the_list() {
+            block.toggleList("output");
+            const list = find(block, ListPanel, [])[0];
+            sys.sinks = twoSinks.concat([{ id: 60, name: "DELL U2723QE", kind: "HDMI", bluetooth: false, isDefault: false }]);
+            compare(rowsOf(list), ["Speakers", "WH-1000XM4", "DELL U2723QE"]);
+            compare(list.title, "Output · 3 devices");
+            // Down to one output: no chevron, and the list closes.
+            sys.sinks = [twoSinks[0]];
+            compare(block.openList, "");
+            verify(!list.visible);
+        }
+
+        function test_one_list_at_a_time() {
+            block.toggleList("output");
+            block.toggleList("wifi");
+            compare(block.openList, "wifi");
+            verify(!sliders()[0].open);
+            compare(host.calls, ["pin", "pin"]);
+            block.toggleList("wifi");
+            compare(block.openList, "");
+        }
+
+        function test_brightness_takes_no_input_yet() {
+            const b = sliders()[1];
+            mouseClick(b, b.width / 2, b.height / 2);
+            mouseWheel(b, b.width / 2, b.height / 2, 0, 120);
+            compare(sys.calls, []);
+            compare(host.calls, []);
+        }
+
+        function test_a_minimum_level() {
+            const b = sliders()[1];
+            b.minimum = 0.01;
+            compare(b.levelAt(0), 0.01);
+            compare(b.levelAt(b.width), 1);
+            compare(b.wheelLevel(0.04, -120), 0.01);
+            compare(b.wheelLevel(0.04, 120), 0.09);
+            b.minimum = 0;
+            compare(b.levelAt(0), 0);
+        }
+
+        function test_a_clickable_tile_and_its_button() {
+            const t = network();
+            let clicks = 0;
+            let iconClicks = 0;
+            const onClick = () => clicks++;
+            const onIcon = () => iconClicks++;
+            t.clicked.connect(onClick);
+            t.iconClicked.connect(onIcon);
+            // Not clickable: nothing.
+            mouseClick(t, t.width / 2, t.height / 2);
+            compare(clicks, 0);
+            t.clickable = true;
+            mouseClick(t, t.width / 2, t.height / 2);
+            compare(clicks, 1);
+            mouseClick(find(t, TileIcon, [])[0]);
+            compare(iconClicks, 1);
+            compare(clicks, 1);
+            // A disabled button takes no click.
+            sys.hasNetworkManager = false;
+            mouseClick(find(t, TileIcon, [])[0]);
+            compare(iconClicks, 1);
+            t.clickable = false;
+            t.clicked.disconnect(onClick);
+            t.iconClicked.disconnect(onIcon);
+        }
+
+        function test_list_rows_in_every_state() {
+            compare(rowsOf(panel), ["Home-5G", "Home-2.4", "Café Lumen", "NETGEAR-71", "Office"]);
+            verify(texts(panel, []).includes("Esc or click outside to close"));
+            verify(texts(panel, []).includes("Wi-Fi · 4 networks"));
+            const row = name => find(panel, Text, []).find(t => t.text === name).parent;
+            const metaOf = name => row(name).meta;
+            // Hovering a row adds its hover meta.
+            compare(metaOf("Home-2.4"), "saved");
+            mouseMove(row("Home-2.4"), 10, 10);
+            tryCompare(row("Home-2.4"), "meta", "saved · connect");
+            // An error shows in place of the meta, in the error colour.
+            compare(metaOf("Office"), "wrong password");
+            verify(find(row("Office"), Text, []).some(t => t.text === "wrong password" && t.color === Theme.error));
+            // Dim and pending rows take no click; the rest do.
+            for (const n of ["Home-5G", "Home-2.4", "Café Lumen", "NETGEAR-71", "Office"])
+                mouseClick(row(n));
+            compare(panel.activations, ["a", "b", "e"]);
+            verify(!row("NETGEAR-71").hovered);
         }
 
         function test_a_glyph_draws() {

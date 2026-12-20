@@ -82,7 +82,60 @@ Scope {
     readonly property int volumePercent: hasVolume ? Math.round(sink.audio.volume * 100) : -1
     readonly property bool muted: hasVolume && sink.audio.muted
     // The sink's name for people ("Speakers"), for the tile's detail.
-    readonly property string sinkName: sink ? (sink.description || sink.nickname || sink.name) : ""
+    readonly property string sinkName: sink ? nodeName(sink) : ""
+
+    // Every audio output, for the volume tile's list: { id, name, kind,
+    // bluetooth, isDefault }, by name. `kind` is a guess at how it is
+    // connected ("Bluetooth", "HDMI", "USB", "built-in", or empty) from the
+    // node's name and properties. Empty without PipeWire.
+    readonly property var sinkNodes: (Pipewire.nodes?.values ?? []).filter(n => n && n.isSink && !n.isStream && n.audio)
+    readonly property var sinks: sinkNodes.map(n => {
+        const kind = sinkKind(n);
+        return {
+            id: n.id,
+            name: nodeName(n),
+            kind: kind,
+            bluetooth: kind === "Bluetooth",
+            isDefault: sink !== null && n.id === sink.id
+        };
+    }).sort((a, b) => a.name.localeCompare(b.name))
+
+    function nodeName(n) {
+        return n.description || n.nickname || n.name;
+    }
+
+    function sinkKind(n) {
+        const props = n.properties ?? {};
+        const name = (n.name ?? "").toLowerCase();
+        if (props["device.api"] === "bluez5" || name.startsWith("bluez"))
+            return "Bluetooth";
+        if (name.includes("hdmi") || name.includes("displayport"))
+            return "HDMI";
+        if (props["device.bus"] === "usb" || name.includes("usb"))
+            return "USB";
+        if (props["device.bus"] === "pci" || name.includes("pci"))
+            return "built-in";
+        return "";
+    }
+
+    // The volume tile's actions.
+    function setVolume(level) {
+        if (hasVolume)
+            sink.audio.volume = Math.max(0, level);
+    }
+
+    function setMuted(muted) {
+        if (hasVolume)
+            sink.audio.muted = muted;
+    }
+
+    // Make the output with this node id the default; WirePlumber moves the
+    // streams that follow the default.
+    function setDefaultSink(id) {
+        const n = sinkNodes.find(s => s.id === id);
+        if (n)
+            Pipewire.preferredDefaultAudioSink = n;
+    }
 
     // The backlight: its device name in sysfs ("intel_backlight"), empty
     // with none (an external monitor only), and its level in percent, -1

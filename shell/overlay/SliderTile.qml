@@ -1,8 +1,17 @@
 // A wide system tile on the overlay's top row (volume, brightness) that is
 // its own slider: the fill is the level, with a track along the bottom edge,
 // and the value at the right end. The detail follows the eyebrow. Muted
-// keeps the level in a grey fill. Read-only for now: #199 and #200 add drag,
-// wheel and the hover knob, and set `level` as it moves.
+// keeps the level in a grey fill.
+//
+// The whole tile is the slider. A press anywhere (but the round button and
+// the chevron) sets the level at the pointer, and dragging follows it; the
+// wheel steps by `step`. Each new level goes out through `moved(level)` as it
+// happens, for the backend to apply; the tile shows the dragged level until
+// the button comes up, then `level` again. Hovered or dragged, a knob sits on
+// the track at the level; dragging tints the fill and turns the value accent.
+//
+// `host` is the overlay (Overlay.qml) or null: a press holds the shade
+// through a release of the key, and the wheel restarts its safety timeout.
 import QtQuick
 import ".."
 
@@ -14,20 +23,105 @@ Rectangle {
     property string eyebrow
     property string detail
     // 0..1; below 0 there is no level (its service is down): no fill, no
-    // track, and the value is "--".
+    // track, the value is "--", and the tile takes no input.
     property real level: -1
     // Shows "Muted" with the level after it, over a grey fill.
     property bool muted: false
-    readonly property bool hasLevel: level >= 0
-    readonly property int percent: hasLevel ? Math.round(level * 100) : -1
-    // A button at the right end that opens a list (volume's outputs).
+    // The lowest level the pointer and the wheel can set (brightness: 0.01,
+    // so the panel never goes black), and the wheel's step.
+    property real minimum: 0
+    property real step: 0.05
+    // A button at the right end that opens a list (volume's outputs), and
+    // whether that list is open.
     property bool chevron: false
+    property bool open: false
+    property var host: null
 
-    readonly property real fillWidth: hasLevel ? width * Math.min(1, level) : 0
+    readonly property bool hasLevel: level >= 0
+    readonly property bool interactive: hasLevel && enabled
+    readonly property bool hovered: hover.hovered && interactive
+    readonly property bool dragging: area.pressed
+    // The level shown: the pointer's while dragging, else `level`.
+    property real dragLevel: 0
+    readonly property real shownLevel: dragging ? dragLevel : level
+    readonly property int percent: hasLevel ? Math.round(shownLevel * 100) : -1
+
+    readonly property real fillWidth: hasLevel ? width * Math.min(1, shownLevel) : 0
+    // The track's ends, in the tile: the level is measured along it.
+    readonly property real trackStart: Theme.spaceM
+    readonly property real trackLength: width - 2 * Theme.spaceM
+
+    // A new level from the pointer or the wheel, already clamped to
+    // minimum..1 and rounded to a percent.
+    signal moved(real level)
+    // The round button was clicked (volume: mute).
+    signal iconClicked
+    // The chevron was clicked: open or close the list.
+    signal chevronClicked
+
+    // The level at x (in the tile) along the track.
+    function levelAt(x) {
+        return clampLevel((x - trackStart) / Math.max(1, trackLength));
+    }
+
+    function clampLevel(l) {
+        return Math.round(Math.max(minimum, Math.min(1, l)) * 100) / 100;
+    }
+
+    // One wheel notch is 120 eighths of a degree; a step per notch.
+    function wheelLevel(from, angleDelta) {
+        return clampLevel(from + step * angleDelta / 120);
+    }
 
     implicitHeight: Theme.sliderHeight
     radius: Theme.radiusCard
-    color: Qt.alpha(Theme.surfaceHigh, 0.6)
+    color: hovered || dragging ? Qt.alpha(Theme.muted, 0.75) : Qt.alpha(Theme.surfaceHigh, 0.6)
+    border.width: open ? Theme.hairline : 0
+    border.color: Theme.accent
+
+    HoverHandler {
+        id: hover
+    }
+
+    // The slider's own input, under the round button and the chevron.
+    MouseArea {
+        id: area
+
+        anchors.fill: parent
+        enabled: tile.interactive
+        preventStealing: true
+
+        function drag(x) {
+            const l = tile.levelAt(x);
+            if (l === tile.dragLevel)
+                return;
+            tile.dragLevel = l;
+            tile.host?.interact();
+            tile.moved(l);
+        }
+
+        onPressed: mouse => {
+            tile.host?.pointerPressed();
+            // So the first position always goes out, even at today's level.
+            tile.dragLevel = -1;
+            drag(mouse.x);
+        }
+        onPositionChanged: mouse => {
+            if (pressed)
+                drag(mouse.x);
+        }
+        onReleased: tile.host?.pointerReleased()
+        onCanceled: tile.host?.pointerReleased()
+        onWheel: wheel => {
+            const d = wheel.angleDelta.y !== 0 ? wheel.angleDelta.y : wheel.angleDelta.x;
+            if (d === 0)
+                return;
+            tile.host?.interact();
+            const l = tile.wheelLevel(Math.max(0, tile.level), d);
+            if (l !== Math.round(tile.level * 100) / 100)
+                tile.moved(l);
+        }
+    }
 
     // The fill, square at its right edge until it reaches the tile's own
     // rounded corners.
@@ -41,7 +135,7 @@ Rectangle {
         bottomLeftRadius: tile.radius
         topRightRadius: Math.max(0, tile.radius - (tile.width - width))
         bottomRightRadius: topRightRadius
-        color: tile.muted ? Qt.alpha(Theme.text3, 0.12) : Qt.alpha(Theme.accent, 0.17)
+        color: tile.dragging ? Qt.alpha(Theme.accent, 0.28) : tile.muted ? Qt.alpha(Theme.text3, 0.12) : Qt.alpha(Theme.accent, 0.17)
     }
 
     // The track along the bottom edge, filled to the level.
@@ -49,23 +143,47 @@ Rectangle {
         id: track
 
         visible: tile.hasLevel
+        x: tile.trackStart
+        width: tile.trackLength
         anchors {
-            left: parent.left
-            leftMargin: Theme.spaceM
-            right: parent.right
-            rightMargin: Theme.spaceM
             bottom: parent.bottom
             bottomMargin: Theme.spaceS - Theme.hairline
         }
         height: Theme.trackHeight
         radius: height / 2
-        color: Qt.alpha(Theme.foreground, 0.1)
+        color: Qt.alpha(Theme.foreground, tile.hovered || tile.dragging ? 0.16 : 0.1)
 
         Rectangle {
-            width: parent.width * Math.min(1, Math.max(0, tile.level))
+            width: parent.width * Math.min(1, Math.max(0, tile.shownLevel))
             height: parent.height
             radius: parent.radius
-            color: tile.muted ? Qt.alpha(Theme.text3, 0.6) : Qt.alpha(Theme.accent, 0.75)
+            color: tile.hovered || tile.dragging ? Theme.accent : tile.muted ? Qt.alpha(Theme.text3, 0.6) : Qt.alpha(Theme.accent, 0.75)
+        }
+
+        // The knob, on hover and while dragging: larger, with a wider ring,
+        // while dragging.
+        Rectangle {
+            id: knob
+
+            objectName: "knob"
+            readonly property real ring: tile.dragging ? Theme.spaceXs + Theme.hairline : Theme.trackHeight
+
+            visible: tile.hovered || tile.dragging
+            width: (tile.dragging ? Theme.spaceL : Theme.spaceM) + Theme.hairline + 2 * ring
+            height: width
+            radius: width / 2
+            x: parent.width * Math.min(1, Math.max(0, tile.shownLevel)) - width / 2
+            anchors.verticalCenter: parent.verticalCenter
+            color: Qt.alpha(Theme.accent, tile.dragging ? 0.35 : 0.45)
+
+            Rectangle {
+                anchors {
+                    fill: parent
+                    margins: knob.ring
+                }
+                radius: width / 2
+                color: Theme.foreground
+            }
         }
     }
 
@@ -83,6 +201,11 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             glyph: tile.glyph
             kind: tile.iconKind
+            host: tile.host
+            onClicked: {
+                tile.host?.interact();
+                tile.iconClicked();
+            }
         }
 
         Row {
@@ -132,13 +255,15 @@ Rectangle {
             Text {
                 id: valueText
 
+                readonly property bool showMuted: tile.muted && !tile.dragging
+
                 textFormat: Text.PlainText
-                text: !tile.hasLevel ? "--" : tile.muted ? "Muted" : tile.percent + "%"
-                color: tile.hasLevel && !tile.muted ? Theme.foreground : Theme.text3
+                text: !tile.hasLevel ? "--" : showMuted ? "Muted" : tile.percent + "%"
+                color: !tile.hasLevel || showMuted ? Theme.text3 : tile.dragging ? Theme.accent : Theme.foreground
                 font: Theme.withFont(Theme.title, { weight: Font.Medium })
             }
             Text {
-                visible: tile.hasLevel && tile.muted
+                visible: tile.hasLevel && valueText.showMuted
                 anchors.baseline: valueText.baseline
                 textFormat: Text.PlainText
                 text: tile.percent + "%"
@@ -147,18 +272,22 @@ Rectangle {
             }
         }
 
-        Glyph {
+        ChevronButton {
             id: chevron
 
+            objectName: "chevron"
             visible: tile.chevron
             anchors {
                 right: parent.right
                 verticalCenter: parent.verticalCenter
             }
-            width: Theme.spaceM
-            height: Theme.spaceM
-            name: "chevron"
-            color: Theme.text3
+            interactive: true
+            open: tile.open
+            host: tile.host
+            // The tile's full height, and out to its right edge.
+            hitWidth: width + 2 * Theme.spaceM
+            hitHeight: tile.height
+            onClicked: tile.chevronClicked()
         }
     }
 }

@@ -7,8 +7,8 @@ import ".."
 Canvas {
     id: glyph
 
-    // wifi, wifi-off, wired, volume, mute, sun, coin, chevron. Anything else
-    // draws nothing.
+    // wifi, wifi-off, wired, volume, mute, headphones, sun, coin, chevron,
+    // check. Anything else draws nothing.
     property string name
     property color color: Theme.text2
 
@@ -18,6 +18,8 @@ Canvas {
         const wifiArcs = "M2 8.5a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16.3a5 5 0 0 1 7 0";
         const dot = "M10.7 19.6a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0 -2.6 0z";
         const speaker = "M4 9.5h3.5L12 5v14l-4.5-4.5H4z";
+        // A rounded 4x7 cup at x, from y 14 (the headphones).
+        const earcup = x => "M" + (x + 1.5) + " 14h1a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1 -1.5 1.5h-1a1.5 1.5 0 0 1 -1.5 -1.5v-4a1.5 1.5 0 0 1 1.5 -1.5z";
         return {
             "wifi": [{ d: wifiArcs }, { d: dot, fill: true }],
             "wifi-off": [{ d: wifiArcs, opacity: 0.5 }, { d: "M3 3l18 18" }],
@@ -26,7 +28,9 @@ Canvas {
             "mute": [{ d: speaker, fill: true }, { d: "M16.5 9.5l5 5M21.5 9.5l-5 5" }],
             "sun": [{ d: "M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0z", fill: true }, { d: "M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4" }],
             "coin": [{ d: "M15.5 8.5c-.6-1.2-1.9-2-3.5-2-2 0-3.5 1.1-3.5 2.7 0 3.6 7 1.9 7 5.6 0 1.6-1.5 2.7-3.5 2.7-1.7 0-3.1-.8-3.6-2.1M12 4.5v2M12 17.5v2" }],
-            "chevron": [{ d: "M6 9l6 6 6-6", width: 3.6 }]
+            "headphones": [{ d: "M4 15v-3a8 8 0 0 1 16 0v3" }, { d: earcup(3), fill: true }, { d: earcup(17), fill: true }],
+            "chevron": [{ d: "M6 9l6 6 6-6", width: 3.6 }],
+            "check": [{ d: "M5 12.5l4.5 4.5L19 7.5", width: 2.6 }]
         };
     }
 
