@@ -3935,3 +3935,60 @@ async fn a_title_being_asked_for_keeps_the_stale_host() {
         None
     );
 }
+
+/// A session the host closes while it is being spawned (Claude Code
+/// exited at once): the close is held, not refused, and the spawn fails
+/// with its error and leaves nothing behind.
+async fn spawn_closed_at_once(error: Option<&str>, fail_call: bool) -> (RpcError, usize, usize) {
+    let f = Fixture::new();
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let closer = service.clone();
+    let error = error.map(str::to_owned);
+    *host.during.lock().unwrap() = Some(Box::new(move || {
+        let id = closer.list().remove(0).id;
+        let session = id.strip_prefix("claude-code:").unwrap().to_owned();
+        closer.host_closed(&session, error, now_ms()).unwrap();
+    }));
+    if fail_call {
+        *host.fail.lock().unwrap() = Some(RpcError::internal("cannot start Claude Code"));
+    }
+    let err = service
+        .spawn(repo.clone(), Some("go".into()), Some("feature".into()))
+        .await
+        .unwrap_err();
+    assert!(!std::path::Path::new(&format!("{repo}-wt/feature")).exists());
+    (err, service.list().len(), service.worktrees().len())
+}
+
+#[tokio::test]
+async fn a_session_that_ends_as_it_starts_fails_the_spawn_with_its_error() {
+    let (err, agents, trees) = spawn_closed_at_once(Some("strata-sidecar: boom"), false).await;
+    assert!(
+        err.message.contains("strata-sidecar: boom"),
+        "{}",
+        err.message
+    );
+    assert_eq!((agents, trees), (0, 0));
+    let (err, agents, trees) = spawn_closed_at_once(Some("Claude Code exited"), true).await;
+    assert!(
+        err.message.contains("Claude Code exited"),
+        "{}",
+        err.message
+    );
+    assert_eq!((agents, trees), (0, 0));
+    // Without a reason, the host's own error stands, or a plain one.
+    let (err, _, _) = spawn_closed_at_once(None, true).await;
+    assert!(
+        err.message.contains("cannot start Claude Code"),
+        "{}",
+        err.message
+    );
+    let (err, _, _) = spawn_closed_at_once(None, false).await;
+    assert!(
+        err.message.contains("ended as it started"),
+        "{}",
+        err.message
+    );
+}
