@@ -34,6 +34,7 @@
         strata-shell = pkgs.callPackage ./nix/shell.nix { };
         strata-lock = pkgs.callPackage ./nix/lock.nix { };
         strata-sidecar = pkgs.callPackage ./nix/sidecar.nix { };
+        strata-design = pkgs.callPackage ./nix/design.nix { };
       };
 
       formatter =
@@ -129,6 +130,13 @@
           tool-detail = import ./nix/tests/tool-detail.nix {
             inherit pkgs;
             shell = (mkPackages pkgs).strata-shell;
+          };
+
+          # A design's browser reads no local file and keeps nothing
+          # across Allow or between designs, offscreen.
+          design-page = import ./nix/tests/design-page.nix {
+            inherit pkgs;
+            design = (mkPackages pkgs).strata-design;
           };
 
           # Every QML file takes its sizes, fonts, radii and durations from

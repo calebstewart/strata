@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- Stores something, and says what it found stored before. Run by
+     nix/tests/design-page.qml, which loads it in two designs and across
+     Allow. -->
+<html>
+<body>
+<script>
+const r = {};
+window.results = r;
+r.stored = localStorage.getItem("k");
+localStorage.setItem("k", "stored-" + Math.random());
+r.mine = localStorage.getItem("k");
+r.heard = [];
+const channel = new BroadcastChannel("designs");
+channel.onmessage = e => r.heard.push(e.data);
+channel.postMessage(r.mine);
+setTimeout(() => {
+  channel.postMessage(r.mine);
+  r.done = true;
+}, 500);
+</script>
+</body>
+</html>

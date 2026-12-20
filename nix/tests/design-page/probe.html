@@ -1,0 +1,52 @@
+<!doctype html>
+<!-- A design that tries to read local files: a file outside the worktree
+     and assets beside it. Run by nix/tests/design-page.qml. -->
+<html>
+<head>
+<link rel="stylesheet" href="style.css">
+<script src="app.js"></script>
+</head>
+<body>
+<img id="sibling" src="pic.svg">
+<img id="inline" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='7' height='7'/%3E">
+<iframe id="frame"></iframe>
+<script>
+(async () => {
+  const r = {};
+  // Outside the worktree: <root>/secret.txt, the design being
+  // <root>/wt/.strata/design/probe.html.
+  const secret = new URL("../../../secret.txt", location.href).href;
+  try {
+    r.fetch = (await (await fetch(secret)).text()).trim();
+  } catch (e) {
+    r.fetch = "error";
+  }
+  try {
+    const x = new XMLHttpRequest();
+    x.open("GET", secret, false);
+    x.send();
+    r.xhr = x.responseText.trim();
+  } catch (e) {
+    r.xhr = "error";
+  }
+  const frame = document.getElementById("frame");
+  await new Promise(done => {
+    frame.onload = done;
+    frame.src = secret;
+    setTimeout(done, 1000);
+  });
+  try {
+    r.frame = (frame.contentDocument?.body?.textContent ?? "").trim();
+  } catch (e) {
+    r.frame = "error";
+  }
+  r.siblingScript = window.siblingScript === true;
+  r.siblingStyle = getComputedStyle(document.body).marginLeft === "77px";
+  r.siblingImage = document.getElementById("sibling").naturalWidth;
+  r.inlineImage = document.getElementById("inline").naturalWidth;
+  r.done = true;
+  window.results = r;
+})();
+</script>
+</body>
+</html>

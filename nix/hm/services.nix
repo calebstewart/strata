@@ -91,6 +91,11 @@ let
           ];
         };
       }
+      # Design mode's viewer (hm/design.nix), which strata-core starts
+      # through `terminal.launcher` while a design is open.
+      // lib.optionalAttrs cfg.agents.design.enable {
+        design.viewer = cfg.agents.design.command;
+      }
     )
   );
 in

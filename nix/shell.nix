@@ -22,12 +22,21 @@ let
 
   src = lib.fileset.toSource {
     root = ../shell;
-    # shell/lock is the lock screen, a separate Quickshell instance with its
-    # own package (nix/lock.nix).
-    fileset = lib.fileset.difference (lib.fileset.fileFilter (
-      # QML, and the JavaScript libraries it imports.
-      file: file.hasExt "qml" || file.hasExt "js"
-    ) ../shell) ../shell/lock;
+    # shell/lock is the lock screen and shell/design the design viewer, each
+    # a separate Quickshell instance with its own package (nix/lock.nix,
+    # nix/design.nix). The viewer loads QtWebEngine; strata-shell never does.
+    fileset =
+      lib.fileset.difference
+        (lib.fileset.fileFilter (
+          # QML, and the JavaScript libraries it imports.
+          file: file.hasExt "qml" || file.hasExt "js"
+        ) ../shell)
+        (
+          lib.fileset.unions [
+            ../shell/lock
+            ../shell/design
+          ]
+        );
   };
 in
 runCommand "strata-shell-0.1.0"

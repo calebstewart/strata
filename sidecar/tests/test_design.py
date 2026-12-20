@@ -116,8 +116,9 @@ class GuidanceTest(unittest.TestCase):
         for needed in [
             ".strata/design/",
             "background",
-            "relative paths",
-            "Remote loads are blocked",
+            "can load no local file",
+            "data:",
+            "remote loads are blocked",
             "mcp__strata__design_open",
             "mcp__strata__design_close",
             "lavish-axi",
@@ -126,6 +127,8 @@ class GuidanceTest(unittest.TestCase):
             "edit the same file",
         ]:
             self.assertIn(needed, guidance)
+        # The viewer loads no file beside the design (docs/agents.md).
+        self.assertNotIn("relative path", guidance)
 
 
 if __name__ == "__main__":
