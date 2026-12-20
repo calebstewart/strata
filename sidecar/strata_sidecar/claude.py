@@ -252,7 +252,8 @@ class ClaudeSession:
         self._ready: asyncio.Future[None] | None = None
         self._owner: asyncio.Task[None] | None = None
         self._error: str | None = None
-        self._commands: list[dict[str, str]] = []
+        # The session's slash commands (not `_commands`, the owner's queue).
+        self._slash_commands: list[dict[str, str]] = []
 
     @property
     def error(self) -> str | None:
@@ -260,7 +261,7 @@ class ClaudeSession:
 
     @property
     def commands(self) -> list[dict[str, str]]:
-        return self._commands
+        return self._slash_commands
 
     async def start(self) -> None:
         self._ready = asyncio.get_running_loop().create_future()
@@ -303,7 +304,7 @@ class ClaudeSession:
         # The slash commands and their descriptions, from the initialize
         # response it already has.
         try:
-            self._commands = described(await client.get_server_info())
+            self._slash_commands = described(await client.get_server_info())
         except Exception as err:
             log.debug("no server info: %s", err)
         self._ready.set_result(None)
@@ -330,6 +331,10 @@ class ClaudeSession:
                 except Exception as err:
                     if done is not None:
                         done.set_exception(err)
+        except Exception as err:
+            # A bug here must not end the session silently: say why.
+            log.exception("session %s failed", self.session[:8])
+            self._error = self._error or f"strata-sidecar: {err!r}"
         finally:
             try:
                 await asyncio.wait_for(client.disconnect(), CLOSE_TIMEOUT)
