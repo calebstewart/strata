@@ -185,3 +185,110 @@ fn results_carry_cost_and_tokens() {
     );
     assert!(Item::result(&json!({"type": "assistant"}), false, 0).is_none());
 }
+
+fn item(entry: Value) -> Vec<Value> {
+    transcript::items_at(&entry.to_string(), 0, 0)
+        .iter()
+        .map(|i| serde_json::to_value(i).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_finished_task_is_a_system_line_not_your_prompt() {
+    let text = "<task-notification>\n<task-id>bq1x9</task-id>\n<tool-use-id>toolu_9</tool-use-id>\n<output-file>/tmp/tasks/bq1x9.output</output-file>\n<status>completed</status>\n<summary>Background command \"Wait for feedback\" completed (exit code 0)</summary>\n</task-notification>";
+    let done = item(
+        json!({"type": "user", "uuid": "n1", "origin": {"kind": "task-notification"},
+        "message": {"role": "user", "content": text}}),
+    );
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0]["kind"], "notice");
+    assert_eq!(done[0]["status"], "done");
+    assert_eq!(
+        done[0]["text"],
+        "✓ Background command \"Wait for feedback\" completed (exit code 0)"
+    );
+    assert_eq!(
+        done[0]["detail"],
+        "Task: bq1x9\nStatus: completed\nOutput: /tmp/tasks/bq1x9.output"
+    );
+
+    // As a text block, and marked meta: still the notice.
+    let failed = item(
+        json!({"type": "user", "uuid": "n2", "isMeta": true, "origin": {"kind": "task-notification"},
+        "message": {"role": "user", "content": [{"type": "text",
+            "text": "<task-notification><task-id>t</task-id><status>failed</status><summary>Background command \"x\" failed with exit code 2</summary></task-notification>"}]}}),
+    );
+    assert_eq!(failed[0]["kind"], "notice");
+    assert_eq!(failed[0]["status"], "failed");
+    assert_eq!(
+        failed[0]["text"],
+        "✗ Background command \"x\" failed with exit code 2"
+    );
+
+    // The same text typed by you has no such origin: your prompt, as typed.
+    let typed =
+        item(json!({"type": "user", "uuid": "n3", "message": {"role": "user", "content": text}}));
+    assert_eq!(typed[0]["kind"], "prompt");
+    assert!(typed[0]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("<task-notification>"));
+
+    // Another origin is labelled, its text one click away.
+    let other = item(
+        json!({"type": "user", "uuid": "n4", "origin": {"kind": "channel"},
+        "message": {"role": "user", "content": "hello\u{202e}"}}),
+    );
+    assert_eq!(other[0]["kind"], "notice");
+    assert_eq!(other[0]["text"], "Message from channel");
+    assert_eq!(other[0]["detail"], "hello");
+    assert_eq!(other[0]["status"], "info");
+
+    // A human origin is still a prompt.
+    let human = item(
+        json!({"type": "user", "uuid": "n5", "origin": {"kind": "human"},
+        "message": {"role": "user", "content": "hi"}}),
+    );
+    assert_eq!(human[0]["kind"], "prompt");
+}
+
+#[test]
+fn a_local_commands_output_follows_the_command() {
+    let caveat = item(json!({"type": "user", "uuid": "l1", "isMeta": true,
+        "message": {"role": "user", "content": "<local-command-caveat>Caveat: ignore</local-command-caveat>"}}));
+    assert!(caveat.is_empty());
+    let command = item(json!({"type": "user", "uuid": "l2",
+        "message": {"role": "user", "content": "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>"}}));
+    assert_eq!(command[0]["kind"], "prompt");
+    assert_eq!(command[0]["text"], "/model");
+    let out = item(
+        json!({"type": "system", "subtype": "local_command", "uuid": "l3",
+        "content": "<local-command-stdout>Current model: \u{1b}[1mopus\u{1b}[0m\nEffort: high</local-command-stdout>"}),
+    );
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0]["id"], "l3:0");
+    assert_eq!(out[0]["kind"], "commandOutput");
+    assert_eq!(out[0]["output"], "Current model: opus\nEffort: high");
+    assert_eq!(out[0]["isError"], false);
+    let err = item(
+        json!({"type": "system", "subtype": "local_command", "uuid": "l4",
+        "content": "<local-command-stderr>No such model</local-command-stderr>"}),
+    );
+    assert_eq!(err[0]["output"], "No such model");
+    assert_eq!(err[0]["isError"], true);
+    // Nothing printed, or another kind of system entry: nothing shown.
+    let empty = item(
+        json!({"type": "system", "subtype": "local_command", "uuid": "l5",
+        "content": "<local-command-stdout></local-command-stdout>"}),
+    );
+    assert!(empty.is_empty());
+    let other =
+        item(json!({"type": "system", "subtype": "informational", "uuid": "l6", "content": "hi"}));
+    assert!(other.is_empty());
+    // Long output is cut like a tool's.
+    let long = item(
+        json!({"type": "system", "subtype": "local_command", "uuid": "l7",
+        "content": format!("<local-command-stdout>{}</local-command-stdout>", "x".repeat(10_000))}),
+    );
+    assert_eq!(long[0]["truncated"], true);
+}

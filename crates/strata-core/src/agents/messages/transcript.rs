@@ -9,6 +9,11 @@
 //! The fixtures under `agents/fixtures/claude-code/transcript/` are
 //! synthetic.
 //!
+//! Also read: `origin.kind` of a user entry (a background task's
+//! `<task-notification>` is told by it, not by its text), and `system`
+//! entries of `subtype` `local_command` (a slash command's output, as
+//! `content`, in `<local-command-stdout>`/`<local-command-stderr>`).
+//!
 //! Read: `type`, `uuid`, `timestamp`, `isSidechain`, `isMeta`, and
 //! `message.content`: a string, or blocks of type `text`, `tool_use` (`id`,
 //! `name`, `input`) and `tool_result` (`tool_use_id`, `content`,
@@ -147,6 +152,85 @@ fn prompt(text: &str) -> Option<Body> {
     Some(Body::Prompt { text, truncated })
 }
 
+/// What a user entry of a kind Claude Code itself wrote (its `origin.kind`,
+/// when that is not you) is: a finished background task as a quiet line, or
+/// any other origin labelled. Only the few fields a notification has are
+/// read from the text, which is never trusted.
+fn notice(origin: &str, text: &str) -> Option<Body> {
+    let field = |name: &str| {
+        between(text, &format!("<{name}>"), &format!("</{name}>"))
+            .map(|v| cut_text(v.trim(), usize::MAX).0)
+            .filter(|v| !v.is_empty())
+    };
+    if origin == "task-notification" {
+        let status = field("status");
+        let failed = status
+            .as_deref()
+            .is_some_and(|s| matches!(s, "failed" | "killed" | "error" | "stopped"));
+        let line = field("summary").unwrap_or_else(|| {
+            format!(
+                "Background task {}",
+                status.as_deref().unwrap_or("finished")
+            )
+        });
+        let mut detail = Vec::new();
+        for (label, name) in [
+            ("Task", "task-id"),
+            ("Status", "status"),
+            ("Output", "output-file"),
+        ] {
+            if let Some(v) = field(name) {
+                detail.push(format!("{label}: {v}"));
+            }
+        }
+        let (text, cut) = cut_text(&format!("{} {line}", if failed { "✗" } else { "✓" }), 1024);
+        let (detail, cut2) = cut_text(&detail.join("\n"), OUTPUT_MAX);
+        return Some(Body::Notice {
+            text,
+            status: if failed { "failed" } else { "done" },
+            detail: Some(detail).filter(|d| !d.is_empty()),
+            truncated: cut || cut2,
+        });
+    }
+    // Some other origin (a channel, a hook, a scheduled prompt): say so,
+    // with what it said one click away.
+    let (label, _) = cut_text(origin, 64);
+    let (detail, truncated) = cut_text(text.trim(), OUTPUT_MAX);
+    Some(Body::Notice {
+        text: format!("Message from {label}"),
+        status: "info",
+        detail: Some(detail).filter(|d| !d.is_empty()),
+        truncated,
+    })
+}
+
+/// A local command's output: stdout, then stderr, each without its
+/// wrapper. `None` when it printed nothing.
+fn command_output(content: &str) -> Option<Body> {
+    let out = between(content, "<local-command-stdout>", "</local-command-stdout>");
+    let err = between(content, "<local-command-stderr>", "</local-command-stderr>");
+    let both;
+    let text = match (out, err) {
+        (None, None) => content,
+        (Some(o), None) => o,
+        (None, Some(e)) => e,
+        (Some(o), Some(e)) => {
+            both = format!("{}\n{}", o.trim_end(), e.trim_start());
+            &both
+        }
+    };
+    let text = text.trim_matches(|c| c == '\n' || c == '\r');
+    if text.trim().is_empty() {
+        return None;
+    }
+    let (output, truncated) = cut_text(text, OUTPUT_MAX);
+    Some(Body::CommandOutput {
+        output,
+        is_error: err.is_some_and(|e| !e.trim().is_empty()),
+        truncated,
+    })
+}
+
 /// A tool result's content as text: a string, or its text blocks.
 fn result_text(content: Option<&Value>) -> String {
     match content {
@@ -167,17 +251,29 @@ fn result_text(content: Option<&Value>) -> String {
 /// The main thread's `user` or `assistant` entry in `line`, or `None`.
 fn entry(line: &str) -> Option<Value> {
     // Most lines are bookkeeping; skip them before parsing.
-    if !line.contains("\"user\"") && !line.contains("\"assistant\"") {
+    if !line.contains("\"user\"")
+        && !line.contains("\"assistant\"")
+        && !line.contains("local_command")
+    {
         return None;
     }
     let entry: Value = serde_json::from_str(line).ok()?;
     let kind = entry.get("type")?.as_str()?;
-    if !matches!(kind, "user" | "assistant") {
+    if !matches!(kind, "user" | "assistant" | "system") {
+        return None;
+    }
+    // A system entry matters only as a local command's output.
+    if kind == "system" && entry.get("subtype").and_then(Value::as_str) != Some("local_command") {
         return None;
     }
     let flag = |f: &str| entry.get(f).and_then(Value::as_bool) == Some(true);
     // Helper agents' threads, and text Claude Code adds for the model.
-    if flag("isSidechain") || flag("isMeta") {
+    let task = entry
+        .get("origin")
+        .and_then(|o| o.get("kind"))
+        .and_then(Value::as_str)
+        == Some("task-notification");
+    if flag("isSidechain") || (flag("isMeta") && !task) {
         return None;
     }
     Some(entry)
@@ -199,8 +295,19 @@ pub fn items(line: &str, fallback_id: &str, now: i64) -> Vec<Item> {
         .and_then(Value::as_str)
         .and_then(parse_timestamp)
         .unwrap_or(now);
-    let content = entry.get("message").and_then(|m| m.get("content"));
-    let user = entry.get("type").and_then(Value::as_str) == Some("user");
+    let kind = entry.get("type").and_then(Value::as_str);
+    let content = if kind == Some("system") {
+        entry.get("content")
+    } else {
+        entry.get("message").and_then(|m| m.get("content"))
+    };
+    let user = kind == Some("user");
+    // Who wrote a user entry, if not you: `origin.kind`.
+    let origin = entry
+        .get("origin")
+        .and_then(|o| o.get("kind"))
+        .and_then(Value::as_str)
+        .filter(|k| !matches!(*k, "" | "user" | "human"));
     let mut out = Vec::new();
     let mut push = |i: usize, body: Body| {
         out.push(Item {
@@ -210,8 +317,13 @@ pub fn items(line: &str, fallback_id: &str, now: i64) -> Vec<Item> {
         })
     };
     match content {
+        Some(Value::String(text)) if kind == Some("system") => {
+            if let Some(body) = command_output(text) {
+                push(0, body);
+            }
+        }
         Some(Value::String(text)) if user => {
-            if let Some(body) = prompt(text) {
+            if let Some(body) = origin.map_or_else(|| prompt(text), |o| notice(o, text)) {
                 push(0, body);
             }
         }
@@ -220,7 +332,9 @@ pub fn items(line: &str, fallback_id: &str, now: i64) -> Vec<Item> {
                 let field = |f: &str| block.get(f).and_then(Value::as_str);
                 match (user, field("type")) {
                     (true, Some("text")) => {
-                        if let Some(body) = field("text").and_then(prompt) {
+                        let body = field("text")
+                            .and_then(|t| origin.map_or_else(|| prompt(t), |o| notice(o, t)));
+                        if let Some(body) = body {
                             push(i, body);
                         }
                     }
