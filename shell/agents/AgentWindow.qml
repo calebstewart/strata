@@ -25,6 +25,7 @@
 //   F2             rename the session (in strata and in Claude Code)
 //   Shift+Tab      the next permission mode: Default → Accept edits → Plan
 //                  (never into Auto, Don't ask or Bypass)
+//   Ctrl+Backspace in an empty box: clear the design's unsent notes
 //
 // The status strip shows the session's model and permission mode as two
 // controls; a click opens a menu of models (Claude Code's aliases, or
@@ -39,6 +40,14 @@
 // its diff review (DiffReview, docs/mockups/phase3/diff-review.png), which
 // takes the keyboard until Esc brings the conversation back. The inbox's
 // `d` opens the window there (AgentWindows.review).
+//
+// Design mode (#130): while the session has a design open, the strip says
+// so ("◧ design open"; a click focuses the design window), and its unsent
+// notes show above the reply box, which joins them. Enter sends them with
+// the reply, or alone from an empty box (strata-core adds them to the
+// prompt: docs/protocol.md, "Design mode"); × removes one, Ctrl+Backspace in
+// an empty box clears them. The tab menu's "Open design…" opens a file from
+// the worktree as its design.
 import Quickshell
 import QtQuick
 import ".."
@@ -91,6 +100,11 @@ FloatingWindow {
         return null;
     }
     readonly property bool busy: !!agent && ["running", "needs_permission", "waiting_input"].indexOf(agent.state) >= 0
+    // The session's open design (the `designs` part), and its unsent notes.
+    readonly property var design: agent && agent.hosted ? (StrataState.parts.designs ?? {})[agent.id] ?? null : null
+    readonly property var notes: design ? design.notes ?? [] : []
+    // Enter sends the notes from an empty box: a prompt, not an answer.
+    readonly property bool notesAlone: notes.length > 0 && !question && selectedId !== "new"
 
     // Half-typed replies, per tab, so switching tabs never sends one to
     // the wrong agent.
@@ -110,8 +124,10 @@ FloatingWindow {
     property string newMode: ""
     // The tab the model or mode menu (or the Bypass confirm) is for.
     property string pickFor: ""
+    // The session the design path is asked for.
+    property string designFor: ""
     // A menu, confirm or rename has the keyboard: the session keys wait.
-    readonly property bool modal: menu.open || deleteConfirm.open || renaming !== "" || modelMenu.open || modeMenu.open || bypassConfirm.open
+    readonly property bool modal: menu.open || deleteConfirm.open || renaming !== "" || modelMenu.open || modeMenu.open || bypassConfirm.open || designMenu.open
 
     onSelectedIdChanged: {
         if (draftFor !== "")
@@ -204,7 +220,9 @@ FloatingWindow {
     function send() {
         const text = reply.text.trim();
         const tab = selectedId;
-        if (!text || sending)
+        // An empty box sends only the design's notes (strata-core takes a
+        // prompt with notes and no text).
+        if ((!text && !notesAlone) || sending)
             return;
         if (tab === "new") {
             if (!project)
@@ -294,6 +312,28 @@ FloatingWindow {
             startRename(a);
         else if (action === "delete" && a.hosted && a.worktree)
             deleteConfirm.show(a);
+        else if (action === "design" && a.hosted && a.worktree)
+            openDesignMenu(a);
+    }
+
+    // ---- Design mode ----
+
+    // Asks for the path of a design to open for `a`, under the header.
+    function openDesignMenu(a) {
+        if (a.id !== selectedId)
+            AgentWindows.select(projectId, a.id);
+        designFor = a.id;
+        const open = (StrataState.parts.designs ?? {})[a.id];
+        designMenu.otherText = open ? open.path : ".strata/design/";
+        designMenu.heading = "Open a design for " + (a.title || a.name) + ": an .html file in its worktree.";
+        designMenu.show(header.mapToItem(designMenu, Theme.spaceL, header.height));
+    }
+
+    function openDesign(id, path) {
+        StrataState.call("agent.design.open", {
+            agent: id,
+            path: path
+        }, err => report(err));
     }
 
     function startRename(a) {
@@ -800,6 +840,8 @@ FloatingWindow {
             height: visible ? implicitHeight : 0
             agent: win.agent
             onStop: win.interrupt()
+            designOpen: !!win.design
+            onDesignClicked: AgentWindows.focusDesign(win.agent.id, message => win.status = message)
             onModelClicked: chip => win.openModelMenu(chip)
             onModeClicked: chip => win.openModeMenu(chip)
         }
@@ -886,7 +928,10 @@ FloatingWindow {
             readOnly: win.handedOff || win.sending
             busy: win.busy && !win.handedOff
             asking: !!win.question
-            sendLabel: win.selectedId === "new" ? "start" : win.question ? "answer" : "send"
+            sendLabel: win.selectedId === "new" ? "start" : win.question ? "answer" : win.notes.length > 0 ? "send with " + win.notes.length + (win.notes.length === 1 ? " note" : " notes") : "send"
+            notes: win.handedOff ? [] : win.notes
+            notesPath: win.design ? win.design.path : ""
+            sendsEmpty: win.notesAlone && !win.handedOff
             status: win.status !== "" ? win.status : win.sending ? "Sending…" : ""
             statusIsError: win.status !== ""
             commands: win.commands
@@ -908,6 +953,13 @@ FloatingWindow {
             onCycle: delta => win.cycle(delta)
             onCycleMode: win.cycleMode()
             onCommandsWanted: win.loadCommands()
+            onRemoveNote: id => StrataState.call("design.note.remove", {
+                    agent: win.agent.id,
+                    id: id
+                }, err => win.report(err))
+            onClearNotes: StrataState.call("design.note.clear", {
+                    agent: win.agent.id
+                }, err => win.report(err))
         }
 
         SessionMenu {
@@ -943,6 +995,14 @@ FloatingWindow {
                 if (!bypassConfirm.open)
                     (win.reviewing ? review : reply).forceActiveFocus();
             }
+        }
+
+        PickMenu {
+            id: designMenu
+
+            other: ".strata/design/<name>.html"
+            onPicked: value => win.openDesign(win.designFor, value)
+            onClosed: (win.reviewing ? review : reply).forceActiveFocus()
         }
 
         BypassConfirm {

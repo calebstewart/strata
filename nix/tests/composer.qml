@@ -30,6 +30,31 @@ Rectangle {
     SignalSpy { id: wanted; target: c; signalName: "commandsWanted" }
     SignalSpy { id: modes; target: c; signalName: "cycleMode" }
     SignalSpy { id: cycles; target: c; signalName: "cycle" }
+    SignalSpy { id: removes; target: c; signalName: "removeNote" }
+    SignalSpy { id: clears; target: c; signalName: "clearNotes" }
+
+    function find(item, test) {
+        for (const child of item.children) {
+            if (test(child))
+                return child;
+            const found = find(child, test);
+            if (found)
+                return found;
+        }
+        return null;
+    }
+
+    // The visible text under `item`, in tree order.
+    function texts(item, out) {
+        for (const child of item.children) {
+            if (!child.visible)
+                continue;
+            if (child instanceof Text && child.text !== "")
+                out.push(child.text);
+            texts(child, out);
+        }
+        return out;
+    }
 
     function edits(item, out) {
         for (const child of item.children) {
@@ -146,6 +171,69 @@ Rectangle {
             // Not at the start: no popup.
             c.text = "see /cost";
             verify(!c.popupOpen);
+        }
+
+        function test_design_notes_show_above_the_box_and_go_with_enter() {
+            c.text = "";
+            const bar = find(c, x => x instanceof NotesBar);
+            verify(!bar.visible);
+            const plain = c.implicitHeight;
+            // Page text is shown as typed, never as markup.
+            c.notes = [
+                {id: 12, kind: "element", note: "Should be secondary\nuntil something changes", selector: "#notif button", tag: "button", excerpt: "Save <b>changes</b>", box: [612, 402, 118, 32], createdAt: 1, sentAt: null},
+                {id: 13, kind: "text", note: "Too wordy.", quote: "how we reach you", prefix: "Choose ", suffix: " or", start: ["#notif p", 7], end: ["#notif p", 23], createdAt: 2, sentAt: null}
+            ];
+            c.notesPath = ".strata/design/settings.html";
+            wait(0);
+            verify(bar.visible);
+            verify(c.implicitHeight > plain);
+            compare(texts(bar, []), [
+                "◧ 2 notes on settings.html", "clear all · Ctrl+Backspace",
+                "1", "#notif button", "“Save <b>changes</b>”", "Should be secondary …", "×",
+                "2", "“how we reach you”", "Too wordy.", "×"
+            ]);
+            const all = [];
+            (function collect(item) {
+                for (const child of item.children) {
+                    if (child instanceof Text && child.visible)
+                        all.push(child);
+                    collect(child);
+                }
+            })(bar);
+            verify(all.every(t => t.textFormat === Text.PlainText));
+
+            // × removes that note.
+            const xs = all.filter(t => t.text === "×");
+            compare(xs.length, 2);
+            mouseClick(xs[1]);
+            compare(removes.count, 1);
+            compare(removes.signalArguments[0][0], 13);
+
+            // Ctrl+Backspace clears them from an empty box only; in text it
+            // deletes a word, as anywhere.
+            c.forceActiveFocus();
+            c.text = "two words";
+            const edit = layers()[2];
+            edit.cursorPosition = edit.length;
+            keyClick(Qt.Key_Backspace, Qt.ControlModifier);
+            compare(clears.count, 0);
+            compare(c.text, "two ");
+            c.text = "";
+            keyClick(Qt.Key_Backspace, Qt.ControlModifier);
+            compare(clears.count, 1);
+
+            // Enter sends from the empty box.
+            submits.clear();
+            c.sendsEmpty = true;
+            keyClick(Qt.Key_Return);
+            compare(submits.count, 1);
+            c.sendsEmpty = false;
+            submits.clear();
+
+            c.notes = [];
+            wait(0);
+            verify(!bar.visible);
+            compare(c.implicitHeight, plain);
         }
 
         function test_a_suggestion_is_taken_with_tab_or_right_and_never_sent() {

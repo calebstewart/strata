@@ -1,6 +1,6 @@
 // A session tab's menu (docs/mockups/phase3/agent-window-refined-menus.png):
-// Stop, Close, Rename… and Delete…, each saying what it does. The ⋯ on the
-// selected tab opens it, and so does a right-click on any tab.
+// Stop, Close, Rename…, Open design… and Delete…, each saying what it does.
+// The ⋯ on the selected tab opens it, and so does a right-click on any tab.
 //
 // It covers the window: a click outside it closes it, as does Esc. ↑ ↓ (or
 // j k) move, Enter picks. It takes the keyboard while open and gives it
@@ -40,6 +40,13 @@ Item {
             keys: "F2",
             about: "Renames the session in strata and in Claude Code; the branch keeps its slug.",
             enabled: hosted
+        },
+        {
+            action: "design",
+            label: "Open design…",
+            keys: "",
+            about: "Show an .html file from its worktree in a design window, to pin notes on that go with your next prompt.",
+            enabled: hosted && !!agent.worktree
         },
         {
             action: "delete",

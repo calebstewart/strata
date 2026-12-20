@@ -10,6 +10,9 @@
 // click on either asks the window for its menu. Bypass and Auto show in the
 // warning colour.
 //
+// While the session has a design open, a "◧ design open" chip comes first;
+// a click on it focuses the design window (#130).
+//
 // It reads the agent's `live` field (docs/protocol.md): the tool it runs,
 // the turn's start and end, tokens and estimated cost, and its tasks. A
 // task that ended stays until the next turn begins. More than MAX_LINES
@@ -31,6 +34,10 @@ Column {
     // under `chip`.
     signal modelClicked(Item chip)
     signal modeClicked(Item chip)
+    // The session has a design open (the `designs` part): a chip says so,
+    // and a click on it asks the window to focus the design's window.
+    property bool designOpen: false
+    signal designClicked
 
     // Task lines shown before they collapse to a count.
     readonly property int maxLines: 4
@@ -243,6 +250,37 @@ Column {
             anchors.rightMargin: Theme.spaceL + Theme.spaceXs
             anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.spaceM
+
+            // ◧ design open: a click focuses the design window.
+            Rectangle {
+                visible: strip.designOpen && !!strip.agent && !strip.handedOff
+                anchors.verticalCenter: parent.verticalCenter
+                width: designLabel.implicitWidth + 2 * Theme.spaceS
+                height: designLabel.implicitHeight + Theme.spaceXs
+                radius: Theme.radiusChip
+                color: designArea.containsMouse ? Qt.alpha(Theme.attention, 0.12) : "transparent"
+                border.width: Theme.hairline
+                border.color: Qt.alpha(Theme.attention, 0.5)
+
+                Text {
+                    id: designLabel
+
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: "◧ design open"
+                    color: Theme.attention
+                    font: Theme.hint
+                }
+
+                MouseArea {
+                    id: designArea
+
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: strip.designClicked()
+                }
+            }
 
             ModelMode {
                 visible: !!strip.agent && !strip.handedOff

@@ -30,11 +30,22 @@ Rectangle {
         id: bypass
     }
 
+    // The tab menu's "Open design…": the field alone.
+    PickMenu {
+        id: pathMenu
+
+        other: ".strata/design/<name>.html"
+        otherText: ".strata/design/"
+        heading: "Open a design for Fix the bug: an .html file in its worktree."
+    }
+
     SignalSpy { id: picks; target: menu; signalName: "picked" }
     SignalSpy { id: confirms; target: bypass; signalName: "confirmed" }
     SignalSpy { id: stops; target: s; signalName: "stop" }
     SignalSpy { id: modelClicks; target: s; signalName: "modelClicked" }
     SignalSpy { id: modeClicks; target: s; signalName: "modeClicked" }
+    SignalSpy { id: designClicks; target: s; signalName: "designClicked" }
+    SignalSpy { id: paths; target: pathMenu; signalName: "picked" }
 
     function modelModes(item, out) {
         for (const child of item.children) {
@@ -227,6 +238,58 @@ Rectangle {
             keyClick(Qt.Key_Escape);
             verify(!menu.open);
             compare(picks.count, 2);
+        }
+
+        function test_a_path_menu_is_a_field_from_the_start() {
+            pathMenu.show(Qt.point(10, 10));
+            verify(pathMenu.open && pathMenu.typing);
+            verify(texts(pathMenu, []).indexOf("Open a design for Fix the bug: an .html file in its worktree.") >= 0);
+            keyClick("s");
+            keyClick(".");
+            keyClick("h");
+            keyClick(Qt.Key_Return);
+            verify(!pathMenu.open);
+            compare(paths.signalArguments[0][0], ".strata/design/s.h");
+            // Esc leaves it without a pick.
+            pathMenu.show(Qt.point(10, 10));
+            keyClick(Qt.Key_Escape);
+            verify(!pathMenu.open);
+            compare(paths.count, 1);
+        }
+
+        function test_an_open_design_shows_a_chip_that_focuses_it() {
+            try {
+                chipTest();
+            } finally {
+                s.designOpen = false;
+            }
+        }
+
+        function chipTest() {
+            s.agent = agent("done", null);
+            s.designOpen = false;
+            compare(texts(s, []).indexOf("◧ design open"), -1);
+            s.designOpen = true;
+            const t = texts(s, []);
+            // First on the right, before the model and mode.
+            compare(t.slice(1, 4), ["◧ design open", "Default model", "Ask"]);
+            const chip = (function find(item) {
+                for (const child of item.children) {
+                    if (child instanceof Text && child.text === "◧ design open")
+                        return child;
+                    const found = find(child);
+                    if (found)
+                        return found;
+                }
+                return null;
+            })(s);
+            // Laid out first, so the click lands on it.
+            waitForRendering(s);
+            mouseClick(chip.parent);
+            compare(designClicks.count, 1);
+            // Not for a session handed off to a terminal.
+            s.agent = { id: "claude-code:t", hosted: false, state: "running", live: null };
+            compare(texts(s, []).indexOf("◧ design open"), -1);
         }
 
         function test_bypass_defaults_to_cancel() {

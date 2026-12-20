@@ -47,6 +47,10 @@ PanelWindow {
     property string spawnName: ""
     property bool spawnNameEdited: false
     property bool spawnBusy: false
+    // The hosted agent a design is being opened for: while set, the input
+    // holds the design's path in its worktree (agent.design.open).
+    property var designing: null
+    property bool designBusy: false
 
     // Bumped on every ranking request; an answer for an older one is stale.
     property int rankSeq: 0
@@ -121,6 +125,8 @@ PanelWindow {
         status = "";
         spawning = null;
         spawnBusy = false;
+        designing = null;
+        designBusy = false;
         focusSeen = false;
         activateWhenRanked = false;
         windows = [];
@@ -214,6 +220,19 @@ PanelWindow {
                 extra: [a.name, a.projectName, a.detail, "claude resume agent"].filter(s => s).join(" "),
                 hint: "agent.handOff",
                 handOff: a
+            });
+        }
+        // A hosted agent with a worktree can be shown a design
+        // (agent.design.open); the path is typed next.
+        for (const a of (StrataState.parts.agents ?? []).filter(a => a.hosted && a.worktree)) {
+            out.push({
+                kind: "action",
+                key: "design:" + a.id,
+                glyph: "◧",
+                label: "Open design for " + (a.title || a.name) + "…",
+                extra: [a.name, a.projectName, "design mockup html notes"].filter(s => s).join(" "),
+                hint: "agent.design.open",
+                design: a
             });
         }
         for (const a of Actions.power) {
@@ -340,6 +359,8 @@ PanelWindow {
             }, err => err ? fail("Cannot launch " + app.name + ": " + err.message) : done(entry));
         } else if (entry.spawn) {
             beginSpawn(entry.spawn);
+        } else if (entry.design) {
+            beginDesign(entry.design);
         } else if (entry.handOff) {
             // The palette closes when it is done: the terminal takes focus.
             StrataState.call("agent.handOff", { id: entry.handOff.id }, err => err ? fail(err.message) : close());
@@ -452,6 +473,50 @@ PanelWindow {
         });
     }
 
+    // --- open a design ---------------------------------------------------
+
+    function beginDesign(agent) {
+        designing = agent;
+        designBusy = false;
+        status = "";
+        const open = (StrataState.parts.designs ?? {})[agent.id];
+        input.text = open ? open.path : ".strata/design/";
+        input.cursorPosition = input.text.length;
+    }
+
+    function endDesign() {
+        designing = null;
+        status = "";
+        query = "";
+        input.text = "";
+        refresh(true);
+    }
+
+    function submitDesign() {
+        const path = input.text.trim();
+        if (designBusy)
+            return;
+        if (!path) {
+            status = "Type the design's path in the worktree first.";
+            return;
+        }
+        designBusy = true;
+        status = "";
+        StrataState.call("agent.design.open", {
+            agent: designing.id,
+            path: path
+        }, err => {
+            designBusy = false;
+            if (!open || !designing)
+                return;
+            // Kept open with the path intact, so a refused one can be fixed.
+            if (err)
+                status = err.message;
+            else
+                done({ kind: "action", key: "design:" + designing.id });
+        });
+    }
+
     function move(delta) {
         if (results.length === 0)
             return;
@@ -540,8 +605,9 @@ PanelWindow {
                     focus: true
 
                     onTextChanged: {
-                        // Writing an agent's prompt: nothing to search.
-                        if (root.spawning)
+                        // Writing an agent's prompt or a design's path:
+                        // nothing to search.
+                        if (root.spawning || root.designing)
                             return;
                         root.query = text;
                         root.status = "";
@@ -560,7 +626,14 @@ PanelWindow {
 
                     Keys.onPressed: event => {
                         const ctrl = event.modifiers & Qt.ControlModifier;
-                        if (root.spawning) {
+                        if (root.designing) {
+                            if (event.key === Qt.Key_Escape)
+                                root.endDesign();
+                            else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                root.submitDesign();
+                            else
+                                return;
+                        } else if (root.spawning) {
                             if (event.key === Qt.Key_Escape)
                                 root.endSpawn();
                             else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
@@ -598,9 +671,9 @@ PanelWindow {
             ListView {
                 id: list
 
-                visible: !root.spawning
+                visible: !root.spawning && !root.designing
                 width: parent.width
-                height: root.spawning ? 0 : Math.min(count, root.maxRows) * Theme.rowHeight + (count > 0 ? 2 * Theme.spaceXs : 0)
+                height: root.spawning || root.designing ? 0 : Math.min(count, root.maxRows) * Theme.rowHeight + (count > 0 ? 2 * Theme.spaceXs : 0)
                 topMargin: Theme.spaceXs
                 bottomMargin: Theme.spaceXs
                 clip: true
@@ -754,6 +827,38 @@ PanelWindow {
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
                     text: root.spawnField === "name" ? "Editing the branch name  -  Tab prompt  -  Enter start  -  Esc back" : "Branch " + (root.spawnNameEdited ? root.spawnName : root.slug(input.text)) + "  -  Tab edit name  -  Enter start  -  Esc back"
+                    color: Theme.text3
+                    font: Theme.hint
+                }
+            }
+
+            // Opening a design: for which agent, and where the path is.
+            Item {
+                visible: root.designing !== null
+                width: parent.width
+                height: visible ? 2 * Theme.rowHeight : 0
+
+                Text {
+                    x: Theme.spaceL + Theme.spaceXs
+                    width: parent.width - 2 * x
+                    height: Theme.rowHeight
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: root.designing ? "Open a design for " + (root.designing.title || root.designing.name) + (root.designBusy ? " - opening..." : "") : ""
+                    color: Theme.text2
+                    font: Theme.body
+                }
+
+                Text {
+                    y: Theme.rowHeight
+                    x: Theme.spaceL + Theme.spaceXs
+                    width: parent.width - 2 * x
+                    height: Theme.rowHeight
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideMiddle
+                    textFormat: Text.PlainText
+                    text: root.designing ? "An .html file in " + root.designing.worktree + "  -  Enter open  -  Esc back" : ""
                     color: Theme.text3
                     font: Theme.hint
                 }

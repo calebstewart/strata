@@ -114,7 +114,7 @@ There are no numbered workspaces: each project is its own workspace, reached thr
 
 ## Palette
 
-`Alt+Space` (with `modifier = "ALT"`; the `palette` bind, `programs.strata.binds.palette`) opens, on the focused monitor, one search over projects, windows, desktop apps and system actions, and replaces rofi. It runs `quickshell ipc ... call palette toggle`, so it is an ordinary Hyprland bind. Results are ranked by fuzzy match and frecency (what you pick often and recently floats up). Apps start in their own systemd scope, not strata's. Typing an absolute path (`/...` or `~/...`) offers to open it as a project. Reboot, power off and log out ask for a second Enter; lock and suspend run at once. Suspend runs `programs.strata.idle.suspendCommand`, the same command as the idle chain. Escape, a click outside, or losing keyboard focus closes it.
+`Alt+Space` (with `modifier = "ALT"`; the `palette` bind, `programs.strata.binds.palette`) opens, on the focused monitor, one search over projects, windows, desktop apps and system actions, and replaces rofi. It runs `quickshell ipc ... call palette toggle`, so it is an ordinary Hyprland bind. Results are ranked by fuzzy match and frecency (what you pick often and recently floats up). Apps start in their own systemd scope, not strata's. Typing an absolute path (`/...` or `~/...`) offers to open it as a project. "Open design for <agent>…" asks for a design's path in a hosted agent's worktree and opens it in design mode. Reboot, power off and log out ask for a second Enter; lock and suspend run at once. Suspend runs `programs.strata.idle.suspendCommand`, the same command as the idle chain. Escape, a click outside, or losing keyboard focus closes it.
 
 ## Comms and research spaces
 
