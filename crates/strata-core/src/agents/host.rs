@@ -50,6 +50,7 @@ use strata_ipc::{codes, RpcError};
 use super::adapter::util::one_line;
 use super::claude_code::DETAIL_MAX;
 use super::commands::Command;
+use super::live::RunningTask;
 use super::machine::{Activity, Agent, AgentState};
 use super::model::Start;
 use super::requests::{Delivery, HostRequest};
@@ -144,6 +145,10 @@ pub struct HostedSession {
     /// Its slash commands ([`super::commands`]).
     #[serde(default)]
     pub commands: Option<Vec<Command>>,
+    /// Its background tasks and sub-agents still running, which can outlive
+    /// a turn ([`super::live`]). A host older than the field reports none.
+    #[serde(default)]
+    pub tasks: Vec<RunningTask>,
 }
 
 /// What `agent.spawn` returns.
@@ -175,8 +180,11 @@ pub(super) enum ClaimKind {
     HandOff,
     /// A merge or rebase of its branch (`review`).
     Review,
-    /// A permission-mode switch (`model`), which may restart the session.
+    /// A model or permission-mode switch (`model`); a switch into bypass
+    /// restarts the session.
     Mode,
+    /// A title asked of the host (`title`).
+    Title,
 }
 
 /// A prompt on its way to the host, a permission-mode switch or hand-off
@@ -200,6 +208,9 @@ impl Drop for Claim<'_> {
             }
             ClaimKind::Prompt => release(&mut inner.prompting, &self.id),
             ClaimKind::Mode => release(&mut inner.switching, &self.id),
+            ClaimKind::Title => {
+                inner.asking_title.remove(&self.id);
+            }
         }
     }
 }
@@ -374,7 +385,7 @@ impl AgentService {
         };
 
         let mut inner = self.lock();
-        self.note_host_build_locked(&mut inner, build);
+        self.note_host_build_locked(&mut inner, build, now);
         let mut orphans = Vec::new();
         let mut deliveries = Vec::new();
         for reported in &sessions {
@@ -442,6 +453,16 @@ impl AgentService {
             }
             if let Some(commands) = report.and_then(|s| s.commands.clone()) {
                 self.set_commands_locked(&mut inner, &id, commands);
+            }
+            // What still runs in it: after a restart of strata-core, the
+            // only way to know (a stale host must not be restarted under
+            // it, `upgrade`).
+            if let Some(s) = report {
+                inner
+                    .live
+                    .entry(id.clone())
+                    .or_default()
+                    .sync_running(&s.tasks, now);
             }
             // What it waits on now: matched up with what strata has stored.
             if let Some(s) = report {
@@ -525,6 +546,7 @@ impl AgentService {
         let mut inner = self.lock();
         let agent = Self::hosted(&mut inner, &id)?;
         agent.loaded = true;
+        inner.upgrade.last_activity = now;
         if let Some(obs) = sdk::interpret(message) {
             // The host forwards messages and permission requests on separate
             // paths, so the message announcing a tool call can arrive after

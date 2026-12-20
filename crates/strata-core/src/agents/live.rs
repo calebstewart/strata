@@ -19,16 +19,19 @@
 //!   that alone). A task that ended stays until the next turn begins.
 //!
 //! It is live state: not stored, and a restart of strata-core starts it
-//! empty. Everything in it the agent wrote is cleaned to one line of plain
-//! text ([`title::clean_line`]).
+//! empty, except for the tasks still running: the host lists them when it
+//! attaches ([`RunningTask`], [`Live::sync_running`]), so a background task
+//! that outlives its turn is known after a restart of strata-core.
+//! Everything in it the agent wrote is cleaned to one line of plain text
+//! ([`title::clean_line`]).
 //!
 //! [`prices`]: super::spend::prices
 //! [`title::clean_line`]: super::title::clean_line
 
 use std::collections::HashMap;
 
-use serde::Serialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 use super::adapter::util::str_field;
 use super::claude_code::summarize_tool;
@@ -119,6 +122,24 @@ impl TaskStatus {
     }
 }
 
+/// A task still running in a session, as `agent.host.attach` reports it
+/// (the host follows the same task messages).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningTask {
+    pub task_id: String,
+    /// Its `task_type` (`local_bash`, `local_agent`, ...).
+    #[serde(default)]
+    pub task_type: Option<String>,
+    #[serde(default)]
+    pub subagent_type: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// When the host saw it start, unix milliseconds.
+    #[serde(default)]
+    pub started_at: Option<i64>,
+}
+
 /// A field of a task message: at its top level (as the SDK's typed message
 /// has it), else in its raw `data`.
 fn field<'a>(message: &'a Value, name: &str) -> Option<&'a Value> {
@@ -179,6 +200,45 @@ impl Live {
             task.status = TaskStatus::Stopped;
             task.ended_at = Some(now);
         }
+    }
+
+    /// What the host says still runs when it attaches: those tasks run (one
+    /// strata did not see start, as after a restart of strata-core, is
+    /// added), and any other strata thought was running ended while it was
+    /// not listening. Returns whether anything changed.
+    pub fn sync_running(&mut self, running: &[RunningTask], now: i64) -> bool {
+        let before = self.clone();
+        for task in self
+            .tasks
+            .iter_mut()
+            .filter(|t| t.status == TaskStatus::Running)
+        {
+            if !running.iter().any(|r| r.task_id == task.id) {
+                task.end(TaskStatus::Done, now);
+            }
+        }
+        for r in running.iter().take(MAX_TASKS) {
+            let known = self
+                .tasks
+                .iter()
+                .any(|t| t.id == r.task_id && t.status == TaskStatus::Running);
+            if r.task_id.is_empty() || known {
+                continue;
+            }
+            self.task(
+                &json!({"type": "system", "subtype": "task_started", "task_id": r.task_id,
+                    "task_type": r.task_type, "subagent_type": r.subagent_type,
+                    "description": r.description}),
+                now,
+            );
+            let started = r.started_at.filter(|&at| at > 0 && at <= now);
+            if let (Some(at), Some(task)) =
+                (started, self.tasks.iter_mut().find(|t| t.id == r.task_id))
+            {
+                task.started_at = at;
+            }
+        }
+        *self != before
     }
 
     /// Reads one SDK message. Returns whether anything changed.
@@ -407,7 +467,6 @@ fn kind(message: &Value) -> (TaskKind, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn started(id: &str, task_type: &str, subagent: Option<&str>, description: &str) -> Value {
         // As the host sends a TaskStartedMessage: its typed fields, and the

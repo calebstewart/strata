@@ -217,6 +217,9 @@ struct Inner {
     /// Agents whose title was asked of the host this run (`title`): asked
     /// once, whatever the answer.
     titling: HashSet<String>,
+    /// Agents whose title is being asked of the host right now: the host
+    /// is not idle meanwhile ([`upgrade`]).
+    asking_title: HashSet<String>,
     /// Agents whose Claude Code session does not have their title yet: it
     /// is sent again after their next turn.
     title_pending: HashSet<String>,

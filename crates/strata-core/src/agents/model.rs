@@ -189,8 +189,20 @@ impl AgentService {
     /// `agent.model`: sets a hosted agent's model.
     pub async fn set_model(&self, id: &str, model: &str) -> Result<ModelSet, RpcError> {
         let model = check_model(model)?;
+        // As for a mode switch: none reaches a host being restarted, and
+        // the host is not idle while one is on its way (`upgrade`).
+        let _claim;
         let (session, loaded) = {
             let mut inner = self.lock();
+            if Self::hosted(&mut inner, id)?.loaded {
+                Self::check_not_restarting(&inner, now_ms())?;
+            }
+            *inner.switching.entry(id.to_owned()).or_default() += 1;
+            _claim = Claim {
+                service: self,
+                id: id.to_owned(),
+                kind: ClaimKind::Mode,
+            };
             let agent = Self::hosted(&mut inner, id)?;
             agent.model = model.clone();
             let found = (agent.session.clone(), agent.loaded);

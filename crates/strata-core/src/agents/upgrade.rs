@@ -18,8 +18,14 @@
 //! after any restart of the host. Idleness is checked twice: when the host
 //! seems idle, then again [`SETTLE`] later, under the same lock that shuts
 //! the gate: from then until the new host attaches (or
-//! [`RESTART_GATE_MS`] pass), prompts, spawns and mode switches are refused
-//! rather than sent to a host about to go.
+//! [`RESTART_GATE_MS`] pass), prompts, spawns and model and mode switches
+//! are refused rather than sent to a host about to go.
+//!
+//! Background tasks and sub-agents can outlive a turn, so the host lists
+//! the ones still running when it attaches: right after a switch restarted
+//! strata-core, that is the only way to know of them. A host older than the
+//! handshake (no `build`) cannot, so its open sessions keep it until they
+//! close or have been quiet for [`LEGACY_QUIET_MS`].
 //!
 //! It restarts once. A host that still reports the wrong build after that
 //! (or a restart command that fails) is left alone, with a warning, until
@@ -46,6 +52,10 @@ pub const SETTLE: Duration = Duration::from_secs(2);
 /// How long prompts are refused after a restart begins, at most (the new
 /// host's attach ends it sooner).
 pub const RESTART_GATE_MS: i64 = 60_000;
+/// How long the open sessions of a host that reports no build (one older
+/// than the handshake, which cannot list its background tasks either) must
+/// have sent nothing before it is restarted with them open.
+pub const LEGACY_QUIET_MS: i64 = 30 * 60_000;
 /// How long the restart command may take.
 const RESTART_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -110,6 +120,9 @@ pub(super) struct Upgrade {
     gave_up: bool,
     /// A restart began then: prompts are refused until the new host attaches.
     restarting_since: Option<i64>,
+    /// When a hosted session last sent a message (or the host attached):
+    /// how long a host too old to report its tasks has been quiet.
+    pub(super) last_activity: i64,
 }
 
 impl Upgrade {
@@ -150,10 +163,16 @@ impl AgentService {
     }
 
     /// A host attached, reporting `build`.
-    pub(super) fn note_host_build_locked(&self, inner: &mut Inner, build: Option<String>) {
+    pub(super) fn note_host_build_locked(
+        &self,
+        inner: &mut Inner,
+        build: Option<String>,
+        now: i64,
+    ) {
         let expected = self.expected_build();
         let up = &mut inner.upgrade;
         up.attached = true;
+        up.last_activity = now;
         up.restarting_since = None;
         up.stale = expected.is_some_and(|e| build.as_deref() != Some(e));
         let shown = build.as_deref().unwrap_or("an unknown build").to_owned();
@@ -225,14 +244,17 @@ impl AgentService {
     /// a hosted agent that is working, waiting on the user (a permission
     /// request or question) or starting a turn; a prompt or spawn on its way;
     /// a mode switch (a bypass restart) or hand-off under way; an answer not
-    /// yet delivered; or a background task still running in an open
-    /// session.
-    pub(super) fn host_busy_locked(inner: &Inner) -> Option<String> {
+    /// yet delivered; a background task still running in an open session
+    /// (the host lists them when it attaches, so they are known after a
+    /// restart of strata-core too); a title being asked for; or, for a host
+    /// too old to list its tasks, an open session that has not been quiet
+    /// for [`LEGACY_QUIET_MS`].
+    pub(super) fn host_busy_locked(inner: &Inner, now: i64) -> Option<String> {
         if let Some(id) = inner.prompting.keys().next() {
             return Some(format!("a prompt is on its way to {id}"));
         }
         if let Some(id) = inner.switching.keys().next() {
-            return Some(format!("{id} is switching its permission mode"));
+            return Some(format!("{id} is switching its model or permission mode"));
         }
         if let Some(id) = inner.handing_off.iter().next() {
             return Some(format!("{id} is being handed off"));
@@ -253,6 +275,27 @@ impl AgentService {
                 return Some(format!("{id} has a background task running"));
             }
         }
+        if let Some(id) = inner.asking_title.iter().next() {
+            return Some(format!("the host is asked for {id}'s title"));
+        }
+        // A host older than the build handshake does not report its tasks
+        // either: after a restart of strata-core, a background task in one
+        // of its sessions would be invisible. Its open sessions keep it
+        // until they close or have been quiet for LEGACY_QUIET_MS.
+        if inner.upgrade.reported.is_none() {
+            let quiet = now - inner.upgrade.last_activity;
+            if quiet < LEGACY_QUIET_MS {
+                if let Some(a) = inner.agents.values().find(|a| a.hosted && a.loaded) {
+                    return Some(format!(
+                        "{} is open in a host too old to report its background tasks \
+                         (quiet for {}s of {}s)",
+                        a.id,
+                        quiet / 1000,
+                        LEGACY_QUIET_MS / 1000
+                    ));
+                }
+            }
+        }
         None
     }
 
@@ -267,7 +310,7 @@ impl AgentService {
             if !inner.upgrade.due() {
                 return false;
             }
-            if let Some(why) = Self::host_busy_locked(&inner) {
+            if let Some(why) = Self::host_busy_locked(&inner, now_ms()) {
                 tracing::debug!("not restarting the stale agent host yet: {why}");
                 return false;
             }
@@ -295,7 +338,7 @@ impl AgentService {
     /// loop's part. One at a time.
     pub(super) fn schedule_host_restart(self: &Arc<Self>) {
         use std::sync::atomic::Ordering;
-        if !self.host_restart_due() || Self::host_busy_locked(&self.lock()).is_some() {
+        if !self.host_restart_due() || Self::host_busy_locked(&self.lock(), now_ms()).is_some() {
             return;
         }
         if self.upgrade_pending.swap(true, Ordering::AcqRel) {

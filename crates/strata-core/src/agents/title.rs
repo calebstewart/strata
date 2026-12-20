@@ -26,8 +26,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use strata_ipc::RpcError;
 
-use super::host::hosted_id;
-use super::AgentService;
+use super::host::{hosted_id, Claim, ClaimKind};
+use super::{now_ms, AgentService};
 
 /// Longest title kept, in characters.
 pub const MAX_TITLE_CHARS: usize = 60;
@@ -157,12 +157,25 @@ impl AgentService {
         let Ok(conn) = self.connection() else {
             return;
         };
+        // A restart of the host would lose the answer (`upgrade`).
+        let _claim;
         let (session, cwd) = {
             let mut inner = self.lock();
             let Ok(agent) = Self::hosted(&mut inner, id) else {
                 return;
             };
-            (agent.session.clone(), agent.cwd.clone())
+            let found = (agent.session.clone(), agent.cwd.clone());
+            if Self::check_not_restarting(&inner, now_ms()).is_err() {
+                // Asked once per run: the next run asks again.
+                return;
+            }
+            inner.asking_title.insert(id.to_owned());
+            _claim = Claim {
+                service: self,
+                id: id.to_owned(),
+                kind: ClaimKind::Title,
+            };
+            found
         };
         let reply = Self::call_host(
             &conn,
