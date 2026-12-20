@@ -61,9 +61,8 @@ Item {
             items.push({ id: "t1r", at: 0, kind: "toolResult", toolUseId: "u1", output: "ok: 3 passed", isError: false, truncated: false });
             history(items);
             tryVerify(() => list.atYEnd, 2000, "a history is shown from its end");
-            // Rows settle their heights over a few frames, and the view
-            // stops following height changes a second after items came.
-            wait(1200);
+            // Rows settle their heights over a few frames.
+            wait(500);
         }
 
         // The view settles at the very end once rows have their heights,
@@ -113,7 +112,8 @@ Item {
         }
 
         // Opening a call at the end, with the view there, leaves its line
-        // where it was: the view does not follow the detail down.
+        // where it was: the view does not follow the detail down. It
+        // still follows: the next item takes it to the end.
         function test_openingACallKeepsItsLine() {
             const items = [];
             for (let i = 0; i < 40; i++)
@@ -127,17 +127,35 @@ Item {
                 items.push({ id: "q" + i, at: 0, kind: "prompt", text: "after " + i, truncated: false });
             history(items);
             tryVerify(() => list.atYEnd, 2000);
-            wait(1200);
+            wait(500);
             const summary = find(list.contentItem, c => c.text === "Bash: long")[0];
             const y = Math.round(summary.mapToItem(top, 0, 0).y);
             conv.toggle("big");
             wait(300);
             compare(Math.round(summary.mapToItem(top, 0, 0).y), y);
             verify(!list.atYEnd);
-            verify(!conv.pinned);
-            // Folded again, the view is back at the end, and follows.
-            conv.toggle("big");
-            tryVerify(() => list.atYEnd && conv.pinned, 2000);
+            verify(conv.pinned);
+            push({ id: "next", at: 0, kind: "prompt", text: "next", truncated: false });
+            tryVerify(() => list.atYEnd, 2000);
+        }
+
+        // Narrower (text wraps, rows grow) or shorter, a view that follows
+        // stays at the end, and goes on following.
+        function test_resizeKeepsTheEnd() {
+            verify(list.atYEnd);
+            top.width = 450;
+            wait(500);
+            verify(list.atYEnd);
+            verify(conv.pinned);
+            top.height = 400;
+            wait(300);
+            verify(list.atYEnd);
+            push(reply("after", 2));
+            tryVerify(() => list.atYEnd, 2000);
+            top.width = 700;
+            top.height = 600;
+            wait(300);
+            verify(list.atYEnd);
         }
 
         // A resync asks a shown conversation for its history again at
@@ -153,6 +171,11 @@ Item {
             compare(StrataState.calls[0].method, "agent.messages.subscribe");
             compare(StrataState.calls[0].params.id, "a");
             verify(!conv.stale);
+            // The fresh history replaces what was shown.
+            history([{ id: "fresh", at: 0, kind: "prompt", text: "fresh", truncated: false }]);
+            compare(list.count, 1);
+            compare(conv.items["fresh"].text, "fresh");
+            compare(conv.items["r0"], undefined);
             StrataState.resynced();
             compare(StrataState.calls.length, 2);
         }

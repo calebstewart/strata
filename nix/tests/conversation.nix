@@ -2,9 +2,10 @@
 # qmltestrunner, offscreen: no window opens, no Quickshell runs, and no
 # strata-core. It checks that the view settles at the very end of a history
 # and follows new items there, that scrolling up leaves it where it is until
-# it is scrolled back down, that opening a call does not move it, that a
-# resync waits for a hidden conversation to show, and that a folded tool
-# call builds no detail (#168). The items are synthetic.
+# it is scrolled back down, that opening a call does not move it, that
+# resizing keeps it at the end, that a resync waits for a hidden
+# conversation to show, and that a folded tool call builds no detail
+# (#168). The items are synthetic.
 #
 # The view uses QtQuick alone, besides the Theme and StrataState: the
 # generated Theme is a Quickshell Singleton, so the test gets the same file

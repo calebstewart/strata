@@ -165,20 +165,23 @@ Item {
         }
     }
 
-    // The view follows the end: it was there (or a history was just
-    // shown) and has not been scrolled away from since. New rows change
-    // height once built (the view guesses at the ones it has not built),
-    // so for a moment after items come (`settling`) the end is kept by
-    // moving to it again as the content's height changes. Outside that, a
-    // row that grows (a tool call opened, "Show all", a reason typed)
-    // leaves the view where it is, and the view is pinned when it is at
-    // the end after the change (a call folded again, say).
+    // The view follows the end until the user scrolls away from it, and
+    // again once they scroll back to it. While it follows, any change of
+    // the content's height (new rows settling, text wrapping to a new
+    // width, a card changing, the view resized) moves it to the end again. The exception is
+    // a row the user opens or closes (a tool call, "Show all"): that change
+    // is `held`, so the row's line stays where it was clicked; the view
+    // still follows, and moves to the end with the next item.
     property bool pinned: true
 
     Timer {
-        id: settling
+        id: held
 
-        interval: 1000
+        interval: 300
+    }
+
+    function hold() {
+        held.restart();
     }
 
     function toEnd() {
@@ -191,18 +194,10 @@ Item {
         list.contentY = Math.max(list.contentY, list.originY + list.contentHeight + list.bottomMargin - list.height);
     }
 
-    // The content's height changed with the view still: follow it while
-    // new rows settle, else see whether the view is (still) at the end.
+    // The content's height changed with the view still.
     function heightChanged() {
-        if (pinned && settling.running)
+        if (pinned && !held.running)
             Qt.callLater(root.toEnd);
-        else
-            Qt.callLater(root.recheck);
-    }
-
-    function recheck() {
-        if (!list.moving)
-            pinned = list.atYEnd;
     }
 
     function follow(fn) {
@@ -210,7 +205,7 @@ Item {
             pinned = true;
         fn();
         if (pinned) {
-            settling.restart();
+            held.stop();
             Qt.callLater(root.toEnd);
         }
     }
@@ -227,7 +222,7 @@ Item {
                 for (const item of params.items ?? [])
                     root.add(item);
                 root.pinned = true;
-                settling.restart();
+                held.stop();
                 Qt.callLater(root.toEnd);
             } else if (method === "agent.message") {
                 root.follow(() => root.add(params.item));
@@ -263,14 +258,14 @@ Item {
 
     // Opening or closing a row is the user's: the view stays where it is.
     function toggle(key) {
-        settling.stop();
+        hold();
         expanded[key] = !expanded[key];
         rev++;
     }
 
     function fetchFull(toolUseId) {
         StrataState.call("agent.messages.full", { id: agentId, toolUseId: toolUseId }, (err, result) => {
-            settling.stop();
+            hold();
             full[toolUseId] = err ? { error: err.message } : result;
             rev++;
         });
@@ -323,6 +318,11 @@ Item {
         onMovementStarted: root.pinned = false
         onMovementEnded: root.pinned = atYEnd
         onContentHeightChanged: {
+            if (!moving)
+                root.heightChanged();
+        }
+        // The view itself got shorter or taller (a card above the reply box).
+        onHeightChanged: {
             if (!moving)
                 root.heightChanged();
         }
