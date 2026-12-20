@@ -387,6 +387,7 @@ mod tests {
             awaiting_review: false,
             title: "Fix the bug".into(),
             suggestion: None,
+            live: None,
         }
     }
 

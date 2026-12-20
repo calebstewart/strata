@@ -1,6 +1,7 @@
 // A project's agent window (docs/mockups/phase3/agent-window.png): tabs for
-// the project's hosted sessions, the selected one's conversation, and a
-// reply box.
+// the project's hosted sessions (their dots turn while they work), the
+// selected one's status strip (StatusStrip: state, tool, turn, sub-agents and
+// background tasks), its conversation, and a reply box.
 //
 // A normal window (an xdg toplevel, not a layer surface), so Hyprland tiles
 // it on the project's workspace like a terminal, and hides and shows it
@@ -150,19 +151,6 @@ FloatingWindow {
         default:
             return Theme.text3;
         }
-    }
-
-    function stateLabel(a) {
-        if (!a.hosted)
-            return "handed off to a terminal";
-        return ({
-                needs_permission: "needs you",
-                waiting_input: "needs you",
-                running: "running",
-                done: a.awaitingReview === true ? "done · review" : "done",
-                failed: "failed",
-                idle: "idle"
-            })[a.state] ?? a.state;
     }
 
     // The tail of a path: `strata-wt/flaky-test`.
@@ -391,12 +379,30 @@ FloatingWindow {
                                 x: Theme.spaceM
                                 spacing: Theme.spaceS
 
-                                Rectangle {
+                                // The state dot, turning while the agent works.
+                                Item {
+                                    readonly property bool working: tab.modelData.hosted && tab.modelData.state === "running"
+
                                     anchors.verticalCenter: parent.verticalCenter
-                                    width: Theme.dotSize
-                                    height: Theme.dotSize
-                                    radius: Theme.radiusPill
-                                    color: win.stateColor(tab.modelData)
+                                    width: tabSpin.implicitWidth
+                                    height: tabSpin.implicitHeight
+
+                                    Spinner {
+                                        id: tabSpin
+
+                                        anchors.centerIn: parent
+                                        visible: parent.working
+                                        color: win.stateColor(tab.modelData)
+                                    }
+
+                                    Rectangle {
+                                        visible: !parent.working
+                                        anchors.centerIn: parent
+                                        width: Theme.dotSize
+                                        height: Theme.dotSize
+                                        radius: Theme.radiusPill
+                                        color: win.stateColor(tab.modelData)
+                                    }
                                 }
 
                                 Text {
@@ -496,7 +502,7 @@ FloatingWindow {
             }
         }
 
-        // The session: its name, worktree and state.
+        // The session: its name and worktree, and Conversation | Changes.
         Item {
             id: header
 
@@ -580,8 +586,8 @@ FloatingWindow {
                 id: viewSwitch
 
                 visible: !!win.agent && !!win.agent.worktree
-                anchors.right: stateRow.left
-                anchors.rightMargin: Theme.spaceM
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.spaceL + Theme.spaceXs
                 anchors.verticalCenter: parent.verticalCenter
                 width: visible ? views.implicitWidth + 2 * Theme.hairline + Theme.spaceXs : 0
                 height: views.implicitHeight + 2 * Theme.hairline + Theme.spaceXs
@@ -641,32 +647,6 @@ FloatingWindow {
                 }
             }
 
-            Row {
-                id: stateRow
-
-                visible: !!win.agent
-                anchors.right: parent.right
-                anchors.rightMargin: Theme.spaceL + Theme.spaceXs
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Theme.spaceS
-
-                Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: Theme.dotSize
-                    height: Theme.dotSize
-                    radius: Theme.radiusPill
-                    color: win.agent ? win.stateColor(win.agent) : "transparent"
-                }
-
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    textFormat: Text.PlainText
-                    text: win.agent ? win.stateLabel(win.agent) : ""
-                    color: win.agent ? win.stateColor(win.agent) : Theme.text3
-                    font: Theme.hint
-                }
-            }
-
             Rectangle {
                 anchors.bottom: parent.bottom
                 width: parent.width
@@ -675,11 +655,24 @@ FloatingWindow {
             }
         }
 
+        // What the session is doing: its state, tool and turn, and its
+        // sub-agents and background tasks.
+        StatusStrip {
+            id: strip
+
+            visible: !!win.agent
+            anchors.top: header.bottom
+            width: parent.width
+            height: visible ? implicitHeight : 0
+            agent: win.agent
+            onStop: win.interrupt()
+        }
+
         Conversation {
             id: conversation
 
             visible: !!win.agent && !win.reviewing
-            anchors.top: header.bottom
+            anchors.top: strip.bottom
             anchors.bottom: reply.top
             width: parent.width
             agentId: win.agent ? win.agent.id : ""
@@ -691,7 +684,7 @@ FloatingWindow {
             id: review
 
             visible: win.reviewing
-            anchors.top: header.bottom
+            anchors.top: strip.bottom
             anchors.bottom: parent.bottom
             width: parent.width
             agent: win.reviewing ? win.agent : null

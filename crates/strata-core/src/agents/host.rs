@@ -293,8 +293,18 @@ impl AgentService {
         now: i64,
     ) -> Option<AgentState> {
         let agent = inner.agents.get_mut(id)?;
+        let was_busy = agent.state.is_busy();
         let from = agent.apply(activity, detail, subagent, now);
         let agent = agent.clone();
+        // A hosted agent's turn is the time it is busy (`live`).
+        if agent.hosted && was_busy != agent.state.is_busy() {
+            let live = inner.live.entry(id.to_owned()).or_default();
+            if was_busy {
+                live.end_turn(now);
+            } else {
+                live.begin_turn(now);
+            }
+        }
         if from.is_some() {
             self.save(&agent);
             let info = self.info(inner, &agent);
@@ -406,6 +416,9 @@ impl AgentService {
                     }
                     // What it asked went with the session.
                     self.drop_requests_locked(&mut inner, &id);
+                    if let Some(live) = inner.live.get_mut(&id) {
+                        live.end_session(now);
+                    }
                     if state.is_busy() {
                         self.apply_locked(
                             &mut inner,
@@ -505,28 +518,34 @@ impl AgentService {
             // The host forwards messages and permission requests on separate
             // paths, so the message announcing a tool call can arrive after
             // the request about it. It must not end the dialog it began.
-            if let Activity::Working { tool: Some(key) } = &obs.activity {
-                let asked = key.id.as_ref().is_some_and(|call| {
+            let asked = match &obs.activity {
+                Activity::Working { tool: Some(key) } => key.id.as_ref().is_some_and(|call| {
                     inner
                         .requests
                         .values()
                         .any(|r| r.agent == id && r.answer.is_none() && &r.tool_use_id == call)
-                });
-                if asked {
-                    return Ok(EventResult {
-                        agent: Some(id.clone()),
-                        state: inner.agents.get(&id).map(|a| a.state),
-                    });
-                }
+                }),
+                _ => false,
+            };
+            if !asked {
+                self.apply_locked(
+                    &mut inner,
+                    &id,
+                    &obs.activity,
+                    obs.detail,
+                    obs.subagent,
+                    now,
+                );
             }
-            self.apply_locked(
-                &mut inner,
-                &id,
-                &obs.activity,
-                obs.detail,
-                obs.subagent,
-                now,
-            );
+        }
+        // After the state: a message that begins a turn begins it first.
+        if inner
+            .live
+            .entry(id.clone())
+            .or_default()
+            .observe(message, now)
+        {
+            self.publish(&mut inner);
         }
         if let Some(text) = super::suggestion::from_message(message) {
             self.set_suggestion_locked(&mut inner, &id, text);
@@ -568,6 +587,10 @@ impl AgentService {
         let busy = agent.state.is_busy();
         // Nothing waits on its requests any more.
         self.drop_requests_locked(&mut inner, &id);
+        // Nor does anything in it run.
+        if let Some(live) = inner.live.get_mut(&id) {
+            live.end_session(now);
+        }
         if !busy {
             self.publish(&mut inner);
         } else {
@@ -662,6 +685,7 @@ impl AgentService {
             let detail = prompt.as_deref().and_then(|p| one_line(p, DETAIL_MAX));
             if prompt.is_some() {
                 agent.apply(&Activity::Working { tool: None }, detail, false, now);
+                inner.live.entry(id.clone()).or_default().begin_turn(now);
             }
             self.save(&agent);
             inner.agents.insert(id.clone(), agent.clone());
@@ -905,6 +929,9 @@ impl AgentService {
         }
         let mut inner = self.lock();
         self.drop_requests_locked(&mut inner, id);
+        if let Some(live) = inner.live.get_mut(id) {
+            live.end_session(now_ms());
+        }
         if let Some(agent) = inner.agents.get_mut(id) {
             agent.loaded = false;
             if agent.state.is_busy() {

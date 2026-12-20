@@ -276,7 +276,7 @@ The daemon waits up to 90 seconds for an answer. A `Message` is an Agent SDK mes
 {"type": "result", "subtype": "success", "is_error": false, "result": "All 12 tests pass.", "terminal_reason": "completed", "total_cost_usd": 0.0123, "usage": {…}, "session_id": "8f2c…", …}
 ```
 
-How the daemon reads them is in [agents.md](agents.md#hosted-agents).
+How the daemon reads them is in [agents.md](agents.md#hosted-agents). The SDK's task messages (`TaskStartedMessage` and the rest) arrive as `system` messages with subtype `task_started`, `task_progress`, `task_notification` or `task_updated`, their typed fields at the top level and the raw message in `data`; strata-core reads them into `AgentInfo.live` ([agents.md](agents.md#status-strip)).
 
 ### Types
 
@@ -419,8 +419,9 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
   "branch": null,
   "reviewedAt": null,
   "awaitingReview": false,
-  "title": "Fix the flaky test"
-  "suggestion": null
+  "title": "Fix the flaky test",
+  "suggestion": null,
+  "live": null
 }
 ```
 
@@ -443,6 +444,7 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 | `awaitingReview` | It is `done`, has a worktree, and was not reviewed since it became done (`reviewedAt` before `since`): the inbox's "done · review" group. Finishing again asks for a new review. |
 | `title` | What surfaces call the agent: a hosted agent's title ([agents.md](agents.md#titles)), also its Claude Code session's name, else `name`. Never empty; plain text, at most 60 characters. |
 | `suggestion` | A hosted agent's suggested next prompt (one plain paragraph, at most 500 characters), while it is `done` and until its next turn; else `null`. See [agents.md](agents.md#suggested-replies). |
+| `live` | A hosted agent's live status, for the agent window's status strip (see [agents.md](agents.md#status-strip)); `null` for agents in terminals (handed-off ones included). `{"tool", "turnStartedAt", "turnEndedAt", "tokens", "costUsd", "tasks": [Task]}`: `tool` is the tool call it is running ("Bash: cargo test"), `null` between calls and outside a turn; `turnStartedAt` and `turnEndedAt` are when the current or last turn began and ended (unix milliseconds; `turnEndedAt` is `null` while it runs, and both are `null` before the first turn); `tokens` and `costUsd` are the turn's output tokens and estimated cost so far, sub-agents included. A `Task` is `{"id", "kind": "agent" \| "background", "type", "description", "status": "running" \| "done" \| "failed" \| "stopped", "startedAt", "endedAt", "tools", "lastTool"}`: `type` is a sub-agent's type (`Explore`) or what runs in the background (`Bash`, `monitor`, ...), `tools` its tool calls and `lastTool` its last tool where known (else `null`). Tasks that ended stay until the next turn begins; at most 32. Not stored: strata-core starts it empty after a restart. Every string in it is one line of plain text (control, bidi and invisible characters removed, at most 160 characters). |
 
 **`spend`**: what agents spent this week (since Monday, local time), from hosted agents' SDK results and terminal agents' transcripts ([agents.md](agents.md#spend)). Recomputed as spend arrives and every 10 seconds, so it rolls over to a new week on its own.
 

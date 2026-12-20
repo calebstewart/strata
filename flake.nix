@@ -100,6 +100,12 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The agent window's status strip and task lines, offscreen.
+          status-strip = import ./nix/tests/status-strip.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # Every QML file takes its sizes, fonts, radii and durations from
           # the generated Theme (nix/theme.nix), so none may spell one out.
           # The second pattern catches a bare pixel literal (above 1, so

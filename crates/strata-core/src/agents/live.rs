@@ -1,0 +1,618 @@
+//! What a hosted agent is doing right now (#86), for the agent window's
+//! status strip and anything else that shows it: the tool it is running,
+//! the turn's time, tokens and estimated cost, and its sub-agents and
+//! background tasks (`AgentInfo.live`).
+//!
+//! All of it comes from the Agent SDK messages the host forwards
+//! (`agent.host.message`), read here as they pass:
+//!
+//! - **The current tool**: the main loop's tool calls (`assistant` messages
+//!   without `parent_tool_use_id`) that have no result yet; the newest one
+//!   shows.
+//! - **The turn**: it begins when the agent becomes busy and ends when it
+//!   stops being busy (`AgentService::apply_locked`). Its tokens and cost
+//!   add up every API response in it, sub-agents' included, counted once per
+//!   response id: the tokens are the ones it wrote (output, as Claude Code's
+//!   own spinner counts them), the cost is estimated with [`prices`].
+//! - **Tasks**: `system` messages `task_started`, `task_progress`,
+//!   `task_notification` and `task_updated` (a background task can end with
+//!   that alone). A task that ended stays until the next turn begins.
+//!
+//! It is live state: not stored, and a restart of strata-core starts it
+//! empty. Everything in it the agent wrote is cleaned to one line of plain
+//! text ([`title::clean_line`]).
+//!
+//! [`prices`]: super::spend::prices
+//! [`title::clean_line`]: super::title::clean_line
+
+use std::collections::HashMap;
+
+use serde::Serialize;
+use serde_json::Value;
+
+use super::adapter::util::str_field;
+use super::claude_code::summarize_tool;
+use super::spend::prices;
+use super::title::clean_line;
+
+/// At most this many tasks are kept; past it the oldest that ended (else
+/// the oldest) goes.
+pub const MAX_TASKS: usize = 32;
+/// Longest description, tool or type kept, in characters.
+pub const MAX_LABEL: usize = 160;
+/// Responses remembered per turn, so a repeated one is not counted twice.
+const MAX_COUNTED: usize = 4096;
+
+/// A hosted agent's live status, as `AgentInfo.live` has it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Live {
+    /// The tool call it is running: "Bash: cargo test". `null` between
+    /// calls and outside a turn.
+    pub tool: Option<String>,
+    /// When the current (or last) turn began and ended, unix milliseconds;
+    /// `turnEndedAt` is `null` while it runs.
+    pub turn_started_at: Option<i64>,
+    pub turn_ended_at: Option<i64>,
+    /// The turn's output tokens and estimated cost, sub-agents included.
+    pub tokens: u64,
+    pub cost_usd: f64,
+    /// Its sub-agents and background tasks, oldest first.
+    pub tasks: Vec<Task>,
+    /// Tool calls without a result yet: (call id, summary).
+    #[serde(skip)]
+    calls: Vec<(String, String)>,
+    /// The responses counted this turn: (output tokens, cost) by id.
+    #[serde(skip)]
+    counted: HashMap<String, (u64, f64)>,
+}
+
+/// One sub-agent or background task.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Task {
+    pub id: String,
+    pub kind: TaskKind,
+    /// A sub-agent's type (`Explore`), or what runs in the background
+    /// (`Bash`, `Monitor`, ...). `null` when unknown.
+    #[serde(rename = "type")]
+    pub kind_type: Option<String>,
+    pub description: String,
+    pub status: TaskStatus,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    /// Tool calls it has made, where known (sub-agents report them).
+    pub tools: Option<u64>,
+    /// The tool it used last, where known.
+    pub last_tool: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    /// A sub-agent (Claude Code's Agent tool), in the foreground or not.
+    Agent,
+    /// A background shell command, monitor or other task.
+    Background,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Running,
+    Done,
+    Failed,
+    Stopped,
+}
+
+impl TaskStatus {
+    /// A status as `task_notification` (`completed`, `failed`, `stopped`)
+    /// or `task_updated` (those, and `killed`, `pending`, `running`,
+    /// `paused`) reports it; `None` for one that is not an end.
+    fn ended(status: &str) -> Option<Self> {
+        match status {
+            "completed" => Some(Self::Done),
+            "failed" => Some(Self::Failed),
+            "stopped" | "killed" => Some(Self::Stopped),
+            _ => None,
+        }
+    }
+}
+
+/// A field of a task message: at its top level (as the SDK's typed message
+/// has it), else in its raw `data`.
+fn field<'a>(message: &'a Value, name: &str) -> Option<&'a Value> {
+    message
+        .get(name)
+        .filter(|v| !v.is_null())
+        .or_else(|| message.get("data")?.get(name).filter(|v| !v.is_null()))
+}
+
+fn text_field(message: &Value, name: &str) -> Option<String> {
+    field(message, name)
+        .and_then(Value::as_str)
+        .and_then(|s| clean_line(s, MAX_LABEL))
+}
+
+fn tool_uses(message: &Value) -> Option<u64> {
+    field(message, "usage")?.get("tool_uses")?.as_u64()
+}
+
+fn blocks(message: &Value) -> &[Value] {
+    match message.get("content") {
+        Some(Value::Array(blocks)) => blocks,
+        _ => &[],
+    }
+}
+
+impl Live {
+    /// The agent became busy: a new turn, its counts from zero. Tasks that
+    /// ended go; running ones (background work) stay.
+    pub fn begin_turn(&mut self, now: i64) {
+        self.turn_started_at = Some(now);
+        self.turn_ended_at = None;
+        self.tokens = 0;
+        self.cost_usd = 0.0;
+        self.counted.clear();
+        self.calls.clear();
+        self.tool = None;
+        self.tasks.retain(|t| t.status == TaskStatus::Running);
+    }
+
+    /// The agent stopped being busy: the turn is over, and so are its calls.
+    pub fn end_turn(&mut self, now: i64) {
+        if self.turn_started_at.is_some() && self.turn_ended_at.is_none() {
+            self.turn_ended_at = Some(now);
+        }
+        self.calls.clear();
+        self.tool = None;
+    }
+
+    /// The session closed: nothing in it runs any more.
+    pub fn end_session(&mut self, now: i64) {
+        self.end_turn(now);
+        for task in self
+            .tasks
+            .iter_mut()
+            .filter(|t| t.status == TaskStatus::Running)
+        {
+            task.status = TaskStatus::Stopped;
+            task.ended_at = Some(now);
+        }
+    }
+
+    /// Reads one SDK message. Returns whether anything changed.
+    pub fn observe(&mut self, message: &Value, now: i64) -> bool {
+        let before = self.clone();
+        match str_field(message, "type") {
+            Some("assistant") => self.assistant(message),
+            Some("user") if !is_subagent(message) => {
+                for block in blocks(message) {
+                    if str_field(block, "type") == Some("tool_result") {
+                        if let Some(id) = str_field(block, "tool_use_id") {
+                            self.calls.retain(|(call, _)| call != id);
+                        }
+                    }
+                }
+            }
+            Some("system") => self.task(message, now),
+            _ => {}
+        }
+        self.tool = self.calls.last().map(|(_, s)| s.clone());
+        *self != before
+    }
+
+    fn assistant(&mut self, message: &Value) {
+        if let Some(usage) = message.get("usage").filter(|u| u.is_object()) {
+            let usage = prices::Usage::from_json(usage);
+            let cost = str_field(message, "model")
+                .and_then(prices::lookup)
+                .map(|p| prices::cost(p, &usage))
+                .unwrap_or(0.0);
+            // Claude Code sends one message per content block of a
+            // response, each with the response's usage: the largest counts.
+            let key = str_field(message, "message_id").or_else(|| str_field(message, "uuid"));
+            let (tokens, cost) = match key {
+                Some(key) => {
+                    let seen = self.counted.get(key).copied().unwrap_or((0, 0.0));
+                    let now = (usage.output.max(seen.0), cost.max(seen.1));
+                    if self.counted.len() < MAX_COUNTED || self.counted.contains_key(key) {
+                        self.counted.insert(key.to_owned(), now);
+                    }
+                    (now.0 - seen.0, now.1 - seen.1)
+                }
+                None => (usage.output, cost),
+            };
+            self.tokens += tokens;
+            self.cost_usd += cost;
+        }
+        if is_subagent(message) {
+            return;
+        }
+        for block in blocks(message) {
+            if str_field(block, "type") != Some("tool_use") {
+                continue;
+            }
+            let (Some(id), Some(name)) = (str_field(block, "id"), str_field(block, "name")) else {
+                continue;
+            };
+            let input = block.get("input").unwrap_or(&Value::Null);
+            let summary = clean_line(&summarize_tool(name, input), MAX_LABEL)
+                .unwrap_or_else(|| "tool".into());
+            self.calls.retain(|(call, _)| call != id);
+            self.calls.push((id.to_owned(), summary));
+            // Calls whose results never came (an interrupted batch) must
+            // not pile up.
+            if self.calls.len() > MAX_TASKS {
+                self.calls.remove(0);
+            }
+        }
+    }
+
+    fn task(&mut self, message: &Value, now: i64) {
+        let subtype = str_field(message, "subtype").unwrap_or("");
+        if !subtype.starts_with("task_") {
+            return;
+        }
+        let Some(id) = field(message, "task_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        match subtype {
+            "task_started" => {
+                let (kind, kind_type) = kind(message);
+                let task = Task {
+                    id: id.to_owned(),
+                    kind,
+                    kind_type,
+                    description: text_field(message, "description").unwrap_or_default(),
+                    status: TaskStatus::Running,
+                    started_at: now,
+                    ended_at: None,
+                    tools: None,
+                    last_tool: None,
+                };
+                match self.tasks.iter_mut().find(|t| t.id == id) {
+                    // Another run of the same task (a resumed sub-agent).
+                    Some(old) => {
+                        let description = if task.description.is_empty() {
+                            std::mem::take(&mut old.description)
+                        } else {
+                            task.description.clone()
+                        };
+                        *old = Task {
+                            description,
+                            ..task
+                        };
+                    }
+                    None => self.add(task),
+                }
+            }
+            "task_progress" => {
+                let Some(task) = self.find(id, message, now) else {
+                    return;
+                };
+                if let Some(n) = tool_uses(message) {
+                    task.tools = Some(n);
+                }
+                if let Some(tool) = text_field(message, "last_tool_name") {
+                    task.last_tool = Some(tool);
+                }
+            }
+            "task_notification" => {
+                let status = field(message, "status")
+                    .and_then(Value::as_str)
+                    .and_then(TaskStatus::ended)
+                    .unwrap_or(TaskStatus::Done);
+                let tools = tool_uses(message);
+                if let Some(task) = self.find(id, message, now) {
+                    task.end(status, now);
+                    if tools.is_some() {
+                        task.tools = tools;
+                    }
+                }
+            }
+            "task_updated" => {
+                let status = message
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .or_else(|| field(message, "patch")?.get("status")?.as_str())
+                    .and_then(TaskStatus::ended);
+                if let Some(status) = status {
+                    if let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) {
+                        task.end(status, now);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The task `id`; one whose start was missed is added from what this
+    /// message says.
+    fn find(&mut self, id: &str, message: &Value, now: i64) -> Option<&mut Task> {
+        if !self.tasks.iter().any(|t| t.id == id) {
+            let (kind, kind_type) = kind(message);
+            self.add(Task {
+                id: id.to_owned(),
+                kind,
+                kind_type,
+                description: text_field(message, "description").unwrap_or_default(),
+                status: TaskStatus::Running,
+                started_at: now,
+                ended_at: None,
+                tools: None,
+                last_tool: None,
+            });
+        }
+        self.tasks.iter_mut().find(|t| t.id == id)
+    }
+
+    fn add(&mut self, task: Task) {
+        if self.tasks.len() >= MAX_TASKS {
+            let at = self
+                .tasks
+                .iter()
+                .position(|t| t.status != TaskStatus::Running)
+                .unwrap_or(0);
+            self.tasks.remove(at);
+        }
+        self.tasks.push(task);
+    }
+}
+
+impl Task {
+    fn end(&mut self, status: TaskStatus, now: i64) {
+        // The first end counts: a notification after a `task_updated` says
+        // nothing new.
+        if self.status == TaskStatus::Running {
+            self.status = status;
+            self.ended_at = Some(now);
+        }
+    }
+}
+
+fn is_subagent(message: &Value) -> bool {
+    message
+        .get("parent_tool_use_id")
+        .is_some_and(|v| !v.is_null())
+}
+
+/// What a task is, from its `task_type` (`local_agent`, `local_bash`,
+/// `local_workflow`, `monitor`, `mcp_task`, ...) and `subagent_type`.
+fn kind(message: &Value) -> (TaskKind, Option<String>) {
+    let task_type = field(message, "task_type")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let subagent = text_field(message, "subagent_type");
+    if subagent.is_some() || task_type.ends_with("agent") {
+        return (TaskKind::Agent, subagent);
+    }
+    let label = match task_type {
+        "local_bash" => Some("Bash".to_owned()),
+        "" => None,
+        other => {
+            let words = other
+                .strip_prefix("local_")
+                .unwrap_or(other)
+                .replace('_', " ");
+            clean_line(&words, MAX_LABEL)
+        }
+    };
+    (TaskKind::Background, label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn started(id: &str, task_type: &str, subagent: Option<&str>, description: &str) -> Value {
+        // As the host sends a TaskStartedMessage: its typed fields, and the
+        // raw message in `data`.
+        let mut data = json!({"type": "system", "subtype": "task_started", "task_id": id,
+            "description": description, "task_type": task_type, "uuid": "u", "session_id": "s"});
+        if let Some(s) = subagent {
+            data["subagent_type"] = json!(s);
+        }
+        json!({"type": "system", "subtype": "task_started", "data": data, "task_id": id,
+            "description": description, "uuid": "u", "session_id": "s",
+            "tool_use_id": "toolu_x", "task_type": task_type})
+    }
+
+    #[test]
+    fn the_current_tool_is_the_newest_call_without_a_result() {
+        let mut live = Live::default();
+        live.begin_turn(1);
+        let call = |id: &str, cmd: &str| {
+            json!({"type": "assistant", "model": "claude-opus-5-5", "content": [
+                {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": cmd}}]})
+        };
+        let result = |id: &str| json!({"type": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": "ok"}]});
+        assert!(live.observe(&call("t1", "cargo build"), 2));
+        assert_eq!(live.tool.as_deref(), Some("Bash: cargo build"));
+        live.observe(&call("t2", "cargo test\n-p x"), 3);
+        assert_eq!(live.tool.as_deref(), Some("Bash: cargo test"));
+        live.observe(&result("t2"), 4);
+        assert_eq!(live.tool.as_deref(), Some("Bash: cargo build"));
+        // A sub-agent's calls are its own.
+        let helper = json!({"type": "assistant", "parent_tool_use_id": "t9", "content": [
+            {"type": "tool_use", "id": "g1", "name": "Grep", "input": {"pattern": "x"}}]});
+        live.observe(&helper, 5);
+        assert_eq!(live.tool.as_deref(), Some("Bash: cargo build"));
+        live.observe(&result("t1"), 6);
+        assert_eq!(live.tool, None);
+        live.observe(&call("t3", "ls"), 7);
+        live.end_turn(8);
+        assert_eq!(
+            (
+                live.tool.as_deref(),
+                live.turn_started_at,
+                live.turn_ended_at
+            ),
+            (None, Some(1), Some(8))
+        );
+    }
+
+    #[test]
+    fn a_turn_counts_each_response_once() {
+        let mut live = Live::default();
+        live.begin_turn(1);
+        let block = |id: &str, output: u64| {
+            json!({"type": "assistant", "model": "claude-opus-5-5", "message_id": id,
+                "usage": {"input_tokens": 1000, "output_tokens": output, "cache_read_input_tokens": 0},
+                "content": [{"type": "text", "text": "hi"}]})
+        };
+        live.observe(&block("m1", 100), 2);
+        live.observe(&block("m1", 100), 3);
+        live.observe(&block("m1", 150), 4);
+        let mut sub = block("m2", 50);
+        sub["parent_tool_use_id"] = json!("t9");
+        live.observe(&sub, 5);
+        assert_eq!(live.tokens, 200);
+        // Opus 5.5: $4 in, $20 out per million.
+        let expected = (2000.0 * 4.0 + 200.0 * 20.0) / 1e6;
+        assert!(
+            (live.cost_usd - expected).abs() < 1e-12,
+            "{}",
+            live.cost_usd
+        );
+        // An unknown model costs nothing, and still counts its tokens.
+        let mut odd = block("m3", 10);
+        odd["model"] = json!("someone-else");
+        live.observe(&odd, 6);
+        assert_eq!(live.tokens, 210);
+        assert!((live.cost_usd - expected).abs() < 1e-12);
+        live.begin_turn(7);
+        assert_eq!((live.tokens, live.cost_usd), (0, 0.0));
+    }
+
+    #[test]
+    fn tasks_start_progress_and_end() {
+        let mut live = Live::default();
+        live.begin_turn(1);
+        live.observe(
+            &started("a1", "local_agent", Some("Explore"), "Find the toasts"),
+            2,
+        );
+        live.observe(
+            &started("b1", "local_bash", None, "nix build .#strata-shell"),
+            3,
+        );
+        live.observe(&started("w1", "monitor", None, "Watch the log"), 3);
+        live.observe(
+            &json!({"type": "system", "subtype": "task_progress", "task_id": "a1",
+                "description": "Find the toasts", "usage": {"total_tokens": 10, "tool_uses": 6, "duration_ms": 1},
+                "last_tool_name": "Grep", "uuid": "u", "session_id": "s"}),
+            4,
+        );
+        live.observe(
+            &json!({"type": "system", "subtype": "task_notification", "task_id": "a1",
+                "status": "completed", "output_file": "", "summary": "found",
+                "usage": {"total_tokens": 10, "tool_uses": 7, "duration_ms": 1}, "uuid": "u", "session_id": "s"}),
+            5,
+        );
+        // A background task can end with task_updated alone.
+        live.observe(
+            &json!({"type": "system", "subtype": "task_updated", "task_id": "b1",
+                "patch": {"status": "killed"}, "status": "killed"}),
+            6,
+        );
+        let t = &live.tasks;
+        assert_eq!(t.len(), 3);
+        assert_eq!(
+            (
+                t[0].kind,
+                t[0].kind_type.as_deref(),
+                t[0].description.as_str()
+            ),
+            (TaskKind::Agent, Some("Explore"), "Find the toasts")
+        );
+        assert_eq!(
+            (
+                t[0].status,
+                t[0].tools,
+                t[0].last_tool.as_deref(),
+                t[0].ended_at
+            ),
+            (TaskStatus::Done, Some(7), Some("Grep"), Some(5))
+        );
+        assert_eq!(
+            (t[1].kind, t[1].kind_type.as_deref(), t[1].status),
+            (TaskKind::Background, Some("Bash"), TaskStatus::Stopped)
+        );
+        assert_eq!(
+            (t[2].kind, t[2].kind_type.as_deref(), t[2].status),
+            (TaskKind::Background, Some("monitor"), TaskStatus::Running)
+        );
+        // A later notification does not change how it ended.
+        live.observe(
+            &json!({"type": "system", "subtype": "task_notification", "task_id": "b1",
+                "status": "failed", "output_file": "", "summary": "", "uuid": "u", "session_id": "s"}),
+            7,
+        );
+        assert_eq!(live.tasks[1].status, TaskStatus::Stopped);
+        // The next turn keeps only what still runs.
+        live.begin_turn(8);
+        assert_eq!(
+            live.tasks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["w1"]
+        );
+        // And a closed session runs nothing.
+        live.end_session(9);
+        assert_eq!(
+            (live.tasks[0].status, live.tasks[0].ended_at),
+            (TaskStatus::Stopped, Some(9))
+        );
+    }
+
+    #[test]
+    fn a_task_whose_start_was_missed_is_still_shown() {
+        let mut live = Live::default();
+        live.observe(
+            &json!({"type": "system", "subtype": "task_progress", "task_id": "a2",
+                "description": "Plan it", "usage": {"tool_uses": 2}, "uuid": "u", "session_id": "s"}),
+            3,
+        );
+        assert_eq!(live.tasks.len(), 1);
+        assert_eq!(live.tasks[0].description, "Plan it");
+        assert_eq!(live.tasks[0].tools, Some(2));
+        // Nothing for messages without a task id, or other system messages.
+        assert!(!live.observe(&json!({"type": "system", "subtype": "task_started"}), 4));
+        assert!(!live.observe(&json!({"type": "system", "subtype": "init", "data": {}}), 4));
+    }
+
+    #[test]
+    fn what_the_agent_wrote_is_one_plain_line() {
+        let mut live = Live::default();
+        live.observe(
+            &started(
+                "a1",
+                "local_agent",
+                Some("Ex\u{202e}plore\u{1b}[31m"),
+                "line one\nline\u{200b} two\u{7}",
+            ),
+            1,
+        );
+        let t = &live.tasks[0];
+        assert_eq!(t.kind_type.as_deref(), Some("Explore"));
+        assert_eq!(t.description, "line one line two");
+        live.observe(&started("a2", "local_agent", None, &"x".repeat(500)), 2);
+        assert_eq!(live.tasks[1].description.chars().count(), MAX_LABEL + 1);
+    }
+
+    #[test]
+    fn tasks_are_bounded() {
+        let mut live = Live::default();
+        for i in 0..MAX_TASKS + 5 {
+            live.observe(
+                &started(&format!("t{i}"), "local_bash", None, "x"),
+                i as i64,
+            );
+        }
+        assert_eq!(live.tasks.len(), MAX_TASKS);
+        assert_eq!(live.tasks[0].id, "t5");
+    }
+}

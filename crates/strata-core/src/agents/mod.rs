@@ -19,6 +19,8 @@
 //!   clients to catch up on and follow (`agent.messages.*`).
 //! - `commands`: hosted agents' slash commands, as the host reports them.
 //! - `suggestion`: a hosted agent's suggested next prompt.
+//! - `live`: what a hosted agent is doing right now: its tool, the turn's
+//!   time, tokens and cost, and its sub-agents and background tasks.
 //! - `rpc`: `agent.event` (what hooks call), `agent.list`, `agent.forget`,
 //!   `agent.spawn` and the other hosted-agent methods, and `agent.host.*`.
 //!
@@ -41,6 +43,7 @@ pub mod claude_code;
 pub mod commands;
 pub mod host;
 mod link;
+pub mod live;
 pub mod machine;
 pub mod messages;
 pub mod requests;
@@ -137,6 +140,10 @@ pub struct AgentInfo {
     /// A hosted agent's suggested next prompt while it is done (one plain
     /// paragraph), else `null`.
     pub suggestion: Option<String>,
+    /// A hosted agent's live status ([`live`]): the tool it runs, the
+    /// turn's stats, its sub-agents and background tasks. `null` for agents
+    /// in terminals.
+    pub live: Option<live::Live>,
 }
 
 /// A change to one agent, for the attention router (#5), which subscribes
@@ -203,6 +210,8 @@ struct Inner {
     /// Hosted agents' suggested next prompts, each with the `since` of the
     /// state it arrived in ([`suggestion`]).
     suggestions: HashMap<String, (String, i64)>,
+    /// Hosted agents' live status, by agent ([`live`]). Not stored.
+    live: HashMap<String, live::Live>,
 }
 
 pub struct AgentService {
@@ -655,6 +664,7 @@ impl AgentService {
         inner.titling.remove(id);
         inner.title_pending.remove(id);
         inner.suggestions.remove(id);
+        inner.live.remove(id);
         if let Err(err) = store::delete(&self.store.conn(), id) {
             tracing::warn!("cannot forget agent {id}: {err}");
         }
@@ -735,6 +745,9 @@ impl AgentService {
         }
         for id in lost {
             self.drop_requests_locked(&mut inner, &id);
+            if let Some(live) = inner.live.get_mut(&id) {
+                live.end_session(now);
+            }
         }
         for id in forget {
             tracing::debug!("forgetting agent {id}");
@@ -806,6 +819,9 @@ impl AgentService {
                 .get(&agent.id)
                 .filter(|(_, since)| agent.state == AgentState::Done && *since == agent.since)
                 .map(|(text, _)| text.clone()),
+            live: agent
+                .hosted
+                .then(|| inner.live.get(&agent.id).cloned().unwrap_or_default()),
         }
     }
 
