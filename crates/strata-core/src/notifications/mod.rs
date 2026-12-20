@@ -19,7 +19,9 @@
 //!
 //! "Unread" is what lights the status line's cyan segment;
 //! `notifications.markRead` (closing the notification centre, which showed
-//! the history) clears it.
+//! the history), invoking an action on a resident notification, or
+//! [`Notifications::retire`] clears it. (Anything else that clears it takes
+//! the notification out of the history altogether.)
 //!
 //! A notification stays *open* (its actions can be invoked, from a toast or
 //! from the history) until it is dismissed, an action is invoked, its sender
@@ -31,9 +33,10 @@
 //! when the user dismisses it, invokes an action (unless it is resident) or
 //! replies, and when its sender closes it (it no longer applies, say the
 //! message was read in the app). What timed out, or was pushed out by
-//! [`OPEN_MAX`], stays until the user deals with it. Nothing is removed when
-//! a sender leaves the bus: `notify-send` and scripts exit right after
-//! sending.
+//! [`OPEN_MAX`], stays until the user deals with it, and so does a notice
+//! strata itself closes with [`Notifications::retire`] because it is still
+//! worth reading afterwards. Nothing is removed when a sender leaves the bus:
+//! `notify-send` and scripts exit right after sending.
 //!
 //! The UI learns about toasts from two events on the state stream,
 //! `notifications.toast` and `notifications.closed`, and draws the history
@@ -777,6 +780,24 @@ impl Notifications {
         self.publish();
     }
 
+    /// Closes a notification on behalf of its sender, as `withdraw`, but
+    /// keeps it in the history, read: for a notice that is over but still
+    /// worth reading afterwards (an agent that ran in bypass mode while the
+    /// user was away). Ids that are not open are ignored.
+    pub fn retire(&self, id: u32) {
+        let was_open = {
+            let mut inner = self.lock();
+            self.finish(&mut inner, id, CloseReason::Closed)
+        };
+        if !was_open {
+            return;
+        }
+        if let Err(err) = store::mark_read(&self.store.conn(), Some(id)) {
+            tracing::warn!("cannot mark notification {id} read: {err}");
+        }
+        self.publish();
+    }
+
     /// The user dismissed it (a toast's close button, or from the history):
     /// it is closed and leaves the history.
     pub fn dismiss(&self, id: u32) -> Result<(), RpcError> {
@@ -1279,5 +1300,6 @@ fn history_json(row: &HistoryRow, inner: &Inner, names: &Names) -> Value {
         // So a UI that lost a toast can rebuild it from the history.
         "reply": open.and_then(|o| o.reply.clone()),
         "request": open.is_some_and(|o| o.request),
+        "resident": open.is_some_and(|o| o.resident),
     })
 }
