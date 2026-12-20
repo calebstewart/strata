@@ -72,8 +72,8 @@ pub struct Bridge {
 /// The notification for an agent that needs the user.
 fn incoming(agent: &AgentInfo, replaces: Option<u32>, quiet: bool) -> Incoming {
     let summary = match agent.state {
-        AgentState::NeedsPermission => format!("{} needs permission", agent.name),
-        _ => format!("{} is waiting for input", agent.name),
+        AgentState::NeedsPermission => format!("{} needs permission", agent.title),
+        _ => format!("{} is waiting for input", agent.title),
     };
     let mut n = Incoming::agent(
         agent.adapter_label.clone(),
@@ -385,6 +385,7 @@ mod tests {
             branch: None,
             reviewed_at: None,
             awaiting_review: false,
+            title: "Fix the bug".into(),
         }
     }
 
@@ -421,7 +422,7 @@ mod tests {
         let n = &history[0];
         assert_eq!(n["source"], "agent");
         assert_eq!(n["app"], "Claude Code");
-        assert_eq!(n["summary"], "feature needs permission");
+        assert_eq!(n["summary"], "Fix the bug needs permission");
         assert_eq!(n["body"], "Bash: cargo test");
         assert_eq!(n["project"], "1");
         assert_eq!(n["open"], true);
@@ -435,7 +436,7 @@ mod tests {
             .on_transition(&to(&question, Some(AgentState::NeedsPermission)));
         let history = f.history();
         assert_eq!(history.len(), 1);
-        assert_eq!(history[0]["summary"], "feature is waiting for input");
+        assert_eq!(history[0]["summary"], "Fix the bug is waiting for input");
         assert_eq!(history[0]["id"], n["id"]);
         // A resync that sees the same state again raises nothing.
         f.bridge.reconcile(std::slice::from_ref(&question));
@@ -479,7 +480,7 @@ mod tests {
         assert_eq!(history.len(), 1);
         assert_eq!(history[0]["id"], id);
         assert_eq!(history[0]["open"], true);
-        assert_eq!(history[0]["summary"], "feature needs permission");
+        assert_eq!(history[0]["summary"], "Fix the bug needs permission");
         assert!(
             f.toasts().iter().all(|(m, _)| m != "notifications.toast"),
             "no toast while flapping"
@@ -566,7 +567,7 @@ mod tests {
         f.bridge.fire_due(far);
         let toasts = f.toasts();
         assert_eq!(toasts.len(), 1);
-        assert_eq!(toasts[0].1["summary"], "feature is waiting for input");
+        assert_eq!(toasts[0].1["summary"], "Fix the bug is waiting for input");
     }
 
     #[tokio::test]

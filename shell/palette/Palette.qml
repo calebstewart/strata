@@ -210,8 +210,8 @@ PanelWindow {
                 kind: "action",
                 key: "hand-off:" + a.id,
                 glyph: "›",
-                label: "Hand off " + a.name + " to a terminal",
-                extra: [a.projectName, a.detail, "claude resume agent"].filter(s => s).join(" "),
+                label: "Hand off " + (a.title || a.name) + " to a terminal",
+                extra: [a.name, a.projectName, a.detail, "claude resume agent"].filter(s => s).join(" "),
                 hint: "agent.handOff",
                 handOff: a
             });

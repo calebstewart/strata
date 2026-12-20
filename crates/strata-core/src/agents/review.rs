@@ -58,6 +58,9 @@ pub struct Diff {
     pub target: Option<String>,
     /// Commits on the branch since `base`.
     pub commits: u64,
+    /// Commits on the branch that `target` does not have: what discarding
+    /// the branch loses (all of `commits` when there is no `target`).
+    pub unmerged: u64,
     /// Commits on `target` that the branch does not have.
     pub behind: u64,
     /// Part of the work is not committed (changed or new files): merge
@@ -819,12 +822,18 @@ pub fn diff(program: &str, w: &Worktree) -> Result<Diff, RpcError> {
         .as_ref()
         .map(|t| count(program, dir, &format!("HEAD..{t}")))
         .unwrap_or(0);
+    let commits = count(program, dir, &format!("{base}..HEAD"));
+    let unmerged = target
+        .as_ref()
+        .map(|t| count(program, dir, &format!("{t}..HEAD")))
+        .unwrap_or(commits);
     Ok(Diff {
         agent: w.agent.clone(),
         branch: w.branch.clone(),
         base: w.base.clone(),
         target: target.as_deref().map(short),
-        commits: count(program, dir, &format!("{base}..HEAD")),
+        commits,
+        unmerged,
         behind,
         uncommitted: !changed.is_empty() || !untracked.is_empty(),
         stat,

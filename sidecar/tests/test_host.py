@@ -297,6 +297,53 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(first.done())
         first.cancel()
 
+    async def test_titles_come_from_the_backend(self) -> None:
+        params = {"session": "s1", "cwd": "/src/x"}
+        reply = await self.core.call("agent.host.title", params)
+        self.assertEqual(reply["result"], {"title": None})
+        self.backend.the_title = "Fix the flaky test"
+        reply = await self.core.call("agent.host.title", params)
+        self.assertEqual(reply["result"], {"title": "Fix the flaky test"})
+        reply = await self.core.call("agent.host.title", {"session": "s1"})
+        self.assertEqual(reply["error"]["code"], INVALID_PARAMS)
+
+    async def test_a_rename_reaches_the_session_or_its_transcript(self) -> None:
+        rename = {"session": "s1", "cwd": "/src/x", "title": "Lock footer"}
+        await self.spawn()
+        (session,) = self.backend.sessions
+        # No turn has ended: nothing to record it in yet.
+        reply = await self.core.call("agent.host.rename", rename)
+        self.assertEqual(reply["result"], {"renamed": None})
+        self.assertEqual((session.renames, self.backend.stored), ([], {}))
+
+        session.say(RESULT)
+        await self.core.next()
+        reply = await self.core.call("agent.host.rename", rename)
+        self.assertEqual(reply["result"], {"renamed": "session"})
+        self.assertEqual(session.renames, ["Lock footer"])
+
+        # A Claude Code that refuses: the transcript carries it.
+        session.takes_renames = False
+        reply = await self.core.call("agent.host.rename", rename)
+        self.assertEqual(reply["result"], {"renamed": "transcript"})
+        self.assertEqual(self.backend.stored, {"s1": "Lock footer"})
+
+        # Not running: the transcript, or nothing if there is none.
+        await self.core.call("agent.host.stop", {"session": "s1"})
+        reply = await self.core.call("agent.host.rename", {**rename, "title": "Ship it"})
+        self.assertEqual(reply["result"], {"renamed": "transcript"})
+        self.assertEqual(self.backend.stored, {"s1": "Ship it"})
+        self.backend.stored = None
+        reply = await self.core.call("agent.host.rename", rename)
+        self.assertEqual(reply["result"], {"renamed": None})
+
+    async def test_a_resumed_session_takes_renames_at_once(self) -> None:
+        await self.spawn(resume=True)
+        reply = await self.core.call(
+            "agent.host.rename", {"session": "s1", "cwd": "/src/x", "title": "Lock footer"}
+        )
+        self.assertEqual(reply["result"], {"renamed": "session"})
+
 
 if __name__ == "__main__":
     unittest.main()

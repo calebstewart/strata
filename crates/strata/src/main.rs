@@ -101,6 +101,17 @@ enum AgentCommand {
     List,
     /// Forget an agent whose end strata missed.
     Forget { id: String },
+    /// Stop a hosted agent: end its turn and close its Claude Code process.
+    /// It keeps its conversation; the next prompt resumes it.
+    Stop { id: String },
+    /// Rename a hosted agent: its title in strata and its Claude Code
+    /// session's name. Its branch and worktree keep their name.
+    Rename {
+        id: String,
+        /// Plain text, one line; cut to 60 characters.
+        #[arg(required = true, num_args = 1..)]
+        title: Vec<String>,
+    },
     /// List the worktrees strata made for hosted agents, and which belong
     /// to no agent any more.
     Worktrees,
@@ -362,7 +373,9 @@ fn run(cli: Cli) -> Result<(), String> {
                                 format!(
                                     "{:<18} {:<16} {:<16} {}  ({})",
                                     text("state"),
-                                    text("name"),
+                                    clean(
+                                        a["title"].as_str().or(a["name"].as_str()).unwrap_or("-")
+                                    ),
                                     text("projectName"),
                                     text("detail"),
                                     text("id"),
@@ -400,6 +413,25 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Agent(AgentCommand::Forget { id }) => {
             call(&mut client, "agent.forget", json!({ "id": id }))?;
+        }
+        Command::Agent(AgentCommand::Stop { id }) => {
+            call(&mut client, "agent.stop", json!({ "id": id }))?;
+        }
+        Command::Agent(AgentCommand::Rename { id, title }) => {
+            let reply = call(
+                &mut client,
+                "agent.rename",
+                json!({ "id": id, "title": title.join(" ") }),
+            )?;
+            print_or(json_out, &reply, || {
+                let title = clean(reply["title"].as_str().unwrap_or("?"));
+                match reply["applied"].as_str() {
+                    Some("pending") => format!(
+                        "renamed {id} to \"{title}\"; Claude Code's session takes the name after its next turn"
+                    ),
+                    _ => format!("renamed {id} to \"{title}\""),
+                }
+            });
         }
         Command::Agent(AgentCommand::Discard { id }) => {
             call(&mut client, "agent.discard", json!({ "id": id }))?;
@@ -852,6 +884,14 @@ mod tests {
         assert!(Cli::try_parse_from(["strata", "agent", "rules"]).is_ok());
         assert!(Cli::try_parse_from(["strata", "agent", "show", "claude-code:s1"]).is_ok());
         assert!(Cli::try_parse_from(["strata", "agent", "rules", "revoke", "2"]).is_ok());
+        assert!(Cli::try_parse_from(["strata", "agent", "stop", "claude-code:s1"]).is_ok());
+        let cli = Cli::try_parse_from(["strata", "agent", "rename", "claude-code:s1", "Fix", "it"])
+            .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Agent(AgentCommand::Rename { ref title, .. }) if title == &["Fix", "it"]
+        ));
+        assert!(Cli::try_parse_from(["strata", "agent", "rename", "claude-code:s1"]).is_err());
         let cli =
             Cli::try_parse_from(["strata", "notifications", "focus", "notes", "--off"]).unwrap();
         assert!(matches!(

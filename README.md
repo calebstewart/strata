@@ -133,6 +133,8 @@ Claude Code sessions in terminals report their state to strata through hooks (re
 ```sh
 strata agent list                  # agents, their state and project
 strata agent worktrees             # hosted agents' worktrees, and those no agent uses
+strata agent stop <id>             # end a hosted agent's turn and its Claude Code process; the next prompt resumes it
+strata agent rename <id> <title>   # retitle a hosted agent, in strata and in Claude Code (the branch keeps its name)
 strata agent discard <id>          # stop a hosted agent, remove its worktree and branch
 strata agent merge <id>            # merge a finished agent's branch into the checkout's branch
 strata agent rebase <id>           # rebase its branch onto the checkout's branch

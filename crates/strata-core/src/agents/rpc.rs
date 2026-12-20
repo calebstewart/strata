@@ -1,7 +1,7 @@
 //! The `agent.*` methods: what hooks call (`agent.event`), what clients
 //! call (`agent.list`, `agent.forget`, `agent.spend`, `agent.window.open`,
 //! and `agent.spawn`, `agent.prompt`, `agent.interrupt`, `agent.stop`,
-//! `agent.discard`, `agent.worktrees`, `agent.diffStat` and `agent.handOff` for hosted agents,
+//! `agent.rename`, `agent.discard`, `agent.worktrees`, `agent.diffStat` and `agent.handOff` for hosted agents,
 //! `agent.diff`, `agent.merge`, `agent.rebase` and `agent.dismiss` for diff review,
 //! `agent.request.*` and `agent.rule.*` for what they ask, `agent.commands`
 //! for their slash commands), and what the
@@ -77,6 +77,13 @@ struct SpawnParams {
 struct PromptParams {
     id: String,
     prompt: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameParams {
+    id: String,
+    title: String,
 }
 
 #[derive(Deserialize)]
@@ -208,6 +215,11 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
         async move { s.stop(&p.id).await }
     });
     let s = service.clone();
+    registry.register("agent.rename", move |p: RenameParams| {
+        let s = s.clone();
+        async move { s.rename(&p.id, &p.title).await }
+    });
+    let s = service.clone();
     registry.register("agent.discard", move |p: IdParams| {
         let s = s.clone();
         async move { s.discard(&p.id).await }
@@ -286,11 +298,19 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
         async move {
             let _turn = order.lock().await;
             let now = now_ms();
-            tokio::task::spawn_blocking(move || {
-                s.host_message_cut(&p.session, &p.message, p.truncated, now)
+            // The end of a turn may title the session (`title`).
+            let result = (p.message.get("type").and_then(Value::as_str) == Some("result"))
+                .then(|| (p.session.clone(), p.message.clone()));
+            let t = s.clone();
+            let reply = tokio::task::spawn_blocking(move || {
+                t.host_message_cut(&p.session, &p.message, p.truncated, now)
             })
             .await
-            .map_err(|e| RpcError::internal(format!("agent.host.message failed: {e}")))?
+            .map_err(|e| RpcError::internal(format!("agent.host.message failed: {e}")))??;
+            if let Some((session, message)) = result {
+                s.after_host_message(&session, &message);
+            }
+            Ok(reply)
         }
     });
 

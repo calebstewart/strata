@@ -1,6 +1,6 @@
 // The Agents box: one line per agent from the `agents` state part
 // (docs/protocol.md), those waiting for you first. A line is a state dot and
-// `name · detail`, cut short so it never runs past the box. Clicking a line
+// `title · detail`, cut short so it never runs past the box. Clicking a line
 // opens the agent's project.
 import QtQuick
 import ".."
@@ -66,7 +66,7 @@ Box {
             maximumLineCount: 1
             color: Theme.foreground
             font: Theme.hint
-            text: (line.modelData.name || line.modelData.projectName || "agent") + " · " + (line.modelData.detail || String(line.modelData.state ?? "unknown").replace("_", " "))
+            text: (line.modelData.title || line.modelData.name || line.modelData.projectName || "agent") + " · " + (line.modelData.detail || String(line.modelData.state ?? "unknown").replace("_", " "))
         }
 
         MouseArea {

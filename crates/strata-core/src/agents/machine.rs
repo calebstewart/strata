@@ -157,6 +157,9 @@ pub struct Agent {
     /// When strata handed this agent's session over to a terminal (it was
     /// hosted until then; see `AgentService::hand_off`). Unix milliseconds.
     pub handed_off_at: Option<i64>,
+    /// Its title (cleaned, see `super::title`): also its Claude Code
+    /// session's name. `None` until it has one.
+    pub title: Option<String>,
     /// For a hosted agent: its session is open in the host right now. Not
     /// stored; the host says which sessions it has when it attaches.
     pub loaded: bool,
@@ -180,6 +183,7 @@ impl Agent {
             ended_at: None,
             hosted: false,
             handed_off_at: None,
+            title: None,
             loaded: false,
         }
     }

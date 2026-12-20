@@ -498,7 +498,7 @@ FocusScope {
                 if (root.status)
                     return root.status;
                 if (root.working)
-                    return root.agent.name + " is still working: merge and rebase wait until it is done.";
+                    return (root.agent.title || root.agent.name) + " is still working: merge and rebase wait until it is done.";
                 return "";
             }
             color: root.confirmDiscard || (root.status && root.statusError && !root.acting) ? Theme.error : Theme.text2

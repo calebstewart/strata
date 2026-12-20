@@ -252,7 +252,8 @@ impl Request {
 pub struct RequestInfo {
     pub id: i64,
     pub agent: String,
-    /// The agent's name (its repository or worktree directory).
+    /// The agent's title (`AgentInfo::title`): its session's title, else its
+    /// repository or worktree directory's name.
     pub agent_name: String,
     pub session: String,
     /// The tool call's id: `agent.messages.full` takes it, for the input
@@ -460,7 +461,7 @@ impl AgentService {
         Some(RequestInfo {
             id: r.id,
             agent: r.agent.clone(),
-            agent_name: info.name,
+            agent_name: info.title,
             session: r.session.clone(),
             tool_use_id: r.tool_use_id.clone(),
             truncated: r.truncated,

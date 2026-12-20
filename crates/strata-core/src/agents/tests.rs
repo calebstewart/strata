@@ -432,6 +432,8 @@ struct FakeHost {
     fail: Mutex<Option<RpcError>>,
     /// Runs as the next call comes in: what happens meanwhile.
     during: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// What to answer a method with, instead of `{}`.
+    results: Mutex<std::collections::HashMap<String, Value>>,
 }
 
 impl FakeHost {
@@ -452,7 +454,13 @@ impl HostConnection for FakeHost {
         }
         let result = match self.fail.lock().unwrap().clone() {
             Some(err) => Err(err),
-            None => Ok(json!({})),
+            None => Ok(self
+                .results
+                .lock()
+                .unwrap()
+                .get(method)
+                .cloned()
+                .unwrap_or_else(|| json!({}))),
         };
         Box::pin(async move { result })
     }
@@ -574,6 +582,144 @@ async fn a_hosted_agent_is_spawned_prompted_and_stopped() {
     service.forget_agent(&id).await.unwrap();
     assert_eq!(host.methods(), ["agent.host.stop"]);
     assert_eq!(f.agents(), json!([]));
+}
+
+/// Waits for background work (titles) to show in the agent's entry.
+async fn title_of(f: &Fixture, want: &str) -> Value {
+    for _ in 0..200 {
+        let part = f.agents();
+        if part[0]["title"] == want {
+            return part[0].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("title never became {want}: {}", f.agents()[0]["title"]);
+}
+
+/// Lets background tasks run.
+async fn settle() {
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+}
+
+#[tokio::test]
+async fn a_hosted_agent_is_titled_after_its_first_reply_and_renamed() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (_dir, cwd) = scratch_repo();
+    let (host, _, _) = attach(&service, vec![]);
+    let spawned = service
+        .spawn(cwd.clone(), Some("the test is flaky".into()), None)
+        .await
+        .unwrap();
+    let id = spawned.agent.clone();
+    let wt = format!("{cwd}-wt/the-test-is-flaky");
+    host.calls();
+    // Untitled, it goes by its worktree's name.
+    assert_eq!(f.agents()[0]["title"], "the-test-is-flaky");
+
+    // The host's title is cleaned: one line, no bidi controls, at most 60
+    // characters.
+    host.results.lock().unwrap().insert(
+        "agent.host.title".into(),
+        json!({"title": "  Fix the\n\u{202e}flaky test  "}),
+    );
+    host.results
+        .lock()
+        .unwrap()
+        .insert("agent.host.rename".into(), json!({"renamed": "session"}));
+    // A failed turn is no reply: nothing is asked.
+    let failed = json!({"type": "result", "subtype": "error_during_execution", "is_error": true});
+    service.host_message(&spawned.session, &failed, 5).unwrap();
+    service.after_host_message(&spawned.session, &failed);
+    settle().await;
+    assert!(host.calls().is_empty());
+
+    let turn = sdk_turn();
+    for message in &turn {
+        service.host_message(&spawned.session, message, 10).unwrap();
+        service.after_host_message(&spawned.session, message);
+    }
+    let part = title_of(&f, "Fix the flaky test").await;
+    // The name (the slug) stays: branch and worktree keep it.
+    assert_eq!(part["name"], "the-test-is-flaky");
+    settle().await;
+    assert_eq!(
+        host.calls(),
+        [
+            (
+                "agent.host.title".to_owned(),
+                json!({"session": spawned.session, "cwd": wt})
+            ),
+            (
+                "agent.host.rename".to_owned(),
+                json!({"session": spawned.session, "cwd": wt, "title": "Fix the flaky test"})
+            ),
+        ]
+    );
+    // Asked once: the next turn asks nothing.
+    for message in &turn {
+        service.after_host_message(&spawned.session, message);
+    }
+    settle().await;
+    assert!(host.calls().is_empty());
+
+    // A rename: strata at once, Claude Code's session too.
+    let renamed = service.rename(&id, "Ship\tthe   footer").await.unwrap();
+    assert_eq!(renamed.title, "Ship the footer");
+    assert_eq!(renamed.applied, title::Applied::Session);
+    assert_eq!(f.agents()[0]["title"], "Ship the footer");
+    assert_eq!(host.calls()[0].1["title"], "Ship the footer");
+    for bad in ["", " \n\u{200b} "] {
+        let err = service.rename(&id, bad).await.unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS);
+    }
+
+    // A session with no transcript yet takes it after its next turn.
+    host.results
+        .lock()
+        .unwrap()
+        .insert("agent.host.rename".into(), json!({"renamed": null}));
+    let renamed = service.rename(&id, "Lock footer").await.unwrap();
+    assert_eq!(renamed.applied, title::Applied::Pending);
+    host.calls();
+    host.results
+        .lock()
+        .unwrap()
+        .insert("agent.host.rename".into(), json!({"renamed": "transcript"}));
+    let result = turn.last().unwrap();
+    service.after_host_message(&spawned.session, result);
+    settle().await;
+    assert_eq!(host.calls()[0].1["title"], "Lock footer");
+    service.after_host_message(&spawned.session, result);
+    settle().await;
+    assert!(host.calls().is_empty());
+
+    // Requests (and so toasts and the inbox) carry the title.
+    service
+        .host_request(
+            &spawned.session,
+            &serde_json::from_value(
+                json!({"toolUseId": "t1", "tool": "Bash", "input": {"command": "ls"}}),
+            )
+            .unwrap(),
+            20,
+        )
+        .unwrap();
+    assert_eq!(service.list_requests()[0].agent_name, "Lock footer");
+
+    // Kept across a restart.
+    let again = f.service();
+    assert_eq!(again.list()[0].title, "Lock footer");
+
+    // Terminal agents are not renamed here.
+    service
+        .ingest("claude-code", &hook("SessionStart", json!({})), None, 30)
+        .unwrap();
+    let err = service.rename("claude-code:s1", "x").await.unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
 }
 
 #[tokio::test]
@@ -2637,6 +2783,7 @@ async fn the_diff_shows_each_file_and_hunk_as_plain_text() {
     let d = r.call("agent.diff").await.unwrap();
     assert_eq!(d["branch"], "lock-footer");
     assert_eq!(d["commits"], 4);
+    assert_eq!(d["unmerged"], 4);
     assert_eq!(d["uncommitted"], true);
     assert_eq!(d["stat"]["files"], 3);
     let files = d["files"].as_array().unwrap();
@@ -2747,8 +2894,15 @@ async fn merging_brings_the_branch_into_the_checkout_and_closes_the_review() {
     Review::commit(r.repo(), "other.txt", "o\n");
     assert_eq!(r.part()["awaitingReview"], true);
     assert_eq!(r.part()["reviewedAt"], Value::Null);
+    assert_eq!(r.call("agent.diff").await.unwrap()["unmerged"], 1);
 
     let merged = r.call("agent.merge").await.unwrap();
+    // Discarding the branch now would lose no commit.
+    let d = r.call("agent.diff").await.unwrap();
+    assert_eq!(
+        (d["commits"].as_u64(), d["unmerged"].as_u64()),
+        (Some(1), Some(0))
+    );
     assert_eq!(merged["into"], "main");
     assert_eq!(merged["upToDate"], false);
     assert_eq!(merged["fastForward"], false);

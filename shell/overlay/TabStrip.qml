@@ -209,7 +209,7 @@ Item {
 
             color: Theme.attention
             width: Math.min(implicitWidth, agentTab.width - 2 * Theme.spaceM - needs.implicitWidth)
-            text: agentTab.waiting.length === 1 ? (agentTab.waiting[0].name ?? "an agent") : agentTab.waiting.length + " agents need you"
+            text: agentTab.waiting.length === 1 ? (agentTab.waiting[0].title || agentTab.waiting[0].name || "an agent") : agentTab.waiting.length + " agents need you"
         }
 
         FixedLabel {
