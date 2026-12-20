@@ -1,4 +1,3 @@
-| `defaultPermissionMode` | The permission mode new hosted sessions in it start in when none is picked for them (`project.defaultMode`), or `null`: Claude Code's settings decide. Never `bypassPermissions`. Absent from an older daemon. |
 # strata-core protocol
 
 How clients (the `strata` CLI, the Quickshell UI, agent hooks, the agent host) talk to `strata-core`. The Rust types are in [`crates/strata-ipc`](../crates/strata-ipc/src/lib.rs); this document is the reference for everything else.
@@ -380,6 +379,7 @@ Every value from the page (and the file's path) is in double quotes, with `"`, `
 | `terminals` | Saved terminals: live, or waiting to be restored. |
 | `lastOpenedAt` | Unix seconds, or `null` if never opened. |
 | `color` | Index into the theme's project colours (`Theme.projectColor(index)` in QML), or `null`. An open project holds the smallest index no other open project holds, taken when it is opened and kept until it is closed, including across a daemon restart. A closed project has `null`: its colour is freed for others, and it gets the lowest free one when opened again. Show a neutral swatch for `null`. The theme wraps the index around its palette, so colours repeat only past the palette's length. |
+| `defaultPermissionMode` | The permission mode new hosted sessions in it start in when none is picked for them (`project.defaultMode`), or `null`: Claude Code's settings decide. Never `bypassPermissions`. Absent from an older daemon. |
 
 ## State stream
 
