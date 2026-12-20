@@ -25,7 +25,7 @@ PanelWindow {
     // The project the pointer is on in the open strip, "" when none: the
     // status line underneath brightens its segment, as this surface has
     // taken the pointer from it.
-    readonly property string hotProject: open ? strip.hotProject : ""
+    readonly property string hotProject: open ? body.hotProject : ""
 
     // 0 hidden .. 1 shown. The strip slides down from behind the status line
     // as it opens and back up as it closes, like the overlay's shade.
@@ -45,7 +45,7 @@ PanelWindow {
         left: true
         right: true
     }
-    implicitHeight: strip.height + glass.shadowRoom
+    implicitHeight: body.implicitHeight
 
     // Over windows and the status line, reserving no space, so the strip's
     // line lies exactly over the status line. Its glass is blurred by the
@@ -76,46 +76,17 @@ PanelWindow {
         id: inputArea
 
         width: parent.width
-        height: strip.height
+        height: body.stripHeight
     }
 
     HoverHandler {
         id: hover
     }
 
-    // Everything below the status line, clipped there, so the strip comes
-    // out from behind the line and the line itself never moves: the status
-    // line underneath shows through above this.
-    Item {
-        y: Theme.statusLineHeight
-        width: parent.width
-        height: parent.height - y
-        clip: true
+    PeekBody {
+        id: body
 
-        // The peek at its open position, moved up by all of its height
-        // (shadow included) while closed.
-        Item {
-            y: -Theme.statusLineHeight - (1 - root.reveal) * root.height
-            width: parent.width
-            height: root.height
-
-            // Its top corners above the screen edge, so only the bottom
-            // ones show.
-            GlassPanel {
-                id: glass
-
-                y: -radius
-                width: parent.width
-                height: strip.height + radius
-            }
-
-            // Labels in full from the start: they slide, never fade.
-            TabStrip {
-                id: strip
-
-                width: parent.width
-                showAll: true
-            }
-        }
+        anchors.fill: parent
+        reveal: root.reveal
     }
 }

@@ -27,6 +27,9 @@ Item {
     // "" when none. The status line brightens that project's segment too
     // while the peek covers it.
     property string hotProject: ""
+    // A project whose line is under the pointer where this strip cannot take
+    // it itself (the peek clips the line from input): lit like a hovered one.
+    property string linePointer: ""
 
     // A cut-short project name.
     readonly property real shortWidth: 3 * Theme.spaceXxl
@@ -100,7 +103,7 @@ Item {
             required property int index
             readonly property bool active: modelData.active
             // The pointer is on this column, line or label: both brighten.
-            readonly property bool hot: area.containsMouse
+            readonly property bool hot: area.containsMouse || root.linePointer === String(modelData.id)
 
             onHotChanged: {
                 const id = String(modelData.id);
@@ -109,6 +112,7 @@ Item {
                 else if (root.hotProject === id)
                     root.hotProject = "";
             }
+
             readonly property bool full: active || root.allNames
             // Room for the label inside the segment.
             readonly property real room: Math.max(0, width - 2 * Theme.spaceM)
