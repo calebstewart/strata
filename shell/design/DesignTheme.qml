@@ -2,7 +2,7 @@
 // fonts and radii as --strata-* names to CSS values, from Theme alone.
 // DesignView hands `vars` to DesignPage, which puts them on :root. The
 // names are in docs/agents.md ("Design mode") and the agent's guidance
-// (sidecar/strata_sidecar/design.py); nix/tests/design-page.qml checks the
+// (sidecar/strata_sidecar/design.py); nix/tests/design-theme.qml checks the
 // two lists agree.
 import QtQuick
 
