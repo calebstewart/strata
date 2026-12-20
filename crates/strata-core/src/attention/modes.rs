@@ -8,8 +8,12 @@
 //! colour. It is closed when the agent leaves the mode or is forgotten, but
 //! stays in the history (read): an agent that ran without asking while the
 //! user was away is still worth knowing about afterwards.
-//! Clicking it opens the agent's window. Agents already in such a mode when
-//! strata-core starts are not announced again.
+//! Clicking it opens the agent's window.
+//!
+//! Only a change counts: the mode an agent is first seen in (the one it was
+//! spawned in, from its project's default or a pick at spawn, or the one it
+//! was in when strata-core started) is not announced. The user chose it;
+//! the toast is for an agent that moves into such a mode afterwards.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -46,8 +50,6 @@ pub struct Bridge {
     router: Arc<Notifications>,
     sink: Sink,
     entries: HashMap<String, Entry>,
-    /// The first sync only learns where agents stand.
-    primed: bool,
 }
 
 impl Bridge {
@@ -56,7 +58,6 @@ impl Bridge {
             router,
             sink,
             entries: HashMap::new(),
-            primed: false,
         }
     }
 
@@ -80,7 +81,8 @@ impl Bridge {
             if known.is_some_and(|e| e.mode == mode) {
                 continue;
             }
-            let fresh = known.is_some() || self.primed;
+            // The mode it is first seen in is where it started: not news.
+            let fresh = known.is_some();
             let old = known.and_then(|e| e.notification);
             let mut notification = None;
             match mode.as_deref().and_then(about) {
@@ -114,7 +116,6 @@ impl Bridge {
             self.entries
                 .insert(agent.id.clone(), Entry { mode, notification });
         }
-        self.primed = true;
     }
 
     /// The agent whose window a click opens, if it was a click on ours.
@@ -287,10 +288,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_new_agent_that_starts_in_auto_toasts() {
-        // As one spawned in its project's default mode does (#175).
+    async fn a_new_agent_that_starts_in_auto_or_bypass_does_not_toast() {
+        // As one spawned in its project's default mode, or with a mode
+        // picked at spawn, does.
         let mut f = Fixture::new();
         f.bridge.sync(&[]);
+        f.bridge.sync(&[agent("a", Some("auto"))]);
+        f.bridge.sync(&[
+            agent("a", Some("auto")),
+            agent("b", Some("bypassPermissions")),
+        ]);
+        assert!(f.history().is_empty());
+        // A change afterwards still does.
+        f.bridge.sync(&[
+            agent("a", Some("bypassPermissions")),
+            agent("b", Some("bypassPermissions")),
+        ]);
+        assert_eq!(f.open(), ["Fix the bug is in Bypass mode"]);
+    }
+
+    #[tokio::test]
+    async fn a_new_agent_that_moves_into_auto_toasts() {
+        let mut f = Fixture::new();
+        f.bridge.sync(&[]);
+        f.bridge.sync(&[agent("a", Some("default"))]);
+        assert!(f.history().is_empty());
         f.bridge.sync(&[agent("a", Some("auto"))]);
         assert_eq!(f.open(), ["Fix the bug is in Auto mode"]);
     }
