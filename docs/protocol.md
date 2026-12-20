@@ -610,7 +610,7 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 | `remote` | Remote resources are allowed (`design.remote.allow`); `false` by default. |
 | `notes` | Its unsent notes, oldest first (at most 50). Text from the page: show it as plain text. |
 
-The design viewer is started by strata-core, through `terminal.launcher` as `app.launch` starts apps (the daemon config's `design.viewer`; never when it is unset), whenever a design is open and no viewer is attached. One that was started, or that may still run from before a restart of strata-core, gets 10 seconds to attach before another is started. A viewer window maps with the title `strata-design:<agent id>`; strata-core moves it, once, to the agent's project's workspace (or with the project's hidden windows, when it is closed) without focusing it, so the user may move it elsewhere afterwards.
+The design viewer is started by strata-core, through `terminal.launcher` as `app.launch` starts apps (the daemon config's `design.viewer`; never when it is unset), whenever a design is open and no viewer is attached. One that was started, or that may still run from before a restart of strata-core, gets 10 seconds to attach before another is started. A viewer window maps with the title `strata-design:<agent id>`; strata-core moves it, once, to the agent's project's workspace (or with the project's hidden windows, when it is closed) without focusing it, so the user may move it elsewhere afterwards. The viewer (`shell/design/`) attaches on every connection, shows a window per entry and quits once `designs` is empty; closing a window calls `agent.design.close`.
 
 Later features add parts here.
 
