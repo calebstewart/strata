@@ -315,9 +315,10 @@ FloatingWindow {
     }
 
     // A Start or Close ended conversation `retired` and returned `info`,
-    // the blank one after it: show it now, not when the part says so.
+    // the blank one after it: show it now, not when the part says so. A
+    // part that already moved past `retired` is newer than `info`.
     function adoptIntake(retired, info) {
-        if (!info)
+        if (!info || (intakePart && intakePart.agent !== retired))
             return;
         intakeRetired = retired;
         intakeOverride = info;
