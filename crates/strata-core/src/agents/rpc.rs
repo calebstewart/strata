@@ -430,6 +430,7 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
         async move { s.list_rules() }
     });
     super::design::register(registry, service.clone());
+    super::intake::register(registry, service.clone());
     super::messages::register(registry, service.clone());
     super::commands::register(registry, service.clone());
 

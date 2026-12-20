@@ -210,8 +210,9 @@ PanelWindow {
                 spawn: p
             });
         }
-        // Hosted agents can be handed over to a terminal (agent.handOff).
-        for (const a of (StrataState.parts.agents ?? []).filter(a => a.hosted)) {
+        // Hosted agents can be handed over to a terminal (agent.handOff);
+        // a project's intake conversation stays in strata.
+        for (const a of (StrataState.parts.agents ?? []).filter(a => a.hosted && a.intake !== true)) {
             out.push({
                 kind: "action",
                 key: "hand-off:" + a.id,

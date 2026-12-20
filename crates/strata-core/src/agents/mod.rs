@@ -29,6 +29,9 @@
 //! - `design`: design mode: the HTML design a hosted agent shows, the
 //!   notes pinned to it that go with the next prompt, and starting the
 //!   design viewer.
+//! - `intake`: project intake: each project's intake conversation (a
+//!   read-only hosted agent in its main checkout) and the snapshot it
+//!   starts from.
 //! - `rpc`: `agent.event` (what hooks call), `agent.list`, `agent.forget`,
 //!   `agent.spawn` and the other hosted-agent methods, and `agent.host.*`.
 //!
@@ -52,6 +55,7 @@ pub mod claude_code;
 pub mod commands;
 pub mod design;
 pub mod host;
+pub mod intake;
 mod link;
 pub mod live;
 pub mod machine;
@@ -164,6 +168,10 @@ pub struct AgentInfo {
     /// `auto`, `dontAsk` or `bypassPermissions`; `null` until its session
     /// says (Claude Code's settings decide) and for agents in terminals.
     pub permission_mode: Option<String>,
+    /// A project's intake conversation ([`intake`]): it runs in the
+    /// project's main checkout with read-only tools, and has no worktree.
+    /// Left out of the inbox and the overlay's agent list.
+    pub intake: bool,
 }
 
 /// A change to one agent, for the attention router (#5), which subscribes
@@ -251,6 +259,8 @@ struct Inner {
     upgrade: upgrade::Upgrade,
     /// Hosted agents' open designs, by agent ([`design`]).
     designs: BTreeMap<String, design::Design>,
+    /// Each project's current intake conversation, by project ([`intake`]).
+    intakes: BTreeMap<i64, intake::Intake>,
 }
 
 pub struct AgentService {
@@ -306,13 +316,42 @@ impl AgentService {
         adapters: Adapters,
         proc_root: impl Into<PathBuf>,
     ) -> Arc<Self> {
-        let agents: BTreeMap<String, Agent> = match store::load(&store.conn()) {
+        let mut agents: BTreeMap<String, Agent> = match store::load(&store.conn()) {
             Ok(agents) => agents.into_iter().map(|a| (a.id.clone(), a)).collect(),
             Err(err) => {
                 tracing::warn!("cannot load agents: {err}");
                 BTreeMap::new()
             }
         };
+        // Each project's intake conversation, and its agent. Either one
+        // without the other is what is left of a crash (or of a deleted
+        // project): dropped.
+        let mut intakes: BTreeMap<i64, intake::Intake> = intake::load(&store.conn())
+            .unwrap_or_else(|err| {
+                tracing::warn!("cannot load project intakes: {err}");
+                Vec::new()
+            })
+            .into_iter()
+            .map(|i| (i.project, i))
+            .collect();
+        intakes.retain(|project, i| {
+            let keep = agents
+                .get(&i.agent)
+                .is_some_and(|a| a.hosted && a.intake == Some(*project));
+            if !keep {
+                let _ = intake::delete(&store.conn(), *project);
+            }
+            keep
+        });
+        agents.retain(|id, a| {
+            let keep = a
+                .intake
+                .is_none_or(|project| intakes.get(&project).is_some_and(|i| &i.agent == id));
+            if !keep {
+                let _ = store::delete(&store.conn(), id);
+            }
+            keep
+        });
         let worktrees: BTreeMap<String, worktree::Worktree> = match worktree::load(&store.conn()) {
             Ok(rows) => rows.into_iter().map(|w| (w.agent.clone(), w)).collect(),
             Err(err) => {
@@ -377,6 +416,7 @@ impl AgentService {
                 worktrees,
                 requests,
                 designs,
+                intakes,
                 ..Inner::default()
             }),
             transitions,
@@ -737,6 +777,7 @@ impl AgentService {
     }
 
     fn forget_locked(&self, inner: &mut Inner, id: &str) -> bool {
+        self.drop_intake_locked(inner, id);
         let Some(agent) = inner.agents.remove(id) else {
             return false;
         };
@@ -855,7 +896,9 @@ impl AgentService {
             inner.links.insert(cwd.clone(), link.clone());
             link
         });
-        let project_id = link.as_ref().and_then(|l| l.project);
+        // An intake agent belongs to the project it takes in work for,
+        // wherever its main checkout is.
+        let project_id = agent.intake.or(link.as_ref().and_then(|l| l.project));
         let project_name = project_id.and_then(|id| {
             inner
                 .projects
@@ -913,6 +956,7 @@ impl AgentService {
             .or_else(|| agent.model.clone())
             .filter(|_| agent.hosted),
             permission_mode: agent.permission_mode.clone().filter(|_| agent.hosted),
+            intake: agent.intake.is_some(),
         }
     }
 
@@ -936,6 +980,7 @@ impl AgentService {
             serde_json::to_value(requests).unwrap_or_default(),
         );
         self.publish_designs(inner);
+        self.publish_intakes(inner);
         let host = self.host_info(inner);
         self.hub
             .set("agentHost", serde_json::to_value(host).unwrap_or_default());

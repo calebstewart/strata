@@ -164,6 +164,9 @@ pub struct Agent {
     /// its session starts with. `None`: Claude Code's settings decide.
     pub model: Option<String>,
     pub permission_mode: Option<String>,
+    /// For an intake agent (`super::intake`): the project it takes in work
+    /// for. It runs in the project's main checkout, with no worktree.
+    pub intake: Option<i64>,
     /// For a hosted agent: its session is open in the host right now. Not
     /// stored; the host says which sessions it has when it attaches.
     pub loaded: bool,
@@ -190,6 +193,7 @@ impl Agent {
             title: None,
             model: None,
             permission_mode: None,
+            intake: None,
             loaded: false,
         }
     }

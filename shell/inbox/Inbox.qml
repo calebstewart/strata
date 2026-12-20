@@ -148,8 +148,9 @@ PanelWindow {
 
     // --- rows --------------------------------------------------------------
 
-    // The agents the inbox lists: those the agent window has tabs for.
-    readonly property var agents: (StrataState.parts.agents ?? []).filter(a => a.hosted || typeof a.handedOffAt === "number")
+    // The agents the inbox lists: those the agent window has tabs for, but
+    // not projects' intake conversations (docs/agents.md, "Project intake").
+    readonly property var agents: (StrataState.parts.agents ?? []).filter(a => (a.hosted || typeof a.handedOffAt === "number") && a.intake !== true)
     readonly property var requests: StrataState.parts.agentRequests ?? []
 
     function waiting(a) {

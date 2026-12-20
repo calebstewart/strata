@@ -32,9 +32,10 @@ Box {
 
     title: "Agents"
     emptyText: "No agents"
-    // Waiting first, then the daemon's order (oldest first).
+    // Waiting first, then the daemon's order (oldest first). Projects'
+    // intake conversations are not listed (docs/agents.md, "Project intake").
     rows: {
-        const agents = StrataState.parts.agents ?? [];
+        const agents = (StrataState.parts.agents ?? []).filter(a => a.intake !== true);
         return agents.filter(a => waiting(a)).concat(agents.filter(a => !waiting(a)));
     }
 

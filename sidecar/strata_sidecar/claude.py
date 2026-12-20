@@ -19,7 +19,9 @@ session that starts in it, so a switch into it needs a restart.
 
 Each session runs with Claude Code's own system prompt, with design mode's
 guidance appended, and the `strata` MCP server (`design`), whose tools open
-and close the session's design through strata-core.
+and close the session's design through strata-core. An intake session
+(`intake`) has read-only tools instead, and the intake guidance and its
+snapshot appended.
 """
 
 from __future__ import annotations
@@ -45,7 +47,7 @@ from claude_agent_sdk import (
     rename_session,
 )
 
-from . import __version__, design, titles
+from . import __version__, design, intake, titles
 from .backend import BYPASS, Ask, Design
 from .commands import described
 from .wire import MAX_STRING, fit, to_wire
@@ -199,6 +201,7 @@ class ClaudeBackend:
         model: str | None = None,
         mode: str | None = None,
         design_tool: Design | None = None,
+        intake_snapshot: str | None = None,
     ) -> ClaudeAgentOptions:
         extra: dict[str, str | None] = {
             # After each turn Claude Code predicts the next prompt (a
@@ -217,7 +220,18 @@ class ClaudeBackend:
         servers: dict[str, Any] = {}
         allowed: list[str] = []
         prompt: dict[str, Any] = {"type": "preset", "preset": "claude_code"}
-        if design_tool is not None:
+        # Every built-in tool, unless the session is an intake one.
+        tools: list[str] | None = None
+        disallowed: list[str] = []
+        if intake_snapshot is not None:
+            # Project intake: read-only, whatever the user's settings allow
+            # (they are loaded all the same), and none of their MCP servers.
+            # The intake tools' `strata` server joins in #146.
+            tools = [*intake.READ_ONLY, *intake.TOOLS]
+            disallowed = list(intake.DISALLOWED)
+            allowed = list(intake.TOOLS)
+            prompt["append"] = intake.system_prompt(intake_snapshot)
+        elif design_tool is not None:
             servers[design.SERVER] = design.server(design_tool)
             allowed = list(design.TOOLS)
             prompt["append"] = design.GUIDANCE
@@ -241,7 +255,10 @@ class ClaudeBackend:
             # default is an empty one).
             system_prompt=prompt,  # type: ignore[arg-type]
             mcp_servers=servers,
+            strict_mcp_config=intake_snapshot is not None,
+            tools=tools,
             allowed_tools=allowed,
+            disallowed_tools=disallowed,
             extra_args=extra,
             env={"CLAUDE_AGENT_SDK_CLIENT_APP": f"strata-sidecar/{__version__}"},
             stderr=lambda line: log.debug("claude %s: %s", session[:8], line.rstrip()),
@@ -256,8 +273,11 @@ class ClaudeBackend:
         model: str | None = None,
         mode: str | None = None,
         design_tool: Design | None = None,
+        intake_snapshot: str | None = None,
     ) -> ClaudeSession:
-        s = ClaudeSession(self.options(session, cwd, resume, ask, model, mode, design_tool))
+        s = ClaudeSession(
+            self.options(session, cwd, resume, ask, model, mode, design_tool, intake_snapshot)
+        )
         await s.start()
         return s
 

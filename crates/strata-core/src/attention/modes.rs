@@ -199,6 +199,7 @@ mod tests {
             live: None,
             model: None,
             permission_mode: mode.map(String::from),
+            intake: false,
         }
     }
 

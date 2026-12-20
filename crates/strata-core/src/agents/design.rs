@@ -345,7 +345,7 @@ pub fn resolve(worktree: &Path, path: &str) -> Result<String, RpcError> {
 /// `s` as a double-quoted string: backslash, quote and control characters
 /// escaped as in JSON, and `<` as `\u003c`, so no text from the page can
 /// open or close a tag (`</design-notes>`).
-fn quote(s: &str) -> String {
+pub(super) fn quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {

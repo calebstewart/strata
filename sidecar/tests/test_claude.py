@@ -15,7 +15,9 @@ from claude_agent_sdk import (
 )
 from claude_agent_sdk.types import _get_can_use_tool_shadowed_warning
 
-from strata_sidecar import design
+from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+
+from strata_sidecar import design, intake
 from strata_sidecar.claude import ClaudeBackend, permission_result
 
 
@@ -102,6 +104,45 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
         bare = ClaudeBackend().options("s1", "/src/x", False, ask)
         self.assertEqual((bare.mcp_servers, bare.allowed_tools), ({}, []))
         self.assertEqual(bare.system_prompt, {"type": "preset", "preset": "claude_code"})
+
+    def test_an_intake_session_is_read_only(self) -> None:
+        async def design_tool(action: str, path: str | None) -> Any:
+            return None
+
+        ask = Asked({"decision": "deny"})
+        snapshot = '<strata-snapshot project="strata">\nOpen sessions: none.\n</strata-snapshot>'
+        options = ClaudeBackend("/bin/claude").options(
+            "s1", "/src/x", False, ask, model="sonnet", design_tool=design_tool, intake_snapshot=snapshot
+        )
+        # Read-only tools are its whole tool set, the write tools denied on
+        # top, and none of the user's MCP servers: their settings are still
+        # loaded, and may allow Bash or Edit, so permission rules cannot be
+        # what keeps it read-only.
+        self.assertIsNone(options.setting_sources)
+        self.assertEqual(options.tools, ["Read", "Grep", "Glob"])
+        for tool in ("Bash", "Edit", "MultiEdit", "Write", "NotebookEdit"):
+            self.assertNotIn(tool, options.tools)  # type: ignore[operator]
+            self.assertIn(tool, options.disallowed_tools)
+        self.assertTrue(options.strict_mcp_config)
+        # No design tools (it has no worktree); the intake tools come with
+        # their server.
+        self.assertEqual((options.mcp_servers, options.allowed_tools), ({}, intake.TOOLS))
+        self.assertEqual(options.model, "sonnet")
+        # Claude Code's own system prompt, then the guidance and the snapshot.
+        self.assertEqual(options.system_prompt["preset"], "claude_code")  # type: ignore[index]
+        append = options.system_prompt["append"]  # type: ignore[index]
+        self.assertTrue(append.startswith(intake.GUIDANCE))
+        self.assertTrue(append.rstrip().endswith(snapshot))
+        # As Claude Code is started.
+        command = SubprocessCLITransport("", options)._build_command()
+        self.assertEqual(command[command.index("--tools") + 1], "Read,Grep,Glob")
+        self.assertIn("Bash", command[command.index("--disallowedTools") + 1].split(","))
+        self.assertIn("--strict-mcp-config", command)
+        self.assertNotIn("--allowedTools", command)
+
+        # Other sessions keep every tool and the user's MCP servers.
+        other = ClaudeBackend().options("s1", "/src/x", False, ask)
+        self.assertEqual((other.tools, other.disallowed_tools, other.strict_mcp_config), (None, [], False))
 
     async def test_the_callback_asks_and_waits(self) -> None:
         ask = Asked({"decision": "deny", "message": "use trash"})

@@ -526,6 +526,22 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await session.design_tool("open", ".strata/design/a.html")
 
+    async def test_an_intake_session_gets_its_snapshot_and_no_design_tool(self) -> None:
+        reply = await self.spawn(intake={"snapshot": "<strata-snapshot>...</strata-snapshot>"}, model="sonnet")
+        self.assertEqual(reply["result"], {})
+        (session,) = self.backend.sessions
+        self.assertEqual(session.intake_snapshot, "<strata-snapshot>...</strata-snapshot>")
+        self.assertIsNone(session.design_tool)
+        self.assertEqual(session.model, "sonnet")
+        # Any other session has its design tool and no snapshot.
+        await self.spawn(session="s2")
+        self.assertIsNone(self.backend.sessions[1].intake_snapshot)
+        self.assertIsNotNone(self.backend.sessions[1].design_tool)
+        for bad in ({"snapshot": 3}, "text", {}):
+            reply = await self.spawn(session="s3", intake=bad)
+            self.assertEqual(reply["error"]["code"], INVALID_PARAMS, bad)
+        self.assertEqual(len(self.backend.sessions), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
