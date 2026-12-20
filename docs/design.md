@@ -16,21 +16,25 @@ A Hyprland desktop for someone who lives in a terminal and a browser and runs co
 
 ## Architecture
 
-```
-┌─────────────────────────────┐  ┌──────────────┐  ┌───────────────┐
-│ strata-shell (Quickshell)   │  │ strata-lock  │  │ strata-design │
-│ status line · overlay ·     │  │ (Quickshell) │  │ (Quickshell + │
-│ palette · toasts · centre · │  │              │  │  QtWebEngine) │
-│ inbox · agent windows       │  │              │  │               │
-└──────────────▲──────────────┘  └──────▲───────┘  └───────▲───────┘
-               │      JSON-RPC over a unix socket, state stream
-┌──────────────┴─────────────────────────┴──────────────────┴───────┐
-│ strata-core (Rust): projects · windows · notifications · attention │
-│ agents · worktrees · requests · spend · intake · designs · sqlite  │
-└────▲──────────────▲──────────────────▲─────────────────▲──────────┘
-  Hyprland       D-Bus: Notifications, strata agent hook  strata-sidecar (Python)
-  socket2 +      logind                (terminal agents) Agent SDK → claude
-  dispatchers                                             (hosted agents)
+```mermaid
+flowchart TB
+    subgraph ui["Quickshell processes"]
+        shell["strata-shell<br/>status line · overlay · palette · toasts<br/>notification centre · inbox · agent windows"]
+        lock["strata-lock<br/>lock screen"]
+        design["strata-design<br/>design viewer (QtWebEngine)"]
+    end
+
+    core["strata-core (Rust)<br/>projects · windows · notifications · attention<br/>agents · worktrees · requests · spend · intake · designs<br/>sqlite"]
+
+    ui <-->|"JSON-RPC over a unix socket, state stream"| core
+    cli["strata CLI"] <--> core
+
+    core <-->|"socket2 events, dispatchers"| hyprland["Hyprland"]
+    core <-->|"D-Bus"| dbus["org.freedesktop.Notifications<br/>logind"]
+    hook["strata agent hook<br/>(terminal agents)"] -->|"agent.event"| core
+    core <-->|"agent.host.*"| sidecar["strata-sidecar (Python)<br/>Agent SDK → claude<br/>(hosted agents)"]
+
+    shell -->|"Quickshell services"| devices["PipeWire · NetworkManager<br/>BlueZ · UPower · logind brightness"]
 ```
 
 The shell reads and drives PipeWire, NetworkManager, BlueZ and UPower directly through Quickshell's services, and writes brightness through logind. These are live device state, not strata's own, so they don't pass through the daemon.
