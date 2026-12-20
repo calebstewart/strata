@@ -1,0 +1,24 @@
+<!doctype html>
+<!-- Text quotes for nix/tests/design-annotator.qml, written as pages often
+     are, with no whitespace between elements: neighbouring blocks, a
+     <select> (only its shown option is on the page), and hidden text.
+     A quote reads as the page does: a space between blocks, controls and
+     cells, and nothing the user cannot see. data-t only lets the test
+     find elements. -->
+<html>
+<head>
+<style>
+  body { margin: 0; font: 16px/24px sans-serif; background: #fff; color: #000; }
+  .row { display: flex; gap: 8px; margin: 8px; }
+  .toggle { width: 32px; height: 16px; border: 1px solid #888; }
+  .hint { color: #555; }
+  select, button { font: 14px sans-serif; }
+  .ghost { visibility: hidden; }
+</style>
+</head>
+<body>
+<div class="row"><div><div class="label" data-t="label">Other stuff</div><div class="hint" data-t="hint">Misc</div></div><div class="toggle"></div></div>
+<div class="row"><div data-t="rule">Alert rule</div><div>When<select><option>A deploy fails</option><option>A deploy succeeds</option><option>Any deploy event</option></select><span data-t="notify">Notify</span></div></div>
+<div data-t="shown">Shown<span hidden>secret</span><span style="display: none">hidden</span><p class="ghost">ghost</p><table><tr><td>cell one</td><td>cell two</td></tr></table><p data-t="after">After<br>that</p></div>
+</body>
+</html>

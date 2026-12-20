@@ -187,10 +187,34 @@
 
     const SKIP = new Set(["script", "style", "noscript", "template", "head", "title"]);
 
-    // The page's text in document order, as the notes keep it (norm), with
-    // where each of its characters came from: `text`, the text nodes, and
-    // for each node `at[i]`, the index in `text` of its i-th character
-    // (and of its end).
+    // Form controls: their text (a <select>'s shown option, a button's
+    // label) is apart from the text around them, whatever their display.
+    const CONTROLS = new Set(["input", "select", "textarea", "button"]);
+
+    // Whether an element's start and end separate the text on either side
+    // as the page shows it: a block, a table cell or row, a list item, a
+    // flex or grid box (anything but an inline, contents or ruby box), a
+    // <br>, or a form control.
+    function separates(el, style) {
+        return el.localName === "br" || CONTROLS.has(el.localName) || !/^(inline|contents|ruby|math)/.test(style.display);
+    }
+
+    // A <select> that shows one option (a drop-down): only that option's
+    // text is on the page.
+    function shownOptions(el) {
+        if (el.localName !== "select" || el.multiple || el.size > 1)
+            return null;
+        const option = el.selectedIndex >= 0 ? el.options[el.selectedIndex] : null;
+        return option ? [option] : [];
+    }
+
+    // The page's text in document order as it reads (norm): the text the
+    // user can see, and a space between elements the page shows apart
+    // (separates), as between words. With where each of its characters
+    // came from: `text`, the text nodes in it, and for each node `at[i]`,
+    // the index in `text` of its i-th character (and of its end). Text in
+    // a `display: none` subtree, under `visibility: hidden`, or in a
+    // drop-down's other options is not in it.
     function textIndex() {
         const nodes = [];
         const ats = [];
@@ -203,24 +227,19 @@
                 nodes,
                 ats
             };
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-            acceptNode(node) {
-                for (let p = node.parentElement; p && p !== root; p = p.parentElement)
-                    if (SKIP.has(p.localName))
-                        return NodeFilter.FILTER_REJECT;
-                return NodeFilter.FILTER_ACCEPT;
-            }
-        });
-        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const gap = () => {
+            if (!space)
+                text += " ";
+            space = true;
+        };
+        const addText = node => {
             const data = node.data;
             const at = new Array(data.length + 1);
             for (let i = 0; i < data.length; i++) {
                 at[i] = text.length;
                 const c = data[i];
                 if (isSpace(c)) {
-                    if (!space)
-                        text += " ";
-                    space = true;
+                    gap();
                 } else if (!isDropped(c)) {
                     text += c;
                     space = false;
@@ -229,7 +248,29 @@
             at[data.length] = text.length;
             nodes.push(node);
             ats.push(at);
-        }
+        };
+        const walk = el => {
+            if (SKIP.has(el.localName))
+                return;
+            const style = getComputedStyle(el);
+            if (style.display === "none")
+                return;
+            const visible = style.visibility === "visible";
+            const apart = el !== root && separates(el, style);
+            if (apart)
+                gap();
+            for (const child of shownOptions(el) ?? el.childNodes) {
+                if (child.nodeType === Node.TEXT_NODE) {
+                    if (visible)
+                        addText(child);
+                } else if (child.nodeType === Node.ELEMENT_NODE) {
+                    walk(child);
+                }
+            }
+            if (apart)
+                gap();
+        };
+        walk(root);
         return {
             text,
             nodes,
@@ -434,7 +475,11 @@
     // surroundings best match its prefix and suffix; of those that match
     // as well as any, the one its endpoints still hold, if they do (a
     // quote that moved to a paragraph the old selector now names is not
-    // taken for one that stayed put).
+    // taken for one that stayed put). With no occurrence, the text between
+    // its endpoints, if that is its quote but for whitespace: a note
+    // quoted before the index had a space between elements and left
+    // hidden text out (#161) reads "Other stuffMisc" where the index now
+    // has "Other stuff Misc".
     function locateText(note, index) {
         const quote = norm(note.quote);
         if (quote === "")
@@ -463,7 +508,35 @@
                 bestScore = score;
             }
         }
-        return best >= 0 ? rangeOf(index, best, best + quote.length) : null;
+        if (best >= 0)
+            return rangeOf(index, best, best + quote.length);
+        return a && b ? heldRange(index, a, b, quote) : null;
+    }
+
+    // Text as compared with an old quote: nothing but its visible
+    // characters.
+    const squash = s => String(s ?? "").replace(DROP, "").replace(/\s+/g, "");
+
+    // The text from DOM point `a` to `b`, as a quote's range is (its
+    // visible text, without the spaces at its ends), if it is `quote` but
+    // for whitespace.
+    function heldRange(index, a, b, quote) {
+        const range = document.createRange();
+        try {
+            range.setStart(a[0], a[1]);
+            range.setEnd(b[0], b[1]);
+        } catch (e) {
+            return null;
+        }
+        if (range.collapsed || squash(range.toString()) !== squash(quote))
+            return null;
+        let s = indexAt(index, a[0], a[1]);
+        let e = indexAt(index, b[0], b[1]);
+        while (s < e && index.text[s] === " ")
+            s++;
+        while (e > s && index.text[e - 1] === " ")
+            e--;
+        return s >= 0 && e > s ? rangeOf(index, s, e) : null;
     }
 
     // --- Drawing ---------------------------------------------------------
