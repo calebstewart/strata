@@ -44,9 +44,10 @@ code review; answer those in the conversation.
 
 - Write one self-contained HTML file under `.strata/design/` in the working \
 directory, e.g. `.strata/design/settings.html`. Give the page an explicit \
-background colour. Put local assets (images and the like) beside it and \
-refer to them by relative paths. Remote loads are blocked unless the user \
-allows them for the design, so inline your styles, scripts and fonts.
+background colour. The page can load no local file, not even one beside \
+it, and remote loads are blocked unless the user allows them for the \
+design: put your styles, scripts and fonts inline, and images as `data:` \
+URLs or inline SVG.
 - Open it with the `{OPEN}` tool (`path` relative to the working \
 directory). Close it with `{CLOSE}` when it is no longer needed. Use these \
 tools, not lavish-axi or a browser, to show designs.

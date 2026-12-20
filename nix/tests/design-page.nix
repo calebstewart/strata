@@ -1,0 +1,74 @@
+# A design's browser (shell/design/DesignPage.qml) under qmltestrunner,
+# offscreen, with the viewer's QtWebEngine: no window opens and no
+# Quickshell runs. It checks that a design reads no local file (outside
+# the worktree or beside it), that nothing it stored survives Allow, and
+# that two designs share no storage or channel (nix/tests/design-page.qml).
+#
+# HOME and the XDG directories are an empty directory of their own, and
+# after several designs came and went (one allowed, so its profile was
+# replaced) nothing may be in it: off-the-record profiles keep nothing on
+# disk, so designs never add to it. Allowed there, and listed with the
+# rest: qmltestrunner's QML disk cache and fontconfig's cache, one per
+# font directory, which any Qt program writes once and which no design
+# adds to.
+{
+  pkgs,
+  design,
+}:
+pkgs.runCommand "strata-design-page-test"
+  {
+    nativeBuildInputs = [
+      pkgs.qt6.qtbase
+      pkgs.qt6.qtdeclarative
+    ];
+    QT_QPA_PLATFORM = "offscreen";
+    LANG = "C.UTF-8";
+    # The build sandbox has no user namespaces for Chromium's own sandbox.
+    QTWEBENGINE_DISABLE_SANDBOX = "1";
+    QTWEBENGINE_CHROMIUM_FLAGS = "--disable-gpu";
+    FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.inter ]; };
+  }
+  ''
+    # Empty, and it must stay so (see the end).
+    home=$TMPDIR/home
+    mkdir "$home"
+    export HOME=$home XDG_CACHE_HOME=$home/cache XDG_DATA_HOME=$home/data \
+      XDG_CONFIG_HOME=$home/config XDG_RUNTIME_DIR=$TMPDIR/run
+    mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+    export QML_IMPORT_PATH=${
+      pkgs.lib.makeSearchPath pkgs.qt6.qtbase.qtQmlPrefix [
+        pkgs.qt6.qtdeclarative
+        pkgs.qt6.qtwebengine
+        pkgs.qt6.qtwebchannel
+      ]
+    }
+    export QT_PLUGIN_PATH=${
+      pkgs.lib.makeSearchPath pkgs.qt6.qtbase.qtPluginPrefix [
+        pkgs.qt6.qtbase
+        pkgs.qt6.qtwebengine
+      ]
+    }
+
+    # <root>/secret.txt, outside the worktree <root>/wt.
+    root=$TMPDIR/root
+    dir=$root/wt/.strata/design
+    mkdir -p "$dir" t/design t/tests
+    echo top-secret > "$root/secret.txt"
+    cp ${./design-page}/* "$dir/"
+
+    cp ${design}/share/strata/design/DesignPage.qml t/design/
+    sed "s|@DESIGN_DIR@|$dir|" ${./design-page.qml} > t/tests/tst_design_page.qml
+    qmltestrunner -input t/tests
+
+    echo "written under HOME and the XDG directories:"
+    (cd "$home" && find . -mindepth 1 | sort)
+    written=$(cd "$home" && find . -mindepth 1 -type f \
+      ! -path "./cache/qmltestrunner/qmlcache/*" \
+      ! -path "./cache/fontconfig/*" | sort)
+    if [ -n "$written" ]; then
+      echo "designs wrote to disk:"
+      echo "$written"
+      exit 1
+    fi
+    touch $out
+  ''

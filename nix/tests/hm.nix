@@ -360,7 +360,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   viewer=$(${pkgs.lib.getExe pkgs.jq} -r '.design.viewer[0]' "$core")
   design=$(grep -o '/nix/store/[^ "]*/share/strata/design' "$viewer" | head -n1)
   test -n "$design" || { echo "the design viewer runs no design config"; cat "$viewer"; exit 1; }
-  for file in shell.qml DesignWindow.qml DesignView.qml StrataState.qml Theme.qml DesignConfig.qml; do
+  for file in shell.qml DesignWindow.qml DesignView.qml DesignPage.qml StrataState.qml Theme.qml DesignConfig.qml; do
     test -e "$design/$file" || { echo "design config lacks $file"; exit 1; }
   done
   grep -q '^//@ pragma AppId strata-design$' "$design/shell.qml" \

@@ -132,6 +132,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # A design's browser reads no local file and keeps nothing
+          # across Allow or between designs, offscreen.
+          design-page = import ./nix/tests/design-page.nix {
+            inherit pkgs;
+            design = (mkPackages pkgs).strata-design;
+          };
+
           # Every QML file takes its sizes, fonts, radii and durations from
           # the generated Theme (nix/theme.nix), so none may spell one out.
           # The second pattern catches a bare pixel literal (above 1, so

@@ -1,27 +1,22 @@
-// The design's page: a WebEngineView on the design's file, which is
-// agent-written, untrusted content.
+// The design's page, agent-written and untrusted: the checks before every
+// load, and the line shown instead of the page when something is wrong.
+// The browser itself, and what the page may do, is DesignPage.
 //
 // - Loading. Before every load the file and the worktree are resolved again
 //   (DesignConfig.realpath), and only a file that still resolves to an
 //   .html file inside the worktree is loaded, by its resolved path.
 //   strata-core checked the path when the design was opened, but the agent
-//   may since have swapped the file for a symlink out of the worktree.
+//   may since have swapped the file for a symlink out of the worktree. (One
+//   swapped in between the check and the load is shown, but the page still
+//   reads no other file: DesignPage.)
 // - Reloading. When the file changes on disk, when strata-core bumps `rev`
-//   and when remote loads are allowed, keeping the scroll position. Never
-//   moves focus.
-// - Confinement. The page cannot navigate away from the design, frames
-//   load files only from inside the worktree, it opens no windows and gets
-//   no permissions. Remote loads are off until `design.remote.allow`; then
-//   they are on and the page loses access to other local files.
+//   and when remote loads are allowed (in a new view and profile), keeping
+//   the scroll position. Never moves focus.
 // - A renderer that dies shows a line with Reload, never a blank page.
 //
-// The annotator and the note cards (#129) go here: an ApplicationWorld
-// user script with a WebChannel bound to that world only
-// (`webChannelWorld`), so the page's own scripts never see `qt`. `exploring`
-// is the header's Annotate | Explore: in Annotate the annotator takes the
-// clicks, in Explore they reach the page.
+// `exploring` is the header's Annotate | Explore (#129): in Annotate the
+// annotator takes the clicks, in Explore they reach the page.
 import QtQuick
-import QtWebEngine
 import Quickshell.Io
 
 Item {
@@ -37,18 +32,10 @@ Item {
     readonly property int rev: design?.rev ?? 0
     readonly property bool remote: design?.remote ?? false
 
-    // The resolved file, which the view shows ("" when refused), and the
-    // resolved worktree. Compared with the local path of a URL (localPath),
-    // never with its spelling, which Chromium may escape differently.
-    property string pagePath: ""
-    property string treePath: ""
     // Why the design is not shown, or why its renderer stopped ("" when all
     // is well). Either covers the view with a line and Reload.
     property string problem: ""
     property string crash: ""
-    // The scroll position to restore once the reloaded page is in.
-    property point keepScroll: Qt.point(0, 0)
-    property bool restoreScroll: false
     // Another check was asked for while one ran.
     property bool recheck: false
 
@@ -57,30 +44,6 @@ Item {
     onRevChanged: settle.restart()
     onRemoteChanged: settle.restart()
     Component.onCompleted: reload()
-
-    function fileUrl(path) {
-        return "file://" + path.split("/").map(encodeURIComponent).join("/");
-    }
-
-    // The file a file: URL names, decoded, without its query or fragment;
-    // null for any other URL, or one whose path still has a `.` or `..`
-    // segment once decoded.
-    function localPath(url) {
-        if (!url.startsWith("file://"))
-            return null;
-        let path = url.slice("file://".length);
-        const end = path.search(/[?#]/);
-        if (end >= 0)
-            path = path.slice(0, end);
-        try {
-            path = decodeURIComponent(path);
-        } catch (e) {
-            return null;
-        }
-        if (!path.startsWith("/") || /\/\.\.?(\/|$)/.test(path))
-            return null;
-        return path;
-    }
 
     // Checks the file again, then loads or reloads it.
     function reload() {
@@ -104,40 +67,13 @@ Item {
         if (lines.length !== 2 || tree === "" || !path.startsWith(tree === "/" ? "/" : tree + "/") || !path.toLowerCase().endsWith(".html")) {
             problem = "Cannot show " + (design?.path ?? "the design") + ": it is not an .html file inside the worktree (any more).";
             console.warn("strata-design:", agentId, "refused", file, "resolved as", JSON.stringify(lines));
-            restoreScroll = false;
-            pagePath = "";
-            view.url = "about:blank";
+            page.clear();
             return;
         }
         problem = "";
         crash = "";
-        treePath = tree;
-        const url = fileUrl(path);
-        if (path === pagePath && localPath(view.url.toString()) === path) {
-            keepScroll = view.scrollPosition;
-            restoreScroll = true;
-            console.info("strata-design:", agentId, "reloading", url);
-            view.triggerWebAction(WebEngineView.ReloadAndBypassCache);
-        } else {
-            restoreScroll = false;
-            pagePath = path;
-            console.info("strata-design:", agentId, "loading", url);
-            view.url = url;
-        }
-    }
-
-    // What the page may load in a frame. The main frame stays on the
-    // design; its own anchors are fine.
-    function allowed(url, mainFrame) {
-        if (url === "about:blank")
-            return true;
-        if (mainFrame)
-            return pagePath !== "" && localPath(url) === pagePath;
-        if (url.startsWith("file:"))
-            return treePath !== "" && (localPath(url) ?? "").startsWith(treePath === "/" ? "/" : treePath + "/");
-        // about:srcdoc, data: and blob: frames; remote frames are the
-        // settings' to allow or block.
-        return true;
+        console.info("strata-design:", agentId, "showing", path, remote ? "(remote loads allowed)" : "");
+        page.show(path);
     }
 
     // A write is often several events (truncate, write, rename), and the
@@ -174,45 +110,15 @@ Item {
         onFileChanged: settle.restart()
     }
 
-    WebEngineView {
-        id: view
+    DesignPage {
+        id: page
 
         anchors.fill: parent
         backgroundColor: Theme.background
+        remote: root.remote
 
-        settings.localContentCanAccessRemoteUrls: root.remote
-        settings.localContentCanAccessFileUrls: !root.remote
-        settings.javascriptCanOpenWindows: false
-        settings.focusOnNavigationEnabled: false
-        settings.errorPageEnabled: false
-
-        onNavigationRequested: request => {
-            if (!root.allowed(request.url.toString(), request.isMainFrame))
-                request.reject();
-        }
-
-        // Camera, microphone, location, notifications, clipboard, ...: none.
-        onPermissionRequested: permission => permission.deny()
-
-        // New windows (target=_blank, window.open) are never accepted, so
-        // none opens; downloads likewise.
-
-        onLoadingChanged: info => {
-            if (root.pagePath === "" || root.localPath(info.url.toString()) !== root.pagePath)
-                return;
-            if (info.status === WebEngineView.LoadSucceededStatus) {
-                if (root.restoreScroll)
-                    view.runJavaScript("window.scrollTo(" + Number(root.keepScroll.x) + ", " + Number(root.keepScroll.y) + ")", WebEngineScript.ApplicationWorld);
-                root.restoreScroll = false;
-            } else if (info.status === WebEngineView.LoadFailedStatus) {
-                root.problem = "Cannot load " + (root.design?.path ?? "the design") + ": " + info.errorString;
-            }
-        }
-
-        onRenderProcessTerminated: (status, exitCode) => {
-            if (status === WebEngineView.NormalTerminationStatus)
-                return;
-            const how = status === WebEngineView.CrashedTerminationStatus ? "crashed" : status === WebEngineView.KilledTerminationStatus ? "was killed" : "stopped (exit code " + exitCode + ")";
+        onLoadFailed: error => root.problem = "Cannot load " + (root.design?.path ?? "the design") + ": " + error
+        onRendererStopped: how => {
             root.crash = "The page's renderer " + how + ".";
             console.warn("strata-design:", root.agentId, root.crash);
         }
