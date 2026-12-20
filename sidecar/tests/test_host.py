@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from strata_sidecar import store_path
 from strata_sidecar.core import INVALID_PARAMS, METHOD_NOT_FOUND, NOT_FOUND
 from strata_sidecar.host import Host
 from strata_sidecar.main import run
@@ -196,6 +197,42 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.core.next())[0], "agent.host.attach")
         del self.core.errors["agent.host.attach"]
         self.assertEqual((await self.core.next())[0], "agent.host.attach")
+
+    async def test_the_attach_says_which_build_this_is(self) -> None:
+        await self.reattach(Host(self.backend, build="/nix/store/abc-strata-sidecar-0.1.0"))
+        self.assertEqual(
+            await self.core.next(),
+            ("agent.host.attach", {"sessions": [], "build": "/nix/store/abc-strata-sidecar-0.1.0"}),
+        )
+
+    async def test_an_older_core_is_attached_without_the_build(self) -> None:
+        self.core.errors_once["agent.host.attach"] = {
+            "code": INVALID_PARAMS,
+            "message": "unknown field `build`, expected `sessions`",
+        }
+        await self.reattach(Host(self.backend, build="/nix/store/abc-strata-sidecar-0.1.0"))
+        self.assertIn("build", (await self.core.next())[1])
+        self.assertEqual(await self.core.next(), ("agent.host.attach", {"sessions": []}))
+        # Attached: it answers strata-core.
+        self.assertEqual((await self.spawn())["result"], {})
+
+    async def reattach(self, host: Host) -> None:
+        """Runs `host` instead of the one set up."""
+        self.stop.set()
+        await asyncio.wait_for(self.runner, 5)
+        await self.core.stop()
+        self.host = host
+        self.stop = asyncio.Event()
+        await self.core.start()
+        self.runner = asyncio.create_task(run(self.host, self.path, self.stop))
+
+    def test_the_build_is_the_store_path(self) -> None:
+        self.assertEqual(
+            store_path(Path("/nix/store/abc-strata-sidecar-0.1.0/lib/python3.13/site-packages/strata_sidecar/__init__.py")),
+            "/nix/store/abc-strata-sidecar-0.1.0",
+        )
+        self.assertIsNone(store_path(Path("/home/me/src/strata/sidecar/strata_sidecar/__init__.py")))
+        self.assertIsNone(store_path(Path("/nix/store")))
 
     # ---- Permission requests and questions ----
 

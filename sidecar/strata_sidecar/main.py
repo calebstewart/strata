@@ -12,7 +12,7 @@ import signal
 import sys
 from pathlib import Path
 
-from . import __version__
+from . import __version__, build
 from .backend import Backend
 from .core import Connection, ConnectionClosed, RpcError, socket_path
 from .host import Host
@@ -56,7 +56,9 @@ async def run(host: Host, path: Path, stop: asyncio.Event) -> None:
 
 
 async def amain(backend: Backend, path: Path) -> None:
-    host = Host(backend)
+    this_build = build()
+    log.info("build %s", this_build or "unknown (not run from the Nix store)")
+    host = Host(backend, build=this_build)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):

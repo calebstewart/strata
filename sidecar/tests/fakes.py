@@ -129,6 +129,8 @@ class FakeCore:
         self.path = path
         self.received: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
         self.errors: dict[str, dict[str, Any]] = {}
+        # The same, for the next call of the method only.
+        self.errors_once: dict[str, dict[str, Any]] = {}
         # What to answer a method with, instead of `{}`.
         self.results: dict[str, Any] = {}
         self._server: asyncio.AbstractServer | None = None
@@ -175,7 +177,9 @@ class FakeCore:
                 continue
             method, params = message["method"], message.get("params", {})
             await self.received.put((method, params))
-            if method in self.errors:
+            if method in self.errors_once:
+                reply = {"error": self.errors_once.pop(method)}
+            elif method in self.errors:
                 reply = {"error": self.errors[method]}
             else:
                 reply = {"result": self.results.get(method, {})}

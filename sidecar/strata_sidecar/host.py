@@ -7,6 +7,10 @@ sessions are open, whether a turn is running, and the last turn's result.
 That is how a restart of strata-core loses nothing: the next attach brings
 it up to date.
 
+Each attach also says which build this host is (`build`, the package's
+store path), so strata-core can tell that a home-manager switch left it on an
+older one and restart it once no agent is busy.
+
 A session starts with the model and permission mode strata-core gives it
 (`agent.host.spawn`), and strata-core switches them while it runs
 (`agent.host.model`, `agent.host.mode`). What a session runs with, it says
@@ -91,8 +95,10 @@ def _mode(params: dict[str, Any], name: str, optional: bool = False) -> str | No
 
 
 class Host:
-    def __init__(self, backend: Backend):
+    def __init__(self, backend: Backend, build: str | None = None):
         self._backend = backend
+        # What `agent.host.attach` reports as this host's build.
+        self._build = build
         self.sessions: dict[str, Hosted] = {}
         self._core: Connection | None = None
         # Reports go out one at a time, each answered before the next, so
@@ -136,7 +142,18 @@ class Host:
                 }
                 for h in self.sessions.values()
             ]
-            await core.call("agent.host.attach", {"sessions": sessions})
+            params: dict[str, Any] = {"sessions": sessions}
+            if self._build is not None:
+                params["build"] = self._build
+            try:
+                await core.call("agent.host.attach", params)
+            except RpcError as err:
+                # A strata-core older than the build handshake (a rollback)
+                # refuses the field; it has nothing to compare it with.
+                if "build" not in params or err.code != INVALID_PARAMS or "build" not in err.message:
+                    raise
+                del params["build"]
+                await core.call("agent.host.attach", params)
             self._core = core
 
     def detach(self) -> None:
