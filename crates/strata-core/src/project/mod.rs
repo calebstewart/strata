@@ -86,6 +86,9 @@ struct Inner {
     launches: Vec<PendingLaunch>,
     /// Terminal row id -> when its window closed.
     removals: HashMap<i64, Instant>,
+    /// `windows` has been listed since Hyprland (re)connected: a window not
+    /// in it is one that just mapped.
+    listed: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -175,6 +178,7 @@ impl ProjectService {
                     Some(Signal::Disconnected) => {
                         let mut inner = self.inner.lock().await;
                         inner.connected = false;
+                        inner.listed = false;
                         // The compositor is going away (or crashed): keep the
                         // rows of terminals that just closed.
                         inner.removals.clear();
@@ -391,7 +395,11 @@ impl ProjectService {
                 (None, None) => {}
             }
         }
+        if inner.listed {
+            moves.extend(self.place_design_windows(&inner.windows, &windows, &projects));
+        }
         inner.windows = windows;
+        inner.listed = true;
 
         // New terminals, then the live state of every live terminal.
         {
@@ -456,6 +464,53 @@ impl ProjectService {
             .map(|p| p.id);
         self.publish(inner);
         Ok(())
+    }
+
+    /// Design viewer windows that just mapped (in `windows`, not in
+    /// `before`), moved to their agent's project: its workspace, or where
+    /// its hidden windows wait while it is closed. A viewer window maps with
+    /// the title `strata-design:<agent>` (`agents::design`); the agent's
+    /// project comes from the `designs` part. Moved silently, once: the
+    /// user may move it elsewhere afterwards, and focus never follows.
+    fn place_design_windows(
+        &self,
+        before: &BTreeMap<String, hypr::Client>,
+        windows: &BTreeMap<String, hypr::Client>,
+        projects: &[ProjectRow],
+    ) -> Vec<Dispatch> {
+        let prefix = crate::agents::design::VIEWER_TITLE_PREFIX;
+        let new: Vec<(&String, &hypr::Client, &str)> = windows
+            .iter()
+            .filter(|(address, _)| !before.contains_key(*address))
+            .filter_map(|(address, client)| {
+                let title = if client.initial_title.is_empty() {
+                    &client.title
+                } else {
+                    &client.initial_title
+                };
+                Some((address, client, title.strip_prefix(prefix)?))
+            })
+            .collect();
+        if new.is_empty() {
+            return Vec::new();
+        }
+        let snapshot = self.hub.snapshot();
+        let designs = snapshot.parts.get("designs");
+        new.into_iter()
+            .filter_map(|(address, client, agent)| {
+                let project = designs?.get(agent)?.get("project")?.as_i64()?;
+                let project = projects.iter().find(|p| p.id == project)?;
+                let target = if project.is_open {
+                    project.workspace.clone()
+                } else {
+                    project.park_workspace()
+                };
+                (client.workspace.key() != target).then(|| Dispatch::MoveWindowSilent {
+                    address: address.clone(),
+                    workspace: target,
+                })
+            })
+            .collect()
     }
 
     /// Reads cwd, foreground program and column order of every live

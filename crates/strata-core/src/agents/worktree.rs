@@ -311,6 +311,49 @@ pub fn create(
     Ok((path, candidate))
 }
 
+/// The line that keeps design files (`.strata/design/`, [`super::design`])
+/// out of `git status`, diff review and commits.
+pub const STRATA_EXCLUDE: &str = ".strata/";
+
+/// Adds [`STRATA_EXCLUDE`] to the exclude file git reads for the worktree
+/// at `path` (`git rev-parse --git-path info/exclude`: for a linked
+/// worktree, the repository's own `.git/info/exclude`, which every worktree
+/// of it shares), unless a line already says so. Returns whether it wrote.
+pub fn exclude_strata(program: &str, path: &Path) -> Result<bool, String> {
+    let file = git(program, path, &["rev-parse", "--git-path", "info/exclude"])?;
+    let file = path.join(file);
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("cannot read {}: {e}", file.display())),
+    };
+    let listed = text
+        .lines()
+        .map(str::trim)
+        .any(|l| l == STRATA_EXCLUDE || l == format!("/{STRATA_EXCLUDE}") || l == ".strata");
+    if listed {
+        return Ok(false);
+    }
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    let mut add = String::new();
+    if !text.is_empty() && !text.ends_with('\n') {
+        add.push('\n');
+    }
+    add.push_str(STRATA_EXCLUDE);
+    add.push('\n');
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+        .and_then(|mut f| f.write_all(add.as_bytes()))
+        .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    Ok(true)
+}
+
 /// Removes a worktree, whatever is in it, and its branch. One already gone
 /// (removed by hand) is not an error.
 pub fn remove(program: &str, w: &Worktree) -> Result<(), RpcError> {

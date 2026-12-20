@@ -667,3 +667,63 @@ async fn a_command_terminal_opens_on_its_project_workspace() {
     service.open_terminal(None, &root, &command).await.unwrap();
     assert_eq!(f.spawner.take().len(), 1);
 }
+
+#[tokio::test]
+async fn a_design_window_is_moved_to_its_agents_project_once() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let project = service.open_path(&f.repo_path()).await.unwrap().project;
+    f.spawner.take();
+    let agent = "claude-code:s1";
+    f.hub.set(
+        "designs",
+        json!({ agent: {"agent": agent, "project": project.id, "path": "a.html"} }),
+    );
+    let viewer = |address: &str, title: &str| {
+        f.hypr.state.lock().unwrap().clients.push(json!({
+            "address": address, "mapped": true, "class": "org.quickshell", "pid": 77,
+            "title": "Settings", "initialTitle": title, "at": [0, 0],
+            "workspace": {"address": "1", "id": 1, "name": "1"},
+        }));
+    };
+
+    // One open before strata-core (restarting) saw the window list stays
+    // where it is.
+    viewer("0xd0", &format!("strata-design:{agent}"));
+    let service = f.service();
+    service.refresh_logged().await;
+    assert_eq!(f.hypr.workspace_of("0xd0").as_deref(), Some("1"));
+
+    // One that maps later goes to the project's workspace, without focus;
+    // a window with another title, or for an agent with no design, stays.
+    let dispatches = f.hypr.dispatches().len();
+    viewer("0xd1", &format!("strata-design:{agent}"));
+    viewer("0xd2", "strata-design:claude-code:other");
+    viewer("0xd3", "Settings");
+    service.refresh_logged().await;
+    assert_eq!(
+        f.hypr.workspace_of("0xd1").as_deref(),
+        Some(project.workspace.as_str())
+    );
+    for stays in ["0xd2", "0xd3"] {
+        assert_eq!(f.hypr.workspace_of(stays).as_deref(), Some("1"), "{stays}");
+    }
+    let sent = &f.hypr.dispatches()[dispatches..];
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains("follow = false"));
+
+    // Moved by the user afterwards, it stays where they put it.
+    f.hypr.state.lock().unwrap().clients[1]["workspace"] =
+        json!({"address": "1", "id": 1, "name": "1"});
+    service.refresh_logged().await;
+    assert_eq!(f.hypr.workspace_of("0xd1").as_deref(), Some("1"));
+
+    // A project that is closed gets it with its other hidden windows.
+    service.close(Some(&project.id.to_string())).await.unwrap();
+    viewer("0xd4", &format!("strata-design:{agent}"));
+    service.refresh_logged().await;
+    assert_eq!(
+        f.hypr.workspace_of("0xd4"),
+        Some(format!("special:strata-hidden-{}", project.workspace))
+    );
+}

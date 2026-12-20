@@ -3992,3 +3992,530 @@ async fn a_session_that_ends_as_it_starts_fails_the_spawn_with_its_error() {
         err.message
     );
 }
+
+// ---- Design mode ----
+
+/// A hosted agent, done with its first turn, with a design file written in
+/// its worktree: `(agent id, session, worktree, repo dir)`.
+async fn agent_with_design(
+    f: &Fixture,
+    service: &AgentService,
+) -> (String, String, PathBuf, tempfile::TempDir) {
+    let (dir, repo) = scratch_repo();
+    let spawned = service
+        .spawn(repo, Some("draw".into()), None)
+        .await
+        .unwrap();
+    service
+        .host_message(&spawned.session, &sdk_turn()[6], now_ms())
+        .unwrap();
+    let tree = PathBuf::from(&spawned.worktree);
+    std::fs::create_dir_all(tree.join(".strata/design")).unwrap();
+    std::fs::write(tree.join(".strata/design/settings.html"), "<p>hi</p>").unwrap();
+    let _ = f;
+    (spawned.agent, spawned.session, tree, dir)
+}
+
+fn designs_part(f: &Fixture) -> Value {
+    f.hub.snapshot().parts["designs"].clone()
+}
+
+fn element_note(text: &str) -> design::Body {
+    serde_json::from_value(json!({
+        "kind": "element", "note": text, "selector": "#notif button", "tag": "button",
+        "excerpt": "Save", "box": [1, 2, 3, 4]
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_design_and_its_notes_go_to_the_agent_with_the_next_prompt() {
+    let f = Fixture::new();
+    let service = f.service();
+    assert_eq!(
+        designs_part(&f),
+        json!({}),
+        "the part exists from the start"
+    );
+    let (host, _, _) = attach(&service, vec![]);
+    let (id, _session, tree, _dir) = agent_with_design(&f, &service).await;
+    host.calls();
+
+    let info = service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    assert_eq!(info.rev, 1);
+    let part = designs_part(&f);
+    let d = &part[&id];
+    assert_eq!(d["path"], ".strata/design/settings.html");
+    assert_eq!(
+        d["file"],
+        tree.join(".strata/design/settings.html").to_str().unwrap()
+    );
+    assert_eq!(d["worktree"], tree.to_str().unwrap());
+    assert_eq!(d["remote"], false);
+    assert_eq!(d["notes"], json!([]));
+
+    // Opening it again is a new revision of the same design.
+    let again = service
+        .open_design(
+            &id,
+            tree.join(".strata/design/settings.html").to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(again.rev, 2);
+    assert_eq!(again.opened_at, info.opened_at);
+
+    // Notes come and go; only the unsent ones are in the part.
+    let first = service
+        .add_note(&id, element_note("Make it secondary"))
+        .unwrap();
+    let second = service.add_note(&id, element_note("Drop this")).unwrap();
+    service.remove_note(&id, second.id).unwrap();
+    assert_eq!(
+        service.remove_note(&id, second.id).unwrap_err().code,
+        codes::NOT_FOUND
+    );
+    let notes = designs_part(&f)[&id]["notes"].clone();
+    assert_eq!(notes.as_array().unwrap().len(), 1);
+    assert_eq!(notes[0]["id"], first.id);
+    assert_eq!(notes[0]["kind"], "element");
+    assert_eq!(notes[0]["box"], json!([1.0, 2.0, 3.0, 4.0]));
+    assert_eq!(notes[0]["sentAt"], Value::Null);
+    service.allow_remote(&id).unwrap();
+    assert_eq!(designs_part(&f)[&id]["remote"], true);
+
+    // They survive a restart.
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    assert_eq!(designs_part(&f)[&id]["notes"][0]["id"], first.id);
+    assert_eq!(designs_part(&f)[&id]["rev"], 2);
+    assert_eq!(designs_part(&f)[&id]["remote"], true);
+
+    // The next prompt carries them, after the text, and marks them sent.
+    service.prompt(&id, "Tidy it up".into()).await.unwrap();
+    let calls = host.calls();
+    let prompt = calls[0].1["prompt"].as_str().unwrap();
+    assert!(
+        prompt.starts_with(
+            "Tidy it up\n\n<design-notes file=\".strata/design/settings.html\" rev=\"2\">\n1. element  button  \"#notif button\"\n"
+        ),
+        "{prompt}"
+    );
+    assert!(
+        prompt.ends_with("   note: Make it secondary\n</design-notes>"),
+        "{prompt}"
+    );
+    assert_eq!(designs_part(&f)[&id]["notes"], json!([]));
+    let sent = f.service();
+    let stored = sent.lock().designs[&id].notes.clone();
+    assert_eq!(stored.len(), 1);
+    assert!(stored[0].sent_at.is_some());
+
+    // Without notes, a prompt is the text alone; an empty one is refused.
+    service.prompt(&id, "More".into()).await.unwrap();
+    assert_eq!(host.calls()[0].1["prompt"], "More");
+    assert_eq!(
+        service.prompt(&id, " ".into()).await.unwrap_err().code,
+        codes::INVALID_PARAMS
+    );
+
+    // With notes, the text may be empty: the block is the prompt.
+    service.add_note(&id, element_note("Again")).unwrap();
+    service.prompt(&id, "  ".into()).await.unwrap();
+    let calls = host.calls();
+    let prompt = calls[0].1["prompt"].as_str().unwrap();
+    assert!(prompt.starts_with("<design-notes "), "{prompt}");
+    assert_eq!(
+        state_of(&service, &id).1.as_deref(),
+        Some("Design notes (1)")
+    );
+
+    // A prompt the host refuses leaves the notes unsent.
+    service.add_note(&id, element_note("Later")).unwrap();
+    *host.fail.lock().unwrap() = Some(RpcError::internal("no"));
+    service.prompt(&id, "x".into()).await.unwrap_err();
+    assert_eq!(designs_part(&f)[&id]["notes"][0]["note"], "Later");
+    *host.fail.lock().unwrap() = None;
+
+    // Clearing drops them; closing drops the design.
+    service.clear_notes(&id).unwrap();
+    assert_eq!(designs_part(&f)[&id]["notes"], json!([]));
+    service.close_design(&id).unwrap();
+    service.close_design(&id).unwrap();
+    assert_eq!(designs_part(&f), json!({}));
+    assert_eq!(
+        service.add_note(&id, element_note("x")).unwrap_err().code,
+        codes::NOT_FOUND
+    );
+    assert!(f.service().lock().designs.is_empty());
+}
+
+#[tokio::test]
+async fn opening_another_file_replaces_the_design_and_bad_paths_are_refused() {
+    let f = Fixture::new();
+    let service = f.service();
+    attach(&service, vec![]);
+    let (id, _, tree, dir) = agent_with_design(&f, &service).await;
+    std::fs::write(tree.join(".strata/design/other.html"), "<p>").unwrap();
+    std::fs::write(dir.path().join("outside.html"), "<p>").unwrap();
+    std::os::unix::fs::symlink(dir.path().join("outside.html"), tree.join("link.html")).unwrap();
+
+    service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    service.add_note(&id, element_note("n")).unwrap();
+    for bad in [
+        "../outside.html",
+        "link.html",
+        "README",
+        ".strata/design",
+        dir.path().join("outside.html").to_str().unwrap(),
+    ] {
+        let err = service.open_design(&id, bad).await.unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS, "{bad}");
+    }
+    // Nothing changed.
+    assert_eq!(designs_part(&f)[&id]["rev"], 1);
+    assert_eq!(designs_part(&f)[&id]["notes"].as_array().unwrap().len(), 1);
+
+    let other = service
+        .open_design(&id, ".strata/design/other.html")
+        .await
+        .unwrap();
+    assert_eq!((other.rev, other.notes.len()), (1, 0));
+    assert_eq!(designs_part(&f)[&id]["path"], ".strata/design/other.html");
+
+    // Only hosted agents with a worktree have designs.
+    service
+        .ingest("claude-code", &hook("UserPromptSubmit", json!({})), None, 1)
+        .unwrap();
+    let err = service
+        .open_design("claude-code:s1", "a.html")
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    let err = service.open_design("nobody", "a.html").await.unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn at_most_fifty_notes_wait_unsent() {
+    let f = Fixture::new();
+    let service = f.service();
+    attach(&service, vec![]);
+    let (id, _, _, _dir) = agent_with_design(&f, &service).await;
+    service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    for i in 0..design::MAX_UNSENT {
+        service
+            .add_note(&id, element_note(&format!("n{i}")))
+            .unwrap();
+    }
+    let err = service.add_note(&id, element_note("one more")).unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    let long = "x".repeat(design::MAX_NOTE_CHARS + 1);
+    service.clear_notes(&id).unwrap();
+    let err = service.add_note(&id, element_note(&long)).unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    // Once sent, they leave room for more.
+    for i in 0..design::MAX_UNSENT {
+        service
+            .add_note(&id, element_note(&format!("n{i}")))
+            .unwrap();
+    }
+    service.prompt(&id, "go".into()).await.unwrap();
+    service.add_note(&id, element_note("one more")).unwrap();
+}
+
+#[tokio::test]
+async fn a_design_stays_through_a_stop_and_goes_with_its_agent() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    let opened = terminals(&service);
+    let open = |service: Arc<AgentService>, id: String| async move {
+        service
+            .open_design(&id, ".strata/design/settings.html")
+            .await
+            .unwrap();
+        service.add_note(&id, element_note("n")).unwrap();
+    };
+
+    // Stopped: the design and its notes stay for the next prompt.
+    let (id, _, _, _a) = agent_with_design(&f, &service).await;
+    open(service.clone(), id.clone()).await;
+    service.stop(&id).await.unwrap();
+    assert_eq!(designs_part(&f)[&id]["notes"].as_array().unwrap().len(), 1);
+    host.calls();
+    service.prompt(&id, "resume".into()).await.unwrap();
+    let calls = host.calls();
+    assert_eq!(calls[0].0, "agent.host.spawn");
+    assert!(calls[0].1["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("<design-notes"));
+
+    // Forgotten: it closes.
+    open(service.clone(), id.clone()).await;
+    service.forget_agent(&id).await.unwrap();
+    assert_eq!(designs_part(&f), json!({}));
+
+    // Discarded: it closes.
+    let (id, _, _, _b) = agent_with_design(&f, &service).await;
+    open(service.clone(), id.clone()).await;
+    service.discard(&id).await.unwrap();
+    assert_eq!(designs_part(&f), json!({}));
+
+    // Handed off: it closes, unless the hand-off is undone.
+    let (id, _, _, _c) = agent_with_design(&f, &service).await;
+    open(service.clone(), id.clone()).await;
+    *opened.fail.lock().unwrap() = Some(RpcError::internal("no Hyprland"));
+    service.hand_off(&id).await.unwrap_err();
+    assert!(designs_part(&f).get(&id).is_some());
+    *opened.fail.lock().unwrap() = None;
+    service.hand_off(&id).await.unwrap();
+    assert_eq!(designs_part(&f), json!({}));
+    assert!(f.service().lock().designs.is_empty());
+}
+
+#[tokio::test]
+async fn the_agent_opens_and_closes_its_design_through_the_host() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    attach(&service, vec![]);
+    let (id, session, _, _dir) = agent_with_design(&f, &service).await;
+
+    let reply = registry
+        .call(
+            "agent.host.design",
+            json!({"session": session, "action": "open", "path": ".strata/design/settings.html"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply["agent"], id);
+    assert_eq!(reply["rev"], 1);
+    for (params, code) in [
+        (
+            json!({"session": session, "action": "open"}),
+            codes::INVALID_PARAMS,
+        ),
+        (
+            json!({"session": session, "action": "open", "path": "../x.html"}),
+            codes::INVALID_PARAMS,
+        ),
+        (
+            json!({"session": session, "action": "zoom"}),
+            codes::INVALID_PARAMS,
+        ),
+        (
+            json!({"session": "nobody", "action": "close"}),
+            codes::NOT_FOUND,
+        ),
+    ] {
+        let err = registry
+            .call("agent.host.design", params.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, code, "{params}");
+    }
+
+    // The clients' methods.
+    let note = registry
+        .call(
+            "design.note.add",
+            json!({"agent": id, "note": {"kind": "text", "note": "Shorter", "quote": "how we reach you",
+                   "prefix": "Choose ", "suffix": "", "start": ["p", 7], "end": ["p", 23]}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(note["kind"], "text");
+    assert_eq!(note["start"], json!(["p", 7]));
+    let err = registry
+        .call(
+            "design.note.add",
+            json!({"agent": id, "note": {"kind": "text", "note": "x", "html": "<b>"}}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    registry
+        .call("design.note.remove", json!({"agent": id, "id": note["id"]}))
+        .await
+        .unwrap();
+    registry
+        .call("design.note.clear", json!({"agent": id}))
+        .await
+        .unwrap();
+    registry
+        .call("design.remote.allow", json!({"agent": id}))
+        .await
+        .unwrap();
+    registry
+        .call(
+            "agent.host.design",
+            json!({"session": session, "action": "close"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(designs_part(&f), json!({}));
+    registry
+        .call(
+            "agent.design.open",
+            json!({"agent": id, "path": ".strata/design/settings.html"}),
+        )
+        .await
+        .unwrap();
+    registry
+        .call("agent.design.close", json!({"agent": id}))
+        .await
+        .unwrap();
+    assert_eq!(designs_part(&f), json!({}));
+
+    // The viewer attaches over a connection that stays open.
+    let err = registry
+        .call("design.viewer.attach", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+}
+
+/// The lines of the exclude file git reads for `tree`.
+fn exclude_lines(tree: &Path) -> Vec<String> {
+    let file = run_git(tree, &["rev-parse", "--git-path", "info/exclude"]);
+    std::fs::read_to_string(tree.join(file))
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+#[tokio::test]
+async fn design_files_are_excluded_from_git_once() {
+    let f = Fixture::new();
+    let service = f.service();
+    attach(&service, vec![]);
+    let (id, _, tree, _dir) = agent_with_design(&f, &service).await;
+    let count = |tree: &Path| {
+        exclude_lines(tree)
+            .iter()
+            .filter(|l| *l == worktree::STRATA_EXCLUDE)
+            .count()
+    };
+    // The spawn wrote it, and the design is not something git sees.
+    assert_eq!(count(&tree), 1);
+    assert_eq!(run_git(&tree, &["status", "--porcelain"]), "");
+
+    // A worktree made before design mode gets it when a design opens;
+    // opening again does not write it twice.
+    let file = tree.join(run_git(&tree, &["rev-parse", "--git-path", "info/exclude"]));
+    std::fs::write(&file, "# mine\n*.log").unwrap();
+    service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    assert_eq!(exclude_lines(&tree), ["# mine", "*.log", ".strata/"]);
+    assert_eq!(run_git(&tree, &["status", "--porcelain"]), "");
+}
+
+/// Records what it was asked to start.
+#[derive(Default)]
+struct Launches(Mutex<Vec<Vec<String>>>);
+
+impl crate::spawn::Spawner for Launches {
+    fn spawn(&self, argv: &[String], _cwd: &Path) -> std::io::Result<i64> {
+        self.0.lock().unwrap().push(argv.to_vec());
+        Ok(4242)
+    }
+}
+
+impl Launches {
+    fn take(&self) -> Vec<Vec<String>> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+fn viewer_launches(service: &AgentService) -> Arc<Launches> {
+    let launches = Arc::new(Launches::default());
+    service.use_viewer(design::ViewerLauncher {
+        command: vec!["strata-design".into(), "--x".into()],
+        terminal: crate::config::TerminalConfig {
+            launcher: vec!["systemd-run".into(), "--user".into(), "--scope".into()],
+            ..Default::default()
+        },
+        spawner: launches.clone(),
+    });
+    launches
+}
+
+#[tokio::test]
+async fn the_viewer_is_started_while_a_design_is_open_and_none_is_attached() {
+    let f = Fixture::new();
+    let service = f.service();
+    attach(&service, vec![]);
+    let (id, _, _, _dir) = agent_with_design(&f, &service).await;
+
+    // Without a viewer command, nothing starts.
+    service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    assert!(!service.ensure_viewer(now_ms()));
+    service.close_design(&id).unwrap();
+
+    let launches = viewer_launches(&service);
+    // Nothing is open: nothing to show.
+    assert!(!service.ensure_viewer(now_ms()));
+    service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    let started = launches.take();
+    assert_eq!(started.len(), 1);
+    let argv = &started[0];
+    assert_eq!(argv[..3], ["systemd-run", "--user", "--scope"]);
+    assert!(
+        argv[3].starts_with("--unit=app-strata-design-viewer-"),
+        "{argv:?}"
+    );
+    assert_eq!(argv[4..], ["--", "strata-design", "--x"]);
+
+    // It is given time to attach before another is started.
+    let now = now_ms();
+    assert!(!service.ensure_viewer(now));
+    assert!(service.ensure_viewer(now + design::VIEWER_WAIT_MS));
+    launches.take();
+
+    // Attached, none is started; when it goes away with a design still
+    // open, another is.
+    let generation = service.viewer_attach().unwrap();
+    assert_eq!(
+        service.viewer_attach().unwrap_err().code,
+        codes::INVALID_PARAMS
+    );
+    let later = now + 10 * design::VIEWER_WAIT_MS;
+    assert!(!service.ensure_viewer(later));
+    service.viewer_detach(generation + 1, later);
+    assert!(launches.take().is_empty(), "a stale detach changes nothing");
+    service.viewer_detach(generation, later);
+    assert_eq!(launches.take().len(), 1);
+
+    // After a restart of strata-core with a design open, a viewer that
+    // still runs gets time to attach again first.
+    let service = f.service();
+    let launches = viewer_launches(&service);
+    assert!(!service.ensure_viewer(now_ms()));
+    assert!(service.ensure_viewer(now_ms() + design::VIEWER_WAIT_MS));
+    assert_eq!(launches.take().len(), 1);
+}

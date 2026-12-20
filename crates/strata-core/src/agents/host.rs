@@ -744,6 +744,10 @@ impl AgentService {
         let (origin, path, branch) = tokio::task::spawn_blocking(move || {
             let origin = worktree::locate(&git, &dir)?;
             let (path, branch) = worktree::create(&git, &origin, &name, exact, &taken)?;
+            // Design files never show in diff review or commits.
+            if let Err(err) = worktree::exclude_strata(&git, &path) {
+                tracing::warn!("cannot exclude .strata/ in {}: {err}", path.display());
+            }
             Ok::<_, RpcError>((origin, path, branch))
         })
         .await
@@ -915,9 +919,20 @@ impl AgentService {
     }
 
     /// Sends a hosted agent a prompt: a follow-up, or the first one after
-    /// its session was stopped (which resumes it).
-    pub async fn prompt(&self, id: &str, prompt: String) -> Result<(), RpcError> {
-        check_prompt(&prompt)?;
+    /// its session was stopped (which resumes it). The unsent notes of its
+    /// open design go with it, as a `<design-notes>` block after the text
+    /// ([`super::design`]), and are marked sent once the host has it; with
+    /// notes, the text may be empty.
+    pub async fn prompt(&self, id: &str, text: String) -> Result<(), RpcError> {
+        let notes = self.design_notes_block(id);
+        if notes.is_none() || !text.trim().is_empty() {
+            check_prompt(&text)?;
+        }
+        let (prompt, sent) = match notes {
+            Some((block, ids)) if text.trim().is_empty() => (block, ids),
+            Some((block, ids)) => (format!("{}\n\n{block}", text.trim_end()), ids),
+            None => (text.clone(), Vec::new()),
+        };
         let conn = self.connection()?;
         let _claim;
         let (session, cwd, loaded, start) = {
@@ -954,7 +969,8 @@ impl AgentService {
                 id: id.to_owned(),
                 kind: ClaimKind::Prompt,
             };
-            let detail = one_line(&prompt, DETAIL_MAX);
+            let detail = one_line(&text, DETAIL_MAX)
+                .or_else(|| Some(format!("Design notes ({})", sent.len())));
             self.apply_locked(
                 &mut inner,
                 id,
@@ -994,7 +1010,10 @@ impl AgentService {
                     agent.loaded = true;
                 }
                 drop(inner);
-                self.note_prompt_model(id, &prompt);
+                if !sent.is_empty() {
+                    self.mark_notes_sent(id, &sent, now_ms());
+                }
+                self.note_prompt_model(id, &text);
                 Ok(())
             }
             Err(err) => {
@@ -1183,6 +1202,11 @@ impl AgentService {
                 }
                 None => false,
             };
+            if !undone {
+                // Handed off all the same: its design goes with the hosting.
+                self.close_design_locked(&mut inner, id);
+                self.publish(&mut inner);
+            }
             let outcome = if undone {
                 "stays hosted, stopped"
             } else {
@@ -1192,6 +1216,14 @@ impl AgentService {
                 err.code,
                 format!("cannot open a terminal ({}); {id} {outcome}", err.message),
             ));
+        }
+        // Notes go to the agent with a prompt, which a terminal agent
+        // never gets from strata: its design closes.
+        {
+            let mut inner = self.lock();
+            if self.close_design_locked(&mut inner, id) {
+                self.publish(&mut inner);
+            }
         }
         tracing::info!("handed {id} off to a terminal in {cwd}");
         Ok(HandedOff {

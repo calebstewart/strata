@@ -24,6 +24,9 @@
 //!   time, tokens and cost, and its sub-agents and background tasks.
 //! - `upgrade`: restarting a stale agent host onto the expected build once
 //!   no hosted agent is busy.
+//! - `design`: design mode: the HTML design a hosted agent shows, the
+//!   notes pinned to it that go with the next prompt, and starting the
+//!   design viewer.
 //! - `rpc`: `agent.event` (what hooks call), `agent.list`, `agent.forget`,
 //!   `agent.spawn` and the other hosted-agent methods, and `agent.host.*`.
 //!
@@ -44,6 +47,7 @@
 pub mod adapter;
 pub mod claude_code;
 pub mod commands;
+pub mod design;
 pub mod host;
 mod link;
 pub mod live;
@@ -242,6 +246,8 @@ struct Inner {
     switching: HashMap<String, usize>,
     /// Whether the host runs the expected build ([`upgrade`]).
     upgrade: upgrade::Upgrade,
+    /// Hosted agents' open designs, by agent ([`design`]).
+    designs: BTreeMap<String, design::Design>,
 }
 
 pub struct AgentService {
@@ -276,6 +282,11 @@ pub struct AgentService {
     host_wake: tokio::sync::Notify,
     /// A restart is scheduled ([`AgentService::schedule_host_restart`]).
     upgrade_pending: std::sync::atomic::AtomicBool,
+    /// The design viewer: attached or not, and when one was started
+    /// ([`design`]). Never locked together with `inner`.
+    viewer: Mutex<design::ViewerSlot>,
+    /// How the design viewer is started; unset, it never is.
+    viewer_launcher: OnceLock<design::ViewerLauncher>,
 }
 
 pub fn now_ms() -> i64 {
@@ -330,6 +341,26 @@ impl AgentService {
             }
             keep
         });
+        // Designs, like requests, outlive their agent only after a crash
+        // between two deletes.
+        let mut designs: BTreeMap<String, design::Design> = design::load(&store.conn())
+            .unwrap_or_else(|err| {
+                tracing::warn!("cannot load agent designs: {err}");
+                Vec::new()
+            })
+            .into_iter()
+            .map(|d| (d.agent.clone(), d))
+            .collect();
+        designs.retain(|id, _| {
+            let keep = agents.get(id).is_some_and(|a| a.hosted);
+            if !keep {
+                let _ = design::delete(&store.conn(), id);
+            }
+            keep
+        });
+        // A viewer from before a restart may still be running: it is given
+        // time to attach again before another is started.
+        let waiting_since = (!designs.is_empty()).then(now_ms);
         let (transitions, _) = broadcast::channel(64);
         let service = Arc::new(Self {
             spend: spend::Spend::new(store.clone()),
@@ -342,6 +373,7 @@ impl AgentService {
                 agents,
                 worktrees,
                 requests,
+                designs,
                 ..Inner::default()
             }),
             transitions,
@@ -355,6 +387,8 @@ impl AgentService {
             host_build: OnceLock::new(),
             host_wake: tokio::sync::Notify::new(),
             upgrade_pending: std::sync::atomic::AtomicBool::new(false),
+            viewer: Mutex::new(design::ViewerSlot::new(waiting_since)),
+            viewer_launcher: OnceLock::new(),
         });
         // The part exists from the start, so the shell can tell "no agents"
         // from "agents feature not running".
@@ -414,6 +448,7 @@ impl AgentService {
                     // re-sent).
                     self.publish_spend(now);
                     self.schedule_host_restart();
+                    self.ensure_viewer(now);
                 }
                 // Something changed while the host waits for a restart.
                 _ = self.host_wake.notified() => self.schedule_host_restart(),
@@ -716,6 +751,7 @@ impl AgentService {
             tracing::info!("forgot {id}; its worktree {} stays", w.path);
         }
         self.drop_requests_locked(inner, id);
+        self.close_design_locked(inner, id);
         let info = self.info(inner, &agent);
         let _ = self.transitions.send(Transition {
             agent: info,
@@ -896,6 +932,7 @@ impl AgentService {
             "agentRequests",
             serde_json::to_value(requests).unwrap_or_default(),
         );
+        self.publish_designs(inner);
         let host = self.host_info(inner);
         self.hub
             .set("agentHost", serde_json::to_value(host).unwrap_or_default());

@@ -153,6 +153,13 @@ async fn run(config: Config) -> Result<(), String> {
             )),
         );
     }
+    if !config.design.viewer.is_empty() {
+        agents.use_viewer(agents::design::ViewerLauncher {
+            command: config.design.viewer.clone(),
+            terminal: config.terminal.clone(),
+            spawner: Arc::new(spawn::ProcessSpawner),
+        });
+    }
     tokio::spawn(agents.clone().run());
     notifications.set_activator(attention::comms::Comms::new(
         config.comms.classes.clone(),

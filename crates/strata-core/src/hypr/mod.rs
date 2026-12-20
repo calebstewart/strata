@@ -107,6 +107,9 @@ pub struct Client {
     pub class: String,
     #[serde(default)]
     pub title: String,
+    /// The title the window mapped with.
+    #[serde(default, rename = "initialTitle")]
+    pub initial_title: String,
     #[serde(default)]
     pub pid: i64,
     #[serde(default)]
