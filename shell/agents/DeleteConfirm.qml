@@ -71,7 +71,8 @@ Item {
     }
 
     function remove() {
-        if (!agent || deleting)
+        // Not before what is lost (or why it cannot be said) is shown.
+        if (!agent || deleting || (!diff && !error))
             return;
         const a = agent;
         deleting = true;
@@ -173,6 +174,7 @@ Item {
 
                     label: confirm.deleting ? "Deleting…" : "Delete"
                     danger: true
+                    opacity: confirm.diff || confirm.error ? 1 : 0.5
                     other: cancelButton
                     onActivated: confirm.remove()
                 }
