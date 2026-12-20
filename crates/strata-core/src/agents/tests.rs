@@ -3721,6 +3721,81 @@ async fn a_new_session_starts_in_its_projects_default_mode() {
     assert_eq!(spawned_mode(&host), Value::Null);
 }
 
+/// The mode `id` started in, for the Auto and Bypass toast.
+fn start_mode_of(service: &AgentService, id: &str) -> Option<String> {
+    service
+        .list()
+        .into_iter()
+        .find(|a| a.id == id)
+        .unwrap()
+        .start_mode
+}
+
+#[tokio::test]
+async fn an_agent_knows_the_mode_it_started_in() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let init =
+        |mode: &str| json!({"type": "system", "subtype": "init", "data": {"permissionMode": mode}});
+
+    // Picked at spawn (or the project's default): that one, whatever
+    // happens after.
+    let start = model::Start::new(None, Some("auto"), false).unwrap();
+    let picked = service
+        .spawn_with(repo.clone(), Some("go".into()), None, None, start)
+        .await
+        .unwrap();
+    assert_eq!(
+        start_mode_of(&service, &picked.agent).as_deref(),
+        Some("auto")
+    );
+    service
+        .set_mode(&picked.agent, "plan", false)
+        .await
+        .unwrap();
+    assert_eq!(
+        start_mode_of(&service, &picked.agent).as_deref(),
+        Some("auto")
+    );
+
+    // None: the first mode its session reports (Claude Code's settings).
+    let unset = service
+        .spawn(repo.clone(), Some("go".into()), None)
+        .await
+        .unwrap();
+    assert_eq!(start_mode_of(&service, &unset.agent), None);
+    service
+        .host_message(&unset.session, &init("auto"), 5)
+        .unwrap();
+    assert_eq!(part_of(&f, &unset.agent)["permissionMode"], "auto");
+    assert_eq!(
+        start_mode_of(&service, &unset.agent).as_deref(),
+        Some("auto")
+    );
+    // A later report is a change, not the start.
+    service
+        .host_message(&unset.session, &init("bypassPermissions"), 6)
+        .unwrap();
+    assert_eq!(
+        start_mode_of(&service, &unset.agent).as_deref(),
+        Some("auto")
+    );
+
+    // Switched by hand before its session said: it still started in none.
+    let switched = service.spawn(repo, Some("go".into()), None).await.unwrap();
+    service
+        .set_mode(&switched.agent, "auto", false)
+        .await
+        .unwrap();
+    service
+        .host_message(&switched.session, &init("auto"), 7)
+        .unwrap();
+    assert_eq!(start_mode_of(&service, &switched.agent), None);
+    host.calls();
+}
+
 #[tokio::test]
 async fn the_model_and_mode_change_in_the_session_or_for_its_next_start() {
     let f = Fixture::new();

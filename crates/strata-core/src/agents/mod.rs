@@ -172,6 +172,10 @@ pub struct AgentInfo {
     /// `auto`, `dontAsk` or `bypassPermissions`; `null` until its session
     /// says (Claude Code's settings decide) and for agents in terminals.
     pub permission_mode: Option<String>,
+    /// The mode its session started in (`Agent::start_mode`): for the Auto
+    /// and Bypass toast only, not sent to clients.
+    #[serde(skip)]
+    pub start_mode: Option<String>,
     /// A project's intake conversation ([`intake`]): it runs in the
     /// project's main checkout with read-only tools, and has no worktree.
     /// Left out of the inbox and the overlay's agent list.
@@ -981,6 +985,7 @@ impl AgentService {
             .or_else(|| agent.model.clone())
             .filter(|_| agent.hosted),
             permission_mode: agent.permission_mode.clone().filter(|_| agent.hosted),
+            start_mode: agent.start_mode.clone().filter(|_| agent.hosted),
             intake: agent.intake.is_some(),
         }
     }

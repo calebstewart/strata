@@ -17,6 +17,7 @@ fn agent(row: &Row) -> rusqlite::Result<Option<Agent>> {
     };
     let pid: Option<i64> = row.get(6)?;
     let pid_start: Option<i64> = row.get(7)?;
+    let permission_mode: Option<String> = row.get(17)?;
     Ok(Some(Agent {
         id: row.get(0)?,
         adapter: row.get(1)?,
@@ -35,7 +36,8 @@ fn agent(row: &Row) -> rusqlite::Result<Option<Agent>> {
         handed_off_at: row.get(14)?,
         title: row.get(15)?,
         model: row.get(16)?,
-        permission_mode: row.get(17)?,
+        start_mode: permission_mode.clone(),
+        permission_mode,
         intake: row.get(18)?,
         loaded: false,
     }))
@@ -113,6 +115,9 @@ mod tests {
         a.intake = Some(3);
         save(&conn, &a).unwrap();
         save(&conn, &a).unwrap();
+        // The start mode is not stored: a loaded agent starts in the mode
+        // it was stored in.
+        a.start_mode = Some("plan".into());
         assert_eq!(load(&conn).unwrap(), vec![a.clone()]);
         conn.execute("UPDATE agents SET state = 'levitating'", [])
             .unwrap();
