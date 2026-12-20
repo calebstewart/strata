@@ -1,0 +1,11 @@
+<div class="aw" role="img" aria-label="Illustration: a project's agent window with a permission request">
+  <div class="hd"><span class="tab proj">strata</span><span class="sep"></span><span class="tab cur"><span class="dot" style="background:var(--attention)"></span>refactor-hooks <span class="x">×</span></span><span class="tab"><span class="dot" style="background:var(--accent)"></span>docs-site <span class="x">×</span></span><span class="tab new">+ new</span></div>
+  <div class="aw-strip"><span>waiting · Bash</span><span>turn 1m 42s · 18.4k tokens · $0.21</span><span class="chip push">Opus 5.5</span><span class="chip">Ask</span></div>
+  <div class="conv">
+    <div class="me">Move the hook timeout into the adapter and add a test.</div>
+    <div class="reply">Moved it to <code>ClaudeCodeAdapter::timeout</code>; the router reads it from there now.</div>
+    <div class="tool"><b>✓</b> Edit core/src/agents/claude.rs <span class="add">+18</span> <span class="del">−9</span></div>
+    <div class="req"><div class="q">Run a command?</div><pre><span class="k">cargo</span> test -p strata-core agents::</pre><div class="acts"><span class="b pri">Allow</span><span class="b">Always allow</span><span class="b">Deny</span><span class="b">Deny and say why</span></div></div>
+  </div>
+  <div class="box-in"><span>Reply…</span><span>Enter send · Esc interrupt</span></div>
+</div>

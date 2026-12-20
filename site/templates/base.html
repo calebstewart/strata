@@ -1,0 +1,38 @@
+{#- The frame every page shares: the status line along the top, the top bar,
+    and a footer naming the commit the site was built from. Every URL comes
+    from get_url(), so the site works under base_url's /strata. -#}
+{%- set index = get_section(path="_index.md") -%}
+{%- set first = index.pages | first -%}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{{ config.title }}{% endblock title %}</title>
+<meta name="description" content="{{ config.description }}">
+<meta name="color-scheme" content="dark">
+<link rel="stylesheet" href="{{ get_url(path='theme.css') }}">
+<link rel="stylesheet" href="{{ get_url(path='giallo.css') }}">
+<link rel="stylesheet" href="{{ get_url(path='site.css') }}">
+</head>
+<body class="{% block body_class %}{% endblock body_class %}">
+{% include "illustrations/statusline-bar.html" %}
+<header class="bar">
+  <a class="logo" href="{{ get_url(path='@/_index.md') }}">strata</a>
+  <nav class="nav">
+    <a href="{{ first.permalink }}">Docs</a>
+    <a href="{{ get_url(path='@/design.md') }}">Design</a>
+    <a href="{{ get_url(path='@/protocol.md') }}">Protocol</a>
+  </nav>
+  <a class="nav-r" href="{{ config.extra.repo }}">GitHub ↗</a>
+</header>
+{% block main %}{% endblock main %}
+<footer class="foot">
+  <a href="{{ get_url(path='@/_index.md') }}">strata</a>
+  <a href="{{ config.extra.repo }}">GitHub</a>
+  <a href="{{ get_url(path='@/design.md') }}">Design</a>
+  <a href="{{ get_url(path='@/protocol.md') }}">Protocol</a>
+  <span class="rev">built from <a href="{{ config.extra.repo }}/commit/{{ config.extra.rev }}">{{ config.extra.rev }}</a></span>
+</footer>
+</body>
+</html>
