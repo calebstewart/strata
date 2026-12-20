@@ -210,6 +210,19 @@ PanelWindow {
                 spawn: p
             });
         }
+        // Each project's intake conversation: the project tab of its agent
+        // window (#149), the active project first.
+        for (const p of byActive) {
+            out.push({
+                kind: "action",
+                key: "intake:" + p.path,
+                glyph: "◆",
+                label: "Project intake in " + p.name,
+                extra: "intake orchestrator propose idea plan " + p.path,
+                hint: "project.intake.open",
+                intake: p
+            });
+        }
         // Hosted agents can be handed over to a terminal (agent.handOff);
         // a project's intake conversation stays in strata.
         for (const a of (StrataState.parts.agents ?? []).filter(a => a.hosted && a.intake !== true)) {
@@ -360,6 +373,15 @@ PanelWindow {
             }, err => err ? fail("Cannot launch " + app.name + ": " + err.message) : done(entry));
         } else if (entry.spawn) {
             beginSpawn(entry.spawn);
+        } else if (entry.intake) {
+            // The conversation (opened if it has none), then its tab.
+            StrataState.call("project.intake.open", { project: entry.intake.id }, (err, result) => {
+                if (err) {
+                    fail(err.message);
+                    return;
+                }
+                StrataState.call("agent.window.open", { agent: result.agent }, openErr => openErr ? fail(openErr.message) : done(entry));
+            });
         } else if (entry.design) {
             beginDesign(entry.design);
         } else if (entry.handOff) {

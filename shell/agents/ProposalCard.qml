@@ -1,0 +1,362 @@
+// The proposal card on the project tab (#149,
+// docs/mockups/intake/proposal.png): the session the orchestrator proposed
+// (`propose_session`), editable in place before anything is created.
+//
+//   PROPOSED SESSION                         nothing is created until Start
+//   title   [Drawer: group by project            ]
+//   branch  [drawer-group-by-project             ]
+//   brief   [Goal: …                             ]
+//           [Known: …                            ]
+//   model   [Default]
+//   [Start Ctrl+Enter] [Keep talking] [Park]
+//   <the spawn's error, if it failed>
+//
+// Start sends the card as edited (the window calls project.intake.start);
+// Ctrl+Enter in any field does the same. A new proposal replaces the edits.
+// Everything on it was written by the orchestrator: plain text only, never
+// markup.
+import QtQuick
+import ".."
+
+Rectangle {
+    id: card
+
+    // The intake part's `proposal`: {title, branch, brief, model, proposedAt}.
+    property var proposal: null
+    // The model it starts on ("": Claude Code's default), changed through
+    // the window's model menu (`modelClicked`), and how to name one.
+    property string model: ""
+    property var modelLabel: m => m === "" ? "Default" : m
+    // Start is under way; the error the last Start ended with.
+    property bool starting: false
+    property string error: ""
+
+    readonly property string title: titleField.text.trim()
+    readonly property string branch: branchField.text.trim()
+    readonly property string brief: briefField.text.trim()
+    readonly property bool ready: title !== "" && branch !== "" && brief !== "" && !starting
+
+    signal start(string title, string branch, string brief, string model)
+    signal keepTalking
+    signal park
+    signal modelClicked(Item chip)
+
+    // The proposal the fields were filled from. The part sends a new
+    // object whenever anything in it changes; only a new proposal (the
+    // orchestrator proposed again) replaces the edits.
+    property string loaded: ""
+
+    function load() {
+        const p = proposal ?? {};
+        const key = JSON.stringify([p.proposedAt ?? null, p.title ?? "", p.branch ?? "", p.brief ?? "", p.model ?? null]);
+        if (key === loaded)
+            return;
+        loaded = key;
+        titleField.text = p.title ?? "";
+        branchField.text = p.branch ?? "";
+        briefField.text = p.brief ?? "";
+        model = p.model ?? "";
+        error = "";
+    }
+
+    onProposalChanged: load()
+    Component.onCompleted: load()
+
+    function submit() {
+        if (ready)
+            start(title, branch, brief, model);
+    }
+
+    // Ctrl+Enter in a field starts; Esc gives the keyboard back.
+    function fieldKey(event) {
+        const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
+        if (enter && (event.modifiers & Qt.ControlModifier)) {
+            submit();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_Escape) {
+            keepTalking();
+            event.accepted = true;
+        }
+    }
+
+    implicitHeight: body.implicitHeight + 2 * Theme.spaceM
+    radius: Theme.radiusCard
+    color: Theme.surface
+    border.width: Theme.hairline
+    border.color: Theme.accent
+
+    Column {
+        id: body
+
+        x: Theme.spaceL
+        y: Theme.spaceM
+        width: parent.width - 2 * x
+        spacing: Theme.spaceS
+
+        Item {
+            width: parent.width
+            height: heading.implicitHeight
+
+            Text {
+                id: heading
+
+                textFormat: Text.PlainText
+                text: "Proposed session"
+                color: Theme.accent
+                font: Theme.eyebrow
+            }
+
+            Text {
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: "nothing is created until Start"
+                color: Theme.text3
+                font: Theme.hint
+            }
+        }
+
+        // ---- The fields ----
+
+        Row {
+            width: parent.width
+            spacing: Theme.spaceM
+
+            Text {
+                width: labels.width
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: "title"
+                color: Theme.text3
+                font: Theme.hint
+            }
+
+            Rectangle {
+                width: parent.width - labels.width - parent.spacing
+                height: titleField.implicitHeight + 2 * Theme.spaceS
+                radius: Theme.radiusRow
+                color: Theme.background
+                border.width: Theme.hairline
+                border.color: titleField.activeFocus ? Theme.accent : Theme.surfaceHigh
+
+                TextInput {
+                    id: titleField
+
+                    objectName: "title"
+                    anchors.fill: parent
+                    anchors.leftMargin: Theme.spaceM
+                    anchors.rightMargin: Theme.spaceM
+                    verticalAlignment: TextInput.AlignVCenter
+                    clip: true
+                    // strata-core cuts titles to 60 characters.
+                    maximumLength: 120
+                    color: Theme.foreground
+                    selectionColor: Theme.accent
+                    selectedTextColor: Theme.background
+                    selectByMouse: true
+                    font: Theme.body
+                    KeyNavigation.tab: branchField
+                    Keys.onPressed: event => card.fieldKey(event)
+                }
+            }
+        }
+
+        Row {
+            width: parent.width
+            spacing: Theme.spaceM
+
+            Text {
+                width: labels.width
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: "branch"
+                color: Theme.text3
+                font: Theme.hint
+            }
+
+            Rectangle {
+                width: parent.width - labels.width - parent.spacing
+                height: branchField.implicitHeight + 2 * Theme.spaceS
+                radius: Theme.radiusRow
+                color: Theme.background
+                border.width: Theme.hairline
+                border.color: branchField.activeFocus ? Theme.accent : Theme.surfaceHigh
+
+                TextInput {
+                    id: branchField
+
+                    objectName: "branch"
+                    anchors.fill: parent
+                    anchors.leftMargin: Theme.spaceM
+                    anchors.rightMargin: Theme.spaceM
+                    verticalAlignment: TextInput.AlignVCenter
+                    clip: true
+                    // agent.spawn's names are at most 48 characters.
+                    maximumLength: 48
+                    color: Theme.foreground
+                    selectionColor: Theme.accent
+                    selectedTextColor: Theme.background
+                    selectByMouse: true
+                    font: Theme.withFont(Theme.body, { family: Theme.mono })
+                    KeyNavigation.tab: briefField
+                    KeyNavigation.backtab: titleField
+                    Keys.onPressed: event => card.fieldKey(event)
+                }
+            }
+        }
+
+        Row {
+            width: parent.width
+            spacing: Theme.spaceM
+
+            Text {
+                width: labels.width
+                topPadding: Theme.spaceS
+                textFormat: Text.PlainText
+                text: "brief"
+                color: Theme.text3
+                font: Theme.hint
+            }
+
+            // Grows with the brief up to about ten lines, then scrolls.
+            Rectangle {
+                width: parent.width - labels.width - parent.spacing
+                height: Math.min(briefField.contentHeight, briefMetrics.lineSpacing * 10) + 2 * Theme.spaceS
+                radius: Theme.radiusRow
+                color: Theme.background
+                border.width: Theme.hairline
+                border.color: briefField.activeFocus ? Theme.accent : Theme.surfaceHigh
+
+                FontMetrics {
+                    id: briefMetrics
+
+                    font: Theme.body
+                }
+
+                Flickable {
+                    id: briefScroll
+
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceS
+                    anchors.leftMargin: Theme.spaceM
+                    anchors.rightMargin: Theme.spaceM
+                    contentHeight: briefField.contentHeight
+                    boundsBehavior: Flickable.StopAtBounds
+                    clip: true
+
+                    TextEdit {
+                        id: briefField
+
+                        objectName: "brief"
+                        width: briefScroll.width
+                        wrapMode: TextEdit.Wrap
+                        textFormat: TextEdit.PlainText
+                        color: Theme.foreground
+                        selectionColor: Theme.accent
+                        selectedTextColor: Theme.background
+                        selectByMouse: true
+                        font: Theme.body
+                        KeyNavigation.backtab: branchField
+                        Keys.onPressed: event => card.fieldKey(event)
+
+                        onCursorRectangleChanged: {
+                            if (cursorRectangle.y < briefScroll.contentY)
+                                briefScroll.contentY = cursorRectangle.y;
+                            else if (cursorRectangle.y + cursorRectangle.height > briefScroll.contentY + briefScroll.height)
+                                briefScroll.contentY = cursorRectangle.y + cursorRectangle.height - briefScroll.height;
+                        }
+                    }
+                }
+            }
+        }
+
+        Row {
+            width: parent.width
+            spacing: Theme.spaceM
+
+            Text {
+                width: labels.width
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: "model"
+                color: Theme.text3
+                font: Theme.hint
+            }
+
+            ChatButton {
+                id: modelChip
+
+                objectName: "model"
+                label: card.modelLabel(card.model)
+                onClicked: card.modelClicked(modelChip)
+            }
+        }
+
+        // ---- The buttons ----
+
+        Item {
+            width: parent.width
+            height: buttons.implicitHeight
+
+            Row {
+                id: buttons
+
+                spacing: Theme.spaceS
+
+                ChatButton {
+                    objectName: "start"
+                    label: card.starting ? "Starting…" : "Start  Ctrl+Enter"
+                    primary: true
+                    tone: Theme.accent
+                    available: card.ready
+                    onClicked: card.submit()
+                }
+
+                ChatButton {
+                    objectName: "keepTalking"
+                    label: "Keep talking"
+                    available: !card.starting
+                    onClicked: card.keepTalking()
+                }
+
+                ChatButton {
+                    objectName: "park"
+                    label: "Park"
+                    available: !card.starting
+                    onClicked: card.park()
+                }
+            }
+
+            Text {
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                visible: width + buttons.width + Theme.spaceL <= parent.width
+                textFormat: Text.PlainText
+                text: "brief editable in place"
+                color: Theme.text3
+                font: Theme.hint
+            }
+        }
+
+        Text {
+            objectName: "error"
+            visible: card.error !== ""
+            width: parent.width
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: card.error
+            color: Theme.error
+            font: Theme.label
+        }
+    }
+
+    // The widest field label, so the fields line up.
+    Text {
+        id: labels
+
+        visible: false
+        textFormat: Text.PlainText
+        text: "branch"
+        font: Theme.hint
+    }
+}

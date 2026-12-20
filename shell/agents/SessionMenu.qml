@@ -1,6 +1,8 @@
 // A session tab's menu (docs/mockups/phase3/agent-window-refined-menus.png):
 // Stop, Close, Rename…, Open design… and Delete…, each saying what it does.
 // The ⋯ on the selected tab opens it, and so does a right-click on any tab.
+// On the project tab (an intake conversation, #149) it has Close
+// conversation and Park instead: the tab itself cannot be closed.
 //
 // It covers the window: a click outside it closes it, as does Esc. ↑ ↓ (or
 // j k) move, Enter picks. It takes the keyboard while open and gives it
@@ -19,7 +21,28 @@ Item {
 
     readonly property bool open: agent !== null
     readonly property bool hosted: !!agent && agent.hosted === true
-    readonly property var items: [
+    readonly property bool intake: !!agent && agent.intake === true
+    // The intake conversation has been talked to (Close and Park have
+    // something to end).
+    property bool started: false
+    readonly property var items: intake ? intakeItems : sessionItems
+    readonly property var intakeItems: [
+        {
+            action: "intakeClose",
+            label: "Close conversation",
+            keys: "",
+            about: "End it and start a blank one. Its transcript is kept, but nothing from it is carried into the next.",
+            enabled: started
+        },
+        {
+            action: "park",
+            label: "Park",
+            keys: "",
+            about: "Put it aside as a parked idea, with a draft brief, to resume later. The tab starts a blank one.",
+            enabled: started
+        }
+    ]
+    readonly property var sessionItems: [
         {
             action: "stop",
             label: "Stop",

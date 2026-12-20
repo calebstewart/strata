@@ -26,6 +26,10 @@
 // blocks have their own. Only those and Ctrl+C write the clipboard. A click
 // into the text gives it the keyboard (for Ctrl+C); Esc gives it back to the
 // reply box through requestReleased, as does a click in the box.
+//
+// A session started from project intake (#149: `fromIntake`, its brief
+// records the conversation) shows its first prompt as its brief, marked
+// and folded (BriefBubble.qml).
 import QtQuick
 import ".."
 
@@ -35,6 +39,17 @@ Item {
     required property string agentId
     // The agentRequests part's entries for this agent, by id (as a string).
     required property var pending
+    // The session was started from project intake: its first prompt is
+    // its brief.
+    property bool fromIntake: false
+
+    // What the conversation has cost so far (the last turn result's
+    // running total, an estimate; -1 before any) and how many prompts it
+    // has had, for the project tab's header.
+    property real spentUsd: -1
+    property int prompts: 0
+    // The first prompt's key, when the history starts at the beginning.
+    property string firstPrompt: ""
 
     // The agent was forgotten (agent.messages.ended).
     property bool ended: false
@@ -70,6 +85,9 @@ Item {
         expanded = {};
         full = {};
         omitted = 0;
+        spentUsd = -1;
+        prompts = 0;
+        firstPrompt = "";
         rev++;
     }
 
@@ -130,6 +148,13 @@ Item {
         if (items[key] !== undefined)
             return;
         items[key] = item;
+        if (item.kind === "prompt") {
+            if (prompts === 0 && omitted === 0)
+                firstPrompt = key;
+            prompts++;
+        } else if (item.kind === "result" && typeof item.costUsd === "number") {
+            spentUsd = item.costUsd;
+        }
         rows.append({ key: key, kind: item.kind });
         while (rows.count > maxRows) {
             delete items[rows.get(0).key];
@@ -265,17 +290,34 @@ Item {
                     })[row.kind] ?? null
             }
 
-            // What you asked, on the right.
+            // What you asked, on the right; a brief from intake marked
+            // as one.
             Component {
                 id: promptRow
 
                 Item {
+                    readonly property bool brief: root.fromIntake && row.key === root.firstPrompt
+
                     width: row.inner
-                    height: bubble.height
+                    height: brief ? briefBubble.height : bubble.height
+
+                    BriefBubble {
+                        id: briefBubble
+
+                        visible: parent.brief
+                        anchors.right: parent.right
+                        maxWidth: row.inner * 0.8
+                        text: row.item.text ?? ""
+                        truncated: row.item.truncated === true
+                        open: root.rev >= 0 && !!root.expanded[row.key]
+                        onToggle: root.toggle(row.key)
+                        onEscaped: root.requestReleased()
+                    }
 
                     Rectangle {
                         id: bubble
 
+                        visible: !parent.brief
                         anchors.right: parent.right
                         width: Math.min(promptText.implicitWidth, row.inner * 0.8 - 2 * Theme.spaceM) + 2 * Theme.spaceM
                         height: promptText.implicitHeight + 2 * Theme.spaceS
@@ -294,9 +336,9 @@ Item {
                     }
 
                     CopyButton {
-                        anchors.right: bubble.left
+                        anchors.right: parent.brief ? briefBubble.left : bubble.left
                         anchors.rightMargin: Theme.spaceS
-                        anchors.verticalCenter: bubble.verticalCenter
+                        anchors.verticalCenter: parent.verticalCenter
                         opacity: row.hovered || done ? 1 : 0
                         enabled: opacity > 0
                         payload: row.item.text ?? ""

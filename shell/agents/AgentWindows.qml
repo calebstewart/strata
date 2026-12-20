@@ -13,7 +13,8 @@ pragma Singleton
 //   AgentWindows.toggle()                  // the bind: the focused project's
 //   AgentWindows.open(projectId, agentId)  // a project's window on a session
 //                                          // (agentId "" keeps the tab;
-//                                          // "new" is the + new tab)
+//                                          // "new" is the + new tab,
+//                                          // "intake" the project's own)
 //   AgentWindows.review(projectId, agentId) // the same, on the agent's
 //                                          // changes (diff review)
 //
@@ -34,7 +35,9 @@ Singleton {
 
     // Project ids (numbers) with a window, in the order they were opened.
     property var projects: []
-    // Project id (as a string) -> the agent id its window shows, or "new".
+    // Project id (as a string) -> the agent id its window shows, "intake"
+    // (the project tab) or "new". None for a window that is not open: it
+    // opens on a session that needs you, else on the project tab.
     property var selected: ({})
     // Project id (as a string) -> the agent whose changes its window shows
     // instead of the conversation (diff review), or "".
@@ -116,6 +119,9 @@ Singleton {
 
     function close(id) {
         projects = projects.filter(p => p !== id);
+        const s = Object.assign({}, selected);
+        delete s[String(id)];
+        selected = s;
     }
 
     // Focuses an open window, through Hyprland's window list.
