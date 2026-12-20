@@ -85,8 +85,13 @@ enum NotificationsCommand {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
-    /// Delete the history, closing every open notification.
-    Clear,
+    /// Delete the history, closing every open notification; with --app,
+    /// only that application's.
+    Clear {
+        /// The application name, as `list` shows it.
+        #[arg(long)]
+        app: Option<String>,
+    },
     /// Turn focus mode on or off for a project (toggles the focused
     /// project by default). In focus mode only critical notifications and
     /// the project's own agents interrupt; the rest go to the history.
@@ -420,8 +425,12 @@ fn run(cli: Cli) -> Result<(), String> {
                     .unwrap_or_default()
             });
         }
-        Command::Notifications(NotificationsCommand::Clear) => {
-            let reply = call(&mut client, "notifications.clear", Value::Null)?;
+        Command::Notifications(NotificationsCommand::Clear { app }) => {
+            let params = match app {
+                Some(app) => json!({ "app": app }),
+                None => Value::Null,
+            };
+            let reply = call(&mut client, "notifications.clear", params)?;
             print_or(json_out, &reply, || {
                 format!("removed {}", reply["removed"].as_u64().unwrap_or(0))
             });

@@ -179,6 +179,7 @@ async fn normal_toasts_expire_into_unread_history() {
     assert_eq!(params["id"], json!(id));
     assert_eq!(params["summary"], json!("hello"));
     assert_eq!(params["timeoutMs"], json!(TOAST_MS));
+    assert_eq!(params["transient"], json!(false));
     assert_eq!(
         params["actions"],
         json!([{"key": "default", "label": "DEFAULT"}])
@@ -401,7 +402,11 @@ async fn transient_notifications_skip_the_history() {
     let mut n = app("volume", Urgency::Normal);
     n.transient = true;
     let id = f.notify(n);
-    assert_eq!(f.event().unwrap().0, "notifications.toast");
+    let (method, params) = f.event().unwrap();
+    assert_eq!(method, "notifications.toast");
+    // So a UI that shows the history instead (the notification centre)
+    // knows this one is nowhere else.
+    assert_eq!(params["transient"], json!(true));
     assert_eq!(f.part()["history"], json!([]));
     tokio::time::sleep(Duration::from_millis(u64::from(TOAST_MS) + 10)).await;
     assert_eq!(f.event().unwrap().0, "notifications.closed");
@@ -476,7 +481,7 @@ async fn actions_replies_and_withdrawal() {
         .collect();
     assert_eq!(open, [json!(rid)]);
 
-    f.router.clear().unwrap();
+    f.router.clear(None).unwrap();
     assert_eq!(
         f.outcome(),
         Some((rid, Outcome::Closed(CloseReason::Dismissed)))
@@ -1108,4 +1113,79 @@ async fn a_replacement_under_the_pointer_stays_held() {
         f.event(),
         Some(("notifications.closed".into(), json!({"id": id})))
     );
+}
+
+#[tokio::test]
+async fn clearing_one_app_leaves_the_others() {
+    let mut f = Fixture::new();
+    let mut chat = app("Ann", Urgency::Normal);
+    chat.app = "Signal".into();
+    let signal = f.notify(chat.clone());
+    let signal_old = f.notify(Incoming {
+        urgency: Urgency::Low,
+        ..chat
+    });
+    let other = f.notify(app("build done", Urgency::Critical));
+    while f.event().is_some() {}
+    while f.outcome().is_some() {}
+
+    let part = f.part();
+    assert_eq!(part["count"], json!(3));
+    assert_eq!(
+        part["apps"],
+        json!([
+            {"app": "test", "count": 1, "unread": 1, "critical": true,
+             "time": part["apps"][0]["time"], "source": "app", "desktopEntry": null, "appIcon": null},
+            {"app": "Signal", "count": 2, "unread": 1, "critical": false,
+             "time": part["apps"][1]["time"], "source": "app", "desktopEntry": null, "appIcon": null},
+        ])
+    );
+
+    assert_eq!(f.router.clear(Some("Signal")).unwrap(), 2);
+    // Its open notifications are closed (the toast with them); the other
+    // app's are not.
+    let mut closed: Vec<u32> = std::iter::from_fn(|| f.outcome())
+        .map(|(id, outcome)| {
+            assert_eq!(outcome, Outcome::Closed(CloseReason::Dismissed));
+            id
+        })
+        .collect();
+    closed.sort();
+    assert_eq!(closed, [signal, signal_old]);
+    assert!(f.router.is_open(other));
+    let ids: Vec<Value> = f.part()["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["id"].clone())
+        .collect();
+    assert_eq!(ids, [json!(other)]);
+    assert_eq!(f.part()["count"], json!(1));
+    assert_eq!(f.router.clear(Some("Signal")).unwrap(), 0);
+}
+
+#[tokio::test]
+async fn clear_takes_an_optional_app_over_rpc() {
+    let f = Fixture::new();
+    let mut registry = crate::rpc::Registry::new();
+    rpc::register(&mut registry, f.router.clone());
+    let mut chat = app("Ann", Urgency::Normal);
+    chat.app = "Signal".into();
+    f.notify(chat);
+    f.notify(app("other", Urgency::Normal));
+
+    let reply = registry
+        .call("notifications.clear", json!({"app": "Signal"}))
+        .await
+        .unwrap();
+    assert_eq!(reply, json!({"removed": 1}));
+    assert!(registry
+        .call("notifications.clear", json!({"app": 1}))
+        .await
+        .is_err());
+    let reply = registry
+        .call("notifications.clear", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(reply, json!({"removed": 1}));
 }

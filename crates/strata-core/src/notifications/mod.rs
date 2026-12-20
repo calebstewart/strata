@@ -19,8 +19,8 @@
 //!
 //! "Unread" is what lights the status line's cyan segment; dismissing a
 //! toast, invoking one of its actions, the sending app closing it, or
-//! `notifications.markRead` (closing the overlay, which showed the history)
-//! clears it.
+//! `notifications.markRead` (closing the notification centre, which showed
+//! the history) clears it.
 //!
 //! A notification stays *open* (its actions can be invoked, from a toast or
 //! from the history) until it is dismissed, an action is invoked, its sender
@@ -77,7 +77,9 @@ type Names = std::collections::HashMap<String, String>;
 pub const TOAST_MS: u32 = 4000;
 /// History rows kept in the database.
 const HISTORY_KEEP: usize = 500;
-/// History rows published in the `notifications` part (the overlay's list).
+/// History rows published in the `notifications` part (the overlay's newest
+/// line, rebuilding toasts; the notification centre lists the rest with
+/// `notifications.list`).
 const HISTORY_PUBLISHED: usize = 50;
 /// Notifications kept open (actions invocable) at once. Apps rarely keep
 /// more than a few alive; this bounds what a chatty one can make us hold.
@@ -782,8 +784,8 @@ impl Notifications {
         }
     }
 
-    /// The user dismissed it from the history (the overlay): as `dismiss`,
-    /// and the entry leaves the history too.
+    /// The user dismissed it from the history (the notification centre): as
+    /// `dismiss`, and the entry leaves the history too.
     pub fn remove(&self, id: u32) -> Result<(), RpcError> {
         let was_open = {
             let mut inner = self.lock();
@@ -879,16 +881,29 @@ impl Notifications {
         Ok(changed)
     }
 
-    /// Empties the history, closing every open notification.
-    pub fn clear(&self) -> Result<usize, RpcError> {
+    /// Empties the history, closing every open notification; or, given an
+    /// `app`, only that application's (the notification centre's per-app
+    /// Clear). Returns how many history entries went.
+    pub fn clear(&self, app: Option<&str>) -> Result<usize, RpcError> {
         {
             let mut inner = self.lock();
-            let ids: Vec<u32> = inner.open.keys().copied().collect();
+            let ids: Vec<u32> = inner
+                .open
+                .iter()
+                .filter(|(_, o)| app.is_none_or(|a| o.app == a))
+                .map(|(&id, _)| id)
+                .collect();
             for id in ids {
                 self.finish(&mut inner, id, CloseReason::Dismissed);
             }
         }
-        let removed = store::clear(&self.store.conn()).map_err(db_err)?;
+        let conn = self.store.conn();
+        let removed = match app {
+            Some(app) => store::clear_app(&conn, app),
+            None => store::clear(&conn),
+        }
+        .map_err(db_err)?;
+        drop(conn);
         self.publish();
         Ok(removed)
     }
@@ -1144,17 +1159,25 @@ impl Notifications {
         let value = {
             let inner = self.lock();
             let conn = self.store.conn();
-            let rows = store::recent(&conn, HISTORY_PUBLISHED);
-            let unread = store::unread(&conn);
-            let (rows, unread) = match (rows, unread) {
-                (Ok(rows), Ok(unread)) => (rows, unread),
-                (Err(err), _) | (_, Err(err)) => {
+            let read = || -> rusqlite::Result<_> {
+                Ok((
+                    store::recent(&conn, HISTORY_PUBLISHED)?,
+                    store::unread(&conn)?,
+                    store::count(&conn)?,
+                    store::apps(&conn)?,
+                ))
+            };
+            let (rows, unread, count, apps) = match read() {
+                Ok(read) => read,
+                Err(err) => {
                     tracing::error!("cannot read notification history: {err}");
                     return;
                 }
             };
             json!({
                 "unread": unread,
+                "count": count,
+                "apps": apps.iter().map(app_json).collect::<Vec<_>>(),
                 "focus": inner.focus.iter().collect::<Vec<_>>(),
                 "history": rows.iter().map(|r| history_json(r, &inner, &names)).collect::<Vec<_>>(),
                 "locked": inner.locked,
@@ -1216,7 +1239,21 @@ fn toast_json(id: u32, n: &Open, timeout_ms: Option<u32>, names: &Names) -> Valu
         "actions": n.offered(),
         "reply": n.reply,
         "request": n.request,
+        "transient": n.transient,
         "timeoutMs": timeout_ms,
+    })
+}
+
+fn app_json(row: &store::AppRow) -> Value {
+    json!({
+        "app": row.app,
+        "count": row.count,
+        "unread": row.unread,
+        "critical": row.critical,
+        "time": row.newest,
+        "source": row.source,
+        "desktopEntry": row.desktop_entry,
+        "appIcon": row.app_icon,
     })
 }
 
