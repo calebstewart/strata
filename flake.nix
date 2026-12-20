@@ -124,6 +124,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # An expanded tool call: code fields and Read output coloured by
+          # syntax, and copied exactly, offscreen.
+          tool-detail = import ./nix/tests/tool-detail.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # Every QML file takes its sizes, fonts, radii and durations from
           # the generated Theme (nix/theme.nix), so none may spell one out.
           # The second pattern catches a bare pixel literal (above 1, so

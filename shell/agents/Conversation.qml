@@ -13,7 +13,9 @@
 //
 // Replies are markdown, drawn from the safe blocks strata-core makes of
 // them (Markdown.qml). Everything else is plain text (never markup): your
-// own prompts, and tool output, which is whatever the tool printed.
+// own prompts, and tool output, which is whatever the tool printed. Code
+// in an expanded tool call (a command, an edit, a file written or read) is
+// coloured by syntax from strata-core's spans (ToolDetail.qml).
 //
 // Text can be selected with the mouse, within one piece of text (a
 // paragraph, a code block, a prompt, a tool's input or output:
@@ -180,18 +182,6 @@ Item {
             full[toolUseId] = err ? { error: err.message } : result;
             rev++;
         });
-    }
-
-    function pretty(value) {
-        if (value === undefined || value === null)
-            return "";
-        if (typeof value === "string")
-            return value;
-        try {
-            return JSON.stringify(value, null, 2);
-        } catch (e) {
-            return String(value);
-        }
     }
 
     function money(usd) {
@@ -378,15 +368,15 @@ Item {
                             onClicked: root.toggle(row.key)
                         }
 
-                        // Over the end of the line: the line, then the input
-                        // and output as shown, folded or not (`content`: an
-                        // item's `visible` is false while the call is folded).
+                        // Over the end of the line: the line, then the whole
+                        // input and the output as shown, folded or not (not
+                        // `visible`: that is false while the call is folded).
                         CopyButton {
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
                             opacity: row.hovered || done ? 1 : 0
                             enabled: opacity > 0
-                            payload: [row.item.summary ?? row.item.tool ?? "", toolInput.content, toolOutput.content].filter(s => s !== "").join("\n\n")
+                            payload: [row.item.summary ?? row.item.tool ?? "", toolDetail.inputText, toolDetail.hasOutput ? toolDetail.output : ""].filter(s => s !== "").join("\n\n")
                         }
                     }
 
@@ -406,26 +396,21 @@ Item {
                             width: parent.width - 2 * Theme.spaceM
                             spacing: Theme.spaceS
 
-                            SelectableText {
-                                id: toolInput
+                            // Its code fields highlighted, the rest of the
+                            // input as JSON, then the output.
+                            ToolDetail {
+                                id: toolDetail
+
+                                readonly property var source: tool.whole && !tool.whole.error ? tool.whole : row.item
+                                readonly property bool wholeOutput: !!tool.whole && !tool.whole.error && typeof tool.whole.output === "string"
 
                                 width: parent.width
-                                wrapMode: TextEdit.WrapAnywhere
-                                content: root.pretty(tool.whole && !tool.whole.error ? tool.whole.input : row.item.input)
-                                color: Theme.text2
-                                font: Theme.hint
-                                onEscaped: root.requestReleased()
-                            }
-
-                            SelectableText {
-                                id: toolOutput
-
-                                visible: !!tool.result || !!(tool.whole && tool.whole.output !== undefined && tool.whole.output !== null)
-                                width: parent.width
-                                wrapMode: TextEdit.WrapAnywhere
-                                content: tool.whole && !tool.whole.error && typeof tool.whole.output === "string" ? tool.whole.output : tool.result ? tool.result.output ?? "" : ""
-                                color: tool.result && tool.result.isError ? Theme.error : Theme.foreground
-                                font: Theme.hint
+                                input: source.input
+                                code: source.code ?? []
+                                hasOutput: !!tool.result || wholeOutput
+                                output: wholeOutput ? tool.whole.output : tool.result ? tool.result.output ?? "" : ""
+                                outputSpans: wholeOutput ? tool.whole.spans ?? null : tool.result ? tool.result.spans ?? null : null
+                                isError: wholeOutput ? tool.whole.isError === true : !!tool.result && tool.result.isError === true
                                 onEscaped: root.requestReleased()
                             }
 
