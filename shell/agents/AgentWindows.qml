@@ -128,6 +128,23 @@ Singleton {
         });
     }
 
+    // Focuses an agent's design window (the design viewer maps it titled
+    // `strata-design:<agent id>`, docs/protocol.md "Design mode"), through
+    // Hyprland's window list. `fail(message)` hears when it is not there.
+    function focusDesign(agentId, fail) {
+        const wanted = "strata-design:" + agentId;
+        StrataState.call("window.list", {}, (err, windows) => {
+            const w = err ? null : windows.find(w => w.title === wanted);
+            if (w)
+                StrataState.call("window.focus", { address: w.address }, focusErr => {
+                    if (focusErr && fail)
+                        fail(focusErr.message);
+                });
+            else if (fail)
+                fail(err ? err.message : "The design window is not open yet.");
+        });
+    }
+
     // Opens an agent's session wherever it is known: the agents part says
     // which project's window holds it.
     function show(agentId) {
