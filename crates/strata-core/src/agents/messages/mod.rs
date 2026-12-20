@@ -31,6 +31,7 @@
 //! cut short with `truncated` set, and `agent.messages.full` fetches one
 //! tool call whole from the transcript.
 
+pub mod highlight;
 pub mod markdown;
 pub mod text;
 pub mod transcript;
