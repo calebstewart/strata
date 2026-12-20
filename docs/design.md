@@ -1,6 +1,6 @@
 # Strata: design
 
-Draft v1, 18 Dec 2026; describes the shell as built through phase 3 (diff review, deliverable 8, is described where it is built). The interactive phase 1 version with UI mockups is [`design.html`](design.html) (it predates phase 2; the phase 2 mockups are in [`mockups/phase2/`](mockups/phase2/), and the phase 3 ones in [`mockups/phase3/`](mockups/phase3/)).
+Draft v1, 19 Dec 2026; describes the shell as built through phase 3. The interactive phase 1 version with UI mockups is [`design.html`](design.html) (it predates phase 2, and still shows per-project browser tabs, which were dropped; the phase 2 mockups are in [`mockups/phase2/`](mockups/phase2/), and the phase 3 ones in [`mockups/phase3/`](mockups/phase3/)).
 
 ## Goal
 
@@ -8,9 +8,9 @@ A from-scratch Hyprland desktop environment for someone who uses two apps, a ter
 
 ## Principles
 
-1. **Projects, plus two fixed spaces.** A project is a git repo with its own terminals, browser tabs and agents, and switching project switches all of them together. Two spaces that belong to no project, *comms* and *research*, are always one key away.
+1. **Projects, plus two fixed spaces.** A project is a git repo with its own terminals and agents, and switching project switches all of them together. Two spaces that belong to no project, *comms* and *research*, are always one key away. All browsing happens in research, one browser shared by every project.
 2. **Every pixel is content.** No bar, no gaps, no title bars. Status is a 3px colour-only line along the top. More detail only appears on request.
-3. **One search for everything.** A single palette searches projects, terminal windows, browser tabs, agents and system actions. It replaces the launcher, window switcher and tab bar.
+3. **One search for everything.** A single palette searches projects, terminal windows, apps, agent actions and system actions. It replaces the launcher and window switcher.
 4. **Agents are managed, not watched.** Agents report their state to the shell. You only look at one when it's blocked, finished or failed.
 5. **Calm, then expressive.** Windows stay flat and quiet. Blur, motion and big type appear only on temporary overlays.
 
@@ -18,36 +18,37 @@ A from-scratch Hyprland desktop environment for someone who uses two apps, a ter
 
 | Topic | Decision |
 |---|---|
-| Browser | Chromium. An MV3 extension talks to `strata-core` over native messaging for tab listing, focusing and grouping. Agents control Chromium through CDP (the Chrome DevTools Protocol) on a separate profile per project. |
+| Browser | Chromium, one instance with its own profile in the research space, shared by every project. strata does not manage its tabs: no extension and no tab groups per project (see "Dropped: the browser phase" below). Agents will reach a browser through CDP (the Chrome DevTools Protocol) in phase 4. |
 | Splits | Hyprland handles every split. Plain Alacritty, one window per shell, with no tmux or zellij. The daemon restores each window's working directory and last command. |
-| Agents | Claude Code first. An `AgentAdapter` trait maps each CLI's hook events to one shared state machine, so other CLIs can be added later. |
-| Always-visible UI | A 3px colour-only status line, plus an overlay shown while Alt is held. |
+| Agents | Claude Code first. An `AgentAdapter` trait maps each CLI's hook events to one shared state machine, so other CLIs can be added later. Agents strata runs itself go through the Agent SDK in a Python sidecar (the agent host), into the same state machine. |
+| Always-visible UI | A 3px colour-only status line, plus an overlay shown while `Mod` is held. |
 | UI toolkit | Quickshell (QML). |
 | State | A separate Rust daemon (`strata-core`) using sqlite. The UI only draws its state. |
 
 ## On-screen UI
 
+`Mod` is `programs.strata.modifier`, `SUPER` by default; every key below can be rebound (see the README's Keys).
+
 - **Status line (3px, colour only).** Each open project has a slot in its own colour (see "Project colours are assigned in order" below), bright for the current project and dimmed for the rest; cyan (`base0C`) means unread notifications, a pulsing mauve (`base0E`) means an agent needs you, and grey shows battery. Resting the pointer on the line slides its labels down (as in the overlay's tab strip) until the pointer leaves them; a project's slot and its label brighten together under the pointer (which stays an arrow), and clicking either the slot or the label switches to that project, with or without the labels showing.
-- **Hold Alt: overlay.** A shade pulls down from the status line on the focused monitor (up to 60% of the screen height). The status line becomes a tab strip, with a label under each segment. The shade shows the clock, system status (battery, network, volume, brightness), agent states and a summary of the notifications (how many, from which apps, how many unread, the newest) that opens the notification centre. The "spend this week" tile shows what agents spent since Monday, as an estimate (see [agents.md](agents.md#spend)).
-- **Alt+Space: palette.** Searches projects, terminal windows, tabs, agents and actions together, and replaces rofi.
-- **Alt+N: notification centre.** A drawer down the right edge holding every notification not yet dismissed, grouped by app; see "Notification centre" below.
-- **Alt+A: agent inbox (phase 3).** Shows pending permission requests (allow, always allow, deny), plus running, finished, failed and idle agents, across every project. Each project also gets an agent window for talking to its hosted agents; see "Phase 3" below.
+- **Hold Mod: overlay.** A shade pulls down from the status line on the focused monitor (up to 60% of the screen height). The status line becomes a tab strip, with a label under each segment. The shade shows the clock, system status (battery, network, volume, brightness), agent states and a summary of the notifications (how many, from which apps, how many unread, the newest) that opens the notification centre. The "spend this week" tile shows what agents spent since Monday, as an estimate (see [agents.md](agents.md#spend)).
+- **Mod+Space: palette.** Searches projects, terminal windows, apps and actions together (including "New agent in <project>" and handing a hosted agent to a terminal), and replaces rofi.
+- **Mod+N: notification centre.** A drawer down the right edge holding every notification not yet dismissed, grouped by app; see "Notification centre" below.
+- **Mod+A: agent inbox (phase 3).** Shows pending permission requests (allow, always allow, deny), plus running, finished, failed and idle agents, across every project. Each project also gets an agent window for talking to its hosted agents; see "Phase 3" below.
 - **Borders.** 1px separators between windows and a 1px accent outline on the focused one. No gaps.
 
 ## Data model: the project
 
 - A project is a repo path plus its saved session.
 - **Terminals:** Alacritty windows, with working directory and last command restored. Scrollback and running processes aren't kept across reboots; that's accepted.
-- **Browser views:** a Chromium tab group per project, hidden when the project isn't focused.
-- **Agents:** each one runs in its own git worktree, never in your checkout. Agents can read and drive the project's browser views through the desktop MCP server.
+- **Agents:** each one runs in its own git worktree, never in your checkout.
 - Closing a project hides its windows rather than destroying them, so reopening it is instant.
 
 ## Fixed spaces: comms and research
 
 Both are Hyprland special workspaces. They slide over the current project without changing its layout.
 
-- **Comms (`Alt+C`, `special:comms`).** Window rules place Signal and the Discord client (vesktop, equibop or legcord) side by side. Opening a message notification shows that conversation (#23), and `Esc` returns to where you were: one global Escape bind whose Lua callback closes a shown strata space and otherwise passes the key to the app. Messages follow the same attention rules and focus mode as everything else.
-- **Research (`Alt+R`, `special:research`).** Chromium with its own profile (`--user-data-dir`), restored across reboots; `Alt+R` restarts it if it was closed. `Alt+P` moves a tab into a project. "New project from research" creates a scratch project and takes the selected tabs with it. Research agents (phase 5) work here without a worktree, using CDP.
+- **Comms (`Mod+C`, `special:comms`).** Window rules place Signal and the Discord client (vesktop, equibop or legcord) side by side. Opening a message notification shows that conversation (#23), and `Esc` returns to where you were: one global Escape bind whose Lua callback closes a shown strata space and otherwise passes the key to the app. Messages follow the same attention rules and focus mode as everything else.
+- **Research (`Mod+R`, `special:research`).** Chromium with its own profile (`--user-data-dir`), restored across reboots; `Mod+R` restarts it if it was closed. It is the only browser strata places, shared by every project; tabs are not tied to projects. Research agents (planned, phase 4) will work here without a worktree, using CDP.
 
 ## Agent lifecycle
 
@@ -76,21 +77,21 @@ spawn → running ⇄ needs permission
 
 - Toasts appear top-right over the focused window, never push the layout, and stack up to 3.
 - Toasts are rounded glass cards with an icon, a one-line body and a hint line. Agent toasts have a mauve border and critical ones a red border. Hovering pauses the timeout, and more than three show "+N more". Bodies take a sanitised markup subset, cleaned in `strata-core`.
-- The history is read, answered and cleared in the notification centre (below). The Alt overlay only sums it up.
-- **Focus mode (`Alt+F`) works per project.** Normal toasts go straight to history, while critical alerts and agents in this project still interrupt. Agents in other projects only light the status line.
+- The history is read, answered and cleared in the notification centre (below). The overlay only sums it up.
+- **Focus mode (`Mod+F`) works per project.** Normal toasts go straight to history, while critical alerts and agents in this project still interrupt. Agents in other projects only light the status line.
 
 ### Notification centre
 
-`Alt+N` (the `notifications` bind) opens a glass drawer down the right edge of the focused monitor, at full height under the status line, as in [`mockups/notifications/drawer.png`](mockups/notifications/drawer.png) (#105). The same key or `Esc` closes it, and so does a click outside it. It takes the keyboard only while open.
+`Mod+N` (the `notifications` bind) opens a glass drawer down the right edge of the focused monitor, at full height under the status line, as in [`mockups/notifications/drawer.png`](mockups/notifications/drawer.png) (#105). The same key or `Esc` closes it, and so does a click outside it. It takes the keyboard only while open.
 
 - **It holds every notification still in the history** (up to the 500 kept), newest first, **grouped by app**. Groups holding a critical notification come first, then by their newest notification. Each group shows its newest 3; "+N older · show" shows the rest until the drawer closes, and its caret folds it away.
 - **Each notification is drawn and works as its toast** (the same QML): icon or image, summary, body in the same safe markup subset, age, action buttons, inline reply and ×. Clicking it runs its default action while its sender still listens, otherwise opens its project, otherwise focuses the sending app's window. × removes it from the history. An agent's permission request keeps its toast's rules: Allow only for input shown whole, never "always allow", answered with the pointer only.
 - **Clearing:** Clear all in the header and Clear on each app's group (`notifications.clear`, with an `app` for one group). Both take two steps: the first arms them ("Clear 3?") for about 3 seconds.
 - **Keys:** ↑↓ (or `j` `k`) move, `Enter` opens (or shows a group's older ones), `r` replies inline, `x` or `Delete` dismisses, `c` clears the selected app, `C` clears all, `Esc` closes.
 - **While it is open, toasts do not show:** new notifications appear in the drawer instead, live, as the history changes. Nothing is held back or lost: every notification but a transient one is in the history the drawer lists, the toasts' timers run on as usual in `strata-core`, and a toast still up when the drawer closes (a critical one, an agent's request) shows again. Transient notifications, which the history never holds, are listed at the top of the drawer under "Now" while their toast would be up.
-- **Read state:** as with the overlay before it, what the drawer showed is marked read when it closes (not when it opens, so the dots and the cyan segment still say what was new while you look); what arrives during a lock stays unread. The Alt overlay now only shows counts and the newest line, and marks nothing read.
+- **Read state:** as with the overlay before it, what the drawer showed is marked read when it closes (not when it opens, so the dots and the cyan segment still say what was new while you look); what arrives during a lock stays unread. The overlay now only shows counts and the newest line, and marks nothing read.
 - The header shows the count and apps, and a "Focus mode" toggle chip for the focused project (filled with the accent when on, outlined when off; click to toggle). Focus mode and the lock screen apply as for toasts: the drawer closes when the session locks and does not open while it is locked.
-- **The Alt overlay's Notifications box** is a summary ([`mockups/notifications/overlay.png`](mockups/notifications/overlay.png)): the count, how many apps, how many unread, one icon and count per app (a critical app in red) and the newest line. Clicking it opens the drawer; clicking an app's icon opens it at that app.
+- **The overlay's Notifications box** is a summary ([`mockups/notifications/overlay.png`](mockups/notifications/overlay.png)): the count, how many apps, how many unread, one icon and count per app (a critical app in red) and the newest line. Clicking it opens the drawer; clicking an app's icon opens it at that app.
 
 ## Lock screen
 
@@ -103,28 +104,30 @@ spawn → running ⇄ needs permission
 ## Architecture
 
 ```
-┌──────────────────────────────────────────────────────────┐
-│ UI · Quickshell                                          │
-│ status line · overlay · palette · inbox · toasts · lock  │
-└────────────────────────────▲─────────────────────────────┘
-                             │ JSON-RPC over a unix socket (state stream)
-┌────────────────────────────┴─────────────────────────────┐
-│ strata-core · Rust daemon                                │
-│ projects · tabs · agents · notifications · lock · sqlite │
-└───▲─────────────▲───────────────────▲─────────────▲──────┘
- Hyprland      Chromium             agent hooks    desktop MCP
- socket2 +     extension + native   AgentAdapter   (for agents: tabs,
- dispatchers   messaging · CDP      · claude-code   screenshots, notify)
+┌──────────────────────────────────────────────────────────────────┐
+│ UI · Quickshell                                                  │
+│ status line · overlay · palette · toasts · notification centre · │
+│ inbox · agent window · lock screen (its own instance)            │
+└────────────────────────────────▲─────────────────────────────────┘
+                                 │ JSON-RPC over a unix socket (state stream)
+┌────────────────────────────────┴─────────────────────────────────┐
+│ strata-core · Rust daemon                                        │
+│ projects · agents · notifications · attention · spend · sqlite   │
+└───▲──────────────▲──────────────────▲──────────────────▲─────────┘
+ Hyprland       D-Bus              agent hooks        agent host (sidecar)
+ socket2 +      notifications ·    AgentAdapter ·     Python, Agent SDK:
+ dispatchers    logind             claude-code        hosted agents
 ```
 
-- A CLI (`strata project open`, `strata agent new`) talks to the same daemon, for scripts and for agents themselves.
+- A CLI (`strata project open`, `strata agent spawn`) talks to the same daemon, for scripts and for agents themselves.
 - Everything is packaged as a flake with a home-manager module, so both hosts get the same build. Per-host settings (layout, scaling) go in module options.
-- One Nix-defined colour palette generates the themes for Hyprland, Quickshell, Alacritty, the Chromium extension and agent TUIs.
+- One Nix-defined colour palette generates the themes for Hyprland, Quickshell (the shell and the lock screen) and Alacritty.
+- The planned desktop MCP server (phase 4) would sit beside these, giving agents screenshots, notifications and a browser through CDP.
 
 ## Layout per machine
 
-- **Framework 13: scrolling layout.** Full-height columns you scroll through with `Alt+H` / `Alt+L`. Agent terminals sit in columns off to the right.
-- **Framework Desktop: three zones.** Agents on the left, the main terminal in the middle and the browser on the right.
+- **Framework 13: scrolling layout.** Full-height columns you scroll through with `Mod+H` / `Mod+L`. Agent terminals sit in columns off to the right.
+- **Framework Desktop: zones.** Not built yet: `layout = "zones"` uses Hyprland's master layout until `strata-core` places windows into zones itself. The original plan was agents on the left, the main terminal in the middle and the browser on the right; with browsing moved to the research space, what the right-hand zone holds is still to be decided.
 
 ## Build plan
 
@@ -134,11 +137,11 @@ spawn → running ⇄ needs permission
 |---|---|---|
 | 1 | `strata` flake + home-manager module | Both hosts build it, with per-host options for layout and scaling |
 | 2 | `strata-core`: projects + Hyprland bridge | Opening a project creates or focuses its workspace and restores Alacritty windows with their working directories |
-| 3 | Quickshell: status line + Alt overlay | Clock, battery, network, volume and project list all work. Caelestia is turned off |
+| 3 | Quickshell: status line + Mod overlay | Clock, battery, network, volume and project list all work. Caelestia is turned off |
 | 3a | Notification server + toasts + history | `strata-core` owns the D-Bus name. Toasts, the cyan segment, focus mode and history all work |
 | 3b | Lock screen | Password and fingerprint unlock work, logind and hypridle trigger it, and it locks before suspend |
-| 3c | Comms + research spaces (basic) | `Alt+C` / `Alt+R` toggle the special workspaces, and window rules place the apps |
-| 4 | Palette (projects, windows, actions) | `Alt+Space` replaces rofi for launching and power actions |
+| 3c | Comms + research spaces (basic) | `Mod+C` / `Mod+R` toggle the special workspaces, and window rules place the apps |
+| 4 | Palette (projects, windows, actions) | `Mod+Space` replaces rofi for launching and power actions |
 | 5 | Claude Code adapter (read-only) | Agent states show in the status line and overlay |
 
 ### Phase 2: make the UI match the design (done)
@@ -174,7 +177,7 @@ Decisions made in phase 2:
 
 ### Phase 3: strata-hosted agents
 
-Status: built, apart from diff review (deliverable 8). The mockups are still the design mockups; real screenshots are to come.
+Status: done. The mockups are still the design mockups; real screenshots are to come. Refinements after it (#84): the agent window's session menu and titles, status strip and tasks, suggested replies, model and permission mode, and task notifications.
 
 Today Claude Code runs in your terminals, and strata only watches it through hooks. In phase 3 strata starts agents itself, through the Agent SDK, each in its own git worktree. You talk to them in a per-project agent window, answer their permission prompts inline, from an inbox or from a toast, review their diffs, hand a session to a terminal, and see real spend. Agents you start in a terminal keep working as they do today: watched through hooks, read-only. The mockups are in [`mockups/phase3/`](mockups/phase3/).
 
@@ -187,7 +190,7 @@ Today Claude Code runs in your terminals, and strata only watches it through hoo
 | 3 | Permissions | The SDK's permission callback becomes a pending request in `strata-core`: allow, always allow (per tool and project), deny, or deny with a reason. Requests are stored, so a restart doesn't lose them |
 | 4 | Message stream | The sidecar passes each agent's messages through `strata-core`: prompts, replies, tool calls and their (cut short) results, permission requests and questions. A client catches up on an agent's history, then follows it live. History comes from the session's transcript, so it survives restarts |
 | 5 | Agent window | One window per project, tiled on its workspace and toggled with a key. Tabs switch between the project's sessions; the selected one shows its conversation, with tool calls folded and requests answered inline. A reply box sends follow-up prompts; Esc interrupts |
-| 6 | Inbox (`Alt+A`) | One glass panel across every project: needs you, running, done, failed (with the last 50 lines of output), idle. Keyboard driven; Enter opens an agent's session in its project's agent window |
+| 6 | Inbox (`Mod+A`) | One glass panel across every project: needs you, running, done, failed (with the last 50 lines of output), idle. Keyboard driven; Enter opens an agent's session in its project's agent window |
 | 7 | Spawning | A palette action, "New agent in &lt;project&gt;", with a prompt field, and `strata agent spawn` on the CLI. The new session opens in the agent window |
 | 8 | Diff review | An agent's diff against its base, by file and hunk, with merge, rebase onto main, discard and dismiss |
 | 9 | Hand-off | A terminal opens in the worktree with `claude --resume <session>`; the hosted agent stops and the hook-watched one takes over |
@@ -210,15 +213,16 @@ Risks specific to phase 3:
 - **The keyboard.** Every strata surface so far avoids it (toasts take it only while you type a reply). The agent window has to take it while you type, and never steal it when a message arrives.
 - **Restarts.** The sidecar or the daemon restarting mid-turn must not lose pending permission requests or leave orphaned agents.
 
-### Later phases
+### Phase 4: desktop MCP and CDP for agents
 
-- **Phase 3: strata-hosted agents.** Described above.
-- **Phase 4:** Chromium extension, project tab groups, and moving tabs from research to projects.
-- **Phase 5:** desktop MCP and CDP access for agents, including research agents.
+Not scoped yet. A desktop MCP server gives agents (hosted and in terminals) access to the desktop: screenshots, notifications, and a browser through CDP, including research agents that work in the research space without a worktree. Open question: whether agents drive the research browser itself (your tabs and logins, which research agents want) or a throwaway profile of their own (safer for a coding agent checking a page).
+
+### Dropped: the browser phase
+
+The old phase 4 was a Chromium MV3 extension talking to `strata-core` over native messaging, a tab group per project hidden with it, and moving tabs from research into projects (`Mod+P`, "New project from research"). It was dropped in Dec 2026: the one research browser covers how the browser is actually used, and tying tabs to projects wasn't worth an extension. With it went the risk that Chromium's tab strip cannot be hidden. The old phase 5 (desktop MCP and CDP) is now phase 4.
 
 ## Risks
 
-- **Chromium's tab strip may stay visible.** Chromium has no equivalent of Firefox's userChrome.css. Before phase 4, test in a throwaway prototype: a normal window with the extension managing tabs, against one `--app` window per tab. If neither works, keep the tab strip and accept losing about 34px.
 - **Hook APIs change.** The `AgentAdapter` trait limits the impact: if the events change, only that one adapter needs rewriting.
 - **The lock screen is security-critical.** Rely on `ext-session-lock` (no unlock on crash), set `misc:allow_session_lock_restore`, and run the lock in its own process.
 - **Restored terminals aren't really restored.** Without a multiplexer, scrollback and running processes are lost after a reboot. That's accepted.

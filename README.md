@@ -1,17 +1,17 @@
 # strata
 
-A tiling desktop environment for Hyprland, built around three things: **terminals, browser views and agents**.
+A tiling desktop environment for Hyprland, built around three things: **terminals, a browser and agents**.
 
-Strata organizes everything into **projects**. A project is a git repo together with its terminals, browser tabs and coding agents. There's no permanent bar. Status is shown by a 3px colour-only line, with full detail when you hold Alt. Agents are managed the way windows are: they have states, they ask for your attention when blocked, and they can be approved, reviewed, merged or discarded.
+Strata organizes everything into **projects**. A project is a git repo together with its terminals and coding agents; browsing happens in one research browser, a key away from every project. There's no permanent bar. Status is shown by a 3px colour-only line, with full detail when you hold `Mod`. Agents are managed the way windows are: they have states, they ask for your attention when blocked, and they can be approved, reviewed, merged or discarded.
 
-> Status: phase 1 (the daily-driver basics) and phase 2 (making the UI match the design) are done, and phase 3 (agents strata runs itself) is built apart from diff review. The flake, home-manager module, daemon (projects, Hyprland bridge, notifications, agent states) and CLI work, and the shell has the status line, overlay, palette, toasts and lock screen. See [`docs/design.md`](docs/design.md).
+> Status: phases 1 (the daily-driver basics), 2 (making the UI match the design) and 3 (agents strata runs itself) are done. The flake, home-manager module, daemon (projects, Hyprland bridge, notifications, agents, spend), agent host and CLI work, and the shell has the status line, overlay, palette, toasts, notification centre, agent window, inbox and lock screen. Next is phase 4, a desktop MCP server and CDP browser access for agents; the planned browser extension and per-project tabs were dropped. See [`docs/design.md`](docs/design.md#build-plan).
 
 ## Look and feel
 
 One design system drives the shell, the lock screen, Hyprland's blur and Alacritty. It comes from the base16 palette (`programs.strata.palette`) and a shared set of type, spacing, radius and motion tokens (`nix/theme.nix`).
 
 - **Fonts.** `programs.strata.fonts.sans` and `fonts.mono` (each a `family` and a `package`) set the UI and monospace fonts. They default to Inter and JetBrains Mono, installed with the home configuration (a `package` of `null` installs nothing).
-- **Glass and motion.** The overlay, palette and toasts are translucent panels with a shadow, blurred by Hyprland layer rules. They fade or slide in and out with shared durations.
+- **Glass and motion.** The overlay, palette, toasts, notification centre and inbox are translucent panels with a shadow, blurred by Hyprland layer rules. They fade or slide in and out with shared durations.
 - **Alacritty.** The palette's colours and the mono font are written to `programs.alacritty.settings` as defaults when `programs.strata.enable` is true. They only take effect when `programs.alacritty.enable` is true, because strata does not enable Alacritty itself. Your own `colors.*` or `font.*` settings win.
 - **Project colours.** Each open project gets the next free colour from hues no signal uses (blue, peach, green, flamingo, lavender, then deeper and paler variants of them), kept across restarts. The colour is freed when the project closes, and a reopened project takes the lowest free one. Cyan (unread), mauve (an agent needs you) and the battery colours are never used for projects.
 
@@ -114,11 +114,11 @@ There are no numbered workspaces: each project is its own workspace, reached thr
 
 ## Palette
 
-`Alt+Space` (with `modifier = "ALT"`; the `palette` bind, `programs.strata.binds.palette`) opens, on the focused monitor, one search over projects, windows, desktop apps and system actions, and replaces rofi. It runs `quickshell ipc ... call palette toggle`, so it is an ordinary Hyprland bind. Results are ranked by fuzzy match and frecency (what you pick often and recently floats up). Apps start in their own systemd scope, not strata's. Typing an absolute path (`/...` or `~/...`) offers to open it as a project. Reboot, power off and log out ask for a second Enter; lock and suspend run at once. Suspend runs `programs.strata.idle.suspendCommand`, the same command as the idle chain. Escape, a click outside, or losing keyboard focus closes it.
+`Alt+Space` (with `modifier = "ALT"`; the `palette` bind, `programs.strata.binds.palette`) opens, on the focused monitor, one search over projects, windows, desktop apps and actions (system actions, "New agent in <project>", handing a hosted agent to a terminal), and replaces rofi. It runs `quickshell ipc ... call palette toggle`, so it is an ordinary Hyprland bind. Results are ranked by fuzzy match and frecency (what you pick often and recently floats up). Apps start in their own systemd scope, not strata's. Typing an absolute path (`/...` or `~/...`) offers to open it as a project. Reboot, power off and log out ask for a second Enter; lock and suspend run at once. Suspend runs `programs.strata.idle.suspendCommand`, the same command as the idle chain. Escape, a click outside, or losing keyboard focus closes it.
 
 ## Comms and research spaces
 
-`Alt+C` and `Alt+R` (`programs.strata.spaces.comms.key` / `research.key`) toggle the special workspaces `special:comms` and `special:research`. While one is shown on the focused monitor, `Esc` closes it and returns to where you were (`programs.strata.spaces.escape`). It is one global Escape bind with a Lua callback: when a strata space is shown it closes it, otherwise it passes the key through to the focused app, so Esc keeps working everywhere else, and no submap is involved (a submap would disable every bind outside it, including your own). It needs `configType = "lua"`; with hyprlang nothing is bound to Esc and a warning says so. `Alt+R` also starts `strata-research.service` first, so a closed browser comes back (`spaces.research.startOnToggle`).
+`Mod+C` and `Mod+R` (`programs.strata.spaces.comms.key` / `research.key`) toggle the special workspaces `special:comms` and `special:research`. While one is shown on the focused monitor, `Esc` closes it and returns to where you were (`programs.strata.spaces.escape`). It is one global Escape bind with a Lua callback: when a strata space is shown it closes it, otherwise it passes the key through to the focused app, so Esc keeps working everywhere else, and no submap is involved (a submap would disable every bind outside it, including your own). It needs `configType = "lua"`; with hyprlang nothing is bound to Esc and a warning says so. `Mod+R` also starts `strata-research.service` first, so a closed browser comes back (`spaces.research.startOnToggle`).
 
 ## Projects
 
@@ -172,5 +172,5 @@ nix flake check      # packages (with cargo and sidecar tests), home-manager eva
 - [`docs/design.md`](docs/design.md): the written design (principles, model, architecture, decisions, phases, risks)
 - [`docs/protocol.md`](docs/protocol.md): the strata-core socket protocol (JSON-RPC methods, state stream), for the UI, the CLI and hooks
 - [`docs/agents.md`](docs/agents.md): agent states, the Claude Code hook mapping, and the adapter interface
-- [`docs/design.html`](docs/design.html): the interactive design review, including clickable UI mockups. Open it in a browser. It is the phase 1 mockup and predates phase 2.
-- [`docs/mockups/phase2/`](docs/mockups/phase2/): the phase 2 design mockups (HTML sources and rendered PNGs)
+- [`docs/design.html`](docs/design.html): the interactive design review, including clickable UI mockups. Open it in a browser. It is the phase 1 mockup and predates phase 2 (it still shows per-project browser tabs, which were dropped).
+- [`docs/mockups/phase2/`](docs/mockups/phase2/), [`phase3/`](docs/mockups/phase3/) and [`notifications/`](docs/mockups/notifications/): later design mockups (HTML sources and rendered PNGs)
