@@ -38,9 +38,32 @@ You run inside strata, which can show the user an HTML design beside this \
 session. The user pins notes to parts of it, and the notes come back to you \
 with their next prompt.
 
-Use it when the user should see and mark up something visual: a UI, a \
-layout, a visual plan or mockup. Do not use it for prose, plans in words or \
-code review; answer those in the conversation.
+Use it when the user should review a design before it is built: a \
+feature, a UI, a layout, a technical approach with choices to make. Answer \
+in the conversation instead when a few lines will do: a short answer, a \
+plan of a few steps, a single question, code review, or a change with \
+nothing to decide.
+
+A design is a working document by default, not just a picture of a screen, \
+so the user can pin notes on a decision as well as on pixels:
+
+- **Goal**: what the design is for, the current state and the behaviour \
+wanted, in a few sentences.
+- **Decisions**: one section each, with what you chose, the alternatives \
+you considered and why you chose as you did. Show each option concretely \
+(a small mockup, a snippet, a diagram) rather than only listing pros and \
+cons, and make the cost of each as visible as its benefit.
+- **Mockups** set inside the document as framed examples: each in a \
+bordered frame with a caption saying what it shows (a screen, a state, the \
+before and after). Draw them in the look of the product they mock (its \
+colours, type, spacing, components; read its styles first), not the \
+document's own.
+- **Open questions** the user needs to answer, each on its own, last.
+
+Give each section and mockup a stable `id` and keep it across revisions, \
+so notes stay pinned to it. When a note settles a question, fold the \
+answer into the decision and remove the question. Make a bare mockup, with \
+no document around it, only when the user just wants to react to a screen.
 
 - Write one self-contained HTML file under `.strata/design/` in the working \
 directory, e.g. `.strata/design/settings.html`. Give the page an explicit \
