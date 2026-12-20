@@ -34,7 +34,7 @@ pkgs.runCommand "strata-status-strip-test"
     sed -e 's/^import Quickshell$//' -e 's/^Singleton {/QtObject {/' \
       ${shell}/share/strata/shell/Theme.qml > t/Theme.qml
     echo 'singleton Theme 1.0 Theme.qml' > t/qmldir
-    cp ${shell}/share/strata/shell/agents/{StatusStrip,Spinner,ChatButton,ModelMode,PickMenu,BypassConfirm}.qml t/agents/
+    cp ${shell}/share/strata/shell/agents/{StatusStrip,Spinner,KeyedModel,ChatButton,ModelMode,PickMenu,BypassConfirm}.qml t/agents/
     cp ${./status-strip.qml} t/tests/tst_status_strip.qml
     qmltestrunner -input t/tests
     touch $out

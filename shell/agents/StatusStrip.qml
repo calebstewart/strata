@@ -46,6 +46,13 @@ Column {
     readonly property var live: agent && agent.live ? agent.live : null
     readonly property var tasks: live ? (live.tasks ?? []) : []
     readonly property int runningTasks: tasks.filter(t => t.status === "running").length
+    // The task lines shown, by task id: they (and their turning dots) stay
+    // while the agent's live status changes.
+    KeyedModel {
+        id: taskLines
+
+        keys: (strip.tasks.length <= strip.maxLines || strip.expanded ? strip.tasks : []).map(t => t.id)
+    }
     readonly property bool handedOff: !!agent && !agent.hosted
     readonly property bool working: !!agent && !handedOff && agent.state === "running"
     readonly property bool waiting: !!agent && !handedOff && (agent.state === "needs_permission" || agent.state === "waiting_input")
@@ -350,12 +357,15 @@ Column {
         }
 
         Repeater {
-            model: strip.tasks.length <= strip.maxLines || strip.expanded ? strip.tasks : []
+            model: taskLines
 
             Item {
                 id: line
 
-                required property var modelData
+                // The task's id, and the task: an empty one once it has
+                // left (its line goes right after).
+                required property string key
+                readonly property var task: strip.tasks.find(t => t.id === key) ?? ({})
 
                 width: strip.width
                 height: Theme.rowHeight * 0.7
@@ -373,17 +383,17 @@ Column {
                         id: taskSpin
 
                         anchors.centerIn: parent
-                        visible: line.modelData.status === "running"
-                        color: strip.taskColor(line.modelData)
+                        visible: line.task.status === "running"
+                        color: strip.taskColor(line.task)
                     }
 
                     Rectangle {
-                        visible: line.modelData.status !== "running"
+                        visible: line.task.status !== "running"
                         anchors.centerIn: parent
                         width: Theme.dotSize
                         height: Theme.dotSize
                         radius: Theme.radiusPill
-                        color: strip.taskColor(line.modelData)
+                        color: strip.taskColor(line.task)
                     }
                 }
 
@@ -396,7 +406,7 @@ Column {
                     width: Math.min(implicitWidth, strip.width * 0.25)
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
-                    text: strip.taskKind(line.modelData)
+                    text: strip.taskKind(line.task)
                     color: Theme.text3
                     font: Theme.hint
                 }
@@ -410,8 +420,8 @@ Column {
                     elide: Text.ElideRight
                     maximumLineCount: 1
                     textFormat: Text.PlainText
-                    text: line.modelData.description || line.modelData.lastTool || ""
-                    color: line.modelData.status === "running" ? Theme.text2 : Theme.text3
+                    text: line.task.description || line.task.lastTool || ""
+                    color: line.task.status === "running" ? Theme.text2 : Theme.text3
                     font: Theme.hint
                 }
 
@@ -422,7 +432,7 @@ Column {
                     anchors.rightMargin: Theme.spaceL + Theme.spaceXs
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: strip.taskStats(line.modelData)
+                    text: strip.taskStats(line.task)
                     color: Theme.text3
                     font: Theme.hint
                 }
