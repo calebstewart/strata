@@ -7,7 +7,7 @@ use it), or an API key in the environment. strata adds none of its own.
 Each session is one `ClaudeSDKClient`, and so one Claude Code process. The
 SDK wants a client connected and disconnected from the same task, so each
 session has an owner task that does both and runs the commands (prompt,
-interrupt, close) it is sent; another task reads the messages.
+interrupt, rename, close) it is sent; another task reads the messages.
 """
 
 from __future__ import annotations
@@ -23,16 +23,28 @@ from claude_agent_sdk import (
     PermissionResult,
     PermissionResultAllow,
     PermissionResultDeny,
+    ResultMessage,
     ToolPermissionContext,
+    get_session_info,
+    get_session_messages,
+    query,
+    rename_session,
 )
 
-from . import __version__
+from . import __version__, titles
 from .backend import Ask
 from .commands import described
 from .wire import MAX_STRING, fit, to_wire
 
 log = logging.getLogger(__name__)
 
+# How long a running session gets to take a rename.
+RENAME_TIMEOUT = 10.0
+# How long, after its first reply, a session's transcript is watched for a
+# title Claude Code gives it, before one is asked for: seconds between looks.
+TITLE_LOOKS = (0.0, 1.0, 2.0)
+# The model titles are asked of.
+TITLE_MODEL = "haiku"
 # How long a closing session gets to shut Claude Code down.
 CLOSE_TIMEOUT = 10.0
 # A request's input as strata-core is shown it, in bytes (it takes up to
@@ -102,6 +114,31 @@ def can_use_tool(ask: Ask):
     return callback
 
 
+async def rename_running(client: Any, session: str, title: str) -> bool:
+    """Renames a running session through its process, as Claude Code's own
+    `/rename` does: the `rename_session` control request, which also makes
+    it the name other sessions message it by. `source: host` counts it as
+    the user's rename; `session_id` makes Claude Code refuse it if the
+    process has moved to another session.
+
+    The request is Claude Code's, not yet the Python SDK's (claude-code.nvim
+    sends it the same way), so it goes through the SDK's internal control
+    channel. False when that is missing or Claude Code refuses it (an older
+    one that does not know it): the caller then records the title in the
+    transcript instead."""
+    control = getattr(client, "_query", None)
+    send = getattr(control, "_send_control_request", None)
+    if send is None:
+        return False
+    request = {"subtype": "rename_session", "title": title, "source": "host", "session_id": session}
+    try:
+        await send(request, timeout=RENAME_TIMEOUT)
+    except Exception as err:
+        log.info("Claude Code did not take the rename of %s: %s", session, err)
+        return False
+    return True
+
+
 class ClaudeBackend:
     def __init__(self, cli_path: str | None = None):
         # None: the SDK looks for `claude` (its bundled one, then PATH).
@@ -129,11 +166,59 @@ class ClaudeBackend:
         await s.start()
         return s
 
+    async def title(self, session: str, cwd: str) -> str | None:
+        # Claude Code's own title (or a rename's), if it wrote one.
+        for wait in TITLE_LOOKS:
+            await asyncio.sleep(wait)
+            info = await asyncio.to_thread(get_session_info, session, cwd)
+            if info is not None and info.custom_title:
+                return info.custom_title
+        messages = await asyncio.to_thread(get_session_messages, session, cwd, 20)
+        exchange = titles.first_exchange(messages)
+        if exchange is None:
+            return None
+        return await self.generate_title(cwd, *exchange)
+
+    def title_options(self, cwd: str) -> ClaudeAgentOptions:
+        """A one-shot call that only writes: a cheap model, no tools, none
+        of the user's settings (so none of their hooks report it to
+        strata-core as an agent), and no transcript left behind."""
+        return ClaudeAgentOptions(
+            cwd=cwd,
+            cli_path=self._cli_path,
+            model=TITLE_MODEL,
+            system_prompt=titles.SYSTEM_PROMPT,
+            tools=[],
+            max_turns=1,
+            setting_sources=[],
+            extra_args={"no-session-persistence": None},
+            env={"CLAUDE_AGENT_SDK_CLIENT_APP": f"strata-sidecar/{__version__}"},
+            stderr=lambda line: log.debug("claude title: %s", line.rstrip()),
+        )
+
+    async def generate_title(self, cwd: str, prompt: str, reply: str) -> str | None:
+        answer: str | None = None
+        async for message in query(
+            prompt=titles.ask_for_title(prompt, reply), options=self.title_options(cwd)
+        ):
+            if isinstance(message, ResultMessage) and not message.is_error:
+                answer = message.result
+        return titles.tidy(answer)
+
+    async def store_title(self, session: str, cwd: str, title: str) -> bool:
+        try:
+            await asyncio.to_thread(rename_session, session, title, cwd)
+        except FileNotFoundError:
+            return False
+        return True
+
 
 class ClaudeSession:
     def __init__(self, options: ClaudeAgentOptions):
         self._options = options
-        self._commands: asyncio.Queue[tuple[str, Any, asyncio.Future[None] | None]] = (
+        # The session's id: the one it was given, or the one it resumes.
+        self.session: str = str(options.resume or options.session_id or "")
+        self._commands: asyncio.Queue[tuple[str, Any, asyncio.Future[Any] | None]] = (
             asyncio.Queue()
         )
         self._messages: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
@@ -161,6 +246,9 @@ class ClaudeSession:
     async def interrupt(self) -> None:
         await self._command("interrupt")
 
+    async def rename(self, title: str) -> bool:
+        return bool(await self._command("rename", title))
+
     async def close(self) -> None:
         if self._owner is None or self._owner.done():
             return
@@ -170,12 +258,12 @@ class ClaudeSession:
         while (message := await self._messages.get()) is not None:
             yield message
 
-    async def _command(self, name: str, arg: Any = None) -> None:
+    async def _command(self, name: str, arg: Any = None) -> Any:
         if self._owner is None or self._owner.done():
             raise RuntimeError("the session has ended")
-        done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        done: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         await self._commands.put((name, arg, done))
-        await done
+        return await done
 
     async def _run(self) -> None:
         assert self._ready is not None
@@ -193,7 +281,7 @@ class ClaudeSession:
             log.debug("no server info: %s", err)
         self._ready.set_result(None)
         reader = asyncio.create_task(self._read(client))
-        closing: asyncio.Future[None] | None = None
+        closing: asyncio.Future[Any] | None = None
         try:
             while True:
                 name, arg, done = await self._commands.get()
@@ -203,12 +291,15 @@ class ClaudeSession:
                     closing = done
                     break
                 try:
+                    result: Any = None
                     if name == "send":
                         await client.query(arg)
                     elif name == "interrupt":
                         await client.interrupt()
+                    elif name == "rename":
+                        result = await rename_running(client, self.session, arg)
                     if done is not None:
-                        done.set_result(None)
+                        done.set_result(result)
                 except Exception as err:
                     if done is not None:
                         done.set_exception(err)

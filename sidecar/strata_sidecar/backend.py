@@ -29,6 +29,10 @@ class Session(Protocol):
     async def interrupt(self) -> None:
         """Stops the running turn; the session stays open."""
 
+    async def rename(self, title: str) -> bool:
+        """Renames the running session, through its process (as Claude
+        Code's `/rename` does). False if it refused."""
+
     async def close(self) -> None:
         """Ends the session. `messages()` then ends."""
 
@@ -56,4 +60,16 @@ class Backend(Protocol):
         transcript. Raises if it cannot be started. Whenever Claude Code
         wants a tool its settings do not already allow, or has a question
         for the user, the session calls `ask` and waits."""
+        ...
+
+    async def title(self, session: str, cwd: str) -> str | None:
+        """The session's title: the one its transcript has (Claude Code's own,
+        or a rename's), else one asked for from its first exchange. `None`
+        if there is none to be had."""
+        ...
+
+    async def store_title(self, session: str, cwd: str, title: str) -> bool:
+        """Writes the title into the session's transcript, for a session
+        that is not running: it takes it when it next starts. False if the
+        session has no transcript yet."""
         ...

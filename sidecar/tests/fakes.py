@@ -20,6 +20,10 @@ class FakeSession:
         self.ask = ask
         self.prompts: list[str] = []
         self.interrupts = 0
+        # Renames it took through its process; `takes_renames` False is a
+        # Claude Code that refuses them.
+        self.renames: list[str] = []
+        self.takes_renames = True
         self.closed = False
         self.error: str | None = None
         # As the SDK's server info describes them.
@@ -42,6 +46,12 @@ class FakeSession:
     async def interrupt(self) -> None:
         self.interrupts += 1
 
+    async def rename(self, title: str) -> bool:
+        if not self.takes_renames:
+            return False
+        self.renames.append(title)
+        return True
+
     async def close(self) -> None:
         self.closed = True
         self._queue.put_nowait(None)
@@ -57,6 +67,10 @@ class FakeBackend:
         self.fail: str | None = None
         # What the sessions it opens describe as their slash commands.
         self.commands: list[dict[str, str]] = []
+        # The title `title` gives, and the titles written into transcripts
+        # (None: the session has no transcript).
+        self.the_title: str | None = None
+        self.stored: dict[str, str] | None = {}
 
     async def open(self, session: str, cwd: str, resume: bool, ask: Any) -> FakeSession:
         if self.fail:
@@ -65,6 +79,15 @@ class FakeBackend:
         s.commands = list(self.commands)
         self.sessions.append(s)
         return s
+
+    async def title(self, session: str, cwd: str) -> str | None:
+        return self.the_title
+
+    async def store_title(self, session: str, cwd: str, title: str) -> bool:
+        if self.stored is None:
+            return False
+        self.stored[session] = title
+        return True
 
 
 class FakeCore:

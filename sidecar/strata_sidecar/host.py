@@ -45,6 +45,9 @@ class Hosted:
     last_result: dict[str, Any] | None = None
     # strata-core asked for it to close, so its end is no news.
     closing: bool = False
+    # It has a transcript: resumed, or a turn has ended since it started.
+    # Before that a rename has nothing to be recorded in.
+    persisted: bool = False
     pump: asyncio.Task[None] | None = field(default=None, repr=False)
     # What it waits on, by tool call id.
     requests: dict[str, Waiting] = field(default_factory=dict, repr=False)
@@ -94,6 +97,8 @@ class Host:
             "agent.host.interrupt": self.interrupt,
             "agent.host.stop": self.stop,
             "agent.host.answer": self.answer,
+            "agent.host.title": self.title,
+            "agent.host.rename": self.rename,
         }
 
     # ---- strata-core's connection ----
@@ -157,7 +162,7 @@ class Host:
                 except Exception as err:
                     log.warning("cannot start session %s: %s", session, err)
                     raise RpcError(INTERNAL_ERROR, f"cannot start Claude Code: {err}") from err
-                hosted = Hosted(session=session, cwd=cwd, handle=handle)
+                hosted = Hosted(session=session, cwd=cwd, handle=handle, persisted=resume)
                 self.sessions[session] = hosted
                 hosted.pump = asyncio.create_task(self._pump(hosted))
         if prompt is not None:
@@ -213,6 +218,49 @@ class Host:
             }
         )
         return {}
+
+    async def title(self, params: dict[str, Any]) -> dict[str, Any]:
+        """`{"session", "cwd"}`: the session's title (see `titles`), or
+        `{"title": null}` when there is none to be had. Works whether or not
+        the session is open."""
+        session = _str(params, "session")
+        cwd = _str(params, "cwd")
+        assert session is not None and cwd is not None
+        try:
+            title = await self._backend.title(session, cwd)
+        except Exception as err:
+            log.warning("no title for session %s: %s", session, err)
+            title = None
+        return {"title": title}
+
+    async def rename(self, params: dict[str, Any]) -> dict[str, Any]:
+        """`{"session", "cwd", "title"}`: gives Claude Code's session that
+        name. A running session takes it through its process; one that is
+        not running has it written into its transcript, which it reads when
+        it next starts. Returns `{"renamed": "session" | "transcript" |
+        null}`: null when there is no transcript to record it in yet (the
+        session has not finished a turn), so strata-core sends it again
+        later."""
+        session = _str(params, "session")
+        cwd = _str(params, "cwd")
+        title = _str(params, "title")
+        assert session is not None and cwd is not None and title is not None
+        hosted = self.sessions.get(session)
+        if hosted is not None:
+            if not hosted.persisted:
+                return {"renamed": None}
+            try:
+                if await hosted.handle.rename(title):
+                    return {"renamed": "session"}
+            except Exception as err:
+                log.warning("session %s cannot be renamed while it runs: %s", session, err)
+            # A Claude Code that does not take renames: the transcript still
+            # carries it to `claude --resume` and the next start.
+        try:
+            stored = await self._backend.store_title(session, cwd, title)
+        except Exception as err:
+            raise RpcError(INTERNAL_ERROR, f"cannot rename the session: {err}") from err
+        return {"renamed": "transcript" if stored else None}
 
     async def stop_all(self) -> None:
         """Closes every session (the sidecar is shutting down), so no Claude
@@ -325,6 +373,7 @@ class Host:
                 message, truncated = fit(whole)
                 if message.get("type") == "result":
                     hosted.busy = False
+                    hosted.persisted = True
                     hosted.last_result = message
                 params: dict[str, Any] = {"session": hosted.session, "message": message}
                 if truncated:
