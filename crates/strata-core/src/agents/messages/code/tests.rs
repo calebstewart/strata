@@ -432,3 +432,21 @@ fn calls_are_bounded() {
     // Once.
     assert_eq!(calls.take(&format!("t{}", CALLS_MAX + 9)), None);
 }
+
+#[test]
+fn many_tiny_edits_keep_a_whole_call_under_the_line_limit() {
+    // Review of #134: each tiny edit listed in `code` cost more bytes than
+    // it took in the input, so `full` passed the socket's 1 MiB line.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.jsonl");
+    let edits: Vec<Value> = (0..14_000).map(|_| json!({"old_string": ""})).collect();
+    let line = json!({"type": "assistant", "uuid": "u", "message": {"content": [
+        {"type": "tool_use", "id": "toolu_x", "name": "MultiEdit",
+         "input": {"file_path": "/a/b.abcdefghijklmnop", "edits": edits}}]}});
+    std::fs::write(&path, format!("{line}\n")).unwrap();
+    let full = transcript::full(&path, "toolu_x").unwrap().unwrap();
+    assert_eq!(full.code.len(), MAX_FIELDS);
+    assert_eq!(full.code[0].field, "edits.0.old_string");
+    let code = serde_json::to_string(&full.code).unwrap().len();
+    assert!(code < 32 * 1024, "{code}");
+}

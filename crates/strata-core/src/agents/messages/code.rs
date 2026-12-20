@@ -40,6 +40,10 @@ pub const MAX_ITEM_RUNS: usize = 3 * highlight::MAX_RUNS;
 const CALLS_MAX: usize = 256;
 /// A language named by a file's extension, in characters.
 const LANG_MAX: usize = 16;
+/// The most code fields one tool call lists. Without it, a MultiEdit of
+/// thousands of tiny edits would list more bytes of `code` than its input
+/// holds, and a whole call would pass the socket's 1 MiB line.
+pub const MAX_FIELDS: usize = 256;
 
 /// One field of a tool's input that is code.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -79,7 +83,8 @@ pub fn field_text<'a>(input: &'a Value, field: &str) -> Option<&'a str> {
     at.as_str()
 }
 
-/// The fields of `tool`'s `input` that are code, without spans yet.
+/// The fields of `tool`'s `input` that are code, without spans yet: at
+/// most [`MAX_FIELDS`], the first ones; the rest stay in the input's dump.
 pub fn fields(tool: &str, input: &Value) -> Vec<Code> {
     let file = || {
         input
@@ -108,6 +113,7 @@ pub fn fields(tool: &str, input: &Value) -> Vec<Code> {
     named
         .into_iter()
         .filter(|(field, _)| field_text(input, field).is_some())
+        .take(MAX_FIELDS)
         .map(|(field, lang)| Code {
             field,
             lang,
