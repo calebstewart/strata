@@ -626,6 +626,21 @@ PanelWindow {
                 color: Theme.surfaceHigh
             }
 
+            // The agent host runs an older build than strata-core and
+            // restarts when its agents are idle (agents/upgrade.rs).
+            Text {
+                visible: text !== ""
+                width: parent.width
+                leftPadding: Theme.spaceL
+                rightPadding: Theme.spaceL
+                topPadding: Theme.spaceS
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: StrataState.parts.agentHost?.notice ?? ""
+                color: Theme.warn
+                font: Theme.label
+            }
+
             ListView {
                 id: list
 

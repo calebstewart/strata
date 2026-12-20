@@ -52,7 +52,7 @@ Request (daemon → client): only to a client that asked for it, the [agent host
 | -32001 | Not found: the project or window named in the params does not exist. |
 | -32002 | Hyprland is unavailable: not running, or its socket did not answer. |
 | -32003 | Hyprland refused a dispatcher. |
-| -32004 | No agent host is attached, so hosted agents cannot be spawned, prompted, interrupted, stopped or (in its first 30 seconds away) handed off. |
+| -32004 | No agent host is attached, so hosted agents cannot be spawned, prompted, interrupted, stopped or (in its first 30 seconds away) handed off. Also while strata-core restarts an out-of-date host (spawns, prompts and mode switches, until the new one attaches). |
 | -32005 | Merging or rebasing an agent's branch was refused: a checkout with uncommitted changes, a conflict, a checkout not on a branch, an agent still working. Nothing was changed; the message says why. |
 
 Codes -32000 to -32099 are strata's; new ones are added here.
@@ -256,7 +256,7 @@ The agent host (`strata-sidecar`, [agents.md](agents.md#hosted-agents)) is a cli
 
 The host calls:
 
-- **`agent.host.attach`** `{"sessions": [{"session", "busy": bool, "lastResult": Message | null, "requests": [HostRequest], "commands"?: [Command]}]}`: makes this connection the host. `sessions` are the ones it has open (after a daemon restart, the ones it kept running): `busy` when a turn is running, `lastResult` the last turn's `result` message, `requests` what the session waits on, `commands` its slash commands (as `agent.host.commands`). Requests strata has stored for a session that the host does not list are dropped, and answers given meanwhile are sent (`agent.host.answer`). The daemon brings its agents up to date from them, and stops (`agent.host.stop`) any session it does not know. Returns `{}`; -32602 if another host is attached, or the call came without a connection to call back.
+- **`agent.host.attach`** `{"sessions": [{"session", "busy": bool, "lastResult": Message | null, "requests": [HostRequest], "commands"?: [Command]}], "build"?: string}`: makes this connection the host. `build` is the host's build identity, the Nix store path of the package it runs from; a host that reports another build than the daemon expects, or none, is restarted once its agents are idle (see the [`agentHost` part](#parts) and [agents.md](agents.md#restarts)). A daemon older than `build` refuses the field (-32602 naming it); the host then attaches without it. `sessions` are the ones it has open (after a daemon restart, the ones it kept running): `busy` when a turn is running, `lastResult` the last turn's `result` message, `requests` what the session waits on, `commands` its slash commands (as `agent.host.commands`). Requests strata has stored for a session that the host does not list are dropped, and answers given meanwhile are sent (`agent.host.answer`). The daemon brings its agents up to date from them, and stops (`agent.host.stop`) any session it does not know. Returns `{}`; -32602 if another host is attached, or the call came without a connection to call back.
 - **`agent.host.message`** `{"session", "message": Message, "truncated"?: bool}`: one message from a session, in order. `truncated`: the host cut the message short (see below). Returns `{"agent", "state"}` as `agent.event` does; -32001 for an unknown session, -32602 for one whose agent is not hosted.
 - **`agent.host.closed`** `{"session", "error"?: string}`: a session ended without being asked to (Claude Code exited). An agent mid-turn turns `failed` with `error`. Returns `null`.
 - **`agent.host.request`** `{"session", "toolUseId", "tool", "input": {...}, "title"?, "description"?, "blockedPath"?, "decisionReason"?, "agentId"?, "truncated"?: bool}` (a `HostRequest` and its session): the session's permission callback was called (a question is the tool `AskUserQuestion`), and the host waits for the answer. `toolUseId` is the SDK's id for the call; `agentId` is set when a helper agent asks. `truncated`: the host cut `input` short for showing (the tool runs with all of it). Returns `{"id": int | null, "answer": Answer | null}`: the request's id and, when a rule allows the tool already, the answer (then nothing is stored). The same `toolUseId` again returns the same request. -32602 for a session that is not hosted, a tool name that is not 1 to 128 letters, digits, `_`, `-`, `.` or `:`, an input that is not an object or is over 256 KiB, other fields over 4 KiB, or too many requests waiting (32 per agent, 256 in all); the host denies the call then. -32001 for an unknown session.
@@ -474,6 +474,20 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 | `*Tokens` | Input, output, cache read and cache write tokens. |
 | `estimate` | Always `true`: label the number as an estimate. |
 | `projects` | Each project's share, most expensive first; `project: null` is spend outside every project. |
+
+**`agentHost`**: the agent host, and whether it runs the build strata-core expects ([agents.md](agents.md#restarts)). Always present while the daemon runs.
+
+```json
+{"attached": true, "build": null, "expected": "/nix/store/…-strata-sidecar-0.1.0", "stale": true, "notice": "Agent host is out of date: restarts when agents are idle"}
+```
+
+| Field | Meaning |
+|---|---|
+| `attached` | A host is attached. |
+| `build` | The build the host (attached, or the last one) reported: its store path, or `null`. |
+| `expected` | The build strata-core was configured with (`agentHost.build`), or `null`: then no host is stale. |
+| `stale` | The host reported another build than `expected`, or none. |
+| `notice` | What the agent window and the inbox show, or `null`: "Agent host is out of date: restarts when agents are idle" while it waits to restart, and another line once restarting it did not help. Plain text. |
 
 **`agentRequests`**: `[Request]`, what hosted agents wait on: permission requests and questions not yet answered, oldest first ([agents.md](agents.md#permission-requests)). Always present while the daemon runs. A request leaves the part as soon as it is answered, from anywhere.
 

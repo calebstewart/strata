@@ -321,8 +321,8 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   done
   # The daemon runs with a config carrying this home's layout, the dispatch
   # syntax for the Hyprland config format, the terminal it restores, the
-  # comms apps whose notifications open the comms space, and the git that
-  # makes hosted agents' worktrees.
+  # comms apps whose notifications open the comms space, the git that
+  # makes hosted agents' worktrees, and the agent host build it expects.
   core=$(grep -o -- '--config /nix/store/[^ ]*' "$units/strata-core.service" | cut -d' ' -f2)
   test -n "$core" || { echo "strata-core.service has no --config"; cat "$units/strata-core.service"; exit 1; }
   ${pkgs.lib.getExe pkgs.jq} -e '
@@ -334,6 +334,9 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .comms.classes == ["signal", "vesktop", "equibop", "legcord", "discord"]
     and (.git | endswith("/bin/git"))
     and (has("claude") | not)
+    and (.agentHost.build | test("^/nix/store/[^/]*-strata-sidecar-[^/]*$"))
+    and (.agentHost.restart | .[0] | endswith("/bin/systemctl"))
+    and (.agentHost.restart[1:] == ["--user", "restart", "strata-sidecar.service"])
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
 
   # Claude Code reports to strata through a hook on every event the
@@ -363,6 +366,10 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "a switch would restart strata-sidecar.service"; cat "$sidecar"; exit 1; }
   grep -qx 'Wants=strata-core.service' "$sidecar" \
     || { echo "strata-sidecar.service does not want strata-core"; exit 1; }
+  # strata-core expects the build the unit runs, and restarts a stale one.
+  build=$(${pkgs.lib.getExe pkgs.jq} -r .agentHost.build "$core")
+  grep -qx "ExecStart=$build/bin/strata-sidecar" "$sidecar" \
+    || { echo "strata-core expects $build, not the sidecar the unit runs:"; cat "$sidecar"; exit 1; }
   ${
     let
       sidecarWithClaude =
