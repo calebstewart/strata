@@ -49,6 +49,7 @@ use strata_ipc::{codes, RpcError};
 
 use super::adapter::util::one_line;
 use super::claude_code::DETAIL_MAX;
+use super::commands::Command;
 use super::machine::{Activity, Agent, AgentState};
 use super::requests::{Delivery, HostRequest};
 use super::worktree::{self, Worktree};
@@ -139,6 +140,9 @@ pub struct HostedSession {
     /// The permission requests and questions it waits on.
     #[serde(default)]
     pub requests: Vec<HostRequest>,
+    /// Its slash commands ([`super::commands`]).
+    #[serde(default)]
+    pub commands: Option<Vec<Command>>,
 }
 
 /// What `agent.spawn` returns.
@@ -413,6 +417,9 @@ impl AgentService {
                         );
                     }
                 }
+            }
+            if let Some(commands) = report.and_then(|s| s.commands.clone()) {
+                self.set_commands_locked(&mut inner, &id, commands);
             }
             // What it waits on now: matched up with what strata has stored.
             if let Some(s) = report {

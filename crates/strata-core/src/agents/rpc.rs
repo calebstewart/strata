@@ -3,7 +3,8 @@
 //! and `agent.spawn`, `agent.prompt`, `agent.interrupt`, `agent.stop`,
 //! `agent.discard`, `agent.worktrees`, `agent.diffStat` and `agent.handOff` for hosted agents,
 //! `agent.diff`, `agent.merge`, `agent.rebase` and `agent.dismiss` for diff review,
-//! `agent.request.*` and `agent.rule.*` for what they ask), and what the
+//! `agent.request.*` and `agent.rule.*` for what they ask, `agent.commands`
+//! for their slash commands), and what the
 //! agent host calls (`agent.host.*`).
 
 use std::sync::Arc;
@@ -346,6 +347,7 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
         async move { s.list_rules() }
     });
     super::messages::register(registry, service.clone());
+    super::commands::register(registry, service.clone());
 
     let s = service;
     registry.register("agent.rule.revoke", move |p: RuleParams| {

@@ -7,6 +7,10 @@ sessions are open, whether a turn is running, and the last turn's result.
 That is how a restart of strata-core loses nothing: the next attach brings
 it up to date.
 
+Each session's slash commands (`commands`) are reported when they change
+(`agent.host.commands`): once it is open, and when an init message changes
+them. Each attach carries them too.
+
 When a session wants a tool its settings do not allow, or asks the user a
 question, the SDK's permission callback (`Host._ask`) reports it to
 strata-core (`agent.host.request`) and waits until strata-core sends the
@@ -24,6 +28,7 @@ from functools import partial
 from typing import Any
 
 from .backend import Backend, Session
+from .commands import merge
 from .core import INTERNAL_ERROR, INVALID_PARAMS, NOT_FOUND, Connection, ConnectionClosed, RpcError
 from .wire import fit
 
@@ -43,6 +48,10 @@ class Hosted:
     pump: asyncio.Task[None] | None = field(default=None, repr=False)
     # What it waits on, by tool call id.
     requests: dict[str, Waiting] = field(default_factory=dict, repr=False)
+    # Its slash commands (`commands.merge`), and the last init message's
+    # data they were merged from.
+    commands: list[dict[str, Any]] = field(default_factory=list, repr=False)
+    init: dict[str, Any] | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -101,6 +110,7 @@ class Host:
                     "busy": h.busy,
                     "lastResult": h.last_result,
                     "requests": [w.request for w in h.requests.values()],
+                    "commands": h.commands,
                 }
                 for h in self.sessions.values()
             ]
@@ -293,9 +303,21 @@ class Host:
             except ConnectionClosed:
                 return None
 
+    async def _update_commands(self, hosted: Hosted) -> None:
+        """Tells strata-core the session's slash commands, when they
+        changed."""
+        commands = merge(getattr(hosted.handle, "commands", None) or [], hosted.init)
+        if commands == hosted.commands:
+            return
+        hosted.commands = commands
+        await self._report(
+            "agent.host.commands", {"session": hosted.session, "commands": commands}
+        )
+
     async def _pump(self, hosted: Hosted) -> None:
         """Forwards one session's messages until it ends."""
         error: str | None = None
+        await self._update_commands(hosted)
         try:
             async for whole in hosted.handle.messages():
                 # Bounded for the socket; strata-core is told when it was
@@ -308,6 +330,10 @@ class Host:
                 if truncated:
                     params["truncated"] = True
                 await self._report("agent.host.message", params)
+                if whole.get("type") == "system" and whole.get("subtype") == "init":
+                    data = whole.get("data")
+                    hosted.init = data if isinstance(data, dict) else {}
+                    await self._update_commands(hosted)
         except Exception as err:
             log.exception("session %s failed", hosted.session)
             error = str(err) or repr(err)

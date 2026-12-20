@@ -28,6 +28,7 @@ from claude_agent_sdk import (
 
 from . import __version__
 from .backend import Ask
+from .commands import described
 from .wire import MAX_STRING, fit, to_wire
 
 log = logging.getLogger(__name__)
@@ -139,10 +140,15 @@ class ClaudeSession:
         self._ready: asyncio.Future[None] | None = None
         self._owner: asyncio.Task[None] | None = None
         self._error: str | None = None
+        self._commands: list[dict[str, str]] = []
 
     @property
     def error(self) -> str | None:
         return self._error
+
+    @property
+    def commands(self) -> list[dict[str, str]]:
+        return self._commands
 
     async def start(self) -> None:
         self._ready = asyncio.get_running_loop().create_future()
@@ -179,6 +185,12 @@ class ClaudeSession:
         except BaseException as err:
             self._ready.set_exception(err)
             return
+        # The slash commands and their descriptions, from the initialize
+        # response it already has.
+        try:
+            self._commands = described(await client.get_server_info())
+        except Exception as err:
+            log.debug("no server info: %s", err)
         self._ready.set_result(None)
         reader = asyncio.create_task(self._read(client))
         closing: asyncio.Future[None] | None = None

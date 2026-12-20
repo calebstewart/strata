@@ -17,6 +17,7 @@
 //!   answers clients give them, and "always allow" rules.
 //! - `messages`: each agent's conversation, from its transcript, for
 //!   clients to catch up on and follow (`agent.messages.*`).
+//! - `commands`: hosted agents' slash commands, as the host reports them.
 //! - `rpc`: `agent.event` (what hooks call), `agent.list`, `agent.forget`,
 //!   `agent.spawn` and the other hosted-agent methods, and `agent.host.*`.
 //!
@@ -36,6 +37,7 @@
 
 pub mod adapter;
 pub mod claude_code;
+pub mod commands;
 pub mod host;
 mod link;
 pub mod machine;
@@ -180,6 +182,9 @@ struct Inner {
     /// Agents whose branch is being merged or rebased (`review`): prompts
     /// and hand-offs are refused for them meanwhile.
     reviewing: HashSet<String>,
+    /// Hosted agents' slash commands, as the host last reported them
+    /// ([`commands`]).
+    commands: HashMap<String, Vec<commands::Command>>,
 }
 
 pub struct AgentService {
@@ -628,6 +633,7 @@ impl AgentService {
             return false;
         };
         self.messages.end(id);
+        inner.commands.remove(id);
         if let Err(err) = store::delete(&self.store.conn(), id) {
             tracing::warn!("cannot forget agent {id}: {err}");
         }

@@ -15,7 +15,9 @@
 //                  if it is mid-turn), answer its question, or start the
 //                  new agent on the + new tab
 //   Shift+Enter    a new line
-//   Esc            interrupt the turn
+//   /              at the start: the session's slash commands (Up/Down
+//                  choose, Tab or Enter complete, Esc dismisses)
+//   Esc            interrupt the turn (the button in the box too)
 //   Ctrl+Tab       next tab (Ctrl+Shift+Tab the previous one)
 //
 // Conversation | Changes in the header switches a session with a worktree to
@@ -79,6 +81,10 @@ FloatingWindow {
     property string draftFor: ""
     property string status: ""
     property bool sending: false
+    // The selected tab's slash commands (agent.commands), and the session
+    // they come from when it is another one ("" for its own).
+    property var commands: []
+    property string commandsFrom: ""
 
     onSelectedIdChanged: {
         if (draftFor !== "")
@@ -86,6 +92,8 @@ FloatingWindow {
         reply.text = drafts[selectedId] ?? "";
         draftFor = selectedId;
         status = "";
+        commands = [];
+        commandsFrom = "";
     }
     Component.onCompleted: {
         draftFor = selectedId;
@@ -203,6 +211,28 @@ FloatingWindow {
             sending = true;
             StrataState.call("agent.prompt", { id: agent.id, prompt: text }, err => done(tab, err));
         }
+    }
+
+    // Fetches the selected tab's slash commands: its own, or for + new (or
+    // a session that has not listed them yet) another session's in the
+    // project, or none.
+    function loadCommands() {
+        const tab = selectedId;
+        if (handedOff)
+            return;
+        const params = tab === "new" ? {
+            project: projectId
+        } : {
+            id: tab
+        };
+        StrataState.call("agent.commands", params, (err, result) => {
+            if (err || selectedId !== tab)
+                return;
+            commands = result.commands ?? [];
+            const borrowed = !!result.agent && result.agent !== tab;
+            const from = borrowed ? sessions.find(a => a.id === result.agent) : null;
+            commandsFrom = !borrowed ? "" : from ? from.name : "another session";
+        });
     }
 
     function interrupt() {
@@ -491,7 +521,7 @@ FloatingWindow {
 
             visible: !!win.agent && !win.reviewing
             anchors.top: header.bottom
-            anchors.bottom: replyBar.top
+            anchors.bottom: reply.top
             width: parent.width
             agentId: win.agent ? win.agent.id : ""
             pending: win.pending
@@ -524,121 +554,40 @@ FloatingWindow {
             font: Theme.body
         }
 
-        // The reply box.
-        Item {
-            id: replyBar
+        // The reply box (Composer), its key hints and the slash-command
+        // popup.
+        Composer {
+            id: reply
 
             visible: !win.reviewing
+            // Has the keyboard whenever the window does.
+            focus: true
             anchors.bottom: parent.bottom
             width: parent.width
-            height: box.height + 2 * Theme.spaceM
-
-            Rectangle {
-                anchors.top: parent.top
-                width: parent.width
-                height: Theme.hairline
-                color: Theme.surfaceHigh
+            height: implicitHeight
+            readOnly: win.handedOff || win.sending
+            busy: win.busy && !win.handedOff
+            asking: !!win.question
+            sendLabel: win.selectedId === "new" ? "start" : win.question ? "answer" : "send"
+            status: win.status !== "" ? win.status : win.sending ? "Sending…" : ""
+            statusIsError: win.status !== ""
+            commands: win.commands
+            commandsFrom: win.commandsFrom
+            placeholder: {
+                if (win.selectedId === "new")
+                    return "What should the new agent do?";
+                if (!win.agent)
+                    return "";
+                if (win.handedOff)
+                    return win.agent.name + " continues in a terminal.";
+                if (win.question)
+                    return "Answer " + win.agent.name + "'s question…";
+                return "Reply to " + win.agent.name + "…" + (win.busy ? " (queued until it is free)" : "");
             }
-
-            Rectangle {
-                id: box
-
-                x: Theme.spaceL + Theme.spaceXs
-                anchors.verticalCenter: parent.verticalCenter
-                width: parent.width - 2 * x - keys.width - Theme.spaceM
-                height: Math.max(Theme.controlHeight, Math.min(reply.contentHeight, Theme.rowHeight * 5) + 2 * Theme.spaceS + Theme.spaceXs)
-                radius: Theme.radiusRow
-                color: "transparent"
-                border.width: Theme.hairline
-                border.color: reply.activeFocus ? (win.question ? Theme.attention : Theme.accent) : Theme.surfaceHigh
-
-                Flickable {
-                    id: replyScroll
-
-                    anchors.fill: parent
-                    anchors.leftMargin: Theme.spaceM
-                    anchors.rightMargin: Theme.spaceM
-                    anchors.topMargin: Theme.spaceS
-                    anchors.bottomMargin: Theme.spaceS
-                    contentHeight: reply.contentHeight
-                    boundsBehavior: Flickable.StopAtBounds
-                    clip: true
-
-                    TextEdit {
-                        id: reply
-
-                        width: replyScroll.width
-                        // Has the keyboard whenever the window does.
-                        focus: true
-                        readOnly: win.handedOff || win.sending
-                        wrapMode: TextEdit.Wrap
-                        textFormat: TextEdit.PlainText
-                        color: Theme.foreground
-                        selectionColor: Theme.accent
-                        selectedTextColor: Theme.background
-                        font: Theme.body
-
-                        onCursorRectangleChanged: {
-                            if (cursorRectangle.y < replyScroll.contentY)
-                                replyScroll.contentY = cursorRectangle.y;
-                            else if (cursorRectangle.y + cursorRectangle.height > replyScroll.contentY + replyScroll.height)
-                                replyScroll.contentY = cursorRectangle.y + cursorRectangle.height - replyScroll.height;
-                        }
-
-                        Keys.onPressed: event => {
-                            const ctrl = event.modifiers & Qt.ControlModifier;
-                            const shift = event.modifiers & Qt.ShiftModifier;
-                            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !shift) {
-                                win.send();
-                            } else if (event.key === Qt.Key_Escape) {
-                                win.interrupt();
-                            } else if (ctrl && event.key === Qt.Key_Tab) {
-                                win.cycle(1);
-                            } else if (ctrl && event.key === Qt.Key_Backtab) {
-                                win.cycle(-1);
-                            } else {
-                                return;
-                            }
-                            event.accepted = true;
-                        }
-
-                        Text {
-                            visible: !reply.text
-                            width: parent.width
-                            elide: Text.ElideRight
-                            textFormat: Text.PlainText
-                            text: {
-                                if (win.selectedId === "new")
-                                    return "What should the new agent do?";
-                                if (!win.agent)
-                                    return "";
-                                if (win.handedOff)
-                                    return win.agent.name + " continues in a terminal.";
-                                if (win.question)
-                                    return "Answer " + win.agent.name + "'s question…";
-                                return "Reply to " + win.agent.name + "…" + (win.busy ? " (queued until it is free)" : "");
-                            }
-                            color: Theme.text3
-                            font: Theme.body
-                        }
-                    }
-                }
-            }
-
-            Text {
-                id: keys
-
-                anchors.right: parent.right
-                anchors.rightMargin: Theme.spaceL + Theme.spaceXs
-                anchors.verticalCenter: parent.verticalCenter
-                width: Math.min(implicitWidth, parent.width * 0.4)
-                elide: Text.ElideRight
-                horizontalAlignment: Text.AlignRight
-                textFormat: Text.PlainText
-                text: win.status !== "" ? win.status : win.sending ? "Sending…" : win.selectedId === "new" ? "Enter start" : win.handedOff ? "" : win.busy ? "Enter send · Esc interrupt" : "Enter send"
-                color: win.status !== "" ? Theme.error : Theme.text3
-                font: Theme.hint
-            }
+            onSubmit: win.send()
+            onStop: win.interrupt()
+            onCycle: delta => win.cycle(delta)
+            onCommandsWanted: win.loadCommands()
         }
     }
 }

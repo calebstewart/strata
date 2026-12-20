@@ -1,0 +1,689 @@
+// The agent window's reply box (docs/mockups/phase3 agent-window-refined):
+// the window's width, growing with its text up to about eight lines, then
+// scrolling; a send button inside it at the bottom right, a stop button
+// while the agent works; the keys on one quiet line under it, with the
+// status or error in that line's right end; and the slash-command popup
+// above it.
+//
+// Markdown is highlighted as it is typed: markers dimmed, bold bold, code
+// tinted, a leading /command in its own colour. The editor itself is plain
+// text (what is sent is exactly what was typed); its glyphs are transparent
+// and a read-only copy under it shows them coloured. Both are TextEdits with
+// the same font, width and wrapping, and the copy only changes colours,
+// never the font, so every character sits where the editor's caret and
+// selection put it. Bold is drawn as a second copy, offset by a fraction of
+// a pixel, with only the bold characters visible: a real bold face is wider
+// and would move the text after it. While an input method composes, the
+// editor shows its own text and the copy hides, so the preedit is seen as
+// typed.
+//
+// The popup: typing / at the start opens it, filtered by what follows;
+// Up/Down choose, Tab or Enter complete, Esc dismisses. The window supplies
+// the list (agent.commands), fetched afresh whenever a /command is begun.
+import QtQuick
+import ".."
+
+FocusScope {
+    id: root
+
+    property alias text: edit.text
+    property string placeholder: ""
+    // Nothing can be typed (a session handed off, a send in flight).
+    property bool readOnly: false
+    // The agent is working: the button stops the turn.
+    property bool busy: false
+    // The reply answers a question (the box is tinted for it).
+    property bool asking: false
+    // The send action's name in the hints: send, answer, start.
+    property string sendLabel: "send"
+    // The status or error, in the hint line.
+    property string status: ""
+    property bool statusIsError: false
+    // [{name, description, hint, kind}], and whose they are: "" for this
+    // session's own, or the session they were borrowed from.
+    property var commands: []
+    property string commandsFrom: ""
+
+    signal submit
+    signal stop
+    signal cycle(int delta)
+    // A /command is being typed: time to refresh `commands`.
+    signal commandsWanted
+
+    function focusInput() {
+        root.forceActiveFocus();
+    }
+
+    implicitHeight: box.y + box.height + Theme.spaceXs + hints.height + Theme.spaceM
+
+    FontMetrics {
+        id: metrics
+
+        font: Theme.body
+    }
+
+    // ---- Highlighting ----
+
+    function escapeHtml(s) {
+        return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    // `text` as runs of [text, style]: plain, dim (markers), command, code,
+    // codeMark (a code span's backticks), bold.
+    function runs(text) {
+        const out = [];
+        const push = (s, style) => {
+            if (s.length === 0)
+                return;
+            const last = out[out.length - 1];
+            if (last && last[1] === style)
+                last[0] += s;
+            else
+                out.push([s, style]);
+        };
+        // A code span, then bold (** or __), then emphasis (*): only its
+        // markers are dimmed.
+        const inline = /(`+)([^`]+?)\1|(\*\*|__)(?=\S)(.+?)\3|\*(?=[^\s*])([^*]+?)\*/g;
+        const scan = (line, base) => {
+            inline.lastIndex = 0;
+            let at = 0;
+            let m;
+            while ((m = inline.exec(line)) !== null) {
+                push(line.slice(at, m.index), base);
+                if (m[1] !== undefined) {
+                    push(m[1], "codeMark");
+                    push(m[2], "code");
+                    push(m[1], "codeMark");
+                } else if (m[3] !== undefined) {
+                    push(m[3], "dim");
+                    push(m[4], "bold");
+                    push(m[3], "dim");
+                } else {
+                    push("*", "dim");
+                    push(m[5], base);
+                    push("*", "dim");
+                }
+                at = inline.lastIndex;
+            }
+            push(line.slice(at), base);
+        };
+        const lines = text.split("\n");
+        let fenced = false;
+        for (let i = 0; i < lines.length; i++) {
+            let line = lines[i];
+            if (i > 0)
+                push("\n", "plain");
+            if (/^\s*```/.test(line)) {
+                push(line, "dim");
+                fenced = !fenced;
+                continue;
+            }
+            if (fenced) {
+                push(line, "code");
+                continue;
+            }
+            let base = "plain";
+            let m;
+            if (i === 0 && (m = /^\/\S*/.exec(line))) {
+                push(m[0], "command");
+                line = line.slice(m[0].length);
+            } else if ((m = /^#{1,6}\s/.exec(line))) {
+                push(m[0], "dim");
+                line = line.slice(m[0].length);
+                base = "bold";
+            } else if ((m = /^\s*(?:[-*+]|\d+[.)]|>)\s/.exec(line))) {
+                push(m[0], "dim");
+                line = line.slice(m[0].length);
+            }
+            scan(line, base);
+        }
+        return out;
+    }
+
+    readonly property var colours: ({
+            plain: String(Theme.foreground),
+            bold: String(Theme.foreground),
+            dim: String(Theme.text3),
+            command: String(Theme.attention),
+            code: String(Theme.notify),
+            codeMark: String(Theme.text3)
+        })
+
+    // The runs as rich text: coloured (`bold` false), or with only the bold
+    // characters visible. Spaces and line breaks are kept as typed, so the
+    // text wraps where the editor's does.
+    function html(list, bold) {
+        let out = "<span style=\"white-space:pre-wrap\">";
+        for (const [s, style] of list) {
+            const code = style === "code" || style === "codeMark";
+            const colour = bold ? (style === "bold" ? colours.bold : "transparent") : colours[style];
+            const background = !bold && code ? ";background-color:" + String(Theme.surfaceHigh) : "";
+            out += "<span style=\"color:" + colour + background + "\">" + escapeHtml(s).replace(/\n/g, "<br>") + "</span>";
+        }
+        return out + "</span>";
+    }
+
+    // The editor's and the copies' font: body, without kerning, ligatures
+    // or contextual alternates, which shape a character by its neighbours.
+    // The copies colour runs of text separately, and shaping stops at each
+    // run's end, so with them a marker beside a word would sit a pixel or
+    // two away from where the editor put it.
+    readonly property font editFont: Theme.withFont(Theme.body, {
+        kerning: false,
+        features: {
+            kern: 0,
+            liga: 0,
+            clig: 0,
+            calt: 0
+        }
+    })
+
+    readonly property var highlighted: runs(edit.text)
+    readonly property bool hasBold: highlighted.some(r => r[1] === "bold")
+    // The copy is shown unless an input method is composing.
+    readonly property bool shaded: !edit.inputMethodComposing
+
+    // ---- Slash commands ----
+
+    // The leading /token while the caret is in it, without the slash; null
+    // otherwise.
+    readonly property var typedCommand: {
+        const m = /^\/(\S*)/.exec(edit.text);
+        if (!m || edit.cursorPosition > m[0].length || edit.readOnly)
+            return null;
+        return m[1];
+    }
+    // Esc closed the popup for this token; typing past it opens it again.
+    property string dismissedAt: ""
+    // Open while a /token is typed and something matches it, or, on a bare
+    // /, to say there is no list yet.
+    readonly property bool popupOpen: typedCommand !== null && dismissedAt !== "/" + typedCommand && edit.activeFocus && (matches.length > 0 || typedCommand === "")
+    // Matching commands: names that start with what was typed, then names
+    // that contain it.
+    readonly property var matches: {
+        if (typedCommand === null)
+            return [];
+        const q = typedCommand.toLowerCase();
+        const starts = [];
+        const contains = [];
+        for (const c of commands) {
+            const name = c.name.toLowerCase();
+            if (name.startsWith(q))
+                starts.push(c);
+            else if (q !== "" && name.indexOf(q) >= 0)
+                contains.push(c);
+        }
+        return starts.concat(contains);
+    }
+    property int chosen: 0
+
+    // A /token was started: the list is fetched afresh.
+    property bool wanted: false
+    onTypedCommandChanged: {
+        if (typedCommand === null) {
+            dismissedAt = "";
+            wanted = false;
+        } else if (!wanted) {
+            wanted = true;
+            commandsWanted();
+        }
+    }
+    onPopupOpenChanged: chosen = 0
+    onMatchesChanged: chosen = Math.min(chosen, Math.max(0, matches.length - 1))
+
+    function complete() {
+        const c = matches[chosen];
+        if (!c)
+            return;
+        const m = /^\/\S*/.exec(edit.text);
+        const rest = edit.text.slice(m[0].length);
+        const head = "/" + c.name + (rest.startsWith(" ") ? "" : " ");
+        edit.text = head + rest;
+        edit.cursorPosition = head.length + (rest.startsWith(" ") ? 1 : 0);
+    }
+
+    function kindLabel(kind) {
+        return ({
+                builtin: "built-in",
+                skill: "skill",
+                plugin: "plugin"
+            })[kind] ?? "";
+    }
+
+    // ---- The box ----
+
+    Rectangle {
+        anchors.top: parent.top
+        width: parent.width
+        height: Theme.hairline
+        color: Theme.surfaceHigh
+    }
+
+    Rectangle {
+        id: box
+
+        x: Theme.spaceL + Theme.spaceXs
+        y: Theme.spaceM
+        width: parent.width - 2 * x
+        height: Math.max(button.height + 2 * Theme.spaceS, Math.min(edit.contentHeight, metrics.lineSpacing * 8) + 2 * Theme.spaceM)
+        radius: Theme.radiusRow
+        color: "transparent"
+        border.width: Theme.hairline
+        border.color: edit.activeFocus ? (root.asking ? Theme.attention : Theme.accent) : Theme.surfaceHigh
+
+        MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.IBeamCursor
+            onClicked: root.focusInput()
+        }
+
+        Flickable {
+            id: scroll
+
+            anchors.left: parent.left
+            anchors.leftMargin: Theme.spaceM
+            anchors.right: button.left
+            anchors.rightMargin: Theme.spaceS
+            anchors.top: parent.top
+            anchors.topMargin: Theme.spaceM
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: Theme.spaceM
+            contentHeight: edit.contentHeight
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+
+            // The coloured copy, then the bold characters again, a fraction
+            // of a pixel to the right.
+            TextEdit {
+                visible: root.shaded
+                width: edit.width
+                readOnly: true
+                activeFocusOnPress: false
+                selectByMouse: false
+                wrapMode: edit.wrapMode
+                textFormat: TextEdit.RichText
+                font: edit.font
+                text: root.html(root.highlighted, false)
+            }
+
+            TextEdit {
+                visible: root.shaded && root.hasBold
+                x: Theme.hairline * 0.6
+                width: edit.width
+                readOnly: true
+                activeFocusOnPress: false
+                selectByMouse: false
+                wrapMode: edit.wrapMode
+                textFormat: TextEdit.RichText
+                font: edit.font
+                text: root.hasBold ? root.html(root.highlighted, true) : ""
+            }
+
+            TextEdit {
+                id: edit
+
+                width: scroll.width
+                // Has the keyboard whenever the window does.
+                focus: true
+                readOnly: root.readOnly
+                wrapMode: TextEdit.Wrap
+                textFormat: TextEdit.PlainText
+                color: root.shaded ? "transparent" : Theme.foreground
+                selectionColor: Theme.accent
+                selectedTextColor: Theme.background
+                selectByMouse: true
+                font: root.editFont
+
+                // The text is transparent, and the default caret takes its
+                // colour.
+                cursorDelegate: Rectangle {
+                    id: caret
+
+                    width: Theme.hairline * 2
+                    color: Theme.foreground
+                    visible: edit.activeFocus && !edit.readOnly
+
+                    SequentialAnimation on opacity {
+                        id: blink
+
+                        running: caret.visible
+                        loops: Animation.Infinite
+                        PropertyAction {
+                            value: 1
+                        }
+                        PauseAnimation {
+                            duration: Theme.motionPulse
+                        }
+                        PropertyAction {
+                            value: 0
+                        }
+                        PauseAnimation {
+                            duration: Theme.motionPulse
+                        }
+                    }
+
+                    Connections {
+                        target: edit
+
+                        function onCursorPositionChanged() {
+                            if (caret.visible)
+                                blink.restart();
+                        }
+                    }
+                }
+
+                onCursorRectangleChanged: {
+                    if (cursorRectangle.y < scroll.contentY)
+                        scroll.contentY = cursorRectangle.y;
+                    else if (cursorRectangle.y + cursorRectangle.height > scroll.contentY + scroll.height)
+                        scroll.contentY = cursorRectangle.y + cursorRectangle.height - scroll.height;
+                }
+
+                Keys.onPressed: event => {
+                    const ctrl = event.modifiers & Qt.ControlModifier;
+                    const shift = event.modifiers & Qt.ShiftModifier;
+                    const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
+                    if (root.popupOpen && !ctrl && root.matches.length > 0 && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
+                        const n = root.matches.length;
+                        root.chosen = (root.chosen + (event.key === Qt.Key_Up ? n - 1 : 1)) % n;
+                    } else if (root.popupOpen && !ctrl && root.matches.length > 0 && (event.key === Qt.Key_Tab || (enter && !shift))) {
+                        root.complete();
+                    } else if (root.popupOpen && event.key === Qt.Key_Escape) {
+                        root.dismissedAt = "/" + root.typedCommand;
+                    } else if (enter && !shift) {
+                        root.submit();
+                    } else if (event.key === Qt.Key_Escape) {
+                        root.stop();
+                    } else if (ctrl && event.key === Qt.Key_Tab) {
+                        root.cycle(1);
+                    } else if (ctrl && event.key === Qt.Key_Backtab) {
+                        root.cycle(-1);
+                    } else {
+                        return;
+                    }
+                    event.accepted = true;
+                }
+
+                Text {
+                    visible: !edit.text && !edit.inputMethodComposing
+                    width: parent.width
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: root.placeholder
+                    color: Theme.text3
+                    font: Theme.body
+                }
+            }
+        }
+
+        // Send, or stop while the agent works.
+        Rectangle {
+            id: button
+
+            readonly property bool stopping: root.busy && !root.readOnly
+            readonly property bool active: stopping || (!root.readOnly && edit.text.trim() !== "")
+
+            anchors.right: parent.right
+            anchors.rightMargin: Theme.spaceS
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: Theme.spaceS
+            width: Theme.spaceXl + Theme.spaceXs
+            height: width
+            radius: Theme.radiusRow
+            color: stopping ? Theme.surfaceHigh : active ? (root.asking ? Theme.attention : Theme.accent) : Theme.surfaceHigh
+            opacity: active ? 1 : 0.6
+
+            // An up arrow: send.
+            Text {
+                visible: !button.stopping
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: "↑"
+                color: button.active ? Theme.background : Theme.text3
+                font: Theme.withFont(Theme.body, {
+                    weight: Font.Bold
+                })
+            }
+
+            // A square: stop.
+            Rectangle {
+                visible: button.stopping
+                anchors.centerIn: parent
+                width: Theme.spaceS + Theme.spaceXs / 2
+                height: width
+                radius: Theme.hairline * 2
+                color: Theme.foreground
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                enabled: button.active
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    if (button.stopping)
+                        root.stop();
+                    else
+                        root.submit();
+                    root.focusInput();
+                }
+            }
+        }
+    }
+
+    // ---- The hint line ----
+
+    Item {
+        id: hints
+
+        anchors.top: box.bottom
+        anchors.topMargin: Theme.spaceXs
+        x: box.x + Theme.spaceXs
+        width: box.width - 2 * Theme.spaceXs
+        height: statusText.implicitHeight
+
+        readonly property var keys: {
+            if (root.readOnly && !root.busy)
+                return [];
+            const out = [
+                {
+                    key: "Enter",
+                    label: root.sendLabel
+                },
+                {
+                    key: "Shift+Enter",
+                    label: "new line"
+                },
+                {
+                    key: "/",
+                    label: "commands"
+                }
+            ];
+            if (root.busy)
+                out.push({
+                    key: "Esc",
+                    label: "stop turn"
+                });
+            return out;
+        }
+
+        Row {
+            id: keyRow
+
+            spacing: Theme.spaceL
+            visible: width + Theme.spaceL + statusText.implicitWidth <= hints.width || root.status === ""
+
+            Repeater {
+                model: hints.keys
+
+                Row {
+                    required property var modelData
+
+                    spacing: Theme.spaceXs
+
+                    Text {
+                        textFormat: Text.PlainText
+                        text: parent.modelData.key
+                        color: Theme.text2
+                        font: Theme.hint
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        text: parent.modelData.label
+                        color: Theme.text3
+                        font: Theme.hint
+                    }
+                }
+            }
+        }
+
+        Text {
+            id: statusText
+
+            anchors.right: parent.right
+            width: Math.min(implicitWidth, parent.width - (keyRow.visible ? keyRow.width + Theme.spaceL : 0))
+            elide: Text.ElideRight
+            horizontalAlignment: Text.AlignRight
+            textFormat: Text.PlainText
+            text: root.status !== "" ? root.status : "markdown"
+            color: root.statusIsError ? Theme.error : Theme.text3
+            font: Theme.hint
+        }
+    }
+
+    // ---- The slash-command popup ----
+
+    Rectangle {
+        id: popup
+
+        readonly property int shown: Math.min(root.matches.length, 6)
+
+        visible: root.popupOpen
+        z: 2
+        anchors.bottom: box.top
+        anchors.bottomMargin: Theme.spaceS
+        x: box.x
+        width: box.width
+        height: list.height + footer.height + 3 * Theme.spaceXs
+        radius: Theme.radiusCard
+        color: Theme.surface
+        border.width: Theme.hairline
+        border.color: Theme.surfaceHigh
+
+        ListView {
+            id: list
+
+            x: Theme.spaceXs
+            y: Theme.spaceXs
+            width: parent.width - 2 * x
+            height: root.matches.length > 0 ? popup.shown * Theme.rowHeight : empty.implicitHeight + 2 * Theme.spaceS
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            model: root.matches
+            currentIndex: root.chosen
+            onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
+
+            delegate: Rectangle {
+                id: row
+
+                required property var modelData
+                required property int index
+
+                width: list.width
+                height: Theme.rowHeight
+                radius: Theme.radiusRow
+                color: index === root.chosen ? Theme.surfaceHigh : rowArea.containsMouse ? Qt.alpha(Theme.surfaceHigh, 0.5) : "transparent"
+
+                Text {
+                    id: rowName
+
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: Theme.spaceM
+                    width: Math.min(implicitWidth, parent.width * 0.3)
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: "/" + row.modelData.name + (row.modelData.hint ? " " + row.modelData.hint : "")
+                    color: Theme.attention
+                    font: Theme.withFont(Theme.body, {
+                        family: Theme.mono
+                    })
+                }
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.left: parent.left
+                    anchors.leftMargin: Math.max(parent.width * 0.2, rowName.x + rowName.width + Theme.spaceL)
+                    anchors.right: rowKind.left
+                    anchors.rightMargin: Theme.spaceL
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: row.modelData.description
+                    color: Theme.text2
+                    font: Theme.body
+                }
+
+                Text {
+                    id: rowKind
+
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.spaceM
+                    textFormat: Text.PlainText
+                    text: root.kindLabel(row.modelData.kind)
+                    color: Theme.text3
+                    font: Theme.hint
+                }
+
+                MouseArea {
+                    id: rowArea
+
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    onClicked: {
+                        root.chosen = row.index;
+                        root.complete();
+                        root.focusInput();
+                    }
+                }
+            }
+
+            Text {
+                id: empty
+
+                visible: root.matches.length === 0
+                anchors.verticalCenter: parent.verticalCenter
+                x: Theme.spaceM
+                width: parent.width - 2 * x
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: "No commands yet: a session lists them once it has started."
+                color: Theme.text3
+                font: Theme.body
+            }
+        }
+
+        Rectangle {
+            anchors.bottom: footer.top
+            x: list.x
+            width: list.width
+            height: Theme.hairline
+            color: Theme.surfaceHigh
+        }
+
+        Text {
+            id: footer
+
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: Theme.spaceXs
+            x: list.x + Theme.spaceM
+            width: list.width - 2 * Theme.spaceM
+            topPadding: Theme.spaceS
+            bottomPadding: Theme.spaceXs
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+            text: root.commands.length === 0 ? "Esc dismiss" : "↑↓ choose · Tab complete · Esc dismiss · " + (root.commandsFrom === "" ? "from this session's command list" : "from " + root.commandsFrom + "'s command list")
+            color: Theme.text3
+            font: Theme.hint
+        }
+    }
+}

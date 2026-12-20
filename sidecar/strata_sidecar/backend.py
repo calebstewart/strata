@@ -42,6 +42,12 @@ class Session(Protocol):
         """Why the session ended, if it ended by itself with an error."""
         ...
 
+    @property
+    def commands(self) -> list[dict[str, str]]:
+        """Its slash commands as the SDK's server info describes them, once
+        open: `{"name", "description", "hint"}` (`commands.described`)."""
+        ...
+
 
 class Backend(Protocol):
     async def open(self, session: str, cwd: str, resume: bool, ask: Ask) -> Session:

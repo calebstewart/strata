@@ -2882,3 +2882,97 @@ async fn dismissing_closes_the_review_until_the_agent_is_done_again() {
         .unwrap_err();
     assert_eq!(err.code, codes::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn slash_commands_are_kept_per_agent_and_shared_in_a_project() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let paths = project(&f, &service, &[(1, "one"), (2, "two")]);
+    let (_host, _, _) = attach(&service, vec![]);
+    let a = spawn_in(&service, &paths[0]).await;
+    let b = spawn_in(&service, &paths[0]).await;
+    let c = spawn_in(&service, &paths[1]).await;
+    let (a_id, b_id, c_id) = (a.agent.clone(), b.agent.clone(), c.agent.clone());
+
+    // Nothing reported yet.
+    let none = json!({"agent": null, "commands": []});
+    let reply = registry
+        .call("agent.commands", json!({"id": a_id}))
+        .await
+        .unwrap();
+    assert_eq!(reply, none);
+
+    // The host reports a's: bounded, sorted, and the terminal's own were
+    // never sent.
+    registry
+        .call(
+            "agent.host.commands",
+            json!({"session": a.session, "commands": [
+                {"name": "compact", "description": "Clear history", "hint": "[focus]", "kind": "builtin"},
+                {"name": "code-review", "description": "Review the diff", "kind": "skill"},
+                {"name": "not a name", "kind": null},
+            ]}),
+        )
+        .await
+        .unwrap();
+    let reply = registry
+        .call("agent.commands", json!({"id": a_id}))
+        .await
+        .unwrap();
+    assert_eq!(reply["agent"], a_id.as_str());
+    assert_eq!(
+        reply["commands"],
+        json!([
+            {"name": "code-review", "description": "Review the diff", "hint": "", "kind": "skill"},
+            {"name": "compact", "description": "Clear history", "hint": "[focus]", "kind": "builtin"},
+        ])
+    );
+    // b, with no list of its own, and the project's + new tab get a's;
+    // the other project gets none.
+    for params in [json!({"id": b_id}), json!({"project": 1})] {
+        let reply = registry.call("agent.commands", params).await.unwrap();
+        assert_eq!(reply["agent"], a_id.as_str());
+    }
+    for params in [json!({"id": c_id}), json!({"project": 2})] {
+        let reply = registry.call("agent.commands", params).await.unwrap();
+        assert_eq!(reply, none);
+    }
+    // Bad calls.
+    for params in [json!({}), json!({"id": a_id, "project": 1})] {
+        let err = registry.call("agent.commands", params).await.unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS);
+    }
+    let err = registry
+        .call("agent.commands", json!({"id": "claude-code:nope"}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+    let err = registry
+        .call(
+            "agent.host.commands",
+            json!({"session": "nope", "commands": []}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+
+    // An attach carries them (a daemon restart).
+    let service = f.service();
+    let mut reported = session_with(&c.session, false);
+    reported.commands = Some(vec![commands::Command {
+        name: "cost".into(),
+        description: "Show the cost".into(),
+        hint: String::new(),
+        kind: Some(commands::Kind::Builtin),
+    }]);
+    let (_host, _, _) = attach(&service, vec![reported]);
+    let list = service.commands(Some(&c_id), None).unwrap();
+    assert_eq!(list.agent.as_deref(), Some(c_id.as_str()));
+    assert_eq!(list.commands[0].name, "cost");
+
+    // Forgetting the agent forgets them.
+    service.forget(&c_id).unwrap();
+    assert!(service.commands(None, Some(2)).unwrap().agent.is_none());
+}
