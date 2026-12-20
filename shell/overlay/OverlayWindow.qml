@@ -109,6 +109,13 @@ PanelWindow {
         }
     }
 
+    // A list open when the shade closes is closed the next time it opens:
+    // once it has slid away, so the shade does not shrink as it goes.
+    onVisibleChanged: {
+        if (!visible)
+            tiles.closeList();
+    }
+
     onPinnedChanged: {
         keys.focusSeen = pinned && keys.windowActive;
         if (pinned)
@@ -174,6 +181,7 @@ PanelWindow {
                         top: parent.top
                     }
                     system: root.host.system
+                    host: root.host
                     spend: StrataState.parts.spend ?? null
                     projects: StrataState.projects
                 }

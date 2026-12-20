@@ -2,8 +2,14 @@
 // spend): an icon and a mono eyebrow over a value in title type and a detail
 // line in hint type, or a bar of shares in its place. A connected tile is
 // tinted with the accent; a disabled one (its service is down) shows its
-// value in text3. Read-only for now: the round icon is a button only in
-// look until the issues after #197 wire it up.
+// value in text3.
+//
+// A `clickable` tile (Wi-Fi, Bluetooth) emits `clicked` for a click anywhere
+// but its round button, to open its list, and lights up under the pointer;
+// the chevron there is only a hint. The round button emits `iconClicked`
+// (toggle the radio). The wheel does nothing. `host` is the overlay
+// (Overlay.qml) or null: a press holds the shade through a release of the
+// key.
 import QtQuick
 import ".."
 
@@ -26,17 +32,45 @@ Rectangle {
     property var shares: []
     // Tinted with the accent: on a network, or a device connected.
     property bool connected: false
-    // A hint that the tile opens a list.
+    // A hint that the tile opens a list, and whether that list is open.
     property bool chevron: false
+    property bool open: false
+    // A click on the tile (not its round button) emits `clicked`.
+    property bool clickable: false
+    property var host: null
 
     readonly property var shownShares: (shares ?? []).filter(s => s.weight > 0)
+    readonly property bool hovered: clickable && enabled && hover.hovered
+    readonly property bool pressed: area.pressed
+
+    // The tile's body was clicked (open or close its list).
+    signal clicked
+    // The round button was clicked (toggle the radio).
+    signal iconClicked
 
     implicitHeight: Theme.tileHeight
     radius: Theme.radiusCard
-    color: Qt.alpha(Theme.surfaceHigh, 0.6)
-    gradient: connected ? tint : null
-    border.width: connected ? Theme.hairline : 0
-    border.color: Qt.alpha(Theme.accent, 0.32)
+    color: hovered || pressed ? Qt.alpha(Theme.muted, 0.75) : Qt.alpha(Theme.surfaceHigh, 0.6)
+    gradient: connected && !hovered && !pressed ? tint : null
+    border.width: open || connected ? Theme.hairline : 0
+    border.color: open ? Theme.accent : Qt.alpha(Theme.accent, 0.32)
+
+    HoverHandler {
+        id: hover
+    }
+
+    // The body's input, under the round button.
+    MouseArea {
+        id: area
+
+        anchors.fill: parent
+        enabled: tile.clickable
+        cursorShape: Qt.PointingHandCursor
+        onPressed: tile.host?.pointerPressed()
+        onReleased: tile.host?.pointerReleased()
+        onCanceled: tile.host?.pointerReleased()
+        onClicked: tile.clicked()
+    }
 
     Gradient {
         id: tint
@@ -70,6 +104,11 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             glyph: tile.glyph
             kind: tile.iconKind
+            host: tile.host
+            onClicked: {
+                tile.host?.interact();
+                tile.iconClicked();
+            }
         }
 
         Text {
@@ -86,7 +125,8 @@ Rectangle {
             elide: Text.ElideRight
         }
 
-        Glyph {
+        // A hint only: the whole tile opens the list.
+        ChevronButton {
             id: chevron
 
             visible: tile.chevron
@@ -94,10 +134,7 @@ Rectangle {
                 right: parent.right
                 verticalCenter: parent.verticalCenter
             }
-            width: Theme.spaceM
-            height: Theme.spaceM
-            name: "chevron"
-            color: Theme.text3
+            open: tile.open
         }
     }
 

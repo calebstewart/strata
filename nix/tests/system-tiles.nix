@@ -33,7 +33,7 @@ pkgs.runCommand "strata-system-tiles-test"
     sed -e 's/^import Quickshell$//' -e 's/^Singleton {/QtObject {/' \
       ${shell}/share/strata/shell/Theme.qml > t/Theme.qml
     echo 'singleton Theme 1.0 Theme.qml' > t/qmldir
-    cp ${shell}/share/strata/shell/overlay/{SystemTiles,Tile,SliderTile,TileIcon,Glyph}.qml t/overlay/
+    cp ${shell}/share/strata/shell/overlay/{SystemTiles,Tile,SliderTile,TileIcon,Glyph,ChevronButton,ListPanel}.qml t/overlay/
     cp ${./system-tiles.qml} t/tests/tst_system_tiles.qml
     qmltestrunner -input t/tests
     touch $out

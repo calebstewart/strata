@@ -4,9 +4,12 @@
 // (no backlight) leaves the others the room. A tile whose service is merely
 // down (no PipeWire, no NetworkManager) stays, as "--".
 //
-// Display only for now: the issues after #197 add the pointer (drag, wheel,
-// toggles) and the lists. The tiles take plain values, so the test drives
-// them with a stand-in for SystemInfo.
+// The sliders take drag and wheel, the round buttons toggle, and a tile's
+// list opens below both rows, as wide as the block (ListPanel), pushing the
+// boxes down. One list is open at a time (`openList`): opening another swaps
+// them, and opening any pins the shade (`host.pin()`); closing one leaves it
+// pinned. The tiles take plain values and call plain functions, so the test
+// drives them with a stand-in for SystemInfo and the overlay.
 import QtQuick
 import ".."
 
@@ -19,6 +22,70 @@ Column {
     property var spend: null
     // The `projects` part, for the spend bar's hues.
     property var projects: []
+    // The overlay (Overlay.qml: pin, interact, pointerPressed,
+    // pointerReleased), or null.
+    property var host: null
+
+    // The list that is open below the rows: "output", or "" for none. #201
+    // and #202 add "wifi" and "bluetooth".
+    property string openList: ""
+
+    // Open a tile's list, swapping out any other, or close it if it is the
+    // one open. Opening pins the shade; closing leaves it pinned.
+    function toggleList(name) {
+        if (openList === name) {
+            openList = "";
+            return;
+        }
+        openList = name;
+        host?.pin();
+    }
+
+    function closeList() {
+        openList = "";
+    }
+
+    // The open list's footer title and rows (ListPanel), and what a click on
+    // a row does.
+    readonly property var list: {
+        switch (openList) {
+        case "output":
+            return outputList;
+        default:
+            return { title: "", rows: [] };
+        }
+    }
+
+    function activate(name, row) {
+        switch (name) {
+        case "output":
+            system.setDefaultSink(row.key);
+            break;
+        }
+    }
+
+    // The outputs, the default one checked.
+    readonly property bool hasOutputList: system.hasVolume && (system.sinks ?? []).length >= 2
+    readonly property var outputList: {
+        const sinks = system.sinks ?? [];
+        return {
+            title: "Output · " + sinks.length + (sinks.length === 1 ? " device" : " devices"),
+            rows: sinks.map(s => ({
+                        key: s.id,
+                        glyph: s.isDefault ? "check" : s.bluetooth ? "headphones" : "volume",
+                        name: s.name,
+                        meta: [s.kind, s.isDefault ? "default" : ""].filter(x => x).join(" · "),
+                        hoverMeta: s.isDefault ? "" : "make default",
+                        current: s.isDefault
+                    }))
+        };
+    }
+
+    // A list whose tile loses it (the outputs down to one) closes.
+    onHasOutputListChanged: {
+        if (!hasOutputList && openList === "output")
+            closeList();
+    }
 
     // The network tile, from the most to the least connected state.
     readonly property var network: {
@@ -96,6 +163,18 @@ Column {
             detail: available ? block.system.sinkName : "no PipeWire"
             level: available ? block.system.volumePercent / 100 : -1
             muted: available && block.system.muted
+            host: block.host
+            chevron: block.hasOutputList
+            open: block.openList === "output"
+            // A new level unmutes, so dragging a muted tile brings the
+            // sound back.
+            onMoved: level => {
+                block.system.setVolume(level);
+                if (block.system.muted)
+                    block.system.setMuted(false);
+            }
+            onIconClicked: block.system.setMuted(!block.system.muted)
+            onChevronClicked: block.toggleList("output")
         }
 
         // Absent with no backlight (an external monitor only): volume spans
@@ -108,6 +187,9 @@ Column {
             glyph: "sun"
             eyebrow: "Brightness"
             detail: block.system.backlightName
+            host: block.host
+            // Display only until #200 writes brightness (with a 1% minimum).
+            enabled: false
             level: block.system.brightnessPercent >= 0 ? block.system.brightnessPercent / 100 : -1
         }
     }
@@ -134,6 +216,7 @@ Column {
             detail: block.network.detail
             bars: block.network.bars ?? 0
             connected: block.network.connected ?? false
+            host: block.host
         }
 
         // #202 puts the Bluetooth tile here, between the network and spend,
@@ -154,5 +237,15 @@ Column {
             detail: block.spend ? "" : "no spend yet"
             shares: block.spendShares
         }
+    }
+
+    // The open list, below both rows.
+    ListPanel {
+        visible: block.openList !== ""
+        width: block.width
+        host: block.host
+        title: block.list.title
+        rows: block.list.rows
+        onActivated: row => block.activate(block.openList, row)
     }
 }
