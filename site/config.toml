@@ -1,0 +1,36 @@
+# Zola's config for strata's docs site. The site is not built from this
+# directory alone: nix/docs-site.nix stages docs/*.md into content/ first
+# (site/stage.py), adds the generated theme CSS and the fonts, and fills
+# in @REV@. Build it with `nix build .#docs-site`.
+
+# Every URL is under /strata: the umbrella domain serves each repo's Pages
+# site at /{repo-name}. Templates build URLs with get_url(), content links
+# with @/, so nothing is root-absolute.
+base_url = "https://calebstew.art/strata"
+title = "strata"
+description = "A tiling desktop environment for Hyprland, built around terminals, browser views and agents."
+default_language = "en"
+
+compile_sass = false
+build_search_index = false
+generate_feeds = false
+
+[markdown]
+smart_punctuation = false
+
+# One palette for now, the shell's default (Catppuccin Mocha), so the
+# bundled theme of the same name matches nix/theme.nix's syntax colours.
+# style = "class" writes giallo.css instead of inline styles.
+[markdown.highlighting]
+style = "class"
+theme = "catppuccin-mocha"
+
+[link_checker]
+internal_level = "error"
+skip_prefixes = ["https://github.com/calebstewart/strata/"]
+
+[extra]
+repo = "https://github.com/calebstewart/strata"
+rev = "@REV@"
+# Sidebar groups, in order; each page names its group (site/pages.toml).
+groups = ["Get started", "The shell", "Agents", "Reference"]

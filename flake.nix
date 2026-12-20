@@ -55,6 +55,14 @@
       # flake's outputs), and a function has no source position. The wrapper
       # gives it one, so option docs and errors credit this file rather than
       # whichever file imported the module.
+      # The docs site (nix/docs-site.nix), for the GitHub Pages workflow.
+      # Not in the overlay: consumers have no use for it.
+      docsSite =
+        pkgs:
+        pkgs.callPackage ./nix/docs-site.nix {
+          rev = self.shortRev or self.dirtyShortRev or "main";
+        };
+
       homeModule = {
         _file = "${self}/nix/hm-module.nix";
         imports = [ (import ./nix/hm-module.nix { inherit self; }) ];
@@ -66,7 +74,11 @@
         let
           packages = mkPackages pkgs;
         in
-        packages // { default = packages.strata; }
+        packages
+        // {
+          default = packages.strata;
+          docs-site = docsSite pkgs;
+        }
       );
 
       overlays.default = final: _prev: mkPackages final;
@@ -84,6 +96,10 @@
         pkgs:
         mkPackages pkgs
         // {
+          # The docs site builds: every docs link and anchor resolves, each
+          # figure's heading exists, and nothing links outside /strata.
+          docs-site = docsSite pkgs;
+
           # A full home configuration with strata enabled, in each of
           # home-manager's Hyprland config formats.
           hm-lua = import ./nix/tests/hm.nix {

@@ -1,0 +1,69 @@
+{#- The landing page. Its introduction is the README's opening paragraphs
+    (section.content, staged by site/stage.py); the headline and the three
+    cards are the only prose that lives in site/ rather than docs/. -#}
+{% extends "base.html" %}
+{% block body_class %}landing{% endblock body_class %}
+{% block main %}
+<section class="hero">
+  <div class="eb">A Hyprland desktop · NixOS + home-manager</div>
+  <h1>Terminals, browser views and <em>agents</em>, organised into projects.</h1>
+  <div class="intro">{{ section.content | safe }}</div>
+  <div class="ctas">
+    <a class="cta pri" href="{{ get_url(path='@/install.md') }}">Install with the flake</a>
+    <a class="cta sec" href="{{ get_url(path='@/look-and-feel.md') }}">Read the docs</a>
+    <a class="cta sec" href="{{ get_url(path='@/design.md') }}">Design <span class="mono">design.md</span></a>
+  </div>
+</section>
+
+<figure class="shot ill">
+  {% include "illustrations/desktop.html" %}
+  <span class="ill-tag">Illustration</span>
+</figure>
+
+<section class="feats">
+  <a class="feat" href="{{ get_url(path='@/projects.md') }}">
+    <div class="viz ill" aria-hidden="true"><div class="chips">
+      <span style="--c:var(--project-1)" class="on">strata</span><span style="--c:var(--project-2)">dotfiles</span><span style="--c:var(--project-3)">blog</span>
+    </div></div>
+    <div class="eb">Projects</div>
+    <h3>One key switches everything</h3>
+    <p>A project is a git repo with its terminals, browser tabs and agents. Switching project switches all of them together, and closing one hides rather than destroys.</p>
+  </a>
+  <a class="feat" href="{{ get_url(path='@/overlay.md') }}">
+    <div class="viz ill" aria-hidden="true">
+      {% include "illustrations/statusline-bar.html" %}
+      <div class="legend"><span>← projects</span><span>unread · agent · battery →</span></div>
+    </div>
+    <div class="eb">Every pixel is content</div>
+    <h3>A 3px status line</h3>
+    <p>No bar, no gaps, no title bars. Colour only: a slot per project, cyan for unread, a pulsing mauve when an agent needs you. Hold <code>Mod</code> for the overlay.</p>
+  </a>
+  <a class="feat" href="{{ get_url(path='@/agents.md') }}">
+    <div class="viz ill" aria-hidden="true"><div class="agents">
+      <div><span class="dot" style="background:var(--attention)"></span>refactor-hooks<small>needs you</small></div>
+      <div><span class="dot" style="background:var(--accent)"></span>docs-site<small>Edit · 1m 42s</small></div>
+    </div></div>
+    <div class="eb">Agents</div>
+    <h3>Managed, not watched</h3>
+    <p>Hosted Claude Code sessions in worktrees of their own. You look at one when it's blocked, finished or failed, then review, merge, rebase or discard.</p>
+  </a>
+</section>
+
+<section class="inst">
+  <div>
+    <h2>Install with the flake</h2>
+    <p>One home-manager module: daemon, CLI, Quickshell UI, lock screen, idle chain and keymap. Any base16 palette, Catppuccin Mocha by default.</p>
+    <p><a href="{{ get_url(path='@/install.md') }}">The options and what the module installs →</a></p>
+  </div>
+<pre class="code"><span class="c"># flake.nix</span>
+inputs.strata.url = <span class="s">"github:calebstewart/strata"</span>;
+
+<span class="c"># a home-manager module</span>
+imports = [ inputs.strata.homeModules.default ];
+programs.strata = {
+  enable  = <span class="n">true</span>;
+  palette = config.colorScheme.palette;
+  layout  = <span class="s">"scrolling"</span>;
+};</pre>
+</section>
+{% endblock main %}
