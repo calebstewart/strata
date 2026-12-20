@@ -190,6 +190,20 @@ enum AgentCommand {
     /// terminal in its worktree running `claude --resume <session>`. strata
     /// watches it through hooks from then on, like any terminal agent.
     HandOff { id: String },
+    /// Open an HTML design for a hosted agent: a file in its worktree
+    /// (usually under .strata/design/), shown in the design window, where
+    /// notes pinned to it go to the agent with your next prompt. Opening
+    /// the same file again reloads it as a new revision; another file
+    /// replaces it. --close closes it, dropping unsent notes.
+    Design {
+        id: String,
+        /// The .html file, relative to the agent's worktree (or absolute,
+        /// inside it).
+        #[arg(required_unless_present = "close", conflicts_with = "close")]
+        path: Option<String>,
+        #[arg(long)]
+        close: bool,
+    },
     /// Open an agent's session in its project's agent window (the shell
     /// switches to the project and selects the agent's tab).
     Show { id: String },
@@ -542,6 +556,25 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Agent(AgentCommand::Dismiss { id }) => {
             call(&mut client, "agent.dismiss", json!({ "id": id }))?;
         }
+        Command::Agent(AgentCommand::Design { id, path, close }) => match path {
+            Some(path) if !close => {
+                let reply = call(
+                    &mut client,
+                    "agent.design.open",
+                    json!({ "agent": id, "path": path }),
+                )?;
+                print_or(json_out, &reply, || {
+                    format!(
+                        "{id} shows {} (rev {})",
+                        clean(reply["path"].as_str().unwrap_or("?")),
+                        reply["rev"]
+                    )
+                });
+            }
+            _ => {
+                call(&mut client, "agent.design.close", json!({ "agent": id }))?;
+            }
+        },
         Command::Agent(AgentCommand::Show { id }) => {
             call(&mut client, "agent.window.open", json!({ "agent": id }))?;
         }
@@ -971,6 +1004,13 @@ mod tests {
         assert!(Cli::try_parse_from(["strata", "agent", "show", "claude-code:s1"]).is_ok());
         assert!(Cli::try_parse_from(["strata", "agent", "rules", "revoke", "2"]).is_ok());
         assert!(Cli::try_parse_from(["strata", "agent", "stop", "claude-code:s1"]).is_ok());
+        assert!(Cli::try_parse_from(["strata", "agent", "design", "c:s1", "a.html"]).is_ok());
+        assert!(Cli::try_parse_from(["strata", "agent", "design", "--close", "c:s1"]).is_ok());
+        assert!(Cli::try_parse_from(["strata", "agent", "design", "c:s1"]).is_err());
+        assert!(
+            Cli::try_parse_from(["strata", "agent", "design", "--close", "c:s1", "a.html"])
+                .is_err()
+        );
         let cli = Cli::try_parse_from(["strata", "agent", "rename", "claude-code:s1", "Fix", "it"])
             .unwrap();
         assert!(matches!(
