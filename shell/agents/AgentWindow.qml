@@ -192,6 +192,13 @@ FloatingWindow {
     readonly property bool notesAlone: notes.length > 0 && !question && selectedId !== "new"
     // Every tab, in order.
     readonly property var tabIds: ["intake"].concat(sessions.map(a => a.id), ["new"])
+    // The session tabs, by agent id: the tabs (and their turning dots) stay
+    // while the agents part changes, and each looks its agent up.
+    KeyedModel {
+        id: sessionTabs
+
+        keys: win.sessions.map(a => a.id)
+    }
 
     // The conversations kept (`kept`: {agentId}, in the order made), the
     // most recently shown last in `recent`, and the one shown.
@@ -922,22 +929,31 @@ FloatingWindow {
                     }
 
                     Repeater {
-                        model: win.sessions
+                        model: sessionTabs
 
                         Tab {
                             id: tab
 
-                            required property var modelData
+                            // The agent's id, and the agent: null once it
+                            // has left the part (its tab goes right after).
+                            required property string key
+                            readonly property var agent: win.sessions.find(a => a.id === key) ?? null
 
                             anchors.verticalCenter: parent.verticalCenter
-                            label: modelData.title || modelData.name
-                            on: modelData.id === win.selectedId
-                            dotColor: win.stateColor(modelData)
-                            spinning: modelData.hosted && modelData.state === "running"
-                            menuOpen: !!menu.agent && menu.agent.id === modelData.id
-                            onClicked: win.selectTab(modelData.id)
-                            onMenuRequested: win.openMenu(modelData, tab)
-                            onCloseRequested: win.sessionAction("close", modelData)
+                            label: agent ? agent.title || agent.name : ""
+                            on: key === win.selectedId
+                            dotColor: agent ? win.stateColor(agent) : Theme.text3
+                            spinning: !!agent && agent.hosted && agent.state === "running"
+                            menuOpen: !!menu.agent && menu.agent.id === key
+                            onClicked: win.selectTab(key)
+                            onMenuRequested: {
+                                if (agent)
+                                    win.openMenu(agent, tab);
+                            }
+                            onCloseRequested: {
+                                if (agent)
+                                    win.sessionAction("close", agent);
+                            }
                         }
                     }
 

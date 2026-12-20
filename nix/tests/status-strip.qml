@@ -81,6 +81,17 @@ Rectangle {
         return out;
     }
 
+    function spinners(item, out) {
+        for (const child of item.children) {
+            if (!child.visible)
+                continue;
+            if (child instanceof Spinner)
+                out.push(child);
+            spinners(child, out);
+        }
+        return out;
+    }
+
     function task(id, kind, type, status, extra) {
         return Object.assign({
             id: id,
@@ -177,6 +188,29 @@ Rectangle {
                 "sub-agent · Plan", "Task c", "done 0:52",
                 "background", "Bash", "failed 0:52"
             ]);
+        }
+
+        function test_task_lines_outlive_live_updates() {
+            failOnWarning(/.*/);
+            const live = tasks => ({ tool: "Bash", turnStartedAt: 1000, turnEndedAt: null, tokens: 0, costUsd: 0, tasks: tasks });
+            s.agent = agent("running", live([task("a", "agent", "Explore", "running"), task("b", "background", "Bash", "running")]));
+            // The strip's own spinner, then one per running task.
+            const before = spinners(s, []);
+            compare(before.length, 3);
+            // The agents part again: the tasks' tools move on, the turn's
+            // tool too. The same spinners keep turning.
+            s.agent = agent("running", Object.assign(live([
+                task("a", "agent", "Explore", "running", { tools: 3, lastTool: "Grep" }),
+                task("b", "background", "Bash", "running")
+            ]), { tool: "Read" }));
+            compare(spinners(s, []), before);
+            // A task ends: its spinner gives way to a dot, the other stays.
+            s.agent = agent("running", live([
+                task("a", "agent", "Explore", "done", { tools: 3 }),
+                task("b", "background", "Bash", "running")
+            ]));
+            compare(spinners(s, []), [before[0], before[2]]);
+            verify(texts(s, []).indexOf("done 0:52 · 3 tools") >= 0);
         }
 
         function test_the_model_and_mode_show_and_open_their_menus() {

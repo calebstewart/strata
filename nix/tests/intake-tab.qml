@@ -77,6 +77,52 @@ Rectangle {
     SignalSpy { id: toggles; target: brief; signalName: "toggle" }
     SignalSpy { id: picks; target: menu; signalName: "picked" }
 
+    // The agent window's session tabs, as it draws them: a keyed
+    // model of the agents' ids, each tab looking its agent up, so a tab
+    // (and its turning dot) outlives an agents part update.
+    property var agents: []
+    property int tabsMade: 0
+
+    KeyedModel {
+        id: sessionTabs
+
+        keys: agents.map(a => a.id)
+    }
+
+    Row {
+        id: sessionStrip
+
+        y: 30
+        spacing: Theme.spaceXs
+
+        Repeater {
+            id: sessionRepeater
+
+            model: sessionTabs
+
+            Tab {
+                required property string key
+                readonly property var agent: agents.find(a => a.id === key) ?? null
+
+                label: agent ? agent.title || agent.name : ""
+                dotColor: agent && agent.state === "running" ? Theme.accent : Theme.text3
+                spinning: !!agent && agent.hosted && agent.state === "running"
+                Component.onCompleted: tabsMade++
+            }
+        }
+    }
+
+    function sessionAgent(id, state, extra) {
+        return Object.assign({ id: id, name: id, title: "Session " + id, hosted: true, state: state }, extra ?? {});
+    }
+
+    function sessionTabsShown() {
+        const out = [];
+        for (let i = 0; i < sessionRepeater.count; i++)
+            out.push(sessionRepeater.itemAt(i));
+        return out;
+    }
+
     // The visible text, in tree order.
     function texts(item, out) {
         for (const child of item.children) {
@@ -446,6 +492,42 @@ Rectangle {
             menu.show({ id: "claude-code:s", hosted: true, worktree: "/w" }, Qt.point(0, 0));
             compare(menu.items.map(i => i.label), ["Stop", "Close", "Rename…", "Open design…", "Delete…"]);
             menu.close();
+        }
+
+        // ---- The session tabs ----
+
+        function test_session_tabs_outlive_agents_updates() {
+            failOnWarning(/.*/);
+            agents = [sessionAgent("a", "running"), sessionAgent("b", "idle")];
+            const made = tabsMade;
+            const [a, b] = sessionTabsShown();
+            compare(a.label, "Session a");
+            verify(a.spinning);
+            verify(!b.spinning);
+            // The agents part again, fresh objects: a's tool, b's state and
+            // title change. The same tabs, updated in place.
+            agents = [sessionAgent("a", "running", { tool: "Bash" }), sessionAgent("b", "running", { title: "Renamed" })];
+            compare(tabsMade, made);
+            compare(sessionTabsShown(), [a, b]);
+            verify(b.spinning);
+            compare(b.label, "Renamed");
+            // A session added: one tab more, the others kept.
+            agents = agents.concat([sessionAgent("c", "idle")]);
+            compare(tabsMade, made + 1);
+            const c = sessionTabsShown()[2];
+            compare(sessionTabsShown(), [a, b, c]);
+            // Reordered: the same tabs, in the new order, drawn so.
+            agents = [agents[2], agents[0], agents[1]];
+            compare(tabsMade, made + 1);
+            compare(sessionTabsShown(), [c, a, b]);
+            waitForRendering(sessionStrip);
+            verify(c.x < a.x && a.x < b.x);
+            // One closed: its tab goes, without a warning on the way.
+            agents = [agents[0], agents[2]];
+            compare(sessionTabsShown(), [c, b]);
+            compare(tabsMade, made + 1);
+            agents = [];
+            compare(sessionRepeater.count, 0);
         }
     }
 }
