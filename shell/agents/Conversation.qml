@@ -29,7 +29,8 @@
 //
 // A session started from project intake (#149: `fromIntake`, its brief
 // records the conversation) shows its first prompt as its brief, marked
-// and folded (BriefBubble.qml).
+// and folded (BriefBubble.qml). Design notes a prompt carried show as
+// cards under its text, not as the <design-notes> block (PromptNotes.qml).
 import QtQuick
 import ".."
 
@@ -317,21 +318,43 @@ Item {
                     Rectangle {
                         id: bubble
 
+                        // The design notes it carried, as cards under
+                        // the text (PromptNotes.qml); a prompt of notes
+                        // alone has no text.
+                        readonly property var notes: row.item.designNotes ?? null
+                        readonly property bool hasText: !notes || (row.item.text ?? "") !== ""
+                        readonly property real widest: row.inner * 0.8 - 2 * Theme.spaceM
+
                         visible: !parent.brief
                         anchors.right: parent.right
-                        width: Math.min(promptText.implicitWidth, row.inner * 0.8 - 2 * Theme.spaceM) + 2 * Theme.spaceM
-                        height: promptText.implicitHeight + 2 * Theme.spaceS
+                        width: (notes ? widest : Math.min(promptText.implicitWidth, widest)) + 2 * Theme.spaceM
+                        height: content.implicitHeight + 2 * Theme.spaceS
                         radius: Theme.radiusCard
                         color: Theme.surfaceHigh
 
-                        SelectableText {
-                            id: promptText
+                        Column {
+                            id: content
 
                             x: Theme.spaceM
                             y: Theme.spaceS
-                            width: Math.min(implicitWidth, row.inner * 0.8 - 2 * Theme.spaceM)
-                            content: (row.item.text ?? "") + (row.item.truncated ? " …" : "")
-                            onEscaped: root.requestReleased()
+                            width: bubble.widest
+                            spacing: Theme.spaceS
+
+                            SelectableText {
+                                id: promptText
+
+                                visible: bubble.hasText
+                                width: Math.min(implicitWidth, bubble.widest)
+                                content: (row.item.text ?? "") + (row.item.truncated ? " …" : "")
+                                onEscaped: root.requestReleased()
+                            }
+
+                            PromptNotes {
+                                visible: bubble.notes !== null
+                                width: bubble.widest
+                                sent: bubble.notes
+                                onEscaped: root.requestReleased()
+                            }
                         }
                     }
 

@@ -27,6 +27,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::super::claude_code::summarize_tool;
+use super::super::design::split_block;
 use super::super::spend::transcript::parse_timestamp;
 use super::code::{self, Calls};
 use super::highlight::Span;
@@ -137,7 +138,11 @@ fn prompt(text: &str) -> Option<Body> {
         let args = between(t, "<command-args>", "</command-args>").unwrap_or("");
         let (text, truncated) =
             cut_text(format!("{} {}", name.trim(), args.trim()).trim(), TEXT_MAX);
-        return Some(Body::Prompt { text, truncated });
+        return Some(Body::Prompt {
+            text,
+            truncated,
+            design_notes: None,
+        });
     }
     if t.starts_with("<local-command-")
         || t.starts_with("<command-message>")
@@ -149,10 +154,24 @@ fn prompt(text: &str) -> Option<Body> {
     // A shell command run with `!`.
     if let Some(command) = between(t, "<bash-input>", "</bash-input>") {
         let (text, truncated) = cut_text(&format!("!{command}"), TEXT_MAX);
-        return Some(Body::Prompt { text, truncated });
+        return Some(Body::Prompt {
+            text,
+            truncated,
+            design_notes: None,
+        });
     }
-    let (text, truncated) = cut_text(text, TEXT_MAX);
-    Some(Body::Prompt { text, truncated })
+    // Design notes strata added (`agents/design.rs`), split off to show as
+    // cards; a block that does not read back stays in the text.
+    let (text, design_notes) = match split_block(text) {
+        Some((rest, notes)) => (rest, Some(notes)),
+        None => (text.to_owned(), None),
+    };
+    let (text, truncated) = cut_text(&text, TEXT_MAX);
+    Some(Body::Prompt {
+        text,
+        truncated,
+        design_notes,
+    })
 }
 
 /// What a user entry of a kind Claude Code itself wrote (its `origin.kind`,

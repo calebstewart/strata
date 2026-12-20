@@ -240,7 +240,7 @@ An `Item` is `{"id", "at", "kind", ...}`: `id` is unique in the agent's stream, 
 
 | `kind` | Fields | Meaning |
 |---|---|---|
-| `prompt` | `text`, `truncated` | What the user asked (a slash command as `/name args`, a shell command as `!command`). |
+| `prompt` | `text`, `truncated`, `designNotes`? | What the user asked (a slash command as `/name args`, a shell command as `!command`). A prompt that carried [design notes](#design-mode) has them in `designNotes`, read back from its `<design-notes>` block, and `text` without the block (empty for notes alone): `{"file", "rev", "notes": [{"kind": "element" \| "text", "target", "excerpt"?, "note"}]}`, `target` the element's selector or the quoted text, `excerpt` the element's text. Page text and notes are cleaned and cut to their bounds; show them as plain text. A block that does not read back whole stays in `text`. |
 | `reply` | `text`, `truncated`, `blocks` | The agent's text, and the same as markdown made safe to draw: `[Block]` (below). |
 | `toolCall` | `toolUseId`, `tool`, `input`, `summary`, `truncated`, `code`? | A tool call. `input` has its strings cut to 4096 characters (shorter if it is over 16 KiB); `summary` is one line (`Bash: cargo test`). `code` lists the input's fields that are code (below). |
 | `toolResult` | `toolUseId`, `output`, `isError`, `truncated`, `spans`? | The result of the call with that `toolUseId`, its text cut to 4096 characters. A Read's `output` has `spans` in its file's language (below). |
@@ -343,7 +343,7 @@ A `NoteInput` is one of:
 </design-notes>
 ```
 
-Every value from the page (and the file's path) is in double quotes, with `"`, `\`, control characters and `<` escaped as in JSON (`<` as `\u003c`), so page text can neither close the block nor start a line of it. A selection that ends in another element adds `to "<selector>"` after `in:`. The note is the user's own text, lines after the first indented under it, with a `</design-notes` in it written `<\/design-notes`.
+Every value from the page (and the file's path) is in double quotes, with `"`, `\`, control characters and `<` escaped as in JSON (`<` as `\u003c`), so page text can neither close the block nor start a line of it. A selection that ends in another element adds `to "<selector>"` after `in:`. The note is the user's own text, lines after the first indented under it, with a `</design-notes` in it written `<\/design-notes`. The conversation (`agent.messages.*`) reads the block back out of the prompt: a `prompt` item has its notes in `designNotes`.
 
 ### Types
 
