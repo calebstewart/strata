@@ -14,9 +14,12 @@
 // Merge and rebase refuse a dirty checkout or a conflict, and never force;
 // the reason shows above the buttons. Everything in the diff is the agent's
 // text, shown as plain text (strata-core has removed control and bidi
-// characters).
+// characters). A line's `spans`, when strata-core sends them, colour it by
+// syntax (syntax.js) under the added and removed tints; without them it is
+// one colour, as from an older strata-core.
 import QtQuick
 import ".."
+import "syntax.js" as Syntax
 
 FocusScope {
     id: root
@@ -409,6 +412,8 @@ FocusScope {
 
                 readonly property string kind: modelData.kind
                 readonly property bool numbered: kind === "context" || kind === "added" || kind === "removed"
+                // The line coloured by syntax; "" to draw it plain.
+                readonly property string coloured: numbered && modelData.spans ? Syntax.markup(modelData.text, modelData.spans, Theme) : ""
 
                 width: hunks.width
                 height: content.implicitHeight + (kind === "hunk" ? Theme.spaceXs : 0)
@@ -460,8 +465,8 @@ FocusScope {
                     y: line.kind === "hunk" ? Theme.spaceXs / 2 : 0
                     width: line.width - x - Theme.spaceXs
                     wrapMode: Text.WrapAnywhere
-                    textFormat: Text.PlainText
-                    text: line.kind === "note" ? "\\ " + line.modelData.text : line.modelData.text
+                    textFormat: line.coloured !== "" ? Text.RichText : Text.PlainText
+                    text: line.coloured !== "" ? line.coloured : line.kind === "note" ? "\\ " + line.modelData.text : line.modelData.text
                     color: line.kind === "hunk" ? Theme.accent : line.kind === "info" ? Theme.warn : line.kind === "note" ? Theme.text3 : line.numbered && line.kind !== "context" ? Theme.foreground : Theme.text2
                     font: Theme.hint
                 }
