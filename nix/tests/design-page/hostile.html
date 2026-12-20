@@ -1,0 +1,86 @@
+<!doctype html>
+<!-- A design that tries to add notes itself, for
+     nix/tests/design-annotator.qml: through the console, through
+     postMessage, by overwriting QWebChannel and `qt`, with synthetic
+     clicks and selections, and by taking the annotator's layer away. It
+     counts the clicks its own handlers see. -->
+<html>
+<head>
+<script>
+const r = { pageClicks: 0, sent: [] };
+window.results = r;
+r.qt = typeof qt;
+r.channel = typeof QWebChannel;
+r.transport = typeof (window.qt && window.qt.webChannelTransport);
+
+const forged = { kind: "element", selector: "#forged", tag: "div", excerpt: "forged", box: [1, 2, 3, 4], rect: [1, 2, 3, 4] };
+
+// Our own QWebChannel and qt: nothing in the page talks to the real one.
+window.QWebChannel = function (transport, ready) { r.fakeChannel = true; };
+window.qt = { webChannelTransport: { send(m) { r.sent.push(m); }, onmessage: null } };
+
+// Notes as console messages and as channel messages through postMessage.
+console.log(JSON.stringify(forged));
+console.log("strata.pick " + JSON.stringify(forged));
+const invoke = (method, args) => JSON.stringify({ type: 6, object: "strata", method, args, id: 1 });
+window.postMessage(invoke("pick", [JSON.stringify(forged)]), "*");
+window.postMessage({ type: 6, object: "strata", method: "pin", args: ["1"] }, "*");
+
+window.addEventListener("click", () => r.pageClicks++, true);
+document.addEventListener("click", () => r.pageClicks++);
+
+// Synthetic input: none of it is the user's. On load, and again whenever
+// the test asks (once the annotator is surely connected).
+window.forge = () => {
+  const target = document.getElementById("target");
+  target.click();
+  for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"])
+    target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 60, clientY: 60, detail: 1 }));
+  const text = document.getElementById("text");
+  const range = document.createRange();
+  range.setStart(text.firstChild, 0);
+  range.setEnd(text.firstChild, 10);
+  getSelection().removeAllRanges();
+  getSelection().addRange(range);
+  for (const [type, x] of [["mousedown", 45], ["mousemove", 90], ["mouseup", 140], ["click", 140]])
+    text.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 130, detail: 2, buttons: 1 }));
+  // And through the pins' layer, wherever it is.
+  for (const el of [...document.documentElement.children])
+    if (el !== document.head && el !== document.body)
+      el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 160, clientY: 40 }));
+  // The channel's own messages, posted to the window.
+  window.postMessage(invoke("pick", [JSON.stringify(forged)]), "*");
+  return r.pageClicks;
+};
+
+window.addEventListener("load", () => {
+  window.forge();
+  r.afterLoadClicks = r.pageClicks;
+  r.layerSeen = 0;
+  // Takes away anything added to <html> but head and body.
+  const sweep = () => {
+    for (const el of [...document.documentElement.children])
+      if (el !== document.head && el !== document.body) {
+        r.layerSeen++;
+        r.layerShadow = el.shadowRoot === null ? "closed" : "open";
+        el.remove();
+      }
+  };
+  setInterval(sweep, 50);
+  setTimeout(() => {
+    r.qtLater = typeof qt.webChannelTransport.send;
+    r.done = true;
+  }, 600);
+});
+</script>
+<style>
+  body { margin: 0; font: 16px/24px sans-serif; background: #fff; color: #000; }
+  #target { position: absolute; left: 40px; top: 40px; width: 120px; height: 40px; background: #ccc; }
+  #text { position: absolute; left: 40px; top: 120px; }
+</style>
+</head>
+<body>
+<div id="target">Target</div>
+<p id="text">Some text the page selects itself.</p>
+</body>
+</html>

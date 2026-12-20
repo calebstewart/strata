@@ -133,7 +133,9 @@
           };
 
           # A design's browser reads no local file and keeps nothing
-          # across Allow or between designs, offscreen.
+          # across Allow or between designs, and its annotator anchors
+          # notes, finds them again and takes none from the page,
+          # offscreen.
           design-page = import ./nix/tests/design-page.nix {
             inherit pkgs;
             design = (mkPackages pkgs).strata-design;
