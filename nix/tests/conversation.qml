@@ -234,5 +234,46 @@ Item {
             tryVerify(() => copy.enabled);
             compare(copy.payload, "Bash: cargo test\n\n{\n  \"command\": \"cargo test\"\n}\n\nok: 3 passed");
         }
+
+        // Messages between sessions: a card for one that came in, ✉ on a
+        // send, and a held message's card, which Deliver asks strata-core
+        // to deliver and its release folds to one line.
+        function test_messagesBetweenSessions() {
+            const para = text => [{ type: "paragraph", markup: text }];
+            push({ id: "p1", at: 0, kind: "peerMessage", from: "api-worker", address: "uds:/run/x.sock", text: "Migration landed.\nRebase.", truncated: false, blocks: para("Migration landed."), midTurn: false });
+            push({ id: "s1", at: 0, kind: "toolCall", toolUseId: "u9", tool: "SendMessage", summary: "→ api-worker · Thanks", input: { to: "api-worker", message: "Thanks" }, truncated: false, messageBlocks: para("Thanks") });
+            push({ id: "n1", at: 0, kind: "notice", text: "↩ Review PR finished · LGTM. …", status: "handback", detail: "LGTM.\n\nNo findings.", blocks: para("LGTM."), truncated: false });
+            push({ id: "held:m1", at: 0, kind: "peerHeld", held: { key: "m1", from: "api-worker", cause: "mode-mismatch", expires: true, canDeliver: true, heldAt: 0 } });
+            tryVerify(() => list.count === 65);
+            const has = text => find(list.contentItem, c => c.text === text && c.visible).length > 0;
+            tryVerify(() => has("api-worker") && has("Migration landed. …"), 2000, "the card shows its sender and first line");
+            verify(has("started a turn · " + Qt.formatTime(new Date(0), Theme.clockFormat)));
+            verify(has("✉"));
+            verify(has("✉ Message from api-worker is held"));
+
+            // Opened: the whole message, and the address a reply goes to.
+            conv.toggle("p1");
+            tryVerify(() => has("uds:/run/x.sock"));
+            // A send unfolds to its message.
+            conv.toggle("s1");
+            tryVerify(() => find(list.contentItem, c => c.messageBlocks !== undefined && c.hasMessage === true).length === 1);
+            // A report unfolds to markdown.
+            conv.toggle("n1");
+            tryVerify(() => find(list.contentItem, c => c.blocks !== undefined && c.text === "LGTM.\n\nNo findings.").length === 1);
+
+            StrataState.calls = [];
+            const deliver = find(list.contentItem, c => c.label === "Deliver" && c.visible)[0];
+            verify(deliver);
+            conv.deliver("m1");
+            compare(StrataState.calls[0].method, "agent.held.deliver");
+            compare(StrataState.calls[0].params.key, "m1");
+            push({ id: "held:m1:closed", at: 0, kind: "peerHeldClosed", key: "m1", from: "api-worker", outcome: "delivered" });
+            tryVerify(() => has("✉ Message from api-worker delivered."));
+            verify(!has("✉ Message from api-worker is held"));
+            compare(list.count, 65);
+            // One held before the history began is a line of its own.
+            push({ id: "held:m2:closed", at: 0, kind: "peerHeldClosed", key: "m2", from: "x", outcome: "expired" });
+            tryVerify(() => has("✗ Message from x expired before it was delivered."));
+        }
     }
 }

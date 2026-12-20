@@ -18,7 +18,11 @@
 //! `uuid`, which is the one it was sent with.
 //!
 //! Also read: `origin.kind` of a user entry (a background task's
-//! `<task-notification>` is told by it, not by its text), and `system`
+//! `<task-notification>` is told by it, not by its text; another
+//! session's message or a subagent's report is `peer`, read with the rest
+//! of `origin` by [`peer`]), the text of a meta user entry that starts
+//! `[Cross-session ` (Claude Code's news of a message the agent sent,
+//! [`peer::notice`]), and `system`
 //! entries of `subtype` `local_command` (a slash command's output, as
 //! `content`, in `<local-command-stdout>`/`<local-command-stderr>`).
 //!
@@ -37,9 +41,10 @@ use serde_json::Value;
 use super::super::claude_code::summarize_tool;
 use super::super::design::split_block;
 use super::super::spend::transcript::parse_timestamp;
-use super::code::{self, Calls};
+use super::code::{self, Call, Calls};
 use super::highlight::Span;
 use super::markdown;
+use super::peer;
 use super::text::{bounded_value, clean_value, cut_bytes, cut_input, cut_text};
 use super::{Body, Item, HISTORY_HIGHLIGHT, INPUT_MAX_BYTES, OUTPUT_MAX, TEXT_MAX};
 
@@ -222,6 +227,7 @@ fn notice(origin: &str, text: &str) -> Option<Body> {
             text,
             status: if failed { "failed" } else { "done" },
             detail: Some(detail).filter(|d| !d.is_empty()),
+            blocks: None,
             truncated: cut || cut2,
         });
     }
@@ -233,6 +239,7 @@ fn notice(origin: &str, text: &str) -> Option<Body> {
         text: format!("Message from {label}"),
         status: "info",
         detail: Some(detail).filter(|d| !d.is_empty()),
+        blocks: None,
         truncated,
     })
 }
@@ -311,16 +318,36 @@ fn entry(line: &str) -> Option<Value> {
         return None;
     }
     let flag = |f: &str| entry.get(f).and_then(Value::as_bool) == Some(true);
-    // Helper agents' threads, and text Claude Code adds for the model.
-    let task = entry
-        .get("origin")
-        .and_then(|o| o.get("kind"))
-        .and_then(Value::as_str)
-        == Some("task-notification");
-    if flag("isSidechain") || (flag("isMeta") && !task) {
+    // Helper agents' threads, and text Claude Code adds for the model,
+    // but for a task's notification, a message from another session (or
+    // a subagent's report) and news of a message the agent sent: each of
+    // those begins a turn.
+    let shown = matches!(
+        entry
+            .get("origin")
+            .and_then(|o| o.get("kind"))
+            .and_then(Value::as_str),
+        Some("task-notification" | "peer")
+    ) || first_text(&entry)
+        .is_some_and(|t| t.trim_start().starts_with("[Cross-session "));
+    if flag("isSidechain") || (flag("isMeta") && !shown) {
         return None;
     }
     Some(entry)
+}
+
+/// A user entry's text: its content when that is a string, else its first
+/// text block.
+fn first_text(entry: &Value) -> Option<&str> {
+    match entry.get("message")?.get("content")? {
+        Value::String(s) => Some(s),
+        Value::Array(blocks) => blocks
+            .iter()
+            .find(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+            .and_then(|b| b.get("text"))
+            .and_then(Value::as_str),
+        _ => None,
+    }
 }
 
 /// The items one transcript line holds. `fallback_id` names an entry with
@@ -357,12 +384,22 @@ fn parse(line: &str, fallback_id: &str, now: i64, calls: &mut Calls) -> Vec<Item
         entry.get("message").and_then(|m| m.get("content"))
     };
     let user = kind == Some("user");
+    let meta = entry.get("isMeta").and_then(Value::as_bool) == Some(true);
     // Who wrote a user entry, if not you: `origin.kind`.
     let origin = entry
         .get("origin")
         .and_then(|o| o.get("kind"))
         .and_then(Value::as_str)
         .filter(|k| !matches!(*k, "" | "user" | "human"));
+    // What a user entry's text is: a message from another session (which
+    // began a turn), news of one the agent sent, Claude Code's notice, or
+    // your prompt.
+    let user_text = |text: &str, calls: &Calls| match origin {
+        Some("peer") => peer::incoming(&entry["origin"], text, false, &calls.names),
+        Some(o) => notice(o, text),
+        None if meta => peer::notice(text, true),
+        None => prompt(text),
+    };
     let mut out = Vec::new();
     let mut push = |i: usize, mut body: Body| {
         if let Body::Prompt { uuid: sent, .. } = &mut body {
@@ -375,7 +412,7 @@ fn parse(line: &str, fallback_id: &str, now: i64, calls: &mut Calls) -> Vec<Item
         })
     };
     if kind == Some("attachment") {
-        if let Some(body) = queued_command(&entry) {
+        if let Some(body) = queued_command(&entry, calls) {
             out.push(Item {
                 id: format!("{uuid}:0"),
                 at,
@@ -391,7 +428,7 @@ fn parse(line: &str, fallback_id: &str, now: i64, calls: &mut Calls) -> Vec<Item
             }
         }
         Some(Value::String(text)) if user => {
-            if let Some(body) = origin.map_or_else(|| prompt(text), |o| notice(o, text)) {
+            if let Some(body) = user_text(text, calls) {
                 push(0, body);
             }
         }
@@ -400,17 +437,34 @@ fn parse(line: &str, fallback_id: &str, now: i64, calls: &mut Calls) -> Vec<Item
                 let field = |f: &str| block.get(f).and_then(Value::as_str);
                 match (user, field("type")) {
                     (true, Some("text")) => {
-                        let body = field("text")
-                            .and_then(|t| origin.map_or_else(|| prompt(t), |o| notice(o, t)));
+                        let body = field("text").and_then(|t| user_text(t, calls));
                         if let Some(body) = body {
                             push(i, body);
                         }
                     }
                     (true, Some("tool_result")) => {
-                        let (output, truncated) =
-                            cut_text(&result_text(block.get("content")), OUTPUT_MAX);
-                        let is_error = block.get("is_error").and_then(Value::as_bool) == Some(true);
-                        let lang = calls.take(field("tool_use_id").unwrap_or(""));
+                        let mut text = result_text(block.get("content"));
+                        let mut is_error =
+                            block.get("is_error").and_then(Value::as_bool) == Some(true);
+                        let mut lang = None;
+                        match calls.take_call(field("tool_use_id").unwrap_or("")) {
+                            Some(Call::Read(l)) => lang = Some(l),
+                            // A sub-agent's id, to name it in messages.
+                            Some(Call::Agent(description)) => {
+                                if let Some(id) = peer::launched_agent(&text) {
+                                    calls.names.note(id, &description);
+                                }
+                            }
+                            // What it says, not its JSON.
+                            Some(Call::Send) => {
+                                if let Some((said, failed)) = peer::send_result(&text) {
+                                    text = said;
+                                    is_error |= failed;
+                                }
+                            }
+                            None => {}
+                        }
+                        let (output, truncated) = cut_text(&text, OUTPUT_MAX);
                         push(
                             i,
                             Body::ToolResult {
@@ -444,7 +498,23 @@ fn parse(line: &str, fallback_id: &str, now: i64, calls: &mut Calls) -> Vec<Item
                         let tool = field("name").unwrap_or("tool");
                         let input = block.get("input").cloned().unwrap_or(Value::Null);
                         calls.note(field("id").unwrap_or(""), tool, &input);
-                        push(i, tool_call(field("id"), tool, &input));
+                        let mut body = tool_call(field("id"), tool, &input);
+                        if let Body::ToolCall {
+                            summary,
+                            message_blocks,
+                            ..
+                        } = &mut body
+                        {
+                            if tool == "SendMessage" {
+                                *summary =
+                                    cut_input(&peer::send_line(&input, &calls.names), 1024).0;
+                                *message_blocks = input
+                                    .get("message")
+                                    .and_then(Value::as_str)
+                                    .map(|m| markdown::render_plain(&cut_text(m, TEXT_MAX).0));
+                            }
+                        }
+                        push(i, body);
                     }
                     _ => {}
                 }
@@ -456,9 +526,9 @@ fn parse(line: &str, fallback_id: &str, now: i64, calls: &mut Calls) -> Vec<Item
 }
 
 /// A queued prompt a turn took in (a `queued_command` attachment): a
-/// prompt with the uuid it was sent with, or a notice when Claude Code or
-/// another agent sent it.
-fn queued_command(entry: &Value) -> Option<Body> {
+/// prompt with the uuid it was sent with, a message from another session
+/// (or a subagent's report), or a notice when Claude Code sent it.
+fn queued_command(entry: &Value, calls: &Calls) -> Option<Body> {
     let attachment = entry.get("attachment")?;
     let text = match attachment.get("prompt") {
         Some(Value::String(text)) => text.clone(),
@@ -466,9 +536,8 @@ fn queued_command(entry: &Value) -> Option<Body> {
         _ => return None,
     };
     let field = |f: &str| attachment.get(f).and_then(Value::as_str);
-    let origin = attachment
-        .get("origin")
-        .or_else(|| entry.get("origin"))
+    let origin_value = attachment.get("origin").or_else(|| entry.get("origin"));
+    let origin = origin_value
         .and_then(|o| o.get("kind"))
         .and_then(Value::as_str)
         .filter(|k| !matches!(*k, "" | "user" | "human"));
@@ -479,7 +548,9 @@ fn queued_command(entry: &Value) -> Option<Body> {
         Some(_) => return None,
     };
     match origin {
+        Some("peer") => peer::incoming(origin_value?, &text, true, &calls.names),
         Some(o) => notice(o, &text),
+        None if text.trim_start().starts_with("[Cross-session ") => peer::notice(&text, false),
         None => {
             let mut body = prompt(&text)?;
             if let Body::Prompt { uuid, .. } = &mut body {
@@ -508,6 +579,7 @@ pub fn tool_call(id: Option<&str>, tool: &str, input: &Value) -> Body {
         input: shown,
         truncated,
         code,
+        message_blocks: None,
     }
 }
 

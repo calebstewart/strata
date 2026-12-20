@@ -47,6 +47,7 @@ class FakeSession:
         # What `cancel` answers, and the uuids it was asked to cancel.
         self.cancels = True
         self.cancelled: list[str] = []
+        self.delivered: list[str | None] = []
         self.interrupts = 0
         # Renames it took through its process; `takes_renames` False is a
         # Claude Code that refuses them.
@@ -75,6 +76,10 @@ class FakeSession:
     async def cancel(self, uuid: str) -> bool:
         self.cancelled.append(uuid)
         return self.cancels
+
+    async def deliver(self, hold_id: str | None) -> str:
+        self.delivered.append(hold_id)
+        return "delivered"
 
     async def interrupt(self) -> None:
         self.interrupts += 1

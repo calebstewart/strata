@@ -281,6 +281,16 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         reply = await self.core.call("agent.host.cancel", {"session": "nope", "uuid": "u3"})
         self.assertEqual(reply["error"]["code"], NOT_FOUND)
 
+    async def test_a_held_message_is_delivered(self) -> None:
+        await self.spawn(prompt=None)
+        (session,) = self.backend.sessions
+        reply = await self.core.call("agent.host.deliver", {"session": "s1", "holdId": "h1"})
+        self.assertEqual(reply["result"], {"outcome": "delivered"})
+        reply = await self.core.call("agent.host.deliver", {"session": "s1", "holdId": None})
+        self.assertEqual(session.delivered, ["h1", None])
+        reply = await self.core.call("agent.host.deliver", {"session": "nope", "holdId": "h1"})
+        self.assertEqual(reply["error"]["code"], NOT_FOUND)
+
     async def test_a_prompt_that_cannot_be_sent_is_not_queued(self) -> None:
         await self.spawn(prompt=None)
         (session,) = self.backend.sessions

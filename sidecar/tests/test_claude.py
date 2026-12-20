@@ -322,3 +322,30 @@ class SuggestionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await cancel_queued(client({"cancelled": False}), "u1"))
         self.assertFalse(await cancel_queued(client(RuntimeError("unknown subtype")), "u1"))
         self.assertFalse(await cancel_queued(SimpleNamespace(), "u1"))
+
+    async def test_a_held_message_is_delivered_through_the_control_channel(self) -> None:
+        from strata_sidecar.claude import deliver_held
+
+        sent: list = []
+
+        def client(answer):
+            async def send(request, timeout):
+                sent.append(request)
+                return answer
+
+            return SimpleNamespace(_query=SimpleNamespace(_send_control_request=send))
+
+        # With its handle: the person's answer to that hold, as Claude Code
+        # 2.1.353 takes it.
+        outcome = await deliver_held(client({"outcome": "waiting", "always_deliver": {}}), "h1")
+        self.assertEqual(outcome, "waiting")
+        self.assertEqual(sent, [{"subtype": "decide_held_peer_message", "hold_id": "h1", "decision": "deliver"}])
+        # Without one: let messages in for a moment, then the user's setting.
+        sent.clear()
+        self.assertEqual(await deliver_held(client({}), None), "delivered")
+        self.assertEqual(
+            [r["settings"]["crossSessionInbound"] for r in sent],
+            ["accept", None],
+        )
+        with self.assertRaises(RuntimeError):
+            await deliver_held(SimpleNamespace(), "h1")

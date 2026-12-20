@@ -6371,3 +6371,103 @@ async fn every_ending_is_archived_and_search_history_finds_it() {
         assert_eq!(err.code, codes::INVALID_PARAMS, "{bad}");
     }
 }
+
+#[tokio::test]
+async fn a_held_message_waits_in_the_conversation_until_delivered() {
+    let f = Fixture::new();
+    let config = tempfile::tempdir().unwrap();
+    let service = f.service();
+    service
+        .messages
+        .use_config_dirs(vec![config.path().to_owned()]);
+    let (_dir, cwd) = scratch_repo();
+    let (host, _, _) = attach(&service, vec![]);
+    let spawned = spawn_in(&service, &cwd).await;
+    let id = spawned.agent.clone();
+    host.calls();
+    let mut client = Client::new();
+    service
+        .subscribe_messages(id.clone(), 200, client.peer.clone())
+        .await
+        .unwrap();
+    client.next().await;
+
+    let hold =
+        |fields: Value| json!({"type": "system", "subtype": "peer_message_hold", "data": fields});
+    let held = hold(
+        json!({"state": "held", "message_uuid": "m1", "hold_id": "h1",
+        "from": "uds:/run/x.sock", "from_name": "api-worker", "cause": "mode-mismatch"}),
+    );
+    service.host_message(&spawned.session, &held, 5).unwrap();
+    let item = client.item().await;
+    assert_eq!(
+        (&item["id"], &item["kind"]),
+        (&json!("held:m1"), &json!("peerHeld"))
+    );
+    assert_eq!(
+        item["held"],
+        json!({"key": "m1", "from": "api-worker", "cause": "mode-mismatch", "expires": true,
+            "canDeliver": true, "heldAt": 5})
+    );
+    assert_eq!(f.agents()[0]["live"]["held"][0]["key"], "m1");
+    // Held again: no second card.
+    service.host_message(&spawned.session, &held, 6).unwrap();
+    // One who subscribes later finds it after the history.
+    let mut late = Client::new();
+    service
+        .subscribe_messages(id.clone(), 200, late.peer.clone())
+        .await
+        .unwrap();
+    let (_, history) = late.next().await;
+    assert_eq!(history["items"][0]["id"], "held:m1");
+
+    // Delivered through the host, with its handle; its release closes it.
+    host.results
+        .lock()
+        .unwrap()
+        .insert("agent.host.deliver".into(), json!({"outcome": "delivered"}));
+    assert_eq!(service.deliver_held(&id, "m1").await.unwrap(), "delivered");
+    assert_eq!(
+        host.calls(),
+        [(
+            "agent.host.deliver".to_owned(),
+            json!({"session": spawned.session, "holdId": "h1"})
+        )]
+    );
+    assert!(service.deliver_held(&id, "nope").await.is_err());
+    service
+        .host_message(
+            &spawned.session,
+            &hold(json!({"state": "released", "message_uuid": "m1"})),
+            7,
+        )
+        .unwrap();
+    let item = client.item().await;
+    assert_eq!(
+        (&item["id"], &item["kind"], &item["outcome"], &item["from"]),
+        (
+            &json!("held:m1:closed"),
+            &json!("peerHeldClosed"),
+            &json!("delivered"),
+            &json!("api-worker")
+        )
+    );
+    assert_eq!(f.agents()[0]["live"]["held"], json!([]));
+
+    // One a setting holds cannot be delivered from here; one still held
+    // when the session ends goes with it.
+    let set = hold(
+        json!({"state": "held", "message_uuid": "m2", "cause": "explicit-setting",
+        "can_deliver": false}),
+    );
+    service.host_message(&spawned.session, &set, 8).unwrap();
+    assert_eq!(client.item().await["held"]["expires"], false);
+    assert!(service.deliver_held(&id, "m2").await.is_err());
+    service.stop(&id).await.unwrap();
+    let item = client.item().await;
+    assert_eq!(
+        (&item["id"], &item["outcome"]),
+        (&json!("held:m2:closed"), &json!("ended"))
+    );
+    assert_eq!(f.agents()[0]["live"]["held"], json!([]));
+}

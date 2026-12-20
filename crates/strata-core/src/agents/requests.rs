@@ -548,6 +548,17 @@ impl AgentService {
             inner.requests.remove(&id);
             self.delete_request_row(id);
         }
+        // So did the messages it held from other sessions.
+        let held = inner
+            .live
+            .get_mut(agent)
+            .map(|live| live.take_held())
+            .unwrap_or_default();
+        let now = now_ms();
+        for h in held {
+            let item = super::messages::Item::held_closed(&h.key, &h.from, "ended", now);
+            self.messages.push(agent, item);
+        }
     }
 
     /// Whether an "always allow" rule covers `tool` for `agent`.

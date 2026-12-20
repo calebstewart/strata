@@ -50,6 +50,13 @@ class Session(Protocol):
         taken it yet (it waits behind a running turn). True when it was
         withdrawn; False when it was already taken, or is unknown."""
 
+    async def deliver(self, hold_id: str | None) -> str:
+        """Delivers a message from another session that the session holds
+        (a `peer_message_hold` message said so), as the person's own answer.
+        `hold_id` is the hold's handle where its messages had one; without
+        it every held message is let in. Returns what Claude Code says
+        became of it: `delivered`, `waiting`, `not-decidable`, `gone`, ...."""
+
     async def interrupt(self) -> None:
         """Stops the running turn; the session stays open."""
 

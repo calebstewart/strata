@@ -3,6 +3,7 @@
 
 use serde_json::json;
 
+use super::code::Calls;
 use super::transcript::{self, Locator};
 use super::*;
 
@@ -294,12 +295,26 @@ fn a_prompt_taken_mid_turn_is_a_prompt_with_the_uuid_it_was_sent_with() {
         (task[0]["kind"].as_str(), task[0]["status"].as_str()),
         (Some("notice"), Some("done"))
     );
-    // Another agent's message is labelled; other attachments, other modes
-    // and a helper's thread are not shown.
+    // Another session's message is its own kind (see
+    // `messages_between_sessions`); other attachments, other modes and a
+    // helper's thread are not shown.
     let peer = item(json!({"type": "attachment", "uuid": "at3",
         "attachment": {"type": "queued_command", "commandMode": "prompt", "prompt": "a report",
             "origin": {"kind": "peer", "from": "a1"}}}));
-    assert_eq!(peer[0]["text"], "Message from peer");
+    assert_eq!(
+        (
+            peer[0]["kind"].as_str(),
+            peer[0]["from"].as_str(),
+            peer[0]["text"].as_str(),
+            peer[0]["midTurn"].as_bool()
+        ),
+        (
+            Some("peerMessage"),
+            Some("a1"),
+            Some("a report"),
+            Some(true)
+        )
+    );
     for entry in [
         json!({"type": "attachment", "uuid": "at4", "attachment": {"type": "deferred_tools_delta", "prompt": "x"}}),
         json!({"type": "attachment", "uuid": "at5", "attachment": {"type": "queued_command", "commandMode": "bash", "prompt": "ls"}}),
@@ -376,4 +391,91 @@ fn design_notes_show_apart_from_the_prompt() {
     );
     assert_eq!(raw[0]["text"], broken);
     assert!(raw[0].get("designNotes").is_none());
+}
+
+/// The items of several transcript lines, read in order with one `Calls`,
+/// as a stream reads them.
+fn conversation(entries: &[Value]) -> Vec<Value> {
+    let mut calls = Calls::default();
+    entries
+        .iter()
+        .enumerate()
+        .flat_map(|(n, e)| transcript::items(&e.to_string(), &format!("line-{n}"), 0, &mut calls))
+        .map(|i| serde_json::to_value(i).unwrap())
+        .collect()
+}
+
+#[test]
+fn messages_between_sessions() {
+    // As Claude Code 2.1.353 writes them (from real transcripts, shortened).
+    let items = conversation(&[
+        // A message that reached an idle session, and began a turn.
+        json!({"type": "user", "isMeta": true, "turnOrigin": "peer", "uuid": "p1",
+            "message": {"role": "user", "content": "Another Claude session sent a message:\n<cross-session-message from=\"uds:/run/user/1000/cc-socks/1.sock\" from-name=\"Fix JSON\" from-mode=\"prompting\">\nMove the **design**.\n</cross-session-message>"},
+            "origin": {"kind": "peer", "from": "uds:/run/user/1000/cc-socks/1.sock", "name": "Fix JSON",
+                "fromMode": "prompting", "msg_id": "m1", "body": "Move the **design**."}}),
+        // A sub-agent launched, then sent to, and reporting back.
+        json!({"type": "assistant", "uuid": "a1", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_agent", "name": "Agent",
+             "input": {"description": "Review PR #10", "prompt": "…", "run_in_background": true}}]}}),
+        json!({"type": "user", "uuid": "r1", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_agent", "content": [{"type": "text",
+             "text": "Async agent launched successfully.\nagentId: a40f28a42f1454a69 (internal ID)"}]}]}}),
+        json!({"type": "assistant", "uuid": "a2", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_send", "name": "SendMessage",
+             "input": {"to": "a40f28a42f1454a69", "summary": "Main moved", "message": "Rebase."}},
+            {"type": "tool_use", "id": "toolu_send2", "name": "SendMessage",
+             "input": {"to": "Overlay tiles", "message": "Use design mode.\nThen stop."}}]}}),
+        json!({"type": "user", "uuid": "r2", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_send", "content": [{"type": "text",
+             "text": "{\"success\":false,\"message\":\"Agent a40f28a was stopped.\"}"}]},
+            {"type": "tool_result", "tool_use_id": "toolu_send2", "content": "{\"success\":true,\"message\":\"In its inbox.\"}"}]}}),
+        json!({"type": "attachment", "uuid": "h1", "attachment": {"type": "queued_command", "commandMode": "prompt",
+            "prompt": "<agent-message from=\"a40f28a42f1454a69\">\n[Subagent hand-back] …</agent-message>",
+            "origin": {"kind": "peer", "from": "a40f28a42f1454a69", "senderTaskId": "a40f28a42f1454a69",
+                "name": "general-purpose", "handback": true, "body": "[Subagent hand-back] …",
+                "handbackReportText": "LGTM.\n\nNo findings."}}}),
+        // The session it wrote to is idle: news of it begins a turn.
+        json!({"type": "user", "isMeta": true, "turnOrigin": "system", "uuid": "n1",
+            "message": {"role": "user", "content": "[Cross-session idle notice] \"Overlay tiles\", which you asked to be notified about, is idle now — it finished a turn at 14:44."}}),
+        // Other text Claude Code adds for the model stays hidden.
+        json!({"type": "user", "isMeta": true, "uuid": "n2",
+            "message": {"role": "user", "content": "<system-reminder>x</system-reminder>"}}),
+    ]);
+    let kinds: Vec<_> = items.iter().map(|i| i["kind"].as_str().unwrap()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "peerMessage",
+            "toolCall",
+            "toolResult",
+            "toolCall",
+            "toolCall",
+            "toolResult",
+            "toolResult",
+            "notice",
+            "notice"
+        ]
+    );
+    let m = &items[0];
+    assert_eq!(m["from"], "Fix JSON");
+    assert_eq!(m["address"], "uds:/run/user/1000/cc-socks/1.sock");
+    assert_eq!(m["text"], "Move the **design**.");
+    assert_eq!(m["midTurn"], false);
+    assert!(m["blocks"].as_array().is_some_and(|b| !b.is_empty()));
+    // A send names the sub-agent by its call, and says what it got back.
+    assert_eq!(items[3]["summary"], "→ Review PR #10 · Main moved");
+    assert_eq!(items[4]["summary"], "→ Overlay tiles · Use design mode. …");
+    assert_eq!(items[5]["output"], "Agent a40f28a was stopped.");
+    assert_eq!(items[5]["isError"], true);
+    assert_eq!(items[6]["output"], "In its inbox.");
+    assert_eq!(items[6]["isError"], false);
+    assert_eq!(items[7]["text"], "↩ Review PR #10 finished · LGTM. …");
+    assert_eq!(items[7]["status"], "handback");
+    assert_eq!(items[7]["detail"], "LGTM.\n\nNo findings.");
+    assert_eq!(
+        items[8]["text"],
+        "◦ Overlay tiles is idle now · started a turn"
+    );
+    assert_eq!(items[8]["status"], "idle");
 }

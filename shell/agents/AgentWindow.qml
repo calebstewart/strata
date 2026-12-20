@@ -118,7 +118,7 @@ FloatingWindow {
     // mauve when the orchestrator waits on you, the accent while a
     // proposal waits or a conversation is under way.
     readonly property color intakeBadge: {
-        if (intakeAgent && (intakeAgent.state === "needs_permission" || intakeAgent.state === "waiting_input"))
+        if (intakeAgent && (intakeAgent.state === "needs_permission" || intakeAgent.state === "waiting_input" || (intakeAgent.live?.held?.length ?? 0) > 0))
             return Theme.attention;
         if (proposal || intakeStarted)
             return Theme.accent;
@@ -268,7 +268,7 @@ FloatingWindow {
         // else the project tab. Decided once, so nothing that happens
         // later moves the tab.
         if (AgentWindows.selected[String(projectId)] === undefined) {
-            const waiting = sessions.find(a => a.hosted && (a.state === "needs_permission" || a.state === "waiting_input"));
+            const waiting = sessions.find(a => a.hosted && (a.state === "needs_permission" || a.state === "waiting_input" || (a.live?.held?.length ?? 0) > 0));
             AgentWindows.select(projectId, waiting ? waiting.id : "intake");
         }
         draftFor = selectedId;
@@ -324,6 +324,9 @@ FloatingWindow {
     function stateColor(a) {
         if (!a.hosted)
             return Theme.muted;
+        // A message from another session waits for you to deliver it.
+        if ((a.live?.held?.length ?? 0) > 0)
+            return Theme.attention;
         switch (a.state) {
         case "needs_permission":
         case "waiting_input":

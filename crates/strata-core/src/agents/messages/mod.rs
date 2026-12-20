@@ -34,6 +34,7 @@
 pub mod code;
 pub mod highlight;
 pub mod markdown;
+pub mod peer;
 pub mod text;
 pub mod transcript;
 
@@ -53,6 +54,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::AbortHandle;
 
 use super::design::SentNotes;
+use super::live::Held;
 use super::requests::RequestInfo;
 use super::{now_ms, AgentService};
 use crate::rpc::{Peer, Registry};
@@ -123,7 +125,8 @@ pub enum Body {
     },
     /// A tool call: its input with strings cut short, and one line. `code`
     /// names the input's fields that are code, with their syntax colours
-    /// ([`code`]).
+    /// ([`code`]). A `SendMessage` also has its `message` as markdown made
+    /// safe to draw (`messageBlocks`).
     ToolCall {
         tool_use_id: String,
         tool: String,
@@ -132,6 +135,8 @@ pub enum Body {
         truncated: bool,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         code: Vec<code::Code>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message_blocks: Option<Vec<markdown::Block>>,
     },
     /// A tool call's result (matched by `toolUseId`), cut short. A Read's
     /// output has `spans` in its file's language ([`code::read_spans`]).
@@ -150,13 +155,30 @@ pub enum Body {
     Interrupted {},
     /// Something Claude Code reports of its own, not the user's or the
     /// agent's: a background task that finished (`status` `done` or
-    /// `failed`), or a message from another origin (`info`). `detail` is
-    /// what an expanded line shows (the task's id and output file).
+    /// `failed`), a subagent's report (`handback`), news of a message the
+    /// agent sent (`idle`, `warn`, `failed`: [`peer::notice`]), or a
+    /// message from another origin (`info`). `detail` is what an expanded
+    /// line shows (the task's id and output file, the report); `blocks`,
+    /// when set, is the same as markdown made safe to draw.
     Notice {
         text: String,
         status: &'static str,
         detail: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        blocks: Option<Vec<markdown::Block>>,
         truncated: bool,
+    },
+    /// A message from another Claude Code session ([`peer`]): who sent it
+    /// (`from`, its name), the address a reply goes to, and the message,
+    /// also as markdown made safe to draw. `midTurn`: the agent took it in
+    /// while working; otherwise it began a turn.
+    PeerMessage {
+        from: String,
+        address: Option<String>,
+        text: String,
+        truncated: bool,
+        blocks: Vec<markdown::Block>,
+        mid_turn: bool,
     },
     /// What a local slash command (`/model`, `/cost`, `/context`) printed,
     /// as plain text; `is_error` when it went to stderr.
@@ -173,6 +195,18 @@ pub enum Body {
     RequestClosed {
         request_id: i64,
         outcome: &'static str,
+    },
+    /// A message from another session was held back from Claude, as in
+    /// `AgentInfo.live.held`: it waits for you (`agent.deliverHeld`).
+    /// Live only, like a request.
+    PeerHeld { held: Held },
+    /// The held message `key` is no longer: `delivered`, or dropped
+    /// (`expired`, `refused`, `dropped`, `discarded`, or `ended` with its
+    /// session).
+    PeerHeldClosed {
+        key: String,
+        from: String,
+        outcome: String,
     },
     /// A hosted agent's turn ended (the Agent SDK's result).
     Result {
@@ -215,6 +249,28 @@ impl Item {
             at,
             body: Body::Request {
                 request: Box::new(info),
+            },
+        }
+    }
+
+    /// A held message, as it is held.
+    pub fn held(held: Held, at: i64) -> Self {
+        Self {
+            id: format!("held:{}", held.key),
+            at,
+            body: Body::PeerHeld { held },
+        }
+    }
+
+    /// A held message delivered or dropped (`outcome`).
+    pub fn held_closed(key: &str, from: &str, outcome: &str, at: i64) -> Self {
+        Self {
+            id: format!("held:{key}:closed"),
+            at,
+            body: Body::PeerHeldClosed {
+                key: key.to_owned(),
+                from: from.to_owned(),
+                outcome: cut_text(outcome, 64).0,
             },
         }
     }
@@ -649,15 +705,16 @@ fn trim(mut items: VecDeque<Item>, mut omitted: usize, limit: usize) -> (Vec<Ite
 }
 
 impl AgentService {
-    /// Joins `id`'s stream, with the requests it waits on now (which follow
-    /// the history). Under the service's lock, as pushes are, so a request
-    /// is either in the list or arrives after the history, never both or
-    /// neither.
+    /// Joins `id`'s stream, with the requests it waits on now and the
+    /// messages it holds (which follow the history). Under the service's
+    /// lock, as pushes are, so a request or hold is either in the list or
+    /// arrives after the history, never both or neither.
+    #[allow(clippy::type_complexity)]
     fn join_messages(
         &self,
         id: &str,
         limit: usize,
-    ) -> Result<(oneshot::Receiver<Joined>, Vec<RequestInfo>), RpcError> {
+    ) -> Result<(oneshot::Receiver<Joined>, Vec<RequestInfo>, Vec<Held>), RpcError> {
         let mut inner = self.lock();
         let agent = inner
             .agents
@@ -674,10 +731,15 @@ impl AgentService {
             .into_iter()
             .filter_map(|r| self.request_info(&mut inner, r))
             .collect();
+        let held = inner
+            .live
+            .get(id)
+            .map(|live| live.held.clone())
+            .unwrap_or_default();
         let locator = self
             .messages
             .locator(id, &agent.session, agent.cwd.as_deref());
-        Ok((self.messages.join(id, locator, limit), pending))
+        Ok((self.messages.join(id, locator, limit), pending, held))
     }
 
     async fn history(
@@ -685,7 +747,7 @@ impl AgentService {
         id: &str,
         limit: usize,
     ) -> Result<(Value, broadcast::Receiver<Event>), RpcError> {
-        let (joined, pending) = self.join_messages(id, limit)?;
+        let (joined, pending, held) = self.join_messages(id, limit)?;
         let joined = joined
             .await
             .map_err(|_| RpcError::not_found(format!("no agent {id}")))?;
@@ -693,6 +755,10 @@ impl AgentService {
         items.extend(pending.into_iter().map(|r| {
             let at = r.asked_at;
             Item::request(r, at)
+        }));
+        items.extend(held.into_iter().map(|h| {
+            let at = h.held_at;
+            Item::held(h, at)
         }));
         let (items, omitted) = trim(items, joined.omitted, limit);
         let history = json!({"agent": id, "items": items, "omitted": omitted});

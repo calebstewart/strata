@@ -38,6 +38,11 @@ keeps the prompts not done yet (`queued`, `track_queued`), so each attach
 carries them, and withdraws one not taken yet when strata-core asks
 (`agent.host.cancel`).
 
+A message from another session that a session holds back from Claude
+(Claude Code's `peer_message_hold` messages, forwarded like any other) is
+delivered when strata-core asks, for the person who pressed Deliver
+(`agent.host.deliver`).
+
 A session's agent opens and closes its design (design mode) with the
 `strata` MCP server's tools (`design`), which call strata-core through the
 host (`agent.host.design`, `Host._design`). A hand-off leaves the tools
@@ -259,6 +264,7 @@ class Host:
             "agent.host.prompt": self.prompt,
             "agent.host.interrupt": self.interrupt,
             "agent.host.cancel": self.cancel,
+            "agent.host.deliver": self.deliver,
             "agent.host.stop": self.stop,
             "agent.host.answer": self.answer,
             "agent.host.title": self.title,
@@ -394,6 +400,19 @@ class Host:
         if cancelled:
             hosted.queued.pop(uuid, None)
         return {"cancelled": cancelled}
+
+    async def deliver(self, params: dict[str, Any]) -> dict[str, Any]:
+        """`{"session", "holdId"}`: delivers a message from another session
+        that the session holds (`holdId` null: every held one). Returns
+        `{"outcome": str}`, as Claude Code says. -32001 if the session is
+        not open."""
+        hosted = self._get(_str(params, "session"))
+        hold_id = _str(params, "holdId", optional=True)
+        try:
+            outcome = await hosted.handle.deliver(hold_id)
+        except Exception as err:
+            raise RpcError(INTERNAL_ERROR, f"cannot deliver the message: {err}") from err
+        return {"outcome": outcome}
 
     async def interrupt(self, params: dict[str, Any]) -> dict[str, Any]:
         hosted = self._get(_str(params, "session"))

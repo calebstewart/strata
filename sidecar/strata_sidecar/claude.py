@@ -191,6 +191,31 @@ async def cancel_queued(client: Any, uuid: str) -> bool:
     return isinstance(response, dict) and response.get("cancelled") is True
 
 
+async def deliver_held(client: Any, hold_id: str | None) -> str:
+    """Delivers a held message from another session. With its `hold_id`:
+    Claude Code's `decide_held_peer_message` control request (`decision`
+    `deliver`), meant for a person's own press, through the SDK's internal
+    control channel as `cancel_queued` sends its own. Without one (an older
+    Claude Code): `apply_flag_settings` accepting messages from other
+    sessions for a moment, which releases every held one, then back to the
+    user's own setting. Returns Claude Code's `outcome` (`delivered` when it
+    says nothing)."""
+    control = getattr(client, "_query", None)
+    send = getattr(control, "_send_control_request", None)
+    if send is None:
+        raise RuntimeError("this Agent SDK has no control channel")
+    if hold_id is not None:
+        request = {"subtype": "decide_held_peer_message", "hold_id": hold_id, "decision": "deliver"}
+        response = await send(request, timeout=RENAME_TIMEOUT)
+        outcome = response.get("outcome") if isinstance(response, dict) else None
+        return outcome if isinstance(outcome, str) else "delivered"
+    accept = {"subtype": "apply_flag_settings", "settings": {"crossSessionInbound": "accept"}}
+    await send(accept, timeout=RENAME_TIMEOUT)
+    restore = {"subtype": "apply_flag_settings", "settings": {"crossSessionInbound": None}}
+    await send(restore, timeout=RENAME_TIMEOUT)
+    return "delivered"
+
+
 async def user_message(prompt: str, uuid: str) -> AsyncIterator[dict[str, Any]]:
     """A prompt as the one user message `client.query` streams, with the
     uuid strata-core gave it: Claude Code keeps it as the transcript entry's
@@ -434,6 +459,9 @@ class ClaudeSession:
     async def cancel(self, uuid: str) -> bool:
         return bool(await self._command("cancel", uuid))
 
+    async def deliver(self, hold_id: str | None) -> str:
+        return str(await self._command("deliver", hold_id))
+
     async def interrupt(self) -> None:
         await self._command("interrupt")
 
@@ -503,6 +531,8 @@ class ClaudeSession:
                         await client.query(prompt if uuid is None else user_message(prompt, uuid))
                     elif name == "cancel":
                         result = await cancel_queued(client, arg)
+                    elif name == "deliver":
+                        result = await deliver_held(client, arg)
                     elif name == "interrupt":
                         await client.interrupt()
                     elif name == "rename":
