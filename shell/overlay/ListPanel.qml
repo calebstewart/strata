@@ -7,6 +7,7 @@
 //   glyph      the row's icon (Glyph): "check" on the current one, say
 //   name       the row's name, elided
 //   meta       small, at the right end ("built-in · default", "saved")
+//   bars       signal strength bars before meta, 1 to 4; 0 or absent for none
 //   hoverMeta  appended to meta while hovered ("make default", "connect")
 //   current    tinted with the accent (the default output, the network in use)
 //   dim        in text3, and takes no click (an unsaved network)
@@ -93,7 +94,7 @@ Rectangle {
                         anchors {
                             left: rowIcon.right
                             leftMargin: Theme.spaceS
-                            right: metaText.left
+                            right: rowBars.visible ? rowBars.left : metaText.left
                             rightMargin: Theme.spaceS
                             verticalCenter: parent.verticalCenter
                         }
@@ -102,6 +103,33 @@ Rectangle {
                         font: Theme.body
                         color: row.modelData.dim ? Theme.text3 : Theme.foreground
                         elide: Text.ElideRight
+                    }
+
+                    // Signal strength, as on the tile.
+                    Row {
+                        id: rowBars
+
+                        visible: (row.modelData.bars ?? 0) > 0 && !row.modelData.error
+                        anchors {
+                            right: metaText.left
+                            rightMargin: Theme.spaceXs
+                            verticalCenter: parent.verticalCenter
+                        }
+                        spacing: Theme.hairline
+
+                        Repeater {
+                            model: 4
+
+                            Rectangle {
+                                required property int index
+
+                                anchors.bottom: parent.bottom
+                                width: Theme.trackHeight
+                                height: Theme.spaceM * (index + 1) / 4
+                                radius: Theme.hairline
+                                color: index < row.modelData.bars ? Theme.text2 : Theme.muted
+                            }
+                        }
                     }
 
                     Text {

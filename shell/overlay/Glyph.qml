@@ -8,7 +8,7 @@ Canvas {
     id: glyph
 
     // wifi, wifi-off, wired, volume, mute, headphones, sun, coin, chevron,
-    // check. Anything else draws nothing.
+    // check, lock. Anything else draws nothing.
     property string name
     property color color: Theme.text2
 
@@ -30,7 +30,8 @@ Canvas {
             "coin": [{ d: "M15.5 8.5c-.6-1.2-1.9-2-3.5-2-2 0-3.5 1.1-3.5 2.7 0 3.6 7 1.9 7 5.6 0 1.6-1.5 2.7-3.5 2.7-1.7 0-3.1-.8-3.6-2.1M12 4.5v2M12 17.5v2" }],
             "headphones": [{ d: "M4 15v-3a8 8 0 0 1 16 0v3" }, { d: earcup(3), fill: true }, { d: earcup(17), fill: true }],
             "chevron": [{ d: "M6 9l6 6 6-6", width: 3.6 }],
-            "check": [{ d: "M5 12.5l4.5 4.5L19 7.5", width: 2.6 }]
+            "check": [{ d: "M5 12.5l4.5 4.5L19 7.5", width: 2.6 }],
+            "lock": [{ d: "M7 11h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6a2 2 0 0 1 2 -2zM8 11V8a4 4 0 0 1 8 0v3" }]
         };
     }
 

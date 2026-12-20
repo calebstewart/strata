@@ -22,6 +22,9 @@ Rectangle {
         property real wifiSignal: 0.7
         property int wifiNearby: 4
         property string wifiBand: "5 GHz"
+        property string wifiPending: ""
+        property bool wifiScanning: false
+        property var nearbyNetworks: networks
         property bool wiredConnected: false
         property string wiredInterface: ""
         property int wiredSpeed: 0
@@ -52,7 +55,22 @@ Rectangle {
         function setDefaultSink(id) {
             calls.push(["default", id]);
         }
+        function setWifiEnabled(on) {
+            calls.push(["wifi", on]);
+        }
+        function joinWifi(name) {
+            calls.push(["join", name]);
+        }
     }
+
+    // As SystemInfo lists them: in no order.
+    readonly property var networks: [
+        { name: "NETGEAR-71", signal: 0.5, saved: false, connected: false, secure: true, connecting: false, error: "" },
+        { name: "Home-2.4", signal: 0.6, saved: true, connected: false, secure: true, connecting: false, error: "" },
+        { name: "Library", signal: 0.9, saved: false, connected: false, secure: false, connecting: false, error: "" },
+        { name: "Home-5G", signal: 0.7, saved: true, connected: true, secure: true, connecting: false, error: "" },
+        { name: "Café Lumen", signal: 0.8, saved: true, connected: false, secure: false, connecting: false, error: "" }
+    ]
 
     readonly property var twoSinks: [
         { id: 41, name: "Speakers", kind: "built-in", bluetooth: false, isDefault: true },
@@ -172,6 +190,9 @@ Rectangle {
             sys.hasWifi = true;
             sys.wifiEnabled = true;
             sys.wifiConnected = true;
+            sys.wifiPending = "";
+            sys.wifiScanning = false;
+            sys.nearbyNetworks = networks;
             sys.wiredConnected = false;
             sys.wiredInterface = "";
             sys.wiredSpeed = 0;
@@ -223,7 +244,8 @@ Rectangle {
             compare(t.iconKind, "on");
             compare(t.glyph, "wifi");
             compare(t.bars, 3);
-            verify(!t.chevron);
+            verify(t.chevron);
+            verify(t.clickable);
         }
 
         function test_wifi_on_but_not_connected() {
@@ -243,11 +265,14 @@ Rectangle {
             sys.wifiConnected = false;
             sys.wifiEnabled = false;
             const t = network();
-            compare(texts(t, []), ["Wi-Fi", "Off"]);
+            compare(texts(t, []), ["Wi-Fi", "Off", "click the icon to turn on"]);
             compare(t.iconKind, "off");
             compare(t.glyph, "wifi-off");
             compare(t.valueColor, Theme.text3);
             verify(!t.connected);
+            // Nothing to list.
+            verify(!t.chevron);
+            verify(!t.clickable);
         }
 
         function test_wired() {
@@ -261,11 +286,25 @@ Rectangle {
             compare(texts(t, []), ["Network", "Wired", "enp3s0 · Wi-Fi off"]);
             verify(t.connected);
             compare(t.iconKind, "off");
-            // No Wi-Fi device: no button, the link speed instead.
+            verify(!t.clickable);
+            mouseClick(find(t, TileIcon, [])[0]);
+            compare(sys.calls, [["wifi", true]]);
+            // Turning it on, then on: the Wi-Fi networks are a click away.
+            sys.wifiPending = "on";
+            compare(texts(t, []), ["Network", "Wired", "enp3s0 · turning Wi-Fi on…"]);
+            compare(t.iconKind, "on");
+            sys.wifiEnabled = true;
+            sys.wifiPending = "";
+            compare(texts(t, []), ["Network", "Wired", "enp3s0 · 1 Gb/s"]);
+            verify(t.clickable);
+            verify(t.chevron);
+            // No Wi-Fi device: no button, no list, the link speed.
             sys.hasWifi = false;
             compare(texts(t, []), ["Network", "Wired", "enp3s0 · 1 Gb/s"]);
             compare(t.iconKind, "label");
             compare(t.glyph, "wired");
+            verify(!t.clickable);
+            verify(!t.chevron);
             sys.wiredSpeed = 100;
             compare(texts(t, [])[2], "enp3s0 · 100 Mb/s");
         }
@@ -276,6 +315,12 @@ Rectangle {
             compare(texts(t, []), ["Network", "--", "no NetworkManager"]);
             compare(t.iconKind, "disabled");
             verify(!t.connected);
+            verify(!t.clickable);
+            verify(!t.chevron);
+            mouseClick(t, t.width / 2, t.height / 2);
+            mouseClick(find(t, TileIcon, [])[0]);
+            compare(block.openList, "");
+            compare(sys.calls, []);
         }
 
         function test_volume_fills_to_its_level() {
@@ -349,10 +394,11 @@ Rectangle {
         }
 
         function test_a_chevron_only_when_asked() {
-            const t = network();
+            const t = spendTile();
             const chevrons = () => find(block, Glyph, []).filter(g => g.name === "chevron" && g.visible);
-            // Volume's needs two outputs.
+            // Volume's needs two outputs, Wi-Fi's the radio on.
             sys.sinks = [twoSinks[0]];
+            sys.wifiEnabled = false;
             compare(chevrons().length, 0);
             t.chevron = true;
             compare(chevrons().length, 1);
@@ -573,7 +619,7 @@ Rectangle {
         }
 
         function test_a_clickable_tile_and_its_button() {
-            const t = network();
+            const t = spendTile();
             let clicks = 0;
             let iconClicks = 0;
             const onClick = () => clicks++;
@@ -586,13 +632,19 @@ Rectangle {
             t.clickable = true;
             mouseClick(t, t.width / 2, t.height / 2);
             compare(clicks, 1);
-            mouseClick(find(t, TileIcon, [])[0]);
+            // A label takes no click, nor does it pass one to the tile.
+            const icon = find(t, TileIcon, [])[0];
+            mouseClick(icon);
+            compare(iconClicks, 0);
+            t.iconKind = "on";
+            mouseClick(icon);
             compare(iconClicks, 1);
-            compare(clicks, 1);
+            compare(clicks, 2);
             // A disabled button takes no click.
-            sys.hasNetworkManager = false;
-            mouseClick(find(t, TileIcon, [])[0]);
+            t.iconKind = "disabled";
+            mouseClick(icon);
             compare(iconClicks, 1);
+            t.iconKind = "label";
             t.clickable = false;
             t.clicked.disconnect(onClick);
             t.iconClicked.disconnect(onIcon);
@@ -616,6 +668,144 @@ Rectangle {
                 mouseClick(row(n));
             compare(panel.activations, ["a", "b", "e"]);
             verify(!row("NETGEAR-71").hovered);
+        }
+
+        // The open list, once the column has laid it out below the rows.
+        function openedList() {
+            const list = find(block, ListPanel, [])[0];
+            const closedHeight = Theme.sliderHeight + Theme.spaceS + Theme.tileHeight;
+            tryVerify(() => list.visible && list.height > Theme.rowHeight && list.y > closedHeight && block.height === closedHeight + Theme.spaceS + list.height);
+            return list;
+        }
+
+        // A row by its name, once the grid has placed it (a changed list's
+        // rows are new); the old rows are out of the grid, waiting to be
+        // deleted.
+        function wifiRow(list, name) {
+            const row = find(list, Text, []).find(t => t.text === name && t.parent.parent !== null).parent;
+            waitForItemPolished(row.parent);
+            return row;
+        }
+
+        function test_the_wifi_button_switches_the_radio_and_waits() {
+            const t = network();
+            const icon = find(t, TileIcon, [])[0];
+            mouseClick(icon);
+            compare(sys.calls, [["wifi", false]]);
+            // The button is its own target: no list.
+            compare(block.openList, "");
+            compare(host.calls, ["pressed", "released", "interact"]);
+            // Pending until NetworkManager reports it.
+            sys.wifiPending = "off";
+            compare(texts(t, []), ["Wi-Fi", "Turning off…"]);
+            compare(t.iconKind, "off");
+            compare(t.valueColor, Theme.text2);
+            verify(!t.connected);
+            verify(!t.clickable);
+            sys.wifiEnabled = false;
+            sys.wifiConnected = false;
+            sys.wifiPending = "";
+            compare(texts(t, []), ["Wi-Fi", "Off", "click the icon to turn on"]);
+            mouseClick(icon);
+            compare(sys.calls[1], ["wifi", true]);
+            sys.wifiPending = "on";
+            compare(texts(t, []), ["Wi-Fi", "Turning on…"]);
+            compare(t.iconKind, "on");
+            compare(t.glyph, "wifi");
+            // Refused: it snaps back.
+            sys.wifiPending = "";
+            compare(texts(t, []), ["Wi-Fi", "Off", "click the icon to turn on"]);
+            compare(t.iconKind, "off");
+        }
+
+        function test_the_wifi_tile_opens_its_list_and_pins() {
+            const t = network();
+            mouseClick(t, t.width / 2, t.height - 4);
+            compare(block.openList, "wifi");
+            verify(t.open);
+            compare(host.calls, ["pressed", "released", "pin"]);
+            // Networks are looked for while it is open.
+            verify(sys.wifiScanning);
+            const list = openedList();
+            compare(list.title, "Wi-Fi · 5 networks");
+            // The one in use, the saved ones, the rest; each by signal.
+            compare(rowsOf(list), ["Home-5G", "Café Lumen", "Home-2.4", "Library", "NETGEAR-71"]);
+            const rows = list.rows;
+            compare(rows.map(r => r.glyph), ["check", "wifi", "lock", "wifi", "lock"]);
+            compare(rows.map(r => r.meta), ["connected", "saved", "saved", "not saved", "not saved"]);
+            compare(rows.map(r => !!r.dim), [false, false, false, true, true]);
+            verify(rows[0].current);
+            compare(rows[0].bars, 3);
+            compare(rows[1].hoverMeta, "connect");
+            compare(rows[0].hoverMeta, "");
+            // Its signal shows beside "connected".
+            verify(find(wifiRow(list, "Home-5G"), Rectangle, []).some(r => r.visible && r.height === Theme.spaceM));
+            // A saved network joins; the one in use and unsaved ones do
+            // nothing.
+            for (const n of ["Home-5G", "NETGEAR-71", "Home-2.4"])
+                mouseClick(wifiRow(list, n));
+            compare(sys.calls, [["join", "Home-2.4"]]);
+            // The body again collapses it, still pinned.
+            host.calls = [];
+            mouseClick(t, t.width / 2, t.height - 4);
+            compare(block.openList, "");
+            verify(!sys.wifiScanning);
+            verify(!host.calls.includes("pin"));
+        }
+
+        function test_joining_shows_in_the_row() {
+            block.toggleList("wifi");
+            const list = openedList();
+            const joining = networks.map(n => n.name === "Home-2.4" ? Object.assign({}, n, { connecting: true }) : n);
+            sys.nearbyNetworks = joining;
+            const row = list.rows.find(r => r.key === "Home-2.4");
+            verify(row.pending);
+            compare(row.meta, "connecting…");
+            mouseClick(wifiRow(list, "Home-2.4"));
+            compare(sys.calls, []);
+            // A failure shows in its place, in the error colour, and a click
+            // tries again.
+            sys.nearbyNetworks = networks.map(n => n.name === "Home-2.4" ? Object.assign({}, n, { error: "wrong password" }) : n);
+            verify(find(wifiRow(list, "Home-2.4"), Text, []).some(t => t.text === "wrong password" && t.color === Theme.error));
+            mouseClick(wifiRow(list, "Home-2.4"));
+            compare(sys.calls, [["join", "Home-2.4"]]);
+        }
+
+        function test_the_wifi_list_closes_with_the_radio() {
+            block.toggleList("wifi");
+            sys.wifiPending = "off";
+            compare(block.openList, "");
+            verify(!sys.wifiScanning);
+            // An empty list still says so.
+            sys.wifiPending = "";
+            sys.nearbyNetworks = [];
+            block.toggleList("wifi");
+            compare(block.list.title, "Wi-Fi · no networks");
+            sys.nearbyNetworks = [networks[0]];
+            compare(block.list.title, "Wi-Fi · 1 network");
+        }
+
+        function test_the_wheel_does_nothing_on_wifi() {
+            const t = network();
+            mouseWheel(t, t.width / 2, t.height / 2, 0, 120);
+            mouseWheel(t, t.width / 2, t.height / 2, 0, -120);
+            compare(sys.calls, []);
+            compare(host.calls, []);
+            compare(block.openList, "");
+        }
+
+        function test_a_lock_draws() {
+            glyph.name = "lock";
+            compare(glyph.icons["lock"].length, 1);
+            tryVerify(() => {
+                const img = grabImage(canvasHost);
+                for (let x = 0; x < img.width; x++)
+                    for (let y = 0; y < img.height; y++)
+                        if (img.red(x, y) > 128)
+                            return true;
+                return false;
+            });
+            glyph.name = "wifi";
         }
 
         function test_a_glyph_draws() {
