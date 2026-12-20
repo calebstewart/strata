@@ -194,7 +194,9 @@ Rectangle {
             compare(t[2], "Bypass");
             const modeChip = mm.children[1];
             compare(modeChip.border.color, Theme.warn);
-            // A click asks for the menu.
+            // A click asks for the menu (once the row has laid the new
+            // labels out).
+            waitForRendering(s);
             mouseClick(modeChip);
             compare(modeClicks.count, 1);
             mouseClick(mm.children[0]);
