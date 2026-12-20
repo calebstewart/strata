@@ -59,7 +59,7 @@ TestCase {
         tryVerify(() => chip.hovered);
         compare(chip.color, Theme.surfaceHigh);
         chip.checked = true;
-        compare(chip.color, Qt.lighter(Theme.accent));
+        compare(chip.color, Theme.hovered(Theme.accent));
     }
 
     function test_name_and_clicks() {

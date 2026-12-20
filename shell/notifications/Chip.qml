@@ -29,7 +29,7 @@ Rectangle {
     implicitHeight: text.implicitHeight + Theme.spaceXs
     radius: Theme.radiusChip
     opacity: active ? 1 : 0.45
-    color: armed ? Theme.error : (checked ? (hovered ? Qt.lighter(Theme.accent) : Theme.accent) : (hovered ? Theme.surfaceHigh : "transparent"))
+    color: armed ? Theme.error : (checked ? (hovered ? Theme.hovered(Theme.accent) : Theme.accent) : (hovered ? Theme.surfaceHigh : "transparent"))
     border.width: Theme.hairline
     border.color: tone
 
