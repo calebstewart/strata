@@ -63,10 +63,11 @@ pub const MAX_TASKS: usize = 32;
 pub const MAX_LABEL: usize = 160;
 /// Responses remembered per turn, so a repeated one is not counted twice.
 const MAX_COUNTED: usize = 4096;
-/// At most this many queued prompts are kept (the oldest goes), and this
-/// much of each, in characters: enough to show.
+/// At most this many queued (and unsent) prompts are kept; past it the
+/// oldest goes.
 pub const MAX_QUEUED: usize = 32;
-pub const QUEUED_TEXT_MAX: usize = 2048;
+/// How much of a queued prompt is shown, in characters.
+pub const MAX_QUEUED_TEXT: usize = 2048;
 
 /// A hosted agent's live status, as `AgentInfo.live` has it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -124,7 +125,7 @@ pub struct Queued {
     /// session has taken it.
     pub uuid: String,
     /// What the user wrote (or what was sent, after a restart of
-    /// strata-core), cleaned and cut to [`QUEUED_TEXT_MAX`] characters.
+    /// strata-core), cleaned and cut to [`MAX_QUEUED_TEXT`] characters.
     pub text: String,
     pub truncated: bool,
     /// When it was sent, unix milliseconds.
@@ -139,6 +140,16 @@ pub struct Queued {
     /// `whole` is cut short (the host keeps only the start).
     #[serde(skip)]
     pub whole_truncated: bool,
+    /// Claude Code has reported it (`command_lifecycle`): it knows it, so
+    /// it can be withdrawn, and is given back if never taken. One never
+    /// reported (a host older than uuids) goes when the turn ends.
+    #[serde(skip)]
+    pub seen: bool,
+    /// The host has not answered the call that sends it yet: a stop
+    /// meanwhile does not end it, since the call goes on to resume the
+    /// session with it.
+    #[serde(skip)]
+    pub in_flight: bool,
 }
 
 /// A queued prompt, as `agent.host.attach` reports it.
@@ -146,7 +157,8 @@ pub struct Queued {
 #[serde(rename_all = "camelCase")]
 pub struct HostQueued {
     pub uuid: String,
-    /// What was sent (the host keeps its start).
+    /// What the user wrote (the host keeps its start; a host older than
+    /// that keeps what was sent).
     #[serde(default)]
     pub prompt: String,
     #[serde(default)]
@@ -255,14 +267,21 @@ impl Live {
         }
         self.calls.clear();
         self.tool = None;
+        // A prompt Claude Code never reported is not followed: nothing
+        // will say it is done.
+        self.queued.retain(|q| q.seen || q.in_flight);
     }
 
     /// The session closed: nothing in it runs any more, and what it had
-    /// queued will not run. What it had not taken yet is kept as unsent.
+    /// queued will not run. What Claude Code had queued and not taken is
+    /// kept as unsent; one still on its way stays queued, as the call
+    /// sending it resumes the session.
     pub fn end_session(&mut self, now: i64) {
         self.end_turn(now);
         for q in std::mem::take(&mut self.queued) {
-            if !q.taken && !q.whole.trim().is_empty() {
+            if q.in_flight {
+                self.queued.push(q);
+            } else if q.seen && !q.taken && !q.whole.trim().is_empty() {
                 self.unsent.push(q);
             }
         }
@@ -322,7 +341,7 @@ impl Live {
     /// never sent (the user's text; empty for design notes alone, which
     /// are not given back).
     pub fn queue(&mut self, uuid: &str, text: &str, whole: &str, now: i64) {
-        let (text, truncated) = cut_text(text, QUEUED_TEXT_MAX);
+        let (text, truncated) = cut_text(text, MAX_QUEUED_TEXT);
         self.queued.retain(|q| q.uuid != uuid);
         self.queued.push(Queued {
             uuid: uuid.to_owned(),
@@ -332,10 +351,25 @@ impl Live {
             taken: false,
             whole: whole.to_owned(),
             whole_truncated: false,
+            seen: false,
+            in_flight: true,
         });
         if self.queued.len() > MAX_QUEUED {
             self.queued.remove(0);
         }
+    }
+
+    /// The host has the prompt `uuid` (its call returned).
+    pub fn sent(&mut self, uuid: &str) {
+        if let Some(q) = self.queued.iter_mut().find(|q| q.uuid == uuid) {
+            q.in_flight = false;
+        }
+    }
+
+    /// Whether a prompt waits that the session has not taken (it would be
+    /// lost with the session).
+    pub fn waiting(&self) -> bool {
+        self.queued.iter().any(|q| q.seen && !q.taken)
     }
 
     /// The unsent prompts, for a client to put back in its reply box: they
@@ -362,7 +396,12 @@ impl Live {
             let mut q = match self.queued.iter().find(|q| q.uuid == r.uuid) {
                 Some(known) => known.clone(),
                 None => {
-                    let (text, truncated) = cut_text(&r.prompt, QUEUED_TEXT_MAX);
+                    let shown = if r.prompt.trim().is_empty() {
+                        "Design notes"
+                    } else {
+                        &r.prompt
+                    };
+                    let (text, truncated) = cut_text(shown, MAX_QUEUED_TEXT);
                     Queued {
                         uuid: r.uuid.clone(),
                         text,
@@ -371,10 +410,13 @@ impl Live {
                         taken: false,
                         whole: r.prompt.clone(),
                         whole_truncated: r.truncated,
+                        seen: true,
+                        in_flight: false,
                     }
                 }
             };
             q.taken = r.taken;
+            q.seen = true;
             queued.push(q);
         }
         let skip = queued.len().saturating_sub(MAX_QUEUED);
@@ -394,6 +436,7 @@ impl Live {
                 let taken = str_field(message, "state") == Some("started");
                 if let Some(q) = self.queued.iter_mut().find(|q| q.uuid == uuid) {
                     q.taken = taken;
+                    q.seen = true;
                 }
             }
             Some("completed") | Some("cancelled") => {
@@ -835,11 +878,12 @@ mod tests {
                 5,
             )
         };
-        live.queue("u1", "first\u{1b}[31m", "", 1);
-        live.queue("u2", &"y".repeat(QUEUED_TEXT_MAX + 5), "", 2);
+        live.queue("u1", "first\u{1b}[31m", "first", 1);
+        live.queue("u2", &"y".repeat(MAX_QUEUED_TEXT + 5), "y", 2);
         assert_eq!(live.queued[0].text, "first");
         assert!(live.queued[1].truncated);
-        assert!(!say(&mut live, "u1", "queued"));
+        assert!(say(&mut live, "u1", "queued"));
+        assert!(live.queued[0].seen);
         assert!(say(&mut live, "u1", "started"));
         assert!(live.queued[0].taken);
         // An interrupt put it back.
@@ -849,37 +893,62 @@ mod tests {
         assert!(say(&mut live, "u2", "cancelled"));
         assert!(live.queued.is_empty());
         assert!(!say(&mut live, "u9", "completed"));
-        // A new turn keeps them; the session's end does not.
-        live.queue("u3", "third", "", 6);
+        // A new turn keeps them.
+        live.queue("u3", "third", "third", 6);
         live.begin_turn(7);
         assert_eq!(live.queued.len(), 1);
         assert!(live.unqueue("u3"));
         assert!(!live.unqueue("u3"));
-        live.queue("u4", "fourth", "", 8);
-        live.end_session(9);
-        assert!(live.queued.is_empty());
-        // Nothing to give back: design notes alone have no text of the
-        // user's.
-        assert!(live.take_unsent().is_empty());
         for i in 0..MAX_QUEUED + 2 {
-            live.queue(&format!("q{i}"), "x", "", 10);
+            live.queue(&format!("q{i}"), "x", "x", 10);
         }
         assert_eq!(live.queued.len(), MAX_QUEUED);
         assert_eq!(live.queued[0].uuid, "q2");
     }
 
     #[test]
+    fn a_prompt_claude_code_never_reports_is_not_followed() {
+        // A host older than uuids: no lifecycle comes. Answered, the turn
+        // ends, and it is not given back when the session stops.
+        let mut live = Live::default();
+        live.queue("u1", "fix the tests", "fix the tests", 1);
+        live.sent("u1");
+        live.begin_turn(2);
+        assert_eq!(live.queued.len(), 1);
+        live.end_turn(3);
+        assert!(live.queued.is_empty());
+        live.end_session(4);
+        assert!(live.take_unsent().is_empty());
+    }
+
+    #[test]
     fn what_the_session_never_took_is_kept_to_give_back() {
         let mut live = Live::default();
+        let say = |live: &mut Live, uuid: &str, state: &str| {
+            live.observe(
+                &json!({"type": "command_lifecycle", "command_uuid": uuid, "state": state}),
+                4,
+            );
+        };
         live.queue("u1", "taken", "taken", 1);
         live.queue("u2", "waiting", "waiting\nwhole", 2);
         live.queue("u3", "Design notes (2)", "", 3);
-        live.observe(
-            &json!({"type": "command_lifecycle", "command_uuid": "u1", "state": "started"}),
-            4,
-        );
+        live.queue("u4", "on its way", "on its way", 3);
+        for uuid in ["u1", "u2", "u3"] {
+            live.sent(uuid);
+            say(&mut live, uuid, "queued");
+        }
+        say(&mut live, "u1", "started");
+        assert!(live.waiting());
         live.end_session(5);
-        assert!(live.queued.is_empty());
+        // The one on its way stays: its call resumes the session.
+        assert_eq!(
+            live.queued
+                .iter()
+                .map(|q| q.uuid.as_str())
+                .collect::<Vec<_>>(),
+            ["u4"]
+        );
         let unsent = serde_json::to_value(&live).unwrap()["unsent"].clone();
         assert_eq!(
             unsent,
@@ -897,24 +966,31 @@ mod tests {
         );
         assert!(live.unsent.is_empty());
         // After a restart of strata-core, the host's text is what is given
-        // back.
+        // back; notes alone show as such and are not.
         live.sync_queued(
-            &[HostQueued {
-                uuid: "u9".into(),
-                prompt: "the start".into(),
-                truncated: true,
-                ..HostQueued::default()
-            }],
+            &[
+                HostQueued {
+                    uuid: "u9".into(),
+                    prompt: "the start".into(),
+                    truncated: true,
+                    ..HostQueued::default()
+                },
+                HostQueued {
+                    uuid: "u10".into(),
+                    ..HostQueued::default()
+                },
+            ],
             7,
         );
+        assert_eq!(live.queued[1].text, "Design notes");
         live.end_session(8);
         let taken = live.take_unsent();
+        assert_eq!(taken.len(), 1);
         assert_eq!(
             (taken[0].whole.as_str(), taken[0].whole_truncated),
             ("the start", true)
         );
     }
-
     #[test]
     fn the_host_says_what_is_still_queued() {
         let mut live = Live::default();

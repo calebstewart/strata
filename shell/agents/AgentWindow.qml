@@ -174,16 +174,16 @@ FloatingWindow {
     }
     readonly property bool busy: !!agent && ["running", "needs_permission", "waiting_input"].indexOf(agent.state) >= 0
     // Replies sent that have not reached the conversation yet: the agent's
-    // queued prompts (`live.queued`) less the ones its conversation (the
-    // kept one shown, once it is) has.
-    readonly property var queued: !agent || handedOff || !agent.live ? [] : (agent.live.queued ?? []).filter(q => !(conversation && conversation.agentId === agent.id && conversation.rev >= 0 && conversation.delivered[q.uuid]))
-    // The project's sessions (its intake conversation's included) that
-    // ended without taking replies sent to them (`live.unsent`): those go
-    // back into the tab's reply box (restoreUnsent).
-    readonly property var unsentIds: sessions.concat(intakeAgent ? [intakeAgent] : []).filter(a => a.hosted && a.live && (a.live.unsent ?? []).length > 0).map(a => a.id)
-    // Agents whose unsent replies are being taken back.
-    property var restoring: ({})
-    onUnsentIdsChanged: restoreUnsent()
+    // queued prompts (`live.queued`) not taken yet, less the ones its
+    // conversation (the kept one shown, once it is) has.
+    readonly property var queued: !agent || handedOff || !agent.live ? [] : (agent.live.queued ?? []).filter(q => !q.taken && !(conversation && conversation.agentId === agent.id && conversation.rev >= 0 && conversation.delivered[q.uuid]))
+    // Replies the selected session ended without taking (`live.unsent`):
+    // they go back into its reply box (restoreUnsent). Another tab's wait
+    // in strata-core until that tab is shown.
+    readonly property int unsentCount: agent && !handedOff && agent.live ? (agent.live.unsent ?? []).length : 0
+    // The agent whose unsent replies are being taken back, or "".
+    property string restoring: ""
+    onUnsentCountChanged: Qt.callLater(restoreUnsent)
     // The session's open design (the `designs` part), and its unsent notes.
     readonly property var design: agent && agent.hosted ? (StrataState.parts.designs ?? {})[agent.id] ?? null : null
     readonly property var notes: design ? design.notes ?? [] : []
@@ -256,6 +256,7 @@ FloatingWindow {
         reply.text = drafts[selectedId] ?? "";
         draftFor = selectedId;
         status = "";
+        Qt.callLater(restoreUnsent);
         commands = [];
         commandsFrom = "";
         renaming = "";
@@ -272,7 +273,7 @@ FloatingWindow {
         draftFor = selectedId;
         askBrief();
         keepConversations();
-        restoreUnsent();
+        Qt.callLater(restoreUnsent);
         if (!intakePart || !intakePart.snapshot)
             openIntake();
         if (reviewing)
@@ -482,6 +483,8 @@ FloatingWindow {
     // shown now, so nothing is lost or sent twice.
     function done(tab, err) {
         sending = false;
+        // Held back while the send was on its way (restoreUnsent).
+        Qt.callLater(restoreUnsent);
         if (err) {
             status = err.message;
             return false;
@@ -559,32 +562,35 @@ FloatingWindow {
         });
     }
 
-    // Takes back the replies a session ended without taking
-    // (agent.prompt.unsent) and puts them in its tab's reply box, before
-    // anything typed there since, so they can be sent again.
+    // Takes back the replies the selected session ended without taking
+    // (agent.prompt.unsent) and puts them in its reply box, before anything
+    // typed there since, so they can be sent again. Only the shown tab's,
+    // so nothing comes back where it would not be seen; and not while a
+    // send is on its way, whose end clears the box (`done` calls this
+    // again).
     function restoreUnsent() {
-        for (const id of unsentIds) {
-            if (restoring[id])
-                continue;
-            restoring[id] = true;
-            StrataState.call("agent.prompt.unsent", { id: id }, (err, result) => {
-                delete restoring[id];
-                const prompts = err || !result ? [] : result.prompts ?? [];
-                const texts = prompts.map(p => p.text ?? "").filter(t => t.trim() !== "");
-                if (texts.length === 0)
-                    return;
-                const tab = intakeAgent && intakeAgent.id === id ? "intake" : id;
-                const shown = selectedId === tab;
-                const typed = shown ? reply.text : drafts[tab] ?? "";
-                const text = texts.join("\n\n") + (typed.trim() !== "" ? "\n\n" + typed : "");
-                drafts[tab] = text;
-                if (shown) {
-                    reply.text = text;
-                    const cut = prompts.some(p => p.truncated === true);
-                    status = (texts.length === 1 ? "The session ended before taking your reply: it is back in the box." : "The session ended before taking " + texts.length + " replies: they are back in the box.") + (cut ? " Only the start of one was kept." : "");
-                }
-            });
-        }
+        const a = agent;
+        if (!a || handedOff || sending || unsentCount === 0 || restoring !== "")
+            return;
+        const tab = selectedId;
+        restoring = a.id;
+        StrataState.call("agent.prompt.unsent", { id: a.id }, (err, result) => {
+            restoring = "";
+            const prompts = err || !result ? [] : result.prompts ?? [];
+            const texts = prompts.map(p => p.text ?? "").filter(t => t.trim() !== "");
+            if (texts.length === 0)
+                return;
+            // Switched tabs meanwhile: the replies wait in that tab's draft.
+            const shown = selectedId === tab;
+            const typed = shown ? reply.text : drafts[tab] ?? "";
+            const text = texts.join("\n\n") + (typed.trim() !== "" ? "\n\n" + typed : "");
+            drafts[tab] = text;
+            if (!shown)
+                return;
+            reply.text = text;
+            const cut = prompts.some(p => p.truncated === true);
+            status = (texts.length === 1 ? "The session ended before taking your reply: it is back in the box." : "The session ended before taking " + texts.length + " replies: they are back in the box.") + (cut ? " Only the start of one was kept." : "");
+        });
     }
 
     // Withdraws a queued reply the agent has not taken yet. Too late, it

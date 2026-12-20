@@ -561,7 +561,7 @@ async fn a_hosted_agent_is_spawned_prompted_and_stopped() {
         calls,
         [(
             "agent.host.prompt".to_owned(),
-            json!({"session": spawned.session, "prompt": "now the docs", "uuid": null})
+            json!({"session": spawned.session, "prompt": "now the docs", "uuid": null, "text": "now the docs"})
         )]
     );
     assert_eq!(uuid.as_str().map(str::len), Some(36));
@@ -635,20 +635,29 @@ async fn a_hosted_agent_is_spawned_prompted_and_stopped() {
         )
     );
     assert!(!queued().contains(&uuid));
-    // One the host refuses is not queued.
-    let before = queued();
+    // One the host refuses is not queued. (The turn it fails ends, and
+    // with it "carry on", which Claude Code never reported here.)
     *host.fail.lock().unwrap() = Some(RpcError::internal("cannot send the prompt"));
     assert!(service.prompt(&id, "x".into()).await.is_err());
     *host.fail.lock().unwrap() = None;
-    host.calls();
-    assert_eq!(queued(), before);
+    let refused = host.calls()[0].1["uuid"].as_str().unwrap().to_owned();
+    assert_eq!(queued(), Vec::<String>::new());
+    assert_ne!(refused, uuid);
 
-    // Stopped with a reply it never took: given back once, whole.
+    // Stopped with a reply it queued and never took: given back once,
+    // whole. While it waits, the session cannot be handed off.
     service
         .prompt(&id, "line one\nline two".into())
         .await
         .unwrap();
     let uuid = host.calls()[0].1["uuid"].as_str().unwrap().to_owned();
+    let queued = json!({"type": "command_lifecycle", "command_uuid": uuid, "state": "queued"});
+    service.host_message(&spawned.session, &queued, 14).unwrap();
+    let opened = terminals(&service);
+    let err = service.hand_off(&id).await.unwrap_err();
+    assert!(err.message.contains("replies waiting"), "{}", err.message);
+    assert!(host.calls().is_empty());
+    assert!(opened.opened.lock().unwrap().is_empty());
     service.stop(&id).await.unwrap();
     host.calls();
     let unsent = &f.agents()[0]["live"]["unsent"];
@@ -670,6 +679,8 @@ async fn a_hosted_agent_is_spawned_prompted_and_stopped() {
     );
     assert_eq!(f.agents()[0]["live"]["unsent"], json!([]));
     assert_eq!(service.take_unsent(&id).unwrap(), json!({"prompts": []}));
+    // Not running, nothing can be cancelled in it.
+    assert!(service.cancel_prompt(&id, &uuid).await.is_err());
     // Resumed again, for the forget below.
     service.prompt(&id, "resume".into()).await.unwrap();
     host.calls();

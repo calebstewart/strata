@@ -6,13 +6,12 @@
 //                                    │ Also update the changelog… │
 //                                    ╰────────────────────────────╯
 //
-// Each is one of the agent's queued prompts (`live.queued`) that has not
-// reached the conversation yet; once it has (the session took it into its
-// turn, or as a turn of its own), the conversation shows it as any prompt
-// and it leaves here. × withdraws one the agent has not taken yet
-// (agent.prompt.cancel; the window makes the call). One it has taken shows
-// "sending" until the conversation has it. One the session ended without
-// taking comes back into the reply box (AgentWindow.restoreUnsent).
+// Each is one of the agent's queued prompts (`live.queued`) that it has not
+// taken yet. Once it takes one (into its turn, or as a turn of its own) the
+// row leaves, and the conversation shows it as any prompt a moment later.
+// × withdraws one (agent.prompt.cancel; the window makes the call). One the
+// session ended without taking comes back into the reply box
+// (AgentWindow.restoreUnsent).
 //
 // The text is the user's own, through strata-core: plain text only, never
 // markup, at most two lines here.
@@ -22,7 +21,7 @@ import ".."
 Column {
     id: root
 
-    // What to show: `live.queued` entries, oldest first.
+    // What to show: `live.queued` entries not taken yet, oldest first.
     property var prompts: []
 
     // × on a prompt: its uuid.
@@ -50,7 +49,6 @@ Column {
             id: row
 
             required property var modelData
-            readonly property bool taken: modelData.taken === true
 
             width: root.width
             height: bubble.height
@@ -64,13 +62,12 @@ Column {
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: row.taken ? "sending" : "queued"
+                    text: "queued"
                     color: Theme.text3
                     font: Theme.hint
                 }
 
                 Text {
-                    visible: !row.taken
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
                     text: "×"

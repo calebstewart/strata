@@ -236,8 +236,13 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_prompt_with_a_uuid_is_queued_until_claude_code_is_done_with_it(self) -> None:
         await self.spawn(uuid="u1")
         (session,) = self.backend.sessions
-        reply = await self.core.call("agent.host.prompt", {"session": "s1", "prompt": "and this", "uuid": "u2"})
+        reply = await self.core.call(
+            "agent.host.prompt",
+            {"session": "s1", "prompt": "and this\n\n<design-notes/>", "uuid": "u2", "text": "and this"},
+        )
         self.assertEqual(reply["result"], {})
+        # Sent whole; kept as the user wrote it.
+        self.assertEqual(session.prompts[-1], "and this\n\n<design-notes/>")
         self.assertEqual(session.uuids, ["u1", "u2"])
         queued = self.host.sessions["s1"].queued
         self.assertEqual(list(queued), ["u1", "u2"])

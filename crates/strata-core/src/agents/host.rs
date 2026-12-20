@@ -1096,8 +1096,10 @@ impl AgentService {
         };
 
         // A start resumes it with its model and mode.
-        let mut resume =
-            json!({"session": session, "cwd": cwd, "prompt": prompt, "resume": true, "uuid": uuid});
+        // `text` is what the host keeps of it, to give back: the user's
+        // own, without the notes or snapshot added to it.
+        let mut resume = json!({"session": session, "cwd": cwd, "prompt": prompt,
+            "resume": true, "uuid": uuid, "text": text});
         start.add_to(&mut resume);
         if let Some(launch) = &intake {
             launch.add_to(&mut resume);
@@ -1106,7 +1108,7 @@ impl AgentService {
             match Self::call_host(
                 &conn,
                 "agent.host.prompt",
-                json!({"session": session, "prompt": prompt, "uuid": uuid}),
+                json!({"session": session, "prompt": prompt, "uuid": uuid, "text": text}),
             )
             .await
             {
@@ -1125,6 +1127,9 @@ impl AgentService {
             Ok(_) => {
                 if let Some(agent) = inner.agents.get_mut(id) {
                     agent.loaded = true;
+                }
+                if let Some(live) = inner.live.get_mut(id) {
+                    live.sent(&uuid);
                 }
                 drop(inner);
                 if !sent.is_empty() {
@@ -1181,7 +1186,9 @@ impl AgentService {
             (agent.session.clone(), agent.loaded)
         };
         if !loaded {
-            return Ok(false);
+            return Err(RpcError::invalid_params(format!(
+                "{id}'s session is not running: nothing waits in it"
+            )));
         }
         let reply = Self::call_host(
             &conn,
@@ -1311,6 +1318,14 @@ impl AgentService {
             if inner.prompting.contains_key(id) {
                 return Err(RpcError::invalid_params(format!(
                     "a prompt is on its way to {id}; hand it off once it is sent"
+                )));
+            }
+            // Claude Code keeps no queued reply across the stop below: it
+            // would be lost, and a terminal tab has no reply box to put it
+            // back in.
+            if inner.live.get(id).is_some_and(super::live::Live::waiting) {
+                return Err(RpcError::invalid_params(format!(
+                    "{id} has replies waiting for it; cancel them, or hand it off once it has taken them"
                 )));
             }
             if inner.reviewing.contains(id) {

@@ -163,7 +163,9 @@ MAX_QUEUED_TEXT = 4096
 
 
 def queue_prompt(queued: dict[str, dict[str, Any]], uuid: str, prompt: str, now_ms: int) -> None:
-    """Notes a prompt sent with `uuid`, until `track_queued` sees it done."""
+    """Notes a prompt sent with `uuid`, until `track_queued` sees it done.
+    `prompt` is what strata-core gives back if it is never sent: the user's
+    text (`_text`)."""
     queued.pop(uuid, None)
     queued[uuid] = {
         "uuid": uuid,
@@ -193,6 +195,14 @@ def track_queued(queued: dict[str, dict[str, Any]], message: dict[str, Any]) -> 
         entry["taken"] = False
     elif state in ("completed", "cancelled"):
         del queued[entry["uuid"]]
+
+
+def _text(params: dict[str, Any], prompt: str | None) -> str:
+    """What to keep of a prompt to give back: strata-core's `text` (the
+    user's own, without the design notes or snapshot it added; empty for
+    notes alone), else the prompt."""
+    text = params.get("text")
+    return text if isinstance(text, str) else prompt or ""
 
 
 def _str(params: dict[str, Any], name: str, optional: bool = False) -> str | None:
@@ -356,18 +366,18 @@ class Host:
                 self.sessions[session] = hosted
                 hosted.pump = asyncio.create_task(self._pump(hosted))
         if prompt is not None:
-            await self._send(hosted, prompt, uuid)
+            await self._send(hosted, prompt, uuid, _text(params, prompt))
         return {}
 
     async def prompt(self, params: dict[str, Any]) -> dict[str, Any]:
-        """`{"session", "prompt", "uuid"?}`: sends a prompt; Claude Code
-        queues it while a turn runs. With `uuid` (strata-core's), it is kept
-        in `queued` until Claude Code reports it done."""
+        """`{"session", "prompt", "uuid"?, "text"?}`: sends a prompt; Claude
+        Code queues it while a turn runs. With `uuid` (strata-core's), it is
+        kept in `queued` until Claude Code reports it done, as `text`."""
         hosted = self._get(_str(params, "session"))
         prompt = _str(params, "prompt")
         uuid = _str(params, "uuid", optional=True)
         assert prompt is not None
-        await self._send(hosted, prompt, uuid)
+        await self._send(hosted, prompt, uuid, _text(params, prompt))
         return {}
 
     async def cancel(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -520,12 +530,14 @@ class Host:
             raise RpcError(NOT_FOUND, f"no open session {session}")
         return hosted
 
-    async def _send(self, hosted: Hosted, prompt: str, uuid: str | None = None) -> None:
+    async def _send(
+        self, hosted: Hosted, prompt: str, uuid: str | None = None, text: str = ""
+    ) -> None:
         hosted.busy = True
         # Before it goes: Claude Code may report it taken before `send`
         # returns.
         if uuid is not None:
-            queue_prompt(hosted.queued, uuid, prompt, int(time.time() * 1000))
+            queue_prompt(hosted.queued, uuid, text, int(time.time() * 1000))
         try:
             if uuid is None:
                 await hosted.handle.send(prompt)
