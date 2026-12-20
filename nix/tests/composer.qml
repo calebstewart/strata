@@ -160,6 +160,16 @@ Rectangle {
             keyClick(Qt.Key_Tab);
             compare(c.text, "x\t");
 
+            // Switching tabs: a draft restored before the new tab's
+            // suggestion arrives does not hide the old tab's for good.
+            c.text = "";
+            c.suggestion = "for b";
+            c.text = "a's draft";
+            c.suggestion = "for a";
+            c.text = "";
+            c.suggestion = "for b";
+            verify(c.suggesting);
+
             // Not offered when nothing can be typed, or when there is none.
             c.text = "";
             c.suggestion = "later";

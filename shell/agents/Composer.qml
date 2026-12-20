@@ -192,13 +192,12 @@ FocusScope {
     // ---- Suggestion ----
 
     // A suggestion that was typed over stays hidden until a new one comes,
-    // even if the box is emptied again.
+    // even if the box is emptied again. Any change of suggestion (a new
+    // turn, or another tab's) forgets it, so a draft restored on a tab
+    // switch cannot hide another tab's suggestion for good.
     property string ignored: ""
     readonly property bool suggesting: suggestion !== "" && suggestion !== ignored && edit.text === "" && !readOnly && !edit.inputMethodComposing
-    onSuggestionChanged: {
-        if (suggestion === "")
-            ignored = "";
-    }
+    onSuggestionChanged: ignored = ""
 
     function takeSuggestion() {
         if (!suggesting)
