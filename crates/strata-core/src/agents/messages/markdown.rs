@@ -2,9 +2,9 @@
 //!
 //! A reply is untrusted text that is usually markdown. Qt's own markdown
 //! renderer (`Text.MarkdownText`) passes HTML through and can load images,
-//! so the shell never gets the raw text to render. [`render`] parses it here
-//! (CommonMark with tables, strikethrough and task lists) and turns it into
-//! a flat list of [`Block`]s that only hold:
+//! so the shell never gets the raw text to render. [`render_plain`] parses
+//! it here (CommonMark with tables, strikethrough and task lists) and turns
+//! it into a flat list of [`Block`]s that only hold:
 //!
 //! - **markup** (paragraphs, headings, table cells): a well-formed string in
 //!   a fixed subset of Qt's `StyledText`, written by this module and never
@@ -130,13 +130,17 @@ pub enum Kind {
 }
 
 /// `text` (a reply) as blocks, its code highlighted; see the module docs.
+/// Transcripts render a reply plain, then highlight it within their
+/// budgets ([`code::highlight`](super::code::highlight)).
+#[cfg(test)]
 pub fn render(text: &str) -> Vec<Block> {
     let mut blocks = render_plain(text);
-    highlight(&mut blocks);
+    highlight_within(&mut blocks, MAX_HIGHLIGHT);
     blocks
 }
 
-/// `text` as blocks, without highlighting its code: [`highlight`] adds it.
+/// `text` as blocks, without highlighting its code: [`highlight_within`]
+/// adds it.
 pub fn render_plain(text: &str) -> Vec<Block> {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
@@ -641,14 +645,10 @@ impl Kind {
 }
 
 /// Colours the code blocks of one reply's `blocks` ([`render_plain`]) that
-/// name a language, within [`MAX_HIGHLIGHT`] and [`MAX_BYTES`]. Only a fence
-/// has a language: indented code and HTML blocks have none.
-pub fn highlight(blocks: &mut [Block]) {
-    highlight_within(blocks, MAX_HIGHLIGHT);
-}
-
-/// [`highlight`] with at most `budget` bytes of code (and never more than
-/// [`MAX_HIGHLIGHT`]); returns the bytes of code it spent.
+/// name a language, with at most `budget` bytes of code (and never more than
+/// [`MAX_HIGHLIGHT`]) and within [`MAX_BYTES`]; returns the bytes of code it
+/// spent. Only a fence has a language: indented code and HTML blocks have
+/// none.
 pub fn highlight_within(blocks: &mut [Block], budget: usize) -> usize {
     let mut bytes: usize = blocks.iter().map(|b| b.kind.size()).sum();
     let budget = budget.min(MAX_HIGHLIGHT);

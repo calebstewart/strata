@@ -28,6 +28,8 @@ use serde_json::Value;
 
 use super::super::claude_code::summarize_tool;
 use super::super::spend::transcript::parse_timestamp;
+use super::code::{self, Calls};
+use super::highlight::Span;
 use super::markdown;
 use super::text::{bounded_value, clean_value, cut_bytes, cut_input, cut_text};
 use super::{Body, Item, HISTORY_HIGHLIGHT, INPUT_MAX_BYTES, OUTPUT_MAX, TEXT_MAX};
@@ -281,14 +283,19 @@ fn entry(line: &str) -> Option<Value> {
 }
 
 /// The items one transcript line holds. `fallback_id` names an entry with
-/// no `uuid`; `now` dates one with no `timestamp`. A reply's code is
+/// no `uuid`; `now` dates one with no `timestamp`. `calls` are the Read
+/// calls read so far, for their results' colours ([`code`]). Code is
 /// highlighted, which can be slow: call it off the async runtime.
-pub fn items(line: &str, fallback_id: &str, now: i64) -> Vec<Item> {
-    parse(line, fallback_id, now, true)
+pub fn items(line: &str, fallback_id: &str, now: i64, calls: &mut Calls) -> Vec<Item> {
+    let mut items = parse(line, fallback_id, now, calls);
+    for item in &mut items {
+        code::highlight(&mut item.body, markdown::MAX_HIGHLIGHT);
+    }
+    items
 }
 
-/// [`items`], highlighting replies' code only if `highlight`.
-fn parse(line: &str, fallback_id: &str, now: i64, highlight: bool) -> Vec<Item> {
+/// [`items`] without highlighting: [`code::highlight`] adds it.
+fn parse(line: &str, fallback_id: &str, now: i64, calls: &mut Calls) -> Vec<Item> {
     let Some(entry) = entry(line) else {
         return Vec::new();
     };
@@ -348,14 +355,18 @@ fn parse(line: &str, fallback_id: &str, now: i64, highlight: bool) -> Vec<Item> 
                     (true, Some("tool_result")) => {
                         let (output, truncated) =
                             cut_text(&result_text(block.get("content")), OUTPUT_MAX);
+                        let is_error = block.get("is_error").and_then(Value::as_bool) == Some(true);
+                        let lang = calls.take(field("tool_use_id").unwrap_or(""));
                         push(
                             i,
                             Body::ToolResult {
                                 tool_use_id: clean_id(field("tool_use_id")),
                                 output,
-                                is_error: block.get("is_error").and_then(Value::as_bool)
-                                    == Some(true),
+                                is_error,
                                 truncated,
+                                spans: None,
+                                // An error is not the file.
+                                lang: lang.filter(|_| !is_error),
                             },
                         );
                     }
@@ -365,11 +376,7 @@ fn parse(line: &str, fallback_id: &str, now: i64, highlight: bool) -> Vec<Item> 
                             continue;
                         }
                         let (text, truncated) = cut_text(text, TEXT_MAX);
-                        let blocks = if highlight {
-                            markdown::render(&text)
-                        } else {
-                            markdown::render_plain(&text)
-                        };
+                        let blocks = markdown::render_plain(&text);
                         push(
                             i,
                             Body::Reply {
@@ -382,6 +389,7 @@ fn parse(line: &str, fallback_id: &str, now: i64, highlight: bool) -> Vec<Item> 
                     (false, Some("tool_use")) => {
                         let tool = field("name").unwrap_or("tool");
                         let input = block.get("input").cloned().unwrap_or(Value::Null);
+                        calls.note(field("id").unwrap_or(""), tool, &input);
                         push(i, tool_call(field("id"), tool, &input));
                     }
                     _ => {}
@@ -397,15 +405,18 @@ fn clean_id(id: Option<&str>) -> String {
     cut_text(id.unwrap_or(""), 256).0
 }
 
-/// One tool call as the stream shows it: its input's strings cut short.
+/// One tool call as the stream shows it: its input's strings cut short,
+/// and its code fields (not highlighted yet: [`code::highlight`]).
 pub fn tool_call(id: Option<&str>, tool: &str, input: &Value) -> Body {
     let (shown, truncated) = bounded_value(input, INPUT_MAX_BYTES);
+    let code = code::fields(tool, &shown);
     Body::ToolCall {
         tool_use_id: clean_id(id),
         tool: cut_text(tool, 256).0,
         summary: cut_input(&summarize_tool(tool, input), 1024).0,
         input: shown,
         truncated,
+        code,
     }
 }
 
@@ -423,16 +434,17 @@ pub fn lines_from(path: &Path, offset: u64) -> std::io::Result<(Vec<(u64, String
 }
 
 /// The items of `path` before `end`: the last `keep`, and how many came
-/// before them. Only the replies among the newest `shown` items are
-/// highlighted (what a subscriber asked to be sent), newest first, and
-/// within [`HISTORY_HIGHLIGHT`] bytes of code in all; older replies' code
-/// stays plain.
+/// before them. Only the code among the newest `shown` items is highlighted
+/// (what a subscriber asked to be sent: replies, tool calls, Read output),
+/// newest first, and within [`HISTORY_HIGHLIGHT`] bytes of code in all;
+/// older code stays plain. The Read calls read are noted in `calls`.
 pub fn history(
     path: &Path,
     end: u64,
     keep: usize,
     shown: usize,
     now: i64,
+    calls: &mut Calls,
 ) -> (VecDeque<Item>, usize) {
     let mut items = VecDeque::new();
     let mut omitted = 0;
@@ -445,7 +457,7 @@ pub fn history(
         let Ok(bytes) = line else { break };
         let len = bytes.len() as u64 + 1;
         let line = String::from_utf8_lossy(&bytes);
-        for item in parse(&line, &format!("line-{at}"), now, false) {
+        for item in parse(&line, &format!("line-{at}"), now, calls) {
             items.push_back(item);
             if items.len() > keep {
                 items.pop_front();
@@ -459,16 +471,14 @@ pub fn history(
         if left == 0 {
             break;
         }
-        if let Body::Reply { blocks, .. } = &mut item.body {
-            left -= markdown::highlight_within(blocks, left);
-        }
+        left -= code::highlight(&mut item.body, left);
     }
     (items, omitted)
 }
 
 /// [`items`] for the line at byte `offset`.
-pub fn items_at(line: &str, offset: u64, now: i64) -> Vec<Item> {
-    items(line, &format!("line-{offset}"), now)
+pub fn items_at(line: &str, offset: u64, now: i64, calls: &mut Calls) -> Vec<Item> {
+    items(line, &format!("line-{offset}"), now, calls)
 }
 
 /// One tool call in full (`agent.messages.full`).
@@ -486,6 +496,13 @@ pub struct Full {
     /// Even so, something was cut: the output past 512 KiB, or the input's
     /// strings past 256 KiB in all.
     pub truncated: bool,
+    /// The input's fields that are code, with their colours, as a
+    /// `toolCall` has them ([`code`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub code: Vec<code::Code>,
+    /// A Read's output coloured in its file's language.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spans: Option<Vec<Span>>,
 }
 
 /// Finds the call `tool_use_id` in the transcript `path`, and its result.
@@ -513,6 +530,8 @@ pub fn full(path: &Path, tool_use_id: &str) -> std::io::Result<Option<Full>> {
                 output: None,
                 is_error: false,
                 truncated: false,
+                code: Vec::new(),
+                spans: None,
             });
             match field("type") {
                 Some("tool_use") if field("id") == Some(tool_use_id) => {
@@ -539,5 +558,11 @@ pub fn full(path: &Path, tool_use_id: &str) -> std::io::Result<Option<Full>> {
             }
         }
     }
-    Ok(found.filter(|f| f.tool.is_some() || f.output.is_some()))
+    let mut found = found.filter(|f| f.tool.is_some() || f.output.is_some());
+    if let Some(full) = &mut found {
+        let tool = full.tool.as_deref().unwrap_or("");
+        let output = full.output.as_deref().filter(|_| !full.is_error);
+        (full.code, full.spans) = code::highlight_full(tool, &full.input, output);
+    }
+    Ok(found)
 }

@@ -58,9 +58,8 @@ pub enum Role {
     Added,
     Removed,
     Hunk,
-    /// Line numbers beside code; never made from a grammar's scopes.
-    // Made by the diff review (#123).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Line numbers beside code (a Read's output); never made from a
+    /// grammar's scopes.
     Gutter,
 }
 
