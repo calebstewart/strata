@@ -22,6 +22,8 @@ class FakeSession:
         self.interrupts = 0
         self.closed = False
         self.error: str | None = None
+        # As the SDK's server info describes them.
+        self.commands: list[dict[str, str]] = []
         self._queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
 
     # What the session says, as the test scripts it.
@@ -53,11 +55,14 @@ class FakeBackend:
     def __init__(self) -> None:
         self.sessions: list[FakeSession] = []
         self.fail: str | None = None
+        # What the sessions it opens describe as their slash commands.
+        self.commands: list[dict[str, str]] = []
 
     async def open(self, session: str, cwd: str, resume: bool, ask: Any) -> FakeSession:
         if self.fail:
             raise RuntimeError(self.fail)
         s = FakeSession(session, cwd, resume, ask)
+        s.commands = list(self.commands)
         self.sessions.append(s)
         return s
 

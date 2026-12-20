@@ -129,12 +129,65 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             sorted(params["sessions"], key=lambda s: s["session"]),
             [
-                {"session": "s1", "busy": False, "lastResult": RESULT, "requests": []},
-                {"session": "s2", "busy": False, "lastResult": RESULT, "requests": []},
+                {"session": "s1", "busy": False, "lastResult": RESULT, "requests": [], "commands": []},
+                {"session": "s2", "busy": False, "lastResult": RESULT, "requests": [], "commands": []},
             ],
         )
         # The sessions kept running throughout.
         self.assertFalse(s1.closed or s2.closed)
+
+    async def test_slash_commands_are_reported_when_they_change(self) -> None:
+        self.backend.commands = [
+            {"name": "compact", "description": "Clear history but keep a summary", "hint": "[focus]"},
+            {"name": "review-pr", "description": "Review a pull request", "hint": ""},
+        ]
+        await self.spawn(prompt=None)
+        (session,) = self.backend.sessions
+        method, params = await self.core.next()
+        self.assertEqual(method, "agent.host.commands")
+        self.assertEqual(
+            params,
+            {
+                "session": "s1",
+                "commands": [
+                    {"name": "compact", "description": "Clear history but keep a summary", "hint": "[focus]", "kind": None},
+                    {"name": "review-pr", "description": "Review a pull request", "hint": "", "kind": None},
+                ],
+            },
+        )
+
+        # The init message says which are skills, adds commands the server
+        # info did not describe, and leaves out the terminal's.
+        init = {
+            "type": "system",
+            "subtype": "init",
+            "data": {
+                "slash_commands": ["compact", "review-pr", "exit", "cost", "tools:lint"],
+                "skills": ["review-pr", "tools:lint"],
+                "terminal_slash_commands": ["exit"],
+            },
+        }
+        session.say(init)
+        self.assertEqual((await self.core.next())[0], "agent.host.message")
+        method, params = await self.core.next()
+        self.assertEqual(method, "agent.host.commands")
+        self.assertEqual(
+            [(c["name"], c["kind"]) for c in params["commands"]],
+            [("compact", "builtin"), ("cost", "builtin"), ("review-pr", "skill"), ("tools:lint", "plugin")],
+        )
+        # The same again next turn: nothing new to report.
+        session.say(init)
+        session.say(RESULT)
+        self.assertEqual((await self.core.next())[0], "agent.host.message")
+        self.assertEqual((await self.core.next())[1]["message"], RESULT)
+        self.assertTrue(self.core.received.empty())
+
+        # A reattach carries them.
+        await self.core.stop()
+        await self.core.start()
+        method, params = await self.core.next()
+        self.assertEqual(method, "agent.host.attach")
+        self.assertEqual(len(params["sessions"][0]["commands"]), 4)
 
     async def test_a_refused_attach_is_retried(self) -> None:
         await self.core.stop()
