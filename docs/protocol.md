@@ -117,14 +117,14 @@ Params: `{"address": "0x..."}`. Focuses the window. If it belongs to a closed pr
 How notifications are routed (toast or history), and what "open" and "unread" mean, is under the [`notifications` part](#parts). Ids are the ones the D-Bus server hands out.
 
 - **`notifications.dismiss`** `{"id": int}`: the user dismissed it. Hides its toast, marks it read, and closes it (the sender gets `NotificationClosed`, reason 2). Returns `null`; -32001 for an id that is neither open nor in the history.
-- **`notifications.remove`** `{"id": int}`: the user dismissed it from the history (the overlay's close mark). As `dismiss`, and the entry is deleted from the history. Returns `null`; -32001 for an id that is neither open nor in the history.
+- **`notifications.remove`** `{"id": int}`: the user dismissed it from the history (× in the notification centre). As `dismiss`, and the entry is deleted from the history. Returns `null`; -32001 for an id that is neither open nor in the history.
 - **`notifications.invoke`** `{"id": int, "action": string}`: the user picked an action (`"default"` for a click on the notification). The sender gets `ActionInvoked`; the notification is marked read and closed, unless it is resident. -32001 if it is no longer open, -32602 for an action it does not offer.
 - **`notifications.reply`** `{"id": int, "text": string}`: an inline reply (the sender gets `NotificationReplied`), then as `dismiss`. -32602 if the notification takes no reply.
-- **`notifications.markRead`** `{"id"?: int, "until"?: int}`: marks one notification read, or every one whose `time` is at most `until` (unix milliseconds), or every one when both are absent; not both. The overlay calls it with `until` as it closes: the newest `time` its history showed while the session was unlocked, so what arrived or was replaced after stays unread. Returns `{"changed": int}`.
+- **`notifications.markRead`** `{"id"?: int, "until"?: int}`: marks one notification read, or every one whose `time` is at most `until` (unix milliseconds), or every one when both are absent; not both. The notification centre calls it with `until` as it closes: the newest `time` it showed while the session was unlocked, so what arrived or was replaced after stays unread. Returns `{"changed": int}`.
 - **`notifications.hold`** `{"id": int, "held": bool}`: the pointer is on a toast (`true`) or left it (`false`). While held its timeout stands still, for at most 5 minutes (in case the client goes away mid-hover); released, it runs on from where it stopped, for at least 1.5 s. A replacement that arrives while held stays held. No-op for sticky toasts. Returns `null`; -32001 if no toast with that id is up.
 - **`notifications.focus`** `{"project"?: <key>, "enabled"?: bool}`: turns focus mode on or off for a project (a key as for `project.open`; default the focused project), or toggles it when `enabled` is absent. Returns `{"project": "<id>", "enabled": bool}`. -32001 when there is no such project, or no key and the focused workspace is not a project's.
 - **`notifications.list`** `{"limit"?: int}`: history entries (as in the part), newest first; the part only carries the newest 50, the database keeps 500.
-- **`notifications.clear`**: deletes the history and closes every open notification. Returns `{"removed": int}`.
+- **`notifications.clear`** `{"app"?: string}`: deletes the history and closes every open notification; with `app`, only the notifications whose `app` is exactly that (the notification centre's per-app Clear). Returns `{"removed": int}`: the history entries deleted.
 
 ### Attention
 
@@ -350,6 +350,11 @@ After `state.subscribe`, the daemon sends:
 ```json
 {
   "unread": 2,
+  "count": 1,
+  "apps": [
+    {"app": "Signal", "count": 1, "unread": 1, "critical": false, "time": 1797000000000,
+     "source": "app", "desktopEntry": "signal", "appIcon": "signal-desktop"}
+  ],
   "focus": ["1"],
   "history": [
     {
@@ -370,6 +375,8 @@ After `state.subscribe`, the daemon sends:
 | Field | Meaning |
 |---|---|
 | `unread` | Notifications not yet seen: the status line's cyan segment shows while it is above 0. |
+| `count` | How many notifications the history holds (all of them, not only the 50 in `history`). |
+| `apps` | The history by app (`app` exactly): how many each has (`count`), how many unread, whether any is critical, and its newest `time`, with `source`, `desktopEntry` and `appIcon` from its newest notification to draw the app's icon. Apps with a critical notification first, then by their newest. |
 | `focus` | Ids (as strings) of the projects in focus mode. |
 | `history` | The newest 50, newest first. `urgency` is `low`, `normal` or `critical`; `source` is `app` (D-Bus), `agent` or `system`; `project` is a project id as a string, or `null`, and `projectName` its display name; `time` is unix milliseconds. |
 | `history[].open` | The sender still listens: its `actions` can be invoked (`notifications.invoke`). Closed notifications have no actions. |
@@ -527,7 +534,7 @@ Later features add parts here.
 
 One-off messages to every subscribed connection, whatever its part filter, as JSON-RPC notifications named after the event. They are not stored: a client that subscribes later never sees earlier ones. A subscriber that falls too far behind loses the oldest and gets a `state.snapshot` instead; the parts reflect what events announce (the toasts up are in the `notifications` part), so it can rebuild.
 
-- **`notifications.toast`** `{"id", "app", "summary", "body", "bodyMarkup", "image", "appIcon", "time", "urgency", "source", "project", "projectName", "desktopEntry", "actions": [{"key", "label"}], "reply": {"placeholder", "label"} | null, "request": bool, "timeoutMs": int | null}`: show a toast (or update the one with this id in place). `body`, `bodyMarkup`, `image` and `appIcon` are as in the history entries, except that `image` may also be a `data:image/png;base64,` URL (from `image-data`); `time` is unix milliseconds. `timeoutMs` is informational (`null`: sticky); the daemon sends `notifications.closed` when it expires. `reply` is set when the sender offers an inline reply. `request` is true for a hosted agent's permission request or question (never from D-Bus): the UI shows its buttons without the pointer on the toast and draws `body` as plain text in a block of its own, never as `bodyMarkup`. History entries carry `request` too, so a toast rebuilt from one keeps it.
+- **`notifications.toast`** `{"id", "app", "summary", "body", "bodyMarkup", "image", "appIcon", "time", "urgency", "source", "project", "projectName", "desktopEntry", "actions": [{"key", "label"}], "reply": {"placeholder", "label"} | null, "request": bool, "transient": bool, "timeoutMs": int | null}`: show a toast (or update the one with this id in place). `body`, `bodyMarkup`, `image` and `appIcon` are as in the history entries, except that `image` may also be a `data:image/png;base64,` URL (from `image-data`); `time` is unix milliseconds. `timeoutMs` is informational (`null`: sticky); the daemon sends `notifications.closed` when it expires. `reply` is set when the sender offers an inline reply. `request` is true for a hosted agent's permission request or question (never from D-Bus): the UI shows its buttons without the pointer on the toast and draws `body` as plain text in a block of its own, never as `bodyMarkup`. History entries carry `request` too, so a toast rebuilt from one keeps it. `transient` is true for a notification the history will never hold (the `transient` hint): the notification centre shows those itself while it hides the toasts.
 - **`notifications.closed`** `{"id"}`: remove the toast (expired, dismissed, invoked, withdrawn by its sender, or the screen locked).
 - **`agent.window.open`** `{"project": int, "agent": string | null}`: open that project's agent window, on the agent's session if `agent` is set (see [`agent.window.open`](#agentwindowopen)). Only the shell acts on it.
 

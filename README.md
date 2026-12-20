@@ -50,13 +50,17 @@ To try strata beside another shell, set `programs.strata.systemd.autostart = fal
 
 ### Overlay
 
-Hold `Mod` (the `overlay` bind) and a shade pulls down from the status line, on the focused monitor only. The status line's segments become tabs with labels under them: project names (the active one in full, the others shortened, all of them on hover), the battery level, and what the unread and agent segments mean. Below sit the clock, system status (battery, network, volume, brightness), agent chips and the notification history, newest first. Clicking a history entry opens it, and the close mark dismisses it, which removes it from the history. Closing the overlay marks read the notifications it showed (not any that arrived during a lock). The "est. spend this week" tile shows what agents spent since Monday, estimated from API prices (on a subscription, a measure of usage, not a bill); `strata agent spend` breaks it down by project and agent.
+Hold `Mod` (the `overlay` bind) and a shade pulls down from the status line, on the focused monitor only. The status line's segments become tabs with labels under them: project names (the active one in full, the others shortened, all of them on hover), the battery level, and what the unread and agent segments mean. Below sit the clock, system status (battery, network, volume, brightness), agent chips and a summary of the notifications: how many, from how many apps, how many unread, one icon and count per app, and the newest. Clicking it opens the [notification centre](#notification-centre), or at one app if you click its icon. The "est. spend this week" tile shows what agents spent since Monday, estimated from API prices (on a subscription, a measure of usage, not a bill); `strata agent spend` breaks it down by project and agent.
 
 To see only the labels, rest the pointer on the status line for a moment (150 ms). A glass strip slides down with every project name in full, the battery and the unread and agent segments, on that monitor, until the pointer leaves the line and the strip. Click a project's label to switch to it. While the strip is down it takes the clicks over the top of the window under it.
 
 ### Toasts
 
 Notifications appear as rounded glass cards over the focused window and never push the layout. Each has an icon (the notification's image, the app's icon, or a tinted glyph), a one-line body and a hint line. Agent toasts have a mauve border and critical toasts a red one, and critical toasts stay until dismissed. A hosted agent's permission request toasts with **Allow** and **Deny** (no timeout, never "always allow"; a request whose input the toast cannot show whole gets Deny and Open instead), several requests from one agent fold into one toast, a question opens the conversation, and clicking the body opens the agent window on that session ([`docs/agents.md`](docs/agents.md#toasts)). Hovering pauses the timeout. At most three show at once, with "+N more" under them. Bodies may use a small safe subset of markup (`<b>`, `<i>`, `<u>` and `http`, `https` or `mailto` links), sanitised by `strata-core`. A mailto link keeps only the address, not its query.
+
+### Notification centre
+
+`Mod+N` (the `notifications` bind) opens a drawer down the right edge of the focused monitor holding every notification not yet dismissed, newest first, grouped by app (critical ones first). Each is drawn and works as its toast: click it to open it, use its buttons or reply inline, × to dismiss it (it leaves the history). Each group shows its newest 3 ("+N older · show" for the rest), has its own Clear, and the header has Clear all; both ask twice ("Clear 3?"). Keys: ↑↓ or `j` `k` move, `Enter` opens, `r` replies, `x` dismisses, `c` clears the app, `C` clears all, `Esc` or `Mod+N` closes. While it is open, new notifications appear in it rather than as toasts, and what it showed is marked read when it closes. `strata notifications clear --app <name>` clears one app from the command line. See [`docs/design.md`](docs/design.md#notification-centre).
 
 ### Lock screen
 
@@ -87,6 +91,7 @@ strata ships a complete keymap built around projects and the scrolling layout, s
 | hold `Mod` | `overlay` | Status overlay (a shade with tabs) |
 | `Mod+C` / `Mod+R` | `comms` / `research` | Toggle the comms / research space; `Esc` closes it |
 | `Mod+F` | `focus-mode` | Focus mode for the current project |
+| `Mod+N` | `notifications` | The notification centre: every notification not yet dismissed, by app |
 | `Mod+A` | `inbox` | The agent inbox: every hosted agent, what needs you first |
 | `Mod+Shift+A` | `agent-window` | The focused project's agent window: open, focus, or close it |
 | `Mod+H` / `Mod+L` | `focus-left` / `focus-right` | Focus the column to the left / right |

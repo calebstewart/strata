@@ -28,8 +28,9 @@ A from-scratch Hyprland desktop environment for someone who uses two apps, a ter
 ## On-screen UI
 
 - **Status line (3px, colour only).** Each open project has a slot in its own colour (see "Project colours are assigned in order" below), bright for the current project and dimmed for the rest; cyan (`base0C`) means unread notifications, a pulsing mauve (`base0E`) means an agent needs you, and grey shows battery. Resting the pointer on the line slides its labels down (as in the overlay's tab strip) until the pointer leaves them; a project's slot and its label brighten together under the pointer (which stays an arrow), and clicking either the slot or the label switches to that project, with or without the labels showing.
-- **Hold Alt: overlay.** A shade pulls down from the status line on the focused monitor (up to 60% of the screen height). The status line becomes a tab strip, with a label under each segment. The shade shows the clock, system status (battery, network, volume, brightness), agent states and notification history. The "spend this week" tile shows what agents spent since Monday, as an estimate (see [agents.md](agents.md#spend)).
+- **Hold Alt: overlay.** A shade pulls down from the status line on the focused monitor (up to 60% of the screen height). The status line becomes a tab strip, with a label under each segment. The shade shows the clock, system status (battery, network, volume, brightness), agent states and a summary of the notifications (how many, from which apps, how many unread, the newest) that opens the notification centre. The "spend this week" tile shows what agents spent since Monday, as an estimate (see [agents.md](agents.md#spend)).
 - **Alt+Space: palette.** Searches projects, terminal windows, tabs, agents and actions together, and replaces rofi.
+- **Alt+N: notification centre.** A drawer down the right edge holding every notification not yet dismissed, grouped by app; see "Notification centre" below.
 - **Alt+A: agent inbox (phase 3).** Shows pending permission requests (allow, always allow, deny), plus running, finished, failed and idle agents, across every project. Each project also gets an agent window for talking to its hosted agents; see "Phase 3" below.
 - **Borders.** 1px separators between windows and a 1px accent outline on the focused one. No gaps.
 
@@ -75,8 +76,21 @@ spawn → running ⇄ needs permission
 
 - Toasts appear top-right over the focused window, never push the layout, and stack up to 3.
 - Toasts are rounded glass cards with an icon, a one-line body and a hint line. Agent toasts have a mauve border and critical ones a red border. Hovering pauses the timeout, and more than three show "+N more". Bodies take a sanitised markup subset, cleaned in `strata-core`.
-- Notification history appears in the Alt overlay, newest first; an entry opens on click and can be dismissed, which removes it from the history. Closing the overlay marks read what it showed.
+- The history is read, answered and cleared in the notification centre (below). The Alt overlay only sums it up.
 - **Focus mode (`Alt+F`) works per project.** Normal toasts go straight to history, while critical alerts and agents in this project still interrupt. Agents in other projects only light the status line.
+
+### Notification centre
+
+`Alt+N` (the `notifications` bind) opens a glass drawer down the right edge of the focused monitor, at full height under the status line, as in [`mockups/notifications/drawer.png`](mockups/notifications/drawer.png) (#105). The same key or `Esc` closes it, and so does a click outside it. It takes the keyboard only while open.
+
+- **It holds every notification still in the history** (up to the 500 kept), newest first, **grouped by app**. Groups holding a critical notification come first, then by their newest notification. Each group shows its newest 3; "+N older · show" shows the rest until the drawer closes, and its caret folds it away.
+- **Each notification is drawn and works as its toast** (the same QML): icon or image, summary, body in the same safe markup subset, age, action buttons, inline reply and ×. Clicking it runs its default action while its sender still listens, otherwise opens its project, otherwise focuses the sending app's window. × removes it from the history. An agent's permission request keeps its toast's rules: Allow only for input shown whole, never "always allow", answered with the pointer only.
+- **Clearing:** Clear all in the header and Clear on each app's group (`notifications.clear`, with an `app` for one group). Both take two steps: the first arms them ("Clear 3?") for about 3 seconds.
+- **Keys:** ↑↓ (or `j` `k`) move, `Enter` opens (or shows a group's older ones), `r` replies inline, `x` or `Delete` dismisses, `c` clears the selected app, `C` clears all, `Esc` closes.
+- **While it is open, toasts do not show:** new notifications appear in the drawer instead, live, as the history changes. Nothing is held back or lost: every notification but a transient one is in the history the drawer lists, the toasts' timers run on as usual in `strata-core`, and a toast still up when the drawer closes (a critical one, an agent's request) shows again. Transient notifications, which the history never holds, are listed at the top of the drawer under "Now" while their toast would be up.
+- **Read state:** as with the overlay before it, what the drawer showed is marked read when it closes (not when it opens, so the dots and the cyan segment still say what was new while you look); what arrives during a lock stays unread. The Alt overlay now only shows counts and the newest line, and marks nothing read.
+- The header shows the count and apps, and a chip for the focused project's focus mode (click to toggle). Focus mode and the lock screen apply as for toasts: the drawer closes when the session locks and does not open while it is locked.
+- **The Alt overlay's Notifications box** is a summary ([`mockups/notifications/overlay.png`](mockups/notifications/overlay.png)): the count, how many apps, how many unread, one icon and count per app (a critical app in red) and the newest line. Clicking it opens the drawer; clicking an app's icon opens it at that app.
 
 ## Lock screen
 
@@ -151,8 +165,8 @@ Decisions made in phase 2:
 - **Overlay strip: the line becomes tabs.** The 3px status line keeps its thickness and colours when the shade opens, and each segment gets a label in neutral text under it. The active project's segment is thicker and fully opaque. No solid colour blocks: colour stays an accent, as in the rest of the design.
 - **Project colours are assigned in order** from the hues no signal uses (blue, peach, green, flamingo, lavender: `base0D`, `base09`, `base0B`, `base0F`, `base07`), then from lighter and darker variants of them. Cyan (`base0C`, unread), mauve (`base0E`, agent needs you), yellow and red (battery) stay reserved, so a project can never look like an alert. Agents use `base0E` (mauve), as `theme.nix` does.
 - **A project's colour is freed when it closes.** Closed projects have no colour; reopening takes the lowest free one, so a colour can change between sessions.
-- **Notifications are marked read when the overlay closes**, not when it opens, so the history still shows what was new while you read it.
-- **Dismissing a notification in the overlay removes it from the history** (`notifications.remove`).
+- **Notifications are marked read when the overlay closes**, not when it opens, so the history still shows what was new while you read it. (Since #105 the notification centre does this, and the overlay only shows counts.)
+- **Dismissing a notification in the overlay removes it from the history** (`notifications.remove`). (Since #105, in the notification centre.)
 - **Overlay tiles stay read-only.** Controls come later.
 - **Agent spend is deferred to phase 3.** Nothing in `strata-core` has cost or token data today: the Claude Code adapter only sees hook events. Getting it needs a transcript reader and a per-model price table, a new subsystem. The overlay's "spend this week" tile shows `--` until then.
 - **The `zones` layout** is a separate deliverable after phase 2.
