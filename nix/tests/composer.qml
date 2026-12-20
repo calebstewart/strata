@@ -191,7 +191,11 @@ Rectangle {
             ];
             // The bar's ListView builds its delegates when layout settles, a
             // tick or more after the notes land; wait for the rows, not a tick.
-            tryVerify(() => bar.visible && texts(bar, []).length === barTexts.length);
+            // The wait reads the bar's own state, not barTexts, so a wrong
+            // list fails at the compare below with its diff.
+            const list = find(bar, x => x instanceof ListView);
+            tryVerify(() => bar.visible && list.count === c.notes.length
+                && Array.from({length: Math.min(list.count, bar.maxRows)}, (_, i) => i).every(i => list.itemAtIndex(i)));
             verify(c.implicitHeight > plain);
             compare(texts(bar, []), barTexts);
             const all = [];
