@@ -8,11 +8,15 @@
 // exactly over the line. Below: the clock and date, read-only tiles, and the
 // Agents and Notifications boxes.
 //
-// The layer surface never takes keyboard focus, so Alt chords keep reaching
-// the focused window. It takes the pointer over the shade alone: the input
-// region is the shade, not the room left below it for its shadow, and it is
-// empty while the shade slides up.
+// Unpinned, the layer surface never takes keyboard focus, so Alt chords keep
+// reaching the focused window. Pinned (a tile's list is open), it takes the
+// keyboard (OnDemand) and a Hyprland focus grab, so Escape reaches it and a
+// click anywhere outside the shade clears the grab; either, or losing the
+// keyboard any other way, closes it. It takes the pointer over the shade
+// alone: the input region is the shade, not the room left below it for its
+// shadow, and it is empty while the shade slides up.
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Wayland
 import QtQuick
 import ".."
@@ -65,10 +69,51 @@ PanelWindow {
     // Overlay sits above fullscreen windows and the status line; Ignore so no
     // space is reserved and the strip lies exactly over the line.
     WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: pinned ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
     WlrLayershell.namespace: "strata-overlay"
     exclusionMode: ExclusionMode.Ignore
     color: "transparent"
+
+    readonly property bool pinned: open && host.pinned
+
+    // Pinned: keyboard focus on the shade, and cleared by a click outside it
+    // (on a window, the empty room below, or another screen), which Hyprland
+    // reports here. Taking the keyboard this way moves no window focus, so it
+    // does not trip the host's hide on a focus change.
+    HyprlandFocusGrab {
+        windows: [root]
+        active: root.pinned
+        onCleared: root.host.close()
+    }
+
+    // The keyboard while pinned: Escape closes, wherever focus is inside the
+    // shade, and so does the window losing the keyboard once it has had it
+    // (the window, not this item, so a tile taking focus does not count).
+    Item {
+        id: keys
+
+        readonly property bool windowActive: Window.active
+        property bool focusSeen: false
+
+        onWindowActiveChanged: {
+            if (windowActive)
+                focusSeen = root.pinned;
+            else if (root.pinned && focusSeen)
+                root.host.close();
+        }
+
+        Shortcut {
+            sequence: "Escape"
+            enabled: root.pinned
+            onActivated: root.host.close()
+        }
+    }
+
+    onPinnedChanged: {
+        keys.focusSeen = pinned && keys.windowActive;
+        if (pinned)
+            keys.forceActiveFocus();
+    }
 
     // The glass, its top corners above the screen edge so only the bottom
     // ones show. It slides out from under the strip: what lies above the
