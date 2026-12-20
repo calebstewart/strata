@@ -11,8 +11,9 @@
 // New items never move keyboard focus. The view follows them only while it
 // is scrolled to the bottom, so reading further up is not interrupted.
 //
-// All text is plain text (Text.PlainText): replies are often markdown, and
-// tool output is whatever the tool printed.
+// Replies are markdown, drawn from the safe blocks strata-core makes of
+// them (Markdown.qml). Everything else is plain text (Text.PlainText): your
+// own prompts, and tool output, which is whatever the tool printed.
 import QtQuick
 import ".."
 
@@ -273,18 +274,14 @@ Item {
                 }
             }
 
-            // The agent's text.
+            // The agent's text, as markdown (Markdown.qml).
             Component {
                 id: replyRow
 
-                Text {
+                Markdown {
                     width: row.inner * 0.92
-                    wrapMode: Text.Wrap
-                    textFormat: Text.PlainText
+                    blocks: row.item.blocks ?? []
                     text: (row.item.text ?? "") + (row.item.truncated ? " …" : "")
-                    color: Theme.foreground
-                    font: Theme.body
-                    lineHeight: 1.15
                 }
             }
 
