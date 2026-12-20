@@ -9,6 +9,8 @@
 //!   SDK sidecar): spawning, prompting, interrupting and stopping them, and
 //!   the host attaching, reporting and going away.
 //! - `worktree`: the git worktree each hosted agent works in.
+//! - `brief`: what each hosted agent was started to do (its first prompt)
+//!   and its title, kept after the agent is gone.
 //! - `review`: diff review of a hosted agent's worktree, and merging,
 //!   rebasing and dismissing its branch.
 //! - `sdk`: the host's Agent SDK messages mapped onto the machine, the
@@ -45,6 +47,7 @@
 //! hook events for their sessions are ignored, so no turn counts twice.
 
 pub mod adapter;
+pub mod brief;
 pub mod claude_code;
 pub mod commands;
 pub mod design;

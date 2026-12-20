@@ -6,6 +6,9 @@
 //!   title Claude Code gave the session itself, if its transcript has one,
 //!   else one the host asks a model for. Asked once per agent and daemon
 //!   run, whatever the answer.
+//! - **Spawning with a title** (`agent.spawn`'s `title`, #144) sets it from
+//!   the start: none is asked for, and Claude Code gets it after the first
+//!   turn, as for a rename made before a transcript exists.
 //! - **Renaming** (`agent.rename`) sets it by hand. A rename while a title is
 //!   being asked for wins.
 //! - **Claude Code gets the same name** (`agent.host.rename`): the running
@@ -34,7 +37,7 @@ pub const MAX_TITLE_CHARS: usize = 60;
 
 /// Characters that take no space: they could hide text or make two titles
 /// that look the same differ.
-fn is_invisible(c: char) -> bool {
+pub(super) fn is_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}' | '\u{180E}' | '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}'
@@ -109,6 +112,7 @@ impl AgentService {
             agent.title = Some(title.clone());
             let agent = agent.clone();
             self.save(&agent);
+            self.save_brief_title(&agent.id, &title);
             self.publish(&mut inner);
         }
         let applied = self.push_title(id).await;
@@ -198,12 +202,20 @@ impl AgentService {
             let Some(agent) = inner.agents.get_mut(id).filter(|a| a.title.is_none()) else {
                 return;
             };
-            agent.title = Some(title);
+            agent.title = Some(title.clone());
             let agent = agent.clone();
             self.save(&agent);
+            self.save_brief_title(id, &title);
             self.publish(&mut inner);
         }
         self.push_title(id).await;
+    }
+
+    /// Keeps the agent's title with its brief, which outlives it.
+    fn save_brief_title(&self, id: &str, title: &str) {
+        if let Err(err) = super::brief::set_title(&self.store.conn(), id, title) {
+            tracing::warn!("cannot keep {id}'s title with its brief: {err}");
+        }
     }
 
     /// Sends the agent's title to its Claude Code session.
