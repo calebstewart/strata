@@ -324,7 +324,7 @@ PanelWindow {
     }
 
     function dismiss(row) {
-        StrataState.call("notifications.remove", { id: row.n.id }, err => {
+        StrataState.call("notifications.dismiss", { id: row.n.id }, err => {
             if (err)
                 status = err.message;
         });
@@ -702,7 +702,6 @@ PanelWindow {
                             radius: Theme.radiusCard
                             now: root.now
                             selected: root.selectedKey === entry.row.key
-                            dismissMethod: "notifications.remove"
                             replying: root.replyingId === parent.n.id
                             onActivated: root.activate(entry.row)
                             onStartReply: {

@@ -167,6 +167,7 @@ Decisions made in phase 2:
 - **A project's colour is freed when it closes.** Closed projects have no colour; reopening takes the lowest free one, so a colour can change between sessions.
 - **Notifications are marked read when the overlay closes**, not when it opens, so the history still shows what was new while you read it. (Since #105 the notification centre does this, and the overlay only shows counts.)
 - **Dismissing a notification in the overlay removes it from the history** (`notifications.remove`). (Since #105, in the notification centre.)
+- **A notification leaves the history once it is dealt with** (#136): dismissed (× on a toast as in the notification centre), acted on (unless resident) or replied to, or closed by its sender (`CloseNotification`: Signal does this when the message is read in the app). What timed out stays. Closed notifications are deleted rather than kept hidden; the history stays bounded at 500 either way.
 - **Overlay tiles stay read-only.** Controls come later.
 - **Agent spend is deferred to phase 3.** Nothing in `strata-core` has cost or token data today: the Claude Code adapter only sees hook events. Getting it needs a transcript reader and a per-model price table, a new subsystem. The overlay's "spend this week" tile shows `--` until then.
 - **The `zones` layout** is a separate deliverable after phase 2.

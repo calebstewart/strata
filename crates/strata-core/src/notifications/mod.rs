@@ -17,8 +17,7 @@
 //! | agent, focus mode, other project        | history, unread                 |
 //! | agent otherwise                         | toast, as its urgency says      |
 //!
-//! "Unread" is what lights the status line's cyan segment; dismissing a
-//! toast, invoking one of its actions, the sending app closing it, or
+//! "Unread" is what lights the status line's cyan segment;
 //! `notifications.markRead` (closing the notification centre, which showed
 //! the history) clears it.
 //!
@@ -27,6 +26,14 @@
 //! closes it, or it is among the oldest when more than [`OPEN_MAX`] are open.
 //! Only then does the sender get `NotificationClosed`. A toast expiring only
 //! hides the toast: the notification moves to the history, still open.
+//!
+//! **The history** holds what still wants the user: a notification leaves it
+//! when the user dismisses it, invokes an action (unless it is resident) or
+//! replies, and when its sender closes it (it no longer applies, say the
+//! message was read in the app). What timed out, or was pushed out by
+//! [`OPEN_MAX`], stays until the user deals with it. Nothing is removed when
+//! a sender leaves the bus: `notify-send` and scripts exit right after
+//! sending.
 //!
 //! The UI learns about toasts from two events on the state stream,
 //! `notifications.toast` and `notifications.closed`, and draws the history
@@ -752,41 +759,27 @@ impl Notifications {
     }
 
     /// Closes a notification on behalf of its sender (D-Bus
-    /// `CloseNotification`; an agent that no longer needs the user). It
-    /// counts as read: the sender says it is no longer relevant. Unknown
-    /// ids are ignored.
+    /// `CloseNotification`; an agent that no longer needs the user): it no
+    /// longer applies, so it leaves the history. Ids that are not open are
+    /// ignored, so a stray `CloseNotification` (any bus client may send one)
+    /// cannot take out what already closed and waits in the history.
     pub fn withdraw(&self, id: u32) {
-        {
-            let mut inner = self.lock();
-            self.finish(&mut inner, id, CloseReason::Closed);
-        }
-        if let Err(err) = store::mark_read(&self.store.conn(), Some(id)) {
-            tracing::warn!("cannot mark notification {id} read: {err}");
-        }
-        self.publish();
-    }
-
-    /// The user dismissed it (a toast's close button, or from the history).
-    pub fn dismiss(&self, id: u32) -> Result<(), RpcError> {
         let was_open = {
             let mut inner = self.lock();
-            self.finish(&mut inner, id, CloseReason::Dismissed)
+            self.finish(&mut inner, id, CloseReason::Closed)
         };
-        let conn = self.store.conn();
-        store::mark_read(&conn, Some(id)).map_err(db_err)?;
-        let known = was_open || store::exists(&conn, id).map_err(db_err)?;
-        drop(conn);
-        self.publish();
-        if known {
-            Ok(())
-        } else {
-            Err(RpcError::not_found(format!("no notification {id}")))
+        if !was_open {
+            return;
         }
+        if let Err(err) = store::remove(&self.store.conn(), id) {
+            tracing::warn!("cannot remove notification {id}: {err}");
+        }
+        self.publish();
     }
 
-    /// The user dismissed it from the history (the notification centre): as
-    /// `dismiss`, and the entry leaves the history too.
-    pub fn remove(&self, id: u32) -> Result<(), RpcError> {
+    /// The user dismissed it (a toast's close button, or from the history):
+    /// it is closed and leaves the history.
+    pub fn dismiss(&self, id: u32) -> Result<(), RpcError> {
         let was_open = {
             let mut inner = self.lock();
             self.finish(&mut inner, id, CloseReason::Dismissed)
@@ -802,7 +795,7 @@ impl Notifications {
 
     /// The user picked an action (`default` for a click on the toast).
     pub fn invoke(&self, id: u32, action: &str) -> Result<(), RpcError> {
-        let activated = {
+        let (activated, resident) = {
             let mut inner = self.lock();
             let open = inner
                 .open
@@ -826,14 +819,20 @@ impl Notifications {
                 source: open.source,
                 project: open.project.clone(),
             });
-            if open.resident {
+            let resident = open.resident;
+            if resident {
                 self.hide_toast(&mut inner, id);
             } else {
                 self.finish(&mut inner, id, CloseReason::Dismissed);
             }
-            activated
+            (activated, resident)
         };
-        store::mark_read(&self.store.conn(), Some(id)).map_err(db_err)?;
+        // Acted on: done with, unless it is resident (a player's controls).
+        if resident {
+            store::mark_read(&self.store.conn(), Some(id)).map_err(db_err)?;
+        } else {
+            store::remove(&self.store.conn(), id).map_err(db_err)?;
+        }
         self.publish();
         if let (Some(n), Some(activator)) = (activated, self.activator.get()) {
             activator.activate(n);
@@ -859,7 +858,7 @@ impl Notifications {
             }
             self.finish(&mut inner, id, CloseReason::Dismissed);
         }
-        store::mark_read(&self.store.conn(), Some(id)).map_err(db_err)?;
+        store::remove(&self.store.conn(), id).map_err(db_err)?;
         self.publish();
         Ok(())
     }

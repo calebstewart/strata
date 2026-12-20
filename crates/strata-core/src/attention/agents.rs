@@ -10,8 +10,9 @@
 //!
 //! An agent that flaps (`running` and back to waiting every few seconds) would
 //! otherwise get a toast every cycle. Within [`COOLDOWN`] of an agent's last
-//! toast, a new prompt still takes over that notification (same id, so one
-//! history row, shown in the history as open) but is raised at low urgency,
+//! toast, a new prompt still takes over that notification (one history row,
+//! shown in the history as open; the same id while it is still open, a new
+//! one if it was withdrawn and so left the history) but is raised at low urgency,
 //! which keeps it out of the toasts. The state is kept, and the interruption is
 //! deferred, not dropped: when the cooldown ends and the agent still waits on
 //! that prompt, the notification is raised again at normal urgency, so it
@@ -447,12 +448,10 @@ mod tests {
         assert_eq!(f.history().len(), 1);
         f.toasts();
 
-        // The agent moves on: withdrawn, closed and read.
+        // The agent moves on: withdrawn, closed and out of the history.
         f.bridge
             .on_transition(&to(&running, Some(AgentState::WaitingInput)));
-        let history = f.history();
-        assert_eq!(history[0]["open"], false);
-        assert_eq!(history[0]["read"], true);
+        assert!(f.history().is_empty());
         assert_eq!(
             f.toasts(),
             vec![("notifications.closed".into(), json!({"id": n["id"]}))]
@@ -471,7 +470,6 @@ mod tests {
         f.bridge
             .on_transition(&to(&waiting, Some(AgentState::Running)));
         assert_eq!(f.toasts().len(), 1);
-        let id = f.history()[0]["id"].clone();
 
         for _ in 0..3 {
             f.bridge
@@ -479,10 +477,10 @@ mod tests {
             f.bridge
                 .on_transition(&to(&waiting, Some(AgentState::Running)));
         }
-        // One history row, the same id, open and current, and no new toast.
+        // One history row (each withdrawal took the last one out), open and
+        // current, and no new toast.
         let history = f.history();
         assert_eq!(history.len(), 1);
-        assert_eq!(history[0]["id"], id);
         assert_eq!(history[0]["open"], true);
         assert_eq!(history[0]["summary"], "Fix the bug needs permission");
         assert!(
@@ -493,7 +491,7 @@ mod tests {
         assert!(f.bridge.entries["a"].open);
         f.bridge
             .on_transition(&to(&running, Some(AgentState::NeedsPermission)));
-        assert_eq!(f.history()[0]["open"], false);
+        assert!(f.history().is_empty());
     }
 
     #[tokio::test]
@@ -509,11 +507,12 @@ mod tests {
         f.bridge
             .on_transition(&to(&running, Some(AgentState::NeedsPermission)));
         f.toasts();
-        let id = f.history()[0]["id"].clone();
         f.bridge
             .on_transition(&to(&waiting, Some(AgentState::Running)));
         assert!(f.toasts().iter().all(|(m, _)| m != "notifications.toast"));
+        assert_eq!(f.history().len(), 1);
         assert_eq!(f.history()[0]["open"], true);
+        let id = f.history()[0]["id"].clone();
         let due = f.bridge.next_due().expect("a deferred toast");
 
         // Not yet due: nothing.
@@ -551,7 +550,7 @@ mod tests {
         f.toasts();
         f.bridge.fire_due(far);
         assert!(f.toasts().is_empty());
-        assert_eq!(f.history()[0]["open"], false);
+        assert!(f.history().is_empty());
 
         // Dismissed while deferred: not toasted either.
         f.bridge.on_transition(&to(&waiting, None));
@@ -607,13 +606,14 @@ mod tests {
         f.toasts();
         f.bridge.on_transition(&to(&waiting("b"), None));
         assert_eq!(f.toasts()[0].0, "notifications.toast");
-        assert_eq!(f.history().len(), 2);
+        // a's was withdrawn: only b's is left.
+        assert_eq!(f.history().len(), 1);
 
         // After the cooldown, a prompt toasts again, as a new row.
         let past = Instant::now() - Duration::from_secs(7200);
         f.bridge.recent.get_mut("a").unwrap().1 = past;
         f.bridge.on_transition(&to(&waiting("a"), None));
-        assert_eq!(f.history().len(), 3);
+        assert_eq!(f.history().len(), 2);
         assert_eq!(f.toasts()[0].0, "notifications.toast");
     }
 
@@ -630,13 +630,13 @@ mod tests {
             from: Some(AgentState::WaitingInput),
             to: None,
         });
-        assert_eq!(f.history()[0]["open"], false);
+        assert!(f.history().is_empty());
 
         // So are agents a resync no longer finds.
         f.bridge.on_transition(&to(&waiting, None));
         assert_eq!(f.history()[0]["open"], true);
         f.bridge.reconcile(&[]);
-        assert_eq!(f.history()[0]["open"], false);
+        assert!(f.history().is_empty());
     }
 
     #[tokio::test]
@@ -648,9 +648,10 @@ mod tests {
         f.router.invoke(id, "default").unwrap();
         assert_eq!(f.pump(), vec!["7".to_owned()]);
 
-        // Clicked (closed): the same prompt seen again stays quiet.
+        // Clicked (closed, out of the history): the same prompt seen again
+        // stays quiet.
         f.bridge.reconcile(std::slice::from_ref(&waiting));
-        assert_eq!(f.history().len(), 1);
+        assert!(f.history().is_empty());
 
         // A new prompt after the agent moved on raises a new one.
         let running = agent("a", AgentState::Running, Some("7"));
@@ -658,7 +659,7 @@ mod tests {
             .on_transition(&to(&running, Some(AgentState::NeedsPermission)));
         f.bridge
             .on_transition(&to(&waiting, Some(AgentState::Running)));
-        assert_eq!(f.history().len(), 2);
+        assert_eq!(f.history().len(), 1);
         let second = f.history()[0]["id"].as_u64().unwrap() as u32;
         assert_ne!(second, id);
 
@@ -667,7 +668,7 @@ mod tests {
         assert!(f.pump().is_empty());
         assert!(!f.bridge.entries["a"].open);
         f.bridge.reconcile(std::slice::from_ref(&waiting));
-        assert_eq!(f.history().len(), 2);
+        assert!(f.history().is_empty());
     }
 
     #[tokio::test]
@@ -750,8 +751,7 @@ mod tests {
             .ingest("claude-code", &hook("PostToolUse", tool), None, 3)
             .unwrap();
         settle().await;
-        assert_eq!(history().as_array().unwrap().len(), 1);
-        assert_eq!(history()[0]["open"], false);
+        assert_eq!(history(), json!([]));
         assert!(focused.try_recv().is_err());
         task.abort();
     }

@@ -92,10 +92,12 @@ pub fn register(registry: &mut Registry, service: Arc<Notifications>) {
         async move { s.dismiss(p.id).map(|()| Value::Null) }
     });
 
+    // The old name for the notification centre's ×, from when `dismiss`
+    // left the entry in the history.
     let s = service.clone();
     registry.register("notifications.remove", move |p: IdParams| {
         let s = s.clone();
-        async move { s.remove(p.id).map(|()| Value::Null) }
+        async move { s.dismiss(p.id).map(|()| Value::Null) }
     });
 
     let s = service.clone();
