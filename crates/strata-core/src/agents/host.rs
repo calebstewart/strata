@@ -841,13 +841,15 @@ impl AgentService {
         match started {
             Ok(_) => {
                 tracing::info!("spawned hosted agent {id} in {}", tree.path);
-                // A rename while it started is its title now.
-                let title = self.lock().agents.get(&id).and_then(|a| a.title.clone());
+                // A rename while it started is its title now. Saved under
+                // the lock, so a title set meanwhile (whose update of the
+                // brief found no row yet) cannot be overwritten.
+                let inner = self.lock();
                 let brief = brief::Brief {
                     agent: id.clone(),
                     project,
                     branch: tree.branch.clone(),
-                    title,
+                    title: inner.agents.get(&id).and_then(|a| a.title.clone()),
                     brief: prompt.as_deref().map(brief::clean).unwrap_or_default(),
                     intake: None,
                     created_at: now,
@@ -855,6 +857,7 @@ impl AgentService {
                 if let Err(err) = brief::save(&self.store.conn(), &brief) {
                     tracing::warn!("cannot save {id}'s brief: {err}");
                 }
+                drop(inner);
                 Ok(Spawned {
                     agent: id,
                     session,
