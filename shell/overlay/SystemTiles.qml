@@ -1,8 +1,9 @@
 // The overlay's control block beside the clock (#196): volume and brightness
 // as wide sliders over a row of Wi-Fi (or the network), Bluetooth and spend.
 // Each row divides its width among the tiles in it, so a tile that is absent
-// (no backlight) leaves the others the room. A tile whose service is merely
-// down (no PipeWire, no NetworkManager) stays, as "--".
+// (no backlight, no Bluetooth adapter) leaves the others the room. A tile
+// whose service is merely down (no PipeWire, no NetworkManager) stays, as
+// "--".
 //
 // The sliders take drag and wheel, the round buttons toggle, and a tile's
 // list opens below both rows, as wide as the block (ListPanel), pushing the
@@ -26,8 +27,8 @@ Column {
     // pointerReleased), or null.
     property var host: null
 
-    // The list that is open below the rows: "output", "wifi", or "" for
-    // none. #202 adds "bluetooth".
+    // The list that is open below the rows: "output", "wifi", "bluetooth",
+    // or "" for none.
     property string openList: ""
 
     // Networks are looked for only while their list is open.
@@ -56,6 +57,8 @@ Column {
             return outputList;
         case "wifi":
             return wifiList;
+        case "bluetooth":
+            return bluetoothList;
         default:
             return { title: "", rows: [] };
         }
@@ -70,6 +73,9 @@ Column {
             // The network in use does nothing: no accidental disconnect.
             if (!row.current)
                 system.joinWifi(row.key);
+            break;
+        case "bluetooth":
+            bluetooth.toggleDevice(row.key);
             break;
         }
     }
@@ -125,6 +131,77 @@ Column {
     onHasWifiListChanged: {
         if (!hasWifiList && openList === "wifi")
             closeList();
+    }
+
+    // Bluetooth (BluetoothInfo), or null. The tile is absent with no
+    // adapter; its list is there while the adapter is on and not turning.
+    readonly property var bluetooth: system.bluetooth ?? null
+    readonly property bool hasBluetooth: bluetooth?.present ?? false
+    readonly property bool hasBluetoothList: hasBluetooth && bluetooth.enabled && (bluetooth.pending ?? "") === ""
+
+    // The paired devices, connected first, then by name.
+    readonly property var bluetoothDevices: (bluetooth?.devices ?? []).slice().sort((a, b) => (b.connected - a.connected) || a.name.localeCompare(b.name))
+
+    onHasBluetoothListChanged: {
+        if (!hasBluetoothList && openList === "bluetooth")
+            closeList();
+    }
+
+    // The Bluetooth tile: turning on or off, off, on with nothing connected,
+    // or the first connected device with "+N" more and its battery.
+    readonly property var bluetoothState: {
+        const b = bluetooth;
+        const pending = b?.pending ?? "";
+        if (pending === "on")
+            return { glyph: "bt", iconKind: "on", value: "Turning on…", valueColor: Theme.text2, detail: "" };
+        if (pending === "off")
+            return { glyph: "bt-off", iconKind: "off", value: "Turning off…", valueColor: Theme.text2, detail: "" };
+        if (!b?.enabled)
+            return { glyph: "bt-off", iconKind: "off", value: "Off", valueColor: Theme.text3, detail: bluetoothDevices.length + " paired" };
+        const connected = bluetoothDevices.filter(d => d.connected);
+        if (connected.length === 0)
+            return { glyph: "bt", iconKind: "on", value: "On", valueColor: Theme.text2, detail: "no devices connected" };
+        const first = connected[0];
+        const more = connected.length - 1;
+        return {
+            glyph: "bt",
+            iconKind: "on",
+            value: first.name,
+            connected: true,
+            detail: [more === 0 ? "" : "+" + more + (more === 1 ? " device" : " devices"), first.battery >= 0 ? first.battery + "%" : ""].filter(x => x).join(" · ")
+        };
+    }
+
+    // The paired devices to connect or disconnect. A device turning by
+    // itself (reconnecting on its own) is pending too.
+    readonly property var bluetoothList: ({
+            title: "Bluetooth · " + bluetoothDevices.length + " paired",
+            rows: bluetoothDevices.map(d => {
+                const pending = d.pending || (d.state === "connecting" ? "connect" : d.state === "disconnecting" ? "disconnect" : "");
+                return {
+                    key: d.address,
+                    glyph: deviceGlyph(d.icon),
+                    name: d.name,
+                    meta: pending === "connect" ? "connecting…" : pending === "disconnect" ? "disconnecting…" : d.connected ? [d.battery >= 0 ? d.battery + "%" : "", "connected"].filter(x => x).join(" · ") : "paired",
+                    hoverMeta: d.connected ? "disconnect" : "connect",
+                    current: d.connected,
+                    pending: pending !== "",
+                    error: d.error ?? ""
+                };
+            })
+        })
+
+    // A device's glyph from its freedesktop icon name ("audio-headset").
+    function deviceGlyph(icon) {
+        switch (icon) {
+        case "audio-headset":
+        case "audio-headphones":
+            return "headphones";
+        case "input-mouse":
+            return "mouse";
+        default:
+            return "bt";
+        }
     }
 
     // The network tile, from the most to the least connected state. A
@@ -271,8 +348,31 @@ Column {
             onIconClicked: block.system.setWifiEnabled(!block.system.wifiEnabled)
         }
 
-        // #202 puts the Bluetooth tile here, between the network and spend,
-        // visible only with an adapter; the row makes room for it.
+        // Absent with no adapter: the network and spend share the row. The
+        // round button turns the adapter on and off; the tile opens the
+        // paired devices while it is on.
+        Tile {
+            id: bluetoothTile
+
+            visible: block.hasBluetooth
+            width: toggles.cellWidth
+            glyph: block.bluetoothState.glyph
+            iconKind: block.bluetoothState.iconKind
+            eyebrow: "Bluetooth"
+            value: block.bluetoothState.value
+            valueColor: block.bluetoothState.valueColor ?? Theme.foreground
+            detail: block.bluetoothState.detail
+            connected: block.bluetoothState.connected ?? false
+            chevron: block.hasBluetoothList
+            clickable: block.hasBluetoothList
+            open: block.openList === "bluetooth"
+            host: block.host
+            onClicked: block.toggleList("bluetooth")
+            onIconClicked: {
+                if ((block.bluetooth.pending ?? "") === "")
+                    block.bluetooth.setEnabled(!block.bluetooth.enabled);
+            }
+        }
 
         // What agents spent since Monday (the `spend` part): estimated from
         // API list prices, which on a subscription is a measure of usage,
