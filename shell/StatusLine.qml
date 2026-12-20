@@ -14,8 +14,10 @@
 // every pair. A segment that is absent takes no space; every input is
 // optional, so a missing `notifications` or `agents` part is never an error.
 //
-// Resting the pointer on the line for Theme.motionDwell shows its labels
-// under it (StatusPeek), where a project's label can be clicked. The peek
+// A project's slot brightens under the pointer and a click on it switches to
+// that project. Resting the pointer on the line for Theme.motionDwell shows
+// its labels under it (StatusPeek), where a click on a label does the same
+// and the slot and its label are one target. The peek
 // stays while the pointer is on the line or on the peek, and goes once it has
 // been off both for Theme.motionFast: the open peek takes the pointer over
 // the line, so moving onto it leaves this window, and the two hover changes
@@ -100,8 +102,29 @@ PanelWindow {
             height: parent.height
             width: root.layout.projectWidth
             x: root.layout.projectX(index)
-            color: StatusSegments.projectColor(modelData)
-            opacity: modelData.active ? 1 : Theme.projectDimOpacity
+            readonly property bool hot: area.containsMouse
+
+            color: hot ? Theme.hovered(StatusSegments.projectColor(modelData)) : StatusSegments.projectColor(modelData)
+            opacity: modelData.active || hot ? 1 : Theme.projectDimOpacity
+
+            Behavior on color {
+                ColorAnimation {
+                    duration: Theme.motionFast
+                    easing.type: Theme.motionEasing
+                }
+            }
+
+            // Clicking the line switches project, as its label in the peek
+            // does, without waiting for the peek.
+            MouseArea {
+                id: area
+
+                anchors.fill: parent
+                hoverEnabled: true
+                onClicked: StrataState.call("project.open", {
+                    project: String(modelData.id)
+                })
+            }
 
             Behavior on opacity {
                 NumberAnimation {
