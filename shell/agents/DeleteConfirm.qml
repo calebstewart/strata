@@ -92,10 +92,15 @@ Item {
         if (!agent || deleting || !ready)
             return;
         const a = agent;
+        const r = request;
         deleting = true;
         StrataState.call("agent.discard", { id: a.id }, err => {
-            deleting = false;
-            close();
+            // Closed meanwhile, maybe opened again for another session: that
+            // one is not this answer's to close. A failure is still told.
+            if (r === request) {
+                deleting = false;
+                close();
+            }
             if (err)
                 failed(err.message);
         });

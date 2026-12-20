@@ -40,6 +40,13 @@ Rectangle {
         id: confirm
     }
 
+    SignalSpy {
+        id: failures
+
+        target: confirm
+        signalName: "failed"
+    }
+
     TestCase {
         name: "DeleteConfirm"
         when: windowShown
@@ -150,6 +157,26 @@ Rectangle {
             open();
             first.callback(null, { files: [], unmerged: 0 });
             verify(!confirm.ready);
+        }
+
+        // Esc while Deleting…, then Delete… again: the first agent.discard's
+        // answer does not close the second confirm, and a failure is told.
+        function test_late_discard_answer() {
+            open().callback(null, { files: [], unmerged: 0 });
+            mouseClick(deleteButton());
+            const discard = StrataState.calls.filter(c => c.method === "agent.discard")[0];
+            verify(discard !== undefined);
+            compare(deleteButton().label, "Deleting…");
+            keyClick(Qt.Key_Escape);
+            verify(!confirm.open);
+            StrataState.calls = [];
+            open();
+            failures.clear();
+            discard.callback({ code: -32000, message: "worktree is busy" }, null);
+            verify(confirm.open);
+            compare(deleteButton().label, "Looking…");
+            compare(failures.count, 1);
+            compare(failures.signalArguments[0][0], "worktree is busy");
         }
 
         // Cancel keeps the keyboard: Enter cancels.
