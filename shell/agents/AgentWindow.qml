@@ -19,6 +19,13 @@
 //                  choose, Tab or Enter complete, Esc dismisses)
 //   Esc            interrupt the turn (the button in the box too)
 //   Ctrl+Tab       next tab (Ctrl+Shift+Tab the previous one)
+//   Ctrl+.         stop the session (its tab stays; the next prompt resumes it)
+//   Ctrl+W         close the session: stop it and remove its tab
+//   F2             rename the session (in strata and in Claude Code)
+//
+// Each tab has a menu (SessionMenu: ⋯ on the selected tab, or a right-click)
+// with those and Delete…, which confirms first (DeleteConfirm). × on the other
+// tabs closes them.
 //
 // Conversation | Changes in the header switches a session with a worktree to
 // its diff review (DiffReview, docs/mockups/phase3/diff-review.png), which
@@ -53,6 +60,8 @@ FloatingWindow {
     }
     readonly property var agent: sessions.find(a => a.id === selectedId) ?? null
     readonly property bool handedOff: !!agent && !agent.hosted
+    // What the session is called: its title, else its worktree's name.
+    readonly property string agentTitle: agent ? (agent.title || agent.name) : ""
     // The selected session's changes show instead of its conversation.
     readonly property bool reviewing: !!agent && !!agent.worktree && AgentWindows.reviewing[String(projectId)] === agent.id
 
@@ -85,6 +94,10 @@ FloatingWindow {
     // they come from when it is another one ("" for its own).
     property var commands: []
     property string commandsFrom: ""
+    // The session whose title is being edited in the header, or "".
+    property string renaming: ""
+    // A menu, confirm or rename has the keyboard: the session keys wait.
+    readonly property bool modal: menu.open || deleteConfirm.open || renaming !== ""
 
     onSelectedIdChanged: {
         if (draftFor !== "")
@@ -94,6 +107,7 @@ FloatingWindow {
         status = "";
         commands = [];
         commandsFrom = "";
+        renaming = "";
     }
     Component.onCompleted: {
         draftFor = selectedId;
@@ -244,9 +258,71 @@ FloatingWindow {
         });
     }
 
+    // ---- Session actions: the tab menu and its keys (the CLI has them as
+    // `strata agent stop`, `rename`, `forget` and `discard`) ----
+
+    function report(err) {
+        if (err)
+            status = err.message;
+    }
+
+    function sessionAction(action, a) {
+        if (!a)
+            return;
+        if (action === "stop" && a.hosted)
+            StrataState.call("agent.stop", { id: a.id }, err => report(err));
+        else if (action === "close")
+            // Stops it first; the worktree and branch stay.
+            StrataState.call("agent.forget", { id: a.id }, err => report(err));
+        else if (action === "rename" && a.hosted)
+            startRename(a);
+        else if (action === "delete" && a.hosted && a.worktree)
+            deleteConfirm.show(a);
+    }
+
+    function startRename(a) {
+        if (a.id !== selectedId)
+            AgentWindows.select(projectId, a.id);
+        renaming = a.id;
+        renameField.text = a.title || a.name;
+        renameField.selectAll();
+        renameField.forceActiveFocus();
+    }
+
+    function endRename(save) {
+        const id = renaming;
+        const title = renameField.text.trim();
+        renaming = "";
+        reply.forceActiveFocus();
+        if (save && id && title)
+            StrataState.call("agent.rename", { id: id, title: title }, err => report(err));
+    }
+
+    // The menu under a tab: `item` is the tab.
+    function openMenu(a, item) {
+        menu.show(a, item.mapToItem(menu, 0, item.height + Theme.spaceXs));
+    }
+
     Rectangle {
         anchors.fill: parent
         color: Theme.background
+
+        // Shortcuts live on an item, so they belong to the window's keyboard.
+        Shortcut {
+            sequence: "Ctrl+."
+            enabled: !!win.agent && win.agent.hosted && !win.modal
+            onActivated: win.sessionAction("stop", win.agent)
+        }
+        Shortcut {
+            sequence: "Ctrl+W"
+            enabled: !!win.agent && !win.modal
+            onActivated: win.sessionAction("close", win.agent)
+        }
+        Shortcut {
+            sequence: "F2"
+            enabled: !!win.agent && win.agent.hosted && !win.modal
+            onActivated: win.sessionAction("rename", win.agent)
+        }
 
         // Tabs: the project, each session with its state dot, + new.
         Rectangle {
@@ -303,7 +379,7 @@ FloatingWindow {
                             readonly property bool on: modelData.id === win.selectedId
 
                             anchors.verticalCenter: parent.verticalCenter
-                            width: tabRow.implicitWidth + 2 * Theme.spaceM
+                            width: tabRow.implicitWidth + Theme.spaceM + Theme.spaceXs
                             height: tabRow.implicitHeight + 2 * Theme.spaceXs
                             radius: Theme.radiusRow
                             color: on ? Theme.surfaceHigh : tabArea.containsMouse ? Qt.alpha(Theme.surfaceHigh, 0.5) : "transparent"
@@ -311,7 +387,8 @@ FloatingWindow {
                             Row {
                                 id: tabRow
 
-                                anchors.centerIn: parent
+                                anchors.verticalCenter: parent.verticalCenter
+                                x: Theme.spaceM
                                 spacing: Theme.spaceS
 
                                 Rectangle {
@@ -324,10 +401,33 @@ FloatingWindow {
 
                                 Text {
                                     anchors.verticalCenter: parent.verticalCenter
+                                    width: Math.min(implicitWidth, Theme.paletteWidth * 0.3)
+                                    elide: Text.ElideRight
                                     textFormat: Text.PlainText
-                                    text: tab.modelData.name
+                                    text: tab.modelData.title || tab.modelData.name
                                     color: tab.on ? Theme.foreground : Theme.text2
                                     font: Theme.label
+                                }
+
+                                // The selected tab's menu; × closes the others.
+                                Rectangle {
+                                    id: tabButton
+
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: tabGlyph.implicitWidth + Theme.spaceS
+                                    height: tabGlyph.implicitHeight
+                                    radius: Theme.radiusChip
+                                    color: tabButtonArea.containsMouse || (tab.on && menu.agent && menu.agent.id === tab.modelData.id) ? Theme.muted : tab.on ? Theme.surface : "transparent"
+
+                                    Text {
+                                        id: tabGlyph
+
+                                        anchors.centerIn: parent
+                                        textFormat: Text.PlainText
+                                        text: tab.on ? "⋯" : "×"
+                                        color: tabButtonArea.containsMouse ? Theme.foreground : Theme.text3
+                                        font: Theme.label
+                                    }
                                 }
                             }
 
@@ -336,7 +436,23 @@ FloatingWindow {
 
                                 anchors.fill: parent
                                 hoverEnabled: true
-                                onClicked: win.selectTab(tab.modelData.id)
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                onClicked: mouse => {
+                                    if (mouse.button === Qt.RightButton)
+                                        win.openMenu(tab.modelData, tab);
+                                    else
+                                        win.selectTab(tab.modelData.id);
+                                }
+                            }
+
+                            MouseArea {
+                                id: tabButtonArea
+
+                                x: tabRow.x + tabButton.x
+                                width: tabButton.width
+                                height: parent.height
+                                hoverEnabled: true
+                                onClicked: tab.on ? win.openMenu(tab.modelData, tab) : win.sessionAction("close", tab.modelData)
                             }
                         }
                     }
@@ -400,11 +516,54 @@ FloatingWindow {
                 Text {
                     id: who
 
+                    visible: !win.agent || win.renaming !== win.agent.id
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: win.agent ? win.agent.name : "New agent in " + (win.project ? win.project.name : "")
+                    text: win.agent ? win.agentTitle : "New agent in " + (win.project ? win.project.name : "")
                     color: Theme.foreground
                     font: Theme.withFont(Theme.body, { weight: Font.DemiBold })
+                }
+
+                // Rename (F2, or the tab menu): Enter keeps it, Esc does not.
+                Rectangle {
+                    visible: !!win.agent && win.renaming === win.agent.id
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: visible ? Theme.paletteWidth * 0.4 : 0
+                    height: renameField.implicitHeight + Theme.spaceXs
+                    radius: Theme.radiusChip
+                    color: "transparent"
+                    border.width: Theme.hairline
+                    border.color: Theme.accent
+
+                    TextInput {
+                        id: renameField
+
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.spaceXs
+                        anchors.rightMargin: Theme.spaceXs
+                        verticalAlignment: TextInput.AlignVCenter
+                        clip: true
+                        // Titles are cut to 60 characters anyway.
+                        maximumLength: 120
+                        color: Theme.foreground
+                        selectionColor: Theme.accent
+                        selectedTextColor: Theme.background
+                        font: Theme.withFont(Theme.body, { weight: Font.DemiBold })
+
+                        Keys.onPressed: event => {
+                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                win.endRename(true);
+                            else if (event.key === Qt.Key_Escape)
+                                win.endRename(false);
+                            else
+                                return;
+                            event.accepted = true;
+                        }
+                        onActiveFocusChanged: {
+                            if (!activeFocus && win.renaming !== "")
+                                win.endRename(false);
+                        }
+                    }
                 }
 
                 Text {
@@ -579,15 +738,32 @@ FloatingWindow {
                 if (!win.agent)
                     return "";
                 if (win.handedOff)
-                    return win.agent.name + " continues in a terminal.";
+                    return win.agentTitle + " continues in a terminal.";
                 if (win.question)
-                    return "Answer " + win.agent.name + "'s question…";
-                return "Reply to " + win.agent.name + "…" + (win.busy ? " (queued until it is free)" : "");
+                    return "Answer " + win.agentTitle + "'s question…";
+                return "Reply to " + win.agentTitle + "…" + (win.busy ? " (queued until it is free)" : "");
             }
             onSubmit: win.send()
             onStop: win.interrupt()
             onCycle: delta => win.cycle(delta)
             onCommandsWanted: win.loadCommands()
+        }
+
+        SessionMenu {
+            id: menu
+
+            onPicked: (action, a) => win.sessionAction(action, a)
+            onClosed: {
+                if (win.renaming === "" && !deleteConfirm.open)
+                    (win.reviewing ? review : reply).forceActiveFocus();
+            }
+        }
+
+        DeleteConfirm {
+            id: deleteConfirm
+
+            onClosed: (win.reviewing ? review : reply).forceActiveFocus()
+            onFailed: message => win.status = message
         }
     }
 }

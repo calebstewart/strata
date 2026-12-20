@@ -26,7 +26,7 @@ Item {
     // selected row shows it at full length, unless it is too long to.
     readonly property bool shownWhole: !!request && selected && !detail.truncated
 
-    readonly property string agentName: agent ? agent.name : request ? request.agentName ?? "" : ""
+    readonly property string agentName: agent ? (agent.title || agent.name) : request ? request.agentName ?? "" : ""
     readonly property string projectName: (agent ? agent.projectName : request ? request.projectName : null) ?? "no project"
     readonly property var projectId: agent ? agent.projectId : request ? request.projectId : null
     readonly property var stat: agent && group === "done" ? inbox.stats[agent.id]?.stat ?? null : null
