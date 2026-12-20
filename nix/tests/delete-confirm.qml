@@ -1,0 +1,139 @@
+// The "Delete…" confirm (shell/agents/DeleteConfirm.qml); run by
+// nix/tests/delete-confirm.nix. The sessions are synthetic.
+import QtQuick
+import QtTest
+import "../agents"
+import ".."
+
+Rectangle {
+    id: root
+
+    width: 900
+    height: 600
+    color: Theme.background
+
+    // As the agent window has them: from state, filtered, then a Repeater.
+    property var parts: JSON.parse('{"agents":[{"id":"s1","name":"fix-bug","title":"Fix the bug","hosted":true,"worktree":"/tmp/wt","branch":"fix-bug"}]}')
+    readonly property var sessions: parts.agents.filter(a => a.hosted)
+    property var tabData: null
+
+    Repeater {
+        model: root.sessions
+
+        Item {
+            required property var modelData
+
+            Component.onCompleted: root.tabData = modelData
+        }
+    }
+
+    SessionMenu {
+        id: menu
+
+        onPicked: (action, a) => {
+            if (action === "delete")
+                confirm.show(a);
+        }
+    }
+
+    DeleteConfirm {
+        id: confirm
+    }
+
+    TestCase {
+        name: "DeleteConfirm"
+        when: windowShown
+
+        function init() {
+            confirm.close();
+            StrataState.calls = [];
+        }
+
+        // Opens the confirm as the tab menu does, and finds its agent.diff.
+        function open() {
+            verify(root.tabData !== null);
+            menu.show(root.tabData, Qt.point(10, 10));
+            menu.pick(menu.items.findIndex(i => i.action === "delete"));
+            verify(confirm.open);
+            const calls = StrataState.calls.filter(c => c.method === "agent.diff");
+            compare(calls.length, 1);
+            compare(calls[0].params.id, "s1");
+            return calls[0];
+        }
+
+        function deleteButton() {
+            return findLabel(confirm, ["Delete", "Looking…", "Deleting…"]);
+        }
+
+        function findLabel(item, labels) {
+            for (const child of item.children) {
+                if (child.label !== undefined && labels.indexOf(child.label) >= 0)
+                    return child;
+                const found = findLabel(child, labels);
+                if (found)
+                    return found;
+            }
+            return null;
+        }
+
+        function test_waits_for_the_diff() {
+            open();
+            verify(!confirm.ready);
+            compare(deleteButton().label, "Looking…");
+            verify(!deleteButton().enabled);
+            confirm.remove();
+            compare(StrataState.calls.filter(c => c.method === "agent.discard").length, 0);
+        }
+
+        // #178: the answer for a session from the tabs was dropped, and
+        // Delete never woke up.
+        function test_answer_enables_delete() {
+            const call = open();
+            call.callback(null, { files: [{ path: "a.txt", status: "untracked", uncommitted: true }], unmerged: 2, target: "main" });
+            verify(confirm.diff !== null);
+            verify(confirm.ready);
+            compare(confirm.losses.length, 2);
+            compare(deleteButton().label, "Delete");
+            verify(deleteButton().enabled);
+            mouseClick(deleteButton());
+            const discards = StrataState.calls.filter(c => c.method === "agent.discard");
+            compare(discards.length, 1);
+            compare(discards[0].params.id, "s1");
+        }
+
+        function test_error_enables_delete() {
+            const call = open();
+            call.callback({ code: -32000, message: "the worktree /tmp/wt is gone" }, null);
+            verify(confirm.ready);
+            compare(confirm.error, "the worktree /tmp/wt is gone");
+            verify(deleteButton().enabled);
+        }
+
+        // No answer at all: after the timeout it is as if it failed.
+        function test_timeout_enables_delete() {
+            open();
+            tryVerify(() => confirm.ready, 15000);
+            verify(confirm.error !== "");
+            verify(deleteButton().enabled);
+        }
+
+        // An answer for an earlier opening is not this one's.
+        function test_stale_answer_ignored() {
+            const first = open();
+            confirm.close();
+            StrataState.calls = [];
+            open();
+            first.callback(null, { files: [], unmerged: 0 });
+            verify(!confirm.ready);
+        }
+
+        // Cancel keeps the keyboard: Enter cancels.
+        function test_enter_cancels() {
+            const call = open();
+            call.callback(null, { files: [], unmerged: 0 });
+            keyClick(Qt.Key_Return);
+            verify(!confirm.open);
+            compare(StrataState.calls.filter(c => c.method === "agent.discard").length, 0);
+        }
+    }
+}

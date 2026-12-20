@@ -18,8 +18,15 @@ Item {
     property var diff: null
     property string error: ""
     property bool deleting: false
+    // Which show() an agent.diff answer is for. Not `agent` itself: a
+    // session handed over from the tabs' Repeater comes back from this
+    // property as a new wrapper, so `agent !== a` held for every answer
+    // and Delete never woke up (#178).
+    property int request: 0
 
     readonly property bool open: agent !== null
+    // What is lost is shown (or why it cannot be): Delete can be used.
+    readonly property bool ready: diff !== null || error !== ""
     readonly property string title: agent ? (agent.title || agent.name) : ""
     readonly property var files: diff ? diff.files ?? [] : []
     readonly property int changed: files.filter(f => f.uncommitted && f.status !== "untracked").length
@@ -53,9 +60,12 @@ Item {
         error = "";
         deleting = false;
         cancelButton.forceActiveFocus();
+        const r = ++request;
+        diffTimeout.restart();
         StrataState.call("agent.diff", { id: a.id }, (err, result) => {
-            if (agent !== a)
+            if (r !== request || !open || ready)
                 return;
+            diffTimeout.stop();
             if (err)
                 error = err.message;
             else
@@ -66,13 +76,15 @@ Item {
     function close() {
         if (!open)
             return;
+        request++;
+        diffTimeout.stop();
         agent = null;
         closed();
     }
 
     function remove() {
         // Not before what is lost (or why it cannot be said) is shown.
-        if (!agent || deleting || (!diff && !error))
+        if (!agent || deleting || !ready)
             return;
         const a = agent;
         deleting = true;
@@ -87,6 +99,18 @@ Item {
     visible: open
     anchors.fill: parent
     z: 11
+
+    // agent.diff runs git in the worktree and can take a while; after this
+    // long Delete is given up waiting, as when the diff fails.
+    Timer {
+        id: diffTimeout
+
+        interval: 10000
+        onTriggered: {
+            if (confirm.open && !confirm.ready)
+                confirm.error = "no answer after " + interval / 1000 + " seconds";
+        }
+    }
 
     Rectangle {
         anchors.fill: parent
@@ -172,9 +196,10 @@ Item {
                 Button {
                     id: deleteButton
 
-                    label: confirm.deleting ? "Deleting…" : "Delete"
+                    label: confirm.deleting ? "Deleting…" : confirm.ready ? "Delete" : "Looking…"
                     danger: true
-                    opacity: confirm.diff || confirm.error ? 1 : 0.5
+                    // Not before what is lost is shown: no focus, no click.
+                    enabled: confirm.ready
                     other: cancelButton
                     onActivated: confirm.remove()
                 }
@@ -197,7 +222,7 @@ Item {
         radius: Theme.radiusRow
         color: activeFocus ? (danger ? Theme.error : Theme.surfaceHigh) : "transparent"
         border.width: Theme.hairline
-        border.color: danger ? Theme.error : Theme.subtle
+        border.color: danger && enabled ? Theme.error : Theme.subtle
 
         Keys.onPressed: event => {
             if (event.key === Qt.Key_Escape)
@@ -217,7 +242,7 @@ Item {
             anchors.centerIn: parent
             textFormat: Text.PlainText
             text: button.label
-            color: button.activeFocus && button.danger ? Theme.background : button.danger ? Theme.error : Theme.foreground
+            color: !button.enabled ? Theme.muted : button.activeFocus && button.danger ? Theme.background : button.danger ? Theme.error : Theme.foreground
             font: Theme.label
         }
 
