@@ -175,10 +175,12 @@ pub(super) enum ClaimKind {
     HandOff,
     /// A merge or rebase of its branch (`review`).
     Review,
+    /// A permission-mode switch (`model`), which may restart the session.
+    Mode,
 }
 
-/// A prompt on its way to the host, a hand-off under way, or a merge or
-/// rebase of its branch, for one
+/// A prompt on its way to the host, a permission-mode switch or hand-off
+/// under way, or a merge or rebase of its branch, for one
 /// agent; released when dropped, however the call returns.
 pub(super) struct Claim<'a> {
     pub(super) service: &'a AgentService,
@@ -196,14 +198,17 @@ impl Drop for Claim<'_> {
             ClaimKind::Review => {
                 inner.reviewing.remove(&self.id);
             }
-            ClaimKind::Prompt => {
-                if let Some(n) = inner.prompting.get_mut(&self.id) {
-                    *n -= 1;
-                    if *n == 0 {
-                        inner.prompting.remove(&self.id);
-                    }
-                }
-            }
+            ClaimKind::Prompt => release(&mut inner.prompting, &self.id),
+            ClaimKind::Mode => release(&mut inner.switching, &self.id),
+        }
+    }
+}
+
+fn release(counts: &mut std::collections::HashMap<String, usize>, id: &str) {
+    if let Some(n) = counts.get_mut(id) {
+        *n -= 1;
+        if *n == 0 {
+            counts.remove(id);
         }
     }
 }
@@ -342,15 +347,17 @@ impl AgentService {
     // ---- The host's side: attach, report, go away ----
 
     /// The host attached (or came back): `sessions` are the ones it has
-    /// open. Returns the attachment's generation, for [`host_detach`], the
-    /// sessions strata does not know, which the caller stops, and the
-    /// answers the host is waiting for, which the caller delivers.
+    /// open, `build` the build it says it is ([`super::upgrade`]). Returns
+    /// the attachment's generation, for [`host_detach`], the sessions
+    /// strata does not know, which the caller stops, and the answers the
+    /// host is waiting for, which the caller delivers.
     ///
     /// [`host_detach`]: Self::host_detach
     pub fn host_attach(
         &self,
         conn: Arc<dyn HostConnection>,
         sessions: Vec<HostedSession>,
+        build: Option<String>,
         now: i64,
     ) -> Result<(u64, Vec<String>, Vec<Delivery>), RpcError> {
         let generation = {
@@ -367,6 +374,7 @@ impl AgentService {
         };
 
         let mut inner = self.lock();
+        self.note_host_build_locked(&mut inner, build);
         let mut orphans = Vec::new();
         let mut deliveries = Vec::new();
         for reported in &sessions {
@@ -490,6 +498,8 @@ impl AgentService {
         for agent in inner.agents.values_mut().filter(|a| a.hosted) {
             agent.loaded = false;
         }
+        Self::note_host_detached_locked(&mut inner);
+        self.publish(&mut inner);
     }
 
     /// One SDK message from a hosted session.
@@ -652,6 +662,21 @@ impl AgentService {
         }
         let session = new_session_id()?;
         let id = hosted_id(&session);
+        // From here the host is not idle: a restart to update it waits
+        // (`upgrade`), and one under way refuses the spawn. Its session
+        // starts in the host below, which a hand-off meanwhile would find
+        // nothing to stop: it waits, as for a prompt.
+        let _claim;
+        {
+            let mut inner = self.lock();
+            Self::check_not_restarting(&inner, now_ms())?;
+            *inner.prompting.entry(id.clone()).or_default() += 1;
+            _claim = Claim {
+                service: self,
+                id: id.clone(),
+                kind: ClaimKind::Prompt,
+            };
+        }
 
         let creating = self.worktree_lock.lock().await;
         let taken: Vec<PathBuf> = self
@@ -682,17 +707,8 @@ impl AgentService {
             created_at: now,
             reviewed_at: None,
         };
-        // Its session starts in the host below, which a hand-off meanwhile
-        // would find nothing to stop: it waits, as for a prompt.
-        let _claim;
         {
             let mut inner = self.lock();
-            *inner.prompting.entry(id.clone()).or_default() += 1;
-            _claim = Claim {
-                service: self,
-                id: id.clone(),
-                kind: ClaimKind::Prompt,
-            };
             if let Err(err) = worktree::save(&self.store.conn(), &tree) {
                 tracing::warn!("cannot save the worktree {}: {err}", tree.path);
             }
@@ -859,6 +875,7 @@ impl AgentService {
                     "{id}'s branch is being merged or rebased; prompt it once that is done"
                 )));
             }
+            Self::check_not_restarting(&inner, now_ms())?;
             *inner.prompting.entry(id.to_owned()).or_default() += 1;
             _claim = Claim {
                 service: self,
