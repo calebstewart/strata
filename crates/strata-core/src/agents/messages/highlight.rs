@@ -144,6 +144,12 @@ fn syntax(lang: &str) -> Option<&'static SyntaxReference> {
     syntaxes().find_syntax_by_token(lang)
 }
 
+/// There is a grammar for `lang` (a name or an extension): [`spans`] may
+/// colour its code. Cheap after the first call.
+pub fn knows(lang: &str) -> bool {
+    syntax(lang).is_some()
+}
+
 /// `text` as runs of roles in the language `lang` (a name or an extension),
 /// covering it exactly; `None` when it cannot be (see the module's bounds).
 pub fn spans(lang: &str, text: &str) -> Option<Vec<Span>> {

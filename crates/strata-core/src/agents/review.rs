@@ -8,6 +8,15 @@
 //!   text, cleaned as tool input is (`clean_input`: control and bidi
 //!   characters go, one at a time, so nothing printable is hidden), with
 //!   long lines cut, and bounded in files, lines and bytes read.
+//! - **Lines are coloured by syntax** in the file's language (its
+//!   extension, or its name: `Makefile`): each hunk is highlighted as two
+//!   texts, the old (context and removed lines) and the new (context and
+//!   added lines), so a string or comment over several lines stays one, and
+//!   each line gets its part as `spans` (a context line the new text's).
+//!   Only the lines shown are highlighted, and at most [`MAX_HIGHLIGHT`]
+//!   bytes of them in one diff: highlighting hostile code can take a second
+//!   or more, and the diff is made off the async runtime. Files past that,
+//!   hunks past [`highlight::MAX_BYTES`] and unknown languages stay plain.
 //! - **git gets nothing it could read as an option.** Branches go to it as
 //!   full refs (`refs/heads/<name>`), commits as ids, and paths only after
 //!   `--`. No external diff or textconv driver runs, and no editor.
@@ -30,6 +39,7 @@ use serde::Serialize;
 use strata_ipc::{codes, RpcError};
 
 use super::host::{Claim, ClaimKind};
+use super::messages::highlight::{self, Span};
 use super::messages::text::cut_input;
 use super::worktree::{self, DiffStat, Worktree};
 use super::{now_ms, AgentService};
@@ -45,6 +55,10 @@ pub const MAX_LINE_CHARS: usize = 400;
 const MAX_PATCH_BYTES: usize = 8 << 20;
 /// A new file larger than this is shown without its lines.
 const MAX_NEW_FILE_BYTES: u64 = 1 << 20;
+/// Bytes of lines highlighted in one diff, at most (a context line counts
+/// twice, in the old and the new text): four hunks at the highlighter's own
+/// limit, a few seconds of hostile code at worst.
+pub const MAX_HIGHLIGHT: usize = 64 * 1024;
 
 /// An agent's work: its worktree against the commit it was made from.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -129,6 +143,9 @@ pub struct Line {
     pub old: Option<u64>,
     pub new: Option<u64>,
     pub text: String,
+    /// `text` coloured by syntax; left out when it is not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spans: Option<Vec<Span>>,
 }
 
 /// What `agent.merge` returns.
@@ -540,6 +557,7 @@ fn line(kind: LineKind, old: Option<u64>, new: Option<u64>, raw: &[u8]) -> (Line
             old,
             new,
             text,
+            spans: None,
         },
         cut,
     )
@@ -623,6 +641,127 @@ fn parse_patch(patch: &[u8], files: usize, budget: &mut Budget) -> Vec<Section> 
     sections
 }
 
+// ---- Syntax ----
+
+/// The language of the file at `path`, for the highlighter: its extension,
+/// or its name when it has none (`Makefile`, `.bashrc`).
+fn language(path: &str) -> &str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => ext,
+        _ => name,
+    }
+}
+
+/// One side of a hunk: the indices of its lines in the hunk, and the lines
+/// as one text, each ending in a newline.
+fn side(lines: &[Line], kind: LineKind) -> (Vec<usize>, String) {
+    let mut at = Vec::new();
+    let mut text = String::new();
+    for (i, l) in lines.iter().enumerate() {
+        if l.kind == LineKind::Context || l.kind == kind {
+            at.push(i);
+            text.push_str(&l.text);
+            text.push('\n');
+        }
+    }
+    (at, text)
+}
+
+/// `runs` over lines that each end in a newline, as each line's runs (the
+/// newlines left out); `None` when they do not cover the lines exactly.
+fn split_runs(runs: &[Span], lens: &[usize]) -> Option<Vec<Vec<Span>>> {
+    let mut runs = runs.iter().copied();
+    let mut run: Option<Span> = None;
+    let mut out = Vec::with_capacity(lens.len());
+    for &len in lens {
+        let mut line = Vec::new();
+        // The line's units, then its newline's one.
+        for (mut need, keep) in [(len, true), (1, false)] {
+            while need > 0 {
+                let Span(n, role) = match run.take() {
+                    Some(r) if r.0 > 0 => r,
+                    _ => runs.next()?,
+                };
+                let take = n.min(need);
+                if keep && take > 0 {
+                    match line.last_mut() {
+                        Some(Span(m, r)) if *r == role => *m += take,
+                        _ => line.push(Span(take, role)),
+                    }
+                }
+                need -= take;
+                run = Some(Span(n - take, role));
+            }
+        }
+        out.push(line);
+    }
+    let rest = run.map_or(0, |r| r.0) + runs.map(|r| r.0).sum::<usize>();
+    (rest == 0).then_some(out)
+}
+
+/// Colours one side of `hunk` (`kind`'s lines and the context): a line that
+/// has spans already keeps them, so the new side goes first.
+fn colour_side(lang: &str, hunk: &mut Hunk, at: &[usize], text: &str) {
+    let Some(runs) = highlight::spans(lang, text) else {
+        return;
+    };
+    let lens: Vec<usize> = at
+        .iter()
+        .map(|&i| hunk.lines[i].text.encode_utf16().count())
+        .collect();
+    let Some(split) = split_runs(&runs, &lens) else {
+        return;
+    };
+    for (&i, runs) in at.iter().zip(split) {
+        let line = &mut hunk.lines[i];
+        if line.spans.is_none() && !runs.is_empty() {
+            line.spans = Some(runs);
+        }
+    }
+}
+
+/// Colours the lines of `files` by syntax, within `budget` bytes of text
+/// highlighted; a file that does not fit in what is left stays plain. See
+/// the module docs.
+fn highlight_files(files: &mut [FileDiff], budget: usize) {
+    let mut left = budget;
+    for file in files {
+        let lang = language(&file.path);
+        if file.binary || file.hunks.is_empty() || !highlight::knows(lang) {
+            continue;
+        }
+        let sides: Vec<[(Vec<usize>, String); 2]> = file
+            .hunks
+            .iter()
+            .map(|h| {
+                [
+                    side(&h.lines, LineKind::Added),
+                    side(&h.lines, LineKind::Removed),
+                ]
+            })
+            .collect();
+        // Past the highlighter's own limit it would refuse at once.
+        let cost: usize = sides
+            .iter()
+            .flatten()
+            .map(|(_, t)| t.len())
+            .filter(|&n| n > 0 && n <= highlight::MAX_BYTES)
+            .sum();
+        if cost == 0 || cost > left {
+            continue;
+        }
+        left -= cost;
+        for (hunk, sides) in file.hunks.iter_mut().zip(&sides) {
+            for (at, text) in sides {
+                if !at.is_empty() {
+                    colour_side(lang, hunk, at, text);
+                }
+            }
+        }
+    }
+}
+
 /// A new file nobody added, as one hunk of added lines.
 fn untracked_file(dir: &Path, path: &[u8], budget: &mut Budget) -> FileDiff {
     let mut file = FileDiff {
@@ -683,6 +822,7 @@ fn untracked_file(dir: &Path, path: &[u8], budget: &mut Budget) -> FileDiff {
             old: None,
             new: None,
             text: "No newline at end of file".into(),
+            spans: None,
         });
     }
     file.hunks.push(hunk);
@@ -814,6 +954,7 @@ pub fn diff(program: &str, w: &Worktree) -> Result<Diff, RpcError> {
     for path in untracked.iter().take(MAX_FILES.saturating_sub(files.len())) {
         files.push(untracked_file(dir, path, &mut budget));
     }
+    highlight_files(&mut files, MAX_HIGHLIGHT);
     let omitted_files = (entries.len() + untracked.len()).saturating_sub(files.len()) as u64;
 
     let repo = Path::new(&w.repo);
@@ -1180,6 +1321,128 @@ mod tests {
         assert_eq!(s[0].hunks[0].lines.len(), 2);
         assert!(s[0].truncated);
         assert!(s[2].hunks.is_empty() && s[2].truncated);
+    }
+
+    /// `lines` of a patch as one file at `path`, highlighted within
+    /// `budget`.
+    fn coloured(path: &str, lines: &[&str], budget: usize) -> FileDiff {
+        let mut patch = vec!["diff --git a/x b/x"];
+        patch.extend(lines);
+        let patch = patch.join("\n") + "\n";
+        let mut lines = Budget { total: MAX_LINES };
+        let section = parse_patch(patch.as_bytes(), 1, &mut lines).remove(0);
+        let mut files = [FileDiff {
+            path: path.into(),
+            old_path: None,
+            status: FileStatus::Modified,
+            uncommitted: false,
+            binary: false,
+            insertions: 0,
+            deletions: 0,
+            hunks: section.hunks,
+            truncated: false,
+        }];
+        highlight_files(&mut files, budget);
+        let [file] = files;
+        file
+    }
+
+    fn roles(l: &Line) -> Vec<Role> {
+        l.spans.iter().flatten().map(|s| s.1).collect()
+    }
+
+    use crate::agents::messages::highlight::Role;
+
+    #[test]
+    fn strings_over_lines_stay_strings() {
+        let f = coloured(
+            "src/main.rs",
+            &[
+                "@@ -1,3 +1,4 @@",
+                " let s = \"one",
+                "-two",
+                "+deux",
+                "+trois",
+                " three\";",
+                " let n = 1;",
+            ],
+            MAX_HIGHLIGHT,
+        );
+        let l = &f.hunks[0].lines;
+        assert_eq!(l[1].spans, Some(vec![Span(3, Role::String)]));
+        assert_eq!(l[2].spans, Some(vec![Span(4, Role::String)]));
+        assert_eq!(l[3].spans, Some(vec![Span(5, Role::String)]));
+        assert_eq!(roles(&l[4])[0], Role::String);
+        assert_eq!(roles(&l[5])[0], Role::Keyword);
+        // Every line's spans cover it exactly.
+        for line in l {
+            let len: usize = line.spans.iter().flatten().map(|s| s.0).sum();
+            assert_eq!(len, line.text.encode_utf16().count(), "{}", line.text);
+        }
+    }
+
+    #[test]
+    fn removed_and_added_lines_are_coloured_apart() {
+        let f = coloured(
+            "a.rs",
+            &[
+                "@@ -1,2 +1,2 @@",
+                "-let s = \"open",
+                "+let n = 1;",
+                " let m = 2;",
+                "\\ No newline at end of file",
+            ],
+            MAX_HIGHLIGHT,
+        );
+        let l = &f.hunks[0].lines;
+        assert!(roles(&l[0]).contains(&Role::String));
+        // The removed line's open string does not reach the new side.
+        assert_eq!(roles(&l[1])[0], Role::Keyword);
+        assert!(roles(&l[1]).contains(&Role::Constant));
+        assert!(!roles(&l[1]).contains(&Role::String));
+        assert_eq!(roles(&l[2])[0], Role::Keyword);
+        assert_eq!((l[3].kind, &l[3].spans), (LineKind::Note, &None));
+    }
+
+    #[test]
+    fn unknown_languages_and_files_past_the_budget_stay_plain() {
+        let hunk = ["@@ -1 +1 @@", "-let a = 1;", "+let b = 2;"];
+        let plain = |f: &FileDiff| f.hunks[0].lines.iter().all(|l| l.spans.is_none());
+        assert!(plain(&coloured("notes.zzzunknown", &hunk, MAX_HIGHLIGHT)));
+        assert!(plain(&coloured("Rustfile", &hunk, MAX_HIGHLIGHT)));
+        assert!(!plain(&coloured("a.rs", &hunk, MAX_HIGHLIGHT)));
+        // "let a = 1;\n" and "let b = 2;\n": 22 bytes.
+        assert!(plain(&coloured("a.rs", &hunk, 21)));
+        assert!(!plain(&coloured("a.rs", &hunk, 22)));
+        // Spans are left out of the JSON when there are none.
+        let json = serde_json::to_value(coloured("a.zzz", &hunk, MAX_HIGHLIGHT)).unwrap();
+        assert!(json["hunks"][0]["lines"][0].get("spans").is_none());
+    }
+
+    #[test]
+    fn languages_come_from_extensions_or_names() {
+        assert_eq!(language("src/main.rs"), "rs");
+        assert_eq!(language("a/b.tar.gz"), "gz");
+        assert_eq!(language("Makefile"), "Makefile");
+        assert_eq!(language("dir/.bashrc"), ".bashrc");
+        assert!(highlight::knows("Makefile"));
+    }
+
+    #[test]
+    fn runs_split_into_lines() {
+        use Role::*;
+        // "ab\ncd\n\n": a string over the first newline, one run of three.
+        let runs = [Span(1, Keyword), Span(3, String), Span(3, Plain)];
+        assert_eq!(
+            split_runs(&runs, &[2, 2, 0]),
+            Some(vec![
+                vec![Span(1, Keyword), Span(1, String)],
+                vec![Span(1, String), Span(1, Plain)],
+                vec![],
+            ])
+        );
+        assert_eq!(split_runs(&runs, &[2, 2]), None);
+        assert_eq!(split_runs(&runs, &[2, 2, 1]), None);
     }
 
     #[test]
