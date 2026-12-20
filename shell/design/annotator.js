@@ -208,6 +208,15 @@
         return option ? [option] : [];
     }
 
+    // What of an element's children is on the page: all of them, but for
+    // a closed <details>, which shows only its <summary>.
+    function shownChildren(el) {
+        if (el.localName !== "details" || el.open)
+            return el.childNodes;
+        const summary = Array.from(el.children).find(c => c.localName === "summary");
+        return summary ? [summary] : [];
+    }
+
     // The page's text in document order as it reads (norm): the text the
     // user can see, and a space between elements the page shows apart
     // (separates), as between words. With where each of its characters
@@ -249,28 +258,38 @@
             nodes.push(node);
             ats.push(at);
         };
-        const walk = el => {
-            if (SKIP.has(el.localName))
-                return;
-            const style = getComputedStyle(el);
-            if (style.display === "none")
-                return;
-            const visible = style.visibility === "visible";
-            const apart = el !== root && separates(el, style);
-            if (apart)
+        // Iterative, as the page's depth is its own: an entry is a node
+        // with whether its parent's text shows, or GAP, for the end of an
+        // element that separates.
+        const GAP = null;
+        const stack = [[root, true]];
+        while (stack.length > 0) {
+            const entry = stack.pop();
+            if (entry === GAP) {
                 gap();
-            for (const child of shownOptions(el) ?? el.childNodes) {
-                if (child.nodeType === Node.TEXT_NODE) {
-                    if (visible)
-                        addText(child);
-                } else if (child.nodeType === Node.ELEMENT_NODE) {
-                    walk(child);
-                }
+                continue;
             }
-            if (apart)
+            const [node, shown] = entry;
+            if (node.nodeType === Node.TEXT_NODE) {
+                if (shown)
+                    addText(node);
+                continue;
+            }
+            if (node.nodeType !== Node.ELEMENT_NODE || SKIP.has(node.localName))
+                continue;
+            const style = getComputedStyle(node);
+            if (style.display === "none")
+                continue;
+            const apart = node !== root && separates(node, style);
+            if (apart) {
                 gap();
-        };
-        walk(root);
+                stack.push(GAP);
+            }
+            const visible = style.visibility === "visible";
+            const children = Array.from(shownOptions(node) ?? shownChildren(node));
+            for (let i = children.length - 1; i >= 0; i--)
+                stack.push([children[i], visible]);
+        }
         return {
             text,
             nodes,
@@ -510,33 +529,67 @@
         }
         if (best >= 0)
             return rangeOf(index, best, best + quote.length);
-        return a && b ? heldRange(index, a, b, quote) : null;
+        return a && b ? heldRange(index, a, b, quote, String(note.quote).length >= 1000) : null;
     }
 
     // Text as compared with an old quote: nothing but its visible
     // characters.
     const squash = s => String(s ?? "").replace(DROP, "").replace(/\s+/g, "");
 
-    // The text from DOM point `a` to `b`, as a quote's range is (its
-    // visible text, without the spaces at its ends), if it is `quote` but
-    // for whitespace.
-    function heldRange(index, a, b, quote) {
+    // Whether the range from DOM point `a` to `b` reads as `want` (squashed)
+    // in the DOM, as a quote taken before the index left out hidden text
+    // (#161) did: all its text, or all but that of a <script>, <style> and
+    // the like.
+    function quotedBefore(a, b, want) {
         const range = document.createRange();
         try {
             range.setStart(a[0], a[1]);
             range.setEnd(b[0], b[1]);
         } catch (e) {
-            return null;
+            return false;
         }
-        if (range.collapsed || squash(range.toString()) !== squash(quote))
-            return null;
+        if (squash(range.toString()) === want)
+            return true;
+        const copy = document.createElement("div");
+        copy.appendChild(range.cloneContents());
+        for (const el of copy.querySelectorAll(Array.from(SKIP).join(",")))
+            el.remove();
+        return squash(copy.textContent) === want;
+    }
+
+    // The text from DOM point `a` to `b`, as a quote's range is (its
+    // visible text, without the spaces at its ends), if it is `quote` but
+    // for whitespace. Compared as the index has it (not Range.toString(),
+    // which has the text of a <script> or <style> in the range). A quote
+    // `cut` short (to the bound DesignPage keeps) need only begin it: the
+    // range is then the quote's part of the text.
+    function heldRange(index, a, b, quote, cut) {
         let s = indexAt(index, a[0], a[1]);
         let e = indexAt(index, b[0], b[1]);
+        if (s < 0 || e <= s)
+            return null;
         while (s < e && index.text[s] === " ")
             s++;
         while (e > s && index.text[e - 1] === " ")
             e--;
-        return s >= 0 && e > s ? rangeOf(index, s, e) : null;
+        if (e <= s)
+            return null;
+        const want = squash(quote);
+        const have = squash(index.text.slice(s, e));
+        if (want === "")
+            return null;
+        if (have !== want && !quotedBefore(a, b, want)) {
+            if (!cut || !have.startsWith(want))
+                return null;
+            // End after the last character of the quote.
+            let n = 0;
+            let at = s;
+            while (at < e && n < want.length)
+                if (index.text[at++] !== " ")
+                    n++;
+            e = at;
+        }
+        return rangeOf(index, s, e);
     }
 
     // --- Drawing ---------------------------------------------------------
