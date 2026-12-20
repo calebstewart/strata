@@ -1,0 +1,106 @@
+# Configuration
+
+Every option lives under `programs.strata` in home-manager. The defaults below come from the module (`nix/hm/`), and its option descriptions have the details.
+
+```nix
+programs.strata = {
+  enable = true;
+  palette = config.colorScheme.palette;  # any base16 palette
+  modifier = "ALT";
+  layout = "scrolling";
+  ui.scale = 1.25;
+  lock.fingerprint.enable = true;
+  idle.suspendAfter = null;
+  binds.close-window.key = "W";
+};
+```
+
+## General
+
+| Option | Default | |
+|---|---|---|
+| `enable` | `false` | The daemon, CLI and UI |
+| `modifier` | `"SUPER"` | `SUPER`, `ALT`, `CTRL` or `SHIFT`; the `Mod` of every strata key |
+| `layout` | `"scrolling"` | `scrolling` (full-height columns, for laptops) or `zones` (for a large monitor; Hyprland's master layout until strata places windows into zones itself) |
+| `ui.scale` | `1.0` | Scale of strata's own UI, on top of the monitor scale |
+| `systemd.autostart` | `true` | Start `strata.target` with the graphical session; off to start it by hand |
+| `hyprland.enable` | Hyprland's `enable` | Write strata's gaps, borders, layout, colours and binds into home-manager's Hyprland config |
+
+## Look
+
+| Option | Default | |
+|---|---|---|
+| `palette` | Catppuccin Mocha | base16 palette (`base00`–`base0F`, hex without `#`). Every colour comes from it: the shell, lock screen, Hyprland borders and Alacritty |
+| `fonts.sans.family` / `.package` | `"Inter"` / `pkgs.inter` | UI font. A `package` of `null` installs nothing |
+| `fonts.mono.family` / `.package` | `"JetBrains Mono"` / `pkgs.jetbrains-mono` | Monospace font |
+
+With `programs.alacritty.enable`, strata sets Alacritty's colours and font as defaults. Your own `colors.*` and `font.*` settings win. strata does not turn Alacritty on itself.
+
+## Keys
+
+| Option | Default | |
+|---|---|---|
+| `keymap.enable` | `true` | Window, column, project and session keys. Feature keys stay when it is off |
+| `binds.<name>.key` | per bind | Hyprland key name (`C`, `Space`, `Return`, `XF86AudioMute`) |
+| `binds.<name>.mods` | `[ modifier ]` | Modifiers; empty for none |
+| `binds.<name>.enable` | `true` | `false` drops that bind |
+| `binds.<name>.flags` | `[ ]` | `release`, `ignoreMods`, `nonConsuming`, `autoConsuming`, `locked`, `repeating` |
+| `binds.<name>.lua` / `.hyprlang` | | The dispatcher, for a bind of your own |
+
+The bind names are in [usage.md](usage.md#keys).
+
+## Spaces
+
+| Option | Default | |
+|---|---|---|
+| `spaces.escape` | `true` | `Esc` closes a shown space (Lua config only) |
+| `spaces.comms.enable` / `.key` | `true` / `"C"` | The comms space |
+| `spaces.comms.classes` | `signal`, `vesktop`, `equibop`, `legcord`, `discord` | Window classes placed in comms |
+| `spaces.comms.apps` | `{ }` | `name = command` pairs started at login, each in its own unit |
+| `spaces.research.enable` / `.key` | `true` / `"R"` | The research space |
+| `spaces.research.package` | `programs.chromium`'s, else Chromium | The research browser |
+| `spaces.research.dataDir` | `$XDG_DATA_HOME/strata/research-chromium` | Its profile |
+| `spaces.research.extraArgs` | `[ "--restore-last-session" ]` | More Chromium arguments |
+| `spaces.research.autostart` | `true` | Start it at login |
+| `spaces.research.startOnToggle` | `true` | Start it when the key is pressed |
+
+## Terminals
+
+| Option | Default | |
+|---|---|---|
+| `terminal.package` | `pkgs.alacritty` | The terminal strata opens and restores. It is run as `<exe> --working-directory <dir> [-e <cmd>]` |
+| `terminal.restoreCommands` | `nvim`, `vim`, `hx`, `less`, `man`, `htop`, `btop`, `top` | Programs restarted when a project's terminals are restored |
+
+## Lock and idle
+
+| Option | Default | |
+|---|---|---|
+| `lock.enable` | `true` | strata's lock screen. Turn it off if another locker answers logind |
+| `lock.fingerprint.enable` | `false` | fprintd through PAM; the host must run fprintd |
+| `lock.gnomeKeyring.enable` | `false` | Unlock the login keyring with the typed password |
+| `lock.systemStatus.enable` | `true` | Battery and network in the lock screen's footer |
+| `lock.command` | (read-only) | Locks now. Pass it as Hyprland's `--locked-cmd` to start locked |
+| `idle.enable` | `true` | The hypridle chain. Turn it off to configure `services.hypridle` yourself |
+| `idle.lockAfter` | `180` | Seconds before locking, or `null` |
+| `idle.screenOffAfter` | `300` | Seconds before the screens turn off, or `null` |
+| `idle.suspendAfter` | `600` | Seconds before suspending, or `null` |
+| `idle.suspendCommand` | `"systemctl suspend"` | Also used by the palette's Suspend |
+
+## Agents
+
+Everything here defaults to on when `programs.claude-code.enable` is set.
+
+| Option | Default | |
+|---|---|---|
+| `agents.claudeCode.enable` | `programs.claude-code.enable` | Add strata's hooks to Claude Code's settings, next to yours |
+| `agents.claudeCode.events` | every event strata reads | Trim it for a Claude Code that warns about an unknown hook event |
+| `agents.claudeCode.hooks` | (read-only) | The generated hooks, for writing a settings file yourself |
+| `agents.host.enable` | `programs.claude-code.enable` | `strata-sidecar.service`, which runs [hosted agents](agents.md#hosted-agents) |
+| `agents.host.claude` | `programs.claude-code.package`'s `claude` | The `claude` the host runs and a hand-off resumes. `null` lets the Agent SDK find one on `PATH` |
+| `agents.design.enable` | `agents.host.enable` | The [design mode](agents.md#design-mode) viewer |
+
+Enabling `programs.claude-code` gives `~/.claude/settings.json` to home-manager. By default the file becomes a read-only link, so settings Claude Code writes itself (`/config`, `/model`) no longer stick. `programs.claude-code.mutableSettings = true` merges the declared settings into a writable file instead. Without the home-manager module, see [agents.md](agents.md#terminal-agents) for the hook snippet.
+
+## Packages
+
+`package` (daemon and CLI), `shellPackage`, `lock.package`, `sidecarPackage` and `quickshellPackage` default to the flake's own builds. Override them only to patch strata.
