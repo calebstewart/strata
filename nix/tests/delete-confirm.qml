@@ -46,6 +46,8 @@ Rectangle {
 
         function init() {
             confirm.close();
+            if (confirm.diffWait !== undefined)
+                confirm.diffWait = 10000;
             StrataState.calls = [];
         }
 
@@ -111,10 +113,33 @@ Rectangle {
 
         // No answer at all: after the timeout it is as if it failed.
         function test_timeout_enables_delete() {
-            open();
-            tryVerify(() => confirm.ready, 15000);
+            confirm.diffWait = 100;
+            const call = open();
+            tryVerify(() => confirm.ready, 2000);
             verify(confirm.error !== "");
             verify(deleteButton().enabled);
+            // The answer comes after all: what is lost is shown after all.
+            call.callback(null, { files: [], unmerged: 3, target: "main" });
+            compare(confirm.error, "");
+            compare(confirm.unmerged, 3);
+        }
+
+        // Tab while Delete is still looking stays on Cancel: Esc and Enter
+        // still cancel, and Delete does not take the keyboard when it wakes.
+        function test_tab_while_looking() {
+            const call = open();
+            keyClick(Qt.Key_Tab);
+            verify(confirm.open);
+            call.callback(null, { files: [], unmerged: 0 });
+            verify(!deleteButton().activeFocus);
+            keyClick(Qt.Key_Return);
+            verify(!confirm.open);
+            compare(StrataState.calls.filter(c => c.method === "agent.discard").length, 0);
+            StrataState.calls = [];
+            open();
+            keyClick(Qt.Key_Tab);
+            keyClick(Qt.Key_Escape);
+            verify(!confirm.open);
         }
 
         // An answer for an earlier opening is not this one's.

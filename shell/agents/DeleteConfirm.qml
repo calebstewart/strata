@@ -23,6 +23,8 @@ Item {
     // property as a new wrapper, so `agent !== a` held for every answer
     // and Delete never woke up (#178).
     property int request: 0
+    // How long agent.diff may take (ms) before Delete stops waiting for it.
+    property int diffWait: 10000
 
     readonly property bool open: agent !== null
     // What is lost is shown (or why it cannot be): Delete can be used.
@@ -63,13 +65,16 @@ Item {
         const r = ++request;
         diffTimeout.restart();
         StrataState.call("agent.diff", { id: a.id }, (err, result) => {
-            if (r !== request || !open || ready)
+            // Late, after the timeout: still taken, unless Delete was pressed.
+            if (r !== request || !open || deleting || diff !== null)
                 return;
             diffTimeout.stop();
-            if (err)
+            if (err) {
                 error = err.message;
-            else
+            } else {
+                error = "";
                 diff = result;
+            }
         });
     }
 
@@ -105,10 +110,10 @@ Item {
     Timer {
         id: diffTimeout
 
-        interval: 10000
+        interval: confirm.diffWait
         onTriggered: {
             if (confirm.open && !confirm.ready)
-                confirm.error = "no answer after " + interval / 1000 + " seconds";
+                confirm.error = "no answer after " + Math.round(interval / 1000) + " seconds";
         }
     }
 
@@ -229,8 +234,13 @@ Item {
                 confirm.close();
             else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
                 button.activated();
-            else if ([Qt.Key_Tab, Qt.Key_Backtab, Qt.Key_Left, Qt.Key_Right].indexOf(event.key) >= 0)
-                button.other.forceActiveFocus();
+            else if ([Qt.Key_Tab, Qt.Key_Backtab, Qt.Key_Left, Qt.Key_Right].indexOf(event.key) >= 0) {
+                // Not to a disabled Delete: it cannot take the keyboard, which
+                // would be left with neither button (and Delete would take it
+                // silently once it wakes up).
+                if (button.other.enabled)
+                    button.other.forceActiveFocus();
+            }
             else
                 return;
             event.accepted = true;
