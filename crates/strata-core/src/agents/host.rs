@@ -48,6 +48,7 @@ use serde_json::{json, Value};
 use strata_ipc::{codes, RpcError};
 
 use super::adapter::util::one_line;
+use super::brief;
 use super::claude_code::DETAIL_MAX;
 use super::commands::Command;
 use super::live::RunningTask;
@@ -672,19 +673,24 @@ impl AgentService {
         prompt: Option<String>,
         name: Option<String>,
     ) -> Result<Spawned, RpcError> {
-        self.spawn_with(cwd, prompt, name, Start::default()).await
+        self.spawn_with(cwd, prompt, name, None, Start::default())
+            .await
     }
 
     /// Starts a new hosted agent, with a first prompt if given, in a new
     /// worktree of the git repository `cwd` is in (see [`worktree`]).
     /// `name` names the worktree and its branch; without one, the prompt's
-    /// first words do. `start` is the model and permission mode its session
-    /// starts with ([`super::model`]).
+    /// first words do. `title` is its title from the start (cleaned as
+    /// `agent.rename` cleans one), so none is asked for; Claude Code gets it
+    /// after the first turn. `start` is the model and permission mode its
+    /// session starts with ([`super::model`]). The prompt is kept as its
+    /// brief ([`brief`]).
     pub async fn spawn_with(
         &self,
         cwd: String,
         prompt: Option<String>,
         name: Option<String>,
+        title: Option<String>,
         start: Start,
     ) -> Result<Spawned, RpcError> {
         if !cwd.starts_with('/') || !std::path::Path::new(&cwd).is_dir() {
@@ -698,6 +704,13 @@ impl AgentService {
         if let Some(name) = &name {
             worktree::check_name(name)?;
         }
+        let title = match title {
+            Some(raw) => Some(
+                super::title::clean(&raw)
+                    .ok_or_else(|| RpcError::invalid_params("the title is empty"))?,
+            ),
+            None => None,
+        };
         let conn = self.connection()?;
         if self.lock().agents.len() >= MAX_AGENTS {
             return Err(RpcError::invalid_params(format!(
@@ -753,6 +766,7 @@ impl AgentService {
         .await
         .map_err(|e| RpcError::internal(format!("agent.spawn failed: {e}")))??;
 
+        let project;
         let now = now_ms();
         let tree = Worktree {
             agent: id.clone(),
@@ -774,6 +788,7 @@ impl AgentService {
             agent.cwd = Some(tree.path.clone());
             agent.model = start.model.clone();
             agent.permission_mode = start.mode.clone();
+            agent.title = title.clone();
             let detail = prompt.as_deref().and_then(|p| one_line(p, DETAIL_MAX));
             if prompt.is_some() {
                 agent.apply(&Activity::Working { tool: None }, detail, false, now);
@@ -782,6 +797,12 @@ impl AgentService {
             self.save(&agent);
             inner.agents.insert(id.clone(), agent.clone());
             let info = self.info(&mut inner, &agent);
+            project = info.project_id;
+            if title.is_some() {
+                // Claude Code has no transcript to take it yet: it goes
+                // after the first turn (`title::after_host_message`).
+                inner.title_pending.insert(id.clone());
+            }
             let _ = self.transitions.send(Transition {
                 agent: info,
                 from: None,
@@ -820,6 +841,23 @@ impl AgentService {
         match started {
             Ok(_) => {
                 tracing::info!("spawned hosted agent {id} in {}", tree.path);
+                // A rename while it started is its title now. Saved under
+                // the lock, so a title set meanwhile (whose update of the
+                // brief found no row yet) cannot be overwritten.
+                let inner = self.lock();
+                let brief = brief::Brief {
+                    agent: id.clone(),
+                    project,
+                    branch: tree.branch.clone(),
+                    title: inner.agents.get(&id).and_then(|a| a.title.clone()),
+                    brief: prompt.as_deref().map(brief::clean).unwrap_or_default(),
+                    intake: None,
+                    created_at: now,
+                };
+                if let Err(err) = brief::save(&self.store.conn(), &brief) {
+                    tracing::warn!("cannot save {id}'s brief: {err}");
+                }
+                drop(inner);
                 Ok(Spawned {
                     agent: id,
                     session,

@@ -218,6 +218,10 @@ enum AgentCommand {
         /// The worktree and branch name; made from the prompt by default.
         #[arg(long)]
         name: Option<String>,
+        /// Its title, shown at once and given to Claude Code's session;
+        /// asked for after the first reply by default.
+        #[arg(long)]
+        title: Option<String>,
         /// The model it starts with (see `strata agent model`); Claude
         /// Code's default without it.
         #[arg(long)]
@@ -581,6 +585,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Agent(AgentCommand::Spawn {
             project,
             name,
+            title,
             model,
             mode,
             yes,
@@ -602,6 +607,9 @@ fn run(cli: Cli) -> Result<(), String> {
             let mut params = json!({ "cwd": cwd, "prompt": prompt.join(" ") });
             if let Some(name) = name {
                 params["name"] = json!(name);
+            }
+            if let Some(title) = title {
+                params["title"] = json!(title);
             }
             if let Some(model) = model {
                 params["model"] = json!(model);
@@ -1048,13 +1056,16 @@ mod tests {
             "notes",
             "--name",
             "x",
+            "--title",
+            "Fix: it",
             "fix",
             "it",
         ])
         .unwrap();
         assert!(matches!(
             cli.command,
-            Command::Agent(AgentCommand::Spawn { prompt, .. }) if prompt == ["fix", "it"]
+            Command::Agent(AgentCommand::Spawn { prompt, title, .. })
+                if prompt == ["fix", "it"] && title.as_deref() == Some("Fix: it")
         ));
         assert!(Cli::try_parse_from(["strata", "agent", "spawn"]).is_err());
     }

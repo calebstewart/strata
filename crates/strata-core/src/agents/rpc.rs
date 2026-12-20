@@ -1,7 +1,7 @@
 //! The `agent.*` methods: what hooks call (`agent.event`), what clients
 //! call (`agent.list`, `agent.forget`, `agent.spend`, `agent.window.open`,
 //! and `agent.spawn`, `agent.prompt`, `agent.interrupt`, `agent.stop`,
-//! `agent.rename`, `agent.model`, `agent.mode`, `agent.discard`, `agent.worktrees`, `agent.diffStat` and `agent.handOff` for hosted agents,
+//! `agent.rename`, `agent.brief`, `agent.model`, `agent.mode`, `agent.discard`, `agent.worktrees`, `agent.diffStat` and `agent.handOff` for hosted agents,
 //! `agent.diff`, `agent.merge`, `agent.rebase` and `agent.dismiss` for diff review,
 //! `agent.request.*` and `agent.rule.*` for what they ask, `agent.commands`
 //! for their slash commands), and what the
@@ -72,6 +72,9 @@ struct SpawnParams {
     /// The worktree's and branch's name; made from the prompt if absent.
     #[serde(default)]
     name: Option<String>,
+    /// Its title from the start; asked for after the first reply if absent.
+    #[serde(default)]
+    title: Option<String>,
     /// The model and permission mode it starts with (`agents::model`);
     /// Claude Code's settings without them.
     #[serde(default)]
@@ -113,6 +116,12 @@ struct PromptParams {
 struct RenameParams {
     id: String,
     title: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BriefParams {
+    agent: String,
 }
 
 #[derive(Deserialize)]
@@ -231,7 +240,7 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
         let s = s.clone();
         async move {
             let start = Start::new(p.model.as_deref(), p.permission_mode.as_deref(), p.confirm)?;
-            s.spawn_with(p.cwd, p.prompt, p.name, start).await
+            s.spawn_with(p.cwd, p.prompt, p.name, p.title, start).await
         }
     });
     let s = service.clone();
@@ -263,6 +272,11 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     registry.register("agent.rename", move |p: RenameParams| {
         let s = s.clone();
         async move { s.rename(&p.id, &p.title).await }
+    });
+    let s = service.clone();
+    registry.register("agent.brief", move |p: BriefParams| {
+        let s = s.clone();
+        async move { s.brief(&p.agent) }
     });
     let s = service.clone();
     registry.register("agent.discard", move |p: IdParams| {

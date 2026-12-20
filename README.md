@@ -150,7 +150,7 @@ strata agent requests              # what hosted agents wait on
 strata agent answer 12 allow       # or always, deny [--reason ...]; --text for a question
 strata agent rules                 # "always allow" rules; strata agent rules revoke <id>
 strata agent show <id>             # open an agent's session in its project's agent window
-strata agent spawn [--project <name>] [--name <name>] [--model <name>] [--mode <mode>] <prompt>  # start a hosted agent in a new worktree and open its session
+strata agent spawn [--project <name>] [--name <name>] [--title <title>] [--model <name>] [--mode <mode>] <prompt>  # start a hosted agent in a new worktree and open its session
 strata agent hand-off <id>         # stop a hosted agent and open its session in a terminal (claude --resume)
 strata agent spend [--since YYYY-MM-DD]  # estimated spend this week, by project and agent
 ```

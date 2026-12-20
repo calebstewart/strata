@@ -722,6 +722,134 @@ async fn a_hosted_agent_is_titled_after_its_first_reply_and_renamed() {
 }
 
 #[tokio::test]
+async fn a_spawn_keeps_its_brief_and_can_be_given_its_title() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (host, _, _) = attach(&service, vec![]);
+
+    // A title that cleans to nothing is refused before anything starts.
+    let err = registry
+        .call(
+            "agent.spawn",
+            json!({"cwd": dirs[0], "prompt": "hi", "title": " \n\u{200b}"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    assert!(host.calls().is_empty());
+    assert!(service.worktrees().is_empty());
+
+    // With a title: it is the agent's from the start, cleaned as a
+    // rename's, and kept with the brief (the prompt, cleaned, line breaks
+    // and all).
+    let spawned = registry
+        .call(
+            "agent.spawn",
+            json!({
+                "cwd": dirs[0],
+                "name": "drawer",
+                "title": "  Drawer:\n group \u{202e}by project ",
+                "prompt": "Group the drawer by project.\r\n\n- keep the order\u{1b}[31m\u{200b}",
+            }),
+        )
+        .await
+        .unwrap();
+    let id = spawned["agent"].as_str().unwrap().to_owned();
+    let session = spawned["session"].as_str().unwrap().to_owned();
+    assert_eq!(f.agents()[0]["title"], "Drawer: group by project");
+    assert_eq!(f.agents()[0]["name"], "drawer");
+    // The prompt goes to the session as it was written.
+    assert_eq!(
+        host.calls()[0].1["prompt"],
+        "Group the drawer by project.\r\n\n- keep the order\u{1b}[31m\u{200b}"
+    );
+    let brief = registry
+        .call("agent.brief", json!({"agent": id}))
+        .await
+        .unwrap();
+    assert!(brief["createdAt"].as_i64().unwrap() > 0);
+    assert_eq!(
+        brief,
+        json!({
+            "agent": id,
+            "project": 1,
+            "branch": "drawer",
+            "title": "Drawer: group by project",
+            "brief": "Group the drawer by project.\n\n- keep the order",
+            "intake": null,
+            "createdAt": brief["createdAt"],
+        })
+    );
+
+    // Its first turn asks for no title: Claude Code gets this one, which it
+    // could not take before it had a transcript.
+    host.results
+        .lock()
+        .unwrap()
+        .insert("agent.host.rename".into(), json!({"renamed": "session"}));
+    let turn = sdk_turn();
+    for message in &turn {
+        service.host_message(&session, message, 10).unwrap();
+        service.after_host_message(&session, message);
+    }
+    settle().await;
+    assert_eq!(
+        host.calls(),
+        [(
+            "agent.host.rename".to_owned(),
+            json!({
+                "session": session,
+                "cwd": format!("{}-wt/drawer", dirs[0]),
+                "title": "Drawer: group by project",
+            })
+        )]
+    );
+    // Once is enough.
+    service.after_host_message(&session, turn.last().unwrap());
+    settle().await;
+    assert!(host.calls().is_empty());
+
+    // The brief follows a rename, and outlives the agent.
+    service.rename(&id, "Drawer by project").await.unwrap();
+    service.forget_agent(&id).await.unwrap();
+    assert!(service.list().is_empty());
+    let brief = service.brief(&id).unwrap();
+    assert_eq!(brief.title.as_deref(), Some("Drawer by project"));
+    assert_eq!(
+        brief.brief,
+        "Group the drawer by project.\n\n- keep the order"
+    );
+
+    // Without a title or prompt: an empty brief, and a title asked for as
+    // before. Discarding the agent keeps its brief too.
+    let bare = service.spawn(dirs[0].clone(), None, None).await.unwrap();
+    assert_eq!(f.agents()[0]["title"], "agent");
+    let brief = service.brief(&bare.agent).unwrap();
+    assert_eq!(
+        (brief.title, brief.brief.as_str(), brief.branch.as_str()),
+        (None, "", "agent")
+    );
+    service.discard(&bare.agent).await.unwrap();
+    assert_eq!(service.brief(&bare.agent).unwrap().project, Some(1));
+
+    // Briefs are kept across a restart, and go with their project.
+    let again = f.service();
+    assert_eq!(again.brief(&id).unwrap().branch, "drawer");
+    again
+        .store
+        .conn()
+        .execute("DELETE FROM projects WHERE id = 1", [])
+        .unwrap();
+    for agent in [&id, &bare.agent] {
+        let err = again.brief(agent).unwrap_err();
+        assert_eq!(err.code, codes::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
 async fn hosted_methods_refuse_terminal_agents_and_failed_spawns_leave_nothing() {
     let f = Fixture::new();
     let service = f.service();
@@ -748,8 +876,14 @@ async fn hosted_methods_refuse_terminal_agents_and_failed_spawns_leave_nothing()
         .unwrap_err();
     assert_eq!(err.message, "claude: not found");
     assert_eq!(service.list().len(), 1, "only the terminal agent");
-    // Its worktree and branch went with it.
+    // Its worktree and branch went with it, and it left no brief.
     assert!(service.worktrees().is_empty());
+    let briefs: i64 = service
+        .store
+        .conn()
+        .query_row("SELECT count(*) FROM session_briefs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(briefs, 0);
     assert!(!Path::new(&format!("{repo}-wt")).exists());
     assert_eq!(run_git(Path::new(&repo), &["branch", "--list", "hi"]), "");
 }
