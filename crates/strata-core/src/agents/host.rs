@@ -52,7 +52,7 @@ use super::brief;
 use super::claude_code::DETAIL_MAX;
 use super::commands::Command;
 use super::link;
-use super::live::RunningTask;
+use super::live::{HostQueued, RunningTask};
 use super::machine::{Activity, Agent, AgentState};
 use super::model::Start;
 use super::requests::{Delivery, HostRequest};
@@ -161,6 +161,10 @@ pub struct HostedSession {
     /// which cannot say: what strata-core knows of them is kept.
     #[serde(default)]
     pub tasks: Option<Vec<RunningTask>>,
+    /// The prompts it has not finished with ([`super::live`]). `None` from
+    /// a host older than the field: what strata-core knows is kept.
+    #[serde(default)]
+    pub queued: Option<Vec<HostQueued>>,
 }
 
 /// What `agent.spawn` returns.
@@ -494,6 +498,13 @@ impl AgentService {
                     .entry(id.clone())
                     .or_default()
                     .sync_running(tasks, now);
+            }
+            if let Some(queued) = report.and_then(|s| s.queued.as_ref()) {
+                inner
+                    .live
+                    .entry(id.clone())
+                    .or_default()
+                    .sync_queued(queued, now);
             }
             // What it waits on now: matched up with what strata has stored.
             if let Some(s) = report {
@@ -1021,6 +1032,9 @@ impl AgentService {
         if let Some(append) = intake.as_ref().and_then(|l| l.append.as_deref()) {
             prompt = format!("{}\n\n{append}", prompt.trim_end());
         }
+        // Claude Code reports what becomes of the prompt under this id
+        // (`command_lifecycle`) and keeps it in the transcript.
+        let uuid = new_session_id()?;
         let _claim;
         let (session, cwd, loaded, start) = {
             let mut inner = self.lock();
@@ -1058,6 +1072,18 @@ impl AgentService {
             };
             let detail = one_line(&text, DETAIL_MAX)
                 .or_else(|| Some(format!("Design notes ({})", sent.len())));
+            // Queued before the host has it: Claude Code can report it
+            // taken before the call returns.
+            let shown = if text.trim().is_empty() {
+                format!("Design notes ({})", sent.len())
+            } else {
+                text.clone()
+            };
+            inner
+                .live
+                .entry(id.to_owned())
+                .or_default()
+                .queue(&uuid, &shown, &text, now_ms());
             self.apply_locked(
                 &mut inner,
                 id,
@@ -1070,7 +1096,10 @@ impl AgentService {
         };
 
         // A start resumes it with its model and mode.
-        let mut resume = json!({"session": session, "cwd": cwd, "prompt": prompt, "resume": true});
+        // `text` is what the host keeps of it, to give back: the user's
+        // own, without the notes or snapshot added to it.
+        let mut resume = json!({"session": session, "cwd": cwd, "prompt": prompt,
+            "resume": true, "uuid": uuid, "text": text});
         start.add_to(&mut resume);
         if let Some(launch) = &intake {
             launch.add_to(&mut resume);
@@ -1079,7 +1108,7 @@ impl AgentService {
             match Self::call_host(
                 &conn,
                 "agent.host.prompt",
-                json!({"session": session, "prompt": prompt}),
+                json!({"session": session, "prompt": prompt, "uuid": uuid, "text": text}),
             )
             .await
             {
@@ -1099,6 +1128,9 @@ impl AgentService {
                 if let Some(agent) = inner.agents.get_mut(id) {
                     agent.loaded = true;
                 }
+                if let Some(live) = inner.live.get_mut(id) {
+                    live.sent(&uuid);
+                }
                 drop(inner);
                 if !sent.is_empty() {
                     self.mark_notes_sent(id, &sent, now_ms());
@@ -1110,11 +1142,72 @@ impl AgentService {
                 Ok(())
             }
             Err(err) => {
+                if let Some(live) = inner.live.get_mut(id) {
+                    live.unqueue(&uuid);
+                }
                 let detail = one_line(&err.message, DETAIL_MAX);
                 self.apply_locked(&mut inner, id, &Activity::Failed, detail, false, now_ms());
                 Err(err)
             }
         }
+    }
+
+    /// Takes back the prompts the agent's session ended without taking
+    /// (`agent.prompt.unsent`): `{"prompts": [{"uuid", "text", "truncated"}]}`,
+    /// oldest first, each the whole text the user wrote (`truncated` when
+    /// only its start was kept). They are no longer kept: whoever asks
+    /// puts them back in a reply box.
+    pub fn take_unsent(&self, id: &str) -> Result<Value, RpcError> {
+        let mut inner = self.lock();
+        Self::hosted(&mut inner, id)?;
+        let unsent = inner
+            .live
+            .get_mut(id)
+            .map(super::live::Live::take_unsent)
+            .unwrap_or_default();
+        if !unsent.is_empty() {
+            self.publish(&mut inner);
+        }
+        let prompts: Vec<Value> = unsent
+            .iter()
+            .map(|q| json!({"uuid": q.uuid, "text": q.whole, "truncated": q.whole_truncated}))
+            .collect();
+        Ok(json!({ "prompts": prompts }))
+    }
+
+    /// Withdraws a prompt the agent has queued and not taken yet
+    /// (`agent.prompt.cancel`). Returns whether it was withdrawn: false
+    /// when the session had already taken it, or does not know it.
+    pub async fn cancel_prompt(&self, id: &str, uuid: &str) -> Result<bool, RpcError> {
+        let conn = self.connection()?;
+        let (session, loaded) = {
+            let mut inner = self.lock();
+            let agent = Self::hosted(&mut inner, id)?;
+            (agent.session.clone(), agent.loaded)
+        };
+        if !loaded {
+            return Err(RpcError::invalid_params(format!(
+                "{id}'s session is not running: nothing waits in it"
+            )));
+        }
+        let reply = Self::call_host(
+            &conn,
+            "agent.host.cancel",
+            json!({"session": session, "uuid": uuid}),
+        )
+        .await?;
+        let cancelled = reply.get("cancelled").and_then(Value::as_bool) == Some(true);
+        if cancelled {
+            let mut inner = self.lock();
+            if inner
+                .live
+                .get_mut(id)
+                .is_some_and(|live| live.unqueue(uuid))
+            {
+                self.publish(&mut inner);
+            }
+        }
+        Ok(cancelled)
     }
 
     /// Stops a hosted agent's turn. The session stays open for the next
@@ -1225,6 +1318,14 @@ impl AgentService {
             if inner.prompting.contains_key(id) {
                 return Err(RpcError::invalid_params(format!(
                     "a prompt is on its way to {id}; hand it off once it is sent"
+                )));
+            }
+            // Claude Code keeps no queued reply across the stop below: it
+            // would be lost, and a terminal tab has no reply box to put it
+            // back in.
+            if inner.live.get(id).is_some_and(super::live::Live::waiting) {
+                return Err(RpcError::invalid_params(format!(
+                    "{id} has replies waiting for it; cancel them, or hand it off once it has taken them"
                 )));
             }
             if inner.reviewing.contains(id) {

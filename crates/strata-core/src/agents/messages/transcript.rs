@@ -9,6 +9,14 @@
 //! The fixtures under `agents/fixtures/claude-code/transcript/` are
 //! synthetic.
 //!
+//! Also read: `attachment` entries of `attachment.type` `queued_command`:
+//! a prompt sent while a turn ran, which the turn took in (Claude Code
+//! writes no `user` entry for it). Its `prompt` is the text, `source_uuid`
+//! the uuid it was sent with, and `commandMode` `task-notification` marks a
+//! background task's notification. A prompt's `uuid`
+//! (`Body::Prompt::uuid`) is that `source_uuid`, or a user entry's own
+//! `uuid`, which is the one it was sent with.
+//!
 //! Also read: `origin.kind` of a user entry (a background task's
 //! `<task-notification>` is told by it, not by its text), and `system`
 //! entries of `subtype` `local_command` (a slash command's output, as
@@ -142,6 +150,7 @@ fn prompt(text: &str) -> Option<Body> {
             text,
             truncated,
             design_notes: None,
+            uuid: None,
         });
     }
     if t.starts_with("<local-command-")
@@ -158,6 +167,7 @@ fn prompt(text: &str) -> Option<Body> {
             text,
             truncated,
             design_notes: None,
+            uuid: None,
         });
     }
     // Design notes strata added (`agents/design.rs`), split off to show as
@@ -171,6 +181,7 @@ fn prompt(text: &str) -> Option<Body> {
         text,
         truncated,
         design_notes,
+        uuid: None,
     })
 }
 
@@ -270,18 +281,29 @@ fn result_text(content: Option<&Value>) -> String {
     }
 }
 
-/// The main thread's `user` or `assistant` entry in `line`, or `None`.
+/// The main thread's `user` or `assistant` entry in `line` (or a local
+/// command's output, or a queued prompt the turn took in), or `None`.
 fn entry(line: &str) -> Option<Value> {
     // Most lines are bookkeeping; skip them before parsing.
     if !line.contains("\"user\"")
         && !line.contains("\"assistant\"")
         && !line.contains("local_command")
+        && !line.contains("\"queued_command\"")
     {
         return None;
     }
     let entry: Value = serde_json::from_str(line).ok()?;
     let kind = entry.get("type")?.as_str()?;
-    if !matches!(kind, "user" | "assistant" | "system") {
+    if !matches!(kind, "user" | "assistant" | "system" | "attachment") {
+        return None;
+    }
+    if kind == "attachment"
+        && entry
+            .get("attachment")
+            .and_then(|a| a.get("type"))
+            .and_then(Value::as_str)
+            != Some("queued_command")
+    {
         return None;
     }
     // A system entry matters only as a local command's output.
@@ -342,13 +364,26 @@ fn parse(line: &str, fallback_id: &str, now: i64, calls: &mut Calls) -> Vec<Item
         .and_then(Value::as_str)
         .filter(|k| !matches!(*k, "" | "user" | "human"));
     let mut out = Vec::new();
-    let mut push = |i: usize, body: Body| {
+    let mut push = |i: usize, mut body: Body| {
+        if let Body::Prompt { uuid: sent, .. } = &mut body {
+            *sent = Some(clean_id(Some(uuid)));
+        }
         out.push(Item {
             id: format!("{uuid}:{i}"),
             at,
             body,
         })
     };
+    if kind == Some("attachment") {
+        if let Some(body) = queued_command(&entry) {
+            out.push(Item {
+                id: format!("{uuid}:0"),
+                at,
+                body,
+            });
+        }
+        return out;
+    }
     match content {
         Some(Value::String(text)) if kind == Some("system") => {
             if let Some(body) = command_output(text) {
@@ -418,6 +453,43 @@ fn parse(line: &str, fallback_id: &str, now: i64, calls: &mut Calls) -> Vec<Item
         _ => {}
     }
     out
+}
+
+/// A queued prompt a turn took in (a `queued_command` attachment): a
+/// prompt with the uuid it was sent with, or a notice when Claude Code or
+/// another agent sent it.
+fn queued_command(entry: &Value) -> Option<Body> {
+    let attachment = entry.get("attachment")?;
+    let text = match attachment.get("prompt") {
+        Some(Value::String(text)) => text.clone(),
+        content @ Some(Value::Array(_)) => result_text(content),
+        _ => return None,
+    };
+    let field = |f: &str| attachment.get(f).and_then(Value::as_str);
+    let origin = attachment
+        .get("origin")
+        .or_else(|| entry.get("origin"))
+        .and_then(|o| o.get("kind"))
+        .and_then(Value::as_str)
+        .filter(|k| !matches!(*k, "" | "user" | "human"));
+    let origin = match field("commandMode") {
+        Some("task-notification") => Some("task-notification"),
+        Some("prompt") | None => origin,
+        // A mode not known here (bash, ...): not shown, as before.
+        Some(_) => return None,
+    };
+    match origin {
+        Some(o) => notice(o, &text),
+        None => {
+            let mut body = prompt(&text)?;
+            if let Body::Prompt { uuid, .. } = &mut body {
+                *uuid = field("source_uuid")
+                    .filter(|u| !u.is_empty() && u.len() <= 128)
+                    .map(|u| clean_id(Some(u)));
+            }
+            Some(body)
+        }
+    }
 }
 
 fn clean_id(id: Option<&str>) -> String {

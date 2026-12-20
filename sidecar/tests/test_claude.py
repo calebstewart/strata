@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import unittest
 import warnings
+from types import SimpleNamespace
 from typing import Any
 
 from claude_agent_sdk import (
@@ -245,6 +246,7 @@ class SuggestionsTest(unittest.IsolatedAsyncioTestCase):
         stream = [
             {"type": "system", "subtype": "init", "session_id": "s1", "data": {}},
             {"type": "prompt_suggestion", "suggestion": "run the tests", "uuid": "u", "session_id": "s1"},
+            {"type": "command_lifecycle", "command_uuid": "c1", "state": "queued", "uuid": "u2"},
             {"type": "something_new", "x": 1},
         ]
 
@@ -256,5 +258,26 @@ class SuggestionsTest(unittest.IsolatedAsyncioTestCase):
         client = SuggestingClient()
         client._query = Query()  # type: ignore[assignment]
         seen = [to_wire(m) async for m in client.receive_messages()]
-        self.assertEqual([m["type"] for m in seen], ["system", "prompt_suggestion"])
+        self.assertEqual([m["type"] for m in seen], ["system", "prompt_suggestion", "command_lifecycle"])
         self.assertEqual(seen[1]["suggestion"], "run the tests")
+        self.assertEqual((seen[2]["command_uuid"], seen[2]["state"]), ("c1", "queued"))
+
+    async def test_a_queued_prompt_is_cancelled_through_the_control_channel(self) -> None:
+        from strata_sidecar.claude import cancel_queued
+
+        sent: list = []
+
+        def client(answer):
+            async def send(request, timeout):
+                sent.append(request)
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+
+            return SimpleNamespace(_query=SimpleNamespace(_send_control_request=send))
+
+        self.assertTrue(await cancel_queued(client({"cancelled": True, "message_uuid": "u1"}), "u1"))
+        self.assertEqual(sent, [{"subtype": "cancel_async_message", "message_uuid": "u1"}])
+        self.assertFalse(await cancel_queued(client({"cancelled": False}), "u1"))
+        self.assertFalse(await cancel_queued(client(RuntimeError("unknown subtype")), "u1"))
+        self.assertFalse(await cancel_queued(SimpleNamespace(), "u1"))

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from strata_sidecar import store_path
 from strata_sidecar.core import INVALID_PARAMS, METHOD_NOT_FOUND, NOT_FOUND, RpcError
-from strata_sidecar.host import Host, track_task
+from strata_sidecar.host import MAX_QUEUED, Host, track_queued, track_task
 from strata_sidecar.main import run
 
 from .fakes import FakeBackend, FakeCore
@@ -130,8 +130,8 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             sorted(params["sessions"], key=lambda s: s["session"]),
             [
-                {"session": "s1", "busy": False, "lastResult": RESULT, "requests": [], "commands": [], "tasks": []},
-                {"session": "s2", "busy": False, "lastResult": RESULT, "requests": [], "commands": [], "tasks": []},
+                {"session": "s1", "busy": False, "lastResult": RESULT, "requests": [], "commands": [], "tasks": [], "queued": []},
+                {"session": "s2", "busy": False, "lastResult": RESULT, "requests": [], "commands": [], "tasks": [], "queued": []},
             ],
         )
         # The sessions kept running throughout.
@@ -231,6 +231,90 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(method, "agent.host.attach")
         self.assertNotIn("build", params)
         self.assertNotIn("tasks", params["sessions"][0])
+        self.assertNotIn("queued", params["sessions"][0])
+
+    async def test_a_prompt_with_a_uuid_is_queued_until_claude_code_is_done_with_it(self) -> None:
+        await self.spawn(uuid="u1")
+        (session,) = self.backend.sessions
+        reply = await self.core.call(
+            "agent.host.prompt",
+            {"session": "s1", "prompt": "and this\n\n<design-notes/>", "uuid": "u2", "text": "and this"},
+        )
+        self.assertEqual(reply["result"], {})
+        # Sent whole; kept as the user wrote it.
+        self.assertEqual(session.prompts[-1], "and this\n\n<design-notes/>")
+        self.assertEqual(session.uuids, ["u1", "u2"])
+        queued = self.host.sessions["s1"].queued
+        self.assertEqual(list(queued), ["u1", "u2"])
+        self.assertEqual((queued["u2"]["prompt"], queued["u2"]["taken"]), ("and this", False))
+
+        def lifecycle(uuid: str, state: str) -> dict:
+            return {"type": "command_lifecycle", "command_uuid": uuid, "state": state}
+
+        for m in (lifecycle("u1", "started"), lifecycle("u1", "completed"), lifecycle("u2", "queued")):
+            session.say(m)
+            # Forwarded as any message is.
+            self.assertEqual(await self.core.next(), ("agent.host.message", {"session": "s1", "message": m}))
+        self.assertEqual(list(queued), ["u2"])
+
+        # Reported when strata-core attaches again.
+        await self.core.stop()
+        await self.core.start()
+        method, params = await self.core.next()
+        self.assertEqual(method, "agent.host.attach")
+        (reported,) = params["sessions"][0]["queued"]
+        self.assertEqual(
+            {k: v for k, v in reported.items() if k != "sentAt"},
+            {"uuid": "u2", "prompt": "and this", "taken": False, "truncated": False},
+        )
+
+        # Withdrawn: gone at once. Claude Code had taken it: kept.
+        reply = await self.core.call("agent.host.cancel", {"session": "s1", "uuid": "u2"})
+        self.assertEqual(reply["result"], {"cancelled": True})
+        self.assertEqual((session.cancelled, dict(queued)), (["u2"], {}))
+        session.cancels = False
+        await self.core.call("agent.host.prompt", {"session": "s1", "prompt": "late", "uuid": "u3"})
+        reply = await self.core.call("agent.host.cancel", {"session": "s1", "uuid": "u3"})
+        self.assertEqual(reply["result"], {"cancelled": False})
+        self.assertEqual(list(queued), ["u3"])
+        # A session that is not open has nothing to cancel.
+        reply = await self.core.call("agent.host.cancel", {"session": "nope", "uuid": "u3"})
+        self.assertEqual(reply["error"]["code"], NOT_FOUND)
+
+    async def test_a_prompt_that_cannot_be_sent_is_not_queued(self) -> None:
+        await self.spawn(prompt=None)
+        (session,) = self.backend.sessions
+        session.closed = True
+        reply = await self.core.call("agent.host.prompt", {"session": "s1", "prompt": "x", "uuid": "u1"})
+        self.assertIn("error", reply)
+        self.assertEqual(self.host.sessions["s1"].queued, {})
+
+    def test_lifecycle_messages_are_followed_until_the_prompt_is_done(self) -> None:
+        queued: dict = {}
+        from strata_sidecar.host import queue_prompt
+
+        for i in range(MAX_QUEUED + 2):
+            queue_prompt(queued, f"u{i}", "x" * 5000, 1)
+        self.assertEqual(len(queued), MAX_QUEUED)
+        self.assertNotIn("u0", queued)
+        self.assertEqual(len(queued["u5"]["prompt"]), 4096)
+        self.assertTrue(queued["u5"]["truncated"])
+
+        def say(uuid: str, state: str) -> None:
+            track_queued(queued, {"type": "command_lifecycle", "command_uuid": uuid, "state": state})
+
+        say("u5", "started")
+        self.assertTrue(queued["u5"]["taken"])
+        # An interrupt put it back.
+        say("u5", "queued")
+        self.assertFalse(queued["u5"]["taken"])
+        say("u5", "completed")
+        say("u6", "cancelled")
+        say("unknown", "completed")
+        track_queued(queued, {"type": "system", "subtype": "init", "command_uuid": "u7", "state": "completed"})
+        self.assertEqual(len(queued), MAX_QUEUED - 2)
+        self.assertNotIn("u5", queued)
+        self.assertIn("u7", queued)
 
     async def test_the_tasks_still_running_are_reported_when_it_attaches(self) -> None:
         await self.spawn()

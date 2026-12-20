@@ -7,8 +7,8 @@ use it), or an API key in the environment. strata adds none of its own.
 Each session is one `ClaudeSDKClient`, and so one Claude Code process. The
 SDK wants a client connected and disconnected from the same task, so each
 session has an owner task that does both and runs the commands (prompt,
-interrupt, rename, model, mode, close) it is sent; another task reads the
-messages.
+cancel, interrupt, rename, model, mode, close) it is sent; another task reads
+the messages.
 
 A session starts with the model and permission mode strata-core gives it,
 or Claude Code's own (from the user's settings) without them, and switches
@@ -163,13 +163,56 @@ async def rename_running(client: Any, session: str, title: str) -> bool:
         log.info("Claude Code did not take the rename of %s: %s", session, err)
         return False
     return True
-class SuggestingClient(ClaudeSDKClient):
-    """A client that also yields `prompt_suggestion` messages.
 
-    Claude Code sends one after a turn when started with `--prompt-suggestions`
-    (`{"type": "prompt_suggestion", "suggestion": "..."}`). The SDK this was
-    written against (0.2.180) has no type for it and drops it as unknown, so
-    it is taken from the raw stream. A newer SDK that parses it is used as is.
+
+async def cancel_queued(client: Any, uuid: str) -> bool:
+    """Withdraws a prompt sent with `uuid` that the session has not taken
+    yet: Claude Code's `cancel_async_message` control request, through the
+    SDK's internal control channel as `rename_running` sends its own. True
+    when it was withdrawn and will not run; False when it was already taken
+    (or Claude Code does not know the request)."""
+    control = getattr(client, "_query", None)
+    send = getattr(control, "_send_control_request", None)
+    if send is None:
+        return False
+    request = {"subtype": "cancel_async_message", "message_uuid": uuid}
+    try:
+        response = await send(request, timeout=RENAME_TIMEOUT)
+    except Exception as err:
+        log.info("Claude Code did not take the cancel of %s: %s", uuid, err)
+        return False
+    return isinstance(response, dict) and response.get("cancelled") is True
+
+
+async def user_message(prompt: str, uuid: str) -> AsyncIterator[dict[str, Any]]:
+    """A prompt as the one user message `client.query` streams, with the
+    uuid strata-core gave it: Claude Code keeps it as the transcript entry's
+    `uuid` (or a mid-turn `queued_command`'s `source_uuid`) and reports the
+    prompt's progress under it (`command_lifecycle`)."""
+    yield {
+        "type": "user",
+        "uuid": uuid,
+        "message": {"role": "user", "content": prompt},
+        "parent_tool_use_id": None,
+    }
+
+
+# Raw messages the SDK this was written against (0.2.180) drops as unknown,
+# taken from the stream as they are (`SuggestingClient`).
+RAW_TYPES = frozenset({"prompt_suggestion", "command_lifecycle"})
+
+
+class SuggestingClient(ClaudeSDKClient):
+    """A client that also yields `prompt_suggestion` and
+    `command_lifecycle` messages.
+
+    Claude Code sends a `prompt_suggestion` after a turn when started with
+    `--prompt-suggestions` (`{"type": "prompt_suggestion", "suggestion":
+    "..."}`), and a `command_lifecycle` as a prompt sent with a uuid is
+    queued, started, completed or cancelled (`{"type": "command_lifecycle",
+    "command_uuid", "state"}`). The SDK this was written against (0.2.180)
+    has no types for them and drops them as unknown, so they are taken from
+    the raw stream. A newer SDK that parses them is used as is.
     """
 
     async def receive_messages(self) -> AsyncIterator[Any]:
@@ -184,7 +227,7 @@ class SuggestingClient(ClaudeSDKClient):
             message = parse_message(data)
             if message is not None:
                 yield message
-            elif isinstance(data, dict) and data.get("type") == "prompt_suggestion":
+            elif isinstance(data, dict) and data.get("type") in RAW_TYPES:
                 yield data
 
 
@@ -365,8 +408,11 @@ class ClaudeSession:
         self._owner = asyncio.create_task(self._run())
         await self._ready
 
-    async def send(self, prompt: str) -> None:
-        await self._command("send", prompt)
+    async def send(self, prompt: str, uuid: str | None = None) -> None:
+        await self._command("send", (prompt, uuid))
+
+    async def cancel(self, uuid: str) -> bool:
+        return bool(await self._command("cancel", uuid))
 
     async def interrupt(self) -> None:
         await self._command("interrupt")
@@ -433,7 +479,10 @@ class ClaudeSession:
                 try:
                     result: Any = None
                     if name == "send":
-                        await client.query(arg)
+                        prompt, uuid = arg
+                        await client.query(prompt if uuid is None else user_message(prompt, uuid))
+                    elif name == "cancel":
+                        result = await cancel_queued(client, arg)
                     elif name == "interrupt":
                         await client.interrupt()
                     elif name == "rename":

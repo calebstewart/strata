@@ -104,12 +104,15 @@ pub struct Item {
 pub enum Body {
     /// What the user (or strata, for them) asked. `designNotes`: the
     /// design notes it carried, read back from its `<design-notes>` block
-    /// (no longer in `text`), when it had one.
+    /// (no longer in `text`), when it had one. `uuid` is the one it was
+    /// sent with, where the transcript has it: the `uuid` of a queued
+    /// prompt (`AgentInfo.live.queued`) once the session has taken it.
     Prompt {
         text: String,
         truncated: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         design_notes: Option<SentNotes>,
+        uuid: Option<String>,
     },
     /// The agent's text, and the same as markdown made safe to draw
     /// ([`markdown`]).

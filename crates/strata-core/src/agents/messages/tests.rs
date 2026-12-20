@@ -43,7 +43,7 @@ fn a_transcript_reads_as_a_conversation() {
     );
     assert_eq!(
         items[0],
-        json!({"id": "p1:0", "at": 1_797_238_801_000i64, "kind": "prompt", "text": "Run the tests and fix what fails.", "truncated": false})
+        json!({"id": "p1:0", "at": 1_797_238_801_000i64, "kind": "prompt", "text": "Run the tests and fix what fails.", "truncated": false, "uuid": "p1"})
     );
     assert_eq!(
         items[2],
@@ -258,6 +258,56 @@ fn a_finished_task_is_a_system_line_not_your_prompt() {
         "message": {"role": "user", "content": "hi"}}),
     );
     assert_eq!(human[0]["kind"], "prompt");
+}
+
+#[test]
+fn a_prompt_taken_mid_turn_is_a_prompt_with_the_uuid_it_was_sent_with() {
+    // As Claude Code 2.1 writes one: no `user` entry, an attachment.
+    let taken = item(
+        json!({"parentUuid": "r1", "isSidechain": false, "type": "attachment",
+        "uuid": "at1", "timestamp": "2026-12-20T17:45:13.747Z",
+        "attachment": {"type": "queued_command", "prompt": "Say the word BANANA.",
+            "source_uuid": "bbbbbbbb-0000-4000-8000-00000000000b", "delivery_id": "d1",
+            "commandMode": "prompt", "rowSource": "local"},
+        "rendered": [{"content": "<system-reminder>\nThe user sent a new message while you were working:\nSay the word BANANA.\n</system-reminder>"}],
+        "renderedRole": "system"}),
+    );
+    assert_eq!(
+        taken,
+        [
+            json!({"id": "at1:0", "at": 1_797_788_713_747i64, "kind": "prompt", "text": "Say the word BANANA.",
+            "truncated": false, "uuid": "bbbbbbbb-0000-4000-8000-00000000000b"})
+        ]
+    );
+    // One taken as a turn of its own is a user entry under that uuid.
+    let next = item(
+        json!({"type": "user", "uuid": "aaaaaaaa-0000-4000-8000-00000000000a",
+        "message": {"role": "user", "content": "Say the word APPLE."}}),
+    );
+    assert_eq!(next[0]["uuid"], "aaaaaaaa-0000-4000-8000-00000000000a");
+
+    // A background task's notification taken mid-turn is its notice.
+    let task = item(json!({"type": "attachment", "uuid": "at2",
+        "attachment": {"type": "queued_command", "commandMode": "task-notification",
+            "prompt": "<task-notification><task-id>t</task-id><status>completed</status><summary>Agent \"x\" finished</summary></task-notification>"}}));
+    assert_eq!(
+        (task[0]["kind"].as_str(), task[0]["status"].as_str()),
+        (Some("notice"), Some("done"))
+    );
+    // Another agent's message is labelled; other attachments, other modes
+    // and a helper's thread are not shown.
+    let peer = item(json!({"type": "attachment", "uuid": "at3",
+        "attachment": {"type": "queued_command", "commandMode": "prompt", "prompt": "a report",
+            "origin": {"kind": "peer", "from": "a1"}}}));
+    assert_eq!(peer[0]["text"], "Message from peer");
+    for entry in [
+        json!({"type": "attachment", "uuid": "at4", "attachment": {"type": "deferred_tools_delta", "prompt": "x"}}),
+        json!({"type": "attachment", "uuid": "at5", "attachment": {"type": "queued_command", "commandMode": "bash", "prompt": "ls"}}),
+        json!({"type": "attachment", "uuid": "at6", "isSidechain": true,
+            "attachment": {"type": "queued_command", "commandMode": "prompt", "prompt": "x"}}),
+    ] {
+        assert_eq!(item(entry), Vec::<Value>::new());
+    }
 }
 
 #[test]

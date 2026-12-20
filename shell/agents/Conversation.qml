@@ -51,6 +51,9 @@ Item {
     property int prompts: 0
     // The first prompt's key, when the history starts at the beginning.
     property string firstPrompt: ""
+    // The uuids its prompts were sent with: a queued reply (`live.queued`)
+    // listed here has reached the conversation. Read with `rev`.
+    property var delivered: ({})
 
     // The agent was forgotten (agent.messages.ended).
     property bool ended: false
@@ -89,6 +92,7 @@ Item {
         spentUsd = -1;
         prompts = 0;
         firstPrompt = "";
+        delivered = {};
         rev++;
     }
 
@@ -155,6 +159,10 @@ Item {
             if (prompts === 0 && omitted === 0)
                 firstPrompt = key;
             prompts++;
+            if (typeof item.uuid === "string") {
+                delivered[item.uuid] = true;
+                rev++;
+            }
         } else if (item.kind === "result" && typeof item.costUsd === "number") {
             spentUsd = item.costUsd;
         }

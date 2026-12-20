@@ -552,15 +552,36 @@ async fn a_hosted_agent_is_spawned_prompted_and_stopped() {
     }
     assert_eq!(service.list().len(), 1);
 
-    // A follow-up goes to the open session; an interrupt ends the turn.
+    // A follow-up goes to the open session, with a uuid of its own; an
+    // interrupt ends the turn.
     service.prompt(&id, "now the docs".into()).await.unwrap();
+    let mut calls = host.calls();
+    let uuid = calls[0].1["uuid"].take();
     assert_eq!(
-        host.calls(),
+        calls,
         [(
             "agent.host.prompt".to_owned(),
-            json!({"session": spawned.session, "prompt": "now the docs"})
+            json!({"session": spawned.session, "prompt": "now the docs", "uuid": null, "text": "now the docs"})
         )]
     );
+    assert_eq!(uuid.as_str().map(str::len), Some(36));
+    // It is queued until the session reports it done.
+    let queued = &f.agents()[0]["live"]["queued"];
+    assert_eq!(queued.as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        (&queued[0]["uuid"], &queued[0]["text"], &queued[0]["taken"]),
+        (&uuid, &json!("now the docs"), &json!(false))
+    );
+    let lifecycle =
+        |state: &str| json!({"type": "command_lifecycle", "command_uuid": uuid, "state": state});
+    service
+        .host_message(&spawned.session, &lifecycle("started"), 12)
+        .unwrap();
+    assert_eq!(f.agents()[0]["live"]["queued"][0]["taken"], true);
+    service
+        .host_message(&spawned.session, &lifecycle("completed"), 13)
+        .unwrap();
+    assert_eq!(f.agents()[0]["live"]["queued"], json!([]));
     assert_eq!(
         state_of(&service, &id),
         ("running".into(), Some("now the docs".into()))
@@ -576,6 +597,93 @@ async fn a_hosted_agent_is_spawned_prompted_and_stopped() {
     assert_eq!(calls[0].0, "agent.host.spawn");
     assert_eq!(calls[0].1["resume"], true);
     assert_eq!(calls[0].1["prompt"], "carry on");
+
+    // A queued prompt is withdrawn through the host, when it has not taken
+    // it yet.
+    service
+        .prompt(&id, "and the changelog".into())
+        .await
+        .unwrap();
+    let uuid = host.calls()[0].1["uuid"].as_str().unwrap().to_owned();
+    host.results
+        .lock()
+        .unwrap()
+        .insert("agent.host.cancel".into(), json!({"cancelled": false}));
+    let queued = || -> Vec<String> {
+        f.agents()[0]["live"]["queued"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|q| q["uuid"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // The resumed session's "carry on" waits for its lifecycle too.
+    let before = queued();
+    assert!(before.contains(&uuid));
+    assert!(!service.cancel_prompt(&id, &uuid).await.unwrap());
+    assert_eq!(queued(), before);
+    host.results
+        .lock()
+        .unwrap()
+        .insert("agent.host.cancel".into(), json!({"cancelled": true}));
+    assert!(service.cancel_prompt(&id, &uuid).await.unwrap());
+    assert_eq!(
+        host.calls().last().unwrap(),
+        &(
+            "agent.host.cancel".to_owned(),
+            json!({"session": spawned.session, "uuid": uuid})
+        )
+    );
+    assert!(!queued().contains(&uuid));
+    // One the host refuses is not queued. (The turn it fails ends, and
+    // with it "carry on", which Claude Code never reported here.)
+    *host.fail.lock().unwrap() = Some(RpcError::internal("cannot send the prompt"));
+    assert!(service.prompt(&id, "x".into()).await.is_err());
+    *host.fail.lock().unwrap() = None;
+    let refused = host.calls()[0].1["uuid"].as_str().unwrap().to_owned();
+    assert_eq!(queued(), Vec::<String>::new());
+    assert_ne!(refused, uuid);
+
+    // Stopped with a reply it queued and never took: given back once,
+    // whole. While it waits, the session cannot be handed off.
+    service
+        .prompt(&id, "line one\nline two".into())
+        .await
+        .unwrap();
+    let uuid = host.calls()[0].1["uuid"].as_str().unwrap().to_owned();
+    let queued = json!({"type": "command_lifecycle", "command_uuid": uuid, "state": "queued"});
+    service.host_message(&spawned.session, &queued, 14).unwrap();
+    let opened = terminals(&service);
+    let err = service.hand_off(&id).await.unwrap_err();
+    assert!(err.message.contains("replies waiting"), "{}", err.message);
+    assert!(host.calls().is_empty());
+    assert!(opened.opened.lock().unwrap().is_empty());
+    service.stop(&id).await.unwrap();
+    host.calls();
+    let unsent = &f.agents()[0]["live"]["unsent"];
+    assert!(unsent
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|q| q["uuid"] == uuid.as_str()));
+    let back = service.take_unsent(&id).unwrap();
+    let mine: Vec<&Value> = back["prompts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["uuid"] == uuid.as_str())
+        .collect();
+    assert_eq!(
+        mine,
+        [&json!({"uuid": uuid, "text": "line one\nline two", "truncated": false})]
+    );
+    assert_eq!(f.agents()[0]["live"]["unsent"], json!([]));
+    assert_eq!(service.take_unsent(&id).unwrap(), json!({"prompts": []}));
+    // Not running, nothing can be cancelled in it.
+    assert!(service.cancel_prompt(&id, &uuid).await.is_err());
+    // Resumed again, for the forget below.
+    service.prompt(&id, "resume".into()).await.unwrap();
+    host.calls();
 
     // Forgetting it stops its session too.
     service.forget_agent(&id).await.unwrap();
@@ -3993,6 +4101,44 @@ async fn one_idle_hosted_agent(f: &Fixture) -> (String, tempfile::TempDir) {
 
 fn session_running(session: &str, tasks: Value) -> HostedSession {
     serde_json::from_value(json!({"session": session, "busy": false, "tasks": tasks})).unwrap()
+}
+
+#[tokio::test]
+async fn a_prompt_queued_when_strata_core_restarts_is_still_shown() {
+    let f = Fixture::new();
+    let (session, _repo) = one_idle_hosted_agent(&f).await;
+    let id = format!("claude-code:{session}");
+    // strata-core restarted: only the host knows what waits.
+    let service = f.service();
+    let queued = |list: Value| -> HostedSession {
+        serde_json::from_value(json!({"session": session, "busy": true, "queued": list})).unwrap()
+    };
+    let (generation, _, _) = service
+        .host_attach(
+            Arc::new(FakeHost::default()),
+            vec![queued(
+                json!([{"uuid": "u1", "prompt": "and the docs", "sentAt": 3, "taken": false}]),
+            )],
+            None,
+            now_ms(),
+        )
+        .unwrap();
+    let live = part_of(&f, &id)["live"]["queued"].clone();
+    assert_eq!(
+        live,
+        json!([{"uuid": "u1", "text": "and the docs", "truncated": false, "sentAt": 3, "taken": false}])
+    );
+    // It reattaches after the session took it and finished with it.
+    service.host_detach(generation, now_ms());
+    service
+        .host_attach(
+            Arc::new(FakeHost::default()),
+            vec![queued(json!([]))],
+            None,
+            now_ms(),
+        )
+        .unwrap();
+    assert_eq!(part_of(&f, &id)["live"]["queued"], json!([]));
 }
 
 #[tokio::test]

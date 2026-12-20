@@ -173,6 +173,17 @@ FloatingWindow {
         return null;
     }
     readonly property bool busy: !!agent && ["running", "needs_permission", "waiting_input"].indexOf(agent.state) >= 0
+    // Replies sent that have not reached the conversation yet: the agent's
+    // queued prompts (`live.queued`) not taken yet, less the ones its
+    // conversation (the kept one shown, once it is) has.
+    readonly property var queued: !agent || handedOff || !agent.live ? [] : (agent.live.queued ?? []).filter(q => !q.taken && !(conversation && conversation.agentId === agent.id && conversation.rev >= 0 && conversation.delivered[q.uuid]))
+    // Replies the selected session ended without taking (`live.unsent`):
+    // they go back into its reply box (restoreUnsent). Another tab's wait
+    // in strata-core until that tab is shown.
+    readonly property int unsentCount: agent && !handedOff && agent.live ? (agent.live.unsent ?? []).length : 0
+    // The agent whose unsent replies are being taken back, or "".
+    property string restoring: ""
+    onUnsentCountChanged: Qt.callLater(restoreUnsent)
     // The session's open design (the `designs` part), and its unsent notes.
     readonly property var design: agent && agent.hosted ? (StrataState.parts.designs ?? {})[agent.id] ?? null : null
     readonly property var notes: design ? design.notes ?? [] : []
@@ -245,6 +256,7 @@ FloatingWindow {
         reply.text = drafts[selectedId] ?? "";
         draftFor = selectedId;
         status = "";
+        Qt.callLater(restoreUnsent);
         commands = [];
         commandsFrom = "";
         renaming = "";
@@ -261,6 +273,7 @@ FloatingWindow {
         draftFor = selectedId;
         askBrief();
         keepConversations();
+        Qt.callLater(restoreUnsent);
         if (!intakePart || !intakePart.snapshot)
             openIntake();
         if (reviewing)
@@ -470,6 +483,8 @@ FloatingWindow {
     // shown now, so nothing is lost or sent twice.
     function done(tab, err) {
         sending = false;
+        // Held back while the send was on its way (restoreUnsent).
+        Qt.callLater(restoreUnsent);
         if (err) {
             status = err.message;
             return false;
@@ -544,6 +559,53 @@ FloatingWindow {
             const borrowed = !!result.agent && result.agent !== tab;
             const from = borrowed ? sessions.find(a => a.id === result.agent) : null;
             commandsFrom = !borrowed ? "" : from ? (from.title || from.name) : "another session";
+        });
+    }
+
+    // Takes back the replies the selected session ended without taking
+    // (agent.prompt.unsent) and puts them in its reply box, before anything
+    // typed there since, so they can be sent again. Only the shown tab's,
+    // so nothing comes back where it would not be seen; and not while a
+    // send is on its way, whose end clears the box (`done` calls this
+    // again).
+    function restoreUnsent() {
+        const a = agent;
+        if (!a || handedOff || sending || unsentCount === 0 || restoring !== "")
+            return;
+        const tab = selectedId;
+        restoring = a.id;
+        StrataState.call("agent.prompt.unsent", { id: a.id }, (err, result) => {
+            restoring = "";
+            const prompts = err || !result ? [] : result.prompts ?? [];
+            const texts = prompts.map(p => p.text ?? "").filter(t => t.trim() !== "");
+            if (texts.length === 0)
+                return;
+            // Switched tabs meanwhile: the replies wait in that tab's draft.
+            const shown = selectedId === tab;
+            const typed = shown ? reply.text : drafts[tab] ?? "";
+            const text = texts.join("\n\n") + (typed.trim() !== "" ? "\n\n" + typed : "");
+            drafts[tab] = text;
+            if (!shown)
+                return;
+            reply.text = text;
+            const cut = prompts.some(p => p.truncated === true);
+            status = (texts.length === 1 ? "The session ended before taking your reply: it is back in the box." : "The session ended before taking " + texts.length + " replies: they are back in the box.") + (cut ? " Only the start of one was kept." : "");
+        });
+    }
+
+    // Withdraws a queued reply the agent has not taken yet. Too late, it
+    // stays: the conversation shows it once the agent has it.
+    function cancelQueued(uuid) {
+        if (!agent || handedOff)
+            return;
+        StrataState.call("agent.prompt.cancel", {
+            id: agent.id,
+            uuid: uuid
+        }, (err, result) => {
+            if (err)
+                status = err.message;
+            else if (result && !result.cancelled)
+                status = "Too late to cancel: the agent already took that reply.";
         });
     }
 
@@ -1366,6 +1428,7 @@ FloatingWindow {
             onCtrlSubmit: card.submit()
             sendLabel: win.selectedId === "new" ? "start" : win.question ? "answer" : win.notes.length > 0 ? "send with " + win.notes.length + (win.notes.length === 1 ? " note" : " notes") : "send"
             notes: win.handedOff ? [] : win.notes
+            queued: win.queued
             notesPath: win.design ? win.design.path : ""
             sendsEmpty: win.notesAlone && !win.handedOff
             status: win.status !== "" ? win.status : win.sending ? "Sending…" : ""
@@ -1395,6 +1458,7 @@ FloatingWindow {
                     agent: win.agent.id,
                     id: id
                 }, err => win.report(err))
+            onCancelQueued: uuid => win.cancelQueued(uuid)
             onClearNotes: StrataState.call("design.note.clear", {
                     agent: win.agent.id
                 }, err => win.report(err))

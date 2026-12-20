@@ -42,6 +42,11 @@ class FakeSession:
         # them.
         self.intake_tool = intake_tool
         self.prompts: list[str] = []
+        # The uuid each prompt was sent with (None without one).
+        self.uuids: list[str | None] = []
+        # What `cancel` answers, and the uuids it was asked to cancel.
+        self.cancels = True
+        self.cancelled: list[str] = []
         self.interrupts = 0
         # Renames it took through its process; `takes_renames` False is a
         # Claude Code that refuses them.
@@ -61,10 +66,15 @@ class FakeSession:
         self.error = error
         self._queue.put_nowait(None)
 
-    async def send(self, prompt: str) -> None:
+    async def send(self, prompt: str, uuid: str | None = None) -> None:
         if self.closed:
             raise RuntimeError("closed")
         self.prompts.append(prompt)
+        self.uuids.append(uuid)
+
+    async def cancel(self, uuid: str) -> bool:
+        self.cancelled.append(uuid)
+        return self.cancels
 
     async def interrupt(self) -> None:
         self.interrupts += 1

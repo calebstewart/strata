@@ -30,6 +30,14 @@ answer (`agent.host.answer`). The requests a session waits on are part of
 what each attach reports, so they survive strata-core restarting. Nothing is
 allowed unless strata-core says so: a request it refuses is denied.
 
+A prompt strata-core sends gives a `uuid` (`agent.host.prompt`,
+`agent.host.spawn`). Claude Code queues one that arrives mid-turn and takes
+it later, into the running turn or as the next one; it reports what becomes
+of it (`command_lifecycle` messages, forwarded like any other). The host
+keeps the prompts not done yet (`queued`, `track_queued`), so each attach
+carries them, and withdraws one not taken yet when strata-core asks
+(`agent.host.cancel`).
+
 A session's agent opens and closes its design (design mode) with the
 `strata` MCP server's tools (`design`), which call strata-core through the
 host (`agent.host.design`, `Host._design`). A hand-off leaves the tools
@@ -82,6 +90,9 @@ class Hosted:
     # id: they can outlive a turn, and only the host can tell strata-core
     # about them after it restarts.
     tasks: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
+    # Prompts sent with a uuid and not done yet (`track_queued`), by uuid,
+    # oldest first: `{"uuid", "prompt", "sentAt", "taken", "truncated"}`.
+    queued: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
 
 
 @dataclass
@@ -145,6 +156,55 @@ def track_task(tasks: dict[str, dict[str, Any]], message: dict[str, Any], now_ms
             tasks.pop(task_id, None)
 
 
+# Prompts kept per session, and how much of each is kept to show (strata-core
+# shows the start of it).
+MAX_QUEUED = 32
+MAX_QUEUED_TEXT = 4096
+
+
+def queue_prompt(queued: dict[str, dict[str, Any]], uuid: str, prompt: str, now_ms: int) -> None:
+    """Notes a prompt sent with `uuid`, until `track_queued` sees it done.
+    `prompt` is what strata-core gives back if it is never sent: the user's
+    text (`_text`)."""
+    queued.pop(uuid, None)
+    queued[uuid] = {
+        "uuid": uuid,
+        "prompt": prompt[:MAX_QUEUED_TEXT],
+        "sentAt": now_ms,
+        "taken": False,
+        "truncated": len(prompt) > MAX_QUEUED_TEXT,
+    }
+    while len(queued) > MAX_QUEUED:
+        del queued[next(iter(queued))]
+
+
+def track_queued(queued: dict[str, dict[str, Any]], message: dict[str, Any]) -> None:
+    """Follows `command_lifecycle` messages into `queued`: a prompt that
+    `started` is taken (in the running turn or as a turn of its own), one
+    `completed` or `cancelled` is done, and one `queued` again (an interrupt
+    put it back) waits again."""
+    if message.get("type") != "command_lifecycle":
+        return
+    entry = queued.get(message.get("command_uuid") or "")
+    if entry is None:
+        return
+    state = message.get("state")
+    if state == "started":
+        entry["taken"] = True
+    elif state == "queued":
+        entry["taken"] = False
+    elif state in ("completed", "cancelled"):
+        del queued[entry["uuid"]]
+
+
+def _text(params: dict[str, Any], prompt: str | None) -> str:
+    """What to keep of a prompt to give back: strata-core's `text` (the
+    user's own, without the design notes or snapshot it added; empty for
+    notes alone), else the prompt."""
+    text = params.get("text")
+    return text if isinstance(text, str) else prompt or ""
+
+
 def _str(params: dict[str, Any], name: str, optional: bool = False) -> str | None:
     value = params.get(name)
     if value is None and optional:
@@ -198,6 +258,7 @@ class Host:
             "agent.host.spawn": self.spawn,
             "agent.host.prompt": self.prompt,
             "agent.host.interrupt": self.interrupt,
+            "agent.host.cancel": self.cancel,
             "agent.host.stop": self.stop,
             "agent.host.answer": self.answer,
             "agent.host.title": self.title,
@@ -222,6 +283,7 @@ class Host:
                     "requests": [w.request for w in h.requests.values()],
                     "commands": h.commands,
                     "tasks": list(h.tasks.values()),
+                    "queued": list(h.queued.values()),
                 }
                 for h in self.sessions.values()
             ]
@@ -233,13 +295,14 @@ class Host:
             except RpcError as err:
                 # A strata-core older than the build handshake (a rollback)
                 # refuses the new fields; it has nothing to do with them.
-                if err.code != INVALID_PARAMS or not (
-                    "build" in err.message or "tasks" in err.message
+                if err.code != INVALID_PARAMS or not any(
+                    name in err.message for name in ("build", "tasks", "queued")
                 ):
                     raise
                 params.pop("build", None)
                 for s in sessions:
                     del s["tasks"]
+                    del s["queued"]
                 await core.call("agent.host.attach", params)
             self._core = core
 
@@ -269,6 +332,7 @@ class Host:
         session = _str(params, "session")
         cwd = _str(params, "cwd")
         prompt = _str(params, "prompt", optional=True)
+        uuid = _str(params, "uuid", optional=True)
         resume = bool(params.get("resume", False))
         model = _str(params, "model", optional=True)
         mode = _mode(params, "permissionMode", optional=True)
@@ -302,15 +366,34 @@ class Host:
                 self.sessions[session] = hosted
                 hosted.pump = asyncio.create_task(self._pump(hosted))
         if prompt is not None:
-            await self._send(hosted, prompt)
+            await self._send(hosted, prompt, uuid, _text(params, prompt))
         return {}
 
     async def prompt(self, params: dict[str, Any]) -> dict[str, Any]:
+        """`{"session", "prompt", "uuid"?, "text"?}`: sends a prompt; Claude
+        Code queues it while a turn runs. With `uuid` (strata-core's), it is
+        kept in `queued` until Claude Code reports it done, as `text`."""
         hosted = self._get(_str(params, "session"))
         prompt = _str(params, "prompt")
+        uuid = _str(params, "uuid", optional=True)
         assert prompt is not None
-        await self._send(hosted, prompt)
+        await self._send(hosted, prompt, uuid, _text(params, prompt))
         return {}
+
+    async def cancel(self, params: dict[str, Any]) -> dict[str, Any]:
+        """`{"session", "uuid"}`: withdraws a queued prompt. Returns
+        `{"cancelled": bool}`: false when Claude Code had already taken it
+        (or never had it). -32001 if the session is not open."""
+        hosted = self._get(_str(params, "session"))
+        uuid = _str(params, "uuid")
+        assert uuid is not None
+        try:
+            cancelled = await hosted.handle.cancel(uuid)
+        except Exception as err:
+            raise RpcError(INTERNAL_ERROR, f"cannot cancel the prompt: {err}") from err
+        if cancelled:
+            hosted.queued.pop(uuid, None)
+        return {"cancelled": cancelled}
 
     async def interrupt(self, params: dict[str, Any]) -> dict[str, Any]:
         hosted = self._get(_str(params, "session"))
@@ -447,12 +530,23 @@ class Host:
             raise RpcError(NOT_FOUND, f"no open session {session}")
         return hosted
 
-    async def _send(self, hosted: Hosted, prompt: str) -> None:
+    async def _send(
+        self, hosted: Hosted, prompt: str, uuid: str | None = None, text: str = ""
+    ) -> None:
         hosted.busy = True
+        # Before it goes: Claude Code may report it taken before `send`
+        # returns.
+        if uuid is not None:
+            queue_prompt(hosted.queued, uuid, text, int(time.time() * 1000))
         try:
-            await hosted.handle.send(prompt)
+            if uuid is None:
+                await hosted.handle.send(prompt)
+            else:
+                await hosted.handle.send(prompt, uuid)
         except Exception as err:
             hosted.busy = False
+            if uuid is not None:
+                hosted.queued.pop(uuid, None)
             raise RpcError(INTERNAL_ERROR, f"cannot send the prompt: {err}") from err
 
     async def _close(self, hosted: Hosted) -> None:
@@ -575,6 +669,7 @@ class Host:
                 # cut.
                 message, truncated = fit(whole)
                 track_task(hosted.tasks, whole, int(time.time() * 1000))
+                track_queued(hosted.queued, whole)
                 if message.get("type") == "result":
                     hosted.busy = False
                     hosted.persisted = True
