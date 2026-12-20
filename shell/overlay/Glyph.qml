@@ -1,5 +1,5 @@
 // A line icon for the overlay's system tiles, drawn from SVG path data on a
-// 24-unit grid (the paths of docs/designs/system-tiles.html) in one colour.
+// 24-unit grid in one colour.
 // Sized like Theme.iconSize unless set.
 import QtQuick
 import ".."

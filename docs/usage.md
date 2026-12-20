@@ -1,0 +1,175 @@
+# Using strata
+
+How to use strata day to day. Agents have their own guide in [agents.md](agents.md), and every option is listed in [configuration.md](configuration.md).
+
+`Mod` below is `programs.strata.modifier`, Super by default.
+
+## First run
+
+After a home-manager switch, log in to Hyprland. `strata.target` starts with the graphical session and runs four services: `strata-core` (the daemon), the shell, the lock screen and, with Claude Code enabled, the agent host.
+
+```sh
+strata ping                 # is strata-core up?
+strata project open ~/src/app   # create the project and switch to it
+```
+
+Press `Mod+Enter` for a terminal in the project, and hold `Mod` to see the overlay.
+
+If something is missing, look in the logs. `journalctl --user -u strata-core` covers the daemon and `-u strata-shell` covers the UI. On Hyprland 0.57 or newer, set `wayland.windowManager.hyprland.configType = "lua"`. Without it the module warns that Hyprland ignores the config it writes.
+
+## Keys
+
+strata ships a full keymap, so a host needs no Hyprland binds of its own. Each key is a `programs.strata.binds.<name>` entry:
+
+- `binds.<name>.key = "W"` rebinds one key.
+- `binds.<name>.enable = false` drops one key.
+- `keymap.enable = false` drops the window, column, project and session keys so you can bring your own. Feature keys (palette, overlay, spaces, focus mode, notifications, agents) stay.
+
+| Key | Bind | Does |
+|---|---|---|
+| hold `Mod` | `overlay` | [Overlay](#status-line-and-overlay) |
+| `Mod+Space` | `palette` | [Palette](#palette) |
+| `Mod+N` | `notifications` | [Notification centre](#notifications) |
+| `Mod+F` | `focus-mode` | Focus mode for the current project |
+| `Mod+C` / `Mod+R` | `comms` / `research` | Toggle the [comms / research space](#comms-and-research) |
+| `Mod+A` | `inbox` | [Agent inbox](agents.md#inbox) |
+| `Mod+Shift+A` | `agent-window` | The project's [agent window](agents.md#agent-window): open, focus or close it |
+| `Mod+H` / `Mod+L` | `focus-left` / `focus-right` | Focus the column to the left / right |
+| `Mod+J` / `Mod+K` | `focus-down` / `focus-up` | Focus the window below / above in the column |
+| `Mod+Shift+H` / `Mod+Shift+L` | `move-column-left` / `-right` | Move the column |
+| `Mod+Shift+J` / `Mod+Shift+K` | `move-window-down` / `-up` | Move the window within its column |
+| `Mod+[` / `Mod+]` | `consume-window` / `expel-window` | Pull the next column's window in / push this window out to its own column |
+| `Mod+-` / `Mod+=` | `column-narrower` / `column-wider` | Step the column width |
+| `Mod+Q` | `close-window` | Close the window |
+| `Mod+Shift+F` | `fullscreen` | Fullscreen |
+| `Mod+Shift+Space` | `toggle-floating` | Float or tile the window |
+| `Mod+Tab` | `previous-project` | Back to the previous project |
+| `Mod+Shift+Tab` | `move-to-previous-project` | Send the window to the previous project |
+| `Mod+Enter` | `terminal` | Terminal in the current project's directory |
+| `Mod+Backspace` | `lock` | Lock the session |
+| `Mod+Shift+R` / `Mod+Shift+P` | `screenshot-region` / `-screen` | Screenshot to the clipboard |
+| Volume, mute, mic mute, brightness and media keys | `volume-up`, … | Also work on the lock screen; volume and brightness repeat while held |
+
+There are no numbered workspaces. Each project is its own workspace, reached through the palette or `Mod+Tab`.
+
+## Status line and overlay
+
+The status line is the 3px line along the top of each monitor:
+
+- **Projects**: each open project has its own colour, bright for the current one and dim for the rest.
+- **Cyan**: unread notifications.
+- **Pulsing mauve**: an agent needs you.
+- **Grey**: the battery level.
+
+**Hover** the line for a moment and a strip of labels slides down: project names, the battery, and what the unread and agent segments mean. Click a project's slot or label to switch to it.
+
+**Hold `Mod`** and a shade pulls down on the focused monitor. It has:
+
+- **The clock and date.**
+- **Volume.** Drag or scroll the slider (5% a step) and click the icon to mute. Moving a muted slider unmutes it. With two or more outputs, a chevron at the right end opens a list for choosing the output.
+- **Brightness.** A slider like volume, shown only when there is a backlight.
+- **Wi-Fi.** The round button turns the radio on or off. Click the rest of the tile to list saved networks and join one. On a wired connection the tile shows that instead.
+- **Bluetooth.** Shown only when there is an adapter. The button turns the adapter on or off, and the tile lists paired devices to connect or disconnect.
+- **Spend · week.** What agents have spent since Monday, as an estimate. `strata agent spend` breaks it down.
+- **Agents.** One chip per agent. Clicking a chip opens its project, and for a hosted agent, its session.
+- **Notifications.** A summary: how many there are, from which apps, and the newest. Click it to open the notification centre, or click an app's icon to open the centre at that app.
+
+A tile reads `--` when its service is down. strata never scans for new networks or devices or pairs them; use a settings app for that.
+
+Letting go of `Mod` hides the shade, except in two cases:
+
+- **During a drag.** The shade stays until you release the mouse button.
+- **With a list open.** The shade *pins*: it stays after `Mod` is released and takes the keyboard. It closes on `Esc`, a click outside it, or a change of workspace or window. While it is pinned, an app's own `Mod`+key chords go to the shade instead.
+
+If your own Hyprland config binds `Mod` with a mouse button (`bindm = SUPER, mouse:272, movewindow`), Hyprland takes those clicks before the shade sees them.
+
+## Palette
+
+`Mod+Space` opens one search over:
+
+- projects, windows, desktop apps and system actions;
+- agent actions: "New agent in …", "Project intake in …", "Open design for …" and "Hand off … to a terminal".
+
+Results are ranked by fuzzy match and by what you pick often and recently. Type an absolute path (`/…` or `~/…`) to open it as a project. Reboot, power off and log out ask for a second `Enter`; lock and suspend run at once. `Esc` or a click outside closes the palette.
+
+## Notifications
+
+strata is the notification server itself. Toasts appear top-right over the focused window, at most three at a time.
+
+- **Normal** toasts last a few seconds. Afterwards the notification stays unread in the history and lights the cyan segment.
+- **Critical** toasts stay until dismissed, and have a red border.
+- **Agent** toasts have a mauve border. A hosted agent's permission request has **Allow** and **Deny**, see [agents.md](agents.md#toasts).
+- **Hovering** a toast pauses its timeout.
+
+**The notification centre** (`Mod+N`) is a drawer down the right edge holding every notification not yet dismissed. It shows the newest first, grouped by app, with critical ones first. Click a notification to open it, use its buttons, or reply inline.
+
+| Key | Does |
+|---|---|
+| `↑` `↓` or `j` `k` | Move |
+| `Enter` | Open (or show a group's older notifications) |
+| `r` | Reply |
+| `x` or `Delete` | Dismiss |
+| `c` / `C` | Clear this app / clear everything (press twice) |
+| `Esc` or `Mod+N` | Close |
+
+While the drawer is open, new notifications appear in it instead of as toasts. Whatever it showed is marked read when it closes.
+
+**Focus mode** (`Mod+F`, or the chip in the drawer's header) is per project. Normal notifications go straight to the history. Critical ones, and the project's own agents, still interrupt.
+
+```sh
+strata notifications list [--limit 20]
+strata notifications clear [--app <name>]
+strata notifications focus [<project>] [--on | --off]
+```
+
+## Projects
+
+A project is a git repository with its own Hyprland workspace, named after its directory.
+
+```sh
+strata project open [<dir or name>]   # create or switch to it (default: the current directory)
+strata project list
+strata project close [<project>]      # hide its windows (default: the focused project)
+strata project mode <project> [<mode>]  # default permission mode for new agents, see agents.md
+```
+
+- **Closing** a project hides its windows on a special workspace instead of closing them. Opening it again brings them back at once.
+- **Terminals** on a project's workspace are remembered with their working directory and started again after a reboot. Programs in `terminal.restoreCommands` (`nvim`, `less`, `htop`, …) are restarted with the files they had open. Scrollback and other running programs are not kept.
+- **Colours** are given in order and freed when a project closes, so a project can get a different colour next time. Cyan, mauve and the battery colours are never used for projects.
+
+`strata window list` shows every window and its project, and `strata window focus <address>` jumps to one.
+
+## Comms and research
+
+Two spaces that belong to no project slide over the current one:
+
+- **Comms** (`Mod+C`) holds Signal and Discord clients side by side. The classes are set by `spaces.comms.classes`. Apps in `spaces.comms.apps` start at login.
+- **Research** (`Mod+R`) is Chromium with its own profile, kept across reboots. If the browser was closed, the key starts it again.
+
+While a space is shown, `Esc` closes it and returns you to where you were. Everywhere else `Esc` reaches the app as usual. This needs `configType = "lua"`.
+
+## Lock and idle
+
+`Mod+Backspace`, `loginctl lock-session`, hypridle and suspend all lock the session.
+
+- **Lock screen.** It shows the clock, a password field, and counts of agents and unread notifications (never their content).
+- **Unlock.** Unlocking needs PAM. `lock.fingerprint.enable` adds fprintd, and `lock.gnomeKeyring.enable` unlocks the login keyring with the same password.
+- **Crashes.** If the lock screen crashes, the session stays locked, and the lock screen takes the lock back when it restarts.
+
+The idle chain locks the session after 3 minutes, turns the screens off after 5 and suspends after 10. Each step is an `idle.*` option, and `null` skips it. Idle inhibitors are honoured, so a playing video keeps the screen on.
+
+Never start the lock screen's config with `quickshell -p` in your own session: it locks it.
+
+## CLI
+
+`strata --help` lists every command. Add `--json` to any command to print the daemon's reply.
+
+| Command | Does |
+|---|---|
+| `strata ping` | Check that strata-core is running |
+| `strata project …` | [Projects](#projects) |
+| `strata window list \| focus` | Windows and their projects |
+| `strata notifications …` | [Notifications](#notifications) |
+| `strata agent …`, `strata intake start` | [Agents](agents.md#cli) |
+| `strata state [--watch] [--part <name>]` | The state the UI draws, as JSON |
+| `strata call <method> [<json>]` | Call any [protocol](protocol.md) method |
