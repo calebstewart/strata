@@ -22,6 +22,8 @@ class FakeClient:
         self.options = options
         self.prompts: list[str] = []
         self.interrupted = False
+        self.models: list[str | None] = []
+        self.modes: list[str] = []
         self._closed = asyncio.Event()
         FakeClient.instances.append(self)
 
@@ -36,6 +38,12 @@ class FakeClient:
 
     async def interrupt(self) -> None:
         self.interrupted = True
+
+    async def set_model(self, model: str | None) -> None:
+        self.models.append(model)
+
+    async def set_permission_mode(self, mode: str) -> None:
+        self.modes.append(mode)
 
     async def disconnect(self) -> None:
         self._closed.set()
@@ -68,6 +76,30 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
 
         await asyncio.wait_for(session.close(), 2)
         self.assertIsNone(session.error)
+
+    async def test_the_model_and_mode_change_through_the_client(self) -> None:
+        options = claude.ClaudeBackend().options("s1", "/src/x", False, None, mode="plan")  # type: ignore[arg-type]
+        session = claude.ClaudeSession(options)
+        await session.start()
+        await asyncio.wait_for(session.set_model("sonnet"), 2)
+        await asyncio.wait_for(session.set_model(None), 2)
+        self.assertTrue(await asyncio.wait_for(session.set_mode("acceptEdits"), 2))
+        # Bypass in a session not started in it: refused, Claude Code not
+        # asked (it would refuse too).
+        self.assertFalse(await asyncio.wait_for(session.set_mode("bypassPermissions"), 2))
+        client = FakeClient.instances[0]
+        self.assertEqual(client.models, ["sonnet", None])
+        self.assertEqual(client.modes, ["acceptEdits"])
+        await asyncio.wait_for(session.close(), 2)
+
+    async def test_a_session_started_in_bypass_can_go_back_to_it(self) -> None:
+        options = claude.ClaudeBackend().options("s1", "/src/x", False, None, mode="bypassPermissions")  # type: ignore[arg-type]
+        session = claude.ClaudeSession(options)
+        await session.start()
+        self.assertTrue(await asyncio.wait_for(session.set_mode("default"), 2))
+        self.assertTrue(await asyncio.wait_for(session.set_mode("bypassPermissions"), 2))
+        self.assertEqual(FakeClient.instances[0].modes, ["default", "bypassPermissions"])
+        await asyncio.wait_for(session.close(), 2)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,15 @@ use it), or an API key in the environment. strata adds none of its own.
 Each session is one `ClaudeSDKClient`, and so one Claude Code process. The
 SDK wants a client connected and disconnected from the same task, so each
 session has an owner task that does both and runs the commands (prompt,
-interrupt, rename, close) it is sent; another task reads the messages.
+interrupt, rename, model, mode, close) it is sent; another task reads the
+messages.
+
+A session starts with the model and permission mode strata-core gives it,
+or Claude Code's own (from the user's settings) without them, and switches
+either while it runs (`set_model`, `set_permission_mode`). Bypass is the
+exception: Claude Code takes it only from a session started allowing it
+(`--allow-dangerously-skip-permissions`), and strata passes that only to a
+session that starts in it, so a switch into it needs a restart.
 """
 
 from __future__ import annotations
@@ -32,7 +40,7 @@ from claude_agent_sdk import (
 )
 
 from . import __version__, titles
-from .backend import Ask
+from .backend import BYPASS, Ask
 from .commands import described
 from .wire import MAX_STRING, fit, to_wire
 
@@ -167,7 +175,26 @@ class ClaudeBackend:
         # None: the SDK looks for `claude` (its bundled one, then PATH).
         self._cli_path = cli_path
 
-    def options(self, session: str, cwd: str, resume: bool, ask: Ask) -> ClaudeAgentOptions:
+    def options(
+        self,
+        session: str,
+        cwd: str,
+        resume: bool,
+        ask: Ask,
+        model: str | None = None,
+        mode: str | None = None,
+    ) -> ClaudeAgentOptions:
+        extra: dict[str, str | None] = {
+            # After each turn Claude Code predicts the next prompt (a
+            # `prompt_suggestion` message; the user's `promptSuggestionEnabled`
+            # setting still turns it off).
+            "prompt-suggestions": None,
+        }
+        if mode == BYPASS:
+            # Claude Code refuses bypass without it. Only a session the user
+            # started in bypass gets it: any other could not be switched
+            # into bypass without a restart.
+            extra["allow-dangerously-skip-permissions"] = None
         return ClaudeAgentOptions(
             cwd=cwd,
             # A new session takes the id strata chose; a resumed one keeps
@@ -176,20 +203,29 @@ class ClaudeBackend:
             resume=session if resume else None,
             cli_path=self._cli_path,
             can_use_tool=can_use_tool(ask),
+            # None: what the user's settings say (`model`,
+            # `permissions.defaultMode`).
+            model=model,
+            permission_mode=mode,  # type: ignore[arg-type]
             # The user's, the project's and local settings, as in a
             # terminal: CLAUDE.md, permission rules, hooks (strata-core
             # ignores its own hooks for hosted sessions).
             setting_sources=None,
-            # After each turn Claude Code predicts the next prompt (a
-            # `prompt_suggestion` message; the user's `promptSuggestionEnabled`
-            # setting still turns it off).
-            extra_args={"prompt-suggestions": None},
+            extra_args=extra,
             env={"CLAUDE_AGENT_SDK_CLIENT_APP": f"strata-sidecar/{__version__}"},
             stderr=lambda line: log.debug("claude %s: %s", session[:8], line.rstrip()),
         )
 
-    async def open(self, session: str, cwd: str, resume: bool, ask: Ask) -> ClaudeSession:
-        s = ClaudeSession(self.options(session, cwd, resume, ask))
+    async def open(
+        self,
+        session: str,
+        cwd: str,
+        resume: bool,
+        ask: Ask,
+        model: str | None = None,
+        mode: str | None = None,
+    ) -> ClaudeSession:
+        s = ClaudeSession(self.options(session, cwd, resume, ask, model, mode))
         await s.start()
         return s
 
@@ -277,6 +313,21 @@ class ClaudeSession:
     async def rename(self, title: str) -> bool:
         return bool(await self._command("rename", title))
 
+    async def set_model(self, model: str | None) -> None:
+        await self._command("model", model)
+
+    async def set_mode(self, mode: str) -> bool:
+        if mode == BYPASS and not self.bypass_allowed:
+            return False
+        await self._command("mode", mode)
+        return True
+
+    @property
+    def bypass_allowed(self) -> bool:
+        """Started allowing bypass (`options`)."""
+        extra = getattr(self._options, "extra_args", None) or {}
+        return "allow-dangerously-skip-permissions" in extra
+
     async def close(self) -> None:
         if self._owner is None or self._owner.done():
             return
@@ -326,6 +377,10 @@ class ClaudeSession:
                         await client.interrupt()
                     elif name == "rename":
                         result = await rename_running(client, self.session, arg)
+                    elif name == "model":
+                        await client.set_model(arg)
+                    elif name == "mode":
+                        await client.set_permission_mode(arg)
                     if done is not None:
                         done.set_result(result)
                 except Exception as err:

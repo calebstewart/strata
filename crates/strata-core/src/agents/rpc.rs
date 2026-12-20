@@ -1,7 +1,7 @@
 //! The `agent.*` methods: what hooks call (`agent.event`), what clients
 //! call (`agent.list`, `agent.forget`, `agent.spend`, `agent.window.open`,
 //! and `agent.spawn`, `agent.prompt`, `agent.interrupt`, `agent.stop`,
-//! `agent.rename`, `agent.discard`, `agent.worktrees`, `agent.diffStat` and `agent.handOff` for hosted agents,
+//! `agent.rename`, `agent.model`, `agent.mode`, `agent.discard`, `agent.worktrees`, `agent.diffStat` and `agent.handOff` for hosted agents,
 //! `agent.diff`, `agent.merge`, `agent.rebase` and `agent.dismiss` for diff review,
 //! `agent.request.*` and `agent.rule.*` for what they ask, `agent.commands`
 //! for their slash commands), and what the
@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use strata_ipc::RpcError;
 
 use super::host::{HostedSession, PeerHost};
+use super::model::Start;
 use super::requests::{AnswerParams, HostRequest};
 use super::{now_ms, AgentService};
 use crate::rpc::Registry;
@@ -61,7 +62,7 @@ struct SpendParams {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SpawnParams {
     /// The absolute directory the agent works in.
     cwd: String,
@@ -70,6 +71,33 @@ struct SpawnParams {
     /// The worktree's and branch's name; made from the prompt if absent.
     #[serde(default)]
     name: Option<String>,
+    /// The model and permission mode it starts with (`agents::model`);
+    /// Claude Code's settings without them.
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    permission_mode: Option<String>,
+    /// Required for `bypassPermissions`.
+    #[serde(default)]
+    confirm: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelParams {
+    id: String,
+    /// An alias or a full model id; `default` for Claude Code's default.
+    model: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModeParams {
+    id: String,
+    mode: String,
+    /// Required for `bypassPermissions`.
+    #[serde(default)]
+    confirm: bool,
 }
 
 #[derive(Deserialize)]
@@ -197,7 +225,20 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     let s = service.clone();
     registry.register("agent.spawn", move |p: SpawnParams| {
         let s = s.clone();
-        async move { s.spawn(p.cwd, p.prompt, p.name).await }
+        async move {
+            let start = Start::new(p.model.as_deref(), p.permission_mode.as_deref(), p.confirm)?;
+            s.spawn_with(p.cwd, p.prompt, p.name, start).await
+        }
+    });
+    let s = service.clone();
+    registry.register("agent.model", move |p: ModelParams| {
+        let s = s.clone();
+        async move { s.set_model(&p.id, &p.model).await }
+    });
+    let s = service.clone();
+    registry.register("agent.mode", move |p: ModeParams| {
+        let s = s.clone();
+        async move { s.set_mode(&p.id, &p.mode, p.confirm).await }
     });
     let s = service.clone();
     registry.register("agent.prompt", move |p: PromptParams| {

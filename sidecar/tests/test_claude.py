@@ -42,6 +42,18 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
         resumed = backend.options("s1", "/src/x", resume=True, ask=ask)
         self.assertEqual((resumed.session_id, resumed.resume), (None, "s1"))
         self.assertIsNone(ClaudeBackend().options("s", "/", False, ask).cli_path)
+        # Without a model or mode, Claude Code's settings decide.
+        self.assertEqual((new.model, new.permission_mode), (None, None))
+
+    def test_the_model_and_mode_it_starts_with(self) -> None:
+        ask = Asked({"decision": "deny"})
+        options = ClaudeBackend().options("s1", "/src/x", False, ask, model="opus[1m]", mode="plan")
+        self.assertEqual((options.model, options.permission_mode), ("opus[1m]", "plan"))
+        self.assertNotIn("allow-dangerously-skip-permissions", options.extra_args)
+        # Claude Code takes bypass only from a session started allowing it,
+        # and only a session that starts in bypass is.
+        bypass = ClaudeBackend().options("s1", "/src/x", False, ask, mode="bypassPermissions")
+        self.assertIn("allow-dangerously-skip-permissions", bypass.extra_args)
 
     async def test_the_callback_asks_and_waits(self) -> None:
         ask = Asked({"decision": "deny", "message": "use trash"})

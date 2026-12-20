@@ -2,9 +2,13 @@
 // mockup's note 2): what the session is doing, and one line per sub-agent
 // and background task under it.
 //
-//   ◜ Working  Bash: cargo test -p strata-core   turn 1m 42s · 18.4k tokens · $0.21  [Stop turn · Esc]
+//   ◜ Working  Bash: cargo test   [Opus 5.5] [Ask]  turn 1m 42s · 18.4k tokens · $0.21  [Stop turn · Esc]
 //   ◜ sub-agent · Explore   Find where toasts handle Deny clicks          0:38 · 6 tools
 //   ● sub-agent · Plan      Outline the test                              done 0:52
+//
+// The model and permission mode are two small controls (ModelMode); a
+// click on either asks the window for its menu. Bypass and Auto show in the
+// warning colour.
 //
 // It reads the agent's `live` field (docs/protocol.md): the tool it runs,
 // the turn's start and end, tokens and estimated cost, and its tasks. A
@@ -23,6 +27,10 @@ Column {
     property var agent: null
     // Stop turn · Esc was clicked.
     signal stop
+    // The model or mode control was clicked: the window opens its menu
+    // under `chip`.
+    signal modelClicked(Item chip)
+    signal modeClicked(Item chip)
 
     // Task lines shown before they collapse to a count.
     readonly property int maxLines: 4
@@ -235,6 +243,15 @@ Column {
             anchors.rightMargin: Theme.spaceL + Theme.spaceXs
             anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.spaceM
+
+            ModelMode {
+                visible: !!strip.agent && !strip.handedOff
+                anchors.verticalCenter: parent.verticalCenter
+                model: strip.agent ? strip.agent.model : null
+                mode: strip.agent ? strip.agent.permissionMode : null
+                onModelClicked: chip => strip.modelClicked(chip)
+                onModeClicked: chip => strip.modeClicked(chip)
+            }
 
             Text {
                 anchors.verticalCenter: parent.verticalCenter

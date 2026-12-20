@@ -135,6 +135,8 @@ strata agent list                  # agents, their state and project
 strata agent worktrees             # hosted agents' worktrees, and those no agent uses
 strata agent stop <id>             # end a hosted agent's turn and its Claude Code process; the next prompt resumes it
 strata agent rename <id> <title>   # retitle a hosted agent, in strata and in Claude Code (the branch keeps its name)
+strata agent model <id> <name>     # a hosted agent's model: sonnet, opus, haiku, opus[1m], a full id, or default
+strata agent mode <id> <mode>      # default, acceptEdits, plan, auto, dontAsk, or bypassPermissions (needs --yes)
 strata agent discard <id>          # stop a hosted agent, remove its worktree and branch
 strata agent merge <id>            # merge a finished agent's branch into the checkout's branch
 strata agent rebase <id>           # rebase its branch onto the checkout's branch
@@ -143,7 +145,7 @@ strata agent requests              # what hosted agents wait on
 strata agent answer 12 allow       # or always, deny [--reason ...]; --text for a question
 strata agent rules                 # "always allow" rules; strata agent rules revoke <id>
 strata agent show <id>             # open an agent's session in its project's agent window
-strata agent spawn [--project <name>] [--name <name>] <prompt>  # start a hosted agent in a new worktree and open its session
+strata agent spawn [--project <name>] [--name <name>] [--model <name>] [--mode <mode>] <prompt>  # start a hosted agent in a new worktree and open its session
 strata agent hand-off <id>         # stop a hosted agent and open its session in a terminal (claude --resume)
 strata agent spend [--since YYYY-MM-DD]  # estimated spend this week, by project and agent
 ```

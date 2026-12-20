@@ -3267,3 +3267,177 @@ async fn the_live_status_follows_the_turn_and_its_tasks() {
         .unwrap();
     assert_eq!(terminal["live"], Value::Null);
 }
+
+// ---- Model and permission mode (`model`) ----
+
+fn part_of(f: &Fixture, id: &str) -> Value {
+    f.agents()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == id)
+        .cloned()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_agent_starts_and_resumes_with_its_model_and_mode() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+
+    // Bypass at the start needs a confirm too.
+    let err = registry
+        .call(
+            "agent.spawn",
+            json!({"cwd": repo, "prompt": "go", "permissionMode": "bypassPermissions"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("confirm"), "{}", err.message);
+    let err = registry
+        .call(
+            "agent.spawn",
+            json!({"cwd": repo, "prompt": "go", "permissionMode": "sideways"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    assert!(host.calls().is_empty());
+
+    let spawned = registry
+        .call(
+            "agent.spawn",
+            json!({"cwd": repo, "prompt": "go", "model": "sonnet", "permissionMode": "plan"}),
+        )
+        .await
+        .unwrap();
+    let id = spawned["agent"].as_str().unwrap().to_owned();
+    let session = spawned["session"].as_str().unwrap().to_owned();
+    let (method, params) = host.calls().remove(0);
+    assert_eq!(method, "agent.host.spawn");
+    assert_eq!(
+        (&params["model"], &params["permissionMode"]),
+        (&json!("sonnet"), &json!("plan"))
+    );
+    let part = part_of(&f, &id);
+    assert_eq!(
+        (&part["model"], &part["permissionMode"]),
+        (&json!("sonnet"), &json!("plan"))
+    );
+
+    // The session says what it runs: the resolved model shows while it
+    // runs; the mode it leaves plan for is kept.
+    let init = json!({"type": "system", "subtype": "init", "session_id": session,
+        "data": {"model": "claude-sonnet-5", "permissionMode": "plan"}});
+    service.host_message(&session, &init, 5).unwrap();
+    assert_eq!(part_of(&f, &id)["model"], "claude-sonnet-5");
+    let status =
+        json!({"type": "system", "subtype": "status", "data": {"permissionMode": "acceptEdits"}});
+    service.host_message(&session, &status, 6).unwrap();
+    assert_eq!(part_of(&f, &id)["permissionMode"], "acceptEdits");
+    service.host_message(&session, &sdk_turn()[6], 7).unwrap();
+
+    // A daemon restart keeps them; the next prompt resumes with them.
+    service.stop(&id).await.unwrap();
+    host.calls();
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    assert_eq!(
+        (
+            &part_of(&f, &id)["model"],
+            &part_of(&f, &id)["permissionMode"]
+        ),
+        (&json!("sonnet"), &json!("acceptEdits"))
+    );
+    service.prompt(&id, "more".into()).await.unwrap();
+    let (method, params) = host.calls().remove(0);
+    assert_eq!(method, "agent.host.spawn");
+    assert_eq!(params["resume"], true);
+    assert_eq!(
+        (&params["model"], &params["permissionMode"]),
+        (&json!("sonnet"), &json!("acceptEdits"))
+    );
+}
+
+#[tokio::test]
+async fn the_model_and_mode_change_in_the_session_or_for_its_next_start() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let spawned = service.spawn(repo, Some("go".into()), None).await.unwrap();
+    let id = spawned.agent.clone();
+    host.calls();
+
+    // Running: the session takes them.
+    let set = service.set_model(&id, "opus[1m]").await.unwrap();
+    assert_eq!(
+        (set.model.as_deref(), set.applied),
+        (Some("opus[1m]"), model::Applied::Session)
+    );
+    let set = service.set_mode(&id, "acceptEdits", false).await.unwrap();
+    assert_eq!(set.applied, model::Applied::Session);
+    assert_eq!(
+        host.calls(),
+        [
+            (
+                "agent.host.model".to_owned(),
+                json!({"session": spawned.session, "model": "opus[1m]"})
+            ),
+            (
+                "agent.host.mode".to_owned(),
+                json!({"session": spawned.session, "mode": "acceptEdits"})
+            ),
+        ]
+    );
+    assert!(service.set_mode(&id, "yolo", true).await.is_err());
+    assert!(service.set_model(&id, "opus; rm -rf ~").await.is_err());
+
+    // Bypass: never without a confirm. With one, a session that was not
+    // started in it has to restart, which would end its turn.
+    let err = service
+        .set_mode(&id, model::BYPASS, false)
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("confirm"));
+    assert!(host.calls().is_empty());
+    host.results
+        .lock()
+        .unwrap()
+        .insert("agent.host.mode".into(), json!({"applied": false}));
+    let err = service
+        .set_mode(&id, model::BYPASS, true)
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("restart"), "{}", err.message);
+    assert_eq!(part_of(&f, &id)["permissionMode"], "acceptEdits");
+    // Once the turn is over, it is stopped, and resumes in bypass.
+    service
+        .host_message(&spawned.session, &sdk_turn()[6], 7)
+        .unwrap();
+    host.calls();
+    let set = service.set_mode(&id, model::BYPASS, true).await.unwrap();
+    assert_eq!(set.applied, model::Applied::NextStart);
+    assert_eq!(host.methods(), ["agent.host.mode", "agent.host.stop"]);
+    assert_eq!(part_of(&f, &id)["permissionMode"], model::BYPASS);
+
+    // Not running: kept for the next start, the host not asked.
+    let set = service.set_model(&id, "default").await.unwrap();
+    assert_eq!((set.model, set.applied), (None, model::Applied::NextStart));
+    assert!(host.calls().is_empty());
+    assert_eq!(part_of(&f, &id)["model"], Value::Null);
+    service.prompt(&id, "go on".into()).await.unwrap();
+    let (_, params) = host.calls().remove(0);
+    assert_eq!(params["permissionMode"], model::BYPASS);
+    assert!(params.get("model").is_none());
+
+    // `/model <name>` typed is the model chosen from then on.
+    service.prompt(&id, "/model haiku".into()).await.unwrap();
+    assert_eq!(part_of(&f, &id)["model"], "haiku");
+    service.prompt(&id, "/model".into()).await.unwrap();
+    assert_eq!(part_of(&f, &id)["model"], "haiku");
+}

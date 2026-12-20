@@ -19,6 +19,7 @@
 //!   clients to catch up on and follow (`agent.messages.*`).
 //! - `commands`: hosted agents' slash commands, as the host reports them.
 //! - `suggestion`: a hosted agent's suggested next prompt.
+//! - `model`: a hosted agent's model and permission mode.
 //! - `live`: what a hosted agent is doing right now: its tool, the turn's
 //!   time, tokens and cost, and its sub-agents and background tasks.
 //! - `rpc`: `agent.event` (what hooks call), `agent.list`, `agent.forget`,
@@ -46,6 +47,7 @@ mod link;
 pub mod live;
 pub mod machine;
 pub mod messages;
+pub mod model;
 pub mod requests;
 pub mod review;
 pub mod rpc;
@@ -144,6 +146,14 @@ pub struct AgentInfo {
     /// turn's stats, its sub-agents and background tasks. `null` for agents
     /// in terminals.
     pub live: Option<live::Live>,
+    /// A hosted agent's model ([`model`]): the one its running session
+    /// reported, else the one it starts with; `null` for Claude Code's
+    /// default (and for agents in terminals).
+    pub model: Option<String>,
+    /// A hosted agent's permission mode: `default`, `acceptEdits`, `plan`,
+    /// `auto`, `dontAsk` or `bypassPermissions`; `null` until its session
+    /// says (Claude Code's settings decide) and for agents in terminals.
+    pub permission_mode: Option<String>,
 }
 
 /// A change to one agent, for the attention router (#5), which subscribes
@@ -212,6 +222,9 @@ struct Inner {
     suggestions: HashMap<String, (String, i64)>,
     /// Hosted agents' live status, by agent ([`live`]). Not stored.
     live: HashMap<String, live::Live>,
+    /// The model each running hosted session last reported ([`model`]).
+    /// Not stored.
+    models: HashMap<String, String>,
 }
 
 pub struct AgentService {
@@ -665,6 +678,7 @@ impl AgentService {
         inner.title_pending.remove(id);
         inner.suggestions.remove(id);
         inner.live.remove(id);
+        inner.models.remove(id);
         if let Err(err) = store::delete(&self.store.conn(), id) {
             tracing::warn!("cannot forget agent {id}: {err}");
         }
@@ -822,6 +836,14 @@ impl AgentService {
             live: agent
                 .hosted
                 .then(|| inner.live.get(&agent.id).cloned().unwrap_or_default()),
+            model: if agent.loaded {
+                inner.models.get(&agent.id).cloned()
+            } else {
+                None
+            }
+            .or_else(|| agent.model.clone())
+            .filter(|_| agent.hosted),
+            permission_mode: agent.permission_mode.clone().filter(|_| agent.hosted),
         }
     }
 

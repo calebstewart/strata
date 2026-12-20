@@ -8,6 +8,8 @@
 //! - [`requests`]: a hosted agent's permission requests and questions become
 //!   toasts with Allow and Deny (never "always allow"), answered through the agent
 //!   service.
+//! - [`modes`]: a hosted agent going into Bypass or Auto (it no longer asks
+//!   about everything) gets a toast saying so.
 //! - [`comms`]: activating a notification from a comms app (Signal, the
 //!   Discord client) shows `special:comms` on that app's window.
 //! - `attention.counts` (below): numbers, and only numbers, for the lock
@@ -15,6 +17,7 @@
 
 pub mod agents;
 pub mod comms;
+pub mod modes;
 pub mod requests;
 
 use std::sync::Arc;

@@ -16,7 +16,36 @@ Rectangle {
         width: parent.width
     }
 
+    PickMenu {
+        id: menu
+
+        items: [
+            { value: "default", label: "Ask" },
+            { value: "plan", label: "Plan", about: "Reads and plans." }
+        ]
+        other: "A full model id"
+    }
+
+    BypassConfirm {
+        id: bypass
+    }
+
+    SignalSpy { id: picks; target: menu; signalName: "picked" }
+    SignalSpy { id: confirms; target: bypass; signalName: "confirmed" }
     SignalSpy { id: stops; target: s; signalName: "stop" }
+    SignalSpy { id: modelClicks; target: s; signalName: "modelClicked" }
+    SignalSpy { id: modeClicks; target: s; signalName: "modeClicked" }
+
+    function modelModes(item, out) {
+        for (const child of item.children) {
+            if (!child.visible)
+                continue;
+            if (child instanceof ModelMode)
+                out.push(child);
+            modelModes(child, out);
+        }
+        return out;
+    }
 
     // The visible text, in tree order.
     function texts(item, out) {
@@ -83,8 +112,9 @@ Rectangle {
             const t = texts(s, []);
             compare(t[0], "Working");
             compare(t[1], "Bash: cargo test -p strata-core");
-            compare(t[2], "turn 1m 42s · 18.4k tokens · $0.21");
-            compare(t[3], "Stop turn · Esc");
+            compare(t.slice(2, 4), ["Default model", "Ask"]);
+            compare(t[4], "turn 1m 42s · 18.4k tokens · $0.21");
+            compare(t[5], "Stop turn · Esc");
             const b = buttons(s, []);
             compare(b.length, 1);
             b[0].clicked();
@@ -103,12 +133,12 @@ Rectangle {
                 costUsd: 0.004,
                 tasks: []
             }, { detail: "All tests pass.", awaitingReview: true });
-            compare(texts(s, []), ["Done · review", "All tests pass.", "turn 12s · 900 tokens · <$0.01"]);
+            compare(texts(s, []), ["Done · review", "All tests pass.", "Default model", "Ask", "turn 12s · 900 tokens · <$0.01"]);
             compare(buttons(s, []).length, 0);
             s.agent = agent("failed", null, { detail: "API error 529" });
-            compare(texts(s, []), ["Failed", "API error 529"]);
+            compare(texts(s, []), ["Failed", "API error 529", "Default model", "Ask"]);
             s.agent = agent("idle", null);
-            compare(texts(s, []), ["Idle"]);
+            compare(texts(s, []), ["Idle", "Default model", "Ask"]);
             s.agent = { id: "claude-code:t", hosted: false, state: "running", live: null };
             compare(texts(s, []), ["Handed off", "continues in a terminal"]);
             compare(buttons(s, []).length, 0);
@@ -130,12 +160,88 @@ Rectangle {
             });
             s.now = 39000;
             const t = texts(s, []);
-            compare(t.slice(3), [
+            compare(t.slice(5), [
                 "sub-agent · Explore", "Task a", "0:38 · 6 tools",
                 "background · Bash", "Task b", "0:38",
                 "sub-agent · Plan", "Task c", "done 0:52",
                 "background", "Bash", "failed 0:52"
             ]);
+        }
+
+        function test_the_model_and_mode_show_and_open_their_menus() {
+            s.agent = agent("done", null, { model: "claude-opus-5-5", permissionMode: "acceptEdits" });
+            let t = texts(s, []);
+            compare(t.slice(1, 3), ["Opus 5.5", "Accept edits"]);
+            const chips = modelModes(s, []);
+            compare(chips.length, 1);
+            const mm = chips[0];
+            compare(mm.modelLabel("claude-sonnet-4-5-20250929"), "Sonnet 4.5");
+            compare(mm.modelLabel("opus[1m]"), "Opus (1M)");
+            compare(mm.modelLabel("opusplan"), "Opus plan");
+            compare(mm.modelLabel(null), "Default model");
+            compare(mm.modelLabel("us.anthropic.claude-x:0"), "us.anthropic.claude-x:0");
+            // Shift+Tab's cycle never reaches Auto, Don't ask or Bypass.
+            compare(mm.nextMode(null), "acceptEdits");
+            compare(mm.nextMode("acceptEdits"), "plan");
+            compare(mm.nextMode("plan"), "default");
+            compare(mm.nextMode("bypassPermissions"), "default");
+            compare(mm.nextMode("auto"), "default");
+            verify(mm.warns("bypassPermissions") && mm.warns("auto"));
+            verify(!mm.warns("dontAsk") && !mm.warns("plan") && !mm.warns(null));
+            // Bypass shows as such, in the warning colour.
+            s.agent = agent("done", null, { permissionMode: "bypassPermissions" });
+            t = texts(s, []);
+            compare(t[2], "Bypass");
+            const modeChip = mm.children[1];
+            compare(modeChip.border.color, Theme.warn);
+            // A click asks for the menu (once the row has laid the new
+            // labels out).
+            waitForRendering(s);
+            mouseClick(modeChip);
+            compare(modeClicks.count, 1);
+            mouseClick(mm.children[0]);
+            compare(modelClicks.count, 1);
+            // A handed-off session has neither.
+            s.agent = { id: "claude-code:t", hosted: false, state: "done", live: null, model: "opus" };
+            compare(texts(s, []).indexOf("Opus"), -1);
+        }
+
+        function test_a_menu_picks_with_the_keyboard_or_a_typed_value() {
+            menu.current = "plan";
+            menu.show(Qt.point(10, 10));
+            compare(menu.chosen, 1);
+            keyClick(Qt.Key_Up);
+            keyClick(Qt.Key_Return);
+            verify(!menu.open);
+            compare(picks.signalArguments[0][0], "default");
+            // Other…: a field, and Enter there picks what was typed.
+            menu.show(Qt.point(10, 10));
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Return);
+            verify(menu.open && menu.typing);
+            keyClick("x");
+            keyClick("1");
+            keyClick(Qt.Key_Return);
+            compare(picks.signalArguments[1][0], "x1");
+            menu.show(Qt.point(10, 10));
+            keyClick(Qt.Key_Escape);
+            verify(!menu.open);
+            compare(picks.count, 2);
+        }
+
+        function test_bypass_defaults_to_cancel() {
+            bypass.show("Fix the bug");
+            keyClick(Qt.Key_Return);
+            verify(!bypass.open);
+            bypass.show("Fix the bug");
+            keyClick(Qt.Key_Escape);
+            compare(confirms.count, 0);
+            // Tab to it, then Enter.
+            bypass.show("");
+            keyClick(Qt.Key_Tab);
+            keyClick(Qt.Key_Return);
+            compare(confirms.count, 1);
+            verify(!bypass.open);
         }
 
         function test_many_tasks_collapse_to_a_count() {

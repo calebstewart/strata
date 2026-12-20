@@ -388,6 +388,8 @@ mod tests {
             title: "Fix the bug".into(),
             suggestion: None,
             live: None,
+            model: None,
+            permission_mode: None,
         }
     }
 

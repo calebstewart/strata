@@ -28,6 +28,8 @@ Rectangle {
     SignalSpy { id: submits; target: c; signalName: "submit" }
     SignalSpy { id: stops; target: c; signalName: "stop" }
     SignalSpy { id: wanted; target: c; signalName: "commandsWanted" }
+    SignalSpy { id: modes; target: c; signalName: "cycleMode" }
+    SignalSpy { id: cycles; target: c; signalName: "cycle" }
 
     function edits(item, out) {
         for (const child of item.children) {
@@ -71,6 +73,20 @@ Rectangle {
                     }
                 }
             }
+        }
+
+        function test_shift_tab_asks_for_the_next_mode() {
+            c.text = "half a reply";
+            c.forceActiveFocus();
+            const before = cycles.count;
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier);
+            compare(modes.count, 1);
+            // The text stays; Ctrl+Shift+Tab still moves between tabs.
+            compare(c.text, "half a reply");
+            keyClick(Qt.Key_Backtab, Qt.ControlModifier | Qt.ShiftModifier);
+            compare(modes.count, 1);
+            compare(cycles.count, before + 1);
+            c.text = "";
         }
 
         function test_the_slash_popup() {

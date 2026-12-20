@@ -337,6 +337,54 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         reply = await self.core.call("agent.host.rename", rename)
         self.assertEqual(reply["result"], {"renamed": None})
 
+    # ---- Model and permission mode ----
+
+    async def test_a_session_starts_with_its_model_and_mode(self) -> None:
+        await self.spawn(model="sonnet", permissionMode="plan")
+        (session,) = self.backend.sessions
+        self.assertEqual((session.model, session.mode), ("sonnet", "plan"))
+        # Without them, Claude Code's settings decide.
+        await self.spawn("s2")
+        self.assertEqual((self.backend.sessions[1].model, self.backend.sessions[1].mode), (None, None))
+        reply = await self.spawn("s3", permissionMode="yolo")
+        self.assertEqual(reply["error"]["code"], INVALID_PARAMS)
+
+    async def test_the_model_and_mode_change_while_it_runs(self) -> None:
+        await self.spawn()
+        (session,) = self.backend.sessions
+        reply = await self.core.call("agent.host.model", {"session": "s1", "model": "opus[1m]"})
+        self.assertEqual(reply["result"], {})
+        await self.core.call("agent.host.model", {"session": "s1", "model": "default"})
+        await self.core.call("agent.host.model", {"session": "s1", "model": None})
+        self.assertEqual(session.models, ["opus[1m]", None, None])
+        reply = await self.core.call("agent.host.mode", {"session": "s1", "mode": "acceptEdits"})
+        self.assertEqual(reply["result"], {"applied": True})
+        self.assertEqual(session.modes, ["acceptEdits"])
+
+        # Bypass needs a session started in it: nothing changes.
+        reply = await self.core.call("agent.host.mode", {"session": "s1", "mode": "bypassPermissions"})
+        self.assertEqual(reply["result"], {"applied": False})
+        self.assertEqual(session.modes, ["acceptEdits"])
+
+        for bad in [{"mode": "yolo"}, {"mode": None}, {}]:
+            reply = await self.core.call("agent.host.mode", {"session": "s1", **bad})
+            self.assertEqual(reply["error"]["code"], INVALID_PARAMS, bad)
+        reply = await self.core.call("agent.host.model", {"session": "s1", "model": ""})
+        self.assertEqual(reply["error"]["code"], INVALID_PARAMS)
+        # A session that is not open: strata-core keeps them for its start.
+        reply = await self.core.call("agent.host.mode", {"session": "nope", "mode": "plan"})
+        self.assertEqual(reply["error"]["code"], NOT_FOUND)
+        reply = await self.core.call("agent.host.model", {"session": "nope", "model": "haiku"})
+        self.assertEqual(reply["error"]["code"], NOT_FOUND)
+
+    async def test_a_session_started_in_bypass_takes_it_again(self) -> None:
+        await self.spawn(permissionMode="bypassPermissions")
+        (session,) = self.backend.sessions
+        await self.core.call("agent.host.mode", {"session": "s1", "mode": "default"})
+        reply = await self.core.call("agent.host.mode", {"session": "s1", "mode": "bypassPermissions"})
+        self.assertEqual(reply["result"], {"applied": True})
+        self.assertEqual(session.modes, ["default", "bypassPermissions"])
+
     async def test_a_resumed_session_takes_renames_at_once(self) -> None:
         await self.spawn(resume=True)
         reply = await self.core.call(

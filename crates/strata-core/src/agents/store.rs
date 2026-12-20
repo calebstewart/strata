@@ -5,7 +5,8 @@ use rusqlite::{params, Connection, Row};
 use super::machine::{Agent, AgentState};
 
 const COLUMNS: &str = "id, adapter, session, cwd, state, detail, pid, pid_start, \
-                       started_at, since, updated_at, seen_at, ended_at, hosted, handed_off_at, title";
+                       started_at, since, updated_at, seen_at, ended_at, hosted, handed_off_at, title, \
+                       model, permission_mode";
 
 fn agent(row: &Row) -> rusqlite::Result<Option<Agent>> {
     let state: String = row.get(4)?;
@@ -33,6 +34,8 @@ fn agent(row: &Row) -> rusqlite::Result<Option<Agent>> {
         hosted: row.get(13)?,
         handed_off_at: row.get(14)?,
         title: row.get(15)?,
+        model: row.get(16)?,
+        permission_mode: row.get(17)?,
         loaded: false,
     }))
 }
@@ -55,7 +58,7 @@ pub fn save(conn: &Connection, a: &Agent) -> rusqlite::Result<()> {
     conn.execute(
         &format!(
             "INSERT OR REPLACE INTO agents ({COLUMNS})
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"
         ),
         params![
             a.id,
@@ -73,7 +76,9 @@ pub fn save(conn: &Connection, a: &Agent) -> rusqlite::Result<()> {
             a.ended_at,
             a.hosted,
             a.handed_off_at,
-            a.title
+            a.title,
+            a.model,
+            a.permission_mode
         ],
     )?;
     Ok(())
@@ -101,6 +106,8 @@ mod tests {
         a.hosted = true;
         a.handed_off_at = Some(7);
         a.title = Some("Fix the flaky test".into());
+        a.model = Some("opus[1m]".into());
+        a.permission_mode = Some("plan".into());
         save(&conn, &a).unwrap();
         save(&conn, &a).unwrap();
         assert_eq!(load(&conn).unwrap(), vec![a.clone()]);

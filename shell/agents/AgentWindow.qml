@@ -23,6 +23,13 @@
 //   Ctrl+.         stop the session (its tab stays; the next prompt resumes it)
 //   Ctrl+W         close the session: stop it and remove its tab
 //   F2             rename the session (in strata and in Claude Code)
+//   Shift+Tab      the next permission mode: Default → Accept edits → Plan
+//                  (never into Auto, Don't ask or Bypass)
+//
+// The status strip shows the session's model and permission mode as two
+// controls; a click opens a menu of models (Claude Code's aliases, or
+// "Other…" for a full id) or of modes. Bypass asks first (BypassConfirm).
+// The + new tab has the same controls for the agent it starts.
 //
 // Each tab has a menu (SessionMenu: ⋯ on the selected tab, or a right-click)
 // with those and Delete…, which confirms first (DeleteConfirm). × on the other
@@ -97,8 +104,14 @@ FloatingWindow {
     property string commandsFrom: ""
     // The session whose title is being edited in the header, or "".
     property string renaming: ""
+    // The model and mode the + new tab's agent starts with ("": Claude
+    // Code's settings decide).
+    property string newModel: ""
+    property string newMode: ""
+    // The tab the model or mode menu (or the Bypass confirm) is for.
+    property string pickFor: ""
     // A menu, confirm or rename has the keyboard: the session keys wait.
-    readonly property bool modal: menu.open || deleteConfirm.open || renaming !== ""
+    readonly property bool modal: menu.open || deleteConfirm.open || renaming !== "" || modelMenu.open || modeMenu.open || bypassConfirm.open
 
     onSelectedIdChanged: {
         if (draftFor !== "")
@@ -197,9 +210,24 @@ FloatingWindow {
             if (!project)
                 return;
             sending = true;
-            StrataState.call("agent.spawn", { cwd: project.path, prompt: text }, (err, result) => {
-                if (done(tab, err))
-                    AgentWindows.select(projectId, result.agent);
+            const params = {
+                cwd: project.path,
+                prompt: text
+            };
+            if (newModel !== "")
+                params.model = newModel;
+            if (newMode !== "") {
+                params.permissionMode = newMode;
+                // Bypass here was confirmed when it was picked.
+                params.confirm = newMode === "bypassPermissions";
+            }
+            StrataState.call("agent.spawn", params, (err, result) => {
+                if (!done(tab, err))
+                    return;
+                AgentWindows.select(projectId, result.agent);
+                // Bypass was confirmed for that agent, not the next one.
+                if (newMode === "bypassPermissions")
+                    newMode = "";
             });
         } else if (!agent || handedOff) {
             return;
@@ -284,6 +312,92 @@ FloatingWindow {
         (reviewing ? review : reply).forceActiveFocus();
         if (save && id && title)
             StrataState.call("agent.rename", { id: id, title: title }, err => report(err));
+    }
+
+    // ---- Model and permission mode (the strip's controls, the + new tab's,
+    // Shift+Tab; the CLI has them as `strata agent model` and `mode`) ----
+
+    function modelOf(tab) {
+        if (tab === "new")
+            return newModel;
+        const a = sessions.find(s => s.id === tab);
+        return a ? (a.model ?? "") : "";
+    }
+
+    function modeOf(tab) {
+        if (tab === "new")
+            return newMode;
+        const a = sessions.find(s => s.id === tab);
+        return a ? (a.permissionMode ?? "") : "";
+    }
+
+    function openModelMenu(chip) {
+        pickFor = selectedId;
+        modelMenu.items = chips.models.map(m => ({
+                    value: m,
+                    label: chips.modelLabel(m),
+                    about: m === "default" ? "Claude Code's default, from your settings" : m
+                }));
+        modelMenu.current = modelOf(pickFor) || "default";
+        modelMenu.show(chip.mapToItem(modelMenu, 0, chip.height + Theme.spaceXs));
+    }
+
+    function openModeMenu(chip) {
+        pickFor = selectedId;
+        modeMenu.items = chips.modes;
+        modeMenu.current = modeOf(pickFor) || "default";
+        modeMenu.show(chip.mapToItem(modeMenu, 0, chip.height + Theme.spaceXs));
+    }
+
+    // Where a change that a session takes at its next start is said.
+    function applied(tab, what, result) {
+        if (selectedId === tab && result && result.applied === "nextStart")
+            status = what + " from its next prompt";
+    }
+
+    function setModel(tab, value) {
+        if (tab === "new") {
+            newModel = value === "default" ? "" : value;
+            return;
+        }
+        StrataState.call("agent.model", { id: tab, model: value }, (err, result) => {
+            if (err)
+                report(err);
+            else
+                applied(tab, chips.modelLabel(result.model), result);
+        });
+    }
+
+    // `confirmed`: Bypass was confirmed (BypassConfirm).
+    function setMode(tab, value, confirmed) {
+        const bypass = value === "bypassPermissions";
+        if (bypass && !confirmed) {
+            pickFor = tab;
+            const a = sessions.find(s => s.id === tab);
+            bypassConfirm.show(a ? (a.title || a.name) : "");
+            return;
+        }
+        if (tab === "new") {
+            newMode = value === "default" ? "" : value;
+            return;
+        }
+        StrataState.call("agent.mode", {
+            id: tab,
+            mode: value,
+            confirm: bypass
+        }, (err, result) => {
+            if (err)
+                report(err);
+            else
+                applied(tab, chips.modeLabel(result.mode), result);
+        });
+    }
+
+    // Shift+Tab in the reply box.
+    function cycleMode() {
+        if (handedOff || (selectedId !== "new" && !agent))
+            return;
+        setMode(selectedId, chips.nextMode(modeOf(selectedId)), false);
     }
 
     // The menu under a tab: `item` is the tab.
@@ -666,6 +780,8 @@ FloatingWindow {
             height: visible ? implicitHeight : 0
             agent: win.agent
             onStop: win.interrupt()
+            onModelClicked: chip => win.openModelMenu(chip)
+            onModeClicked: chip => win.openModeMenu(chip)
         }
 
         Conversation {
@@ -692,18 +808,48 @@ FloatingWindow {
             onCycle: delta => win.cycle(delta)
         }
 
-        // The + new tab: what happens when you press Enter.
-        Text {
+        // The + new tab: what happens when you press Enter, and the model
+        // and mode it starts with.
+        Column {
             visible: !win.agent
             anchors.top: header.bottom
             anchors.topMargin: Theme.spaceXl
             x: Theme.spaceL + Theme.spaceXs
             width: parent.width - 2 * x
-            wrapMode: Text.Wrap
-            textFormat: Text.PlainText
-            text: win.selectedId === "new" ? "Type a prompt below and press Enter to start an agent in " + (win.project ? win.project.name : "this project") + ". It works in its own git worktree, on a branch of its own, and keeps working when this window is closed." : ""
-            color: Theme.text2
-            font: Theme.body
+            spacing: Theme.spaceM
+
+            Text {
+                width: parent.width
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: win.selectedId === "new" ? "Type a prompt below and press Enter to start an agent in " + (win.project ? win.project.name : "this project") + ". It works in its own git worktree, on a branch of its own, and keeps working when this window is closed." : ""
+                color: Theme.text2
+                font: Theme.body
+            }
+
+            Row {
+                visible: win.selectedId === "new"
+                spacing: Theme.spaceS
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: "Starts with"
+                    color: Theme.text3
+                    font: Theme.hint
+                }
+
+                // Also where the labels and lists come from (`chips`).
+                ModelMode {
+                    id: chips
+
+                    anchors.verticalCenter: parent.verticalCenter
+                    model: win.newModel
+                    mode: win.newMode
+                    onModelClicked: chip => win.openModelMenu(chip)
+                    onModeClicked: chip => win.openModeMenu(chip)
+                }
+            }
         }
 
         // The reply box (Composer), its key hints and the slash-command
@@ -740,6 +886,7 @@ FloatingWindow {
             onSubmit: win.send()
             onStop: win.interrupt()
             onCycle: delta => win.cycle(delta)
+            onCycleMode: win.cycleMode()
             onCommandsWanted: win.loadCommands()
         }
 
@@ -758,6 +905,31 @@ FloatingWindow {
 
             onClosed: (win.reviewing ? review : reply).forceActiveFocus()
             onFailed: message => win.status = message
+        }
+
+        PickMenu {
+            id: modelMenu
+
+            other: "A full model id, e.g. claude-opus-5-5"
+            onPicked: value => win.setModel(win.pickFor, value)
+            onClosed: (win.reviewing ? review : reply).forceActiveFocus()
+        }
+
+        PickMenu {
+            id: modeMenu
+
+            onPicked: value => win.setMode(win.pickFor, value, false)
+            onClosed: {
+                if (!bypassConfirm.open)
+                    (win.reviewing ? review : reply).forceActiveFocus();
+            }
+        }
+
+        BypassConfirm {
+            id: bypassConfirm
+
+            onConfirmed: win.setMode(win.pickFor, "bypassPermissions", true)
+            onClosed: (win.reviewing ? review : reply).forceActiveFocus()
         }
     }
 }
