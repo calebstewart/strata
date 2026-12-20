@@ -13,6 +13,10 @@
 // - Re-anchoring (moved.html, the same design revised): notes find their
 //   element or text again after things moved, and one that cannot be
 //   placed is listed, not dropped.
+// - Quotes read as the page does (joined.html, elements with no whitespace
+//   between them): a space between blocks, controls and cells, only a
+//   drop-down's shown option, no hidden text; and a note quoted the old
+//   way, without those spaces, is placed by its endpoints.
 // - design.note.add's bounds: every anchor field is cut to them.
 import QtQuick
 import QtTest
@@ -119,6 +123,22 @@ Item {
             for (let i = 1; i <= 5; i++)
                 mouseMove(page.view, x0 + (x1 - x0) * i / 5, y, -1, Qt.LeftButton);
             mouseRelease(page.view, x1, y, Qt.LeftButton);
+        }
+
+        // A drag from the first character of `part` in `selector` to the
+        // last of `toPart` in `toSelector`.
+        function dragAcross(selector, part, toSelector, toPart) {
+            const a = textRects(selector, part);
+            const b = textRects(toSelector, toPart);
+            verify(a && b, "found " + part + " and " + toPart);
+            const x0 = a.first[0] + 1;
+            const y0 = a.first[1] + a.first[3] / 2;
+            const x1 = b.last[0] + b.last[2] - 1;
+            const y1 = b.last[1] + b.last[3] / 2;
+            mousePress(page.view, x0, y0, Qt.LeftButton);
+            for (let i = 1; i <= 5; i++)
+                mouseMove(page.view, x0 + (x1 - x0) * i / 5, y0 + (y1 - y0) * i / 5, -1, Qt.LeftButton);
+            mouseRelease(page.view, x1, y1, Qt.LeftButton);
         }
 
         function lastPick() {
@@ -336,6 +356,70 @@ Item {
             compare(t.start, [long(1024), 0]);
             compare(t.end, ["p", 12]);
             compare(Object.keys(t).sort(), ["end", "kind", "note", "prefix", "quote", "start", "suffix"]);
+        }
+
+        function test_5_quotes_read_as_shown() {
+            page.notes = [];
+            page.exploring = false;
+            show("joined.html");
+            const picked = {};
+            const pick = (key, selector, part, toSelector, toPart) => {
+                const n = picks.count;
+                dragAcross(selector, part, toSelector, toPart);
+                tryVerify(() => picks.count === n + 1, 3000, "the drag picked " + key);
+                const a = lastPick();
+                compare(a.kind, "text", key);
+                picked[key] = a;
+                return a;
+            };
+
+            // Sibling blocks, and a <select> with one option shown.
+            const blocks = pick("blocks", "[data-t=label]", "Other", "[data-t=hint]", "Misc");
+            compare(blocks.quote, "Other stuff Misc");
+            verify(blocks.suffix.startsWith(" Alert rule When A deploy fails Notify"), JSON.stringify(blocks.suffix));
+            const select = pick("select", "[data-t=rule]", "Alert", "[data-t=notify]", "Notify");
+            compare(select.quote, "Alert rule When A deploy fails Notify");
+            verify(select.prefix.endsWith("Other stuff Misc "), JSON.stringify(select.prefix));
+
+            // Hidden text (the hidden attribute, display: none, visibility:
+            // hidden) is left out; table cells and a <br> are apart.
+            const hidden = pick("hidden", "[data-t=shown]", "Shown", "[data-t=after]", "that");
+            compare(hidden.quote, "Shown cell one cell two After that");
+
+            // The other option shown instead: the quote follows the page.
+            js("document.querySelector('select').selectedIndex = 2");
+            const again = pick("again", "[data-t=rule]", "Alert", "[data-t=notify]", "Notify");
+            compare(again.quote, "Alert rule When Any deploy event Notify");
+            js("document.querySelector('select').selectedIndex = 0");
+
+            // Placed by their quotes, and notes quoted before the index
+            // had the spaces (#161) by their endpoints, on the same text.
+            const notes = ["blocks", "select", "hidden"].map((k, i) => Object.assign(page.noteInput(picked[k], "note " + k), {
+                        id: k,
+                        n: i + 1
+                    }));
+            const old = (k, quote, n) => Object.assign(page.noteInput(picked[k], "old " + k), {
+                    id: "old-" + k,
+                    n,
+                    quote,
+                    prefix: "",
+                    suffix: ""
+                });
+            notes.push(old("blocks", "Other stuffMisc", 4));
+            notes.push(old("select", "Alert ruleWhenA deploy failsA deploy succeedsAny deploy eventNotify", 5));
+            notes.push(old("hidden", "Shownsecrethiddenghostcell onecell twoAfterthat", 6));
+            // Endpoints that no longer hold the quote place nothing.
+            notes.push(old("blocks", "Other stuffMore", 7));
+            notes[6].id = "changed";
+            page.notes = notes;
+            tryVerify(() => ["blocks", "select", "hidden", "old-blocks", "old-select", "old-hidden"].every(k => page.placement[k]), 3000, "placed on joined.html");
+            for (const k of ["blocks", "select", "hidden"]) {
+                const a = page.placement[k];
+                const b = page.placement["old-" + k];
+                near(b, [a.x, a.y, a.width, a.height], "the old " + k + " note is where the new one is");
+            }
+            compare(page.unplaced, ["changed"]);
+            page.notes = [];
         }
     }
 }
