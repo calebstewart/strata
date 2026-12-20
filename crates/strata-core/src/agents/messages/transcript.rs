@@ -244,7 +244,15 @@ pub fn items(line: &str, fallback_id: &str, now: i64) -> Vec<Item> {
                             continue;
                         }
                         let (text, truncated) = cut_text(text, TEXT_MAX);
-                        push(i, Body::Reply { text, truncated });
+                        let blocks = super::markdown::render(&text);
+                        push(
+                            i,
+                            Body::Reply {
+                                text,
+                                truncated,
+                                blocks,
+                            },
+                        );
                     }
                     (false, Some("tool_use")) => {
                         let tool = field("name").unwrap_or("tool");

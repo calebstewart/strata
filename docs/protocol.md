@@ -222,7 +222,7 @@ An `Item` is `{"id", "at", "kind", ...}`: `id` is unique in the agent's stream, 
 | `kind` | Fields | Meaning |
 |---|---|---|
 | `prompt` | `text`, `truncated` | What the user asked (a slash command as `/name args`, a shell command as `!command`). |
-| `reply` | `text`, `truncated` | The agent's text. |
+| `reply` | `text`, `truncated`, `blocks` | The agent's text, and the same as markdown made safe to draw: `[Block]` (below). |
 | `toolCall` | `toolUseId`, `tool`, `input`, `summary`, `truncated` | A tool call. `input` has its strings cut to 4096 characters (shorter if it is over 16 KiB); `summary` is one line (`Bash: cargo test`). |
 | `toolResult` | `toolUseId`, `output`, `isError`, `truncated` | The result of the call with that `toolUseId`, its text cut to 4096 characters. |
 | `interrupted` | | The user interrupted the turn. |
@@ -230,7 +230,19 @@ An `Item` is `{"id", "at", "kind", ...}`: `id` is unique in the agent's stream, 
 | `requestClosed` | `requestId`, `outcome` | The request left the part: `allowed`, `denied`, `answered` (a question), `withdrawn` (the agent stopped waiting) or `dropped` (its session ended, or the agent was stopped). |
 | `result` | `subtype`, `isError`, `text`, `truncated`, `durationMs`, `numTurns`, `costUsd`, `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens` | A hosted agent's turn ended: the Agent SDK's result. `costUsd` is the SDK's estimate for the session so far; the tokens are as the SDK reports them. Live only: transcripts do not keep results, so a later history has none. |
 
-`truncated` means the text or input was cut short for the stream; fetch the call whole with `agent.messages.full`. All text is plain text from the agent or its tools, never markup, and is cleaned: no control characters but newline and tab, no terminal escape sequences, no bidirectional formatting characters. A kind this list does not name may be added later: skip it.
+`truncated` means the text or input was cut short for the stream; fetch the call whole with `agent.messages.full`. All text is plain text from the agent or its tools, never markup, and is cleaned: no control characters but newline and tab, no terminal escape sequences, no bidirectional formatting characters. The one exception is a reply's `blocks`. A kind this list does not name may be added later: skip it.
+
+A `Block` is one block of a reply parsed as markdown by strata-core ([agents.md](agents.md#markdown-replies)), in order, flat: `{"type", ..., "indent"?, "marker"?, "quote"?}`. `indent` is how many lists it is in (at most 6), `marker` the list item's marker (`•`, `◦`, `3.`) on the item's first block, `quote` how many block quotes it is in (at most 4); each is left out when 0 or empty. By `type`:
+
+| `type` | Fields |
+|---|---|
+| `paragraph` | `markup` |
+| `heading` | `level` (1 to 6), `markup` |
+| `code` | `lang` (the fence's first word, or `null`), `text` (plain text) |
+| `table` | `align` (per column: `left`, `center`, `right` or `""`), `header` and `rows` (`[markup]` and `[[markup]]`) |
+| `rule` | |
+
+`markup` is a fixed subset of Qt's StyledText that strata-core writes itself: the reply's text with `&`, `<` and `>` escaped, and only the tags `<b>`, `<i>`, `<s>`, `<code>` (inline code; StyledText ignores it, so a client swaps it for a `<font color>`), `<br>` and `<a href="...">`, properly nested and all closed. A link's href is http, https or mailto (without a query), percent-encoded so it has no quotes, spaces or angle brackets, and the link's text is always that same address; a link's own text is shown before it as text. HTML in the reply is escaped text, and an image is its description and address as text. At most 400 blocks and 128 KiB of markup and text: past that, the rest of the reply is one last paragraph of plain text. A type this list does not name may be added later: show the reply's `text` for it, or skip it.
 
 ### Agent host
 
