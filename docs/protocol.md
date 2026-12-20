@@ -179,7 +179,7 @@ Params: `{"since"?: "YYYY-MM-DD"}`, the first day to count (local time), by defa
 Agents strata runs itself, through the [agent host](#agent-host) ([agents.md](agents.md#hosted-agents)). Each one is in the `agents` part with `hosted: true`. These fail with -32004 while no host is attached, -32001 for an unknown id, and -32602 for an agent that runs in a terminal (strata only watches those).
 
 - **`agent.spawn`** `{"cwd": "/abs/dir", "prompt"?: string, "name"?: string, "model"?: string, "permissionMode"?: string, "confirm"?: bool}`: starts a new Claude Code session in a new git worktree of the repository `cwd` (an absolute directory) is in: `<repo>-wt/<name>`, beside the repository's main worktree, on a new branch `<name>` made from the commit `cwd`'s checkout is on. `prompt` is its first prompt. `name` is up to 48 letters, digits, `.`, `_` or `-`, starting with a letter or digit; without one it is made from the prompt's first words (`agent` without a prompt), with `-2`, `-3`... added while a branch, worktree or directory of that name exists. A `name` that is taken is refused, as is a `cwd` outside a repository with a commit (-32602). Returns `{"agent": "claude-code:<session>", "session": "<uuid>", "worktree": "/abs/repo-wt/name", "branch": "name"}` once the host has started it; the agent is in the `agents` part from the start, `running` with a prompt and `idle` without. If the host cannot start it, the error is returned and no agent or worktree is left behind. Prompts are at most 256 KiB. `model` and `permissionMode` are what its session starts with, as `agent.model` and `agent.mode` take them; without them Claude Code's settings decide. `permissionMode: "bypassPermissions"` needs `confirm: true` (-32602 otherwise).
-- **`agent.prompt`** `{"id", "prompt"}`: sends a follow-up prompt. A stopped session is resumed from its transcript first. The agent turns `running` at once. Returns `null`.
+- **`agent.prompt`** `{"id", "prompt"}`: sends a follow-up prompt. A stopped session is resumed from its transcript first. The agent turns `running` at once. The unsent notes of the agent's open design go with it, after the text ([Design mode](#design-mode)); with notes, `prompt` may be empty. Returns `null`.
 - **`agent.interrupt`** `{"id"}`: stops the running turn; the session stays open. The agent turns `idle`. Returns `null`.
 - **`agent.stop`** `{"id"}`: closes the session (and its Claude Code process), interrupting a turn. The agent stays, with its conversation; the next `agent.prompt` resumes it. Returns `null`.
 - **`agent.rename`** `{"id", "title"}`: gives the agent a title ([agents.md](agents.md#titles)): in strata at once (the `agents` part's `title`), and as its Claude Code session's name. The title is cleaned: one line of plain text (white space runs become one space), no control, bidirectional or invisible formatting characters, cut to 60 characters; -32602 if nothing is left. Its branch and worktree keep their name. Works without a host. Returns `{"title", "applied"}`: the title as kept, and where Claude Code has it: `session` (the running session took it at once), `transcript` (written into the stopped session's transcript, which it reads when it next starts) or `pending` (no transcript yet, or no host: sent again after the session's next turn).
@@ -266,6 +266,7 @@ The host calls:
 - **`agent.host.request`** `{"session", "toolUseId", "tool", "input": {...}, "title"?, "description"?, "blockedPath"?, "decisionReason"?, "agentId"?, "truncated"?: bool}` (a `HostRequest` and its session): the session's permission callback was called (a question is the tool `AskUserQuestion`), and the host waits for the answer. `toolUseId` is the SDK's id for the call; `agentId` is set when a helper agent asks. `truncated`: the host cut `input` short for showing (the tool runs with all of it). Returns `{"id": int | null, "answer": Answer | null}`: the request's id and, when a rule allows the tool already, the answer (then nothing is stored). The same `toolUseId` again returns the same request. -32602 for a session that is not hosted, a tool name that is not 1 to 128 letters, digits, `_`, `-`, `.` or `:`, an input that is not an object or is over 256 KiB, other fields over 4 KiB, or too many requests waiting (32 per agent, 256 in all); the host denies the call then. -32001 for an unknown session.
 - **`agent.host.withdraw`** `{"session", "toolUseId"}`: the host stopped waiting (the SDK cancelled the callback). Returns `null`, also when there was nothing to withdraw.
 - **`agent.host.commands`** `{"session", "commands": [Command]}`: the session's slash commands changed (sent once it is open, from the SDK's server info, and again when an init message changes them). A `Command` is `{"name", "description"?, "hint"?, "kind"?: "builtin" | "skill" | "plugin" | null}`, as `agent.commands` returns them; the host leaves out commands bound to a terminal. strata-core drops names that are not 1 to 128 letters, digits, `_`, `-`, `.` or `:`, cleans descriptions and hints to one line (512 and 128 characters), and keeps at most 1000. Returns `null`; -32001 for an unknown session, -32602 for one whose agent is not hosted.
+- **`agent.host.design`** `{"session", "action": "open" | "close", "path"?: string}`: the session's agent opens (`path` required) or closes its design (the sidecar's `strata_design_open` tool), with the same checks as `agent.design.open` ([Design mode](#design-mode)). Returns the design for `open`, `null` for `close`; -32001 for an unknown session, -32602 for a path that is refused.
 
 The daemon calls (each answered `{}` when done, or with an error):
 
@@ -287,6 +288,40 @@ The daemon waits up to 90 seconds for an answer. A `Message` is an Agent SDK mes
 ```
 
 How the daemon reads them is in [agents.md](agents.md#hosted-agents). The SDK's task messages (`TaskStartedMessage` and the rest) arrive as `system` messages with subtype `task_started`, `task_progress`, `task_notification` or `task_updated`, their typed fields at the top level and the raw message in `data`; strata-core reads them into `AgentInfo.live` ([agents.md](agents.md#status-strip)).
+
+### Design mode
+
+A hosted agent can show an HTML design, and the user pins notes to it that go to the agent with the next prompt ([agents.md](agents.md#design-mode)). Each hosted agent has at most one design open, published in the [`designs` part](#parts) with its unsent notes. A design is a regular `.html` file inside the agent's worktree, by convention `.strata/design/<name>.html`: its `path` (relative to the worktree, or absolute inside it) must resolve, symlinks included, to a regular file ending in `.html` inside the worktree, and anything else is refused with -32602 before anything changes. These work without a host; -32001 for an unknown agent, -32602 for one that is not hosted or has no worktree.
+
+- **`agent.design.open`** `{"agent", "path"}`: opens the file as the agent's design, for the CLI (`strata agent design <id> <path>`), the palette and the agent window. Opening the file already open bumps its `rev` (a new revision: reload it) and keeps its notes; another file replaces the design, dropping its notes. Also adds `.strata/` to the exclude file git reads for the worktree, if it is not there (worktrees spawned since design mode have it already). Returns the design, as in the part.
+- **`agent.design.close`** `{"agent"}`: closes it; its unsent notes are dropped. Returns `null`, also when none was open.
+- **`design.note.add`** `{"agent", "note": NoteInput}`: pins a note to the agent's open design. Returns the `Note`, as in the part. -32001 if no design is open, -32602 for a note that does not fit `NoteInput`, or when 50 notes wait unsent.
+- **`design.note.remove`** `{"agent", "id": int}`: removes a note. Returns `null`; -32001 if the open design has no such note.
+- **`design.note.clear`** `{"agent"}`: removes every unsent note. Returns `null`; -32001 if no design is open.
+- **`design.remote.allow`** `{"agent"}`: lets the open design load remote resources ("Allow for this design"), until it closes; sets its `remote`. Returns `null`; -32001 if no design is open.
+- **`design.viewer.attach`**: no params. The design viewer (a separate Quickshell process) calls it once it runs; strata-core then knows a viewer is up until the connection closes, as with `agent.host.attach`. Returns `{}`; -32602 if another viewer is attached, or the call came without a connection that stays open.
+
+A `NoteInput` is one of:
+
+- `{"kind": "element", "note", "selector", "tag", "excerpt"?, "box": [x, y, w, h]}`: a click on an element. `selector` finds it (at most 1024 characters), `tag` is its tag name (letters, digits and `-`, at most 64), `excerpt` its text, `box` where it is in page pixels (`w` and `h` not negative).
+- `{"kind": "text", "note", "quote", "prefix"?, "suffix"?, "start": [selector, offset], "end": [selector, offset]}`: a drag over text. `quote` is the selected text (not blank), `prefix` and `suffix` the text just before and after it, `start` and `end` where it begins and ends (a selector, at most 1024 characters, and an offset).
+
+`note` is the user's text, at most 4096 characters, not blank. Every string is cleaned (no control or bidirectional formatting characters but newline and tab); text from the page is cut to its bound rather than refused: `excerpt` to 200 characters, `quote` to 1000, `prefix` to its last 40 and `suffix` to its first 40. Unknown fields are refused. A `Note` is the input with `"id": int`, `"createdAt"` and `"sentAt"` (unix milliseconds; `sentAt` is `null` until a prompt carried it).
+
+**`agent.prompt`** sends the unsent notes of the agent's open design with the prompt, as one block after the user's text (and a blank line), then sets their `sentAt` once the host has the prompt; a prompt the host refuses leaves them unsent. With notes, the text may be empty: the block is the prompt. At most 128 KiB of notes go in one block, oldest first; the rest wait for the next prompt. For example:
+
+```
+<design-notes file=".strata/design/settings.html" rev="3">
+1. element  button  "#notif .actions > button:nth-of-type(2)"
+   text: "Save changes"   box: 612,402 118×32 (page px)
+   note: Should be secondary until something changes
+2. text     "how we reach you when a deploy fails"
+   before: "Choose "   after: " or a teammate"   in: "#notif p"
+   note: Too wordy. Just "Choose how we notify you."
+</design-notes>
+```
+
+Every value from the page (and the file's path) is in double quotes, with `"`, `\`, control characters and `<` escaped as in JSON (`<` as `\u003c`), so page text can neither close the block nor start a line of it. A selection that ends in another element adds `to "<selector>"` after `in:`. The note is the user's own text, lines after the first indented under it, with a `</design-notes` in it written `<\/design-notes`.
 
 ### Types
 
@@ -545,6 +580,37 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 | `agentName` | The agent's `title`, as in the `agents` part. |
 | `project`, `projectId`, `projectName` | The agent's project, as in the `agents` part. |
 | `canAlwaysAllow` | "Always allow" can be offered: a permission, from an agent in a project. |
+
+**`designs`**: each hosted agent's open design, by agent id ([Design mode](#design-mode)). Always present while the daemon runs (`{}` with none open).
+
+```json
+{
+  "claude-code:8f2c61b0-3e9a-4c1d-9a57-2b6f0e4d1c3a": {
+    "agent": "claude-code:8f2c61b0-3e9a-4c1d-9a57-2b6f0e4d1c3a",
+    "title": "Settings page",
+    "project": 1,
+    "worktree": "/home/me/src/strata-wt/settings",
+    "file": "/home/me/src/strata-wt/settings/.strata/design/settings.html",
+    "path": ".strata/design/settings.html",
+    "rev": 3,
+    "openedAt": 1797641854203,
+    "remote": false,
+    "notes": [{"id": 12, "kind": "element", "note": "Should be secondary", "selector": "#notif button", "tag": "button", "excerpt": "Save changes", "box": [612, 402, 118, 32], "createdAt": 1797641900000, "sentAt": null}]
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `title`, `project` | The agent's `title` and `projectId`, as in the `agents` part. The viewer opens the design's window on that project. |
+| `worktree`, `file` | The agent's worktree, and the design's file in it, absolute. |
+| `path` | The file, relative to the worktree. Checked when it was opened; the file may change (or be replaced) since, so the viewer loads `file` as untrusted content. |
+| `rev` | 1 when it was opened, plus one for each time the same file was opened again (the agent revised it). |
+| `openedAt` | When it was first opened, unix milliseconds. |
+| `remote` | Remote resources are allowed (`design.remote.allow`); `false` by default. |
+| `notes` | Its unsent notes, oldest first (at most 50). Text from the page: show it as plain text. |
+
+The design viewer is started by strata-core, through `terminal.launcher` as `app.launch` starts apps (the daemon config's `design.viewer`; never when it is unset), whenever a design is open and no viewer is attached. One that was started, or that may still run from before a restart of strata-core, gets 10 seconds to attach before another is started. A viewer window maps with the title `strata-design:<agent id>`; strata-core moves it, once, to the agent's project's workspace (or with the project's hidden windows, when it is closed) without focusing it, so the user may move it elsewhere afterwards.
 
 Later features add parts here.
 

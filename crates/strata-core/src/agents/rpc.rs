@@ -5,7 +5,8 @@
 //! `agent.diff`, `agent.merge`, `agent.rebase` and `agent.dismiss` for diff review,
 //! `agent.request.*` and `agent.rule.*` for what they ask, `agent.commands`
 //! for their slash commands), and what the
-//! agent host calls (`agent.host.*`).
+//! agent host calls (`agent.host.*`). Design mode's methods
+//! (`agent.design.*`, `agent.host.design`, `design.*`) are in `design`.
 
 use std::sync::Arc;
 
@@ -414,6 +415,7 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
         let s = s.clone();
         async move { s.list_rules() }
     });
+    super::design::register(registry, service.clone());
     super::messages::register(registry, service.clone());
     super::commands::register(registry, service.clone());
 

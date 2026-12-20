@@ -141,6 +141,17 @@ impl Palette {
     }
 }
 
+/// The command that starts `argv` (not in a terminal) the way `app.launch`
+/// does: through the configured launcher, in a scope of its own named after
+/// `name`. For what strata-core starts by itself (the design viewer).
+pub fn scoped_command(
+    config: &TerminalConfig,
+    argv: &[String],
+    name: &str,
+) -> Result<Vec<String>, String> {
+    launch::command(config, argv, name, false, &random_suffix())
+}
+
 /// Eight hex digits, unique enough to keep two launches of the same app from
 /// colliding on a unit name.
 fn random_suffix() -> String {
