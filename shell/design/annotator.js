@@ -837,6 +837,18 @@
             scheduleLocate();
     });
 
+    // A form control's value is a property, not an attribute: choosing
+    // another option of a <select> (which the text index reads) changes
+    // no node, so the observer above never hears of it. The controls tell
+    // us. (A checkbox's checked and an <input>'s or <textarea>'s value are
+    // not in the index, which holds only a <select>'s shown option and
+    // the text nodes, so they move nothing; the event is cheap.)
+    for (const type of ["change", "input"])
+        window.addEventListener(type, scheduleLocate, {
+            capture: true,
+            passive: true
+        });
+
     function start() {
         observer.observe(document.documentElement, {
             childList: true,
