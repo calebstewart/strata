@@ -1,0 +1,598 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Overlay system tiles: interactive volume, brightness, Wi-Fi and Bluetooth</title>
+<!-- Self-contained (no remote fonts, no local files) for strata's design viewer.
+     The document uses strata's theme variables with Catppuccin Mocha fallbacks; the mockups
+     inside the frames use strata's default palette (nix/theme.nix) and tokens at 1:1 scale. -->
+<style>
+  :root {
+    /* the product, inside frames: nix/theme.nix roles + tokens */
+    --background: #1e1e2e; --surface: #181825; --surface-high: #313244;
+    --muted: #45475a; --subtle: #585b70; --foreground: #cdd6f4;
+    --accent: #89b4fa; --notify: #94e2d5; --attention: #cba6f7;
+    --ok: #a6e3a1; --warn: #f9e2af; --error: #f38ba8;
+    --text-2: #a6adc8; --text-3: #7f849c; --crust: #11111b;
+    --p1: #89b4fa; --p2: #fab387; --p3: #a6e3a1; --p4: #f2cdcd; --p5: #b4befe;
+    --mono: "JetBrains Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+    --sans: "Inter", "Noto Sans", system-ui, sans-serif;
+    color-scheme: dark;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+
+  /* ---------- the document (strata's theme) ---------- */
+  html, body { margin: 0; background: var(--strata-background, #11111b); color: var(--strata-text, #cdd6f4);
+    font: var(--strata-font-size, 15px)/1.55 var(--strata-font-sans, "Inter", "Noto Sans", system-ui, sans-serif); }
+  main { width: 1280px; padding: 36px 24px 48px; }
+  .eyebrow { font: 600 12px var(--strata-font-mono, ui-monospace, monospace); letter-spacing: .12em; text-transform: uppercase; color: var(--strata-accent, #89b4fa); }
+  h1 { font-weight: 300; font-size: 36px; line-height: 1.15; margin: 8px 0 10px; }
+  h2 { font-weight: 500; font-size: 22px; margin: 0 0 6px; }
+  h3 { font-weight: 600; font-size: 15px; margin: 0 0 4px; }
+  p { margin: 0 0 8px; }
+  .lede { color: var(--strata-text-2, #a6adc8); font-size: 16px; max-width: 980px; }
+  section.doc { margin-top: 44px; }
+  .sub { color: var(--strata-text-3, #7f849c); font-size: 14px; margin: 0 0 16px; max-width: 1000px; }
+  code { font-family: var(--strata-font-mono, ui-monospace, monospace); font-size: .86em; background: var(--strata-surface-high, #313244); padding: 1px 5px; border-radius: var(--strata-radius-chip, 4px); }
+  .frame { border: 1px solid var(--strata-border, #313244); border-radius: var(--strata-radius-card, 12px); overflow: hidden; background: var(--strata-surface, #181825); }
+  .frame + .cap, .cap { color: var(--strata-text-3, #7f849c); font-size: 13px; margin: 8px 2px 0; line-height: 1.45; }
+  .cap b { color: var(--strata-text-2, #a6adc8); font-weight: 600; }
+  .grid { display: grid; gap: 16px; } .g2 { grid-template-columns: repeat(2, minmax(0,1fr)); } .g3 { grid-template-columns: repeat(3, minmax(0,1fr)); }
+  .card { background: var(--strata-surface, #181825); border: 1px solid var(--strata-border, #313244); border-radius: var(--strata-radius-card, 12px); padding: 14px 16px; }
+  .card p, .card li { color: var(--strata-text-2, #a6adc8); font-size: 14px; }
+  .card ul { margin: 6px 0 0; padding-left: 18px; }
+  .card.pick { border-color: var(--strata-accent, #89b4fa); }
+  .badge { font: 600 11px var(--strata-font-mono, monospace); letter-spacing: .08em; text-transform: uppercase; padding: 1px 8px; border-radius: 99px; border: 1px solid currentColor; color: var(--strata-text-3, #7f849c); margin-left: 6px; vertical-align: 2px; }
+  .badge.rec { color: var(--strata-accent, #89b4fa); }
+  .cost { color: var(--strata-warning, #f9e2af); } .gain { color: var(--strata-ok, #a6e3a1); }
+  ol.q > li { margin-bottom: 12px; } ol.q p { color: var(--strata-text-2, #a6adc8); margin: 2px 0 0; font-size: 14px; }
+
+  /* ---------- the product: a desktop and the overlay shade ---------- */
+  .desk { position: relative; background: radial-gradient(900px 500px at 25% 0%, #24263a, #141421); font-size: 14px; color: var(--foreground); font-family: var(--sans); }
+  .desk .term { position: absolute; inset: 0; padding: 300px 28px 0; font: 12.5px/1.6 var(--mono); color: #4a4d63; white-space: pre; }
+  .shade { position: relative; background: rgba(24,24,37,.82); border-bottom: 1px solid rgba(88,91,112,.55); border-radius: 0 0 16px 16px;
+    box-shadow: 0 16px 40px rgba(0,0,0,.5); padding-bottom: 24px; }
+  .tabs { display: flex; gap: 2px; align-items: flex-start; font-size: 13px; height: 30px; }
+  .tabs > div { flex: 1 1 0; min-width: 0; color: var(--text-3); }
+  .tabs > div::before { content: ""; display: block; height: 3px; background: var(--c); margin-bottom: 6px; opacity: .45; }
+  .tabs > .on { flex-grow: 2.2; color: var(--foreground); font-weight: 500; } .tabs > .on::before { opacity: 1; height: 5px; margin-bottom: 4px; border-radius: 0 0 3px 3px; }
+  .tabs > .fx { flex: 0 0 auto; color: var(--text-2); } .tabs > .fx::before { opacity: .9; }
+  .tabs > .gp { flex: .25 1 0; } .tabs > .gp::before { background: transparent; }
+  .tabs span { display: block; padding: 0 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tabs small { font: 11px var(--mono); color: var(--text-3); margin-left: 6px; font-weight: 400; }
+  .body { padding: 24px 25px 0; }
+  .top { display: flex; gap: 32px; align-items: flex-start; }
+  .clock .tm { font-size: 64px; font-weight: 200; letter-spacing: -.04em; line-height: 1; }
+  .clock .d { color: var(--text-2); font-size: 18px; margin-top: 4px; white-space: nowrap; }
+  .boxes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
+  .box { background: rgba(49,50,68,.45); border-radius: 12px; padding: 12px 14px; min-width: 0; }
+  .box h4 { margin: 0 0 6px; font: 600 11px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--text-3); }
+  .box .r { display: flex; gap: 8px; align-items: center; font: 13px/1.9 var(--mono); white-space: nowrap; overflow: hidden; }
+  .box .r span { overflow: hidden; text-overflow: ellipsis; } .box .r b { font: 600 13px var(--sans); } .box .r em { font-style: normal; color: var(--text-2); font-family: var(--sans); overflow: hidden; text-overflow: ellipsis; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+
+  /* today's Tile.qml: a value over a caption */
+  .old { flex: 1; display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 8px; }
+  .old div { background: rgba(49,50,68,.6); border-radius: 8px; padding: 12px; }
+  .old b { display: block; font-size: 18px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .old span { color: var(--text-3); font-size: 13px; }
+
+  /* ---------- proposed tiles ---------- */
+  .row { flex: 1; min-width: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); gap: 8px; }
+  .t { position: relative; height: 96px; border-radius: 12px; background: rgba(49,50,68,.6); padding: 10px 12px 11px; overflow: hidden;
+    display: flex; flex-direction: column; justify-content: space-between; min-width: 0; color: var(--foreground); }
+  .t > * { position: relative; }
+  .t .hd { display: flex; align-items: center; gap: 8px; height: 28px; }
+  .t .eb { font: 600 11px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--text-3); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .t .v { font-size: 18px; font-weight: 500; line-height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .t .v small { font-size: 13px; font-weight: 400; color: var(--text-3); margin-left: 6px; }
+  .t .s { font: 12px/16px var(--mono); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ic { width: 28px; height: 28px; flex: none; display: grid; place-items: center; color: var(--text-2); }
+  .ic svg { width: 16px; height: 16px; }
+  .btn { border-radius: 50%; background: var(--muted); color: var(--foreground); }
+  .btn.on { background: var(--accent); color: var(--background); }
+  .btn.off { background: transparent; box-shadow: inset 0 0 0 1px var(--subtle); color: var(--text-3); }
+  .btn.dis { background: transparent; box-shadow: inset 0 0 0 1px dashed; color: var(--subtle); border: 1px dashed var(--muted); }
+  .chev { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: var(--text-3); }
+  .chev svg { width: 12px; height: 12px; }
+  /* connected: the tile is tinted with the accent */
+  .t.on { background: linear-gradient(180deg, rgba(137,180,250,.20), rgba(137,180,250,.10)); box-shadow: inset 0 0 0 1px rgba(137,180,250,.32); }
+  .t.on .eb { color: #9fb8e6; }
+  /* a slider tile: the tile is the track, filled to the level */
+  .t.sl::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--lv); background: rgba(137,180,250,.17);
+    border-radius: 12px 0 0 12px; }
+  .t.sl::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 7px; height: 3px; border-radius: 2px;
+    background: linear-gradient(to right, rgba(137,180,250,.75) var(--lvt), rgba(205,214,244,.10) var(--lvt)); }
+  .t.sl { --lvt: var(--lv); }
+  .t.sl .v { font-variant-numeric: tabular-nums; }
+  .t.sl.muted::before { background: rgba(127,132,156,.12); }
+  .t.sl.muted::after { background: linear-gradient(to right, rgba(127,132,156,.6) var(--lvt), rgba(205,214,244,.10) var(--lvt)); }
+  .ticks { display: flex; justify-content: space-between; height: 4px; }
+  .ticks i { width: 1px; background: rgba(205,214,244,.12); }
+  .t.na .v { color: var(--text-3); }
+  /* states */
+  .t.hover { background: rgba(69,71,90,.75); }
+  .t.hover.sl::after { background: linear-gradient(to right, var(--accent) var(--lvt), rgba(205,214,244,.16) var(--lvt)); }
+  .t.hover .knob { position: absolute; z-index: 2; bottom: 2px; left: calc(12px + (100% - 24px) * var(--k)); width: 13px; height: 13px; margin-left: -6px; border-radius: 50%; background: var(--foreground); box-shadow: 0 0 0 3px rgba(137,180,250,.45); }
+  .t.drag::before { background: rgba(137,180,250,.28); }
+  .t.drag::after { background: linear-gradient(to right, var(--accent) var(--lvt), rgba(205,214,244,.16) var(--lvt)); }
+  .t.drag .v { color: var(--accent); }
+  .t.drag .knob { position: absolute; z-index: 2; bottom: 0; left: calc(12px + (100% - 24px) * var(--k)); width: 17px; height: 17px; margin-left: -8px; border-radius: 50%; background: var(--foreground); box-shadow: 0 0 0 5px rgba(137,180,250,.35); }
+  .t.press .btn { transform: scale(.88); filter: brightness(.85); }
+  .t.press { background: rgba(69,71,90,.75); }
+  .cursor { position: absolute; width: 14px; height: 20px; z-index: 3; }
+  .bar { height: 4px; border-radius: 2px; display: flex; overflow: hidden; gap: 2px; margin-top: 2px; }
+  .bar i { display: block; height: 100%; }
+  .sig { display: inline-flex; gap: 2px; align-items: flex-end; height: 10px; margin-right: 4px; vertical-align: -1px; }
+  .sig i { width: 3px; background: var(--text-2); border-radius: 1px; } .sig i.no { background: var(--muted); }
+
+  /* expanded detail (alternative C) */
+  .detail { margin-top: 8px; border-radius: 12px; background: rgba(49,50,68,.45); box-shadow: inset 0 0 0 1px rgba(137,180,250,.25); padding: 8px; display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; }
+  .detail .li { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px; border-radius: 8px; font-size: 14px; }
+  .detail .li.cur { background: rgba(137,180,250,.14); }
+  .detail .li .n { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .detail .li .m { font: 12px var(--mono); color: var(--text-3); }
+  .detail .li.hv { background: rgba(69,71,90,.75); }
+  .detail .li.dim { color: var(--text-3); }
+  .detail .li svg { width: 14px; height: 14px; color: var(--text-2); flex: none; }
+  .t.open { box-shadow: inset 0 0 0 1px var(--accent); }
+  .t.open .chev { background: rgba(137,180,250,.2); color: var(--accent); }
+
+  /* state sheet */
+  .sheet { padding: 20px; background: rgba(24,24,37,.92); font-family: var(--sans); }
+  .sheet .lab { font: 600 11px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--text-3); margin: 0 0 8px; }
+  .sheet .r5 { display: grid; grid-template-columns: repeat(5, 210px); gap: 10px 14px; margin-bottom: 18px; }
+  .sheet .note { font-size: 12px; color: var(--text-3); margin-top: 4px; line-height: 1.35; }
+  .mini { font-size: 14px; }
+  .tl { position: relative; height: 54px; margin: 8px 0 2px; font: 11px var(--mono); color: var(--strata-text-3, #7f849c); }
+  .tl .k { position: absolute; height: 10px; top: 4px; border-radius: 3px; }
+  .tl .lbl { position: absolute; top: 18px; white-space: nowrap; }
+  main { width: auto; max-width: 1280px; }
+  .mock { margin-top: 28px; } .mock:first-of-type { margin-top: 8px; }
+  .mock h3 { font-size: 16px; font-weight: 500; margin-bottom: 4px; }
+  .ctl { flex: 1; min-width: 0; display: grid; gap: 8px; }
+  .t.half { height: 88px; }
+  .t.wide { height: 56px; flex-direction: row; align-items: center; justify-content: flex-start; gap: 10px; padding: 0 14px 6px; }
+  .t.wide .eb { flex: 1; } .t.wide .eb em { font: 400 12px var(--mono); letter-spacing: 0; text-transform: none; font-style: normal; color: var(--text-3); }
+  .t.wide .v { flex: none; }
+  .ctl .detail { margin-top: 0; }
+  .detail .foot { grid-column: 1 / -1; display: flex; justify-content: space-between; font: 12px var(--mono); color: var(--text-3); padding: 6px 10px 2px; border-top: 1px solid rgba(88,91,112,.35); margin-top: 4px; }
+  .sheet .r3 { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 10px 14px; margin-bottom: 18px; }
+  ul.rules { color: var(--strata-text-2, #a6adc8); font-size: 14px; margin: 12px 0 0; padding-left: 20px; } ul.rules li { margin-bottom: 4px; }
+  ul.rules b, .card li b { color: var(--strata-text, #cdd6f4); font-weight: 600; }
+  .t.wide .chev.btnc { flex: none; }
+  .t.wide.open { box-shadow: inset 0 0 0 1px var(--accent); }
+  .t.wide.open .chev { background: rgba(137,180,250,.2); color: var(--accent); }
+  .nbox h4 { display: flex; justify-content: space-between; }
+  .nbox .open { font: 400 12px var(--mono); letter-spacing: 0; text-transform: none; color: var(--accent); }
+  .nbox .nc { display: flex; align-items: baseline; gap: 12px; color: var(--text-3); font-size: 14px; }
+  .nbox .big { font-size: 40px; font-weight: 200; letter-spacing: -.04em; line-height: 44px; color: var(--foreground); }
+  .nbox .apps { display: flex; gap: 12px; margin-top: 8px; height: 20px; overflow: hidden; }
+  .nbox .apps span { display: inline-flex; align-items: center; gap: 4px; }
+  .nbox .apps b { font: 400 12px var(--mono); color: var(--text-2); }
+  .nbox .ai { width: 20px; height: 20px; border-radius: 4px; display: grid; place-items: center; font: 600 11px var(--sans); font-style: normal; }
+  .nbox .nw { display: flex; gap: 8px; margin-top: 8px; font-size: 14px; white-space: nowrap; overflow: hidden; }
+  .nbox .nw .l { color: var(--text-3); } .nbox .nw b { font-weight: 600; } .nbox .nw em { font-style: normal; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; }
+</style></head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="wifi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M2 8.5a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16.3a5 5 0 0 1 7 0"/><circle cx="12" cy="19.6" r="1.3" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="wifi-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M2 8.5a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16.3a5 5 0 0 1 7 0" opacity=".5"/><path d="M3 3l18 18"/></symbol>
+    <symbol id="wired" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="9" width="16" height="10" rx="1.5"/><path d="M8 9V5h8v4M8 19v-4M12 19v-4M16 19v-4"/></symbol>
+    <symbol id="bt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7l10 10-5 4.5V2.5L17 7 7 17"/></symbol>
+    <symbol id="bt-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7l10 10-5 4.5V2.5L17 7 7 17" opacity=".5"/><path d="M3 3l18 18"/></symbol>
+    <symbol id="vol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5v14l-4.5-4.5H4z" fill="currentColor"/><path d="M16 9a4.5 4.5 0 0 1 0 6M18.8 6.3a8.5 8.5 0 0 1 0 11.4"/></symbol>
+    <symbol id="mute" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5v14l-4.5-4.5H4z" fill="currentColor"/><path d="M16.5 9.5l5 5M21.5 9.5l-5 5"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="4" fill="currentColor"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="coin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M15.5 8.5c-.6-1.2-1.9-2-3.5-2-2 0-3.5 1.1-3.5 2.7 0 3.6 7 1.9 7 5.6 0 1.6-1.5 2.7-3.5 2.7-1.7 0-3.1-.8-3.6-2.1M12 4.5v2M12 17.5v2"/></symbol>
+    <symbol id="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5l3 3 3-3"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+    <symbol id="head" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="7" rx="1.5" fill="currentColor"/><rect x="17" y="14" width="4" height="7" rx="1.5" fill="currentColor"/></symbol>
+    <symbol id="mouse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 7v3"/></symbol>
+    <symbol id="ptr" viewBox="0 0 14 20"><path d="M1 1v15l4-3.6 2.6 6 2.6-1.1-2.6-5.9H13z" fill="#fff" stroke="#000" stroke-width="1.2" stroke-linejoin="round"/></symbol>
+  </defs>
+</svg>
+<main>
+
+<div class="eyebrow">Overlay · system tiles · approved design, 20 Dec 2026</div>
+<h1>Tiles you can use, not just read</h1>
+<section class="doc" id="goal">
+  <h2>Goal</h2>
+  <p class="lede">The overlay (hold Alt) shows four read-only tiles beside the clock: network, volume, brightness and this week's estimated spend. Each is a value over a caption, all the same grey, so "muted" and "offline" look like any other value. Nothing responds to the pointer, even though the shade already takes it.</p>
+  <p class="lede">The goal is tiles you work with the mouse. You drag or scroll volume and brightness, click to mute, and toggle Wi-Fi and Bluetooth. A new Bluetooth tile appears when there is an adapter. The look is less bland, but every colour and size comes from strata's own tokens. Spend stays read-only. A tile whose backend is missing either drops out of the row or reads "--", and nothing else changes. The overlay's show and hide behaviour stays as it is.</p>
+  <p class="sub">Nothing is built yet. The mockups are drawn at 1:1 with the overlay's tokens (display 64, title 18, label 13; spaces 8, 12, 24, 32) in strata's default palette. The renderer has no compositor blur, and fonts may differ.</p>
+</section>
+
+<section class="doc" id="layout">
+  <h2>Decision: sliders over toggles, and toggles that expand</h2>
+  <p class="sub">Bluetooth makes five tiles where four fit beside the clock today. <b>Chosen: a mix of B and C.</b> Volume and brightness are wide sliders in a top row. Wi-Fi, Bluetooth and spend sit in a row under them. Wi-Fi and Bluetooth expand into a list that spans both rows' width. The full shade, collapsed and expanded, and every tile state are under <a href="#mockups" style="color:inherit">Mockups</a>.</p>
+
+  <div class="frame" id="layout-chosen"><div class="desk" style="padding:20px 25px;background:rgba(24,24,37,.92)">
+    <div class="top">
+      <div class="clock"><div class="tm">23:04</div><div class="d">Sunday, 20 December</div></div>
+      <div class="ctl">
+          <div class="row"><div class="t sl wide " style="--lv:62%;--k:0.62"><span class="ic btn"><svg><use href="#vol"/></svg></span><span class="eb">Volume<em> · Speakers</em></span><span class="v">62%</span><span class="chev btnc"><svg><use href="#chev"/></svg></span></div><div class="t sl wide " style="--lv:40%;--k:0.4"><span class="ic"><svg><use href="#sun"/></svg></span><span class="eb">Brightness<em> · eDP-1</em></span><span class="v">40%</span></div></div>
+          <div class="row"><div class="t half on"><div class="hd"><span class="ic btn on"><svg><use href="#wifi"/></svg></span><span class="eb">Wi-Fi</span><span class="chev"><svg><use href="#chev"/></svg></span></div><div class="v">Home-5G</div><div class="s"><span class="sig"><i style="height:4px"></i><i style="height:7px"></i><i style="height:10px"></i><i class="no" style="height:10px"></i></span>5 GHz</div></div><div class="t half on open"><div class="hd"><span class="ic btn on"><svg><use href="#bt"/></svg></span><span class="eb">Bluetooth</span><span class="chev"><svg style="transform:rotate(180deg)"><use href="#chev"/></svg></span></div><div class="v">WH-1000XM4</div><div class="s">+1 device · 80%</div></div><div class="t half"><div class="hd"><span class="ic"><svg><use href="#coin"/></svg></span><span class="eb">Spend · week</span></div><div class="v">$38.20<small>est.</small></div><div class="bar"><i style="flex:61;background:var(--p1)"></i><i style="flex:24;background:var(--p2)"></i><i style="flex:15;background:var(--p3)"></i></div></div></div>
+          <div class="detail">
+            <div class="li cur"><svg><use href="#head"/></svg><span class="n">WH-1000XM4</span><span class="m">80% · connected</span></div>
+            <div class="li cur"><svg><use href="#mouse"/></svg><span class="n">MX Master 3</span><span class="m">connected</span></div>
+            <div class="li hv"><svg><use href="#head"/></svg><span class="n">Pixel Buds Pro</span><span class="m">paired · connect</span></div>
+            <div class="li"><svg><use href="#bt"/></svg><span class="n">Kitchen speaker</span><span class="m">paired</span></div>
+            <div class="foot"><span>Bluetooth · 4 paired</span><span>Esc or click outside to close</span></div>
+          </div>
+        </div>
+    </div>
+  </div></div>
+  <p class="cap"><b>Bluetooth expanded.</b> <span class="gain">+</span> Long sliders, about 450px of throw at 1280px wide, against about 160px if all five shared one row. <span class="gain">+</span> Switch networks, connect or disconnect paired devices, and pick the audio output, all without a settings app. <span class="cost">−</span> The collapsed controls are 152px tall, against 70px today. At the 60% cap that height comes out of the Agents and Notifications boxes, and an open list takes more. <span class="cost">−</span> Two tile shapes. <span class="cost">−</span> Reflow is uneven: with no backlight, volume spans the top row alone (see <a href="#reflow" style="color:inherit">Reflow</a>). <span class="cost">−</span> The most work of the options: NetworkManager activation and BlueZ connect, with their failure states, plus the pinned shade below.</p>
+  <ul class="rules" id="layout-rules">
+    <li><b>Clicking the tile opens its list:</b> anywhere on the Wi-Fi or Bluetooth tile except its round button, which still toggles the radio. There the chevron is a hint, not a separate target.</li>
+    <li><b>Volume expands too, to choose the output.</b> Its chevron is a separate button at the tile's right end, because clicking or dragging anywhere else sets the level. The chevron is there only when there are two or more outputs (<a href="#expanded-volume" style="color:inherit">mockup</a>).</li>
+    <li><b>One list at a time.</b> Opening another tile's list while one is open swaps them.</li>
+    <li><b>The list pushes the boxes down.</b> The shade grows, still capped at 60% of the screen. The boxes show what fits, as they do now.</li>
+    <li><b>A row connects or disconnects.</b> Click a saved network to join it, or a paired device to connect it; click a connected device to disconnect it. The row shows "connecting…" until the backend answers, and an error in the row if it fails.</li>
+    <li><b>Saved networks and paired devices only.</b> The overlay won't ask for a Wi-Fi password, scan for new devices or pair them; those are shown dimmed and do nothing. A settings app still does that.</li>
+    <li><b>The wheel does nothing on Wi-Fi and Bluetooth.</b> It only adjusts the sliders, by 5% a step.</li>
+  </ul>
+
+  <h3 style="margin-top:26px">Considered</h3>
+  <h3 id="layout-a">A · Five abreast, one row <span class="badge">considered</span></h3>
+  <div class="frame"><div class="desk" style="padding:20px 25px;background:rgba(24,24,37,.92)">
+    <div class="top">
+      <div class="clock"><div class="tm">23:04</div><div class="d">Sunday, 20 December</div></div>
+      <div class="row">
+        <div class="t on"><div class="hd"><span class="ic btn on"><svg><use href="#wifi"/></svg></span><span class="eb">Wi-Fi</span><span class="chev"><svg><use href="#chev"/></svg></span></div><div class="v">Home-5G</div><div class="s"><span class="sig"><i style="height:4px"></i><i style="height:7px"></i><i style="height:10px"></i><i class="no" style="height:10px"></i></span>5 GHz</div></div>
+        <div class="t on"><div class="hd"><span class="ic btn on"><svg><use href="#bt"/></svg></span><span class="eb">Bluetooth</span><span class="chev"><svg><use href="#chev"/></svg></span></div><div class="v">WH-1000XM4</div><div class="s">+1 device · 80%</div></div>
+        <div class="t sl" style="--lv:62%"><div class="hd"><span class="ic btn"><svg><use href="#vol"/></svg></span><span class="eb">Volume</span></div><div class="v">62%</div><div class="s">Speakers</div></div>
+        <div class="t sl" style="--lv:40%"><div class="hd"><span class="ic"><svg><use href="#sun"/></svg></span><span class="eb">Brightness</span></div><div class="v">40%</div><div class="s">eDP-1</div></div>
+        <div class="t"><div class="hd"><span class="ic"><svg><use href="#coin"/></svg></span><span class="eb">Spend · week</span></div><div class="v">$38.20<small>est.</small></div><div class="bar"><i style="flex:61;background:var(--p1)"></i><i style="flex:24;background:var(--p2)"></i><i style="flex:15;background:var(--p3)"></i></div></div>
+      </div>
+    </div>
+  </div></div>
+  <p class="cap"><span class="gain">+</span> The same shape as today: one row beside the clock, as tall as the clock, so the shade grows by only 26px. <span class="gain">+</span> Missing tiles reflow for free, because the row divides its width. <span class="cost">−</span> About 185px a tile at 1280px wide. Network and device names elide ("WH-1000XM4" fits; "Galaxy Buds2 Pro (Caleb)" won't), and sliders get a short throw (about 160px for 0–100%, or about 1.6px per percent). The wheel and the 5% steps make up for the throw.</p>
+
+  <div class="grid g2" style="margin-top:22px">
+    <div>
+      <h3 id="layout-b">B · Two-row grid: sliders over toggles <span class="badge">considered</span></h3>
+      <div class="frame"><div class="desk" style="padding:20px;background:rgba(24,24,37,.92);transform-origin:0 0">
+        <div class="top" style="gap:20px">
+          <div class="clock"><div class="tm" style="font-size:52px">23:04</div><div class="d" style="font-size:15px">Sunday, 20 Dec</div></div>
+          <div style="flex:1;display:grid;gap:8px;min-width:0">
+            <div class="row">
+              <div class="t sl" style="--lv:62%;height:52px;flex-direction:row;align-items:center;gap:8px;padding:0 12px"><span class="ic btn"><svg><use href="#vol"/></svg></span><span class="eb">Volume</span><span class="v" style="flex:none">62%</span></div>
+              <div class="t sl" style="--lv:40%;height:52px;flex-direction:row;align-items:center;gap:8px;padding:0 12px"><span class="ic"><svg><use href="#sun"/></svg></span><span class="eb">Brightness</span><span class="v" style="flex:none">40%</span></div>
+            </div>
+            <div class="row">
+              <div class="t on" style="height:84px"><div class="hd"><span class="ic btn on"><svg><use href="#wifi"/></svg></span><span class="eb">Wi-Fi</span></div><div class="v" style="font-size:16px">Home-5G</div></div>
+              <div class="t on" style="height:84px"><div class="hd"><span class="ic btn on"><svg><use href="#bt"/></svg></span><span class="eb">BT</span></div><div class="v" style="font-size:16px">WH-1000XM4</div></div>
+              <div class="t" style="height:84px"><div class="hd"><span class="ic"><svg><use href="#coin"/></svg></span><span class="eb">Spend</span></div><div class="v" style="font-size:16px">$38.20</div></div>
+            </div>
+          </div>
+        </div>
+      </div></div>
+      <p class="cap"><span class="gain">+</span> Long, comfortable sliders (about 300px of throw). <span class="gain">+</span> It reads as a control centre. <span class="cost">−</span> About 50px taller than A, which the boxes lose at the 60% cap. <span class="cost">−</span> Two kinds of tile shape, and the clock no longer lines up with anything. <span class="cost">−</span> Reflow is uneven: with no backlight, volume stretches the whole width alone.</p>
+    </div>
+    <div>
+      <h3 id="layout-c">C · A, plus a tile that expands for detail <span class="badge">considered</span></h3>
+      <div class="frame"><div class="desk" style="padding:20px;background:rgba(24,24,37,.92)">
+        <div class="row" style="grid-auto-columns:minmax(0,1fr)">
+          <div class="t on open" style="height:84px"><div class="hd"><span class="ic btn on"><svg><use href="#wifi"/></svg></span><span class="eb">Wi-Fi</span><span class="chev"><svg style="transform:rotate(180deg)"><use href="#chev"/></svg></span></div><div class="v" style="font-size:16px">Home-5G</div></div>
+          <div class="t on" style="height:84px"><div class="hd"><span class="ic btn on"><svg><use href="#bt"/></svg></span><span class="eb">BT</span></div><div class="v" style="font-size:16px">WH-1000…</div></div>
+          <div class="t sl" style="--lv:62%;height:84px"><div class="hd"><span class="ic btn"><svg><use href="#vol"/></svg></span></div><div class="v" style="font-size:16px">62%</div></div>
+          <div class="t sl" style="--lv:40%;height:84px"><div class="hd"><span class="ic"><svg><use href="#sun"/></svg></span></div><div class="v" style="font-size:16px">40%</div></div>
+          <div class="t" style="height:84px"><div class="hd"><span class="ic"><svg><use href="#coin"/></svg></span></div><div class="v" style="font-size:16px">$38.20</div></div>
+        </div>
+        <div class="detail">
+          <div class="li cur"><svg><use href="#check"/></svg><span class="n">Home-5G</span><span class="m"><span class="sig"><i style="height:4px"></i><i style="height:7px"></i><i style="height:10px"></i><i class="no" style="height:10px"></i></span></span></div>
+          <div class="li hv"><svg><use href="#lock"/></svg><span class="n">Home-2.4</span><span class="m">saved</span></div>
+          <div class="li"><svg><use href="#lock"/></svg><span class="n">Café Lumen</span><span class="m">saved</span></div>
+          <div class="li dim"><svg><use href="#lock"/></svg><span class="n">NETGEAR-71</span><span class="m">not saved</span></div>
+        </div>
+      </div></div>
+      <p class="cap"><span class="gain">+</span> A's row, plus switching networks and connecting or disconnecting a paired device without opening a settings app. <span class="cost">−</span> As drawn, it only joins <b>saved</b> networks and connects <b>paired</b> devices; the others are shown dimmed. <span class="cost">−</span> The list pushes the boxes down while it is open. <span class="cost">−</span> It is the largest piece of work: NetworkManager connection activation and BlueZ connect, with their failure states.</p>
+    </div>
+  </div>
+</section>
+
+<section class="doc" id="pointer">
+  <h2>Decision: the pointer while Alt is held, and a pinned shade</h2>
+  <p class="sub">The shade is up only while Alt is held, and it already takes the pointer over itself. It never takes the keyboard. So every control has to work with Alt down, and letting go of Alt must not throw away a drag. Three ways to do it:</p>
+  <div class="grid g3">
+    <div class="card pick" id="pointer-a">
+      <h3>1 · Use it while held, with a grace <span class="badge rec">chosen</span></h3>
+      <p>Hold Alt, then click, drag or scroll. Releasing Alt hides the shade as today, <b>unless a button is down</b>: then it stays until the drag ends, and hides then. Any use also restarts the 20s safety timeout.</p>
+      <div class="tl">
+        <i class="k" style="left:0;width:78%;background:var(--strata-accent,#89b4fa);opacity:.35"></i>
+        <i class="k" style="left:30%;width:62%;top:22px;height:6px;background:var(--strata-ok,#a6e3a1)"></i>
+        <span class="lbl" style="left:0;top:34px">Alt held ────────── release</span>
+        <span class="lbl" style="left:30%;top:4px;color:var(--strata-text,#cdd6f4)">drag</span>
+      </div>
+      <p><span class="gain">+</span> No new mode, and it works the way the overlay works now. <span class="cost">−</span> If your Hyprland config has <code>bindm = ALT, mouse:272, movewindow</code> (or Alt+wheel bound), Hyprland gets those first. Strata doesn't set one, but if yours does, Alt+click on the shade would try to move a window.</p>
+    </div>
+    <div class="card" id="pointer-b">
+      <h3>2 · Pin on first touch</h3>
+      <p>The first click, drag or scroll on a tile pins the shade, so releasing Alt no longer hides it. It goes away when the pointer leaves the shade (after about 400ms), on a click outside it, or on the next Alt tap.</p>
+      <div class="tl">
+        <i class="k" style="left:0;width:40%;background:var(--strata-accent,#89b4fa);opacity:.35"></i>
+        <i class="k" style="left:25%;width:70%;top:22px;height:6px;background:var(--strata-warning,#f9e2af)"></i>
+        <span class="lbl" style="left:0;top:34px">Alt ─ release      pointer leaves → hide</span>
+        <span class="lbl" style="left:25%;top:4px;color:var(--strata-text,#cdd6f4)">pinned</span>
+      </div>
+      <p><span class="gain">+</span> Both hands are free after the first touch. <span class="cost">−</span> A new "pinned" state for <code>Overlay.qml</code>, which also has to survive its hide-on-focus-change rule. <span class="cost">−</span> It still needs Alt+click for the first touch, so it has the same <code>bindm</code> problem.</p>
+    </div>
+    <div class="card" id="pointer-c">
+      <h3>3 · A separate "controls" bind</h3>
+      <p>Hold-Alt stays read-only. A new bind (say Mod+S) opens the shade pinned, and you click with no modifier held. Esc or a click outside closes it.</p>
+      <div class="tl">
+        <i class="k" style="left:0;width:4%;background:var(--strata-accent,#89b4fa)"></i>
+        <i class="k" style="left:6%;width:88%;top:22px;height:6px;background:var(--strata-warning,#f9e2af)"></i>
+        <span class="lbl" style="left:0;top:34px">Mod+S          click outside → hide</span>
+      </div>
+      <p><span class="gain">+</span> No conflict with any Alt+mouse bind. Plain clicks. <span class="cost">−</span> One more key to learn, and the hold-Alt tiles look clickable but aren't. <span class="cost">−</span> Esc needs keyboard focus, which the shade has never taken.</p>
+    </div>
+  </div>
+  <p class="cap" style="margin-top:10px">Chosen: <b>1</b>. One hand on Alt and one on the mouse or touchpad is how the overlay is already used, and the grace stops a slow drag from being cut off. If a <code>bindm</code> on Alt turns out to swallow the clicks, I'll say so in phase 2. The fallback is 2, which changes only <code>Overlay.qml</code>.</p>
+
+  <div class="card pick" id="pinned" style="margin-top:18px">
+    <h3>An open list pins the shade</h3>
+    <p>Reading a list of networks is not a hold-Alt glance, so opening one switches the shade to a <b>pinned</b> state:</p>
+    <div class="tl" style="height:58px">
+      <i class="k" style="left:0;width:30%;background:var(--strata-accent,#89b4fa);opacity:.35"></i>
+      <i class="k" style="left:18%;width:76%;top:22px;height:6px;background:var(--strata-warning,#f9e2af)"></i>
+      <span class="lbl" style="left:0;top:36px">Alt held ─ release (stays)          Esc / click outside → hide</span>
+      <span class="lbl" style="left:18%;top:4px;color:var(--strata-text,#cdd6f4)">list opened: pinned</span>
+    </div>
+    <ul>
+      <li><b>Releasing Alt does not hide it.</b> Holding and releasing Alt again doesn't either.</li>
+      <li><b>It takes keyboard focus while pinned,</b> so Escape reaches it. That is the first time the overlay has ever taken the keyboard. The layer's keyboard focus is <code>OnDemand</code> while pinned and <code>None</code> otherwise. While it is pinned, an app's own Alt+key chords go to the shade instead of the app; Hyprland's binds still work.</li>
+      <li><b>Any list pins it:</b> Wi-Fi, Bluetooth or volume. Dragging a slider or pressing a button doesn't; those still follow option 1.</li>
+      <li><b>It closes on Escape, or when it loses focus:</b> a click on a window or on another screen. The existing rule still applies too: a change of workspace or focused window hides it.</li>
+      <li><b>Collapsing the list keeps it pinned.</b> Only Escape or losing focus closes it, so a second click on the chevron never makes the whole shade vanish.</li>
+      <li><b>The 20s safety timeout is off while pinned.</b> It exists for a lost Alt release, and here nothing is held.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="doc" id="backend">
+  <h2>Decision: brightness is written through logind</h2>
+  <p class="sub">Chosen: logind <code>SetBrightness</code>. Sysfs is readable but not writable by the user, so writes need one of these two.</p>
+  <div class="grid g2">
+    <div class="card pick"><h3>logind <code>SetBrightness</code> over D-Bus <span class="badge rec">chosen</span></h3>
+      <p><code>org.freedesktop.login1.Session.SetBrightness("backlight", name, value)</code> on the user's own session. It is unprivileged for the active session, built into systemd, and needs no package and no udev rule. It is called from the shell with a <code>busctl</code> or <code>gdbus</code> process, rate-limited while dragging (the last value wins, at most one call in flight).</p></div>
+    <div class="card"><h3><code>brightnessctl</code></h3>
+      <p>Simple to call, but it is one more package in the closure, and it writes sysfs itself unless it was built with logind support. It also needs the <code>video</code> group or a udev rule on some setups. It only adds value on machines without systemd-logind, and strata already depends on logind elsewhere.</p></div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="doc" id="mockups">
+  <h2>Mockups</h2>
+  <p class="sub">Before and after, then every state, then how the row reflows. Each frame is drawn in the overlay's own palette.</p>
+<div class="mock" id="today">
+  <h3>Before: the overlay today</h3>
+  <p class="sub">Redrawn from <code>OverlayWindow.qml</code> and <code>Tile.qml</code> at 1:1 (display 64, title 18, label 13, spaces 8/12/24/32). It is not a screenshot: the renderer has no Hyprland blur and uses fallback fonts.</p>
+  <div class="frame" id="today-frame"><div class="desk" style="height:372px">
+    <div class="term">~/git/strata overlay-system-tiles
+❯ cargo test
+    test result: ok. 31 passed</div>
+    <div class="shade">
+      <div class="tabs">
+        <div class="on" style="--c:var(--p1)"><span>strata<small>2 term · 1 win</small></span></div>
+        <div style="--c:var(--p2)"><span>stewos</span></div>
+        <div style="--c:var(--p3)"><span>claude-code.nvim</span></div>
+        <div class="gp"></div>
+        <div class="fx" style="--c:var(--notify)"><span>3 unread</span></div>
+        <div class="fx" style="--c:var(--attention);color:var(--attention)"><span>1 needs you</span></div>
+        <div class="fx" style="--c:var(--subtle)"><span>78% · 5h 10m</span></div>
+      </div>
+      <div class="body">
+        <div class="top">
+          <div class="clock"><div class="tm">23:04</div><div class="d">Sunday, 20 December</div></div>
+          <div class="old">
+            <div><b>Home-5G</b><span>wifi</span></div>
+            <div><b>62%</b><span>volume</span></div>
+            <div><b>40%</b><span>brightness</span></div>
+            <div><b>$38.20</b><span>est. spend this week</span></div>
+          </div>
+        </div>
+        <div class="boxes">
+          <div class="box"><h4>Agents</h4>
+            <div class="r"><i class="dot" style="background:var(--attention)"></i><span>refactor-hooks · Bash: cargo test --workspace --all-features</span></div>
+            <div class="r"><i class="dot" style="background:var(--ok)"></i><span>stewos · done</span></div></div>
+          <div class="box nbox"><h4>Notifications<span class="open">open ›</span></h4>
+            <div class="nc"><span class="big">9</span><span>from 4 apps · 3 unread</span></div>
+            <div class="apps"><span><i class="ai" style="background:#f38ba8;color:#1e1e2e">!</i><b style="color:var(--error)">1</b></span><span><i class="ai" style="background:#cba6f7;color:#1e1e2e">◆</i><b>2</b></span><span><i class="ai" style="background:#45475a;color:#cdd6f4">S</i><b>3</b></span><span><i class="ai" style="background:#45475a;color:#cdd6f4">F</i><b>2</b></span></div>
+            <div class="nw"><span class="l">Newest:</span><b>Dana</b><em>are we still on for tomorrow?</em></div></div>
+        </div>
+      </div>
+    </div>
+  </div></div>
+  <p class="cap">Four equal cards, 70px tall, the same grey whatever the state. Nothing says what each one is besides a caption, "muted" and "offline" look like any other value, and nothing responds to the pointer even though the shade already takes it.</p>
+</div>
+
+<div class="mock" id="proposed">
+  <h3>After: sliders over toggles, collapsed</h3>
+  <p class="sub">What a hold-Alt glance shows. The controls block is 152px tall beside the 96px clock.</p>
+  <div class="frame" id="proposed-frame"><div class="desk" style="height:450px">
+    <div class="term">~/git/strata overlay-system-tiles
+❯ cargo test
+    test result: ok. 31 passed</div>
+    <div class="shade">
+      <div class="tabs">
+        <div class="on" style="--c:var(--p1)"><span>strata<small>2 term · 1 win</small></span></div>
+        <div style="--c:var(--p2)"><span>stewos</span></div>
+        <div style="--c:var(--p3)"><span>claude-code.nvim</span></div>
+        <div class="gp"></div>
+        <div class="fx" style="--c:var(--notify)"><span>3 unread</span></div>
+        <div class="fx" style="--c:var(--attention);color:var(--attention)"><span>1 needs you</span></div>
+        <div class="fx" style="--c:var(--subtle)"><span>78% · 5h 10m</span></div>
+      </div>
+      <div class="body">
+        <div class="top">
+          <div class="clock"><div class="tm">23:04</div><div class="d">Sunday, 20 December</div></div>
+          <div class="ctl">
+          <div class="row"><div class="t sl wide " style="--lv:62%;--k:0.62"><span class="ic btn"><svg><use href="#vol"/></svg></span><span class="eb">Volume<em> · Speakers</em></span><span class="v">62%</span><span class="chev btnc"><svg><use href="#chev"/></svg></span></div><div class="t sl wide " style="--lv:40%;--k:0.4"><span class="ic"><svg><use href="#sun"/></svg></span><span class="eb">Brightness<em> · eDP-1</em></span><span class="v">40%</span></div></div>
+          <div class="row"><div class="t half on"><div class="hd"><span class="ic btn on"><svg><use href="#wifi"/></svg></span><span class="eb">Wi-Fi</span><span class="chev"><svg><use href="#chev"/></svg></span></div><div class="v">Home-5G</div><div class="s"><span class="sig"><i style="height:4px"></i><i style="height:7px"></i><i style="height:10px"></i><i class="no" style="height:10px"></i></span>5 GHz</div></div><div class="t half on"><div class="hd"><span class="ic btn on"><svg><use href="#bt"/></svg></span><span class="eb">Bluetooth</span><span class="chev"><svg><use href="#chev"/></svg></span></div><div class="v">WH-1000XM4</div><div class="s">+1 device · 80%</div></div><div class="t half"><div class="hd"><span class="ic"><svg><use href="#coin"/></svg></span><span class="eb">Spend · week</span></div><div class="v">$38.20<small>est.</small></div><div class="bar"><i style="flex:61;background:var(--p1)"></i><i style="flex:24;background:var(--p2)"></i><i style="flex:15;background:var(--p3)"></i></div></div></div>
+          
+        </div>
+        </div>
+        <div class="boxes">
+          <div class="box"><h4>Agents</h4>
+            <div class="r"><i class="dot" style="background:var(--attention)"></i><span>refactor-hooks · Bash: cargo test --workspace --all-features</span></div>
+            <div class="r"><i class="dot" style="background:var(--ok)"></i><span>stewos · done</span></div></div>
+          <div class="box nbox"><h4>Notifications<span class="open">open ›</span></h4>
+            <div class="nc"><span class="big">9</span><span>from 4 apps · 3 unread</span></div>
+            <div class="apps"><span><i class="ai" style="background:#f38ba8;color:#1e1e2e">!</i><b style="color:var(--error)">1</b></span><span><i class="ai" style="background:#cba6f7;color:#1e1e2e">◆</i><b>2</b></span><span><i class="ai" style="background:#45475a;color:#cdd6f4">S</i><b>3</b></span><span><i class="ai" style="background:#45475a;color:#cdd6f4">F</i><b>2</b></span></div>
+            <div class="nw"><span class="l">Newest:</span><b>Dana</b><em>are we still on for tomorrow?</em></div></div>
+        </div>
+      </div>
+    </div>
+  </div></div>
+  <p class="cap"><b>Every tile has the same parts:</b> an icon, an eyebrow, a value in title type, and a detail line in hint type. The wide sliders put the detail after the eyebrow. <b>A filled round icon is a button</b>: it toggles Wi-Fi or Bluetooth, or mutes. A bare icon (brightness, spend) is only a label. <b>Accent tint means connected</b>, so Wi-Fi on a network and Bluetooth with a device glow, and everything else stays glass. <b>Each slider tile is its own slider</b>: the fill is the level, you drag anywhere on the tile, and the wheel steps 5%. <b>Spend</b> gains a thin bar of its top projects in their project hues. It stays read-only.</p>
+</div>
+
+<div class="mock" id="expanded">
+  <h3>After: Wi-Fi expanded, shade pinned</h3>
+  <p class="sub">The list spans the controls' width and pushes the boxes down. Alt has been released, and the shade stays until Escape or a click outside.</p>
+  <div class="frame" id="expanded-frame"><div class="desk" style="height:600px">
+    <div class="term">~/git/strata overlay-system-tiles
+❯ cargo test
+    test result: ok. 31 passed</div>
+    <div class="shade">
+      <div class="tabs">
+        <div class="on" style="--c:var(--p1)"><span>strata<small>2 term · 1 win</small></span></div>
+        <div style="--c:var(--p2)"><span>stewos</span></div>
+        <div style="--c:var(--p3)"><span>claude-code.nvim</span></div>
+        <div class="gp"></div>
+        <div class="fx" style="--c:var(--notify)"><span>3 unread</span></div>
+        <div class="fx" style="--c:var(--attention);color:var(--attention)"><span>1 needs you</span></div>
+        <div class="fx" style="--c:var(--subtle)"><span>78% · 5h 10m</span></div>
+      </div>
+      <div class="body">
+        <div class="top">
+          <div class="clock"><div class="tm">23:04</div><div class="d">Sunday, 20 December</div></div>
+          <div class="ctl">
+          <div class="row"><div class="t sl wide " style="--lv:62%;--k:0.62"><span class="ic btn"><svg><use href="#vol"/></svg></span><span class="eb">Volume<em> · Speakers</em></span><span class="v">62%</span><span class="chev btnc"><svg><use href="#chev"/></svg></span></div><div class="t sl wide " style="--lv:40%;--k:0.4"><span class="ic"><svg><use href="#sun"/></svg></span><span class="eb">Brightness<em> · eDP-1</em></span><span class="v">40%</span></div></div>
+          <div class="row"><div class="t half on open"><div class="hd"><span class="ic btn on"><svg><use href="#wifi"/></svg></span><span class="eb">Wi-Fi</span><span class="chev"><svg style="transform:rotate(180deg)"><use href="#chev"/></svg></span></div><div class="v">Home-5G</div><div class="s"><span class="sig"><i style="height:4px"></i><i style="height:7px"></i><i style="height:10px"></i><i class="no" style="height:10px"></i></span>5 GHz</div></div><div class="t half on"><div class="hd"><span class="ic btn on"><svg><use href="#bt"/></svg></span><span class="eb">Bluetooth</span><span class="chev"><svg><use href="#chev"/></svg></span></div><div class="v">WH-1000XM4</div><div class="s">+1 device · 80%</div></div><div class="t half"><div class="hd"><span class="ic"><svg><use href="#coin"/></svg></span><span class="eb">Spend · week</span></div><div class="v">$38.20<small>est.</small></div><div class="bar"><i style="flex:61;background:var(--p1)"></i><i style="flex:24;background:var(--p2)"></i><i style="flex:15;background:var(--p3)"></i></div></div></div>
+          <div class="detail">
+            <div class="li cur"><svg><use href="#check"/></svg><span class="n">Home-5G</span><span class="m"><span class="sig"><i style="height:4px"></i><i style="height:7px"></i><i style="height:10px"></i><i class="no" style="height:10px"></i></span>connected</span></div>
+            <div class="li hv"><svg><use href="#lock"/></svg><span class="n">Home-2.4</span><span class="m">saved · connect</span></div>
+            <div class="li"><svg><use href="#lock"/></svg><span class="n">Café Lumen</span><span class="m">saved</span></div>
+            <div class="li dim"><svg><use href="#lock"/></svg><span class="n">NETGEAR-71</span><span class="m">not saved</span></div>
+            <div class="foot"><span>Wi-Fi · 4 networks</span><span>Esc or click outside to close</span></div>
+          </div>
+        </div>
+        </div>
+        <div class="boxes">
+          <div class="box"><h4>Agents</h4>
+            <div class="r"><i class="dot" style="background:var(--attention)"></i><span>refactor-hooks · Bash: cargo test --workspace --all-features</span></div>
+            <div class="r"><i class="dot" style="background:var(--ok)"></i><span>stewos · done</span></div></div>
+          <div class="box nbox"><h4>Notifications<span class="open">open ›</span></h4>
+            <div class="nc"><span class="big">9</span><span>from 4 apps · 3 unread</span></div>
+            <div class="apps"><span><i class="ai" style="background:#f38ba8;color:#1e1e2e">!</i><b style="color:var(--error)">1</b></span><span><i class="ai" style="background:#cba6f7;color:#1e1e2e">◆</i><b>2</b></span><span><i class="ai" style="background:#45475a;color:#cdd6f4">S</i><b>3</b></span><span><i class="ai" style="background:#45475a;color:#cdd6f4">F</i><b>2</b></span></div>
+            <div class="nw"><span class="l">Newest:</span><b>Dana</b><em>are we still on for tomorrow?</em></div></div>
+        </div>
+      </div>
+    </div>
+  </div></div>
+  <p class="cap">Home-2.4 is hovered: a saved network, so clicking it joins. NETGEAR-71 is not saved, so it is dimmed and does nothing (joining unsaved networks is left to a settings app). The footer says how to close, because a pinned shade is new.</p>
+</div>
+
+<div class="mock" id="expanded-volume">
+  <h3>After: volume expanded to choose the output</h3>
+  <p class="sub">The chevron at the volume tile's right end looks like the others, but there it is its own button (with a larger hit area than it shows), because a click anywhere else on the tile sets the level. The list sits where the others do, below both rows, and pins the shade the same way.</p>
+  <div class="frame" id="volume-frame"><div class="desk" style="padding:20px 25px;background:rgba(24,24,37,.92)">
+    <div class="top">
+      <div class="clock"><div class="tm">23:04</div><div class="d">Sunday, 20 December</div></div>
+      <div class="ctl">
+          <div class="row"><div class="t sl wide open" style="--lv:62%;--k:0.62"><span class="ic btn"><svg><use href="#vol"/></svg></span><span class="eb">Volume<em> · Speakers</em></span><span class="v">62%</span><span class="chev btnc"><svg style="transform:rotate(180deg)"><use href="#chev"/></svg></span></div><div class="t sl wide " style="--lv:40%;--k:0.4"><span class="ic"><svg><use href="#sun"/></svg></span><span class="eb">Brightness<em> · eDP-1</em></span><span class="v">40%</span></div></div>
+          <div class="row"><div class="t half on"><div class="hd"><span class="ic btn on"><svg><use href="#wifi"/></svg></span><span class="eb">Wi-Fi</span><span class="chev"><svg><use href="#chev"/></svg></span></div><div class="v">Home-5G</div><div class="s"><span class="sig"><i style="height:4px"></i><i style="height:7px"></i><i style="height:10px"></i><i class="no" style="height:10px"></i></span>5 GHz</div></div><div class="t half on"><div class="hd"><span class="ic btn on"><svg><use href="#bt"/></svg></span><span class="eb">Bluetooth</span><span class="chev"><svg><use href="#chev"/></svg></span></div><div class="v">WH-1000XM4</div><div class="s">+1 device · 80%</div></div><div class="t half"><div class="hd"><span class="ic"><svg><use href="#coin"/></svg></span><span class="eb">Spend · week</span></div><div class="v">$38.20<small>est.</small></div><div class="bar"><i style="flex:61;background:var(--p1)"></i><i style="flex:24;background:var(--p2)"></i><i style="flex:15;background:var(--p3)"></i></div></div></div>
+          <div class="detail">
+            <div class="li cur"><svg><use href="#check"/></svg><span class="n">Speakers</span><span class="m">built-in · default</span></div>
+            <div class="li hv"><svg><use href="#head"/></svg><span class="n">WH-1000XM4</span><span class="m">Bluetooth · make default</span></div>
+            <div class="li"><svg><use href="#vol"/></svg><span class="n">DELL U2723QE</span><span class="m">HDMI</span></div>
+            <div class="li"><svg><use href="#vol"/></svg><span class="n">Scarlett 2i2</span><span class="m">USB</span></div>
+            <div class="foot"><span>Output · 4 devices</span><span>Esc or click outside to close</span></div>
+          </div>
+        </div>
+    </div>
+  </div></div>
+  <p class="cap">The default sink has the check. Clicking another output makes it the default, and the slider then controls that output. Streams that follow the default move with it; WirePlumber does that, not strata. Bluetooth headphones appear here once they are connected, so both lists can show the same headphones, each doing its own job. The chevron only appears with two or more outputs, as on a desktop with a single USB interface (<a href="#reflow" style="color:inherit">Reflow</a>).</p>
+</div>
+
+
+<div class="mock" id="states">
+  <h3>Every state of every tile</h3>
+  <p class="sub">The toggle tiles at 210px wide and the sliders at about 370px, roughly what each gets on a 1280px-wide screen. "Absent" means the tile is not in the row at all, and the row reflows (see <a href="#reflow" style="color:inherit">below</a>).</p>
+  <div class="frame" id="states-frame"><div class="sheet">
+
+    <div class="lab">Network</div>
+    <div class="r5">
+      <div><div class="t half on"><div class="hd"><span class="ic btn on"><svg><use href="#wifi"/></svg></span><span class="eb">Wi-Fi</span><span class="chev"><svg><use href="#chev"/></svg></span></div><div class="v">Home-5G</div><div class="s"><span class="sig"><i style="height:4px"></i><i style="height:7px"></i><i style="height:10px"></i><i class="no" style="height:10px"></i></span>5 GHz</div></div><div class="note">Connected. Tinted.</div></div>
+      <div><div class="t half"><div class="hd"><span class="ic btn on"><svg><use href="#wifi"/></svg></span><span class="eb">Wi-Fi</span><span class="chev"><svg><use href="#chev"/></svg></span></div><div class="v" style="color:var(--text-2)">Not connected</div><div class="s">4 networks nearby</div></div><div class="note">Offline: radio on, no network. The button stays filled, the tile does not glow.</div></div>
+      <div><div class="t half"><div class="hd"><span class="ic btn off"><svg><use href="#wifi-off"/></svg></span><span class="eb">Wi-Fi</span></div><div class="v" style="color:var(--text-3)">Off</div><div class="s">click the icon to turn on</div></div><div class="note">Wi-Fi off. An outlined button, and no chevron (no list to show).</div></div>
+      <div><div class="t half on"><div class="hd"><span class="ic btn off"><svg><use href="#wifi-off"/></svg></span><span class="eb">Network</span></div><div class="v">Wired</div><div class="s">enp3s0 · Wi-Fi off</div></div><div class="note">Ethernet up. The button still toggles Wi-Fi. A desktop with no Wi-Fi device has no button at all.</div></div>
+      <div><div class="t half na"><div class="hd"><span class="ic btn dis"><svg><use href="#wifi"/></svg></span><span class="eb">Network</span></div><div class="v">--</div><div class="s">no NetworkManager</div></div><div class="note">No backend. Disabled, as "--" is today.</div></div>
+    </div>
+
+    <div class="lab">Bluetooth</div>
+    <div class="r5">
+      <div><div class="t half on"><div class="hd"><span class="ic btn on"><svg><use href="#bt"/></svg></span><span class="eb">Bluetooth</span><span class="chev"><svg><use href="#chev"/></svg></span></div><div class="v">WH-1000XM4</div><div class="s">+1 device · 80%</div></div><div class="note">Devices connected: the first by name, then "+N", and its battery if it reports one.</div></div>
+      <div><div class="t half"><div class="hd"><span class="ic btn on"><svg><use href="#bt"/></svg></span><span class="eb">Bluetooth</span><span class="chev"><svg><use href="#chev"/></svg></span></div><div class="v" style="color:var(--text-2)">On</div><div class="s">no devices connected</div></div><div class="note">On, nothing connected.</div></div>
+      <div><div class="t half"><div class="hd"><span class="ic btn off"><svg><use href="#bt-off"/></svg></span><span class="eb">Bluetooth</span></div><div class="v" style="color:var(--text-3)">Off</div><div class="s">2 paired</div></div><div class="note">Off (or rfkill-blocked).</div></div>
+      <div><div class="t half press"><div class="hd"><span class="ic btn on"><svg><use href="#bt"/></svg></span><span class="eb">Bluetooth</span></div><div class="v" style="color:var(--text-2)">Turning on…</div><div class="s">&nbsp;</div></div><div class="note">Pressed, then pending until the adapter reports back. Applies to Wi-Fi too.</div></div>
+      <div style="border:1px dashed var(--muted);border-radius:12px;height:88px;display:grid;place-items:center;color:var(--text-3);font-size:13px;text-align:center;padding:8px">absent: no adapter<br>(Wi-Fi and spend share the row)</div>
+    </div>
+
+    <div class="lab">Volume</div>
+    <div class="r3">
+      <div><div class="t sl wide " style="--lv:62%;--k:0.62"><span class="ic btn"><svg><use href="#vol"/></svg></span><span class="eb">Volume<em> · Speakers</em></span><span class="v">62%</span><span class="chev btnc"><svg><use href="#chev"/></svg></span></div><div class="note">At rest. The detail after the eyebrow is the sink's name.</div></div>
+      <div><div class="t sl wide hover" style="--lv:62%;--k:0.62"><i class=knob></i><span class="ic btn"><svg><use href="#vol"/></svg></span><span class="eb">Volume<em> · Speakers</em></span><span class="v">62%</span><span class="chev btnc"><svg><use href="#chev"/></svg></span><svg class="cursor" style="left:62%;top:40px;z-index:3"><use href="#ptr"/></svg></div><div class="note">Hover: a knob on the track along the bottom edge. The wheel steps 5%.</div></div>
+      <div><div class="t sl wide drag" style="--lv:84%;--k:0.84"><i class=knob></i><span class="ic btn"><svg><use href="#vol"/></svg></span><span class="eb">Volume<em> · Speakers</em></span><span class="v">84%</span><span class="chev btnc"><svg><use href="#chev"/></svg></span><svg class="cursor" style="left:84%;top:40px;z-index:3"><use href="#ptr"/></svg></div><div class="note">Dragging: the fill follows the pointer and the value turns accent. The level is applied as you drag.</div></div>
+      <div><div class="t sl wide muted" style="--lv:62%;--k:0.62"><span class="ic btn off"><svg><use href="#mute"/></svg></span><span class="eb">Volume<em> · Speakers</em></span><span class="v"><span style="color:var(--text-3)">Muted<small>62%</small></span></span><span class="chev btnc"><svg><use href="#chev"/></svg></span></div><div class="note">Muted: a grey fill that keeps the level. Dragging unmutes.</div></div>
+      <div><div class="t wide na"><span class="ic btn dis"><svg><use href="#vol"/></svg></span><span class="eb">Volume<em> · no PipeWire</em></span><span class="v">--</span></div><div class="note">No sink: disabled, and still in the row.</div></div>
+    </div>
+
+    <div class="lab">Brightness</div>
+    <div class="r3">
+      <div><div class="t sl wide " style="--lv:40%;--k:0.4"><span class="ic"><svg><use href="#sun"/></svg></span><span class="eb">Brightness<em> · eDP-1</em></span><span class="v">40%</span></div><div class="note">At rest. The icon is not a button.</div></div>
+      <div><div class="t sl wide drag" style="--lv:12%;--k:0.12"><i class=knob></i><span class="ic"><svg><use href="#sun"/></svg></span><span class="eb">Brightness<em> · eDP-1</em></span><span class="v">12%</span><svg class="cursor" style="left:14%;top:40px;z-index:3"><use href="#ptr"/></svg></div><div class="note">Dragging. It never goes below 1%, so you can't drag the panel black.</div></div>
+      <div><div style="border:1px dashed var(--muted);border-radius:12px;height:56px;display:grid;place-items:center;color:var(--text-3);font-size:13px">absent: no backlight (external monitor only)</div><div class="note">Dropped from the row; volume spans it alone.</div></div>
+    </div>
+
+    <div class="lab">Spend</div>
+    <div class="r5">
+      <div><div class="t half"><div class="hd"><span class="ic"><svg><use href="#coin"/></svg></span><span class="eb">Spend · week</span></div><div class="v">$38.20<small>est.</small></div><div class="bar"><i style="flex:61;background:var(--p1)"></i><i style="flex:24;background:var(--p2)"></i><i style="flex:15;background:var(--p3)"></i></div></div><div class="note">Read-only. The bar shows the top projects' shares in their hues.</div></div>
+      <div><div class="t half na"><div class="hd"><span class="ic"><svg><use href="#coin"/></svg></span><span class="eb">Spend · week</span></div><div class="v">--</div><div class="s">no spend yet</div></div><div class="note">No spend part: "--", as today.</div></div>
+    </div>
+  </div></div>
+  <p class="cap">Nothing new is coloured for its own sake. Accent is the only hue a tile takes, and it means "on" or "the level". Text 3 means off or unavailable. The project hues appear only on spend, where they already mean projects. Pressed shrinks the button slightly; pending shows "Turning on…" until NetworkManager or BlueZ reports the new state, so a refused toggle visibly snaps back.</p>
+</div>
+
+<div class="mock" id="reflow">
+  <h3>Reflow when a backend is missing</h3>
+  <div class="frame"><div class="desk" style="padding:20px 25px;background:rgba(24,24,37,.92)">
+    <div class="top">
+      <div class="clock"><div class="tm">23:04</div><div class="d">Sunday, 20 December</div></div>
+      <div class="ctl">
+          <div class="row"><div class="t sl wide " style="--lv:62%;--k:0.62"><span class="ic btn"><svg><use href="#vol"/></svg></span><span class="eb">Volume<em> · USB Audio</em></span><span class="v">62%</span></div></div>
+          <div class="row"><div class="t half on"><div class="hd"><span class="ic"><svg><use href="#wired"/></svg></span><span class="eb">Network</span></div><div class="v">Wired</div><div class="s">enp3s0 · 1 Gb/s</div></div><div class="t half"><div class="hd"><span class="ic"><svg><use href="#coin"/></svg></span><span class="eb">Spend · week</span></div><div class="v">$38.20<small>est.</small></div><div class="bar"><i style="flex:61;background:var(--p1)"></i><i style="flex:24;background:var(--p2)"></i><i style="flex:15;background:var(--p3)"></i></div></div></div>
+          
+        </div>
+    </div>
+  </div></div>
+  <p class="cap">A desktop: Ethernet, no Wi-Fi device, no Bluetooth adapter, and an external monitor with no backlight. Brightness and Bluetooth are dropped, so volume spans the top row alone and two tiles share the second. The wired network has no toggle and no list, so its icon is not a button and it has no chevron. Tiles whose service is merely down (no PipeWire, no NetworkManager) stay in the row as "--", as they do today, because those services come back.</p>
+</div>
+
+</section>
+
+<section class="doc" id="later">
+  <h2>Later, not in this phase</h2>
+  <ul class="rules">
+    <li id="later-mic"><b>A microphone tile.</b> It would be a third wide slider in the top row (volume, microphone, brightness, at about 300px each) for the default source's gain. Its own chevron would open a list for choosing the default input, the same way volume chooses the output. The layout leaves room for it, and nothing in this phase has to change to add it later. I'd hold it: it doubles the PipeWire work, and this phase is already the largest option.</li>
+    <li id="later-join"><b>Joining unsaved networks and pairing new devices.</b> This needs a password field and pairing prompts in the pinned shade, which already has the keyboard. Not planned.</li>
+  </ul>
+  <p class="sub" style="margin-top:12px" id="questions">No open questions remain. The design was approved on 20 Dec 2026, and its implementation is tracked in GitHub issues.</p>
+</section>
+
+</main>
+</body></html>
