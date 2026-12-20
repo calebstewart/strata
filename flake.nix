@@ -101,6 +101,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The agent window's project tab: the tab, the blank tab, the
+          # proposal card and a brief from intake, offscreen.
+          intake-tab = import ./nix/tests/intake-tab.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The notification centre's grouping and folding, offscreen.
           notification-centre = import ./nix/tests/notification-centre.nix {
             inherit pkgs;

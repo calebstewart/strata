@@ -60,8 +60,14 @@ FocusScope {
     property string notesPath: ""
     // Enter sends from an empty box (there are notes to send).
     property bool sendsEmpty: false
+    // More keys for the hint line, after its own: [{key, label}].
+    property var moreKeys: []
+    // Ctrl+Enter is the window's (`ctrlSubmit`: the project tab's Start)
+    // rather than a send.
+    property bool ctrlSubmits: false
 
     signal submit
+    signal ctrlSubmit
     signal stop
     signal cycle(int delta)
     // Shift+Tab: the next permission mode (Default → Accept edits → Plan).
@@ -455,6 +461,8 @@ FocusScope {
                         root.complete();
                     } else if (root.popupOpen && event.key === Qt.Key_Escape) {
                         root.dismissedAt = "/" + root.typedCommand;
+                    } else if (enter && ctrl && root.ctrlSubmits) {
+                        root.ctrlSubmit();
                     } else if (enter && !shift) {
                         root.submit();
                     } else if (ctrl && event.key === Qt.Key_Backspace && edit.text === "" && root.notes.length > 0) {
@@ -598,7 +606,7 @@ FocusScope {
                     key: "Esc",
                     label: "stop turn"
                 });
-            return out;
+            return out.concat(root.moreKeys);
         }
 
         Row {

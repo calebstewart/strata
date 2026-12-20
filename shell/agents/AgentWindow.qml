@@ -3,6 +3,17 @@
 // selected one's status strip (StatusStrip: state, tool, turn, sub-agents and
 // background tasks), its conversation, and a reply box.
 //
+// The first tab is the project itself (#149, docs/mockups/intake/): its
+// colour and name, where its intake conversation is (docs/agents.md,
+// "Project intake"). Blank, it shows what the orchestrator was given
+// (IntakeSnapshot: sessions in flight, parked ideas); once talked to, the
+// conversation, and the proposal card (ProposalCard) when the orchestrator
+// has proposed a session. Start spawns it (project.intake.start) and
+// switches to its tab; the project tab is blank again behind it. The tab
+// has no ×: its menu has Close conversation and Park, and the conversation
+// is never forgotten from here. The window opens on it unless a session
+// needs you.
+//
 // A normal window (an xdg toplevel, not a layer surface), so Hyprland tiles
 // it on the project's workspace like a terminal, and hides and shows it
 // with the project. AgentWindows decides when it exists; closing it (the
@@ -20,6 +31,9 @@
 //                  choose, Tab or Enter complete, Esc dismisses)
 //   Esc            interrupt the turn (the button in the box too)
 //   Ctrl+Tab       next tab (Ctrl+Shift+Tab the previous one)
+//   Ctrl+1…9       the first to ninth tab (Ctrl+1: the project)
+//   Ctrl+N         the + new tab, which starts a session without intake
+//   Ctrl+Enter     on the project tab, Start the proposed session
 //   Ctrl+.         stop the session (its tab stays; the next prompt resumes it)
 //   Ctrl+W         close the session: stop it and remove its tab
 //   F2             rename the session (in strata and in Claude Code)
@@ -61,21 +75,59 @@ FloatingWindow {
     readonly property var project: AgentWindows.project(projectId)
 
     // The project's sessions: its hosted agents, and those handed off to a
-    // terminal (shown as such, read-only), oldest first.
-    readonly property var sessions: (StrataState.parts.agents ?? []).filter(a => a.projectId === projectId && (a.hosted || typeof a.handedOffAt === "number"))
+    // terminal (shown as such, read-only), oldest first. Its intake
+    // conversation is the project tab, not one of these.
+    readonly property var sessions: (StrataState.parts.agents ?? []).filter(a => a.projectId === projectId && a.intake !== true && (a.hosted || typeof a.handedOffAt === "number"))
 
-    // The selected tab: an agent's id, or "new". A selection whose agent has
-    // not reached the agents part yet (just spawned) or has left it falls
-    // back to the newest session.
+    // ---- The project tab: the intake conversation ----
+
+    // The project's entry in the `intake` part.
+    readonly property var intakePart: (StrataState.parts.intake ?? []).find(i => i.project === projectId) ?? null
+    // The conversation a Start or Close returned, until the part catches
+    // up (it still names `intakeRetired`, the one that ended).
+    property var intakeOverride: null
+    property string intakeRetired: ""
+    readonly property var intake: intakeOverride && (!intakePart || intakePart.agent === intakeRetired) ? intakeOverride : intakePart
+    readonly property var intakeAgent: intake ? (StrataState.parts.agents ?? []).find(a => a.id === intake.agent) ?? null : null
+    // It has had a prompt: the conversation shows, not the snapshot.
+    readonly property bool intakeStarted: !!intake && typeof intake.startedAt === "number"
+    readonly property var proposal: intake ? intake.proposal ?? null : null
+    // Parked ideas (#147): the part's own, else the snapshot's.
+    readonly property var ideas: intake ? (intake.ideas ?? (intake.snapshot ? intake.snapshot.ideas ?? [] : [])) : []
+    // A conversation could not be opened (a project outside a repository).
+    property string intakeError: ""
+    property bool intakeOpening: false
+    // A Start is under way.
+    property bool starting: false
+    // Sessions (by agent id) started from intake, whose first prompt is
+    // their brief (agent.brief's `intake`): true, false, or not asked yet.
+    property var fromIntake: ({})
+
+    // The project tab's dot after its name, while another tab is shown:
+    // mauve when the orchestrator waits on you, the accent while a
+    // proposal waits or a conversation is under way.
+    readonly property color intakeBadge: {
+        if (intakeAgent && (intakeAgent.state === "needs_permission" || intakeAgent.state === "waiting_input"))
+            return Theme.attention;
+        if (proposal || intakeStarted)
+            return Theme.accent;
+        return "transparent";
+    }
+
+    // The selected tab: an agent's id, "intake" (the project tab) or "new".
+    // A selection whose agent has not reached the agents part yet (just
+    // spawned) or has left it falls back to the project tab, as does the
+    // intake agent's own id (the inbox, a toast or the palette opening it).
     readonly property string selectedId: {
         const s = AgentWindows.selected[String(projectId)];
         if (s === "new")
             return "new";
-        if (s && sessions.some(a => a.id === s))
+        if (s && s !== "intake" && sessions.some(a => a.id === s))
             return s;
-        return sessions.length > 0 ? sessions[sessions.length - 1].id : "new";
+        return "intake";
     }
-    readonly property var agent: sessions.find(a => a.id === selectedId) ?? null
+    readonly property bool intakeShown: selectedId === "intake"
+    readonly property var agent: agentFor(selectedId)
     readonly property bool handedOff: !!agent && !agent.hosted
     // What the session is called: its title, else its worktree's name.
     readonly property string agentTitle: agent ? (agent.title || agent.name) : ""
@@ -105,6 +157,8 @@ FloatingWindow {
     readonly property var notes: design ? design.notes ?? [] : []
     // Enter sends the notes from an empty box: a prompt, not an answer.
     readonly property bool notesAlone: notes.length > 0 && !question && selectedId !== "new"
+    // Every tab, in order.
+    readonly property var tabIds: ["intake"].concat(sessions.map(a => a.id), ["new"])
 
     // Half-typed replies, per tab, so switching tabs never sends one to
     // the wrong agent.
@@ -138,11 +192,43 @@ FloatingWindow {
         commands = [];
         commandsFrom = "";
         renaming = "";
+        askBrief();
     }
     Component.onCompleted: {
+        // A window opened without a tab to show: a session that needs you,
+        // else the project tab. Decided once, so nothing that happens
+        // later moves the tab.
+        if (AgentWindows.selected[String(projectId)] === undefined) {
+            const waiting = sessions.find(a => a.hosted && (a.state === "needs_permission" || a.state === "waiting_input"));
+            AgentWindows.select(projectId, waiting ? waiting.id : "intake");
+        }
         draftFor = selectedId;
+        askBrief();
+        if (!intakePart || !intakePart.snapshot)
+            openIntake();
         if (reviewing)
             review.forceActiveFocus();
+    }
+
+    // The part lost the project's conversation (it was forgotten), or the
+    // conversation a Start or Close returned has reached it.
+    onIntakePartChanged: {
+        if (intakeOverride && intakePart && intakePart.agent !== intakeRetired) {
+            intakeOverride = null;
+            intakeRetired = "";
+        }
+        if (!intakePart && !intakeOverride)
+            openIntake();
+    }
+
+    Connections {
+        target: StrataState
+
+        // Reconnected: the part comes again, and may still lack it.
+        function onResynced() {
+            if (!win.intakePart || !win.intakePart.snapshot)
+                win.openIntake();
+        }
     }
 
     // Only the user's own keys and clicks change this, so the keyboard
@@ -196,9 +282,130 @@ FloatingWindow {
     }
 
     function cycle(delta) {
-        const ids = sessions.map(a => a.id).concat(["new"]);
+        const ids = tabIds;
         const at = Math.max(0, ids.indexOf(selectedId));
         selectTab(ids[(at + delta + ids.length) % ids.length]);
+    }
+
+    // Ctrl+1…9: the tab at `index` (0: the project's), if there is one.
+    function selectNth(index) {
+        if (index < tabIds.length)
+            selectTab(tabIds[index]);
+    }
+
+    // The agent a tab shows: the intake conversation's on the project tab.
+    function agentFor(tab) {
+        if (tab === "intake")
+            return intakeAgent;
+        return sessions.find(a => a.id === tab) ?? null;
+    }
+
+    // ---- Project intake (docs/protocol.md, "Project intake") ----
+
+    // Opens the project's conversation, or fetches the one it has (with a
+    // fresh snapshot after a restart of strata-core).
+    function openIntake() {
+        if (intakeOpening || !project)
+            return;
+        intakeOpening = true;
+        StrataState.call("project.intake.open", { project: projectId }, err => {
+            intakeOpening = false;
+            intakeError = err ? err.message : "";
+        });
+    }
+
+    // A Start or Close ended conversation `retired` and returned `info`,
+    // the blank one after it: show it now, not when the part says so. A
+    // part that already moved past `retired` is newer than `info`.
+    function adoptIntake(retired, info) {
+        if (!info || (intakePart && intakePart.agent !== retired))
+            return;
+        intakeRetired = retired;
+        intakeOverride = info;
+    }
+
+    function closeIntake() {
+        if (!intake)
+            return;
+        const old = intake.agent;
+        StrataState.call("project.intake.close", { project: projectId }, (err, result) => {
+            if (err)
+                report(err);
+            else
+                adoptIntake(old, result);
+        });
+    }
+
+    // Parked ideas are #147's: a strata-core without them says so.
+    function ideaError(err) {
+        if (!err)
+            return;
+        status = err.code === -32601 ? "Parked ideas need a newer strata-core." : err.message;
+    }
+
+    function park() {
+        if (!intake)
+            return;
+        const old = intake.agent;
+        StrataState.call("project.idea.park", { project: projectId }, (err, result) => {
+            ideaError(err);
+            if (!err && result && result.intake)
+                adoptIntake(old, result.intake);
+        });
+    }
+
+    function resumeIdea(id) {
+        StrataState.call("project.idea.resume", { id: id }, err => {
+            ideaError(err);
+            if (!err)
+                selectTab("intake");
+        });
+    }
+
+    function dropIdea(id) {
+        StrataState.call("project.idea.drop", { id: id }, err => ideaError(err));
+    }
+
+    // Start on the proposal card, with the card as edited.
+    function startProposal(title, branch, brief, model) {
+        if (starting || !intake)
+            return;
+        starting = true;
+        card.error = "";
+        const old = intake.agent;
+        const params = {
+            project: projectId,
+            title: title,
+            branch: branch,
+            brief: brief
+        };
+        if (model !== "" && model !== "default")
+            params.model = model;
+        StrataState.call("project.intake.start", params, (err, result) => {
+            starting = false;
+            if (err) {
+                // The card and the conversation stay, to fix and try again.
+                card.error = err.message;
+                return;
+            }
+            fromIntake = Object.assign({}, fromIntake, { [result.agent]: true });
+            adoptIntake(old, result.intake);
+            selectTab(result.agent);
+        });
+    }
+
+    // Whether the selected session was started from intake (its first
+    // prompt is its brief), asked once per session.
+    function askBrief() {
+        const a = agent;
+        if (!a || !a.hosted || !a.worktree || fromIntake[a.id] !== undefined)
+            return;
+        const id = a.id;
+        fromIntake = Object.assign({}, fromIntake, { [id]: false });
+        StrataState.call("agent.brief", { agent: id }, (err, result) => {
+            if (!err && result && result.intake)
+                fromIntake = Object.assign({}, fromIntake, { [id]: true });
+        });
     }
 
     // A send from tab `tab` finished. The user may have switched tabs while
@@ -266,12 +473,12 @@ FloatingWindow {
     // project, or none.
     function loadCommands() {
         const tab = selectedId;
-        if (handedOff)
+        if (handedOff || (tab !== "new" && !agent))
             return;
         const params = tab === "new" ? {
             project: projectId
         } : {
-            id: tab
+            id: agent.id
         };
         StrataState.call("agent.commands", params, (err, result) => {
             if (err || selectedId !== tab)
@@ -303,6 +510,16 @@ FloatingWindow {
     function sessionAction(action, a) {
         if (!a)
             return;
+        if (a.intake === true) {
+            // The project tab: never forgotten, renamed or deleted here.
+            if (action === "stop")
+                StrataState.call("agent.stop", { id: a.id }, err => report(err));
+            else if (action === "intakeClose")
+                closeIntake();
+            else if (action === "park")
+                park();
+            return;
+        }
         if (action === "stop" && a.hosted)
             StrataState.call("agent.stop", { id: a.id }, err => report(err));
         else if (action === "close")
@@ -360,19 +577,23 @@ FloatingWindow {
     function modelOf(tab) {
         if (tab === "new")
             return newModel;
-        const a = sessions.find(s => s.id === tab);
+        if (tab === "proposal")
+            return card.model;
+        const a = agentFor(tab);
         return a ? (a.model ?? "") : "";
     }
 
     function modeOf(tab) {
         if (tab === "new")
             return newMode;
-        const a = sessions.find(s => s.id === tab);
+        const a = agentFor(tab);
         return a ? (a.permissionMode ?? "") : "";
     }
 
-    function openModelMenu(chip) {
-        pickFor = selectedId;
+    // `forTab`: the proposal card's model ("proposal"), else the
+    // selected tab's.
+    function openModelMenu(chip, forTab) {
+        pickFor = forTab ?? selectedId;
         modelMenu.items = chips.models.map(m => ({
                     value: m,
                     label: chips.modelLabel(m),
@@ -400,7 +621,14 @@ FloatingWindow {
             newModel = value === "default" ? "" : value;
             return;
         }
-        StrataState.call("agent.model", { id: tab, model: value }, (err, result) => {
+        if (tab === "proposal") {
+            card.model = value === "default" ? "" : value;
+            return;
+        }
+        const a = agentFor(tab);
+        if (!a)
+            return;
+        StrataState.call("agent.model", { id: a.id, model: value }, (err, result) => {
             if (err)
                 report(err);
             else
@@ -413,7 +641,7 @@ FloatingWindow {
         const bypass = value === "bypassPermissions";
         if (bypass && !confirmed) {
             pickFor = tab;
-            const a = sessions.find(s => s.id === tab);
+            const a = agentFor(tab);
             bypassConfirm.show(a ? (a.title || a.name) : "");
             return;
         }
@@ -421,8 +649,11 @@ FloatingWindow {
             newMode = value === "default" ? "" : value;
             return;
         }
+        const target = agentFor(tab);
+        if (!target)
+            return;
         StrataState.call("agent.mode", {
-            id: tab,
+            id: target.id,
             mode: value,
             confirm: bypass
         }, (err, result) => {
@@ -442,6 +673,9 @@ FloatingWindow {
 
     // The menu under a tab: `item` is the tab.
     function openMenu(a, item) {
+        if (!a)
+            return;
+        menu.started = intakeStarted || !!proposal;
         menu.show(a, item.mapToItem(menu, 0, item.height + Theme.spaceXs));
     }
 
@@ -455,15 +689,34 @@ FloatingWindow {
             enabled: !!win.agent && win.agent.hosted && !win.modal
             onActivated: win.sessionAction("stop", win.agent)
         }
+        // Not on the project tab: its conversation is never closed by a key.
         Shortcut {
             sequence: "Ctrl+W"
-            enabled: !!win.agent && !win.modal
+            enabled: !!win.agent && !win.intakeShown && !win.modal
             onActivated: win.sessionAction("close", win.agent)
         }
         Shortcut {
             sequence: "F2"
-            enabled: !!win.agent && win.agent.hosted && !win.modal
+            enabled: !!win.agent && win.agent.hosted && !win.intakeShown && !win.modal
             onActivated: win.sessionAction("rename", win.agent)
+        }
+        Shortcut {
+            sequence: "Ctrl+N"
+            enabled: !win.modal
+            onActivated: win.selectTab("new")
+        }
+        Repeater {
+            model: 9
+
+            Item {
+                required property int index
+
+                Shortcut {
+                    sequence: "Ctrl+" + (parent.index + 1)
+                    enabled: !win.modal
+                    onActivated: win.selectNth(parent.index)
+                }
+            }
         }
 
         // Tabs: the project, each session with its state dot, + new.
@@ -489,131 +742,52 @@ FloatingWindow {
                     height: parent.height
                     spacing: Theme.spaceXs
 
-                    Row {
+                    // The project: its intake conversation.
+                    Tab {
+                        id: projectTab
+
                         anchors.verticalCenter: parent.verticalCenter
-                        rightPadding: Theme.spaceM
-                        spacing: Theme.spaceS
+                        label: win.project ? win.project.name : ""
+                        pinned: true
+                        pin: win.project && typeof win.project.color === "number" ? Theme.projectColor(win.project.color) : Theme.subtle
+                        dotColor: pin
+                        on: win.intakeShown
+                        badge: on ? "transparent" : win.intakeBadge
+                        menuOpen: !!menu.agent && !!win.intakeAgent && menu.agent.id === win.intakeAgent.id
+                        onClicked: win.selectTab("intake")
+                        onMenuRequested: win.openMenu(win.intakeAgent, projectTab)
+                    }
+
+                    Item {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Theme.spaceM
+                        height: projectTab.height * 0.6
 
                         Rectangle {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: Theme.dotSize
-                            height: Theme.dotSize
-                            radius: Theme.radiusPill
-                            color: win.project && typeof win.project.color === "number" ? Theme.projectColor(win.project.color) : Theme.subtle
-                        }
-
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            textFormat: Text.PlainText
-                            text: (win.project ? win.project.name : "") + " · agents"
-                            color: Theme.text3
-                            font: Theme.hint
+                            anchors.centerIn: parent
+                            width: Theme.hairline
+                            height: parent.height
+                            color: Theme.muted
                         }
                     }
 
                     Repeater {
                         model: win.sessions
 
-                        Rectangle {
+                        Tab {
                             id: tab
 
                             required property var modelData
-                            readonly property bool on: modelData.id === win.selectedId
 
                             anchors.verticalCenter: parent.verticalCenter
-                            width: tabRow.implicitWidth + Theme.spaceM + Theme.spaceXs
-                            height: tabRow.implicitHeight + 2 * Theme.spaceXs
-                            radius: Theme.radiusRow
-                            color: on ? Theme.surfaceHigh : tabArea.containsMouse ? Qt.alpha(Theme.surfaceHigh, 0.5) : "transparent"
-
-                            Row {
-                                id: tabRow
-
-                                anchors.verticalCenter: parent.verticalCenter
-                                x: Theme.spaceM
-                                spacing: Theme.spaceS
-
-                                // The state dot, turning while the agent works.
-                                Item {
-                                    readonly property bool working: tab.modelData.hosted && tab.modelData.state === "running"
-
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: tabSpin.implicitWidth
-                                    height: tabSpin.implicitHeight
-
-                                    Spinner {
-                                        id: tabSpin
-
-                                        anchors.centerIn: parent
-                                        visible: parent.working
-                                        color: win.stateColor(tab.modelData)
-                                    }
-
-                                    Rectangle {
-                                        visible: !parent.working
-                                        anchors.centerIn: parent
-                                        width: Theme.dotSize
-                                        height: Theme.dotSize
-                                        radius: Theme.radiusPill
-                                        color: win.stateColor(tab.modelData)
-                                    }
-                                }
-
-                                Text {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: Math.min(implicitWidth, Theme.paletteWidth * 0.3)
-                                    elide: Text.ElideRight
-                                    textFormat: Text.PlainText
-                                    text: tab.modelData.title || tab.modelData.name
-                                    color: tab.on ? Theme.foreground : Theme.text2
-                                    font: Theme.label
-                                }
-
-                                // The selected tab's menu; × closes the others.
-                                Rectangle {
-                                    id: tabButton
-
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: tabGlyph.implicitWidth + Theme.spaceS
-                                    height: tabGlyph.implicitHeight
-                                    radius: Theme.radiusChip
-                                    color: tabButtonArea.containsMouse || (tab.on && menu.agent && menu.agent.id === tab.modelData.id) ? Theme.muted : tab.on ? Theme.surface : "transparent"
-
-                                    Text {
-                                        id: tabGlyph
-
-                                        anchors.centerIn: parent
-                                        textFormat: Text.PlainText
-                                        text: tab.on ? "⋯" : "×"
-                                        color: tabButtonArea.containsMouse ? Theme.foreground : Theme.text3
-                                        font: Theme.label
-                                    }
-                                }
-                            }
-
-                            MouseArea {
-                                id: tabArea
-
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                onClicked: mouse => {
-                                    if (mouse.button === Qt.RightButton)
-                                        win.openMenu(tab.modelData, tab);
-                                    else
-                                        win.selectTab(tab.modelData.id);
-                                }
-                            }
-
-                            MouseArea {
-                                id: tabButtonArea
-
-                                x: tabRow.x + tabButton.x
-                                width: tabButton.width
-                                height: parent.height
-                                hoverEnabled: true
-                                onClicked: tab.on ? win.openMenu(tab.modelData, tab) : win.sessionAction("close", tab.modelData)
-                            }
+                            label: modelData.title || modelData.name
+                            on: modelData.id === win.selectedId
+                            dotColor: win.stateColor(modelData)
+                            spinning: modelData.hosted && modelData.state === "running"
+                            menuOpen: !!menu.agent && menu.agent.id === modelData.id
+                            onClicked: win.selectTab(modelData.id)
+                            onMenuRequested: win.openMenu(modelData, tab)
+                            onCloseRequested: win.sessionAction("close", modelData)
                         }
                     }
 
@@ -687,7 +861,7 @@ FloatingWindow {
             Row {
                 anchors.left: parent.left
                 anchors.leftMargin: Theme.spaceL + Theme.spaceXs
-                anchors.right: viewSwitch.left
+                anchors.right: intakeHead.visible ? intakeHead.left : viewSwitch.left
                 anchors.rightMargin: Theme.spaceM
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Theme.spaceM
@@ -696,17 +870,17 @@ FloatingWindow {
                 Text {
                     id: who
 
-                    visible: !win.agent || win.renaming !== win.agent.id
+                    visible: win.intakeShown || !win.agent || win.renaming !== win.agent.id
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: win.agent ? win.agentTitle : "New agent in " + (win.project ? win.project.name : "")
+                    text: win.intakeShown ? (win.project ? win.project.name : "") : win.agent ? win.agentTitle : "New agent in " + (win.project ? win.project.name : "")
                     color: Theme.foreground
                     font: Theme.withFont(Theme.body, { weight: Font.DemiBold })
                 }
 
                 // Rename (F2, or the tab menu): Enter keeps it, Esc does not.
                 Rectangle {
-                    visible: !!win.agent && win.renaming === win.agent.id
+                    visible: !win.intakeShown && !!win.agent && win.renaming === win.agent.id
                     anchors.verticalCenter: parent.verticalCenter
                     width: visible ? Theme.paletteWidth * 0.4 : 0
                     height: renameField.implicitHeight + Theme.spaceXs
@@ -749,9 +923,63 @@ FloatingWindow {
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: win.agent ? (win.agent.worktree ? "worktree " + win.shortPath(win.agent.worktree) : win.shortPath(win.agent.cwd)) : "starts in a new worktree and branch"
+                    text: win.intakeShown ? "project intake · main checkout · read-only" : win.agent ? (win.agent.worktree ? "worktree " + win.shortPath(win.agent.worktree) : win.shortPath(win.agent.cwd)) : "starts in a new worktree and branch"
                     color: Theme.text3
                     font: Theme.hint
+                }
+            }
+
+            // The project tab's: the model and "new conversation" while it
+            // is blank (a click opens the model menu), then the
+            // conversation's prompts and spend, Park and Close.
+            Row {
+                id: intakeHead
+
+                visible: win.intakeShown && !!win.intakeAgent
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.spaceL + Theme.spaceXs
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Theme.spaceS
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: {
+                        if (!win.intakeAgent)
+                            return "";
+                        if (!win.intakeStarted)
+                            return chips.modelLabel(win.intakeAgent.model ?? "") + " · new conversation";
+                        const bits = ["turn " + Math.max(1, conversation.prompts)];
+                        if (conversation.spentUsd >= 0)
+                            bits.push("$" + conversation.spentUsd.toFixed(2) + " est.");
+                        return bits.join(" · ");
+                    }
+                    color: modelArea.containsMouse ? Theme.foreground : Theme.text3
+                    font: Theme.hint
+
+                    MouseArea {
+                        id: modelArea
+
+                        anchors.fill: parent
+                        enabled: !win.intakeStarted
+                        hoverEnabled: true
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: win.openModelMenu(parent)
+                    }
+                }
+
+                ChatButton {
+                    visible: win.intakeStarted
+                    anchors.verticalCenter: parent.verticalCenter
+                    label: "Park"
+                    onClicked: win.park()
+                }
+
+                ChatButton {
+                    visible: win.intakeStarted
+                    anchors.verticalCenter: parent.verticalCenter
+                    label: "Close"
+                    onClicked: win.closeIntake()
                 }
             }
 
@@ -834,7 +1062,7 @@ FloatingWindow {
         StatusStrip {
             id: strip
 
-            visible: !!win.agent
+            visible: !!win.agent && (!win.intakeShown || win.intakeStarted)
             anchors.top: header.bottom
             width: parent.width
             height: visible ? implicitHeight : 0
@@ -849,13 +1077,75 @@ FloatingWindow {
         Conversation {
             id: conversation
 
-            visible: !!win.agent && !win.reviewing
+            // Kept while the project tab is blank, so it already follows
+            // the conversation when the first prompt goes.
+            visible: !!win.agent && !win.reviewing && (!win.intakeShown || win.intakeStarted)
             anchors.top: strip.bottom
-            anchors.bottom: reply.top
+            anchors.bottom: card.visible ? card.top : reply.top
+            anchors.bottomMargin: card.visible ? Theme.spaceM : 0
             width: parent.width
             agentId: win.agent ? win.agent.id : ""
             pending: win.pending
+            fromIntake: !!win.agent && win.fromIntake[win.agent.id] === true
             onRequestReleased: reply.forceActiveFocus()
+        }
+
+        // The project tab, blank: the snapshot, or why there is none.
+        Flickable {
+            id: snapshotView
+
+            visible: win.intakeShown && !win.intakeStarted
+            anchors.top: header.bottom
+            anchors.bottom: reply.top
+            width: parent.width
+            contentHeight: Math.max(snapshotPanel.implicitHeight, height)
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+
+            IntakeSnapshot {
+                id: snapshotPanel
+
+                visible: win.intakeError === ""
+                width: snapshotView.width
+                height: snapshotView.contentHeight
+                snapshot: win.intake ? win.intake.snapshot ?? null : null
+                ideas: win.ideas
+                agents: StrataState.parts.agents ?? []
+                onOpenSession: id => win.selectTab(id)
+                onResumeIdea: id => win.resumeIdea(id)
+                onDropIdea: id => win.dropIdea(id)
+            }
+
+            Text {
+                visible: win.intakeError !== ""
+                x: Theme.spaceL + Theme.spaceXs
+                y: Theme.spaceXl
+                width: parent.width - 2 * x
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: "Project intake is not available here: " + win.intakeError
+                color: Theme.text2
+                font: Theme.body
+            }
+        }
+
+        // The orchestrator's proposal, editable until Start.
+        ProposalCard {
+            id: card
+
+            visible: win.intakeShown && !!win.proposal
+            anchors.bottom: reply.top
+            anchors.bottomMargin: Theme.spaceS
+            x: Theme.spaceL + Theme.spaceXs
+            width: parent.width - 2 * x
+            height: visible ? implicitHeight : 0
+            proposal: win.proposal
+            starting: win.starting
+            modelLabel: m => chips.modelLabel(m === "" ? "default" : m)
+            onStart: (title, branch, brief, model) => win.startProposal(title, branch, brief, model)
+            onKeepTalking: reply.forceActiveFocus()
+            onPark: win.park()
+            onModelClicked: chip => win.openModelMenu(chip, "proposal")
         }
 
         DiffReview {
@@ -873,7 +1163,7 @@ FloatingWindow {
         // The + new tab: what happens when you press Enter, and the model
         // and mode it starts with.
         Column {
-            visible: !win.agent
+            visible: win.selectedId === "new"
             anchors.top: header.bottom
             anchors.topMargin: Theme.spaceXl
             x: Theme.spaceL + Theme.spaceXs
@@ -928,6 +1218,23 @@ FloatingWindow {
             readOnly: win.handedOff || win.sending
             busy: win.busy && !win.handedOff
             asking: !!win.question
+            moreKeys: {
+                if (!win.intakeShown)
+                    return [];
+                const out = [];
+                if (win.proposal)
+                    out.push({
+                        key: "Ctrl+Enter",
+                        label: "start the proposal"
+                    });
+                out.push({
+                    key: "Ctrl+N",
+                    label: "+ new (skip intake)"
+                });
+                return out;
+            }
+            ctrlSubmits: win.intakeShown && !!win.proposal
+            onCtrlSubmit: card.submit()
             sendLabel: win.selectedId === "new" ? "start" : win.question ? "answer" : win.notes.length > 0 ? "send with " + win.notes.length + (win.notes.length === 1 ? " note" : " notes") : "send"
             notes: win.handedOff ? [] : win.notes
             notesPath: win.design ? win.design.path : ""
@@ -942,6 +1249,8 @@ FloatingWindow {
                     return "What should the new agent do?";
                 if (!win.agent)
                     return "";
+                if (win.intakeShown && !win.question)
+                    return win.proposal ? "Edit the proposal above, or keep talking…" : win.intakeStarted ? "Reply to the orchestrator…" + (win.busy ? " (queued until it is free)" : "") : "Describe something you want to work on, or ask about the project…";
                 if (win.handedOff)
                     return win.agentTitle + " continues in a terminal.";
                 if (win.question)
