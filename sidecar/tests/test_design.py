@@ -130,6 +130,25 @@ class GuidanceTest(unittest.TestCase):
         # The viewer loads no file beside the design (docs/agents.md).
         self.assertNotIn("relative path", guidance)
 
+    def test_a_design_is_a_document(self) -> None:
+        # A working document with decisions and mockups set in it, not
+        # only a mockup (#160); a bare mockup is still there to choose.
+        guidance = design.GUIDANCE
+        for needed in [
+            "working document by default",
+            "**Goal**",
+            "**Decisions**",
+            "alternatives",
+            "**Mockups** set inside the document as framed examples",
+            "**Open questions**",
+            "stable `id`",
+            "bare mockup",
+            "in the conversation instead",
+        ]:
+            self.assertIn(needed, guidance)
+        # It no longer steers the agent away from plans.
+        self.assertNotIn("plans in words", guidance)
+
 
 if __name__ == "__main__":
     unittest.main()
