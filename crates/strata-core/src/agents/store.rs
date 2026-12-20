@@ -5,7 +5,7 @@ use rusqlite::{params, Connection, Row};
 use super::machine::{Agent, AgentState};
 
 const COLUMNS: &str = "id, adapter, session, cwd, state, detail, pid, pid_start, \
-                       started_at, since, updated_at, seen_at, ended_at, hosted, handed_off_at";
+                       started_at, since, updated_at, seen_at, ended_at, hosted, handed_off_at, title";
 
 fn agent(row: &Row) -> rusqlite::Result<Option<Agent>> {
     let state: String = row.get(4)?;
@@ -32,6 +32,7 @@ fn agent(row: &Row) -> rusqlite::Result<Option<Agent>> {
         ended_at: row.get(12)?,
         hosted: row.get(13)?,
         handed_off_at: row.get(14)?,
+        title: row.get(15)?,
         loaded: false,
     }))
 }
@@ -54,7 +55,7 @@ pub fn save(conn: &Connection, a: &Agent) -> rusqlite::Result<()> {
     conn.execute(
         &format!(
             "INSERT OR REPLACE INTO agents ({COLUMNS})
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
         ),
         params![
             a.id,
@@ -71,7 +72,8 @@ pub fn save(conn: &Connection, a: &Agent) -> rusqlite::Result<()> {
             a.seen_at,
             a.ended_at,
             a.hosted,
-            a.handed_off_at
+            a.handed_off_at,
+            a.title
         ],
     )?;
     Ok(())
@@ -98,6 +100,7 @@ mod tests {
         a.process = Some((42, 1234));
         a.hosted = true;
         a.handed_off_at = Some(7);
+        a.title = Some("Fix the flaky test".into());
         save(&conn, &a).unwrap();
         save(&conn, &a).unwrap();
         assert_eq!(load(&conn).unwrap(), vec![a.clone()]);

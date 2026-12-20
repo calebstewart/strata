@@ -308,7 +308,7 @@ impl AgentService {
         from
     }
 
-    fn save(&self, agent: &Agent) {
+    pub(super) fn save(&self, agent: &Agent) {
         if let Err(err) = store::save(&self.store.conn(), agent) {
             tracing::warn!("cannot save agent {}: {err}", agent.id);
         }

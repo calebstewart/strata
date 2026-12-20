@@ -385,6 +385,7 @@ mod tests {
             branch: None,
             reviewed_at: None,
             awaiting_review: false,
+            title: "feature".into(),
         }
     }
 

@@ -48,6 +48,7 @@ pub mod rpc;
 pub mod sdk;
 pub mod spend;
 mod store;
+pub mod title;
 pub mod worktree;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -128,6 +129,9 @@ pub struct AgentInfo {
     /// Done, with a worktree, and not reviewed since it became done: the
     /// inbox's "done · review" group.
     pub awaiting_review: bool,
+    /// What surfaces call the agent: a hosted agent's title (its Claude Code
+    /// session's name too), else `name`. Never empty.
+    pub title: String,
 }
 
 /// A change to one agent, for the attention router (#5), which subscribes
@@ -185,6 +189,12 @@ struct Inner {
     /// Hosted agents' slash commands, as the host last reported them
     /// ([`commands`]).
     commands: HashMap<String, Vec<commands::Command>>,
+    /// Agents whose title was asked of the host this run (`title`): asked
+    /// once, whatever the answer.
+    titling: HashSet<String>,
+    /// Agents whose Claude Code session does not have their title yet: it
+    /// is sent again after their next turn.
+    title_pending: HashSet<String>,
 }
 
 pub struct AgentService {
@@ -634,6 +644,8 @@ impl AgentService {
         };
         self.messages.end(id);
         inner.commands.remove(id);
+        inner.titling.remove(id);
+        inner.title_pending.remove(id);
         if let Err(err) = store::delete(&self.store.conn(), id) {
             tracing::warn!("cannot forget agent {id}: {err}");
         }
@@ -746,13 +758,14 @@ impl AgentService {
                 .find(|p| p.id == id)
                 .map(|p| p.name.clone())
         });
+        let name = link
+            .map(|l| l.name)
+            .unwrap_or_else(|| agent.adapter.clone());
         let tree = inner.worktrees.get(&agent.id);
         AgentInfo {
             id: agent.id.clone(),
             project: project_id.map(|id| id.to_string()),
-            name: link
-                .map(|l| l.name)
-                .unwrap_or_else(|| agent.adapter.clone()),
+            name: name.clone(),
             state: agent.state,
             detail: agent.detail.clone(),
             updated_at: agent.updated_at,
@@ -778,6 +791,7 @@ impl AgentService {
             awaiting_review: tree.is_some_and(|w| {
                 agent.state == AgentState::Done && w.reviewed_at.is_none_or(|at| at < agent.since)
             }),
+            title: agent.title.clone().unwrap_or_else(|| name.clone()),
         }
     }
 
