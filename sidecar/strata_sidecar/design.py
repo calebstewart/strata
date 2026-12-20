@@ -101,6 +101,8 @@ so notes stay pinned to it. When a note settles a question, fold the \
 answer into the decision and remove the question. Make a bare mockup, with \
 no document around it, only when the user just wants to react to a screen.
 
+For any design, a document or a bare mockup alike, these rules apply:
+
 - Write one self-contained HTML file under `.strata/design/` in the working \
 directory, e.g. `.strata/design/settings.html`. Give the page an explicit \
 background colour. The page can load no local file, not even one beside \

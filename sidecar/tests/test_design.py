@@ -150,6 +150,15 @@ class GuidanceTest(unittest.TestCase):
         # It no longer steers the agent away from plans.
         self.assertNotIn("plans in words", guidance)
 
+    def test_the_page_rules_apply_to_every_design(self) -> None:
+        # The rules follow a lead-in that makes them cover documents as well
+        # as bare mockups (#170), not only the bare-mockup paragraph above.
+        guidance = design.GUIDANCE
+        lead_in = "For any design, a document or a bare mockup alike, these rules apply:"
+        self.assertIn(lead_in, guidance)
+        self.assertLess(guidance.index("bare mockup,"), guidance.index(lead_in))
+        self.assertLess(guidance.index(lead_in), guidance.index("- Write one self-contained"))
+
     def test_the_theme_variables(self) -> None:
         # The document is styled in strata's theme, mockups in their own
         # colours (#162); every variable is named, and is one the viewer
