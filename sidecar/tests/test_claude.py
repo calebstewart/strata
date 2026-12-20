@@ -11,6 +11,7 @@ from typing import Any
 
 from claude_agent_sdk import (
     CanUseToolShadowedWarning,
+    CLIJSONDecodeError,
     PermissionResultAllow,
     PermissionResultDeny,
     ToolPermissionContext,
@@ -20,7 +21,7 @@ from claude_agent_sdk.types import _get_can_use_tool_shadowed_warning
 from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 
 from strata_sidecar import design, intake
-from strata_sidecar.claude import ClaudeBackend, permission_result
+from strata_sidecar.claude import MAX_MESSAGE, ClaudeBackend, permission_result, read_error
 
 
 class Asked:
@@ -189,6 +190,46 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
         # Other sessions keep every tool and the user's MCP servers.
         other = ClaudeBackend().options("s1", "/src/x", False, ask)
         self.assertEqual((other.tools, other.disallowed_tools, other.strict_mcp_config), (None, [], False))
+
+    def test_large_messages_are_read(self) -> None:
+        async def design_tool(action: str, path: str | None) -> Any:
+            return None
+
+        async def intake_tool(name: str, args: dict[str, Any]) -> Any:
+            return None
+
+        ask = Asked({"decision": "deny"})
+        backend = ClaudeBackend()
+        every = {
+            "plain": backend.options("s1", "/src/x", False, ask),
+            "design": backend.options("s1", "/src/x", False, ask, design_tool=design_tool),
+            "intake": backend.options(
+                "s1", "/src/x", False, ask, intake_snapshot="{}", intake_tool=intake_tool
+            ),
+            "title": backend.title_options("/src/x"),
+        }
+        # Well over the SDK's 1 MiB default (a tool result with a screenshot
+        # passes that), and what the transport actually reads up to.
+        self.assertGreaterEqual(MAX_MESSAGE, 16 * 1024 * 1024)
+        for kind, options in every.items():
+            with self.subTest(kind):
+                self.assertEqual(options.max_buffer_size, MAX_MESSAGE)
+                self.assertEqual(SubprocessCLITransport("", options)._max_buffer_size, MAX_MESSAGE)
+
+    def test_a_message_over_the_limit_is_explained(self) -> None:
+        # As the SDK's transport raises it.
+        over = CLIJSONDecodeError(
+            f"JSON message exceeded maximum buffer size of {MAX_MESSAGE} bytes",
+            ValueError(f"Buffer size {MAX_MESSAGE + 1} exceeds limit {MAX_MESSAGE}"),
+        )
+        self.assertEqual(
+            read_error(over),
+            "Claude Code sent a message larger than 64 MiB, more than strata reads, so the session stopped.",
+        )
+        # Anything else is passed on as it is.
+        bad = CLIJSONDecodeError("{not json", ValueError("x"))
+        self.assertEqual(read_error(bad), str(bad))
+        self.assertEqual(read_error(RuntimeError()), "RuntimeError()")
 
     async def test_the_callback_asks_and_waits(self) -> None:
         ask = Asked({"decision": "deny", "message": "use trash"})
