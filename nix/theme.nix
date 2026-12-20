@@ -287,6 +287,7 @@ rec {
         "hint"
         "eyebrow"
       ];
+      bodySize = "Math.round(${num t.type.body.size} * scale)";
       scaled =
         prefix: attrs: names:
         map (n: "    readonly property real ${prefix}${n}: ${num attrs.${lib.toLower n}} * scale") names;
@@ -352,6 +353,10 @@ rec {
           // a variant goes through withFont. Usual colours: body text2, hint
           // and eyebrow text3, the rest foreground.
       ${lib.concatStringsSep "\n" typeLines}
+
+          // The body size alone, in pixels, for what takes a number and not
+          // a font (the design pages' CSS).
+          readonly property real bodySize: ${bodySize}
 
           // `base` with some of its properties replaced:
           // Theme.withFont(Theme.title, { weight: Font.Normal }).
