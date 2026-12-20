@@ -28,6 +28,10 @@
 // show in a bar (NotesBar) that the box joins from below. Enter sends them
 // with the text, or alone from an empty box (`sendsEmpty`, the window's
 // call); Ctrl+Backspace in an empty box clears them (`clearNotes`).
+//
+// Queued replies: what was sent while the agent was mid-turn and has not
+// reached the conversation yet shows above all that (QueuedPrompts), each
+// with × to withdraw it (`cancelQueued`) until the agent takes it.
 import QtQuick
 import ".."
 
@@ -58,6 +62,8 @@ FocusScope {
     // The design's unsent notes, and its file (relative to the worktree).
     property var notes: []
     property string notesPath: ""
+    // Replies waiting for the agent (QueuedPrompts' `prompts`).
+    property var queued: []
     // Enter sends from an empty box (there are notes to send).
     property bool sendsEmpty: false
     // More keys for the hint line, after its own: [{key, label}].
@@ -79,6 +85,8 @@ FocusScope {
     // × on a note (its id), and clear all or Ctrl+Backspace.
     signal removeNote(int id)
     signal clearNotes
+    // × on a queued reply: its uuid.
+    signal cancelQueued(string uuid)
 
     function focusInput() {
         root.forceActiveFocus();
@@ -308,6 +316,18 @@ FocusScope {
         color: Theme.surfaceHigh
     }
 
+    QueuedPrompts {
+        id: queuedPrompts
+
+        visible: root.queued.length > 0
+        x: box.x
+        y: Theme.spaceM
+        width: box.width
+        height: visible ? implicitHeight : 0
+        prompts: root.queued
+        onCancel: uuid => root.cancelQueued(uuid)
+    }
+
     // The design's notes, which the box joins: its top border is drawn
     // over the bar's bottom one.
     NotesBar {
@@ -315,7 +335,7 @@ FocusScope {
 
         visible: root.notes.length > 0
         x: box.x
-        y: Theme.spaceM
+        y: queuedPrompts.visible ? queuedPrompts.y + queuedPrompts.height + Theme.spaceS : Theme.spaceM
         width: box.width
         height: visible ? implicitHeight : 0
         notes: root.notes
@@ -329,7 +349,7 @@ FocusScope {
         id: box
 
         x: Theme.spaceL + Theme.spaceXs
-        y: notesBar.visible ? notesBar.y + notesBar.height - Theme.hairline : Theme.spaceM
+        y: notesBar.visible ? notesBar.y + notesBar.height - Theme.hairline : queuedPrompts.visible ? queuedPrompts.y + queuedPrompts.height + Theme.spaceS : Theme.spaceM
         width: parent.width - 2 * x
         height: Math.max(button.height + 2 * Theme.spaceS, Math.min(edit.contentHeight, metrics.lineSpacing * 8) + 2 * Theme.spaceM)
         radius: Theme.radiusRow
@@ -663,7 +683,7 @@ FocusScope {
 
         visible: root.popupOpen
         z: 2
-        anchors.bottom: notesBar.visible ? notesBar.top : box.top
+        anchors.bottom: notesBar.visible ? notesBar.top : queuedPrompts.visible ? queuedPrompts.top : box.top
         anchors.bottomMargin: Theme.spaceS
         x: box.x
         width: box.width

@@ -173,6 +173,17 @@ FloatingWindow {
         return null;
     }
     readonly property bool busy: !!agent && ["running", "needs_permission", "waiting_input"].indexOf(agent.state) >= 0
+    // Replies sent that have not reached the conversation yet: the agent's
+    // queued prompts (`live.queued`) less the ones its conversation (the
+    // kept one shown, once it is) has.
+    readonly property var queued: !agent || handedOff || !agent.live ? [] : (agent.live.queued ?? []).filter(q => !(conversation && conversation.agentId === agent.id && conversation.rev >= 0 && conversation.delivered[q.uuid]))
+    // The project's sessions (its intake conversation's included) that
+    // ended without taking replies sent to them (`live.unsent`): those go
+    // back into the tab's reply box (restoreUnsent).
+    readonly property var unsentIds: sessions.concat(intakeAgent ? [intakeAgent] : []).filter(a => a.hosted && a.live && (a.live.unsent ?? []).length > 0).map(a => a.id)
+    // Agents whose unsent replies are being taken back.
+    property var restoring: ({})
+    onUnsentIdsChanged: restoreUnsent()
     // The session's open design (the `designs` part), and its unsent notes.
     readonly property var design: agent && agent.hosted ? (StrataState.parts.designs ?? {})[agent.id] ?? null : null
     readonly property var notes: design ? design.notes ?? [] : []
@@ -261,6 +272,7 @@ FloatingWindow {
         draftFor = selectedId;
         askBrief();
         keepConversations();
+        restoreUnsent();
         if (!intakePart || !intakePart.snapshot)
             openIntake();
         if (reviewing)
@@ -544,6 +556,50 @@ FloatingWindow {
             const borrowed = !!result.agent && result.agent !== tab;
             const from = borrowed ? sessions.find(a => a.id === result.agent) : null;
             commandsFrom = !borrowed ? "" : from ? (from.title || from.name) : "another session";
+        });
+    }
+
+    // Takes back the replies a session ended without taking
+    // (agent.prompt.unsent) and puts them in its tab's reply box, before
+    // anything typed there since, so they can be sent again.
+    function restoreUnsent() {
+        for (const id of unsentIds) {
+            if (restoring[id])
+                continue;
+            restoring[id] = true;
+            StrataState.call("agent.prompt.unsent", { id: id }, (err, result) => {
+                delete restoring[id];
+                const prompts = err || !result ? [] : result.prompts ?? [];
+                const texts = prompts.map(p => p.text ?? "").filter(t => t.trim() !== "");
+                if (texts.length === 0)
+                    return;
+                const tab = intakeAgent && intakeAgent.id === id ? "intake" : id;
+                const shown = selectedId === tab;
+                const typed = shown ? reply.text : drafts[tab] ?? "";
+                const text = texts.join("\n\n") + (typed.trim() !== "" ? "\n\n" + typed : "");
+                drafts[tab] = text;
+                if (shown) {
+                    reply.text = text;
+                    const cut = prompts.some(p => p.truncated === true);
+                    status = (texts.length === 1 ? "The session ended before taking your reply: it is back in the box." : "The session ended before taking " + texts.length + " replies: they are back in the box.") + (cut ? " Only the start of one was kept." : "");
+                }
+            });
+        }
+    }
+
+    // Withdraws a queued reply the agent has not taken yet. Too late, it
+    // stays: the conversation shows it once the agent has it.
+    function cancelQueued(uuid) {
+        if (!agent || handedOff)
+            return;
+        StrataState.call("agent.prompt.cancel", {
+            id: agent.id,
+            uuid: uuid
+        }, (err, result) => {
+            if (err)
+                status = err.message;
+            else if (result && !result.cancelled)
+                status = "Too late to cancel: the agent already took that reply.";
         });
     }
 
@@ -1366,6 +1422,7 @@ FloatingWindow {
             onCtrlSubmit: card.submit()
             sendLabel: win.selectedId === "new" ? "start" : win.question ? "answer" : win.notes.length > 0 ? "send with " + win.notes.length + (win.notes.length === 1 ? " note" : " notes") : "send"
             notes: win.handedOff ? [] : win.notes
+            queued: win.queued
             notesPath: win.design ? win.design.path : ""
             sendsEmpty: win.notesAlone && !win.handedOff
             status: win.status !== "" ? win.status : win.sending ? "Sending…" : ""
@@ -1395,6 +1452,7 @@ FloatingWindow {
                     agent: win.agent.id,
                     id: id
                 }, err => win.report(err))
+            onCancelQueued: uuid => win.cancelQueued(uuid)
             onClearNotes: StrataState.call("design.note.clear", {
                     agent: win.agent.id
                 }, err => win.report(err))

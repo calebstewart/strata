@@ -113,6 +113,13 @@ struct PromptParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CancelPromptParams {
+    id: String,
+    uuid: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RenameParams {
     id: String,
     title: String,
@@ -257,6 +264,19 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     registry.register("agent.prompt", move |p: PromptParams| {
         let s = s.clone();
         async move { s.prompt(&p.id, p.prompt).await }
+    });
+    let s = service.clone();
+    registry.register("agent.prompt.cancel", move |p: CancelPromptParams| {
+        let s = s.clone();
+        async move {
+            let cancelled = s.cancel_prompt(&p.id, &p.uuid).await?;
+            Ok::<_, RpcError>(json!({ "cancelled": cancelled }))
+        }
+    });
+    let s = service.clone();
+    registry.register("agent.prompt.unsent", move |p: IdParams| {
+        let s = s.clone();
+        async move { s.take_unsent(&p.id) }
     });
     let s = service.clone();
     registry.register("agent.interrupt", move |p: IdParams| {

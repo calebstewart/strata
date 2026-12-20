@@ -33,8 +33,13 @@ class FakeClient:
     async def get_server_info(self) -> dict[str, Any]:
         return {"commands": [{"name": "model", "description": "Set the AI model"}]}
 
-    async def query(self, prompt: str) -> None:
-        self.prompts.append(prompt)
+    async def query(self, prompt: Any) -> None:
+        if isinstance(prompt, str):
+            self.prompts.append(prompt)
+            return
+        # Streamed messages, as `user_message` makes one.
+        async for message in prompt:
+            self.prompts.append(message)
 
     async def interrupt(self) -> None:
         self.interrupted = True
@@ -69,9 +74,21 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([c["name"] for c in session.commands], ["model"])
 
         await asyncio.wait_for(session.send("hello"), 2)
+        await asyncio.wait_for(session.send("and then", "u1"), 2)
         await asyncio.wait_for(session.interrupt(), 2)
         client = FakeClient.instances[0]
-        self.assertEqual(client.prompts, ["hello"])
+        self.assertEqual(
+            client.prompts,
+            [
+                "hello",
+                {
+                    "type": "user",
+                    "uuid": "u1",
+                    "message": {"role": "user", "content": "and then"},
+                    "parent_tool_use_id": None,
+                },
+            ],
+        )
         self.assertTrue(client.interrupted)
 
         await asyncio.wait_for(session.close(), 2)

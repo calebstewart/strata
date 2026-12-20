@@ -40,8 +40,15 @@ IntakeTool = Callable[[str, dict[str, Any]], Awaitable[Any]]
 class Session(Protocol):
     """One open Claude Code session."""
 
-    async def send(self, prompt: str) -> None:
-        """Sends a prompt. Returns once it is sent, not when the turn ends."""
+    async def send(self, prompt: str, uuid: str | None = None) -> None:
+        """Sends a prompt. Returns once it is sent, not when the turn ends.
+        With `uuid`, Claude Code reports what becomes of it under that id
+        (`command_lifecycle` messages), and `cancel` can withdraw it."""
+
+    async def cancel(self, uuid: str) -> bool:
+        """Withdraws the prompt sent with `uuid` if the session has not
+        taken it yet (it waits behind a running turn). True when it was
+        withdrawn; False when it was already taken, or is unknown."""
 
     async def interrupt(self) -> None:
         """Stops the running turn; the session stays open."""
