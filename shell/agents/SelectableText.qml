@@ -24,12 +24,13 @@ TextEdit {
     property string content: ""
     signal escaped
 
-    // Markup that is only strata-core's tags: b, i, s, code, br, and links
-    // as `<a href="http(s)://...">` or mailto. Anything else (it should
-    // never happen) is shown as plain text, tags and all.
+    // Markup that is only strata-core's tags, without attributes: b, i, s,
+    // code, br, Markdown.qml's `<font color="#...">` for code, and links as
+    // `<a href="http(s)://...">` or mailto. Anything else (it should never
+    // happen) is shown as plain text, tags and all.
     function safe(markup) {
         const m = String(markup ?? "");
-        return !/<(?!\/?(b|i|s|code|br|font)\b|a href="(https?:\/\/|mailto:)[^"<>]*">|\/a>)/.test(m);
+        return !/<(?!\/?(b|i|s|code)>|br>|font color="#[0-9a-fA-F]{6,8}">|\/font>|a href="(https?:\/\/|mailto:)[^"<>]*">|\/a>)/.test(m);
     }
 
     readonly property bool asMarkup: rich && safe(content)
