@@ -52,6 +52,7 @@ use strata_ipc::RpcError;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::AbortHandle;
 
+use super::design::SentNotes;
 use super::requests::RequestInfo;
 use super::{now_ms, AgentService};
 use crate::rpc::{Peer, Registry};
@@ -101,8 +102,15 @@ pub struct Item {
     rename_all_fields = "camelCase"
 )]
 pub enum Body {
-    /// What the user (or strata, for them) asked.
-    Prompt { text: String, truncated: bool },
+    /// What the user (or strata, for them) asked. `designNotes`: the
+    /// design notes it carried, read back from its `<design-notes>` block
+    /// (no longer in `text`), when it had one.
+    Prompt {
+        text: String,
+        truncated: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        design_notes: Option<SentNotes>,
+    },
     /// The agent's text, and the same as markdown made safe to draw
     /// ([`markdown`]).
     Reply {

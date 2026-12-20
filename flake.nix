@@ -108,6 +108,12 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The design notes a sent prompt carried, as cards, offscreen.
+          prompt-notes = import ./nix/tests/prompt-notes.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The notification centre's grouping and folding, offscreen.
           notification-centre = import ./nix/tests/notification-centre.nix {
             inherit pkgs;

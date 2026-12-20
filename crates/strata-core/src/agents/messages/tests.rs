@@ -300,3 +300,30 @@ fn a_local_commands_output_follows_the_command() {
     );
     assert_eq!(long[0]["truncated"], true);
 }
+
+#[test]
+fn design_notes_show_apart_from_the_prompt() {
+    let text = "Tidy it up\n\n<design-notes file=\".strata/design/settings.html\" rev=\"2\">\n1. element  button  \"#notif button\"\n   text: \"Save\"   box: 1,2 3×4 (page px)\n   note: Make it secondary\n</design-notes>";
+    let items =
+        item(json!({"type": "user", "uuid": "d1", "message": {"role": "user", "content": text}}));
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["kind"], "prompt");
+    assert_eq!(items[0]["text"], "Tidy it up");
+    assert_eq!(
+        items[0]["designNotes"],
+        json!({"file": ".strata/design/settings.html", "rev": 2, "notes": [
+            {"kind": "element", "target": "#notif button", "excerpt": "Save", "note": "Make it secondary"}
+        ]})
+    );
+    // A prompt without notes has none; one whose block does not read back
+    // is shown as it is.
+    let plain =
+        item(json!({"type": "user", "uuid": "d2", "message": {"role": "user", "content": "hi"}}));
+    assert!(plain[0].get("designNotes").is_none());
+    let broken = text.replace("   note: ", "   remark: ");
+    let raw = item(
+        json!({"type": "user", "uuid": "d3", "message": {"role": "user", "content": [{"type": "text", "text": broken}]}}),
+    );
+    assert_eq!(raw[0]["text"], broken);
+    assert!(raw[0].get("designNotes").is_none());
+}
