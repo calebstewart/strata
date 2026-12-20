@@ -267,6 +267,10 @@ let
         ''["workspace"] = "special:research silent"''
         ''["class"] = "^strata-research$"''
         ''["class"] = "(?i)^(signal|vesktop|equibop|legcord|discord)$"''
+        # The design viewer tiles and never takes focus as it maps.
+        ''["class"] = "^strata-design$"''
+        ''["no_initial_focus"] = true''
+        ''["tile"] = true''
         # The keymap (keymap.nix).
         ''hl.bind("ALT + H", (hl.dsp.focus({ direction = "l" })))''
         ''hl.bind("ALT + SHIFT + H", (hl.dsp.layout("swapcol l")))''
@@ -297,6 +301,9 @@ let
         "bind=ALT, F, exec, ${focusCommand}"
         "windowrule=workspace special:comms silent, match:class (?i)^(signal|vesktop|equibop|legcord|discord)$"
         "windowrule=workspace special:research silent, match:class ^strata-research$"
+        # The design viewer tiles and never takes focus as it maps.
+        "windowrule=tile on, match:class ^strata-design$"
+        "windowrule=no_initial_focus on, match:class ^strata-design$"
         # The keymap (keymap.nix).
         "bind=ALT, H, movefocus, l"
         "bind=ALT SHIFT, H, layoutmsg, swapcol l"
@@ -344,7 +351,29 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and (.agentHost.build | test("^/nix/store/[^/]*-strata-sidecar-[^/]*$"))
     and (.agentHost.restart | .[0] | endswith("/bin/systemctl"))
     and (.agentHost.restart[1:] == ["--user", "restart", "strata-sidecar.service"])
+    and (.design.viewer | length == 1 and (.[0] | endswith("/bin/strata-design")))
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
+
+  # The design viewer strata-core starts: the patched Quickshell (and only
+  # it: the shell keeps the cached build) on its own config, with this
+  # home's Theme.qml, and QtWebEngine where its QML engine finds it.
+  viewer=$(${pkgs.lib.getExe pkgs.jq} -r '.design.viewer[0]' "$core")
+  design=$(grep -o '/nix/store/[^ "]*/share/strata/design' "$viewer" | head -n1)
+  test -n "$design" || { echo "the design viewer runs no design config"; cat "$viewer"; exit 1; }
+  for file in shell.qml DesignWindow.qml DesignView.qml StrataState.qml Theme.qml DesignConfig.qml; do
+    test -e "$design/$file" || { echo "design config lacks $file"; exit 1; }
+  done
+  grep -q '^//@ pragma AppId strata-design$' "$design/shell.qml" \
+    || { echo "the design viewer does not set the app id its window rule matches"; exit 1; }
+  grep -q 'property real scale: 1.25' "$design/Theme.qml" \
+    || { echo "the design viewer's Theme.qml lacks the scale"; exit 1; }
+  grep -q 'quickshell-webengine-[^/]*/bin/quickshell' "$viewer" \
+    || { echo "the design viewer does not run the patched Quickshell"; cat "$viewer"; exit 1; }
+  grep -q 'qtwebengine-[^/]*/lib/qt-6/qml' "$viewer" \
+    || { echo "the design viewer cannot import QtWebEngine"; cat "$viewer"; exit 1; }
+  if grep -q webengine "$units/strata-shell.service"; then
+    echo "strata-shell runs the patched Quickshell"; exit 1
+  fi
 
   # Claude Code reports to strata through a hook on every event the
   # adapter reads, next to (not instead of) the user's own hooks.
@@ -459,6 +488,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "ShellConfig.qml mangles a quoted suspendCommand"; cat "$qshell/ShellConfig.qml"; exit 1; }
   test ! -e "$shell/lock" \
     || { echo "the main shell config carries the lock screen"; exit 1; }
+  test ! -e "$shell/design" || { echo "the main shell config carries the design viewer"; exit 1; }
 
   # The lock screen: its units restart no matter how often it dies, and the
   # daemon drives the same config the lock unit runs.

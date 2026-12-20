@@ -34,6 +34,7 @@
         strata-shell = pkgs.callPackage ./nix/shell.nix { };
         strata-lock = pkgs.callPackage ./nix/lock.nix { };
         strata-sidecar = pkgs.callPackage ./nix/sidecar.nix { };
+        strata-design = pkgs.callPackage ./nix/design.nix { };
       };
 
       formatter =

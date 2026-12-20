@@ -16,6 +16,8 @@
 #   hm/agents.nix    the hooks agent CLIs (Claude Code) report through, and
 #                    the agent host that runs hosted agents (declares its
 #                    own options)
+#   hm/design.nix    design mode's viewer: strata-core's command for it and
+#                    its window rule (declares its own options)
 #   hm/keymap.nix    the keys no single feature owns: windows, columns,
 #                    projects, the session (declares its own option)
 #   hm/idle.nix      the idle chain through hypridle (declares its own
@@ -44,6 +46,7 @@
     ./hm/agent-window.nix
     ./hm/inbox.nix
     ./hm/agents.nix
+    ./hm/design.nix
     ./hm/keymap.nix
     ./hm/idle.nix
     ./hm/alacritty.nix
