@@ -11,7 +11,7 @@ Box {
     id: root
 
     function waiting(a) {
-        return a.state === "needs_permission" || a.state === "waiting_input";
+        return a.state === "needs_permission" || a.state === "waiting_input" || (a.live?.held?.length ?? 0) > 0;
     }
 
     function dotColour(state) {
@@ -54,7 +54,7 @@ Box {
             width: Theme.dotSize
             height: width
             radius: Theme.radiusPill
-            color: root.dotColour(line.modelData.state)
+            color: root.waiting(line.modelData) ? Theme.attention : root.dotColour(line.modelData.state)
         }
 
         Text {

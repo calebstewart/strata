@@ -6,7 +6,8 @@
 // dump. A Read's output is coloured with its spans, line numbers as a
 // gutter. Each piece is plain text, selectable on its own (SelectableText):
 // spans change colours, never the text. `inputText` is the whole input as
-// JSON, for the call's copy button.
+// JSON, for the call's copy button. A message sent to another session
+// (`SendMessage`) shows as markdown (`messageBlocks`, strata-core's).
 import QtQuick
 import ".."
 
@@ -21,7 +22,11 @@ Column {
     property string output: ""
     property var outputSpans: null
     property bool isError: false
+    // A SendMessage's `message` as strata-core's markdown blocks, or null.
+    property var messageBlocks: null
     signal escaped
+
+    readonly property bool hasMessage: Array.isArray(messageBlocks) && messageBlocks.length > 0
 
     // The whole input, as the tool got it (or as cut for the stream).
     readonly property string inputText: pretty(input)
@@ -37,7 +42,7 @@ Column {
     }
     // The input without those fields; "" when nothing is left.
     readonly property string rest: {
-        const left = without(input, blocks.map(b => b.field));
+        const left = without(input, blocks.map(b => b.field).concat(hasMessage ? ["message"] : []));
         return left === undefined ? "" : pretty(left);
     }
 
@@ -89,6 +94,37 @@ Column {
             }
         }
         return kept === 0 && Object.keys(value).length > 0 ? undefined : out;
+    }
+
+    Column {
+        visible: root.hasMessage
+        width: root.width
+        spacing: Theme.spaceXs
+
+        Text {
+            textFormat: Text.PlainText
+            text: "message"
+            color: Theme.text3
+            font: Theme.hint
+        }
+
+        Rectangle {
+            width: parent.width
+            height: messageText.implicitHeight + 2 * Theme.spaceS
+            radius: Theme.radiusRow
+            color: Theme.background
+
+            Markdown {
+                id: messageText
+
+                x: Theme.spaceM
+                y: Theme.spaceS
+                width: parent.width - 2 * Theme.spaceM
+                blocks: root.hasMessage ? root.messageBlocks : []
+                text: root.hasMessage ? root.fieldText(root.input, "message") ?? "" : ""
+                onEscaped: root.escaped()
+            }
+        }
     }
 
     // By index: as a model's `modelData`, the spans' nested arrays would

@@ -55,7 +55,9 @@ Column {
     }
     readonly property bool handedOff: !!agent && !agent.hosted
     readonly property bool working: !!agent && !handedOff && agent.state === "running"
-    readonly property bool waiting: !!agent && !handedOff && (agent.state === "needs_permission" || agent.state === "waiting_input")
+    // Messages from other sessions it holds for you to deliver.
+    readonly property var held: live ? (live.held ?? []) : []
+    readonly property bool waiting: !!agent && !handedOff && (agent.state === "needs_permission" || agent.state === "waiting_input" || held.length > 0)
     readonly property bool busy: working || waiting
 
     // The clock the elapsed times count from, ticking while anything runs.
@@ -80,6 +82,8 @@ Column {
             return "";
         if (handedOff)
             return "Handed off";
+        if (held.length > 0 && agent.state !== "needs_permission" && agent.state !== "waiting_input")
+            return "Waiting on you";
         return ({
                 running: "Working",
                 needs_permission: "Waiting on you",
@@ -93,6 +97,8 @@ Column {
     function stateColor() {
         if (!agent || handedOff)
             return Theme.text3;
+        if (held.length > 0)
+            return Theme.attention;
         if (working)
             return Theme.accent;
         if (waiting)
@@ -110,6 +116,8 @@ Column {
             return "";
         if (handedOff)
             return "continues in a terminal";
+        if (held.length > 0 && agent.state !== "needs_permission" && agent.state !== "waiting_input")
+            return "message from " + (held[0].from ?? "another session") + " held";
         if (working)
             return live && live.tool ? live.tool : "";
         return agent.detail ?? "";

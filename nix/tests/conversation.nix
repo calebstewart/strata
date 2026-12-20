@@ -5,7 +5,9 @@
 # it is scrolled back down, that opening a call keeps its line in place
 # (and stops the follow) and folding it again follows on, that resizing
 # keeps it at the end, that a resync waits for a hidden conversation to
-# show, and that a folded tool call builds no detail (#168). The items are
+# show, that a folded tool call builds no detail (#168), and that messages
+# between sessions show: a card for one received, a send, a sub-agent's
+# report, and a held message's card and its delivery. The items are
 # synthetic.
 #
 # The view uses QtQuick alone, besides the Theme and StrataState: the

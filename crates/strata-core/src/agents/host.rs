@@ -614,6 +614,15 @@ impl AgentService {
             }
         }
         // After the state: a message that begins a turn begins it first.
+        let hold = super::live::HoldFrame::read(message);
+        // Who sent it, as its hold said: a later frame may not.
+        let was_held = hold.as_ref().and_then(|f| {
+            inner
+                .live
+                .get(&id)
+                .and_then(|live| live.held.iter().find(|h| h.key == f.key))
+                .map(|h| h.from.clone())
+        });
         if inner
             .live
             .entry(id.clone())
@@ -621,6 +630,31 @@ impl AgentService {
             .observe(message, now)
         {
             self.publish(&mut inner);
+        }
+        // A message held from another session waits in the conversation,
+        // as a request does, until it is delivered or dropped.
+        if let Some(frame) = hold {
+            let item = if frame.state == "held" {
+                inner
+                    .live
+                    .get(&id)
+                    .and_then(|live| live.held.iter().find(|h| h.key == frame.key))
+                    .filter(|_| was_held.is_none())
+                    .cloned()
+                    .map(|h| super::messages::Item::held(h, now))
+            } else {
+                let outcome = match frame.state.as_str() {
+                    "released" => "delivered",
+                    _ => frame.outcome.as_deref().unwrap_or("dropped"),
+                };
+                let from = was_held.as_deref().unwrap_or(&frame.from);
+                Some(super::messages::Item::held_closed(
+                    &frame.key, from, outcome, now,
+                ))
+            };
+            if let Some(item) = item {
+                self.messages.push(&id, item);
+            }
         }
         if self.observe_model_locked(&mut inner, &id, message) {
             self.publish(&mut inner);
@@ -1214,6 +1248,49 @@ impl AgentService {
             }
         }
         Ok(cancelled)
+    }
+
+    /// Delivers a message the agent holds from another session
+    /// (`agent.held.deliver`): the person's own answer to its hold. Returns
+    /// what Claude Code says became of it (`delivered`, `waiting`,
+    /// `not-decidable`, `gone`, ...); the hold's own news follows as a
+    /// `peer_message_hold` message.
+    pub async fn deliver_held(&self, id: &str, key: &str) -> Result<String, RpcError> {
+        let conn = self.connection()?;
+        let (session, held) = {
+            let mut inner = self.lock();
+            let agent = Self::hosted(&mut inner, id)?;
+            if !agent.loaded {
+                return Err(RpcError::invalid_params(format!(
+                    "{id}'s session is not running: it holds nothing"
+                )));
+            }
+            let session = agent.session.clone();
+            let held = inner
+                .live
+                .get(id)
+                .and_then(|live| live.held.iter().find(|h| h.key == key))
+                .cloned()
+                .ok_or_else(|| RpcError::not_found(format!("{id} holds no message {key}")))?;
+            (session, held)
+        };
+        if !held.can_deliver {
+            return Err(RpcError::invalid_params(format!(
+                "a setting holds the message from {}: change crossSessionInbound to let it in",
+                held.from
+            )));
+        }
+        let reply = Self::call_host(
+            &conn,
+            "agent.host.deliver",
+            json!({"session": session, "holdId": held.hold_id}),
+        )
+        .await?;
+        Ok(reply
+            .get("outcome")
+            .and_then(Value::as_str)
+            .unwrap_or("delivered")
+            .to_owned())
     }
 
     /// Stops a hosted agent's turn. The session stays open for the next

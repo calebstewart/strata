@@ -154,7 +154,28 @@ PanelWindow {
     readonly property var requests: StrataState.parts.agentRequests ?? []
 
     function waiting(a) {
-        return a.state === "needs_permission" || a.state === "waiting_input";
+        return a.state === "needs_permission" || a.state === "waiting_input" || (a.live?.held?.length ?? 0) > 0;
+    }
+
+    // The first message from another session that agent row `row`'s
+    // agent holds and can deliver (docs/agents.md, "Held messages").
+    function heldOf(row) {
+        if (!row || row.kind !== "agent" || !row.agent)
+            return null;
+        return (row.agent.live?.held ?? []).find(h => h.canDeliver !== false) ?? null;
+    }
+
+    function deliver(row) {
+        const held = heldOf(row);
+        if (!held)
+            return;
+        status = "";
+        StrataState.call("agent.held.deliver", { id: row.agent.id, key: held.key }, (err, result) => {
+            if (err)
+                status = err.message;
+            else if (result?.outcome === "not-decidable")
+                status = "A setting holds it now: it stays held.";
+        });
     }
 
     // Headers and entries, in display order. Each has a `key` that stays
@@ -504,6 +525,8 @@ PanelWindow {
             openSession(row);
         } else if (key === Qt.Key_P) {
             goToProject(row);
+        } else if (key === Qt.Key_Y && heldOf(row)) {
+            deliver(row);
         } else if (key === Qt.Key_Y && canAllow(row)) {
             answer(row, { decision: "allow" });
         } else if (key === Qt.Key_A && canAllow(row) && row.request.canAlwaysAllow === true) {

@@ -33,6 +33,12 @@
 //!   with their whole text, until a client takes them back
 //!   ([`Live::take_unsent`], `agent.prompt.unsent`) to put in its reply box.
 //!
+//! - **Held messages**: messages from other sessions that the session's
+//!   inbound policy holds rather than gives to Claude (`system` messages
+//!   `peer_message_hold`, [`HoldFrame`]), from `state` `held` until
+//!   `released` or `dropped`. While one is held, the agent needs you
+//!   (`AgentInfo.live.held`); `agent.deliverHeld` releases it.
+//!
 //! It is live state: not stored, and a restart of strata-core starts it
 //! empty, except for the tasks still running and the queued prompts: the
 //! host lists them when it attaches ([`RunningTask`], [`Live::sync_running`],
@@ -68,6 +74,17 @@ const MAX_COUNTED: usize = 4096;
 pub const MAX_QUEUED: usize = 32;
 /// How much of a queued prompt is shown, in characters.
 pub const MAX_QUEUED_TEXT: usize = 2048;
+/// At most this many held messages are kept; past it the oldest goes.
+pub const MAX_HELD: usize = 16;
+/// Why a message is held, where Claude Code drops it after its
+/// `dialogExpiry` (about five minutes) unless it is delivered: the holds
+/// between sessions in different permission modes. A setting's hold lasts.
+const EXPIRING_CAUSES: [&str; 4] = [
+    "mode-mismatch",
+    "no-mode-asserted",
+    "bypass-default",
+    "mode-unknown",
+];
 
 /// A hosted agent's live status, as `AgentInfo.live` has it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -89,12 +106,90 @@ pub struct Live {
     pub queued: Vec<Queued>,
     /// Queued prompts the session ended without taking, oldest first.
     pub unsent: Vec<Queued>,
+    /// Messages from other sessions held back from Claude, oldest first.
+    /// While there is one, the agent needs you.
+    pub held: Vec<Held>,
     /// Tool calls without a result yet: (call id, summary).
     #[serde(skip)]
     calls: Vec<(String, String)>,
     /// The responses counted this turn: (output tokens, cost) by id.
     #[serde(skip)]
     counted: HashMap<String, (u64, f64)>,
+}
+
+/// A message from another session that the session holds rather than
+/// gives to Claude.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Held {
+    /// The message's id in Claude Code's frames (`message_uuid`, else
+    /// `hold_id`): its conversation items' id.
+    pub key: String,
+    /// Claude Code's handle for answering it (`decide_held_peer_message`),
+    /// where its frames carry one. Not shown.
+    #[serde(skip)]
+    pub hold_id: Option<String>,
+    /// Who sent it: its name, else its address, else "another session".
+    pub from: String,
+    /// Why it is held (`mode-mismatch`, `explicit-setting`, ...), as Claude
+    /// Code says; `null` when it does not.
+    pub cause: Option<String>,
+    /// Claude Code drops it after a few minutes unless it is delivered.
+    pub expires: bool,
+    /// Whether it can be delivered from here: false where a setting holds
+    /// it (Claude Code's `can_deliver`).
+    pub can_deliver: bool,
+    /// When it was held, unix milliseconds.
+    pub held_at: i64,
+}
+
+/// One `peer_message_hold` frame, read: what became of a held message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldFrame {
+    pub key: String,
+    pub hold_id: Option<String>,
+    pub from: String,
+    /// `held`, `released` or `dropped`.
+    pub state: String,
+    pub cause: Option<String>,
+    /// `dropped`: why (`expired`, `refused`, `dropped`, `discarded`).
+    pub outcome: Option<String>,
+    pub can_deliver: bool,
+}
+
+impl HoldFrame {
+    /// `message` read as a `system` message of subtype
+    /// `peer_message_hold`, its fields at the top level or in `data`.
+    /// `None` for any other message, or one with no id.
+    pub fn read(message: &Value) -> Option<Self> {
+        if str_field(message, "type") != Some("system")
+            || str_field(message, "subtype") != Some("peer_message_hold")
+        {
+            return None;
+        }
+        let text = |name: &str| {
+            field(message, name)
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+        };
+        let label = |name: &str| text(name).and_then(|s| clean_line(s, 64));
+        let key = text("message_uuid")
+            .or_else(|| text("hold_id"))
+            .map(|k| cut_text(k, 128).0)?;
+        let from = text("from_name")
+            .or_else(|| text("from"))
+            .and_then(|s| clean_line(s, MAX_LABEL))
+            .unwrap_or_else(|| "another session".to_owned());
+        Some(Self {
+            key,
+            hold_id: text("hold_id").map(|h| cut_text(h, 256).0),
+            from,
+            state: label("state").unwrap_or_else(|| "held".to_owned()),
+            cause: label("cause"),
+            outcome: label("outcome"),
+            can_deliver: field(message, "can_deliver").and_then(Value::as_bool) != Some(false),
+        })
+    }
 }
 
 /// One sub-agent or background task.
@@ -261,6 +356,53 @@ impl Live {
         self.calls.clear();
         self.tool = None;
         self.tasks.retain(|t| t.status == TaskStatus::Running);
+    }
+
+    /// A held message's news: held (again, perhaps for another cause), or
+    /// no longer.
+    fn hold(&mut self, frame: HoldFrame, now: i64) {
+        let at = self.held.iter().position(|h| h.key == frame.key);
+        if frame.state != "held" {
+            if let Some(at) = at {
+                self.held.remove(at);
+            }
+            return;
+        }
+        let expires = frame
+            .cause
+            .as_deref()
+            .is_some_and(|c| EXPIRING_CAUSES.contains(&c));
+        match at {
+            Some(at) => {
+                let held = &mut self.held[at];
+                held.cause = frame.cause;
+                held.expires = expires;
+                held.can_deliver = frame.can_deliver;
+                if frame.hold_id.is_some() {
+                    held.hold_id = frame.hold_id;
+                }
+            }
+            None => {
+                if self.held.len() >= MAX_HELD {
+                    self.held.remove(0);
+                }
+                self.held.push(Held {
+                    key: frame.key,
+                    hold_id: frame.hold_id,
+                    from: frame.from,
+                    cause: frame.cause,
+                    expires,
+                    can_deliver: frame.can_deliver,
+                    held_at: now,
+                });
+            }
+        }
+    }
+
+    /// The messages held, taken: the session ended, and with it what it
+    /// held.
+    pub fn take_held(&mut self) -> Vec<Held> {
+        std::mem::take(&mut self.held)
     }
 
     /// The agent stopped being busy: the turn is over, and so are its calls.
@@ -466,7 +608,12 @@ impl Live {
                     }
                 }
             }
-            Some("system") => self.task(message, now),
+            Some("system") => {
+                self.task(message, now);
+                if let Some(frame) = HoldFrame::read(message) {
+                    self.hold(frame, now);
+                }
+            }
             Some("command_lifecycle") => self.lifecycle(message),
             _ => {}
         }
@@ -1044,5 +1191,93 @@ mod tests {
         }
         assert_eq!(live.tasks.len(), MAX_TASKS);
         assert_eq!(live.tasks[0].id, "t5");
+    }
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn frame(fields: Value) -> Value {
+        // As the sidecar forwards an SDK `SystemMessage`: its fields in `data`.
+        json!({"type": "system", "subtype": "peer_message_hold", "data": fields})
+    }
+
+    #[test]
+    fn a_held_message_waits_until_released_or_dropped() {
+        let mut live = Live::default();
+        let held = frame(
+            json!({"state": "held", "message_uuid": "m1", "hold_id": "h1",
+            "from": "uds:/run/x.sock", "from_name": "api-worker", "cause": "mode-mismatch"}),
+        );
+        assert!(live.observe(&held, 5));
+        assert_eq!(
+            live.held,
+            [Held {
+                key: "m1".into(),
+                hold_id: Some("h1".into()),
+                from: "api-worker".into(),
+                cause: Some("mode-mismatch".into()),
+                expires: true,
+                can_deliver: true,
+                held_at: 5,
+            }]
+        );
+        // Held again for another cause: one, with the new cause.
+        let again = frame(
+            json!({"state": "held", "message_uuid": "m1", "cause": "explicit-setting",
+            "can_deliver": false}),
+        );
+        assert!(live.observe(&again, 6));
+        assert_eq!(live.held.len(), 1);
+        assert_eq!(
+            (
+                live.held[0].cause.as_deref(),
+                live.held[0].expires,
+                live.held[0].can_deliver
+            ),
+            (Some("explicit-setting"), false, false)
+        );
+        assert_eq!(live.held[0].hold_id.as_deref(), Some("h1"));
+        // Its fields may also be at the top level.
+        let other = json!({"type": "system", "subtype": "peer_message_hold", "state": "held",
+            "hold_id": "h2", "from": "uds:/run/y.sock"});
+        assert!(live.observe(&other, 7));
+        assert_eq!(
+            (live.held[1].key.as_str(), live.held[1].from.as_str()),
+            ("h2", "uds:/run/y.sock")
+        );
+        // Released, dropped: gone.
+        assert!(live.observe(
+            &frame(json!({"state": "released", "message_uuid": "m1"})),
+            8
+        ));
+        assert!(live.observe(
+            &frame(json!({"state": "dropped", "hold_id": "h2", "outcome": "expired"})),
+            9
+        ));
+        assert!(live.held.is_empty());
+        // A frame with no id is not one.
+        assert_eq!(HoldFrame::read(&frame(json!({"state": "held"}))), None);
+        assert_eq!(
+            HoldFrame::read(&json!({"type": "system", "subtype": "init"})),
+            None
+        );
+    }
+
+    #[test]
+    fn held_messages_are_bounded() {
+        let mut live = Live::default();
+        for n in 0..MAX_HELD + 3 {
+            live.observe(
+                &frame(json!({"state": "held", "message_uuid": format!("m{n}")})),
+                0,
+            );
+        }
+        assert_eq!(live.held.len(), MAX_HELD);
+        assert_eq!(live.held[0].key, "m3");
+        assert_eq!(live.take_held().len(), MAX_HELD);
+        assert!(live.held.is_empty());
     }
 }

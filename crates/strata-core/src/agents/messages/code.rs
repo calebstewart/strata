@@ -32,6 +32,7 @@ use serde_json::Value;
 
 use super::highlight::{self, Role, Span};
 use super::markdown::{self, MAX_HIGHLIGHT};
+use super::peer;
 use super::Body;
 
 /// The most runs of spans one item carries, all its fields together.
@@ -282,7 +283,16 @@ impl Cursor<'_> {
 /// never more than [`MAX_HIGHLIGHT`]); returns the bytes it spent.
 pub fn highlight(body: &mut Body, budget: usize) -> usize {
     match body {
-        Body::Reply { blocks, .. } => markdown::highlight_within(blocks, budget),
+        Body::Reply { blocks, .. }
+        | Body::PeerMessage { blocks, .. }
+        | Body::Notice {
+            blocks: Some(blocks),
+            ..
+        } => markdown::highlight_within(blocks, budget),
+        Body::ToolCall {
+            message_blocks: Some(blocks),
+            ..
+        } => markdown::highlight_within(blocks, budget),
         Body::ToolCall { input, code, .. } => {
             let mut left = Budget::new(budget);
             highlight_fields(code, input, &mut left);
@@ -327,37 +337,66 @@ pub fn highlight_full(
     (code, spans)
 }
 
-/// Read calls seen while reading a transcript, by tool use id, with their
-/// file's language, until their result comes. At most [`CALLS_MAX`], the
-/// oldest forgotten first.
+/// A call whose result is read differently ([`Calls`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Call {
+    /// A Read of a file in this language: its output is coloured.
+    Read(String),
+    /// A sub-agent launched with this description: its result names it
+    /// ([`peer::launched_agent`]).
+    Agent(String),
+    /// A `SendMessage`: its result is JSON ([`peer::send_result`]).
+    Send,
+}
+
+/// Calls seen while reading a transcript whose results are read
+/// differently, by tool use id, until their result comes: Reads with their
+/// file's language, sub-agents launched and messages sent. At most
+/// [`CALLS_MAX`], the oldest forgotten first. Also the sub-agents launched
+/// so far, by id ([`peer::Names`]), to name them in messages.
 #[derive(Debug, Default)]
-pub struct Calls(VecDeque<(String, String)>);
+pub struct Calls {
+    pending: VecDeque<(String, Call)>,
+    pub names: peer::Names,
+}
 
 impl Calls {
     /// Notes a call of `tool` with `input`, if it is a Read of a file with
-    /// an extension.
+    /// an extension, an `Agent` (or `Task`) call, or a `SendMessage`.
     pub fn note(&mut self, id: &str, tool: &str, input: &Value) {
-        if tool != "Read" || id.is_empty() {
+        if id.is_empty() {
             return;
         }
-        let Some(lang) = input
-            .get("file_path")
-            .and_then(Value::as_str)
-            .and_then(file_lang)
-        else {
-            return;
+        let field = |f: &str| input.get(f).and_then(Value::as_str);
+        let call = match tool {
+            "Read" => field("file_path").and_then(file_lang).map(Call::Read),
+            "Agent" | "Task" => field("description")
+                .filter(|d| !d.trim().is_empty())
+                .map(|d| Call::Agent(d.to_owned())),
+            "SendMessage" => Some(Call::Send),
+            _ => None,
         };
-        self.0.retain(|(i, _)| i != id);
-        if self.0.len() >= CALLS_MAX {
-            self.0.pop_front();
+        let Some(call) = call else { return };
+        self.pending.retain(|(i, _)| i != id);
+        if self.pending.len() >= CALLS_MAX {
+            self.pending.pop_front();
         }
-        self.0.push_back((id.to_owned(), lang));
+        self.pending.push_back((id.to_owned(), call));
+    }
+
+    /// The call `id`, forgetting it.
+    pub fn take_call(&mut self, id: &str) -> Option<Call> {
+        let at = self.pending.iter().position(|(i, _)| i == id)?;
+        self.pending.remove(at).map(|(_, call)| call)
     }
 
     /// The language of the Read `id`'s file, forgetting the call.
+    #[cfg(test)]
     pub fn take(&mut self, id: &str) -> Option<String> {
-        let at = self.0.iter().position(|(i, _)| i == id)?;
-        self.0.remove(at).map(|(_, lang)| lang)
+        match self.take_call(id)? {
+            Call::Read(lang) => Some(lang),
+            _ => None,
+        }
     }
 }
 

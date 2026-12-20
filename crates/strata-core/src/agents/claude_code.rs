@@ -194,6 +194,7 @@ pub(super) fn summarize_tool(name: &str, input: &Value) -> String {
         "WebFetch" => field("url").map(str::to_owned),
         "WebSearch" => field("query").map(str::to_owned),
         "Task" | "Agent" => field("description").map(str::to_owned),
+        "SendMessage" => field("to").map(str::to_owned),
         _ => None,
     };
     let text = match (arg, name.strip_prefix("mcp__")) {

@@ -33,7 +33,7 @@ pkgs.runCommand "strata-tool-detail-test"
     sed -e 's/^import Quickshell$//' -e 's/^Singleton {/QtObject {/' \
       ${shell}/share/strata/shell/Theme.qml > t/Theme.qml
     echo 'singleton Theme 1.0 Theme.qml' > t/qmldir
-    cp ${shell}/share/strata/shell/agents/{ToolDetail,SelectableText}.qml t/agents/
+    cp ${shell}/share/strata/shell/agents/{ToolDetail,SelectableText,Markdown,CopyButton}.qml t/agents/
     cp ${shell}/share/strata/shell/agents/syntax.js t/agents/
     cp ${./tool-detail.qml} t/tests/tst_tool_detail.qml
     qmltestrunner -input t/tests

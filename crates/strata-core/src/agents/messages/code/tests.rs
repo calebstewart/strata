@@ -421,7 +421,7 @@ fn calls_are_bounded() {
     }
     calls.note("bash", "Bash", &json!({"command": "ls"}));
     calls.note("noext", "Read", &json!({"file_path": "/a/Makefile"}));
-    assert_eq!(calls.0.len(), CALLS_MAX);
+    assert_eq!(calls.pending.len(), CALLS_MAX);
     assert_eq!(calls.take("t0"), None);
     assert_eq!(calls.take("bash"), None);
     assert_eq!(calls.take("noext"), None);

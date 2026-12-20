@@ -181,6 +181,9 @@ Item {
                         return "";
                     if (row.stat)
                         return row.inbox.diffText(row.stat);
+                    const held = a.live?.held ?? [];
+                    if (held.length > 0)
+                        return "Message from " + (held[0].from ?? "another session") + " is held" + (held.length > 1 ? " (+" + (held.length - 1) + " more)" : "");
                     const line = a.detail || String(a.state ?? "").replace("_", " ");
                     if (row.group === "failed")
                         return line + (row.expanded ? "  (hide ‹)" : "  (last " + row.inbox.tailLines + " lines ›)");
@@ -290,6 +293,13 @@ Item {
                 visible: !!row.request
                 key: "n"
                 label: row.request && row.request.kind === "question" ? "dismiss" : "deny"
+            }
+
+            // An agent holding a message from another session.
+            KeyHint {
+                visible: !!row.inbox.heldOf(row.modelData)
+                key: "y"
+                label: "deliver message"
             }
 
             // A failed agent.

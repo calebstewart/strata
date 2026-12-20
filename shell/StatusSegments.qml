@@ -18,8 +18,9 @@ Singleton {
     readonly property int unreadCount: StrataState.parts.notifications?.unread ?? 0
     readonly property bool unread: unreadCount > 0
 
-    // Agents blocked on the user (needing permission or input).
-    readonly property var waitingAgents: (StrataState.parts.agents ?? []).filter(a => a.state === "needs_permission" || a.state === "waiting_input")
+    // Agents blocked on the user (needing permission or input), or holding
+    // a message from another session for them to deliver.
+    readonly property var waitingAgents: (StrataState.parts.agents ?? []).filter(a => a.state === "needs_permission" || a.state === "waiting_input" || (a.live?.held?.length ?? 0) > 0)
     readonly property bool needsYou: waitingAgents.length > 0
 
     function colourIndex(p) {

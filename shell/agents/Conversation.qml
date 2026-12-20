@@ -67,6 +67,13 @@ Item {
     property var items: ({})
     property var results: ({})
     property var outcomes: ({})
+    // Held messages from other sessions (`peerHeld`), by key: how each
+    // ended (its `peerHeldClosed`), the ones put away ("Leave held"), the
+    // ones being delivered, and why a delivery failed.
+    property var heldOutcomes: ({})
+    property var heldAway: ({})
+    property var delivering: ({})
+    property var heldErrors: ({})
     property var expanded: ({})
     property var full: ({})
     property int rev: 0
@@ -86,6 +93,10 @@ Item {
         items = {};
         results = {};
         outcomes = {};
+        heldOutcomes = {};
+        heldAway = {};
+        delivering = {};
+        heldErrors = {};
         expanded = {};
         full = {};
         omitted = 0;
@@ -138,6 +149,18 @@ Item {
             outcomes[String(item.requestId)] = item.outcome;
             rev++;
             return false;
+        case "peerHeldClosed":
+            // Folds into its card; a line of its own when there is none
+            // (held before this history began).
+            if (items["held:" + item.key] !== undefined) {
+                heldOutcomes[item.key] = item.outcome;
+                delete delivering[item.key];
+                rev++;
+                return false;
+            }
+            break;
+        case "peerMessage":
+        case "peerHeld":
         case "prompt":
         case "reply":
         case "toolCall":
@@ -314,6 +337,70 @@ Item {
         }
     }
 
+    // A message from another session, held: why, in words, from Claude
+    // Code's `cause`.
+    function heldWhy(held) {
+        const causes = {
+            "mode-mismatch": "It comes from a session in a different permission mode.",
+            "no-mode-asserted": "Its sender didn't say which permission mode it runs in.",
+            "bypass-default": "This session bypasses permission prompts.",
+            "mode-unknown": "This session's permission mode isn't known yet.",
+            "explicit-setting": "crossSessionInbound is set to hold.",
+            "managed-setting": "Managed settings set crossSessionInbound to hold.",
+            "repo-setting": "This project's settings set crossSessionInbound to hold.",
+            "invalid-setting": "crossSessionInbound has an invalid value."
+        };
+        let why = causes[held.cause ?? ""] ?? "This session's settings hold messages from other sessions.";
+        if (held.expires)
+            why += " Unless it is delivered, Claude Code drops it in a few minutes.";
+        if (held.canDeliver === false)
+            why += " It can't be delivered from here: change the setting to let it in.";
+        return why;
+    }
+
+    // How a held message ended, as one line.
+    function heldEnd(from, outcome) {
+        const who = "Message from " + from;
+        switch (outcome) {
+        case "delivered":
+            return "✉ " + who + " delivered.";
+        case "expired":
+            return "✗ " + who + " expired before it was delivered.";
+        case "refused":
+            return "✗ " + who + " was refused.";
+        case "discarded":
+            return "✗ " + who + " was discarded.";
+        case "ended":
+            return "✗ " + who + " went with its session, undelivered.";
+        default:
+            return "✗ " + who + " was dropped.";
+        }
+    }
+
+    // Delivers the held message `key` (agent.held.deliver); its card folds
+    // when Claude Code says it was released.
+    function deliver(key) {
+        delivering[key] = true;
+        delete heldErrors[key];
+        rev++;
+        StrataState.call("agent.held.deliver", { id: agentId, key: key }, (err, result) => {
+            const outcome = result?.outcome ?? "";
+            if (err)
+                heldErrors[key] = err.message;
+            else if (outcome === "not-decidable")
+                heldErrors[key] = "A setting holds it now: it stays held.";
+            else if (outcome === "waiting")
+                heldErrors[key] = "It will be delivered when the session has room for it.";
+            if (err || outcome === "not-decidable")
+                delete delivering[key];
+            rev++;
+        });
+    }
+
+    function clock(ms) {
+        return typeof ms === "number" ? Qt.formatTime(new Date(ms), Theme.clockFormat) : "";
+    }
+
     function money(usd) {
         return typeof usd === "number" ? "$" + usd.toFixed(2) : "";
     }
@@ -389,7 +476,10 @@ Item {
                         notice: noticeRow,
                         commandOutput: commandOutputRow,
                         request: requestRow,
-                        result: noteRow
+                        result: noteRow,
+                        peerMessage: peerRow,
+                        peerHeld: heldRow,
+                        peerHeldClosed: heldClosedRow
                     })[row.kind] ?? null
             }
 
@@ -510,6 +600,8 @@ Item {
                     readonly property bool open: root.rev >= 0 && !!root.expanded[row.key]
                     readonly property var whole: root.rev >= 0 ? root.full[row.item.toolUseId] ?? null : null
                     readonly property string design: root.designLine(row.item)
+                    // A message to another session or a sub-agent.
+                    readonly property bool send: row.item.tool === "SendMessage"
                     // What the expanded call shows: the whole call once
                     // fetched, else the stream's.
                     readonly property var source: whole && !whole.error ? whole : row.item
@@ -536,8 +628,8 @@ Item {
                                 id: mark
 
                                 textFormat: Text.PlainText
-                                text: tool.result && tool.result.isError ? "✗" : tool.design !== "" ? "◧" : !tool.result ? "…" : "✓"
-                                color: tool.result && tool.result.isError ? Theme.error : tool.design !== "" ? Theme.attention : !tool.result ? Theme.accent : Theme.ok
+                                text: tool.result && tool.result.isError ? "✗" : tool.design !== "" ? "◧" : tool.send ? "✉" : !tool.result ? "…" : "✓"
+                                color: tool.result && tool.result.isError ? Theme.error : tool.design !== "" ? Theme.attention : tool.send || !tool.result ? Theme.accent : Theme.ok
                                 font: Theme.hint
                             }
 
@@ -597,6 +689,7 @@ Item {
                                 sourceComponent: ToolDetail {
                                     input: tool.source.input
                                     code: tool.source.code ?? []
+                                    messageBlocks: row.item.messageBlocks ?? null
                                     hasOutput: tool.hasOutput
                                     output: tool.output
                                     outputSpans: tool.wholeOutput ? tool.whole.spans ?? null : tool.result ? tool.result.spans ?? null : null
@@ -662,6 +755,7 @@ Item {
 
                     readonly property bool open: root.rev >= 0 && !!root.expanded[row.key]
                     readonly property string detail: row.item.detail ?? ""
+                    readonly property bool markdown: Array.isArray(row.item.blocks) && row.item.blocks.length > 0
 
                     width: row.inner
                     spacing: Theme.spaceXs
@@ -676,8 +770,8 @@ Item {
                             width: parent.width
                             wrapMode: Text.Wrap
                             textFormat: Text.PlainText
-                            text: (row.item.text ?? "") + (row.item.truncated ? " …" : "")
-                            color: row.item.status === "failed" ? Theme.error : Theme.text3
+                            text: (row.item.text ?? "") + (row.item.truncated && !notice.markdown ? " …" : "")
+                            color: row.item.status === "failed" ? Theme.error : row.item.status === "warn" ? Theme.warn : Theme.text3
                             font: Theme.hint
                         }
 
@@ -692,13 +786,14 @@ Item {
                     Rectangle {
                         visible: notice.open && notice.detail !== ""
                         width: parent.width
-                        height: visible ? noticeDetail.implicitHeight + 2 * Theme.spaceS : 0
+                        height: visible ? (notice.markdown ? (noticeMarkdown.item?.implicitHeight ?? 0) : noticeDetail.implicitHeight) + 2 * Theme.spaceS + (cutNote.visible ? cutNote.implicitHeight : 0) : 0
                         radius: Theme.radiusRow
                         color: Theme.surface
 
                         SelectableText {
                             id: noticeDetail
 
+                            visible: !notice.markdown
                             x: Theme.spaceM
                             y: Theme.spaceS
                             width: parent.width - 2 * Theme.spaceM
@@ -708,7 +803,317 @@ Item {
                             font: Theme.hint
                             onEscaped: root.requestReleased()
                         }
+
+                        // A sub-agent's report: markdown, as replies are.
+                        Loader {
+                            id: noticeMarkdown
+
+                            x: Theme.spaceM
+                            y: Theme.spaceS
+                            width: parent.width - 2 * Theme.spaceM
+                            active: notice.markdown && notice.open
+                            sourceComponent: Markdown {
+                                blocks: row.item.blocks
+                                text: notice.detail
+                                onEscaped: root.requestReleased()
+                            }
+                        }
+
+                        Text {
+                            id: cutNote
+
+                            visible: row.item.truncated === true && notice.markdown
+                            anchors.bottom: parent.bottom
+                            anchors.bottomMargin: Theme.spaceS
+                            x: Theme.spaceM
+                            textFormat: Text.PlainText
+                            text: "Cut short."
+                            color: Theme.text3
+                            font: Theme.hint
+                        }
                     }
+                }
+            }
+
+            // A message from another session: a card on the left, its
+            // sender and first line, clicked open to the whole message (as
+            // markdown) and the address a reply goes to.
+            Component {
+                id: peerRow
+
+                Item {
+                    id: peer
+
+                    readonly property bool open: root.rev >= 0 && !!root.expanded[row.key]
+                    readonly property string body: row.item.text ?? ""
+                    readonly property string first: {
+                        const line = body.split("\n").find(l => l.trim() !== "") ?? "";
+                        return line.trim() + (body.trim().indexOf("\n") >= 0 ? " …" : "");
+                    }
+
+                    width: row.inner
+                    height: card.height
+
+                    Rectangle {
+                        id: card
+
+                        width: Math.min(parent.width, Math.max(parent.width * 0.86, 0))
+                        height: cardBody.implicitHeight + 2 * Theme.spaceS
+                        radius: Theme.radiusRow
+                        color: Theme.surface
+                        border.width: Theme.hairline
+                        border.color: Theme.surfaceHigh
+
+                        // The accent rule down its left side.
+                        Rectangle {
+                            width: Theme.hairline * 3
+                            height: parent.height
+                            radius: width / 2
+                            color: Theme.accent
+                        }
+
+                        Column {
+                            id: cardBody
+
+                            x: Theme.spaceM
+                            y: Theme.spaceS
+                            width: card.width - 2 * Theme.spaceM
+                            spacing: Theme.spaceXs
+
+                            Item {
+                                width: parent.width
+                                height: Math.max(sender.implicitHeight, tag.implicitHeight)
+
+                                Row {
+                                    width: parent.width - tag.implicitWidth - Theme.spaceS
+                                    spacing: Theme.spaceS
+
+                                    Text {
+                                        id: envelope
+
+                                        textFormat: Text.PlainText
+                                        text: "✉"
+                                        color: Theme.accent
+                                        font: Theme.label
+                                    }
+
+                                    Text {
+                                        id: sender
+
+                                        width: parent.width - envelope.implicitWidth - parent.spacing
+                                        elide: Text.ElideRight
+                                        textFormat: Text.PlainText
+                                        text: row.item.from ?? "another session"
+                                        color: Theme.foreground
+                                        font: Theme.withFont(Theme.label, { weight: Font.DemiBold })
+                                    }
+                                }
+
+                                Text {
+                                    id: tag
+
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
+                                    text: (row.item.midTurn ? "mid-turn" : "started a turn") + " · " + root.clock(row.item.at)
+                                    color: Theme.text3
+                                    font: Theme.hint
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.toggle(row.key)
+                                }
+                            }
+
+                            Text {
+                                visible: !peer.open
+                                width: parent.width
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                text: peer.first
+                                color: Theme.text2
+                                font: Theme.body
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.toggle(row.key)
+                                }
+                            }
+
+                            // Built only while open, as a tool call's detail.
+                            Loader {
+                                width: parent.width
+                                active: peer.open
+                                visible: active
+                                sourceComponent: Column {
+                                    spacing: Theme.spaceS
+
+                                    Markdown {
+                                        width: parent.width
+                                        blocks: row.item.blocks ?? []
+                                        text: peer.body + (row.item.truncated ? " …" : "")
+                                        onEscaped: root.requestReleased()
+                                    }
+
+                                    Item {
+                                        width: parent.width
+                                        height: Math.max(address.implicitHeight, copy.implicitHeight)
+
+                                        Text {
+                                            id: address
+
+                                            width: parent.width - copy.width - Theme.spaceS
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            elide: Text.ElideMiddle
+                                            textFormat: Text.PlainText
+                                            text: row.item.address ?? ""
+                                            color: Theme.text3
+                                            font: Theme.hint
+                                        }
+
+                                        CopyButton {
+                                            id: copy
+
+                                            anchors.right: parent.right
+                                            label: "copy message"
+                                            payload: peer.body
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // A message from another session that the session holds back
+            // from Claude: mauve, as a request, until it is delivered or
+            // dropped, then one quiet line. "Leave held" puts it away (it
+            // still holds the message, and the agent still needs you).
+            Component {
+                id: heldRow
+
+                Item {
+                    id: hold
+
+                    readonly property var held: row.item.held ?? ({})
+                    readonly property string key: held.key ?? ""
+                    readonly property string outcome: root.rev >= 0 ? root.heldOutcomes[key] ?? "" : ""
+                    readonly property bool away: root.rev >= 0 && !!root.heldAway[key]
+                    readonly property bool sending: root.rev >= 0 && !!root.delivering[key]
+                    readonly property string failure: root.rev >= 0 ? root.heldErrors[key] ?? "" : ""
+                    readonly property bool waiting: outcome === "" && !away
+
+                    width: row.inner
+                    height: waiting ? box.height : heldLine.implicitHeight
+
+                    Text {
+                        id: heldLine
+
+                        visible: !hold.waiting
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        text: hold.outcome !== "" ? root.heldEnd(hold.held.from ?? "another session", hold.outcome) : "✉ Message from " + (hold.held.from ?? "another session") + " is held · show"
+                        color: hold.outcome === "" ? Theme.attention : hold.outcome === "delivered" ? Theme.text3 : Theme.error
+                        font: Theme.hint
+
+                        MouseArea {
+                            anchors.fill: parent
+                            enabled: hold.outcome === ""
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: {
+                                delete root.heldAway[hold.key];
+                                root.rev++;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        id: box
+
+                        visible: hold.waiting
+                        width: parent.width
+                        height: boxBody.implicitHeight + 2 * Theme.spaceM
+                        radius: Theme.radiusCard
+                        color: Qt.alpha(Theme.attention, 0.07)
+                        border.width: Theme.hairline
+                        border.color: Theme.attention
+
+                        Column {
+                            id: boxBody
+
+                            x: Theme.spaceL
+                            y: Theme.spaceM
+                            width: box.width - 2 * Theme.spaceL
+                            spacing: Theme.spaceS
+
+                            Text {
+                                width: parent.width
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                text: "✉ Message from " + (hold.held.from ?? "another session") + " is held"
+                                color: Theme.attention
+                                font: Theme.withFont(Theme.label, { weight: Font.DemiBold })
+                            }
+
+                            Text {
+                                width: parent.width
+                                wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
+                                text: root.heldWhy(hold.held)
+                                color: Theme.text2
+                                font: Theme.label
+                            }
+
+                            Row {
+                                spacing: Theme.spaceS
+
+                                ChatButton {
+                                    label: hold.sending ? "Delivering…" : "Deliver"
+                                    primary: true
+                                    available: !hold.sending && hold.held.canDeliver !== false
+                                    onClicked: root.deliver(hold.key)
+                                }
+
+                                ChatButton {
+                                    label: "Leave held"
+                                    onClicked: {
+                                        root.heldAway[hold.key] = true;
+                                        root.rev++;
+                                    }
+                                }
+                            }
+
+                            Text {
+                                visible: hold.failure !== ""
+                                width: parent.width
+                                wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
+                                text: hold.failure
+                                color: Theme.warn
+                                font: Theme.label
+                            }
+                        }
+                    }
+                }
+            }
+
+            // A held message's end with no card to fold into (it was held
+            // before this history began): one quiet line.
+            Component {
+                id: heldClosedRow
+
+                Text {
+                    width: row.inner
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: root.heldEnd(row.item.from ?? "another session", row.item.outcome ?? "")
+                    color: row.item.outcome === "delivered" ? Theme.text3 : Theme.error
+                    font: Theme.hint
                 }
             }
 
