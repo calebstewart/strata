@@ -1,6 +1,7 @@
 // One open design's window: a header (where the design is, its revision,
 // Annotate | Explore, reload, the remote policy), the page (DesignView),
-// and a footer with the note count.
+// and a footer with the note count, the notes the page has no place for
+// now (each opens its card), and how to pin one.
 //
 // A normal window, tiled. It maps titled `strata-design:<agent>`, which is
 // how strata-core finds it and moves it, once and without focus, to the
@@ -239,13 +240,87 @@ FloatingWindow {
 
                 anchors.left: parent.left
                 anchors.leftMargin: Theme.spaceL
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, parent.width - 2 * Theme.spaceL)
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: {
+                    if (win.status !== "")
+                        return win.status;
+                    if (view.noteStatus !== "")
+                        return view.noteStatus;
+                    const saved = win.noteCount === 1 ? "1 note" : win.noteCount + " notes";
+                    return saved + (view.draft && view.draft.id === 0 ? ", 1 being written" : "");
+                }
+                color: win.status !== "" || view.noteStatus !== "" ? Theme.error : Theme.text3
+                font: Theme.hint
+            }
+
+            // Notes the page has no place for now: listed, never dropped.
+            // Each opens its card, to edit or remove it.
+            Row {
+                id: unplaced
+
+                anchors.left: footerText.right
+                anchors.leftMargin: Theme.spaceM
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Theme.spaceXs
+                visible: view.unplacedNotes.length > 0
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: "unplaced:"
+                    color: Theme.warn
+                    font: Theme.hint
+                }
+
+                Repeater {
+                    model: view.unplacedNotes
+
+                    Rectangle {
+                        id: chip
+
+                        required property var modelData
+
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: chipText.implicitWidth + 2 * Theme.spaceXs
+                        height: chipText.implicitHeight
+                        radius: Theme.radiusChip
+                        color: chipArea.containsMouse ? Theme.surfaceHigh : "transparent"
+                        border.width: Theme.hairline
+                        border.color: Theme.warn
+
+                        Text {
+                            id: chipText
+
+                            anchors.centerIn: parent
+                            textFormat: Text.PlainText
+                            text: String(view.notes.findIndex(n => n.id === chip.modelData.id) + 1)
+                            color: Theme.warn
+                            font: Theme.hint
+                        }
+
+                        MouseArea {
+                            id: chipArea
+
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: view.openNote(chip.modelData.id)
+                        }
+                    }
+                }
+            }
+
+            Text {
                 anchors.right: parent.right
                 anchors.rightMargin: Theme.spaceL
                 anchors.verticalCenter: parent.verticalCenter
-                elide: Text.ElideRight
+                visible: x > unplaced.x + (unplaced.visible ? unplaced.width : 0) + Theme.spaceM && x > footerText.x + footerText.width + Theme.spaceM
                 textFormat: Text.PlainText
-                text: win.status !== "" ? win.status : (win.noteCount === 1 ? "1 note" : win.noteCount + " notes") + " · notes go with your next prompt"
-                color: win.status !== "" ? Theme.error : Theme.text3
+                text: (win.exploring ? "Explore: clicks go to the page" : "click: element · drag: text") + "  ·  sent from the agent window"
+                color: Theme.text3
                 font: Theme.hint
             }
         }

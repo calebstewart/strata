@@ -1,0 +1,34 @@
+<!doctype html>
+<!-- anchors.html after a revision: a card added in front of the others (so
+     every :nth-of-type path shifts), the third card's button gone, the
+     intro reworded around the quoted text and moved below a new section,
+     and the low card moved up. -->
+<html>
+<head>
+<style>
+  body { margin: 0; font: 16px/24px sans-serif; background: #fff; color: #000; }
+  .card { margin: 8px; padding: 8px; border: 1px solid #888; width: 300px; }
+  .row { display: flex; gap: 8px; }
+  button { font: 14px sans-serif; padding: 4px 10px; }
+  #tall { height: 1200px; }
+</style>
+</head>
+<body>
+<div class="card" data-t="low"><span>Far down</span> <b data-t="lowb">below the fold</b></div>
+<div class="row">
+  <div class="card"><p>New card</p><button data-t="b0">Close</button></div>
+  <div class="card"><p>First card</p><button data-t="b1">Save</button></div>
+  <div class="card"><p>Second card</p><button data-t="b2">Save draft</button></div>
+</div>
+<div class="row">
+  <div class="card"><p>Third card</p></div>
+</div>
+<section><h3>Account</h3><p>Some words first.</p></section>
+<section id="intro">
+  <h2 data-t="h">Notifications</h2>
+  <p data-t="again">Again: how we reach you when it breaks.</p>
+  <p data-t="p"><em>New:</em> Choose how we reach you when a deploy fails or a teammate mentions you.</p>
+</section>
+<div id="tall"></div>
+</body>
+</html>

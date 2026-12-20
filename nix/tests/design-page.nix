@@ -2,7 +2,10 @@
 # offscreen, with the viewer's QtWebEngine: no window opens and no
 # Quickshell runs. It checks that a design reads no local file (outside
 # the worktree or beside it), that nothing it stored survives Allow, and
-# that two designs share no storage or channel (nix/tests/design-page.qml).
+# that two designs share no storage or channel (nix/tests/design-page.qml),
+# and that the annotator anchors notes, finds them again after the design
+# changed, and takes nothing from the page itself
+# (nix/tests/design-annotator.qml).
 #
 # HOME and the XDG directories are an empty directory of their own, and
 # after several designs came and went (one allowed, so its profile was
@@ -56,8 +59,9 @@ pkgs.runCommand "strata-design-page-test"
     echo top-secret > "$root/secret.txt"
     cp ${./design-page}/* "$dir/"
 
-    cp ${design}/share/strata/design/DesignPage.qml t/design/
+    cp ${design}/share/strata/design/DesignPage.qml ${design}/share/strata/design/annotator.js t/design/
     sed "s|@DESIGN_DIR@|$dir|" ${./design-page.qml} > t/tests/tst_design_page.qml
+    sed "s|@DESIGN_DIR@|$dir|" ${./design-annotator.qml} > t/tests/tst_design_annotator.qml
     qmltestrunner -input t/tests
 
     echo "written under HOME and the XDG directories:"

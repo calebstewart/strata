@@ -1,0 +1,33 @@
+<!doctype html>
+<!-- Anchors for nix/tests/design-annotator.qml: repeated cards without ids
+     (a quick :nth-of-type path is not unique), an id, text to drag over,
+     and room to scroll. moved.html is the same design after the agent
+     moved things about. data-t only lets the test find elements. -->
+<html>
+<head>
+<style>
+  body { margin: 0; font: 16px/24px sans-serif; background: #fff; color: #000; }
+  .card { margin: 8px; padding: 8px; border: 1px solid #888; width: 300px; }
+  .row { display: flex; gap: 8px; }
+  button { font: 14px sans-serif; padding: 4px 10px; }
+  #tall { height: 1500px; }
+</style>
+</head>
+<body>
+<div class="row">
+  <div class="card"><p>First card</p><button data-t="b1">Save</button></div>
+  <div class="card"><p>Second card</p><button data-t="b2">Save draft</button></div>
+</div>
+<div class="row">
+  <div class="card"><p>Third card</p><button data-t="b3">Keep</button></div>
+</div>
+<section id="intro">
+  <h2 data-t="h">Notifications</h2>
+  <p data-t="p">Choose how we reach you when a deploy fails or a teammate mentions you.</p>
+  <p data-t="again">Again: how we reach you when it breaks.</p>
+</section>
+<div id="tall"></div>
+<div class="card" data-t="low"><span>Far down</span> <b data-t="lowb">below the fold</b></div>
+<div style="height: 400px"></div>
+</body>
+</html>
