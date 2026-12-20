@@ -146,3 +146,7 @@ td .new { font: 10.5px var(--mono); color: var(--accent); border: 1px solid var(
 
 body { padding: 24px; }
 .callout { font: 11.5px var(--mono); color: var(--crust); background: var(--warn); border-radius: 999px; padding: 0 7px; display: inline-block; font-weight: 600; }
+/* the project's own tab: the project name is the intake tab */
+.tab.pin { font-weight: 600; }
+.tab .x { width: 18px; height: 18px; border-radius: 5px; display: inline-grid; place-items: center; color: var(--text-3); font-size: 13px; margin-right: -4px; }
+.tab.on .x { background: rgba(17,17,27,.5); color: var(--text-2); }
