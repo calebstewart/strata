@@ -188,9 +188,10 @@ Column {
             eyebrow: "Brightness"
             detail: block.system.backlightName
             host: block.host
-            // Display only until #200 writes brightness (with a 1% minimum).
-            enabled: false
+            // The panel never goes fully black from here.
+            minimum: 0.01
             level: block.system.brightnessPercent >= 0 ? block.system.brightnessPercent / 100 : -1
+            onMoved: level => block.system.setBrightness(level)
         }
     }
 

@@ -59,6 +59,9 @@ Rectangle {
     // The chevron was clicked: open or close the list.
     signal chevronClicked
 
+    // The part of a wheel step not yet sent, in angleDelta units.
+    property real wheelRemainder: 0
+
     // The level at x (in the tile) along the track.
     function levelAt(x) {
         return clampLevel((x - trackStart) / Math.max(1, trackLength));
@@ -117,12 +120,24 @@ Rectangle {
             if (d === 0)
                 return;
             tile.host?.interact();
+            // A touchpad sends many small deltas, each under one percent:
+            // they add up until a whole percent is due, and the rest carries.
+            const unit = 120 * 0.01 / tile.step;
+            if (tile.wheelRemainder * d < 0)
+                tile.wheelRemainder = 0;
+            const total = tile.wheelRemainder + d;
+            const whole = Math.trunc(total / unit);
+            tile.wheelRemainder = total - whole * unit;
+            if (whole === 0)
+                return;
             const from = Math.round(tile.level * 100) / 100;
-            const l = tile.wheelLevel(Math.max(0, tile.level), d);
+            const l = tile.wheelLevel(Math.max(0, tile.level), whole * unit);
             // Only in the wheel's direction: up from past 100% (a volume
             // boosted elsewhere) must not clamp it down to 100%.
             if (d > 0 ? l > from : l < from)
                 tile.moved(l);
+            else
+                tile.wheelRemainder = 0;
         }
     }
 
