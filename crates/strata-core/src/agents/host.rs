@@ -793,7 +793,19 @@ impl AgentService {
         let started = Self::call_host(&conn, "agent.host.spawn", params).await;
         // The session may have ended already (Claude Code exited, or the
         // sidecar's own error): then nothing started, whatever the call said.
-        let closed = self.lock().spawning.get(&id).cloned().flatten();
+        // Checked and settled under one lock: a close from here on finds the
+        // agent loaded, not a spawn that has stopped listening.
+        let closed = {
+            let mut inner = self.lock();
+            let closed = inner.spawning.get(&id).cloned().flatten();
+            if started.is_ok() && closed.is_none() {
+                inner.spawning.remove(&id);
+                if let Some(agent) = inner.agents.get_mut(&id) {
+                    agent.loaded = true;
+                }
+            }
+            closed
+        };
         let started = match (started, closed) {
             (_, Some(Some(error))) => Err(RpcError::internal(format!(
                 "the session ended as it started: {error}"
@@ -803,9 +815,6 @@ impl AgentService {
         };
         match started {
             Ok(_) => {
-                if let Some(agent) = self.lock().agents.get_mut(&id) {
-                    agent.loaded = true;
-                }
                 tracing::info!("spawned hosted agent {id} in {}", tree.path);
                 Ok(Spawned {
                     agent: id,
