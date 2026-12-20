@@ -114,6 +114,8 @@ Item {
         case "reply":
         case "toolCall":
         case "interrupted":
+        case "notice":
+        case "commandOutput":
         case "request":
         case "result":
             break;
@@ -251,6 +253,8 @@ Item {
                         reply: replyRow,
                         toolCall: toolRow,
                         interrupted: noteRow,
+                        notice: noticeRow,
+                        commandOutput: commandOutputRow,
                         request: requestRow,
                         result: noteRow
                     })[row.kind] ?? null
@@ -469,6 +473,108 @@ Item {
                     pending: root.pending[String(row.item.request?.id)] !== undefined
                     outcome: root.rev >= 0 ? root.outcomes[String(row.item.request?.id)] ?? "" : ""
                     onReleased: root.requestReleased()
+                }
+            }
+
+            // A finished background task, or a message from elsewhere: one
+            // quiet line, clicked open to its details.
+            Component {
+                id: noticeRow
+
+                Column {
+                    id: notice
+
+                    readonly property bool open: root.rev >= 0 && !!root.expanded[row.key]
+                    readonly property string detail: row.item.detail ?? ""
+
+                    width: row.inner
+                    spacing: Theme.spaceXs
+
+                    Item {
+                        width: parent.width
+                        height: noticeLine.implicitHeight
+
+                        Text {
+                            id: noticeLine
+
+                            width: parent.width
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                            text: (row.item.text ?? "") + (row.item.truncated ? " …" : "")
+                            color: row.item.status === "failed" ? Theme.error : Theme.text3
+                            font: Theme.hint
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            enabled: notice.detail !== ""
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: root.toggle(row.key)
+                        }
+                    }
+
+                    Rectangle {
+                        visible: notice.open && notice.detail !== ""
+                        width: parent.width
+                        height: visible ? noticeDetail.implicitHeight + 2 * Theme.spaceS : 0
+                        radius: Theme.radiusRow
+                        color: Theme.surface
+
+                        SelectableText {
+                            id: noticeDetail
+
+                            x: Theme.spaceM
+                            y: Theme.spaceS
+                            width: parent.width - 2 * Theme.spaceM
+                            wrapMode: TextEdit.WrapAnywhere
+                            content: notice.detail
+                            color: Theme.text2
+                            font: Theme.hint
+                            onEscaped: root.requestReleased()
+                        }
+                    }
+                }
+            }
+
+            // What a local slash command printed: plain text in the block a
+            // tool's output is drawn in, red when it went to stderr.
+            Component {
+                id: commandOutputRow
+
+                Item {
+                    width: row.inner
+                    height: outputBox.height
+
+                    Rectangle {
+                        id: outputBox
+
+                        width: parent.width
+                        height: commandText.implicitHeight + 2 * Theme.spaceS
+                        radius: Theme.radiusRow
+                        color: Theme.surface
+
+                        SelectableText {
+                            id: commandText
+
+                            x: Theme.spaceM
+                            y: Theme.spaceS
+                            width: parent.width - 2 * Theme.spaceM
+                            wrapMode: TextEdit.WrapAnywhere
+                            content: (row.item.output ?? "") + (row.item.truncated ? " …" : "")
+                            color: row.item.isError ? Theme.error : Theme.foreground
+                            font: Theme.hint
+                            onEscaped: root.requestReleased()
+                        }
+                    }
+
+                    CopyButton {
+                        anchors.right: outputBox.right
+                        anchors.top: outputBox.top
+                        anchors.margins: Theme.spaceXs
+                        opacity: row.hovered || done ? 1 : 0
+                        enabled: opacity > 0
+                        payload: row.item.output ?? ""
+                    }
                 }
             }
 

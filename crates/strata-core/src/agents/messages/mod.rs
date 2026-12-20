@@ -120,6 +120,23 @@ pub enum Body {
     },
     /// The user interrupted the turn.
     Interrupted {},
+    /// Something Claude Code reports of its own, not the user's or the
+    /// agent's: a background task that finished (`status` `done` or
+    /// `failed`), or a message from another origin (`info`). `detail` is
+    /// what an expanded line shows (the task's id and output file).
+    Notice {
+        text: String,
+        status: &'static str,
+        detail: Option<String>,
+        truncated: bool,
+    },
+    /// What a local slash command (`/model`, `/cost`, `/context`) printed,
+    /// as plain text; `is_error` when it went to stderr.
+    CommandOutput {
+        output: String,
+        is_error: bool,
+        truncated: bool,
+    },
     /// A permission request or question, as in the `agentRequests` part.
     Request { request: Box<RequestInfo> },
     /// The request left the part: `allowed`, `denied`, `answered`,
