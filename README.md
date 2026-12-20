@@ -53,6 +53,8 @@ Switch, then log in to Hyprland: strata starts with the graphical session. To tr
 
 ## Documentation
 
+Also published at [calebstew.art/strata](https://calebstew.art/strata/).
+
 | | |
 |---|---|
 | [Usage](docs/usage.md) | First run, keys, overlay, palette, notifications, projects, lock |

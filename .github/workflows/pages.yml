@@ -1,0 +1,61 @@
+# Builds the docs site (nix/docs-site.nix) and deploys it to GitHub Pages,
+# served at https://calebstew.art/strata/ by the umbrella domain (no CNAME
+# here). Nothing generated is committed: the site is built from docs/ on
+# each run and uploaded as the Pages artifact.
+name: Docs site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - README.md
+      - docs/**
+      - site/**
+      - nix/theme.nix
+      - nix/docs-site.nix
+      - flake.nix
+      - flake.lock
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time; a newer push replaces a queued one, but never
+# cancels a deploy in progress.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: cachix/install-nix-action@v32
+
+      # Zola, the fonts and the theme come from the flake's pinned nixpkgs,
+      # so this is the same site `nix build .#docs-site` gives locally.
+      - name: Build
+        run: |
+          nix build .#docs-site
+          cp -rL result site
+          chmod -R u+w site
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
