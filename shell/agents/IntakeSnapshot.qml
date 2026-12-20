@@ -404,9 +404,12 @@ Item {
     }
 
     // The project's default mode for new sessions, and where it is changed.
+    // Never wider than the hint: the label elides first, so the link always
+    // shows (a long project name, a narrow window).
     Row {
         id: modeLine
 
+        objectName: "defaultModeLine"
         anchors.bottom: parent.bottom
         anchors.bottomMargin: Theme.spaceL
         anchors.horizontalCenter: parent.horizontalCenter
@@ -414,6 +417,8 @@ Item {
 
         Text {
             objectName: "defaultMode"
+            width: Math.max(0, Math.min(implicitWidth, hint.width - modeLink.implicitWidth))
+            elide: Text.ElideRight
             textFormat: Text.PlainText
             text: {
                 const where = "New sessions in " + (root.projectName || "this project");

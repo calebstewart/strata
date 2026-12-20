@@ -285,6 +285,26 @@ Rectangle {
             snap.defaultMode = "";
         }
 
+        function test_a_long_default_mode_line_keeps_its_link_in_view() {
+            snap.snapshot = snapshot();
+            snap.projectName = "customer-onboarding-dashboard-v2-with-a-very-long-name";
+            snap.defaultMode = "Auto";
+            snap.width = 500;
+            waitForRendering(snap);
+            const line = find(snap, "defaultModeLine");
+            const link = find(snap, "defaultModeLink");
+            const left = line.mapToItem(snap, 0, 0).x;
+            const right = link.mapToItem(snap, link.width, 0).x;
+            verify(left >= 0, "line starts at " + left);
+            verify(right <= snap.width, "link ends at " + right);
+            compare(find(snap, "defaultMode").truncated, true);
+            mouseClick(link, 2, 2);
+            compare(snapModeClicks.count, 1);
+            snap.width = 900;
+            snap.projectName = "strata";
+            snap.defaultMode = "";
+        }
+
         // ---- The proposal card ----
 
         function proposal(extra) {
