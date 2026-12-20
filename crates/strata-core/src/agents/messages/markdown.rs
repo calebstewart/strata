@@ -46,7 +46,9 @@
 //! beside. At most [`MAX_HIGHLIGHT`] bytes of a reply's code are
 //! highlighted; the blocks past that stay plain. Highlighting can take a
 //! second or more on hostile code, so replies are rendered off the async
-//! runtime (the transcript is read in `spawn_blocking`).
+//! runtime (the transcript is read in `spawn_blocking`). A history
+//! highlights only the items it sends, newest first, within
+//! [`HISTORY_HIGHLIGHT`](super::HISTORY_HIGHLIGHT) bytes of code.
 
 use pulldown_cmark::{
     Alignment, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
@@ -642,8 +644,15 @@ impl Kind {
 /// name a language, within [`MAX_HIGHLIGHT`] and [`MAX_BYTES`]. Only a fence
 /// has a language: indented code and HTML blocks have none.
 pub fn highlight(blocks: &mut [Block]) {
+    highlight_within(blocks, MAX_HIGHLIGHT);
+}
+
+/// [`highlight`] with at most `budget` bytes of code (and never more than
+/// [`MAX_HIGHLIGHT`]); returns the bytes of code it spent.
+pub fn highlight_within(blocks: &mut [Block], budget: usize) -> usize {
     let mut bytes: usize = blocks.iter().map(|b| b.kind.size()).sum();
-    let mut left = MAX_HIGHLIGHT;
+    let budget = budget.min(MAX_HIGHLIGHT);
+    let mut left = budget;
     for block in blocks {
         let Kind::Code {
             lang: Some(lang),
@@ -667,6 +676,7 @@ pub fn highlight(blocks: &mut [Block]) {
             *spans = Some(runs);
         }
     }
+    budget - left
 }
 
 fn anchor(markup: &mut String, href: &str) {

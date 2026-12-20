@@ -30,7 +30,7 @@ use super::super::claude_code::summarize_tool;
 use super::super::spend::transcript::parse_timestamp;
 use super::markdown;
 use super::text::{bounded_value, clean_value, cut_bytes, cut_input, cut_text};
-use super::{Body, Item, INPUT_MAX_BYTES, OUTPUT_MAX, TEXT_MAX};
+use super::{Body, Item, HISTORY_HIGHLIGHT, INPUT_MAX_BYTES, OUTPUT_MAX, TEXT_MAX};
 
 /// The most a full tool call (`agent.messages.full`) sends of its output,
 /// and of its input, in bytes: under the socket's 1 MiB line together.
@@ -423,9 +423,17 @@ pub fn lines_from(path: &Path, offset: u64) -> std::io::Result<(Vec<(u64, String
 }
 
 /// The items of `path` before `end`: the last `keep`, and how many came
-/// before them. Only the replies kept are highlighted, not every reply in
-/// the transcript.
-pub fn history(path: &Path, end: u64, keep: usize, now: i64) -> (VecDeque<Item>, usize) {
+/// before them. Only the replies among the newest `shown` items are
+/// highlighted (what a subscriber asked to be sent), newest first, and
+/// within [`HISTORY_HIGHLIGHT`] bytes of code in all; older replies' code
+/// stays plain.
+pub fn history(
+    path: &Path,
+    end: u64,
+    keep: usize,
+    shown: usize,
+    now: i64,
+) -> (VecDeque<Item>, usize) {
     let mut items = VecDeque::new();
     let mut omitted = 0;
     let Ok(mut file) = std::fs::File::open(path) else {
@@ -446,9 +454,13 @@ pub fn history(path: &Path, end: u64, keep: usize, now: i64) -> (VecDeque<Item>,
         }
         at += len;
     }
-    for item in &mut items {
+    let mut left = HISTORY_HIGHLIGHT;
+    for item in items.iter_mut().rev().take(shown) {
+        if left == 0 {
+            break;
+        }
         if let Body::Reply { blocks, .. } = &mut item.body {
-            markdown::highlight(blocks);
+            left -= markdown::highlight_within(blocks, left);
         }
     }
     (items, omitted)

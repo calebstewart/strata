@@ -552,7 +552,7 @@ fn history_highlights_the_replies_it_keeps() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s.jsonl");
     std::fs::write(&path, &text).unwrap();
-    let (items, omitted) = super::super::transcript::history(&path, text.len() as u64, 1, 0);
+    let (items, omitted) = super::super::transcript::history(&path, text.len() as u64, 1, 1, 0);
     assert_eq!((items.len(), omitted), (1, 1));
     let item = serde_json::to_value(&items[0]).unwrap();
     assert_eq!(item["id"], "a2:0");
@@ -564,6 +564,61 @@ fn history_highlights_the_replies_it_keeps() {
     // As the live stream sends it.
     let live = super::super::transcript::items_at(reply("a2").trim_end(), 0, 0);
     assert_eq!(items[0], live[0]);
+}
+
+/// A transcript of `n` replies, `a0` to `a{n-1}`, each one fenced `code`.
+fn replies(n: usize, code: &str) -> (tempfile::TempDir, std::path::PathBuf, u64) {
+    let text: String = (0..n)
+        .map(|i| {
+            json!({
+                "type": "assistant", "uuid": format!("a{i}"),
+                "timestamp": "2026-12-19T10:00:00Z",
+                "message": {"content": [{"type": "text", "text": format!("```rust\n{code}```")}]}
+            })
+            .to_string()
+                + "\n"
+        })
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.jsonl");
+    std::fs::write(&path, &text).unwrap();
+    (dir, path, text.len() as u64)
+}
+
+fn highlighted(items: &std::collections::VecDeque<super::super::Item>) -> Vec<bool> {
+    items
+        .iter()
+        .map(|i| {
+            let item = serde_json::to_value(i).unwrap();
+            item["blocks"][0].get("spans").is_some()
+        })
+        .collect()
+}
+
+#[test]
+fn history_highlights_only_the_items_shown() {
+    // Kept for a later trim, but past what the subscriber asked for.
+    let (_dir, path, len) = replies(10, "fn main() {}\n");
+    let (items, omitted) = super::super::transcript::history(&path, len, 8, 3, 0);
+    assert_eq!((items.len(), omitted), (8, 2));
+    assert_eq!(
+        highlighted(&items),
+        [false, false, false, false, false, true, true, true]
+    );
+}
+
+#[test]
+fn highlighting_one_history_is_bounded() {
+    // Each reply within its own budget, together past the history's: the
+    // newest are highlighted, the older stay plain.
+    let code = "// a comment\n".repeat(1000);
+    let fit = super::super::HISTORY_HIGHLIGHT / code.len();
+    let n = fit + 4;
+    let (_dir, path, len) = replies(n, &code);
+    let (items, _) = super::super::transcript::history(&path, len, n, n, 0);
+    let mut want = vec![false; n - fit];
+    want.extend(vec![true; fit]);
+    assert_eq!(highlighted(&items), want);
 }
 
 #[test]
