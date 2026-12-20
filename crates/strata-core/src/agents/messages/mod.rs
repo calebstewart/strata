@@ -347,7 +347,7 @@ impl Streams {
         paths.insert(agent.to_owned(), path);
     }
 
-    fn locator(&self, agent: &str, session: &str, cwd: Option<&str>) -> Locator {
+    pub(crate) fn locator(&self, agent: &str, session: &str, cwd: Option<&str>) -> Locator {
         Locator {
             session: session.to_owned(),
             cwd: cwd.map(str::to_owned),

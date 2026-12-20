@@ -52,6 +52,7 @@
 //! hook events for their sessions are ignored, so no turn counts twice.
 
 pub mod adapter;
+pub mod archive;
 pub mod brief;
 pub mod claude_code;
 pub mod commands;
@@ -366,6 +367,7 @@ impl AgentService {
             }
             keep
         });
+        archive::log_size(&store.conn());
         let ideas = idea::load_parked(&store.conn()).unwrap_or_else(|err| {
             tracing::warn!("cannot load parked ideas: {err}");
             BTreeMap::new()

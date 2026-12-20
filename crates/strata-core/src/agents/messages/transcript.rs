@@ -476,6 +476,27 @@ pub fn history(
     (items, omitted)
 }
 
+/// A conversation's turns as text, from its transcript `path`: each
+/// prompt (`true`) and reply (`false`), cleaned and cut as the stream has
+/// them, in order. Tool calls and their output, notices and command output
+/// are left out. What the intake archive keeps ([`super::super::archive`]).
+pub fn turns(path: &Path) -> std::io::Result<Vec<(bool, String)>> {
+    let file = std::fs::File::open(path)?;
+    let mut calls = Calls::default();
+    let mut out = Vec::new();
+    for (n, line) in BufReader::new(file).split(b'\n').enumerate() {
+        let line = String::from_utf8_lossy(&line?).into_owned();
+        for item in parse(&line, &format!("line-{n}"), 0, &mut calls) {
+            match item.body {
+                Body::Prompt { text, .. } => out.push((true, text)),
+                Body::Reply { text, .. } => out.push((false, text)),
+                _ => {}
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// [`items`] for the line at byte `offset`.
 pub fn items_at(line: &str, offset: u64, now: i64, calls: &mut Calls) -> Vec<Item> {
     items(line, &format!("line-{offset}"), now, calls)

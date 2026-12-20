@@ -5843,3 +5843,195 @@ async fn an_idle_conversation_is_parked_after_four_hours() {
     service.auto_park(now_ms() + 10 * idea::IDLE_PARK_MS).await;
     assert_eq!(service.list_ideas(1).unwrap().len(), 1);
 }
+
+// ---- The archive and search_history (#148) ----
+
+#[tokio::test]
+async fn every_ending_is_archived_and_search_history_finds_it() {
+    let f = Fixture::new();
+    let config = tempfile::tempdir().unwrap();
+    let service = f.service();
+    service
+        .messages
+        .use_config_dirs(vec![config.path().to_owned()]);
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let dirs = project(&f, &service, &[(1, "strata"), (2, "other")]);
+    let (_host, _, _) = attach(&service, vec![]);
+    let folder: String = dirs[0]
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let transcripts = config.path().join("projects").join(folder);
+    std::fs::create_dir_all(&transcripts).unwrap();
+    let write = |agent: &str, lines: &[Value]| {
+        append(
+            &transcripts.join(format!("{}.jsonl", intake_session(agent))),
+            lines,
+        )
+    };
+    let archived = |agent: &str| {
+        archive::get(&service.store.conn(), &intake_session(agent))
+            .unwrap()
+            .unwrap_or_else(|| panic!("{agent} is not archived"))
+    };
+
+    // Closed: its prompts and replies, never a tool's input or output.
+    let closed = service.open_intake(1).await.unwrap().agent;
+    talk(&service, &closed, "the drawer and focus mode", now_ms()).await;
+    write(
+        &closed,
+        &[
+            asked("p1", "the drawer and focus mode"),
+            json!({"type": "assistant", "uuid": "a1", "message": {"content": [
+                {"type": "tool_use", "id": "toolu_1", "name": "Grep",
+                 "input": {"pattern": "zebracorn-input"}}]}}),
+            json!({"type": "user", "uuid": "u1", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": "zebracorn-output"}]}}),
+            said("a2", "Dim everything but the drawer."),
+        ],
+    );
+    service.close_intake(1).await.unwrap();
+    let a = archived(&closed);
+    assert_eq!(a.outcome, intake::Outcome::Closed);
+    assert_eq!(a.project, 1);
+    assert_eq!(a.title, "the drawer and focus mode");
+    assert_eq!(
+        a.text,
+        "> the drawer and focus mode\n\nDim everything but the drawer."
+    );
+
+    // Parked: archived as it stands; resumed and started from, archived
+    // again over the same row, without strata's own prompts.
+    let parked = service.open_intake(1).await.unwrap().agent;
+    talk(&service, &parked, "a lock footer", now_ms()).await;
+    write(
+        &parked,
+        &[asked("q1", "a lock footer"), said("q2", "With the date?")],
+    );
+    let idea = service
+        .park(
+            1,
+            Some("Lock footer".into()),
+            Some("Goal: the date".into()),
+            idea::PARK_PROMPT,
+        )
+        .await
+        .unwrap()
+        .idea;
+    let first = archived(&parked);
+    assert_eq!(first.outcome, intake::Outcome::Parked);
+    assert_eq!(first.text, "> a lock footer\n\nWith the date?");
+    service.resume_idea(idea.id).await.unwrap();
+    write(
+        &parked,
+        &[
+            asked(
+                "q3",
+                "yes, the date\n\n[strata] This conversation was parked and has been resumed.\n<strata-snapshot>x</strata-snapshot>",
+            ),
+            said("q4", "Proposed."),
+        ],
+    );
+    registry
+        .call(
+            "project.intake.start",
+            json!({"project": 1, "title": "Lock footer", "branch": "lock-footer", "brief": "Goal: the date"}),
+        )
+        .await
+        .unwrap();
+    let again = archived(&parked);
+    assert_eq!(again.outcome, intake::Outcome::Started);
+    assert_eq!(again.started_at, first.started_at);
+    assert_eq!(
+        again.text,
+        "> a lock footer\n\nWith the date?\n\n> yes, the date\n\nProposed."
+    );
+
+    // A blank conversation has nothing to archive.
+    service.close_intake(1).await.unwrap();
+    let rows: i64 = service
+        .store
+        .conn()
+        .query_row("SELECT count(*) FROM intake_archive", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 2);
+
+    // A session whose agent is forgotten keeps its brief, and is found.
+    let gone = service
+        .spawn(
+            dirs[0].clone(),
+            Some("Group the sidebar by project".into()),
+            None,
+        )
+        .await
+        .unwrap();
+    service.forget(&gone.agent).unwrap();
+
+    let current = intake_session(&service.open_intake(1).await.unwrap().agent);
+    let search = |args: Value| tool(&registry, &current, "search_history", args);
+    let found = search(json!({"query": "drawer focus"})).await.unwrap();
+    let hits = found["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1, "{found}");
+    assert_eq!(hits[0]["kind"], "conversation");
+    assert_eq!(hits[0]["id"], intake_session(&closed).as_str());
+    assert_eq!(hits[0]["status"], "closed");
+    let text = found["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("<strata-history query=\"drawer focus\">"),
+        "{text}"
+    );
+    assert!(text.contains("closed"), "{text}");
+
+    let found = search(json!({"query": "lock footer"})).await.unwrap();
+    let mut kinds: Vec<&str> = found["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["kind"].as_str().unwrap())
+        .collect();
+    kinds.sort();
+    assert_eq!(kinds, ["conversation", "idea", "session"], "{found}");
+    let only = search(json!({"query": "lock footer", "kind": "idea"}))
+        .await
+        .unwrap();
+    assert_eq!(only["hits"][0]["id"], idea.id.to_string());
+    assert_eq!(only["hits"][0]["status"], "started");
+
+    let found = search(json!({"query": "sidebar"})).await.unwrap();
+    assert_eq!(found["hits"][0]["id"], gone.agent.as_str());
+    assert_eq!(found["hits"][0]["status"], "ended");
+
+    // Tool input and output are never indexed; dates in the future match
+    // nothing.
+    for query in ["zebracorn", "zebracorn-input", "zebracorn-output"] {
+        let found = search(json!({"query": query})).await.unwrap();
+        assert_eq!(found["hits"], json!([]), "{query}");
+    }
+    let found = search(json!({"query": "drawer", "since": "2999-01-01"}))
+        .await
+        .unwrap();
+    assert_eq!(found["hits"], json!([]));
+
+    // Kept to the project.
+    let other = intake_session(&service.open_intake(2).await.unwrap().agent);
+    let found = tool(
+        &registry,
+        &other,
+        "search_history",
+        json!({"query": "drawer"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(found["hits"], json!([]));
+
+    // What the agent got wrong it can fix.
+    for bad in [
+        json!({}),
+        json!({"query": "drawer", "kind": "notes"}),
+        json!({"query": "drawer", "since": "last week"}),
+    ] {
+        let err = search(bad.clone()).await.unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS, "{bad}");
+    }
+}
