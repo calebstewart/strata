@@ -181,7 +181,6 @@ PanelWindow {
 
                         width: (parent.width - parent.spacing) / 2
                         height: parent.height
-                        unreadIds: root.host.unreadIds
                     }
                 }
             }

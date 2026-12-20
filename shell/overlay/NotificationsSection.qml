@@ -1,139 +1,223 @@
-// The Notifications box: the history from the `notifications` state part,
-// newest first, one line each: the summary in bold and the body after it (or
-// the app and the summary, for a notification with no body), cut short.
+// The Notifications box (docs/mockups/notifications/overlay.png): a summary
+// of the history that opens the notification centre, which is where the
+// notifications themselves are read, answered and cleared (#105).
 //
-// Left click opens it, as a click on its toast does: its default action
-// while the sender still listens, otherwise its project. Right click or the
-// close mark dismisses it and takes it out of the history
-// (`notifications.remove`).
+//   NOTIFICATIONS                          open ›
+//   9  from 4 apps · 3 unread
+//   [◆] 2  [S] 3  [F] 2  [!] 1
+//   Newest:  Dana  are we still on for tomorrow?
 //
-// Bodies are plain text: strata-core does not advertise markup yet, so a
-// body is never rendered as StyledText or RichText.
+// One icon and count per app (the `notifications` part's `apps`: those
+// with a critical notification first, then by their newest), a critical
+// app's count in red; as many as fit on one line. A click on the box opens
+// the drawer; a click on an app's icon opens it scrolled to that app.
 //
-// `unreadIds` is captured by the overlay when it opens; those entries carry
-// a cyan dot for as long as it stays open.
+// Text is plain text: the newest line uses the plain `body`, never markup.
 import QtQuick
 import ".."
+import "../notifications"
 
-Box {
+Rectangle {
     id: root
 
-    property var unreadIds: []
+    readonly property var notes: StrataState.parts.notifications ?? null
+    readonly property int count: notes?.count ?? (notes?.history ?? []).length
+    readonly property var apps: notes?.apps ?? []
+    readonly property int unread: notes?.unread ?? 0
+    readonly property var newest: (notes?.history ?? [])[0] ?? null
+    readonly property real iconSize: Theme.spaceXl - Theme.spaceXs
 
-    function open(n) {
-        if ((n.actions ?? []).some(a => a.key === "default"))
-            StrataState.call("notifications.invoke", { id: n.id, action: "default" }, err => {
-                if (err)
-                    console.warn("strata overlay: notifications.invoke failed:", err.message);
-            });
-        else if (n.project !== null && n.project !== undefined)
-            StrataState.call("project.open", { project: String(n.project) });
+    implicitHeight: content.y + content.implicitHeight + Theme.spaceS
+    radius: Theme.radiusCard
+    color: Qt.alpha(Theme.surfaceHigh, area.containsMouse ? 0.6 : 0.45)
+    clip: true
+
+    MouseArea {
+        id: area
+
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onClicked: NotificationCentre.show("")
     }
 
-    function remove(n) {
-        StrataState.call("notifications.remove", { id: n.id }, err => {
-            if (err)
-                console.warn("strata overlay: notifications.remove failed:", err.message);
-        });
+    Text {
+        id: heading
+
+        x: Theme.spaceM
+        y: Theme.spaceM
+        color: Theme.text3
+        font: Theme.eyebrow
+        text: "Notifications"
     }
 
-    title: "Notifications"
-    emptyText: "Nothing new"
-    rows: StrataState.parts.notifications?.history ?? []
+    Text {
+        anchors.right: parent.right
+        anchors.rightMargin: Theme.spaceM
+        anchors.baseline: heading.baseline
+        textFormat: Text.PlainText
+        color: Theme.accent
+        font: Theme.hint
+        text: "open ›"
+    }
 
-    delegate: Item {
-        id: line
+    Column {
+        id: content
 
-        required property var modelData
-        readonly property bool hasBody: !!modelData.body
-
-        width: root.listWidth
-        height: root.rowHeight
-
-        MouseArea {
-            id: area
-
-            anchors.fill: parent
-            hoverEnabled: true
-            acceptedButtons: Qt.LeftButton | Qt.RightButton
-            cursorShape: Qt.PointingHandCursor
-            onClicked: mouse => {
-                if (mouse.button === Qt.LeftButton)
-                    root.open(line.modelData);
-                else
-                    root.remove(line.modelData);
-            }
+        anchors {
+            top: heading.bottom
+            topMargin: Theme.spaceXs
+            left: parent.left
+            right: parent.right
+            leftMargin: Theme.spaceM
+            rightMargin: Theme.spaceM
         }
-
-        Rectangle {
-            id: dot
-
-            visible: root.unreadIds.indexOf(line.modelData.id) >= 0
-            anchors.verticalCenter: parent.verticalCenter
-            width: visible ? Theme.dotSize : 0
-            height: Theme.dotSize
-            radius: Theme.radiusPill
-            color: Theme.notify
-        }
+        spacing: Theme.spaceS
 
         Text {
-            id: lead
-
-            anchors {
-                left: dot.right
-                leftMargin: dot.visible ? Theme.spaceS : 0
-                verticalCenter: parent.verticalCenter
-            }
-            width: Math.min(implicitWidth, (close.x - x) / 2)
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            maximumLineCount: 1
-            color: line.modelData.urgency === "critical" ? Theme.error : Theme.foreground
-            font: Theme.withFont(Theme.body, { weight: Font.DemiBold })
-            text: line.hasBody ? (line.modelData.summary ?? "") : (line.modelData.app ?? "")
-        }
-
-        Text {
-            anchors {
-                left: lead.right
-                leftMargin: Theme.spaceS
-                right: close.left
-                rightMargin: Theme.spaceS
-                verticalCenter: parent.verticalCenter
-            }
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            maximumLineCount: 1
-            color: Theme.text2
+            visible: root.count === 0
+            height: Theme.spaceXl + Theme.spaceXs
+            verticalAlignment: Text.AlignVCenter
+            color: Theme.text3
             font: Theme.body
-            // One line: a multi-line body would otherwise stop at its first
-            // line break with no ellipsis.
-            text: String(line.hasBody ? line.modelData.body : (line.modelData.summary ?? "")).replace(/\s+/g, " ")
+            text: "Nothing new"
         }
 
-        // The close mark, on hover.
-        Text {
-            id: close
+        // "9  from 4 apps · 3 unread"
+        Row {
+            visible: root.count > 0
+            spacing: Theme.spaceM
 
-            anchors {
-                right: parent.right
-                verticalCenter: parent.verticalCenter
+            Text {
+                id: big
+
+                height: Theme.controlHeight
+                fontSizeMode: Text.VerticalFit
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                color: Theme.foreground
+                font: Theme.display
+                text: root.count
             }
-            opacity: area.containsMouse || closeArea.containsMouse ? 1 : 0
-            color: closeArea.containsMouse ? Theme.foreground : Theme.text3
-            font: Theme.body
-            text: "✕"
 
-            MouseArea {
-                id: closeArea
-
-                anchors {
-                    fill: parent
-                    margins: -Theme.spaceXs
+            Text {
+                anchors.baseline: big.baseline
+                textFormat: Text.PlainText
+                color: Theme.text3
+                font: Theme.body
+                text: {
+                    const apps = root.apps.length;
+                    const parts = ["from " + apps + (apps === 1 ? " app" : " apps")];
+                    if (root.unread > 0)
+                        parts.push(root.unread + " unread");
+                    return parts.join(" · ");
                 }
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.remove(line.modelData)
+            }
+        }
+
+        // One icon and count per app, as many as fit.
+        Flow {
+            visible: root.count > 0
+            width: parent.width
+            height: root.iconSize
+            clip: true
+            spacing: Theme.spaceM
+
+            Repeater {
+                model: root.apps
+
+                Item {
+                    id: app
+
+                    required property var modelData
+                    readonly property bool agent: modelData.source === "agent"
+
+                    width: appRow.implicitWidth
+                    height: appRow.implicitHeight
+
+                    // Opens the drawer at this app.
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: NotificationCentre.show(app.modelData.app)
+                    }
+
+                    Row {
+                        id: appRow
+
+                        spacing: Theme.spaceXs
+
+                        ToastIcon {
+                            width: root.iconSize
+                            height: width
+                            radius: Theme.radiusChip
+                            toast: ({
+                                    app: app.modelData.app,
+                                    appIcon: app.modelData.appIcon,
+                                    desktopEntry: app.modelData.desktopEntry
+                                })
+                            tint: app.modelData.critical ? Theme.error : (app.agent ? Theme.attention : Theme.text2)
+                            glyph: app.modelData.critical ? "!" : (app.agent ? "◆" : "")
+                            tinted: app.modelData.critical || app.agent
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
+                            color: app.modelData.critical ? Theme.error : Theme.text2
+                            font: Theme.hint
+                            text: app.modelData.count
+                        }
+                    }
+                }
+            }
+        }
+
+        // "Newest:  Dana  are we still on for tomorrow?" (the app and the
+        // summary for a notification with no body).
+        Item {
+            readonly property var n: root.newest
+            readonly property bool hasBody: !!n?.body
+
+            visible: n !== null
+            width: parent.width
+            height: newestLead.implicitHeight
+
+            Text {
+                id: newestLabel
+
+                textFormat: Text.PlainText
+                color: Theme.text3
+                font: Theme.body
+                text: "Newest:"
+            }
+
+            Text {
+                id: newestLead
+
+                anchors.left: newestLabel.right
+                anchors.leftMargin: Theme.spaceS
+                width: Math.min(implicitWidth, (parent.width - x) / 2)
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                maximumLineCount: 1
+                color: Theme.foreground
+                font: Theme.withFont(Theme.body, { weight: Font.DemiBold })
+                text: parent.hasBody ? (parent.n?.summary ?? "") : (parent.n?.app ?? "")
+            }
+
+            Text {
+                anchors.left: newestLead.right
+                anchors.leftMargin: Theme.spaceS
+                anchors.right: parent.right
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                maximumLineCount: 1
+                color: Theme.text2
+                font: Theme.body
+                // One line: a multi-line body would otherwise stop at its
+                // first line break with no ellipsis.
+                text: String(parent.hasBody ? parent.n.body : (parent.n?.summary ?? "")).replace(/\s+/g, " ")
             }
         }
     }

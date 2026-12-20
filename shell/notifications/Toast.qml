@@ -17,6 +17,14 @@
 // The body is `bodyMarkup`: strata-core's sanitised subset of StyledText
 // (b, i, u and http/https/mailto links; docs/protocol.md). It is never
 // rendered as anything richer, and a link's scheme is checked again here.
+//
+// The notification centre (Drawer.qml) draws each notification with this
+// too, `inDrawer`, from its history entry: there it is simply there (no
+// slide or fade), shows its age and × together, shows its buttons while
+// `selected` as well, and a left click on it is `activated` (the drawer
+// opens it: its default action, else its project or app) rather than a
+// dismissal. × calls `dismissMethod`: the drawer's takes it out of the
+// history (`notifications.remove`), as the overlay's list did.
 import QtQuick
 import ".."
 
@@ -28,6 +36,12 @@ GlassPanel {
     // Within the first few toasts, so drawn. A toast queued behind them
     // waits, invisible, and only slides in once it moves up.
     property bool shown: true
+    // Drawn in the notification centre rather than as a toast (above).
+    property bool inDrawer: false
+    // The drawer's keyboard selection.
+    property bool selected: false
+    property string dismissMethod: "notifications.dismiss"
+    signal activated
 
     signal startReply
     signal endReply
@@ -70,7 +84,7 @@ GlassPanel {
     // App · project · the click action; agents and critical toasts say
     // what they are instead.
     readonly property string hint: {
-        if (critical && sticky)
+        if (critical && sticky && !inDrawer)
             return "critical · stays until dismissed";
         const parts = [];
         if (agent) {
@@ -99,13 +113,13 @@ GlassPanel {
                 return;
             console.warn("strata toasts:", method, "failed:", err.message);
             // Not after dismiss: the toast is already gone then.
-            if (err.code === -32001 && method !== "notifications.dismiss")
+            if (err.code === -32001 && method !== card.dismissMethod)
                 card.stale();
         });
     }
 
     function dismiss() {
-        call("notifications.dismiss", { id: toast.id });
+        call(dismissMethod, { id: toast.id });
         // Without waiting for `closed`: a toast the daemon has already
         // hidden would never get one, and must still go away.
         stale();
@@ -146,17 +160,17 @@ GlassPanel {
     radius: Theme.radiusCard
     // Critical in the error colour, agents in the attention colour, the
     // rest quiet.
-    border.color: critical ? Theme.error : (agent ? Theme.attention : Theme.glassBorder)
+    border.color: selected ? Theme.accent : (critical ? Theme.error : (agent ? Theme.attention : Theme.glassBorder))
 
     // Slides in from the right while fading in; fades out on the way out.
-    opacity: 0
+    opacity: inDrawer ? 1 : 0
     transform: Translate {
         id: slide
 
-        x: Theme.spaceXxl
+        x: card.inDrawer ? 0 : Theme.spaceXxl
     }
 
-    Component.onCompleted: if (shown)
+    Component.onCompleted: if (shown && !inDrawer)
         enter.start()
     onShownChanged: {
         if (shown && !exiting && opacity === 0)
@@ -230,7 +244,9 @@ GlassPanel {
         anchors.fill: parent
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         onClicked: mouse => {
-            if (mouse.button === Qt.LeftButton && card.hasDefault)
+            if (mouse.button === Qt.LeftButton && card.inDrawer)
+                card.activated();
+            else if (mouse.button === Qt.LeftButton && card.hasDefault)
                 card.invoke("default");
             else
                 card.dismiss();
@@ -283,29 +299,44 @@ GlassPanel {
                     font: Theme.withFont(Theme.body, { weight: Font.DemiBold })
                 }
 
-                // The age; × for sticky toasts and under the pointer.
-                Text {
+                // The age; × for sticky toasts and under the pointer. In
+                // the drawer, both.
+                Row {
                     id: meta
 
-                    readonly property bool closing: card.sticky || card.hovered
+                    readonly property bool closing: card.sticky || card.hovered || card.inDrawer
 
                     anchors {
                         right: parent.right
                         verticalCenter: summary.verticalCenter
                     }
-                    text: closing ? "×" : card.age
-                    textFormat: Text.PlainText
-                    color: closeArea.containsMouse ? Theme.foreground : Theme.text3
-                    font: closing ? Theme.body : Theme.label
+                    spacing: Theme.spaceS
 
-                    MouseArea {
-                        id: closeArea
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: card.inDrawer || !meta.closing
+                        text: card.age
+                        textFormat: Text.PlainText
+                        color: Theme.text3
+                        font: card.inDrawer ? Theme.hint : Theme.label
+                    }
 
-                        anchors.fill: parent
-                        anchors.margins: -Theme.spaceXs
-                        enabled: meta.closing
-                        hoverEnabled: true
-                        onClicked: card.dismiss()
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: meta.closing
+                        text: "×"
+                        textFormat: Text.PlainText
+                        color: closeArea.containsMouse ? Theme.foreground : Theme.text3
+                        font: Theme.body
+
+                        MouseArea {
+                            id: closeArea
+
+                            anchors.fill: parent
+                            anchors.margins: -Theme.spaceXs
+                            hoverEnabled: true
+                            onClicked: card.dismiss()
+                        }
                     }
                 }
             }
@@ -375,7 +406,7 @@ GlassPanel {
 
             Flow {
                 width: parent.width
-                visible: (card.hovered || card.replying || card.request) && (card.buttons.length > 0 || (card.toast.reply && !card.replying))
+                visible: (card.hovered || card.replying || card.request || (card.inDrawer && card.selected)) &&(card.buttons.length > 0 || (card.toast.reply && !card.replying))
                 spacing: Theme.spaceS
                 topPadding: Theme.spaceS
 

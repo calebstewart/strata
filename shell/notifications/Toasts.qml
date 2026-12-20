@@ -12,6 +12,13 @@
 // Toasts never take keyboard focus, with one exception: after the user
 // clicks Reply on a notification that offers an inline reply, the window
 // takes the keyboard until the reply is sent or Escape cancels it.
+//
+// While the notification centre's drawer is open (NotificationCentre),
+// this window hides: the drawer, where toasts appear, lists the same
+// notifications from the history instead. The toasts are kept, and timed
+// by the daemon as always, so one still up when the drawer closes shows
+// again. Transient toasts, which the history never holds, are handed to
+// the drawer (`NotificationCentre.live`) to show at its top.
 import Quickshell
 import Quickshell.Wayland
 import QtQuick
@@ -73,9 +80,14 @@ PanelWindow {
             closeDeferred = true;
             return;
         }
-        // The toast fades out first, then its delegate calls `drop`.
         const i = indexOf(id);
-        if (i >= 0)
+        if (i < 0)
+            return;
+        // Hidden behind the drawer: nothing to fade.
+        if (NotificationCentre.open)
+            toasts.remove(i);
+        else
+            // The toast fades out first, then its delegate calls `drop`.
             toasts.setProperty(i, "leaving", true);
     }
 
@@ -84,6 +96,47 @@ PanelWindow {
         const i = indexOf(id);
         if (i >= 0 && toasts.get(i).leaving)
             toasts.remove(i);
+    }
+
+    // The transient toasts up, for the drawer (see the header).
+    function syncLive() {
+        const live = [];
+        for (let i = 0; i < toasts.count; i++) {
+            const entry = toasts.get(i);
+            if (entry.leaving)
+                continue;
+            const toast = JSON.parse(entry.json);
+            if (toast.transient === true)
+                live.push(toast);
+        }
+        if (JSON.stringify(live) !== JSON.stringify(NotificationCentre.live))
+            NotificationCentre.live = live;
+    }
+
+    // A toast fading out as the window hides would never finish fading.
+    Connections {
+        target: NotificationCentre
+
+        function onOpenChanged() {
+            if (!NotificationCentre.open)
+                return;
+            for (let i = toasts.count - 1; i >= 0; i--) {
+                if (toasts.get(i).leaving)
+                    toasts.remove(i);
+            }
+        }
+    }
+
+    Connections {
+        target: toasts
+
+        function onCountChanged() {
+            root.syncLive();
+        }
+
+        function onDataChanged() {
+            root.syncLive();
+        }
     }
 
     function endReply() {
@@ -169,7 +222,7 @@ PanelWindow {
     }
 
     screen: FocusedScreen.screen
-    visible: toasts.count > 0
+    visible: toasts.count > 0 && !NotificationCentre.open
 
     anchors {
         top: true
@@ -189,7 +242,7 @@ PanelWindow {
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "strata-toasts"
     exclusionMode: ExclusionMode.Ignore
-    WlrLayershell.keyboardFocus: replyingId >= 0 ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: replyingId >= 0 && !NotificationCentre.open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     color: "transparent"
     implicitWidth: Theme.toastWidth + 2 * shadowRoom

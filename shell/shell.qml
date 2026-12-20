@@ -1,6 +1,6 @@
 // strata's Quickshell entry point: the 3px status line on every screen,
-// the hold-Alt overlay, the palette, notification toasts, the agent
-// windows and the agent inbox.
+// the hold-Alt overlay, the palette, notification toasts and the
+// notification centre, the agent windows and the agent inbox.
 import Quickshell
 import QtQuick
 import "palette"
@@ -38,6 +38,9 @@ ShellRoot {
         id: overlay
     }
     Toasts {}
+
+    // The notification centre (#105): a drawer, opened over IPC (Mod+N).
+    Drawer {}
 
     // One agent window per project that has one open (#63): normal windows,
     // tiled on their project's workspace.
