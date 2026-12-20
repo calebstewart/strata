@@ -641,16 +641,25 @@ pub fn split_block(text: &str) -> Option<(String, SentNotes)> {
     const OPEN: &str = "<design-notes file=";
     const CLOSE: &str = "\n</design-notes>";
     let mut from = 0;
+    // The first closing tag at or after the last opening one tried: still
+    // the first after the next while it lies past it, so a prompt of many
+    // opening lines is not searched to its end for each.
+    let mut close: Option<usize> = None;
     while let Some(i) = text[from..].find(OPEN) {
         let start = from + i;
         from = start + OPEN.len();
         if start > 0 && !text[..start].ends_with('\n') {
             continue;
         }
-        let Some(j) = text[start..].find(CLOSE) else {
-            break;
+        let c = match close {
+            Some(c) if c >= start => c,
+            _ => match text[start..].find(CLOSE) {
+                Some(j) => start + j,
+                None => break,
+            },
         };
-        let end = start + j + CLOSE.len();
+        close = Some(c);
+        let end = c + CLOSE.len();
         if end < text.len() && !text[end..].starts_with('\n') {
             continue;
         }
@@ -1438,6 +1447,12 @@ mod tests {
         // A later block that does read back is still found.
         let (rest, _) = split_block(&format!("see {b}\n\n{b}")).unwrap();
         assert_eq!(rest, format!("see {b}"));
+        // Whether the broken one before it shares its closing tag or not.
+        let (rest, _) = split_block(&format!("<design-notes file=\"x\">\n{b}")).unwrap();
+        assert_eq!(rest, "<design-notes file=\"x\">");
+        let broken = b.replace("1. element", "2. element");
+        let (rest, _) = split_block(&format!("{broken}\n\n{b}")).unwrap();
+        assert_eq!(rest, broken);
     }
 
     #[test]
