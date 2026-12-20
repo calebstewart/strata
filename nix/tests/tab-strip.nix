@@ -33,6 +33,7 @@ pkgs.runCommand "strata-tab-strip-test"
     sed -e 's/^import Quickshell$//' -e 's/^Singleton {/QtObject {/' \
       ${shell}/share/strata/shell/Theme.qml > t/Theme.qml
     cp ${shell}/share/strata/shell/StatusLayout.qml t/
+    cp ${shell}/share/strata/shell/PeekBody.qml ${shell}/share/strata/shell/GlassPanel.qml t/
     cp ${shell}/share/strata/shell/overlay/TabStrip.qml t/overlay/
     cat > t/StatusSegments.qml <<'EOF'
     pragma Singleton
@@ -72,7 +73,10 @@ pkgs.runCommand "strata-tab-strip-test"
     import QtQuick
 
     QtObject {
+        property var handler: null
         function call(name, args) {
+            if (handler)
+                handler(name, args);
         }
     }
     EOF
@@ -82,8 +86,11 @@ pkgs.runCommand "strata-tab-strip-test"
       echo 'singleton Battery 1.0 Battery.qml'
       echo 'singleton StrataState 1.0 StrataState.qml'
       echo 'StatusLayout 1.0 StatusLayout.qml'
+      echo 'PeekBody 1.0 PeekBody.qml'
+      echo 'GlassPanel 1.0 GlassPanel.qml'
     } > t/qmldir
     cp ${./tab-strip.qml} t/tests/tst_tab_strip.qml
+    cp ${./peek-body.qml} t/tests/tst_peek_body.qml
     qmltestrunner -input t/tests
     touch $out
   ''
