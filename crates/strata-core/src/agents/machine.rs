@@ -160,6 +160,10 @@ pub struct Agent {
     /// Its title (cleaned, see `super::title`): also its Claude Code
     /// session's name. `None` until it has one.
     pub title: Option<String>,
+    /// A hosted agent's model and permission mode (`super::model`): what
+    /// its session starts with. `None`: Claude Code's settings decide.
+    pub model: Option<String>,
+    pub permission_mode: Option<String>,
     /// For a hosted agent: its session is open in the host right now. Not
     /// stored; the host says which sessions it has when it attaches.
     pub loaded: bool,
@@ -184,6 +188,8 @@ impl Agent {
             hosted: false,
             handed_off_at: None,
             title: None,
+            model: None,
+            permission_mode: None,
             loaded: false,
         }
     }

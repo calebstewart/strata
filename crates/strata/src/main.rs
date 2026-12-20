@@ -11,6 +11,11 @@ use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
 use strata_ipc::{Client, ProjectInfo, WindowInfo};
 
+/// The permission mode that runs every tool without asking.
+const BYPASS: &str = "bypassPermissions";
+const BYPASS_WARNING: &str = "bypassPermissions lets Claude Code run every tool without asking, \
+     commands and edits included, in the agent's worktree; add --yes to confirm";
+
 mod hook;
 
 #[derive(Parser)]
@@ -112,6 +117,23 @@ enum AgentCommand {
         #[arg(required = true, num_args = 1..)]
         title: Vec<String>,
     },
+    /// Set a hosted agent's model: an alias Claude Code takes (sonnet,
+    /// opus, haiku, fable, best, opusplan, opus[1m], ...), a full model
+    /// id, or `default`. A running session switches at once; otherwise it
+    /// starts with it next time.
+    Model { id: String, model: String },
+    /// Set a hosted agent's permission mode: default (ask), acceptEdits,
+    /// plan, auto (Claude Code's classifier decides), dontAsk (deny what is
+    /// not pre-allowed) or bypassPermissions (allow everything; needs
+    /// --yes, and restarts a running session).
+    Mode {
+        id: String,
+        mode: String,
+        /// Confirm bypassPermissions: every tool, commands and edits
+        /// included, runs in the agent's worktree without asking.
+        #[arg(long)]
+        yes: bool,
+    },
     /// List the worktrees strata made for hosted agents, and which belong
     /// to no agent any more.
     Worktrees,
@@ -177,6 +199,17 @@ enum AgentCommand {
         /// The worktree and branch name; made from the prompt by default.
         #[arg(long)]
         name: Option<String>,
+        /// The model it starts with (see `strata agent model`); Claude
+        /// Code's default without it.
+        #[arg(long)]
+        model: Option<String>,
+        /// The permission mode it starts with (see `strata agent mode`);
+        /// Claude Code's settings decide without it.
+        #[arg(long)]
+        mode: Option<String>,
+        /// Confirm --mode bypassPermissions.
+        #[arg(long)]
+        yes: bool,
         /// The agent's first prompt (several words are joined by spaces).
         #[arg(required = true)]
         prompt: Vec<String>,
@@ -433,6 +466,37 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             });
         }
+        Command::Agent(AgentCommand::Model { id, model }) => {
+            let reply = call(
+                &mut client,
+                "agent.model",
+                json!({ "id": id, "model": model }),
+            )?;
+            print_or(json_out, &reply, || {
+                let model = clean(reply["model"].as_str().unwrap_or("Claude Code's default"));
+                match reply["applied"].as_str() {
+                    Some("nextStart") => format!("{id} starts on {model} next time"),
+                    _ => format!("{id} is on {model}"),
+                }
+            });
+        }
+        Command::Agent(AgentCommand::Mode { id, mode, yes }) => {
+            if mode == BYPASS && !yes {
+                return Err(BYPASS_WARNING.into());
+            }
+            let reply = call(
+                &mut client,
+                "agent.mode",
+                json!({ "id": id, "mode": mode, "confirm": yes }),
+            )?;
+            print_or(json_out, &reply, || {
+                let mode = clean(reply["mode"].as_str().unwrap_or("?"));
+                match reply["applied"].as_str() {
+                    Some("nextStart") => format!("{id} is in {mode} from its next prompt"),
+                    _ => format!("{id} is in {mode}"),
+                }
+            });
+        }
         Command::Agent(AgentCommand::Discard { id }) => {
             call(&mut client, "agent.discard", json!({ "id": id }))?;
         }
@@ -475,8 +539,14 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Agent(AgentCommand::Spawn {
             project,
             name,
+            model,
+            mode,
+            yes,
             prompt,
         }) => {
+            if mode.as_deref() == Some(BYPASS) && !yes {
+                return Err(BYPASS_WARNING.into());
+            }
             let cwd = match project {
                 Some(target) => {
                     let projects = call(&mut client, "project.list", Value::Null)?;
@@ -490,6 +560,13 @@ fn run(cli: Cli) -> Result<(), String> {
             let mut params = json!({ "cwd": cwd, "prompt": prompt.join(" ") });
             if let Some(name) = name {
                 params["name"] = json!(name);
+            }
+            if let Some(model) = model {
+                params["model"] = json!(model);
+            }
+            if let Some(mode) = mode {
+                params["permissionMode"] = json!(mode);
+                params["confirm"] = json!(yes);
             }
             let reply = call(&mut client, "agent.spawn", params)?;
             // The agent is running either way; a shell that is not up

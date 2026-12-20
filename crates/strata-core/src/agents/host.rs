@@ -51,6 +51,7 @@ use super::adapter::util::one_line;
 use super::claude_code::DETAIL_MAX;
 use super::commands::Command;
 use super::machine::{Activity, Agent, AgentState};
+use super::model::Start;
 use super::requests::{Delivery, HostRequest};
 use super::worktree::{self, Worktree};
 use super::{now_ms, sdk, store, AgentService, EventResult, Inner, Transition, MAX_AGENTS};
@@ -547,6 +548,9 @@ impl AgentService {
         {
             self.publish(&mut inner);
         }
+        if self.observe_model_locked(&mut inner, &id, message) {
+            self.publish(&mut inner);
+        }
         if let Some(text) = super::suggestion::from_message(message) {
             self.set_suggestion_locked(&mut inner, &id, text);
             self.publish(&mut inner);
@@ -605,15 +609,29 @@ impl AgentService {
 
     // ---- Clients' side: spawn, prompt, interrupt, stop ----
 
-    /// Starts a new hosted agent, with a first prompt if given, in a new
-    /// worktree of the git repository `cwd` is in (see [`worktree`]).
-    /// `name` names the worktree and its branch; without one, the prompt's
-    /// first words do.
+    /// [`spawn_with`](Self::spawn_with) with Claude Code's own model and
+    /// mode: the tests' shorthand.
+    #[cfg(test)]
     pub async fn spawn(
         &self,
         cwd: String,
         prompt: Option<String>,
         name: Option<String>,
+    ) -> Result<Spawned, RpcError> {
+        self.spawn_with(cwd, prompt, name, Start::default()).await
+    }
+
+    /// Starts a new hosted agent, with a first prompt if given, in a new
+    /// worktree of the git repository `cwd` is in (see [`worktree`]).
+    /// `name` names the worktree and its branch; without one, the prompt's
+    /// first words do. `start` is the model and permission mode its session
+    /// starts with ([`super::model`]).
+    pub async fn spawn_with(
+        &self,
+        cwd: String,
+        prompt: Option<String>,
+        name: Option<String>,
+        start: Start,
     ) -> Result<Spawned, RpcError> {
         if !cwd.starts_with('/') || !std::path::Path::new(&cwd).is_dir() {
             return Err(RpcError::invalid_params(format!(
@@ -682,6 +700,8 @@ impl AgentService {
             let mut agent = Agent::new(HOSTED_ADAPTER, &session, now);
             agent.hosted = true;
             agent.cwd = Some(tree.path.clone());
+            agent.model = start.model.clone();
+            agent.permission_mode = start.mode.clone();
             let detail = prompt.as_deref().and_then(|p| one_line(p, DETAIL_MAX));
             if prompt.is_some() {
                 agent.apply(&Activity::Working { tool: None }, detail, false, now);
@@ -699,8 +719,9 @@ impl AgentService {
         }
         drop(creating);
 
-        let params =
+        let mut params =
             json!({"session": session, "cwd": tree.path, "prompt": prompt, "resume": false});
+        start.add_to(&mut params);
         match Self::call_host(&conn, "agent.host.spawn", params).await {
             Ok(_) => {
                 if let Some(agent) = self.lock().agents.get_mut(&id) {
@@ -811,10 +832,19 @@ impl AgentService {
         check_prompt(&prompt)?;
         let conn = self.connection()?;
         let _claim;
-        let (session, cwd, loaded) = {
+        let (session, cwd, loaded, start) = {
             let mut inner = self.lock();
             let agent = Self::hosted(&mut inner, id)?;
-            let found = (agent.session.clone(), agent.cwd.clone(), agent.loaded);
+            let start = Start {
+                model: agent.model.clone(),
+                mode: agent.permission_mode.clone(),
+            };
+            let found = (
+                agent.session.clone(),
+                agent.cwd.clone(),
+                agent.loaded,
+                start,
+            );
             // A hand-off under way has stopped the session, or is about to:
             // a prompt now would start it again.
             if inner.handing_off.contains(id) {
@@ -847,7 +877,9 @@ impl AgentService {
             found
         };
 
-        let resume = json!({"session": session, "cwd": cwd, "prompt": prompt, "resume": true});
+        // A start resumes it with its model and mode.
+        let mut resume = json!({"session": session, "cwd": cwd, "prompt": prompt, "resume": true});
+        start.add_to(&mut resume);
         let result = if loaded {
             match Self::call_host(
                 &conn,
@@ -872,6 +904,8 @@ impl AgentService {
                 if let Some(agent) = inner.agents.get_mut(id) {
                     agent.loaded = true;
                 }
+                drop(inner);
+                self.note_prompt_model(id, &prompt);
                 Ok(())
             }
             Err(err) => {
