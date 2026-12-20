@@ -23,6 +23,12 @@ BYPASS = "bypassPermissions"
 # "message"?, "answers"?, "interrupt"?}` (see `Host.answer`).
 Ask = Callable[[str, dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]
 
+# Opens or closes the session's design through strata-core (design mode):
+# `design(action, path)`, `action` "open" (with a path) or "close". Returns
+# strata-core's answer; raises `core.RpcError` when it refuses (see
+# `design.Design`).
+Design = Callable[[str, str | None], Awaitable[Any]]
+
 
 class Session(Protocol):
     """One open Claude Code session."""
@@ -77,6 +83,7 @@ class Backend(Protocol):
         ask: Ask,
         model: str | None = None,
         mode: str | None = None,
+        design_tool: Design | None = None,
     ) -> Session:
         """Starts Claude Code in `cwd` with the session id `session`: a new
         session, or (`resume`) the existing one with that id, from its
@@ -85,7 +92,9 @@ class Backend(Protocol):
         for the user, the session calls `ask` and waits.
 
         `model` and `mode` (one of `MODES`) are what it starts with; `None`
-        leaves them to Claude Code's settings."""
+        leaves them to Claude Code's settings. The session opens and closes
+        its design with `design_tool` (design mode); without it, it has no
+        design tools."""
         ...
 
     async def title(self, session: str, cwd: str) -> str | None:

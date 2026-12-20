@@ -29,6 +29,11 @@ strata-core (`agent.host.request`) and waits until strata-core sends the
 answer (`agent.host.answer`). The requests a session waits on are part of
 what each attach reports, so they survive strata-core restarting. Nothing is
 allowed unless strata-core says so: a request it refuses is denied.
+
+A session's agent opens and closes its design (design mode) with the
+`strata` MCP server's tools (`design`), which call strata-core through the
+host (`agent.host.design`, `Host._design`). A hand-off leaves the tools
+behind with the session; strata-core closes the design itself.
 """
 
 from __future__ import annotations
@@ -260,7 +265,13 @@ class Host:
                     log.warning("session %s starts in bypass: every tool runs unasked", session)
                 try:
                     handle = await self._backend.open(
-                        session, cwd, resume, partial(self._ask, session), model=model, mode=mode
+                        session,
+                        cwd,
+                        resume,
+                        partial(self._ask, session),
+                        model=model,
+                        mode=mode,
+                        design_tool=partial(self._design, session),
                     )
                 except Exception as err:
                     log.warning("cannot start session %s: %s", session, err)
@@ -487,6 +498,25 @@ class Host:
                 return await core.call("agent.host.request", {"session": session, **request})
             except ConnectionClosed:
                 return None
+
+    async def _design(self, session: str, action: str, path: str | None) -> Any:
+        """A session's agent opens or closes its design (the `strata` MCP
+        server's tools): `agent.host.design`, and strata-core's answer.
+        Raises `RpcError` when strata-core refuses it (a path it does not
+        accept), and `RuntimeError` while strata-core is away: unlike a
+        report, this cannot wait for the next attach."""
+        params: dict[str, Any] = {"session": session, "action": action}
+        if path is not None:
+            params["path"] = path
+        # In order with the session's reports.
+        async with self._report_lock:
+            core = self._core
+            if core is None or core.closed:
+                raise RuntimeError("strata-core is not connected; try again shortly")
+            try:
+                return await core.call("agent.host.design", params)
+            except ConnectionClosed:
+                raise RuntimeError("strata-core went away; try again shortly") from None
 
     async def _update_commands(self, hosted: Hosted) -> None:
         """Tells strata-core the session's slash commands, when they

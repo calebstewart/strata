@@ -4,10 +4,18 @@ connecting: nothing here starts Claude Code."""
 from __future__ import annotations
 
 import unittest
+import warnings
 from typing import Any
 
-from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny, ToolPermissionContext
+from claude_agent_sdk import (
+    CanUseToolShadowedWarning,
+    PermissionResultAllow,
+    PermissionResultDeny,
+    ToolPermissionContext,
+)
+from claude_agent_sdk.types import _get_can_use_tool_shadowed_warning
 
+from strata_sidecar import design
 from strata_sidecar.claude import ClaudeBackend, permission_result
 
 
@@ -54,6 +62,46 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
         # and only a session that starts in bypass is.
         bypass = ClaudeBackend().options("s1", "/src/x", False, ask, mode="bypassPermissions")
         self.assertIn("allow-dangerously-skip-permissions", bypass.extra_args)
+
+    def test_design_mode(self) -> None:
+        async def design_tool(action: str, path: str | None) -> Any:
+            return None
+
+        ask = Asked({"decision": "deny"})
+        options = ClaudeBackend().options("s1", "/src/x", False, ask, design_tool=design_tool)
+        # The `strata` server, in-process, with both tools allowed outright.
+        self.assertEqual(list(options.mcp_servers), ["strata"])  # type: ignore[arg-type]
+        self.assertEqual(options.mcp_servers["strata"]["type"], "sdk")  # type: ignore[index]
+        self.assertEqual(options.allowed_tools, ["mcp__strata__design_open", "mcp__strata__design_close"])
+        # Claude Code's own system prompt, the guidance after it.
+        self.assertEqual(options.system_prompt["type"], "preset")  # type: ignore[index]
+        self.assertEqual(options.system_prompt["preset"], "claude_code")  # type: ignore[index]
+        self.assertEqual(options.system_prompt["append"], design.GUIDANCE)  # type: ignore[index]
+        # Every other tool still asks; the SDK's warning that these two do
+        # not is expected, and silenced.
+        message = _get_can_use_tool_shadowed_warning(None, options.allowed_tools)
+        assert message is not None
+        self.assertTrue(
+            any(
+                action == "ignore"
+                and category is CanUseToolShadowedWarning
+                and regex is not None
+                and regex.match(message)
+                for action, regex, category, _, _ in warnings.filters
+            )
+        )
+        other = _get_can_use_tool_shadowed_warning(None, [*options.allowed_tools, "Bash"])
+        assert other is not None
+        self.assertFalse(
+            any(
+                action == "ignore" and category is CanUseToolShadowedWarning and regex is not None and regex.match(other)
+                for action, regex, category, _, _ in warnings.filters
+            )
+        )
+        # Without a way to reach strata-core, no tools and no guidance.
+        bare = ClaudeBackend().options("s1", "/src/x", False, ask)
+        self.assertEqual((bare.mcp_servers, bare.allowed_tools), ({}, []))
+        self.assertEqual(bare.system_prompt, {"type": "preset", "preset": "claude_code"})
 
     async def test_the_callback_asks_and_waits(self) -> None:
         ask = Asked({"decision": "deny", "message": "use trash"})

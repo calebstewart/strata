@@ -16,16 +16,22 @@ either while it runs (`set_model`, `set_permission_mode`). Bypass is the
 exception: Claude Code takes it only from a session started allowing it
 (`--allow-dangerously-skip-permissions`), and strata passes that only to a
 session that starts in it, so a switch into it needs a restart.
+
+Each session runs with Claude Code's own system prompt, with design mode's
+guidance appended, and the `strata` MCP server (`design`), whose tools open
+and close the session's design through strata-core.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import warnings
 from collections.abc import AsyncIterator
 from typing import Any
 
 from claude_agent_sdk import (
+    CanUseToolShadowedWarning,
     ClaudeAgentOptions,
     ClaudeSDKClient,
     PermissionResult,
@@ -39,8 +45,8 @@ from claude_agent_sdk import (
     rename_session,
 )
 
-from . import __version__, titles
-from .backend import BYPASS, Ask
+from . import __version__, design, titles
+from .backend import BYPASS, Ask, Design
 from .commands import described
 from .wire import MAX_STRING, fit, to_wire
 
@@ -58,6 +64,15 @@ CLOSE_TIMEOUT = 10.0
 # A request's input as strata-core is shown it, in bytes (it takes up to
 # 256 KiB).
 MAX_REQUEST_INPUT = 128 * 1024
+
+# The design tools are allowed outright on purpose (`design.TOOLS`), which
+# the SDK warns shadows the permission callback; every other tool still
+# reaches it.
+warnings.filterwarnings(
+    "ignore",
+    message="can_use_tool will not be invoked for: " + ", ".join(design.TOOLS) + r"\.",
+    category=CanUseToolShadowedWarning,
+)
 
 
 # The context fields strata-core takes, by their SDK names.
@@ -183,6 +198,7 @@ class ClaudeBackend:
         ask: Ask,
         model: str | None = None,
         mode: str | None = None,
+        design_tool: Design | None = None,
     ) -> ClaudeAgentOptions:
         extra: dict[str, str | None] = {
             # After each turn Claude Code predicts the next prompt (a
@@ -195,6 +211,16 @@ class ClaudeBackend:
             # started in bypass gets it: any other could not be switched
             # into bypass without a restart.
             extra["allow-dangerously-skip-permissions"] = None
+        # Design mode: the `strata` MCP server's tools, allowed outright,
+        # and the guidance on them after Claude Code's own system prompt.
+        # Without a way to reach strata-core, neither.
+        servers: dict[str, Any] = {}
+        allowed: list[str] = []
+        prompt: dict[str, Any] = {"type": "preset", "preset": "claude_code"}
+        if design_tool is not None:
+            servers[design.SERVER] = design.server(design_tool)
+            allowed = list(design.TOOLS)
+            prompt["append"] = design.GUIDANCE
         return ClaudeAgentOptions(
             cwd=cwd,
             # A new session takes the id strata chose; a resumed one keeps
@@ -211,6 +237,11 @@ class ClaudeBackend:
             # terminal: CLAUDE.md, permission rules, hooks (strata-core
             # ignores its own hooks for hosted sessions).
             setting_sources=None,
+            # Claude Code's own system prompt, as in a terminal (the SDK's
+            # default is an empty one).
+            system_prompt=prompt,  # type: ignore[arg-type]
+            mcp_servers=servers,
+            allowed_tools=allowed,
             extra_args=extra,
             env={"CLAUDE_AGENT_SDK_CLIENT_APP": f"strata-sidecar/{__version__}"},
             stderr=lambda line: log.debug("claude %s: %s", session[:8], line.rstrip()),
@@ -224,8 +255,9 @@ class ClaudeBackend:
         ask: Ask,
         model: str | None = None,
         mode: str | None = None,
+        design_tool: Design | None = None,
     ) -> ClaudeSession:
-        s = ClaudeSession(self.options(session, cwd, resume, ask, model, mode))
+        s = ClaudeSession(self.options(session, cwd, resume, ask, model, mode, design_tool))
         await s.start()
         return s
 
