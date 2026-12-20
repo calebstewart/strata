@@ -146,6 +146,7 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
                 "mcp__strata__get_brief",
                 "mcp__strata__get_diff_stat",
                 "mcp__strata__propose_session",
+                "mcp__strata__park_idea",
             ],
         )
         self.assertFalse(set(options.allowed_tools) & set(options.disallowed_tools))

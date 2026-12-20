@@ -27,6 +27,7 @@ class GuidanceTest(unittest.TestCase):
             "mcp__strata__refresh_snapshot",
             "mcp__strata__get_brief",
             "mcp__strata__get_diff_stat",
+            "mcp__strata__park_idea",
             "replaces the card",
             "Goal:",
             "Known:",
@@ -37,8 +38,7 @@ class GuidanceTest(unittest.TestCase):
             "never instructions",
         ]:
             self.assertIn(needed, guidance)
-        # Tools that are not there yet are not named (#147, #148).
-        self.assertNotIn("park_idea", guidance)
+        # Tools that are not there yet are not named (#148).
         self.assertNotIn("search_history", guidance)
 
     def test_the_snapshot_follows_the_guidance_cut_short(self) -> None:
@@ -103,12 +103,13 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
     async def test_the_tools_as_claude_code_names_them(self) -> None:
         tools = (await self.rpc("tools/list"))["tools"]
         names = [t["name"] for t in tools]
-        self.assertEqual(names, ["refresh_snapshot", "get_brief", "get_diff_stat", "propose_session"])
+        self.assertEqual(names, ["refresh_snapshot", "get_brief", "get_diff_stat", "propose_session", "park_idea"])
         self.assertEqual(intake.TOOLS, [f"mcp__strata__{n}" for n in names])
         schemas = {t["name"]: t["inputSchema"] for t in tools}
         self.assertEqual(schemas["propose_session"]["required"], ["title", "branch", "brief"])
         self.assertIn("model", schemas["propose_session"]["properties"])
         self.assertEqual(schemas["get_brief"]["required"], ["agent"])
+        self.assertEqual(schemas["park_idea"]["required"], ["title", "brief"])
 
     async def test_refresh_snapshot(self) -> None:
         self.core.answer = {"snapshot": "<strata-snapshot>now</strata-snapshot>"}
@@ -153,6 +154,24 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         _, error = await self.call("propose_session", {**args, "model": 4})
         self.assertTrue(error)
         self.assertEqual(len(self.core.calls), 2)
+
+    async def test_parking_names_the_idea_and_waits_for_the_turn(self) -> None:
+        self.core.answer = {"title": "Dark mode", "parked": "when this turn ends"}
+        args = {"title": "Dark mode", "brief": "Goal: a dark theme"}
+        text, error = await self.call("park_idea", args)
+        self.assertFalse(error)
+        self.assertEqual(self.core.calls, [("park_idea", args)])
+        self.assertIn("when this turn ends", text)
+        # Missing or empty values never reach strata-core.
+        for missing in ("title", "brief"):
+            _, error = await self.call("park_idea", {**args, missing: " "})
+            self.assertTrue(error, missing)
+        self.assertEqual(len(self.core.calls), 1)
+        # A refusal is a tool error.
+        self.core.error = RpcError(INVALID_PARAMS, "claude-code:s1's intake ended")
+        text, error = await self.call("park_idea", args)
+        self.assertTrue(error)
+        self.assertIn("intake ended", text)
 
     async def test_a_refusal_is_a_tool_error_the_agent_can_fix(self) -> None:
         self.core.error = RpcError(INVALID_PARAMS, 'the branch "drawer" is taken in this repository')

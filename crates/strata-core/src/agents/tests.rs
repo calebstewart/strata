@@ -5385,3 +5385,461 @@ async fn the_agent_host_cannot_press_start() {
         err.message
     );
 }
+
+// ---- Parked ideas (#147) ----
+
+/// Prompts intake agent `id` and finishes its turn at `now`.
+async fn talk(service: &Arc<AgentService>, id: &str, text: &str, now: i64) {
+    service.prompt(id, text.into()).await.unwrap();
+    for message in sdk_turn() {
+        service
+            .host_message(&intake_session(id), &message, now)
+            .unwrap();
+    }
+}
+
+fn ideas_part(f: &Fixture) -> Vec<Value> {
+    intake_part(f)[0]["ideas"].as_array().cloned().unwrap()
+}
+
+/// Waits for a park to ask `project`'s orchestrator, then ends its turn,
+/// with `park_idea`'s values if given.
+async fn answer_park(
+    service: &Arc<AgentService>,
+    registry: &Registry,
+    project: i64,
+    park: Option<Value>,
+) {
+    for _ in 0..500 {
+        if service.lock().park_waiters.contains_key(&project) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let id = service.lock().intakes[&project].agent.clone();
+    let session = intake_session(&id);
+    if let Some(args) = park {
+        tool(registry, &session, "park_idea", args).await.unwrap();
+    }
+    for message in sdk_turn() {
+        service.host_message(&session, &message, now_ms()).unwrap();
+    }
+    service.after_intake_turn(&session);
+}
+
+#[tokio::test]
+async fn parking_keeps_the_conversation_as_an_idea_and_resets_the_tab() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    project(&f, &service, &[(1, "strata")]);
+    let (host, _, _) = attach(&service, vec![]);
+
+    // A blank conversation has nothing to park.
+    let opened = service.open_intake(1).await.unwrap();
+    let err = registry
+        .call("project.idea.park", json!({"project": 1}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+
+    talk(
+        &service,
+        &opened.agent,
+        "a dark mode\nfor the bar",
+        now_ms(),
+    )
+    .await;
+    host.calls();
+    let parked = registry
+        .call(
+            "project.idea.park",
+            json!({"project": 1, "title": "Dark\u{202E} mode", "brief": "Goal: dark"}),
+        )
+        .await
+        .unwrap();
+    // Given both, nothing is asked: the session is stopped and forgotten.
+    assert_eq!(host.methods(), ["agent.host.stop"]);
+    let idea = &parked["idea"];
+    assert_eq!(idea["title"], "Dark mode");
+    assert_eq!(idea["brief"], "Goal: dark");
+    assert_eq!(idea["status"], "parked");
+    assert_eq!(idea["session"], intake_session(&opened.agent).as_str());
+    assert_eq!(idea["endedAt"], Value::Null);
+    let next = &parked["intake"];
+    assert_ne!(next["agent"], opened.agent.as_str());
+    assert_eq!(next["startedAt"], Value::Null);
+    assert_eq!(next["idea"], Value::Null);
+    assert_eq!(intake_part(&f), vec![next.clone()]);
+
+    // The part and the new conversation's snapshot list it.
+    let ideas = ideas_part(&f);
+    assert_eq!(ideas.len(), 1);
+    assert_eq!(ideas[0]["id"], idea["id"]);
+    assert_eq!(ideas[0]["title"], "Dark mode");
+    assert_eq!(ideas[0]["brief"], "Goal: dark");
+    assert_eq!(intake_part(&f)[0]["ideasTotal"], 1);
+    let snapshot = &next["snapshot"];
+    assert_eq!(snapshot["ideasTotal"], 1);
+    assert_eq!(snapshot["ideas"][0]["title"], "Dark mode");
+    let rendered = service.refresh_snapshot(1).await.unwrap().render();
+    assert!(
+        rendered.contains("Parked ideas (1), most recently touched first:\n1. \"Dark mode\""),
+        "{rendered}"
+    );
+
+    let list = registry
+        .call("project.idea.list", json!({"project": 1}))
+        .await
+        .unwrap();
+    assert_eq!(list, json!([idea.clone()]));
+}
+
+#[tokio::test]
+async fn without_a_title_the_orchestrator_is_asked_then_the_first_prompt() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    project(&f, &service, &[(1, "strata")]);
+    let (host, generation, _) = attach(&service, vec![]);
+
+    // The orchestrator answers with `park_idea`.
+    let opened = service.open_intake(1).await.unwrap();
+    talk(&service, &opened.agent, "group the drawer", now_ms()).await;
+    host.calls();
+    let s = service.clone();
+    let parking = tokio::spawn(async move { s.park(1, None, None, idea::PARK_PROMPT).await });
+    answer_park(
+        &service,
+        &registry,
+        1,
+        Some(json!({"title": "Drawer groups", "brief": "Goal: group it"})),
+    )
+    .await;
+    let parked = parking.await.unwrap().unwrap();
+    assert_eq!(parked.idea.title, "Drawer groups");
+    assert_eq!(parked.idea.brief, "Goal: group it");
+    let calls = host.calls();
+    assert_eq!(calls[0].0, "agent.host.prompt");
+    assert_eq!(calls[0].1["prompt"], idea::PARK_PROMPT);
+    assert_eq!(calls.last().unwrap().0, "agent.host.stop");
+
+    // A turn that ends without it: the first prompt names the idea.
+    let second = parked.intake.agent.clone();
+    talk(&service, &second, "  a quick\nsearch box  ", now_ms()).await;
+    talk(&service, &second, "and more", now_ms()).await;
+    let s = service.clone();
+    let parking = tokio::spawn(async move {
+        s.park(1, Some("Search".into()), None, idea::PARK_PROMPT)
+            .await
+    });
+    answer_park(&service, &registry, 1, None).await;
+    let parked = parking.await.unwrap().unwrap();
+    assert_eq!(parked.idea.title, "Search");
+    assert_eq!(parked.idea.brief, "a quick\nsearch box");
+
+    // Without a host nothing is asked.
+    let third = parked.intake.agent.clone();
+    talk(&service, &third, "colours", now_ms()).await;
+    service.host_detach(generation, now_ms());
+    let parked = service
+        .park(1, None, None, idea::PARK_PROMPT)
+        .await
+        .unwrap();
+    assert_eq!(parked.idea.title, "colours");
+    assert_eq!(ideas_part(&f).len(), 3);
+}
+
+#[tokio::test]
+async fn the_orchestrator_parks_its_own_conversation_when_its_turn_ends() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    project(&f, &service, &[(1, "strata")]);
+    let (_host, _, _) = attach(&service, vec![]);
+    let opened = service.open_intake(1).await.unwrap();
+    service
+        .prompt(&opened.agent, "park this for later".into())
+        .await
+        .unwrap();
+    let session = intake_session(&opened.agent);
+
+    // Bad values are refused; a good one waits for the turn's end.
+    let err = tool(
+        &registry,
+        &session,
+        "park_idea",
+        json!({"title": " ", "brief": "b"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    let reply = tool(
+        &registry,
+        &session,
+        "park_idea",
+        json!({"title": "Later", "brief": "Goal: later"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply["title"], "Later");
+    assert_eq!(intake_part(&f)[0]["agent"], opened.agent.as_str());
+
+    for message in sdk_turn() {
+        service.host_message(&session, &message, now_ms()).unwrap();
+    }
+    service.after_intake_turn(&session);
+    for _ in 0..500 {
+        let part = intake_part(&f);
+        if part
+            .first()
+            .is_some_and(|p| p["agent"] != opened.agent.as_str())
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let part = intake_part(&f);
+    assert_ne!(part[0]["agent"], opened.agent.as_str());
+    assert_eq!(part[0]["ideas"][0]["title"], "Later");
+}
+
+#[tokio::test]
+async fn resuming_continues_the_conversation_with_a_fresh_snapshot() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (host, _, _) = attach(&service, vec![]);
+    let opened = service.open_intake(1).await.unwrap();
+    talk(&service, &opened.agent, "dark mode", now_ms()).await;
+    let first = service
+        .park(
+            1,
+            Some("Dark mode".into()),
+            Some("Goal: dark".into()),
+            idea::PARK_PROMPT,
+        )
+        .await
+        .unwrap();
+    // Something changed since.
+    service
+        .spawn(dirs[0].clone(), Some("Group the drawer".into()), None)
+        .await
+        .unwrap();
+
+    // A conversation in progress is parked first, never dropped.
+    let current = first.intake.agent.clone();
+    talk(&service, &current, "search box", now_ms()).await;
+    host.calls();
+    // Its orchestrator is asked for a title and brief, and gives none: its
+    // first prompt names it.
+    let s = service.clone();
+    let idea_id = first.idea.id;
+    let resuming = tokio::spawn(async move { s.resume_idea(idea_id).await });
+    answer_park(&service, &registry, 1, None).await;
+    let resumed = serde_json::to_value(resuming.await.unwrap().unwrap()).unwrap();
+    let other = &resumed["parked"];
+    assert_eq!(other["title"], "search box");
+    assert_eq!(other["status"], "parked");
+    let intake = &resumed["intake"];
+    assert_eq!(intake["agent"], opened.agent.as_str());
+    assert_eq!(intake["idea"], first.idea.id);
+    assert!(intake["startedAt"].is_i64());
+    assert_eq!(intake_part(&f), vec![intake.clone()]);
+    // Its own idea is not listed as parked; the other one is.
+    let ideas = ideas_part(&f);
+    assert_eq!(ideas.len(), 1);
+    assert_eq!(ideas[0]["id"], other["id"]);
+    assert_eq!(intake["snapshot"]["ideasTotal"], 1);
+    assert_eq!(agent_entry(&f, &opened.agent)["title"], "Dark mode");
+    // Resuming it again is the same conversation.
+    let again = service.resume_idea(first.idea.id).await.unwrap();
+    assert_eq!(again.intake.agent, opened.agent);
+    assert!(again.parked.is_none());
+
+    // The next prompt resumes the session from its transcript, with the
+    // snapshot as it is now after its text; the one after has none.
+    host.calls();
+    service
+        .prompt(&opened.agent, "where were we?".into())
+        .await
+        .unwrap();
+    let calls = host.calls();
+    let spawn = calls
+        .iter()
+        .find(|(m, _)| m == "agent.host.spawn")
+        .map(|(_, p)| p.clone())
+        .unwrap();
+    assert_eq!(spawn["session"], intake_session(&opened.agent).as_str());
+    assert_eq!(spawn["resume"], true);
+    let prompt = spawn["prompt"].as_str().unwrap();
+    assert!(prompt.starts_with("where were we?\n\n[strata]"), "{prompt}");
+    assert!(prompt.contains("<strata-snapshot"), "{prompt}");
+    assert!(prompt.contains("brief: \"Group the drawer\""), "{prompt}");
+    assert!(spawn["intake"]["snapshot"]
+        .as_str()
+        .unwrap()
+        .contains("Group the drawer"));
+    for message in sdk_turn() {
+        service
+            .host_message(&intake_session(&opened.agent), &message, now_ms())
+            .unwrap();
+    }
+    service.prompt(&opened.agent, "go on".into()).await.unwrap();
+    let calls = host.calls();
+    assert_eq!(calls[0].1["prompt"], "go on");
+
+    // Parked again, it is the same idea.
+    let parked = service
+        .park(
+            1,
+            Some("Dark mode v2".into()),
+            Some("Goal: darker".into()),
+            idea::PARK_PROMPT,
+        )
+        .await;
+    // (Both given: nothing is asked.)
+    let parked = parked.unwrap();
+    assert_eq!(parked.idea.id, first.idea.id);
+    assert_eq!(parked.idea.title, "Dark mode v2");
+    assert_eq!(ideas_part(&f).len(), 2);
+
+    // Unknown ideas are not found.
+    let err = registry
+        .call("project.idea.resume", json!({"id": 999}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn starting_or_closing_a_resumed_idea_ends_it_and_dropped_ideas_stay() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    project(&f, &service, &[(1, "strata")]);
+    let (_host, _, _) = attach(&service, vec![]);
+    let mut ids = Vec::new();
+    for name in ["one", "two", "three"] {
+        let agent = service.open_intake(1).await.unwrap().agent;
+        talk(&service, &agent, name, now_ms()).await;
+        let parked = service
+            .park(
+                1,
+                Some(name.into()),
+                Some(format!("Goal: {name}")),
+                idea::PARK_PROMPT,
+            )
+            .await
+            .unwrap();
+        ids.push(parked.idea.id);
+    }
+    assert_eq!(ideas_part(&f).len(), 3);
+
+    // Started from: the idea is started.
+    let resumed = service.resume_idea(ids[0]).await.unwrap();
+    let session = intake_session(&resumed.intake.agent);
+    tool(
+        &registry,
+        &session,
+        "propose_session",
+        json!({"title": "One", "branch": "one", "brief": "Goal: one"}),
+    )
+    .await
+    .unwrap();
+    registry
+        .call(
+            "project.intake.start",
+            json!({"project": 1, "title": "One", "branch": "one", "brief": "Goal: one"}),
+        )
+        .await
+        .unwrap();
+    let one = idea::get(&service.store.conn(), ids[0]).unwrap().unwrap();
+    assert_eq!(one.status, idea::Status::Started);
+    assert!(one.ended_at.is_some());
+    let err = service.resume_idea(ids[0]).await.unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+
+    // Closed: dropped.
+    service.resume_idea(ids[1]).await.unwrap();
+    let err = registry
+        .call("project.idea.drop", json!({"id": ids[1]}))
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("close it instead"), "{}", err.message);
+    service.close_intake(1).await.unwrap();
+    let two = idea::get(&service.store.conn(), ids[1]).unwrap().unwrap();
+    assert_eq!(two.status, idea::Status::Dropped);
+
+    // Dropped: still stored, and listed with its status.
+    let dropped = registry
+        .call("project.idea.drop", json!({"id": ids[2]}))
+        .await
+        .unwrap();
+    assert_eq!(dropped["status"], "dropped");
+    assert!(dropped["endedAt"].is_i64());
+    assert_eq!(ideas_part(&f), Vec::<Value>::new());
+    let list = service.list_ideas(1).unwrap();
+    assert_eq!(list.len(), 3);
+    assert!(list.iter().all(|i| i.status != idea::Status::Parked));
+    // A dropped idea can still be resumed.
+    let back = service.resume_idea(ids[2]).await.unwrap();
+    assert_eq!(back.intake.idea, Some(ids[2]));
+
+    // Survives a restart.
+    drop(service);
+    let service = f.service();
+    assert_eq!(service.list_ideas(1).unwrap().len(), 3);
+    assert_eq!(service.lock().intakes[&1].idea, Some(ids[2]));
+}
+
+#[tokio::test]
+async fn an_idle_conversation_is_parked_after_four_hours() {
+    let f = Fixture::new();
+    let service = f.service();
+    project(&f, &service, &[(1, "strata")]);
+    let (_host, generation, _) = attach(&service, vec![]);
+    let opened = service.open_intake(1).await.unwrap();
+    let t0 = now_ms();
+    talk(&service, &opened.agent, "an idle idea", t0).await;
+    // `talk`'s prompt counts as activity at the real time; the turn's end
+    // at t0 is later than nothing, so take the larger.
+    let last = intake_part(&f)[0]["lastActivity"].as_i64().unwrap();
+
+    // Not before.
+    service.auto_park(last + idea::IDLE_PARK_MS - 1).await;
+    assert_eq!(intake_part(&f)[0]["agent"], opened.agent.as_str());
+
+    // Not with a permission request waiting on the user.
+    service
+        .host_request(&intake_session(&opened.agent), &bash("toolu_1", "ls"), last)
+        .unwrap();
+    service.auto_park(last + idea::IDLE_PARK_MS + 1).await;
+    assert_eq!(intake_part(&f)[0]["agent"], opened.agent.as_str());
+    assert_eq!(service.list_ideas(1).unwrap(), vec![]);
+    service.deny_all(&opened.agent, "test").await;
+    let id = opened.agent.clone();
+    {
+        let mut inner = service.lock();
+        let agent = inner.agents.get_mut(&id).unwrap();
+        agent.state = AgentState::Done;
+    }
+
+    // After four hours, parked (without a host to ask, from its first
+    // prompt), and the tab reset.
+    service.host_detach(generation, now_ms());
+    service.auto_park(last + idea::IDLE_PARK_MS).await;
+    let part = intake_part(&f);
+    assert_ne!(part[0]["agent"], opened.agent.as_str());
+    assert_eq!(part[0]["ideas"][0]["title"], "an idle idea");
+
+    // A blank conversation is never parked.
+    service.auto_park(now_ms() + 10 * idea::IDLE_PARK_MS).await;
+    assert_eq!(service.list_ideas(1).unwrap().len(), 1);
+}

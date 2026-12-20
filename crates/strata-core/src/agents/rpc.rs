@@ -372,6 +372,8 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
             .map_err(|e| RpcError::internal(format!("agent.host.message failed: {e}")))??;
             if let Some((session, message)) = result {
                 s.after_host_message(&session, &message);
+                // And may park its intake conversation (`idea`).
+                s.after_intake_turn(&session);
             }
             Ok(reply)
         }
@@ -431,6 +433,7 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     });
     super::design::register(registry, service.clone());
     super::intake::register(registry, service.clone());
+    super::idea::register(registry, service.clone());
     super::messages::register(registry, service.clone());
     super::commands::register(registry, service.clone());
 

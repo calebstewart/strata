@@ -31,7 +31,8 @@ Design = Callable[[str, str | None], Awaitable[Any]]
 
 # An intake session's tools reach strata-core (project intake):
 # `intake_tool(action, args)`, `action` one of `refresh_snapshot`,
-# `get_brief`, `get_diff_stat` or `propose_session` with its arguments.
+# `get_brief`, `get_diff_stat`, `propose_session` or `park_idea` with its
+# arguments.
 # Returns strata-core's answer; raises `core.RpcError` when it refuses.
 IntakeTool = Callable[[str, dict[str, Any]], Awaitable[Any]]
 
