@@ -4953,3 +4953,435 @@ async fn the_snapshot_is_capped_and_its_values_cleaned() {
     // About 1.5k tokens at most, at four bytes a token or so.
     assert!(text.len() < 6 * 1024, "{} bytes:\n{text}", text.len());
 }
+
+// ---- The orchestrator's tools and Start (#146) ----
+
+fn intake_session(id: &str) -> String {
+    id.strip_prefix("claude-code:").unwrap().to_owned()
+}
+
+async fn tool(
+    registry: &Registry,
+    session: &str,
+    action: &str,
+    args: Value,
+) -> Result<Value, RpcError> {
+    let mut params = args;
+    params["session"] = json!(session);
+    params["action"] = json!(action);
+    registry.call("agent.host.intake", params).await
+}
+
+#[tokio::test]
+async fn a_proposal_fills_the_card_and_never_spawns() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let dirs = project(&f, &service, &[(1, "strata"), (2, "other")]);
+    let (host, _, _) = attach(&service, vec![]);
+    let running = service
+        .spawn_with(
+            dirs[0].clone(),
+            Some("Group the drawer\nby project, newest first".into()),
+            Some("drawer".into()),
+            None,
+            model::Start::default(),
+        )
+        .await
+        .unwrap();
+    let elsewhere = spawn_in(&service, &dirs[1]).await;
+    run_git(Path::new(&dirs[0]), &["branch", "old-work"]);
+    host.calls();
+    let opened = service.open_intake(1).await.unwrap();
+    let session = intake_session(&opened.agent);
+
+    let card = tool(
+        &registry,
+        &session,
+        "propose_session",
+        json!({
+            "title": "Lock:\u{202E} footer\nshows the date",
+            "branch": " lock-footer ",
+            "brief": "Goal: show the date\u{200B}.\n\nFirst: read Lock.qml\u{1b}[31m",
+        }),
+    )
+    .await
+    .unwrap();
+    // Cleaned as titles, names and briefs are.
+    assert_eq!(card["title"], "Lock: footer shows the date");
+    assert_eq!(card["branch"], "lock-footer");
+    assert_eq!(
+        card["brief"],
+        "Goal: show the date.\n\nFirst: read Lock.qml"
+    );
+    assert_eq!(card["model"], Value::Null);
+    assert_eq!(intake_part(&f)[0]["proposal"], card);
+    // Nothing was started, and the host was asked nothing.
+    assert!(host.calls().is_empty());
+    assert_eq!(service.worktrees().len(), 2);
+    assert_eq!(service.list().len(), 3);
+
+    // A second proposal replaces the card.
+    let second = tool(
+        &registry,
+        &session,
+        "propose_session",
+        json!({"title": "Lock footer", "branch": "lock-date", "brief": "Goal: y", "model": "opus"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second["model"], "opus");
+    assert_eq!(intake_part(&f)[0]["proposal"], second);
+
+    // What cannot be a session is refused, and the card stays: an unusable
+    // name, an empty title or brief, a branch taken by a session or by git.
+    for bad in [
+        json!({"title": "T", "branch": "../x", "brief": "b"}),
+        json!({"title": " \u{200B}", "branch": "x", "brief": "b"}),
+        json!({"title": "T", "branch": "x", "brief": "\n "}),
+        json!({"title": "T", "branch": "x"}),
+        json!({"title": "T", "branch": "x", "brief": "b", "model": "no way"}),
+        json!({"title": "T", "branch": "drawer", "brief": "b"}),
+        json!({"title": "T", "branch": "old-work", "brief": "b"}),
+    ] {
+        let err = tool(&registry, &session, "propose_session", bad.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS, "{bad}");
+    }
+    let err = tool(
+        &registry,
+        &session,
+        "propose_session",
+        json!({"title": "T", "branch": "drawer", "brief": "b"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.message.contains("\"drawer\" is taken"),
+        "{}",
+        err.message
+    );
+    assert_eq!(intake_part(&f)[0]["proposal"], second);
+
+    // The card survives a restart of strata-core.
+    drop(service);
+    let service = f.service();
+    project_list(&f, &service, &[(1, "strata"), (2, "other")]);
+    assert_eq!(intake_part(&f)[0]["proposal"], second);
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+
+    // The read-only tools: the snapshot now, one session's brief and diff
+    // stat, by branch or agent id, and only this project's.
+    let now = tool(&registry, &session, "refresh_snapshot", json!({}))
+        .await
+        .unwrap();
+    let text = now["snapshot"].as_str().unwrap();
+    assert!(
+        text.starts_with("<strata-snapshot project=\"strata\">"),
+        "{text}"
+    );
+    assert!(text.contains("branch \"drawer\""), "{text}");
+    let brief = tool(&registry, &session, "get_brief", json!({"agent": "drawer"}))
+        .await
+        .unwrap();
+    assert_eq!(brief["agent"], running.agent.as_str());
+    assert_eq!(brief["brief"], "Group the drawer\nby project, newest first");
+    let by_id = tool(
+        &registry,
+        &session,
+        "get_brief",
+        json!({"agent": running.agent}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(by_id, brief);
+    let stat = tool(
+        &registry,
+        &session,
+        "get_diff_stat",
+        json!({"agent": "drawer"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stat["files"], 0);
+    assert_eq!(stat["branch"], "drawer");
+    for action in ["get_brief", "get_diff_stat"] {
+        let err = tool(
+            &registry,
+            &session,
+            action,
+            json!({"agent": elsewhere.agent}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, codes::NOT_FOUND, "{action}");
+        let err = tool(&registry, &session, action, json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS, "{action}");
+    }
+    let err = tool(&registry, &session, "start", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+}
+
+/// The project list again, after a restart (the projects are in the
+/// database already).
+fn project_list(f: &Fixture, service: &AgentService, projects: &[(i64, &str)]) {
+    let list: Vec<Value> = projects
+        .iter()
+        .map(|(id, name)| {
+            let path = f.db.path().canonicalize().unwrap().join(name);
+            json!({
+                "id": id, "name": name, "path": path, "workspace": name, "open": true,
+                "active": false, "windows": 0, "terminals": 0, "lastOpenedAt": null
+            })
+        })
+        .collect();
+    service.set_projects(Some(&Value::Array(list)));
+}
+
+#[tokio::test]
+async fn only_an_intake_conversation_has_the_intake_tools() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (_host, _, _) = attach(&service, vec![]);
+    let spawned = spawn_in(&service, &dirs[0]).await;
+    let card = json!({"title": "T", "branch": "x", "brief": "b"});
+
+    // A session that is not an intake conversation is refused, whatever it
+    // asks; one strata-core does not know is not found.
+    for action in ["propose_session", "refresh_snapshot", "get_brief"] {
+        let err = tool(&registry, &spawned.session, action, card.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS, "{action}");
+    }
+    let err = tool(&registry, "nobody", "propose_session", card.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+
+    // An ended conversation's session is no longer one.
+    let first = service.open_intake(1).await.unwrap();
+    service.close_intake(1).await.unwrap();
+    let err = tool(
+        &registry,
+        &intake_session(&first.agent),
+        "propose_session",
+        card,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+    assert!(intake_part(&f)[0]["proposal"].is_null());
+}
+
+#[tokio::test]
+async fn start_spawns_the_card_as_edited_and_resets_the_intake() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (host, _, _) = attach(&service, vec![]);
+    let opened = service.open_intake(1).await.unwrap();
+    service
+        .prompt(&opened.agent, "the lock screen should show the date".into())
+        .await
+        .unwrap();
+    let session = intake_session(&opened.agent);
+    tool(
+        &registry,
+        &session,
+        "propose_session",
+        json!({"title": "Lock: date", "branch": "lock-date", "brief": "Goal: the date"}),
+    )
+    .await
+    .unwrap();
+    host.calls();
+
+    // The values the user edited, not the proposal's.
+    let started = registry
+        .call(
+            "project.intake.start",
+            json!({"project": 1, "title": "Lock: show the date", "branch": "lock-footer-date",
+                   "brief": "Goal: the date in the footer\n\nFirst: Lock.qml", "model": "opus"}),
+        )
+        .await
+        .unwrap();
+    let id = started["agent"].as_str().unwrap().to_owned();
+    assert_eq!(started["branch"], "lock-footer-date");
+    let calls = host.calls();
+    let spawn = calls
+        .iter()
+        .find(|(m, p)| m == "agent.host.spawn" && p["intake"].is_null())
+        .map(|(_, p)| p.clone())
+        .unwrap();
+    assert_eq!(spawn["session"], started["session"]);
+    assert_eq!(spawn["cwd"], started["worktree"]);
+    assert!(spawn["cwd"]
+        .as_str()
+        .unwrap()
+        .starts_with(&format!("{}-wt/", dirs[0])));
+    assert_eq!(
+        spawn["prompt"],
+        "Goal: the date in the footer\n\nFirst: Lock.qml"
+    );
+    assert_eq!(spawn["model"], "opus");
+    let entry = agent_entry(&f, &id);
+    assert_eq!(entry["title"], "Lock: show the date");
+    assert_eq!(entry["projectId"], 1);
+
+    // Its brief records the conversation it came from.
+    let brief = service.brief(&id).unwrap();
+    assert_eq!(brief.intake.as_deref(), Some(opened.agent.as_str()));
+    assert_eq!(brief.title.as_deref(), Some("Lock: show the date"));
+    assert_eq!(
+        brief.brief,
+        "Goal: the date in the footer\n\nFirst: Lock.qml"
+    );
+
+    // The conversation ended (its session stopped) and a blank one opened.
+    assert!(calls
+        .iter()
+        .any(|(m, p)| m == "agent.host.stop" && p["session"] == session));
+    let part = intake_part(&f);
+    assert_eq!(part.len(), 1);
+    assert_ne!(part[0]["agent"], opened.agent.as_str());
+    assert!(part[0]["proposal"].is_null());
+    assert_eq!(started["intake"], part[0]);
+    assert!(f
+        .agents()
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|a| a["id"] != opened.agent.as_str()));
+}
+
+#[tokio::test]
+async fn a_failed_start_keeps_the_card_and_the_conversation() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (host, _, _) = attach(&service, vec![]);
+    let opened = service.open_intake(1).await.unwrap();
+    let session = intake_session(&opened.agent);
+    let card = tool(
+        &registry,
+        &session,
+        "propose_session",
+        json!({"title": "Drawer", "branch": "drawer", "brief": "Goal: x"}),
+    )
+    .await
+    .unwrap();
+    let start = json!({"project": 1, "title": "Drawer", "branch": "drawer", "brief": "Goal: x"});
+
+    // The branch was taken since it was proposed: a clear error, not a
+    // session on `drawer-2`.
+    run_git(Path::new(&dirs[0]), &["branch", "drawer"]);
+    let err = registry
+        .call("project.intake.start", start.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    assert!(err.message.contains("drawer is taken"), "{}", err.message);
+    assert_eq!(
+        run_git(Path::new(&dirs[0]), &["branch", "--list", "drawer-*"]),
+        ""
+    );
+    run_git(Path::new(&dirs[0]), &["branch", "-D", "drawer"]);
+
+    // No host, or a host that cannot start it.
+    *host.fail.lock().unwrap() = Some(RpcError::internal("claude: not found"));
+    let err = registry
+        .call("project.intake.start", start.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(err.message, "claude: not found");
+
+    // Either way nothing was made, and the card and conversation stay.
+    assert!(service.worktrees().is_empty());
+    let part = intake_part(&f);
+    assert_eq!(part[0]["agent"], opened.agent.as_str());
+    assert_eq!(part[0]["proposal"], card);
+    assert_eq!(service.list().len(), 1);
+
+    // Bad values are refused before anything is tried; so is a project
+    // without a conversation.
+    *host.fail.lock().unwrap() = None;
+    host.calls();
+    for bad in [
+        json!({"project": 1, "title": "", "branch": "x", "brief": "b"}),
+        json!({"project": 1, "title": "T", "branch": "a b", "brief": "b"}),
+        json!({"project": 1, "title": "T", "branch": "x", "brief": " "}),
+    ] {
+        let err = registry
+            .call("project.intake.start", bad.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS, "{bad}");
+    }
+    let err = registry
+        .call(
+            "project.intake.start",
+            json!({"project": 9, "title": "T", "branch": "x", "brief": "b"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+    assert!(host.calls().is_empty());
+}
+
+#[tokio::test]
+async fn the_agent_host_cannot_press_start() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    project(&f, &service, &[(1, "strata")]);
+    let peer = Arc::new(crate::rpc::Peer::detached());
+    service
+        .host_attach(
+            Arc::new(host::PeerHost(peer.clone())),
+            vec![],
+            None,
+            now_ms(),
+        )
+        .unwrap();
+    service.open_intake(1).await.unwrap();
+    let start = json!({"project": 1, "title": "T", "branch": "x", "brief": "b"});
+
+    let err = registry
+        .call_from("project.intake.start", start.clone(), peer)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    assert!(err.message.contains("agent host"), "{}", err.message);
+    assert!(service.worktrees().is_empty());
+
+    // Any other connection is the user's (here the host is gone, so the
+    // spawn itself fails).
+    let err = registry
+        .call_from(
+            "project.intake.start",
+            start,
+            Arc::new(crate::rpc::Peer::detached()),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        !err.message.contains("agent host cannot"),
+        "{}",
+        err.message
+    );
+}

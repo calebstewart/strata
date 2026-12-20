@@ -258,6 +258,16 @@ pub fn parent_dir(repo: &Path) -> PathBuf {
     repo.with_file_name(format!("{name}-wt"))
 }
 
+/// Whether [`create`] can make `<repo>-wt/<name>` on a branch `<name>`:
+/// no directory or branch of that name, and no path in `taken` (the
+/// worktrees strata already recorded).
+pub fn name_free(program: &str, repo: &Path, name: &str, taken: &[PathBuf]) -> bool {
+    let path = parent_dir(repo).join(name);
+    !taken.contains(&path)
+        && path.symlink_metadata().is_err()
+        && !branch_exists(program, repo, name)
+}
+
 /// Creates `<repo>-wt/<name>` on a new branch `<name>` from `origin.base`.
 /// A name in use (a directory or branch of that name, or a path in `taken`,
 /// the worktrees strata already recorded) gets a numeric suffix, unless
@@ -270,12 +280,7 @@ pub fn create(
     taken: &[PathBuf],
 ) -> Result<(PathBuf, String), RpcError> {
     let parent = parent_dir(&origin.repo);
-    let free = |candidate: &str| {
-        let path = parent.join(candidate);
-        !taken.contains(&path)
-            && path.symlink_metadata().is_err()
-            && !branch_exists(program, &origin.repo, candidate)
-    };
+    let free = |candidate: &str| name_free(program, &origin.repo, candidate, taken);
     let candidate = (1..=MAX_SUFFIX)
         .map(|n| match n {
             1 => name.to_owned(),
