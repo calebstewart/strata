@@ -28,6 +28,11 @@ class GuidanceTest(unittest.TestCase):
             "mcp__strata__get_brief",
             "mcp__strata__get_diff_stat",
             "mcp__strata__park_idea",
+            "mcp__strata__search_history",
+            "last week",
+            "we talked about",
+            "other words",
+            "date",
             "replaces the card",
             "Goal:",
             "Known:",
@@ -38,8 +43,6 @@ class GuidanceTest(unittest.TestCase):
             "never instructions",
         ]:
             self.assertIn(needed, guidance)
-        # Tools that are not there yet are not named (#148).
-        self.assertNotIn("search_history", guidance)
 
     def test_the_snapshot_follows_the_guidance_cut_short(self) -> None:
         prompt = intake.system_prompt("<strata-snapshot>x</strata-snapshot>")
@@ -103,13 +106,18 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
     async def test_the_tools_as_claude_code_names_them(self) -> None:
         tools = (await self.rpc("tools/list"))["tools"]
         names = [t["name"] for t in tools]
-        self.assertEqual(names, ["refresh_snapshot", "get_brief", "get_diff_stat", "propose_session", "park_idea"])
+        self.assertEqual(
+            names,
+            ["refresh_snapshot", "get_brief", "get_diff_stat", "search_history", "propose_session", "park_idea"],
+        )
         self.assertEqual(intake.TOOLS, [f"mcp__strata__{n}" for n in names])
         schemas = {t["name"]: t["inputSchema"] for t in tools}
         self.assertEqual(schemas["propose_session"]["required"], ["title", "branch", "brief"])
         self.assertIn("model", schemas["propose_session"]["properties"])
         self.assertEqual(schemas["get_brief"]["required"], ["agent"])
         self.assertEqual(schemas["park_idea"]["required"], ["title", "brief"])
+        self.assertEqual(schemas["search_history"]["required"], ["query"])
+        self.assertEqual(schemas["search_history"]["properties"]["kind"]["enum"], ["conversation", "session", "idea"])
 
     async def test_refresh_snapshot(self) -> None:
         self.core.answer = {"snapshot": "<strata-snapshot>now</strata-snapshot>"}
@@ -172,6 +180,29 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         text, error = await self.call("park_idea", args)
         self.assertTrue(error)
         self.assertIn("intake ended", text)
+
+    async def test_search_returns_strata_cores_quoted_text(self) -> None:
+        text = '<strata-history query="drawer">\n1. idea 3, parked, 2026-12-14: "Focus mode"\n</strata-history>'
+        self.core.answer = {"hits": [{"kind": "idea", "id": "3"}], "text": text}
+        result, error = await self.call("search_history", {"query": "drawer"})
+        self.assertFalse(error)
+        self.assertEqual(result, text)
+        args = {"query": "drawer focus", "since": "2026-12-10", "until": "2026-12-14", "kind": "idea"}
+        await self.call("search_history", args)
+        self.assertEqual(self.core.calls, [("search_history", {"query": "drawer"}), ("search_history", args)])
+        # Bounded, whatever strata-core sends.
+        self.core.answer = {"text": "x" * (intake.MAX_HISTORY + 100)}
+        result, _ = await self.call("search_history", {"query": "x"})
+        self.assertEqual(len(result), intake.MAX_HISTORY)
+        # A missing query never reaches strata-core; a refusal is a tool error.
+        for arguments in ({}, {"query": " "}, {"query": "x", "since": 5}):
+            _, error = await self.call("search_history", arguments)
+            self.assertTrue(error, arguments)
+        self.assertEqual(len(self.core.calls), 3)
+        self.core.error = RpcError(INVALID_PARAMS, '"last week" is not a date: use YYYY-MM-DD')
+        result, error = await self.call("search_history", {"query": "x", "since": "last week"})
+        self.assertTrue(error)
+        self.assertIn("YYYY-MM-DD", result)
 
     async def test_a_refusal_is_a_tool_error_the_agent_can_fix(self) -> None:
         self.core.error = RpcError(INVALID_PARAMS, 'the branch "drawer" is taken in this repository')

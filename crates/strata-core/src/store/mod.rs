@@ -127,6 +127,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "project_ideas",
         sql: include_str!("migrations/0021_project_ideas.sql"),
     },
+    Migration {
+        version: 22,
+        name: "intake_archive",
+        sql: include_str!("migrations/0022_intake_archive.sql"),
+    },
 ];
 
 /// A shared handle to the database. The daemon's queries are few and tiny,
@@ -203,6 +208,19 @@ fn migrate(conn: &mut Connection, migrations: &[Migration]) -> rusqlite::Result<
             migration.version,
             migration.name
         );
+        if migration.sql.contains("USING fts5") && !has_fts5(conn) {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
+                Some(format!(
+                    "migration {} ({}) needs SQLite's full-text search (FTS5), and the SQLite \
+                     strata-core is linked against ({}) was built without it: link one with \
+                     FTS5 (nixpkgs' has it), or build rusqlite with its `bundled` feature",
+                    migration.version,
+                    migration.name,
+                    rusqlite::version()
+                )),
+            ));
+        }
         let tx = conn.transaction()?;
         tx.execute_batch(migration.sql)?;
         tx.execute(
@@ -214,9 +232,38 @@ fn migrate(conn: &mut Connection, migrations: &[Migration]) -> rusqlite::Result<
     Ok(())
 }
 
+/// Whether the linked SQLite has FTS5: strata-core uses the system's
+/// (rusqlite without `bundled`), which may have been built without it.
+/// Tried, rather than read from the compile options, as a loaded extension
+/// counts too.
+fn has_fts5(conn: &Connection) -> bool {
+    conn.execute_batch(
+        "CREATE VIRTUAL TABLE temp.fts5_probe USING fts5(x);
+         DROP TABLE temp.fts5_probe;",
+    )
+    .is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_linked_sqlite_has_fts5() {
+        // The intake archive's search needs it (migration 22).
+        let conn = Connection::open_in_memory().unwrap();
+        assert!(has_fts5(&conn), "SQLite {}", rusqlite::version());
+        let store = Store::open_in_memory().unwrap();
+        let hits: i64 = store
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM history_index WHERE history_index MATCH 'drawer'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hits, 0);
+    }
 
     #[test]
     fn migration_versions_are_strictly_increasing() {

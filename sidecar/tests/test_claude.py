@@ -145,6 +145,7 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
                 "mcp__strata__refresh_snapshot",
                 "mcp__strata__get_brief",
                 "mcp__strata__get_diff_stat",
+                "mcp__strata__search_history",
                 "mcp__strata__propose_session",
                 "mcp__strata__park_idea",
             ],

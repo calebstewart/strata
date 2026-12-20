@@ -18,7 +18,8 @@
 //!   stops its session, forgets its agent (the transcript stays on disk)
 //!   and opens a new, blank conversation, so the tab is never empty.
 //!   [`AgentService::reset_intake`] does the same after a Start or a Park
-//!   ([`super::idea`]); the archive is #148's.
+//!   ([`super::idea`]). Whatever the outcome, a conversation that started
+//!   is archived as it ends ([`super::archive`]).
 //! - **The snapshot** ([`Snapshot`]) is what the conversation starts from:
 //!   the project's open sessions, parked ideas, orphaned
 //!   worktrees, and the checkout's branch and last commits. It is built when
@@ -36,10 +37,11 @@
 //!   `agent.host.intake {session, action, ...}`, from the sidecar's `strata`
 //!   MCP server, and only for a session that is a project's current intake
 //!   conversation ([`AgentService::host_intake`]). None creates, starts
-//!   or removes anything: `refresh_snapshot`, `get_brief` and
-//!   `get_diff_stat` read, `propose_session` only publishes a [`Proposal`]
-//!   (the card), cleaned, in the `intake` part (a second proposal replaces
-//!   the first), and `park_idea` (#147) parks the conversation as an idea
+//!   or removes anything: `refresh_snapshot`, `get_brief`,
+//!   `get_diff_stat` and `search_history` (#148, [`super::archive`])
+//!   read, `propose_session` only publishes a [`Proposal`] (the card),
+//!   cleaned, in the `intake` part (a second proposal replaces the
+//!   first), and `park_idea` (#147) parks the conversation as an idea
 //!   when its turn ends ([`super::idea`]).
 //! - **Start** is the user's: `project.intake.start` (the card's Start, or
 //!   `strata intake start`) spawns the session as `agent.spawn` does, with
@@ -71,7 +73,7 @@ use super::machine::{Agent, AgentState};
 use super::model::{check_model, Start};
 use super::title::{self, MAX_TITLE_CHARS};
 use super::worktree::{self, DiffStat};
-use super::{brief, link, now_ms, AgentService, Inner, Transition, MAX_AGENTS};
+use super::{archive, brief, link, now_ms, AgentService, Inner, Transition, MAX_AGENTS};
 use crate::rpc::{Peer, Registry};
 
 /// The model an intake conversation starts on, unless the user picks
@@ -90,8 +92,8 @@ pub const BRIEF_LINE_CHARS: usize = 120;
 /// A commit subject, in characters.
 const SUBJECT_CHARS: usize = 100;
 
-/// How an intake conversation ended. #148 archives the conversation with
-/// it.
+/// How an intake conversation ended; it is archived with it
+/// ([`super::archive`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     /// The user closed it.
@@ -678,15 +680,25 @@ impl AgentService {
     /// project has no conversation, -32602 while a prompt for it is on its
     /// way to the host.
     pub(super) async fn end_intake(&self, project: i64, outcome: Outcome) -> Result<(), RpcError> {
-        let (id, loaded) = {
+        let (id, loaded, ending) = {
             let inner = self.lock();
-            let id = inner
-                .intakes
-                .get(&project)
-                .map(|i| i.agent.clone())
-                .ok_or_else(|| {
-                    RpcError::not_found(format!("project {project} has no intake conversation"))
-                })?;
+            let intake = inner.intakes.get(&project).ok_or_else(|| {
+                RpcError::not_found(format!("project {project} has no intake conversation"))
+            })?;
+            let id = intake.agent.clone();
+            // What archiving it takes, while its agent is known; one that
+            // never started has nothing to archive.
+            let ending = inner
+                .agents
+                .get(&id)
+                .zip(intake.started_at)
+                .map(|(a, started_at)| archive::Ending {
+                    project,
+                    session: a.session.clone(),
+                    transcript: self.messages.locator(&id, &a.session, a.cwd.as_deref()),
+                    started_at,
+                    first_prompt: intake.first_prompt.clone(),
+                });
             // The prompt could start the session again after the stop.
             if inner.prompting.contains_key(&id) {
                 return Err(RpcError::invalid_params(format!(
@@ -694,7 +706,7 @@ impl AgentService {
                 )));
             }
             let loaded = inner.agents.get(&id).is_some_and(|a| a.loaded);
-            (id, loaded)
+            (id, loaded, ending)
         };
         if loaded {
             self.stop(&id).await?;
@@ -720,6 +732,9 @@ impl AgentService {
             self.end_idea(project, idea, idea::Status::Dropped);
         }
         tracing::info!("intake {id} of project {project} ended: {outcome:?}");
+        if let Some(ending) = ending {
+            self.archive_intake(ending, outcome).await;
+        }
         Ok(())
     }
 
@@ -1051,6 +1066,16 @@ impl AgentService {
                 )?;
                 self.propose(project, &id, proposal).await
             }
+            "search_history" => {
+                let search = archive::Search {
+                    query: p.query.clone().unwrap_or_default(),
+                    since: p.since.clone().filter(|d| !d.trim().is_empty()),
+                    until: p.until.clone().filter(|d| !d.trim().is_empty()),
+                    kind: p.kind.clone(),
+                };
+                let (hits, text) = self.search_history(project, search).await?;
+                Ok(json!({"hits": hits, "text": text}))
+            }
             "park_idea" => {
                 let title = p
                     .title
@@ -1292,8 +1317,8 @@ pub struct Started {
 #[serde(deny_unknown_fields)]
 pub struct HostIntakeParams {
     pub session: String,
-    /// `refresh_snapshot`, `get_brief`, `get_diff_stat`, `propose_session`
-    /// or `park_idea`.
+    /// `refresh_snapshot`, `get_brief`, `get_diff_stat`, `search_history`,
+    /// `propose_session` or `park_idea`.
     pub action: String,
     /// `get_brief`, `get_diff_stat`: an agent id or a branch.
     #[serde(default)]
@@ -1307,6 +1332,16 @@ pub struct HostIntakeParams {
     pub brief: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// `search_history`'s: the words, the user's local dates
+    /// (`YYYY-MM-DD`, inclusive) and the kind of record.
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default)]
+    pub since: Option<String>,
+    #[serde(default)]
+    pub until: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
 }
 
 #[derive(Deserialize)]
