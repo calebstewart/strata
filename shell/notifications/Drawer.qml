@@ -511,7 +511,9 @@ PanelWindow {
                     readonly property bool on: project !== null && (root.notes?.focus ?? []).indexOf(String(project)) >= 0
 
                     active: project !== null
-                    label: on ? "Focus on" : "Focus off"
+                    label: "Focus mode"
+                    checked: on
+                    description: project === null ? "Focus mode: no project is focused" : "Focus mode for " + project + ": " + (on ? "on. Click to turn off." : "off. Click to turn on.")
                     onClicked: StrataState.call("notifications.focus", {}, err => {
                         if (err)
                             root.status = err.message;
