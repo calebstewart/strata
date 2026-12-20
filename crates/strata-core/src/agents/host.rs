@@ -216,6 +216,19 @@ impl Drop for Claim<'_> {
     }
 }
 
+/// Ends a spawn's hold on the host's close of its session, however the
+/// spawn returns.
+struct SpawnGuard<'a> {
+    service: &'a AgentService,
+    id: String,
+}
+
+impl Drop for SpawnGuard<'_> {
+    fn drop(&mut self) {
+        self.service.lock().spawning.remove(&self.id);
+    }
+}
+
 fn release(counts: &mut std::collections::HashMap<String, usize>, id: &str) {
     if let Some(n) = counts.get_mut(id) {
         *n -= 1;
@@ -619,6 +632,14 @@ impl AgentService {
     ) -> Result<(), RpcError> {
         let id = hosted_id(session);
         let mut inner = self.lock();
+        // Still being spawned: the spawn fails with this error.
+        if let Some(closed) = inner.spawning.get_mut(&id) {
+            let held = closed.get_or_insert(None);
+            if held.is_none() {
+                *held = error;
+            }
+            return Ok(());
+        }
         let agent = Self::hosted(&mut inner, &id)?;
         agent.loaded = false;
         let busy = agent.state.is_busy();
@@ -701,6 +722,14 @@ impl AgentService {
             };
         }
 
+        // Until the spawn is over, the host's close of the session is held
+        // for it.
+        self.lock().spawning.insert(id.clone(), None);
+        let _spawning = SpawnGuard {
+            service: self,
+            id: id.clone(),
+        };
+
         let creating = self.worktree_lock.lock().await;
         let taken: Vec<PathBuf> = self
             .lock()
@@ -761,11 +790,31 @@ impl AgentService {
         let mut params =
             json!({"session": session, "cwd": tree.path, "prompt": prompt, "resume": false});
         start.add_to(&mut params);
-        match Self::call_host(&conn, "agent.host.spawn", params).await {
-            Ok(_) => {
-                if let Some(agent) = self.lock().agents.get_mut(&id) {
+        let started = Self::call_host(&conn, "agent.host.spawn", params).await;
+        // The session may have ended already (Claude Code exited, or the
+        // sidecar's own error): then nothing started, whatever the call said.
+        // Checked and settled under one lock: a close from here on finds the
+        // agent loaded, not a spawn that has stopped listening.
+        let closed = {
+            let mut inner = self.lock();
+            let closed = inner.spawning.get(&id).cloned().flatten();
+            if started.is_ok() && closed.is_none() {
+                inner.spawning.remove(&id);
+                if let Some(agent) = inner.agents.get_mut(&id) {
                     agent.loaded = true;
                 }
+            }
+            closed
+        };
+        let started = match (started, closed) {
+            (_, Some(Some(error))) => Err(RpcError::internal(format!(
+                "the session ended as it started: {error}"
+            ))),
+            (Ok(_), Some(None)) => Err(RpcError::internal("the session ended as it started")),
+            (started, _) => started,
+        };
+        match started {
+            Ok(_) => {
                 tracing::info!("spawned hosted agent {id} in {}", tree.path);
                 Ok(Spawned {
                     agent: id,

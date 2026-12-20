@@ -208,6 +208,11 @@ struct Inner {
     /// while one is, since the prompt could start the session again after
     /// the hand-off stopped it.
     prompting: HashMap<String, usize>,
+    /// Hosted agents being spawned, until the spawn has finished (cleaned
+    /// up, if it failed): the value is how the host closed the session
+    /// meanwhile, if it did (`Some(error)`). A close that arrives in that
+    /// time is held for the spawn to report, not refused.
+    spawning: HashMap<String, Option<Option<String>>>,
     /// Agents whose branch is being merged or rebased (`review`): prompts
     /// and hand-offs are refused for them meanwhile.
     reviewing: HashSet<String>,
