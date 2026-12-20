@@ -26,9 +26,12 @@ Column {
     // pointerReleased), or null.
     property var host: null
 
-    // The list that is open below the rows: "output", or "" for none. #201
-    // and #202 add "wifi" and "bluetooth".
+    // The list that is open below the rows: "output", "wifi", or "" for
+    // none. #202 adds "bluetooth".
     property string openList: ""
+
+    // Networks are looked for only while their list is open.
+    onOpenListChanged: system.wifiScanning = openList === "wifi"
 
     // Open a tile's list, swapping out any other, or close it if it is the
     // one open. Opening pins the shade; closing leaves it pinned.
@@ -51,6 +54,8 @@ Column {
         switch (openList) {
         case "output":
             return outputList;
+        case "wifi":
+            return wifiList;
         default:
             return { title: "", rows: [] };
         }
@@ -60,6 +65,11 @@ Column {
         switch (name) {
         case "output":
             system.setDefaultSink(row.key);
+            break;
+        case "wifi":
+            // The network in use does nothing: no accidental disconnect.
+            if (!row.current)
+                system.joinWifi(row.key);
             break;
         }
     }
@@ -87,31 +97,65 @@ Column {
             closeList();
     }
 
-    // The network tile, from the most to the least connected state.
+    // The networks, for a Wi-Fi radio that is on (and not turning off).
+    readonly property bool hasWifiList: system.hasNetworkManager && system.hasWifi && system.wifiEnabled && (system.wifiPending ?? "") !== "off"
+    // The one in use first (checked, with its signal), then the saved ones
+    // (a click joins), then the rest (dimmed: they would need a password);
+    // each group by signal.
+    readonly property var wifiList: {
+        const group = n => n.connected ? 0 : n.saved ? 1 : 2;
+        const nets = (system.nearbyNetworks ?? []).slice().sort((a, b) => group(a) - group(b) || b.signal - a.signal || a.name.localeCompare(b.name));
+        return {
+            title: "Wi-Fi · " + (nets.length === 0 ? "no networks" : nets.length === 1 ? "1 network" : nets.length + " networks"),
+            rows: nets.map(n => ({
+                        key: n.name,
+                        glyph: n.connected ? "check" : n.secure ? "lock" : "wifi",
+                        name: n.name,
+                        meta: n.connected ? "connected" : n.connecting ? "connecting…" : n.saved ? "saved" : "not saved",
+                        bars: n.connected ? signalBars(n.signal) : 0,
+                        hoverMeta: !n.connected && n.saved ? "connect" : "",
+                        current: n.connected,
+                        dim: !n.connected && !n.saved,
+                        pending: n.connecting,
+                        error: n.connected || n.connecting ? "" : n.error
+                    }))
+        };
+    }
+
+    onHasWifiListChanged: {
+        if (!hasWifiList && openList === "wifi")
+            closeList();
+    }
+
+    // The network tile, from the most to the least connected state. A
+    // switch of the radio in flight shows until NetworkManager reports it.
     readonly property var network: {
         const s = system;
+        const pending = s.hasWifi ? (s.wifiPending ?? "") : "";
         if (!s.hasNetworkManager)
             return { eyebrow: "Network", glyph: "wifi", iconKind: "disabled", value: "--", valueColor: Theme.text3, detail: "no NetworkManager" };
-        if (s.wifiConnected)
+        if (s.wifiConnected && pending === "")
             return { eyebrow: "Wi-Fi", glyph: "wifi", iconKind: "on", value: s.wifiName, connected: true, bars: signalBars(s.wifiSignal), detail: s.wifiBand };
         if (s.wiredConnected) {
-            const wifiOff = s.hasWifi && !s.wifiEnabled;
-            const extra = wifiOff ? "Wi-Fi off" : linkSpeed(s.wiredSpeed);
+            const wifiOn = pending !== "" ? pending === "on" : s.wifiEnabled;
+            const extra = pending !== "" ? "turning Wi-Fi " + pending + "…" : s.hasWifi && !wifiOn ? "Wi-Fi off" : linkSpeed(s.wiredSpeed);
             return {
                 eyebrow: "Network",
-                glyph: !s.hasWifi ? "wired" : s.wifiEnabled ? "wifi" : "wifi-off",
-                iconKind: !s.hasWifi ? "label" : s.wifiEnabled ? "on" : "off",
+                glyph: !s.hasWifi ? "wired" : wifiOn ? "wifi" : "wifi-off",
+                iconKind: !s.hasWifi ? "label" : wifiOn ? "on" : "off",
                 value: "Wired",
                 connected: true,
                 detail: [s.wiredInterface, extra].filter(x => x).join(" · ")
             };
         }
+        if (pending !== "")
+            return { eyebrow: "Wi-Fi", glyph: pending === "on" ? "wifi" : "wifi-off", iconKind: pending, value: pending === "on" ? "Turning on…" : "Turning off…", valueColor: Theme.text2, detail: "" };
         if (s.hasWifi && s.wifiEnabled) {
             const n = s.wifiNearby;
             return { eyebrow: "Wi-Fi", glyph: "wifi", iconKind: "on", value: "Not connected", valueColor: Theme.text2, detail: n === 0 ? "no networks nearby" : n === 1 ? "1 network nearby" : n + " networks nearby" };
         }
         if (s.hasWifi)
-            return { eyebrow: "Wi-Fi", glyph: "wifi-off", iconKind: "off", value: "Off", valueColor: Theme.text3, detail: "" };
+            return { eyebrow: "Wi-Fi", glyph: "wifi-off", iconKind: "off", value: "Off", valueColor: Theme.text3, detail: "click the icon to turn on" };
         return { eyebrow: "Network", glyph: "wired", iconKind: "label", value: "Offline", valueColor: Theme.text2, detail: "" };
     }
 
@@ -218,6 +262,13 @@ Column {
             bars: block.network.bars ?? 0
             connected: block.network.connected ?? false
             host: block.host
+            // The round button switches the radio (a Wi-Fi device's, even
+            // on a wired network); the rest of the tile opens the list.
+            clickable: block.hasWifiList
+            chevron: block.hasWifiList
+            open: block.openList === "wifi"
+            onClicked: block.toggleList("wifi")
+            onIconClicked: block.system.setWifiEnabled(!block.system.wifiEnabled)
         }
 
         // #202 puts the Bluetooth tile here, between the network and spend,

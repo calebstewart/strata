@@ -18,6 +18,15 @@
 // logind resolves to the caller's session. It fails quietly outside an
 // active session (a TTY switch, an ssh login); the tile then goes back to
 // the real value.
+//
+// The Wi-Fi radio is switched with nmcli too: Quickshell's own
+// `Networking.wifiEnabled` setter takes the new value before NetworkManager
+// has answered and keeps it if NetworkManager refuses, so the tile could not
+// wait for the real state. nmcli waits for NetworkManager, and the tile shows
+// "Turning on…" until NetworkManager reports the new state (or snaps back
+// when it refuses, nmcli is missing, or nothing happens within
+// `radioTimeout`). Joining a saved network goes through Quickshell
+// (`Network.connect()`).
 import Quickshell
 import Quickshell.Io
 import Quickshell.Networking
@@ -57,7 +66,12 @@ Scope {
     readonly property int wiredSpeed: wiredDevice?.linkSpeed ?? 0
 
     onWifiNameChanged: refreshBand()
-    onActiveChanged: refreshBand()
+    onActiveChanged: {
+        refreshBand();
+        // A failed join is news only while the overlay is up.
+        if (!active)
+            wifiErrors = {};
+    }
 
     function refreshBand() {
         wifiBand = "";
@@ -77,6 +91,176 @@ Scope {
                 const mhz = line ? parseInt(line.slice(2)) : NaN;
                 root.wifiBand = !(mhz > 0) ? "" : mhz < 3000 ? "2.4 GHz" : mhz < 5925 ? "5 GHz" : "6 GHz";
             }
+        }
+    }
+
+    // The radio state asked for and not yet reported: "on", "off", or ""
+    // when settled.
+    property string wifiPending: ""
+
+    // Turn the Wi-Fi radio on or off. Ignored while a switch is pending.
+    function setWifiEnabled(on) {
+        if (!hasWifi || wifiPending !== "" || on === wifiEnabled)
+            return;
+        wifiPending = on ? "on" : "off";
+        radio.command = ["nmcli", "radio", "wifi", wifiPending];
+        radio.running = true;
+        radioTimeout.restart();
+    }
+
+    function radioSettled() {
+        wifiPending = "";
+        radioTimeout.stop();
+    }
+
+    onWifiEnabledChanged: {
+        if (wifiPending !== "" && wifiEnabled === (wifiPending === "on"))
+            radioSettled();
+    }
+
+    Process {
+        id: radio
+
+        // Refused (by polkit, say): snap back now rather than at the timeout.
+        onExited: code => {
+            if (code !== 0)
+                root.radioSettled();
+        }
+    }
+
+    Timer {
+        id: radioTimeout
+
+        interval: 10000
+        onTriggered: root.radioSettled()
+    }
+
+    // Look for networks while the Wi-Fi list is open (SystemTiles), so it
+    // is current. NetworkManager rate-limits the scans.
+    property bool wifiScanning: false
+
+    Binding {
+        target: root.wifiDevice
+        property: "scannerEnabled"
+        value: root.wifiScanning
+        when: root.wifiDevice !== null && root.wifiEnabled
+    }
+
+    // Every network the Wi-Fi device sees, for the tile's list, as plain
+    // values: { name, signal (0..1), saved, connected, secure, connecting,
+    // error }. Hidden networks (no name) are left out.
+    readonly property var nearbyNetworks: wifiNetworks.filter(n => n.name).map(n => ({
+                name: n.name,
+                signal: n.signalStrength,
+                saved: n.known,
+                connected: n.connected,
+                secure: n.security !== WifiSecurityType.Open && n.security !== WifiSecurityType.Owe,
+                connecting: !n.connected && (n.name === wifiJoining || n.state === ConnectionState.Connecting),
+                error: wifiErrors[n.name] ?? ""
+            }))
+
+    // The saved network being joined, by name, and why the last attempt on
+    // a network failed, by name.
+    property string wifiJoining: ""
+    property var wifiErrors: ({})
+    readonly property var joiningNetwork: wifiJoining === "" ? null : wifiNetworks.find(n => n.name === wifiJoining) ?? null
+    // NetworkManager has reported the join under way, so its end without a
+    // connection is a failure.
+    property bool joinStarted: false
+
+    // Join a saved network. An unsaved one would need a password, which the
+    // overlay does not ask for.
+    function joinWifi(name) {
+        const n = wifiNetworks.find(x => x.name === name);
+        if (!n || !n.known || n.connected || wifiJoining !== "")
+            return;
+        setWifiError(name, "");
+        wifiJoining = name;
+        joinStarted = false;
+        joinTimeout.restart();
+        n.connect();
+    }
+
+    function setWifiError(name, error) {
+        const errors = Object.assign({}, wifiErrors);
+        if (error)
+            errors[name] = error;
+        else
+            delete errors[name];
+        wifiErrors = errors;
+    }
+
+    function joinFailed(error) {
+        if (wifiJoining === "")
+            return;
+        setWifiError(wifiJoining, error);
+        joinEnded();
+    }
+
+    function joinEnded() {
+        wifiJoining = "";
+        joinStarted = false;
+        joinTimeout.stop();
+        joinLost.stop();
+    }
+
+    function failText(reason) {
+        switch (reason) {
+        case ConnectionFailReason.NoSecrets:
+            return "no saved password";
+        case ConnectionFailReason.WifiClientFailed:
+            return "wrong password";
+        case ConnectionFailReason.WifiAuthTimeout:
+            return "no answer";
+        case ConnectionFailReason.WifiNetworkLost:
+            return "out of range";
+        default:
+            return "couldn't connect";
+        }
+    }
+
+    Connections {
+        target: root.joiningNetwork
+
+        function onConnectedChanged() {
+            if (root.joiningNetwork.connected)
+                root.joinEnded();
+        }
+        function onStateChanged() {
+            const state = root.joiningNetwork.state;
+            if (state === ConnectionState.Connecting)
+                root.joinStarted = true;
+            else if (state === ConnectionState.Disconnected && root.joinStarted)
+                joinLost.restart();
+        }
+        function onConnectionFailed(reason) {
+            root.joinFailed(root.failText(reason));
+        }
+    }
+
+    // A join that ended without a connection: wait a moment for the reason
+    // (connectionFailed), then say it failed.
+    Timer {
+        id: joinLost
+
+        interval: 500
+        onTriggered: root.joinFailed("couldn't connect")
+    }
+
+    Timer {
+        id: joinTimeout
+
+        interval: 45000
+        onTriggered: root.joinFailed("couldn't connect")
+    }
+
+    // The network vanished from the scan mid-join (or the radio went off).
+    onJoiningNetworkChanged: {
+        if (wifiJoining !== "" && joiningNetwork === null) {
+            if (wifiEnabled)
+                joinFailed("out of range");
+            else
+                joinEnded();
         }
     }
 
