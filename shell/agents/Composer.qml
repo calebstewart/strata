@@ -17,6 +17,9 @@
 // editor shows its own text and the copy hides, so the preedit is seen as
 // typed.
 //
+// Shift+Tab asks for the next permission mode (`cycleMode`), as in Claude
+// Code; the window decides which.
+//
 // The popup: typing / at the start opens it, filtered by what follows;
 // Up/Down choose, Tab or Enter complete, Esc dismisses. The window supplies
 // the list (agent.commands), fetched afresh whenever a /command is begun.
@@ -51,6 +54,8 @@ FocusScope {
     signal submit
     signal stop
     signal cycle(int delta)
+    // Shift+Tab: the next permission mode (Default → Accept edits → Plan).
+    signal cycleMode
     // A /command is being typed: time to refresh `commands`.
     signal commandsWanted
     // The suggestion was taken into the box.
@@ -422,6 +427,8 @@ FocusScope {
                         root.submit();
                     } else if (event.key === Qt.Key_Escape) {
                         root.stop();
+                    } else if (!ctrl && shift && event.key === Qt.Key_Backtab) {
+                        root.cycleMode();
                     } else if (ctrl && event.key === Qt.Key_Tab) {
                         root.cycle(1);
                     } else if (ctrl && event.key === Qt.Key_Backtab) {
@@ -541,6 +548,10 @@ FocusScope {
                 {
                     key: "/",
                     label: "commands"
+                },
+                {
+                    key: "Shift+Tab",
+                    label: "mode"
                 }
             ];
             if (root.suggesting)
