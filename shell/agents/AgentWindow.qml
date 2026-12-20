@@ -293,7 +293,7 @@ FloatingWindow {
         const id = renaming;
         const title = renameField.text.trim();
         renaming = "";
-        reply.forceActiveFocus();
+        (reviewing ? review : reply).forceActiveFocus();
         if (save && id && title)
             StrataState.call("agent.rename", { id: id, title: title }, err => report(err));
     }
