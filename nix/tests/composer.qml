@@ -184,8 +184,9 @@ Rectangle {
                 {id: 13, kind: "text", note: "Too wordy.", quote: "how we reach you", prefix: "Choose ", suffix: " or", start: ["#notif p", 7], end: ["#notif p", 23], createdAt: 2, sentAt: null}
             ];
             c.notesPath = ".strata/design/settings.html";
-            wait(0);
-            verify(bar.visible);
+            // The bar's ListView builds its delegates when layout settles, a
+            // tick or more after the notes land; wait for the rows, not a tick.
+            tryVerify(() => bar.visible && texts(bar, []).length === 11);
             verify(c.implicitHeight > plain);
             compare(texts(bar, []), [
                 "◧ 2 notes on settings.html", "clear all · Ctrl+Backspace",
@@ -231,8 +232,7 @@ Rectangle {
             submits.clear();
 
             c.notes = [];
-            wait(0);
-            verify(!bar.visible);
+            tryVerify(() => !bar.visible);
             compare(c.implicitHeight, plain);
         }
 
