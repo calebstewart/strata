@@ -36,16 +36,18 @@ jobs:
       - uses: cachix/install-nix-action@v32
 
       # Zola, the fonts and the theme come from the flake's pinned nixpkgs,
-      # so this is the same site `nix build .#docs-site` gives locally.
+      # so this is the same site `nix build .#docs-site` gives locally. The
+      # copy goes outside the checkout: the repo has a site/ of its own, and
+      # copying into an existing directory nests the build inside it.
       - name: Build
         run: |
           nix build .#docs-site
-          cp -rL result site
-          chmod -R u+w site
+          cp -rL result "$RUNNER_TEMP/pages"
+          chmod -R u+w "$RUNNER_TEMP/pages"
 
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: site
+          path: ${{ runner.temp }}/pages
 
   deploy:
     needs: build
