@@ -25,9 +25,6 @@
 //! the bounds can take a second or more in some grammars (Makefile, YAML),
 //! so call it off the async runtime, as transcripts are read.
 
-// Wired into replies, tool calls and the diff review by #121, #122 and #123.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::OnceLock;
 
@@ -62,6 +59,8 @@ pub enum Role {
     Removed,
     Hunk,
     /// Line numbers beside code; never made from a grammar's scopes.
+    // Made by the diff review (#123).
+    #[cfg_attr(not(test), allow(dead_code))]
     Gutter,
 }
 
@@ -69,11 +68,17 @@ pub enum Role {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Span(pub usize, pub Role);
 
+/// Operators' scope prefix, which [`role`] treats on its own.
+const OPERATOR: &str = "keyword.operator";
+
 /// Scope prefixes and the role each gives.
 const PREFIXES: &[(&str, Role)] = &[
     ("constant.character.escape", Role::Meta),
     ("meta.annotation", Role::Meta),
     ("support.macro", Role::Meta),
+    // Symbol operators (`=`, `+`, `&&`, `|`) are plain text, as base16 draws
+    // them; word operators (`and`, `in`, `typeof`) are keywords ([`role`]).
+    (OPERATOR, Role::Plain),
     ("keyword", Role::Keyword),
     ("storage", Role::Keyword),
     ("entity.name.type", Role::Type),
@@ -94,6 +99,11 @@ fn syntaxes() -> &'static SyntaxSet {
     SET.get_or_init(two_face::syntax::extra_newlines)
 }
 
+fn operator() -> Option<Scope> {
+    static SCOPE: OnceLock<Option<Scope>> = OnceLock::new();
+    *SCOPE.get_or_init(|| Scope::new(OPERATOR).ok())
+}
+
 fn prefixes() -> &'static [(Scope, Role)] {
     static SCOPES: OnceLock<Vec<(Scope, Role)>> = OnceLock::new();
     SCOPES.get_or_init(|| {
@@ -104,20 +114,25 @@ fn prefixes() -> &'static [(Scope, Role)] {
     })
 }
 
-/// The role of text under `stack`: the innermost scope that has one.
-fn role(stack: &ScopeStack) -> Role {
+/// The role of `text` under `stack`: the innermost scope that has one. An
+/// operator is plain unless it is a word.
+fn role(stack: &ScopeStack, text: &str) -> Role {
     let prefixes = prefixes();
-    stack
-        .as_slice()
-        .iter()
-        .rev()
-        .find_map(|&scope| {
-            prefixes
-                .iter()
-                .find(|(prefix, _)| prefix.is_prefix_of(scope))
-                .map(|&(_, role)| role)
-        })
-        .unwrap_or(Role::Plain)
+    let role = stack.as_slice().iter().rev().find_map(|&scope| {
+        prefixes
+            .iter()
+            .find(|(prefix, _)| prefix.is_prefix_of(scope))
+            .map(|&(prefix, role)| (prefix, role))
+    });
+    match role {
+        Some((prefix, Role::Plain))
+            if Some(prefix) == operator() && text.chars().any(char::is_alphabetic) =>
+        {
+            Role::Keyword
+        }
+        Some((_, role)) => role,
+        None => Role::Plain,
+    }
 }
 
 /// The grammar for a fence's language or a file's extension (`rust`, `rs`,
@@ -155,11 +170,12 @@ fn parse(syntax: &SyntaxReference, text: &str) -> Option<Vec<Span>> {
         let ops = state.parse_line(line, set).ok()?;
         for (range, op) in ScopeRangeIterator::new(&ops, line) {
             stack.apply(op).ok()?;
-            let len: usize = line.get(range)?.chars().map(char::len_utf16).sum();
+            let text = line.get(range)?;
+            let len: usize = text.chars().map(char::len_utf16).sum();
             if len == 0 {
                 continue;
             }
-            let role = role(&stack);
+            let role = role(&stack, text);
             match runs.last_mut() {
                 Some(Span(n, r)) if *r == role => *n += len,
                 _ => {

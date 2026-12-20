@@ -28,8 +28,13 @@ fn para(text: &str) -> String {
 fn check_block(b: &Block) {
     match &b.kind {
         Kind::Paragraph { markup } | Kind::Heading { markup, .. } => check_markup(markup),
-        Kind::Code { lang, text } => {
+        Kind::Code { lang, text, spans } => {
             check_text(text);
+            if let Some(spans) = spans {
+                assert!(lang.is_some(), "spans without a language");
+                let total: usize = spans.iter().map(|s| s.0).sum();
+                assert_eq!(total, text.encode_utf16().count(), "spans miss the text");
+            }
             if let Some(lang) = lang {
                 check_text(lang);
                 assert!(!lang.contains(char::is_whitespace));
@@ -187,14 +192,16 @@ fn code_blocks_are_plain_text_with_a_language() {
         blocks("Run:\n\n```sh title=\"x\"\ncargo test -p strata-core <x> &amp;\n```\n\n    indented\n    code\n"),
         json!([
             {"type": "paragraph", "markup": "Run:"},
-            {"type": "code", "lang": "sh", "text": "cargo test -p strata-core <x> &amp;"},
+            {"type": "code", "lang": "sh", "text": "cargo test -p strata-core <x> &amp;",
+             "spans": [[35, ""]]},
             {"type": "code", "lang": null, "text": "indented\ncode"}
         ])
     );
     // Unterminated (a reply cut short): the rest is code.
     assert_eq!(
         blocks("```rust\nfn main() {}"),
-        json!([{"type": "code", "lang": "rust", "text": "fn main() {}"}])
+        json!([{"type": "code", "lang": "rust", "text": "fn main() {}",
+                "spans": [[2, "keyword"], [1, ""], [4, "function"], [5, ""]]}])
     );
     let long = format!("```{}\nx\n```", "a".repeat(100));
     assert_eq!(blocks(&long)[0]["lang"], "a".repeat(24));
@@ -529,4 +536,87 @@ fn a_reply_item_carries_its_blocks() {
         item["blocks"],
         json!([{"type": "paragraph", "markup": "<b>Done.</b> See &lt;b&gt;x&lt;/b&gt;"}])
     );
+}
+
+#[test]
+fn history_highlights_the_replies_it_keeps() {
+    let reply = |uuid: &str| {
+        json!({
+            "type": "assistant", "uuid": uuid, "timestamp": "2026-12-19T10:00:00Z",
+            "message": {"content": [{"type": "text", "text": "```rust\nfn main() {}\n```"}]}
+        })
+        .to_string()
+            + "\n"
+    };
+    let text = reply("a1") + &reply("a2");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.jsonl");
+    std::fs::write(&path, &text).unwrap();
+    let (items, omitted) = super::super::transcript::history(&path, text.len() as u64, 1, 0);
+    assert_eq!((items.len(), omitted), (1, 1));
+    let item = serde_json::to_value(&items[0]).unwrap();
+    assert_eq!(item["id"], "a2:0");
+    assert_eq!(
+        item["blocks"][0]["spans"][0],
+        json!([2, "keyword"]),
+        "{item}"
+    );
+    // As the live stream sends it.
+    let live = super::super::transcript::items_at(reply("a2").trim_end(), 0, 0);
+    assert_eq!(items[0], live[0]);
+}
+
+#[test]
+fn only_fences_with_a_known_language_are_highlighted() {
+    let code = "let x = 1;";
+    let cases = [
+        // No language: never guessed.
+        format!("```\n{code}\n```"),
+        format!("~~~\n{code}\n~~~"),
+        format!("    {code}\n"),
+        // A language nobody knows.
+        format!("```nosuchlang\n{code}\n```"),
+        // HTML is a code block of text, never coloured.
+        "<div>\n<script>let x = 1;</script>\n</div>\n".to_owned(),
+    ];
+    for case in &cases {
+        let out = blocks(case);
+        assert_eq!(out[0]["type"], "code", "{case}");
+        assert!(out[0].get("spans").is_none(), "{case}: {out}");
+    }
+    let out = blocks(&format!("~~~rust\n{code}\n~~~"));
+    assert_eq!(out[0]["spans"][0], json!([3, "keyword"]), "{out}");
+}
+
+#[test]
+fn highlighting_one_reply_is_bounded() {
+    // Each block well under the highlighter's limit, together past the
+    // reply's: the blocks past the budget stay plain.
+    let block = format!("```rust\n{}```\n\n", "// a comment\n".repeat(800));
+    let size = block.len() - "```rust\n```\n\n".len() - 1;
+    let n = MAX_HIGHLIGHT / size + 3;
+    let out = render(&block.repeat(n));
+    let coloured = out
+        .iter()
+        .filter(|b| matches!(&b.kind, Kind::Code { spans: Some(_), .. }))
+        .count();
+    assert_eq!(out.len(), n);
+    assert_eq!(coloured, MAX_HIGHLIGHT / size);
+    for b in &out[..coloured] {
+        assert!(matches!(&b.kind, Kind::Code { spans: Some(_), .. }));
+    }
+
+    // Spans are left off a block they would push past MAX_BYTES; the text
+    // stays.
+    let filler = "a".repeat(MAX_BYTES - 200);
+    let code = "let x = 1;\n".repeat(10);
+    let out = render(&format!("{filler}\n\n```rust\n{code}```\n"));
+    assert_eq!(out.len(), 2);
+    let Kind::Code { text, spans, .. } = &out[1].kind else {
+        panic!("{:?}", out[1]);
+    };
+    assert_eq!(text, code.trim_end());
+    assert_eq!(spans, &None);
+    let used: usize = out.iter().map(|b| b.kind.size()).sum();
+    assert!(used <= MAX_BYTES);
 }

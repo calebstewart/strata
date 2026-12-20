@@ -333,3 +333,40 @@ fn hostile_input_is_quick() {
         }
     }
 }
+
+#[test]
+fn operators_are_plain_unless_words() {
+    assert_roles(
+        "rust",
+        "let r = a + b && !c;\n",
+        &[
+            ("=", Role::Plain),
+            (" + ", Role::Plain),
+            ("&&", Role::Plain),
+        ],
+    );
+    assert_roles(
+        "sh",
+        "a=1; ls | grep x && echo > out\n",
+        &[("|", Role::Plain), ("&&", Role::Plain), (">", Role::Plain)],
+    );
+    assert_roles(
+        "nix",
+        "{ a = [ 1 ]; b = x // { }; }\n",
+        &[(" = ", Role::Plain), ("//", Role::Plain)],
+    );
+    assert_roles(
+        "python",
+        "if a and not b or x in y: pass\n",
+        &[
+            ("and", Role::Keyword),
+            ("not", Role::Keyword),
+            ("in", Role::Keyword),
+        ],
+    );
+    assert_roles(
+        "js",
+        "x = typeof y;\n",
+        &[("=", Role::Plain), ("typeof", Role::Keyword)],
+    );
+}
