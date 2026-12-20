@@ -84,6 +84,7 @@ class Backend(Protocol):
         model: str | None = None,
         mode: str | None = None,
         design_tool: Design | None = None,
+        intake_snapshot: str | None = None,
     ) -> Session:
         """Starts Claude Code in `cwd` with the session id `session`: a new
         session, or (`resume`) the existing one with that id, from its
@@ -94,7 +95,12 @@ class Backend(Protocol):
         `model` and `mode` (one of `MODES`) are what it starts with; `None`
         leaves them to Claude Code's settings. The session opens and closes
         its design with `design_tool` (design mode); without it, it has no
-        design tools."""
+        design tools.
+
+        With `intake_snapshot`, it is a project's intake conversation
+        (`intake`): read-only tools whatever the user's settings allow, and
+        the intake guidance and that snapshot after Claude Code's own system
+        prompt."""
         ...
 
     async def title(self, session: str, cwd: str) -> str | None:

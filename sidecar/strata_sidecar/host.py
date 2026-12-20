@@ -34,6 +34,10 @@ A session's agent opens and closes its design (design mode) with the
 `strata` MCP server's tools (`design`), which call strata-core through the
 host (`agent.host.design`, `Host._design`). A hand-off leaves the tools
 behind with the session; strata-core closes the design itself.
+
+A spawn with `intake` starts a project's intake conversation (`intake`):
+read-only tools, no design tools, and the snapshot strata-core built for it
+in its system prompt.
 """
 
 from __future__ import annotations
@@ -159,6 +163,18 @@ def _mode(params: dict[str, Any], name: str, optional: bool = False) -> str | No
     return value
 
 
+def _intake(params: dict[str, Any]) -> str | None:
+    """The snapshot of `params["intake"]` (`{"snapshot": string}`), for an
+    intake session; `None` for any other."""
+    value = params.get("intake")
+    if value is None:
+        return None
+    snapshot = value.get("snapshot") if isinstance(value, dict) else None
+    if not isinstance(snapshot, str):
+        raise RpcError(INVALID_PARAMS, "intake must be {\"snapshot\": string}")
+    return snapshot
+
+
 class Host:
     def __init__(self, backend: Backend, build: str | None = None):
         self._backend = backend
@@ -255,6 +271,7 @@ class Host:
         resume = bool(params.get("resume", False))
         model = _str(params, "model", optional=True)
         mode = _mode(params, "permissionMode", optional=True)
+        snapshot = _intake(params)
         assert session is not None and cwd is not None
         lock = self._opening.setdefault(session, asyncio.Lock())
         async with lock:
@@ -271,7 +288,10 @@ class Host:
                         partial(self._ask, session),
                         model=model,
                         mode=mode,
-                        design_tool=partial(self._design, session),
+                        # An intake session has no worktree to show designs
+                        # from.
+                        design_tool=None if snapshot is not None else partial(self._design, session),
+                        intake_snapshot=snapshot,
                     )
                 except Exception as err:
                     log.warning("cannot start session %s: %s", session, err)

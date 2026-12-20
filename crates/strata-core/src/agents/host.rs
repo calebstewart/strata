@@ -251,7 +251,7 @@ pub(super) fn hosted_id(session: &str) -> String {
 }
 
 /// A random (version 4) UUID, the form Claude Code's session ids take.
-fn new_session_id() -> Result<String, RpcError> {
+pub(super) fn new_session_id() -> Result<String, RpcError> {
     use std::io::Read;
     let mut b = [0u8; 16];
     std::fs::File::open("/dev/urandom")
@@ -611,6 +611,9 @@ impl AgentService {
         // And ends the turn in the agent's conversation.
         if let Some(item) = super::messages::Item::result(message, cut, now) {
             self.messages.push(&id, item);
+        }
+        if message.get("type").and_then(Value::as_str) == Some("result") {
+            self.touch_intake_locked(&mut inner, &id, now);
         }
         let state = inner.agents.get(&id).map(|a| a.state);
         drop(inner);
@@ -972,6 +975,9 @@ impl AgentService {
             None => (text.clone(), Vec::new()),
         };
         let conn = self.connection()?;
+        // An intake conversation's session starts (or resumes) with its
+        // snapshot and read-only tools.
+        let intake = self.intake_launch(id).await?;
         let _claim;
         let (session, cwd, loaded, start) = {
             let mut inner = self.lock();
@@ -1023,6 +1029,9 @@ impl AgentService {
         // A start resumes it with its model and mode.
         let mut resume = json!({"session": session, "cwd": cwd, "prompt": prompt, "resume": true});
         start.add_to(&mut resume);
+        if let Some(launch) = &intake {
+            launch.add_to(&mut resume);
+        }
         let result = if loaded {
             match Self::call_host(
                 &conn,
@@ -1050,6 +1059,9 @@ impl AgentService {
                 drop(inner);
                 if !sent.is_empty() {
                     self.mark_notes_sent(id, &sent, now_ms());
+                }
+                if intake.is_some() {
+                    self.note_intake_prompt(id, now_ms());
                 }
                 self.note_prompt_model(id, &text);
                 Ok(())
@@ -1159,6 +1171,11 @@ impl AgentService {
                 .cwd
                 .clone()
                 .ok_or_else(|| RpcError::internal(format!("{id} has no directory")))?;
+            if agent.intake.is_some() {
+                return Err(RpcError::invalid_params(format!(
+                    "{id} is a project's intake conversation, which stays in strata"
+                )));
+            }
             let session = agent.session.clone();
             // A prompt (or the spawn) on its way could start the session
             // again after the stop below.

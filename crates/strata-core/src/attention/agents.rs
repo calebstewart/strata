@@ -391,6 +391,7 @@ mod tests {
             live: None,
             model: None,
             permission_mode: None,
+            intake: false,
         }
     }
 

@@ -208,6 +208,15 @@ What hosted agents ask ([agents.md](agents.md#permission-requests)): permission 
 - **`agent.rule.list`**: no params. "Always allow" rules, by project and tool: `[{"id", "projectId", "projectName", "projectPath", "tool", "createdAt"}]` (`createdAt` in unix milliseconds).
 - **`agent.rule.revoke`** `{"id": int}`: deletes a rule; the tool asks again. Returns `null`; -32001 for an unknown id.
 
+### Project intake
+
+Each project's intake conversation ([agents.md](agents.md#project-intake)): a hosted agent with `intake: true` in the project's main checkout, with read-only tools, that talks work through before any session exists. A project has at most one current conversation, in the [`intake` part](#parts). Prompts, interrupts, model switches and stops are the `agent.*` methods above, with the conversation's `agent`; it has no worktree, so the worktree and review methods refuse it, as does `agent.handOff` (-32602).
+
+- **`project.intake.open`** `{"project": int}`: the project's current conversation, opened if there is none: `{"project", "agent", "startedAt": int | null, "lastActivity": int, "snapshot": Snapshot | null}`, as in the part. Opening builds a snapshot and adds the agent (`idle`, on `sonnet`), but starts no session: that waits for the first `agent.prompt`, so an unused tab costs nothing. Works without a host. -32001 for an unknown project, -32602 for one that is not in a git repository with a commit.
+- **`project.intake.close`** `{"project": int}`: ends the conversation as closed: its session is stopped (if it runs) and its agent forgotten; the transcript stays on disk. Then a new, blank conversation is opened and returned, as `project.intake.open` returns it. -32001 if the project has none, -32602 while a prompt for it is on its way to the host. Forgetting the agent (`agent.forget`) also ends the conversation, without opening another.
+
+Ending a conversation after a Start or a Park (and the reset after it) is strata-core's own; there is no method for it.
+
 ### Agent messages
 
 An agent's conversation, to show and follow live ([agents.md](agents.md#message-stream)): any agent, hosted or in a terminal. A client subscribes per agent, on its connection; it is sent the conversation so far, then each new item, as notifications outside the state stream (and independent of `state.subscribe`).
@@ -271,7 +280,7 @@ The host calls:
 
 The daemon calls (each answered `{}` when done, or with an error):
 
-- **`agent.host.spawn`** `{"session", "cwd", "prompt": string | null, "resume": bool, "model"?: string, "permissionMode"?: string}`: opens a session with that id in `cwd` (`resume`: the existing session, from its transcript) and sends `prompt`. A session already open is only sent the prompt. `model` and `permissionMode` are what it starts with (Claude Code's settings without them); a session started in `bypassPermissions` is the only kind that may be switched into it later (`--allow-dangerously-skip-permissions`).
+- **`agent.host.spawn`** `{"session", "cwd", "prompt": string | null, "resume": bool, "model"?: string, "permissionMode"?: string, "intake"?: {"snapshot": string}}`: opens a session with that id in `cwd` (`resume`: the existing session, from its transcript) and sends `prompt`. A session already open is only sent the prompt. `model` and `permissionMode` are what it starts with (Claude Code's settings without them); a session started in `bypassPermissions` is the only kind that may be switched into it later (`--allow-dangerously-skip-permissions`). With `intake`, it is a project's [intake conversation](#project-intake): its only tools are Read, Grep and Glob (`--tools`; the write tools are also in `--disallowedTools`), none of the user's MCP servers are loaded (`--strict-mcp-config`), it has no design tools, and the intake guidance and `snapshot` (the snapshot rendered, at most 32 KiB) are appended to Claude Code's system prompt. -32602 for an `intake` that is not that.
 - **`agent.host.model`** `{"session", "model": string | null}`: switches the open session's model (the SDK's `set_model`); `null` or `default` for Claude Code's default. -32001 if it is not open.
 - **`agent.host.mode`** `{"session", "mode"}`: switches the open session's permission mode (`set_permission_mode`). Returns `{"applied": bool}`: `false`, with nothing changed, for `bypassPermissions` in a session not started in it (Claude Code would refuse it; it needs a restart). -32001 if it is not open.
 - **`agent.host.prompt`** `{"session", "prompt"}`: -32001 if the session is not open (the daemon then spawns it with `resume`).
@@ -479,7 +488,8 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
   "suggestion": null,
   "live": null,
   "model": null,
-  "permissionMode": null
+  "permissionMode": null,
+  "intake": false
 }
 ```
 
@@ -504,6 +514,7 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 | `suggestion` | A hosted agent's suggested next prompt (one plain paragraph, at most 500 characters), while it is `done` and until its next turn; else `null`. See [agents.md](agents.md#suggested-replies). |
 | `model` | A hosted agent's model: the one its running session last reported (`claude-opus-5-5`), else the one it starts with (an alias or id, as `agent.model` set it); `null` for Claude Code's default and for agents in terminals. See [agents.md](agents.md#model-and-permission-mode). |
 | `permissionMode` | A hosted agent's permission mode (`default`, `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`): as set, or as its session last reported (`init`, `status`); `null` until either (Claude Code's settings decide) and for agents in terminals. |
+| `intake` | A project's [intake conversation](#project-intake): it runs in the project's main checkout (`cwd`) with read-only tools, belongs to that project, and has no worktree, branch or review. Surfaces other than the project's intake tab leave it out (the inbox, the overlay's agent list); its permission requests are in `agentRequests` as any hosted agent's are. `false` for every other agent. |
 | `live` | A hosted agent's live status, for the agent window's status strip (see [agents.md](agents.md#status-strip)); `null` for agents in terminals (handed-off ones included). `{"tool", "turnStartedAt", "turnEndedAt", "tokens", "costUsd", "tasks": [Task]}`: `tool` is the tool call it is running ("Bash: cargo test"), `null` between calls and outside a turn; `turnStartedAt` and `turnEndedAt` are when the current or last turn began and ended (unix milliseconds; `turnEndedAt` is `null` while it runs, and both are `null` before the first turn); `tokens` and `costUsd` are the turn's output tokens and estimated cost so far, sub-agents included. A `Task` is `{"id", "kind": "agent" \| "background", "type", "description", "status": "running" \| "done" \| "failed" \| "stopped", "startedAt", "endedAt", "tools", "lastTool"}`: `type` is a sub-agent's type (`Explore`) or what runs in the background (`Bash`, `monitor`, ...), `tools` its tool calls and `lastTool` its last tool where known (else `null`). Tasks that ended stay until the next turn begins; at most 32. Not stored: strata-core starts it empty after a restart. Every string in it is one line of plain text (control, bidi and invisible characters removed, at most 160 characters). |
 
 **`spend`**: what agents spent this week (since Monday, local time), from hosted agents' SDK results and terminal agents' transcripts ([agents.md](agents.md#spend)). Recomputed as spend arrives and every 10 seconds, so it rolls over to a new week on its own.
@@ -584,6 +595,40 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 | `agentName` | The agent's `title`, as in the `agents` part. |
 | `project`, `projectId`, `projectName` | The agent's project, as in the `agents` part. |
 | `canAlwaysAllow` | "Always allow" can be offered: a permission, from an agent in a project. |
+
+**`intake`**: `[Intake]`, each project's current intake conversation, by project ([Project intake](#project-intake)). Always present while the daemon runs (`[]` with none open).
+
+```json
+{
+  "project": 1,
+  "agent": "claude-code:0b6e7c1a-5d2f-4e8b-9c3a-7f1e2d4c6b8a",
+  "startedAt": 1797641854203,
+  "lastActivity": 1797641901112,
+  "snapshot": {
+    "takenAt": 1797641854100,
+    "projectName": "strata",
+    "branch": "main",
+    "commits": ["Agents: session briefs and seeded titles (#144) (#152)"],
+    "sessions": [
+      {"agent": "claude-code:8f2c…", "title": "Drawer: group by project", "state": "running", "branch": "drawer",
+       "brief": "Group the drawer's entries by project, keeping their order.", "diff": {"files": 3, "insertions": 40, "deletions": 2},
+       "lastActivity": 1797641850000}
+    ],
+    "sessionsTotal": 1,
+    "ideas": [],
+    "ideasTotal": 0,
+    "orphans": [{"agent": "claude-code:1d0f…", "branch": "old-footer", "title": "Lock screen footer", "createdAt": 1797041854203}],
+    "orphansTotal": 1
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `agent` | The conversation's agent, in the `agents` part with `intake: true`. |
+| `startedAt` | When its session first started (the first prompt), unix milliseconds; `null` until then. |
+| `lastActivity` | When it was opened, last prompted or last finished a turn. |
+| `snapshot` | What the orchestrator was given, as data: the tab shows exactly this. Built when the conversation opens and again when its session first starts; `null` after a restart of strata-core until it is opened or prompted again. `sessions` are the project's hosted agents with a worktree (and those handed off), the 12 most recently active (`sessionsTotal` counts all), each with its state, branch, its brief's first line (at most 120 characters, `null` without a brief), its diff stat (as `agent.diffStat`; `null` when the worktree is gone) and when its state last changed. `ideas` are parked ideas (empty for now). `orphans` are worktrees whose agent was forgotten, the 5 newest. `branch` is the main checkout's (`null` when it is not on one) and `commits` its last 5 subjects. Every string is the agents' or git's text, cleaned as titles are (one line, no control, bidirectional or invisible formatting characters): show it as plain text. |
 
 **`designs`**: each hosted agent's open design, by agent id ([Design mode](#design-mode)). Always present while the daemon runs (`{}` with none open).
 
