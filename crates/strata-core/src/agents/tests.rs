@@ -3836,6 +3836,38 @@ async fn a_task_the_host_no_longer_lists_ended_meanwhile() {
 }
 
 #[tokio::test]
+async fn a_host_too_old_to_list_its_tasks_leaves_the_known_ones_running() {
+    let f = Fixture::new();
+    let (session, _repo) = one_idle_hosted_agent(&f).await;
+    let id = format!("claude-code:{session}");
+    let service = f.service();
+    let (generation, _, _) = service
+        .host_attach(
+            Arc::new(FakeHost::default()),
+            vec![session_running(
+                &session,
+                json!([{"taskId": "b1", "taskType": "local_bash"}]),
+            )],
+            Some(BUILD.into()),
+            now_ms(),
+        )
+        .unwrap();
+    service.host_detach(generation, now_ms());
+    // No `tasks` field: it cannot say, so the task is not taken as ended.
+    service
+        .host_attach(
+            Arc::new(FakeHost::default()),
+            vec![self::session(&session, false, None)],
+            None,
+            now_ms(),
+        )
+        .unwrap();
+    assert_eq!(part_of(&f, &id)["live"]["tasks"][0]["status"], "running");
+    let busy = AgentService::host_busy_locked(&service.lock(), now_ms());
+    assert!(busy.unwrap().contains("background task"));
+}
+
+#[tokio::test]
 async fn a_host_too_old_to_list_its_tasks_waits_for_its_sessions_to_go_quiet() {
     let f = Fixture::new();
     let (session, _repo) = one_idle_hosted_agent(&f).await;

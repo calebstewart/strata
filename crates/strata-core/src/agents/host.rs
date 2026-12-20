@@ -146,9 +146,10 @@ pub struct HostedSession {
     #[serde(default)]
     pub commands: Option<Vec<Command>>,
     /// Its background tasks and sub-agents still running, which can outlive
-    /// a turn ([`super::live`]). A host older than the field reports none.
+    /// a turn ([`super::live`]). `None` from a host older than the field,
+    /// which cannot say: what strata-core knows of them is kept.
     #[serde(default)]
-    pub tasks: Vec<RunningTask>,
+    pub tasks: Option<Vec<RunningTask>>,
 }
 
 /// What `agent.spawn` returns.
@@ -457,12 +458,12 @@ impl AgentService {
             // What still runs in it: after a restart of strata-core, the
             // only way to know (a stale host must not be restarted under
             // it, `upgrade`).
-            if let Some(s) = report {
+            if let Some(tasks) = report.and_then(|s| s.tasks.as_ref()) {
                 inner
                     .live
                     .entry(id.clone())
                     .or_default()
-                    .sync_running(&s.tasks, now);
+                    .sync_running(tasks, now);
             }
             // What it waits on now: matched up with what strata has stored.
             if let Some(s) = report {
