@@ -235,7 +235,7 @@ An agent's replies are drawn as markdown: paragraphs, headings, bold, italic and
 - **Nothing is loaded.** An image is its description and its address, as text: `[image: a diagram] (https://e.com/d.png)`.
 - **A link shows where it goes.** `[the docs](https://e.com)` reads `the docs (https://e.com)`, and only the address is the link, so what you click is the target it opens; a link whose text is its address shows it once. Only http, https and mailto links are links (a mailto without its query), percent-encoded so they cannot leave their quotes; anything else (`javascript:`, `file:`, `data:`, a relative path) is plain text. A link opens on a click only, through the system's URL handler (the scheme is checked again there), never on hover.
 - **Cleaned.** Control and bidirectional formatting characters are removed from every piece of text one at a time, as for tool inputs, also where a markdown entity (`&#x202E;`) would have written one.
-- **Bounded.** A reply is at most 32 Ki characters. Past 400 blocks (a table row counts as one), the rest of the reply is one paragraph of plain text; lists and quotes deeper than 6 and 4 levels are drawn at that depth, and more than 8 nested styles are dropped (their text stays).
+- **Bounded.** A reply is at most 32 Ki characters. Past 400 blocks (a table row counts as one) or 128 KiB of markup, the rest of the reply is one paragraph of plain text; lists and quotes deeper than 6 and 4 levels are drawn at that depth, and more than 8 nested styles are dropped (their text stays).
 - **Growing replies** update in place: blocks that stay keep their items, so a reply that grows re-renders only its end, without flicker or moving what is above it.
 
 ### Inbox

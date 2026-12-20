@@ -31,8 +31,9 @@
 //! that cleaning the reply removed.
 //!
 //! **Bounded.** The reply is already cut to [`TEXT_MAX`](super::TEXT_MAX)
-//! characters. At most [`MAX_BLOCKS`] blocks (a table row counts as one)
-//! are made; the rest of the reply follows as one paragraph of plain text.
+//! characters. At most [`MAX_BLOCKS`] blocks (a table row counts as one),
+//! holding at most [`MAX_BYTES`] of markup and text, are made; the rest of
+//! the reply follows as one paragraph of plain text.
 //! Lists and quotes deeper than [`MAX_INDENT`] and [`MAX_QUOTE`] are drawn
 //! at that depth, inline styles deeper than [`MAX_INLINE`] are dropped
 //! (their text stays), and a code block's language is one short word.
@@ -47,6 +48,11 @@ use crate::notifications::markup::{escape, safe_href};
 
 /// Blocks made from one reply, at most; table rows count.
 pub const MAX_BLOCKS: usize = 400;
+/// Bytes of markup and text in those blocks, at most. A link writes its
+/// percent-encoded address twice, so without this a 32 Ki-character reply
+/// of links could make blocks several times its size, past what one history
+/// may hold.
+pub const MAX_BYTES: usize = 128 * 1024;
 /// The deepest list nesting and quote nesting drawn.
 pub const MAX_INDENT: usize = 6;
 pub const MAX_QUOTE: usize = 4;
@@ -168,6 +174,8 @@ struct Renderer {
     table: Option<Table>,
     /// Blocks and table rows made so far.
     used: usize,
+    /// Bytes of markup and text in the blocks made so far.
+    bytes: usize,
     /// Where the block that did not fit starts.
     overflow_at: Option<usize>,
     /// The current event's offset.
@@ -544,11 +552,13 @@ impl Renderer {
         if self.full() {
             return;
         }
-        if !self.room(1) {
+        let size = kind.size();
+        if !self.room(1) || self.bytes + size > MAX_BYTES {
             self.overflow_at = Some(at);
             return;
         }
         self.used += 1;
+        self.bytes += size;
         self.blocks.push(Block {
             kind,
             indent: self.lists.len().min(MAX_INDENT),
@@ -570,6 +580,22 @@ impl Renderer {
             marker: String::new(),
             quote: 0,
         });
+    }
+}
+
+impl Kind {
+    /// Bytes of markup and text it holds.
+    fn size(&self) -> usize {
+        match self {
+            Kind::Paragraph { markup } | Kind::Heading { markup, .. } => markup.len(),
+            Kind::Code { lang, text } => text.len() + lang.as_ref().map_or(0, String::len),
+            Kind::Table { header, rows, .. } => header
+                .iter()
+                .chain(rows.iter().flatten())
+                .map(String::len)
+                .sum(),
+            Kind::Rule {} => 0,
+        }
     }
 }
 

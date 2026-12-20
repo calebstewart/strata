@@ -425,6 +425,26 @@ fn past_the_budget_the_rest_is_text() {
 }
 
 #[test]
+fn links_cannot_blow_up_the_size() {
+    // Each link writes its percent-encoded address twice: 12 bytes a
+    // character for each emoji, against 4 in the reply.
+    let link = format!("<https://a/{}> ", "\u{1F600}".repeat(500));
+    let input = link.repeat(super::super::TEXT_MAX / 501);
+    let out = quick(|| render(&input));
+    for b in &out {
+        check_block(b);
+    }
+    let size = serde_json::to_string(&out).unwrap().len();
+    // Well inside a history (512 KiB) next to the reply's text.
+    assert!(size < 256 * 1024, "{size} bytes");
+    // Past the budget, the rest is text.
+    let Kind::Paragraph { markup } = &out.last().unwrap().kind else {
+        panic!();
+    };
+    assert!(markup.starts_with("&lt;https://a/"), "{}", &markup[..40]);
+}
+
+#[test]
 fn deep_nesting_is_drawn_at_a_bounded_depth() {
     let out = render(&format!("{}x", "> ".repeat(50)));
     assert_eq!(out.len(), 1);
