@@ -23,6 +23,11 @@
 // The popup: typing / at the start opens it, filtered by what follows;
 // Up/Down choose, Tab or Enter complete, Esc dismisses. The window supplies
 // the list (agent.commands), fetched afresh whenever a /command is begun.
+//
+// Design notes (#130): while the session's design has unsent notes, they
+// show in a bar (NotesBar) that the box joins from below. Enter sends them
+// with the text, or alone from an empty box (`sendsEmpty`, the window's
+// call); Ctrl+Backspace in an empty box clears them (`clearNotes`).
 import QtQuick
 import ".."
 
@@ -50,6 +55,11 @@ FocusScope {
     // strata-core), shown dimmed in the empty box: Tab or Right takes it into
     // the box (it is not sent); typing anything hides it.
     property string suggestion: ""
+    // The design's unsent notes, and its file (relative to the worktree).
+    property var notes: []
+    property string notesPath: ""
+    // Enter sends from an empty box (there are notes to send).
+    property bool sendsEmpty: false
 
     signal submit
     signal stop
@@ -60,6 +70,9 @@ FocusScope {
     signal commandsWanted
     // The suggestion was taken into the box.
     signal suggestionTaken
+    // × on a note (its id), and clear all or Ctrl+Backspace.
+    signal removeNote(int id)
+    signal clearNotes
 
     function focusInput() {
         root.forceActiveFocus();
@@ -289,14 +302,33 @@ FocusScope {
         color: Theme.surfaceHigh
     }
 
+    // The design's notes, which the box joins: its top border is drawn
+    // over the bar's bottom one.
+    NotesBar {
+        id: notesBar
+
+        visible: root.notes.length > 0
+        x: box.x
+        y: Theme.spaceM
+        width: box.width
+        height: visible ? implicitHeight : 0
+        notes: root.notes
+        path: root.notesPath
+        clearKey: edit.text === "" && !root.readOnly
+        onRemove: id => root.removeNote(id)
+        onClear: root.clearNotes()
+    }
+
     Rectangle {
         id: box
 
         x: Theme.spaceL + Theme.spaceXs
-        y: Theme.spaceM
+        y: notesBar.visible ? notesBar.y + notesBar.height - Theme.hairline : Theme.spaceM
         width: parent.width - 2 * x
         height: Math.max(button.height + 2 * Theme.spaceS, Math.min(edit.contentHeight, metrics.lineSpacing * 8) + 2 * Theme.spaceM)
         radius: Theme.radiusRow
+        topLeftRadius: notesBar.visible ? 0 : radius
+        topRightRadius: notesBar.visible ? 0 : radius
         color: "transparent"
         border.width: Theme.hairline
         border.color: edit.activeFocus ? (root.asking ? Theme.attention : Theme.accent) : Theme.surfaceHigh
@@ -425,6 +457,8 @@ FocusScope {
                         root.dismissedAt = "/" + root.typedCommand;
                     } else if (enter && !shift) {
                         root.submit();
+                    } else if (ctrl && event.key === Qt.Key_Backspace && edit.text === "" && root.notes.length > 0) {
+                        root.clearNotes();
                     } else if (event.key === Qt.Key_Escape) {
                         root.stop();
                     } else if (!ctrl && shift && event.key === Qt.Key_Backtab) {
@@ -473,7 +507,7 @@ FocusScope {
             id: button
 
             readonly property bool stopping: root.busy && !root.readOnly
-            readonly property bool active: stopping || (!root.readOnly && edit.text.trim() !== "")
+            readonly property bool active: stopping || (!root.readOnly && (edit.text.trim() !== "" || root.sendsEmpty))
 
             anchors.right: parent.right
             anchors.rightMargin: Theme.spaceS
@@ -621,7 +655,7 @@ FocusScope {
 
         visible: root.popupOpen
         z: 2
-        anchors.bottom: box.top
+        anchors.bottom: notesBar.visible ? notesBar.top : box.top
         anchors.bottomMargin: Theme.spaceS
         x: box.x
         width: box.width

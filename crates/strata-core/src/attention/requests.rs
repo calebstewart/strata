@@ -475,7 +475,7 @@ mod tests {
         assert!(f.bridge.router.is_open(id));
         f.bridge.sync(&[]);
         assert!(!f.bridge.router.is_open(id));
-        assert_eq!(f.history()[0]["open"], false);
+        assert!(f.history().is_empty());
     }
 
     #[tokio::test]

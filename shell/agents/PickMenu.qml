@@ -5,6 +5,9 @@
 //
 // `other` adds a last entry, "Other…", that turns into a field for a value
 // typed in full (a full model id); Enter there picks it.
+// With no `items`, the menu is that field alone, open for typing: the tab
+// menu's "Open design…" asks for a path this way, starting from
+// `otherText`, under a `heading`.
 //
 // Like SessionMenu, it covers the window: a click outside it or Esc closes
 // it. ↑ ↓ (or j k) move, Enter picks. It takes the keyboard while open and
@@ -21,6 +24,9 @@ Item {
     property string current: ""
     // The "Other…" entry's placeholder, or "" for none.
     property string other: ""
+    // The field's text when it opens, and a line above the entries.
+    property string otherText: ""
+    property string heading: ""
     // Where it hangs from, in this item's coordinates.
     property point at: Qt.point(0, 0)
     property bool open: false
@@ -36,11 +42,16 @@ Item {
 
     function show(point) {
         at = point;
-        typing = false;
-        otherField.text = "";
-        chosen = Math.max(0, items.findIndex(i => i.value === current));
+        typing = items.length === 0 && other !== "";
+        otherField.text = otherText;
+        chosen = typing ? 0 : Math.max(0, items.findIndex(i => i.value === current));
         open = true;
-        card.forceActiveFocus();
+        if (typing) {
+            otherField.cursorPosition = otherField.text.length;
+            otherField.forceActiveFocus();
+        } else {
+            card.forceActiveFocus();
+        }
     }
 
     function close() {
@@ -119,6 +130,20 @@ Item {
             x: Theme.spaceXs
             y: Theme.spaceXs
             width: parent.width - 2 * Theme.spaceXs
+
+            Text {
+                visible: menu.heading !== ""
+                width: parent.width
+                leftPadding: Theme.spaceM
+                rightPadding: Theme.spaceM
+                topPadding: Theme.spaceS
+                bottomPadding: Theme.spaceXs
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: menu.heading
+                color: Theme.text2
+                font: Theme.label
+            }
 
             Repeater {
                 model: menu.items
@@ -218,7 +243,7 @@ Item {
                         visible: menu.typing
                         anchors.fill: parent
                         clip: true
-                        maximumLength: 128
+                        maximumLength: 1024
                         color: Theme.foreground
                         selectionColor: Theme.accent
                         selectedTextColor: Theme.background

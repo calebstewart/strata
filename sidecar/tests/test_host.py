@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 from strata_sidecar import store_path
-from strata_sidecar.core import INVALID_PARAMS, METHOD_NOT_FOUND, NOT_FOUND
+from strata_sidecar.core import INVALID_PARAMS, METHOD_NOT_FOUND, NOT_FOUND, RpcError
 from strata_sidecar.host import Host, track_task
 from strata_sidecar.main import run
 
@@ -501,6 +501,30 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
             "agent.host.rename", {"session": "s1", "cwd": "/src/x", "title": "Lock footer"}
         )
         self.assertEqual(reply["result"], {"renamed": "session"})
+
+    async def test_the_design_tool_calls_strata_core_for_its_session(self) -> None:
+        await self.spawn(session="s2")
+        (session,) = self.backend.sessions
+        design = {"path": ".strata/design/a.html", "rev": 1, "notes": []}
+        self.core.results["agent.host.design"] = design
+        self.assertEqual(await session.design_tool("open", ".strata/design/a.html"), design)
+        self.assertEqual(
+            await self.core.next(),
+            ("agent.host.design", {"session": "s2", "action": "open", "path": ".strata/design/a.html"}),
+        )
+        self.core.results["agent.host.design"] = None
+        self.assertIsNone(await session.design_tool("close", None))
+        self.assertEqual(await self.core.next(), ("agent.host.design", {"session": "s2", "action": "close"}))
+        # A path strata-core refuses comes back as its error.
+        self.core.errors_once["agent.host.design"] = {"code": INVALID_PARAMS, "message": "not inside the worktree"}
+        with self.assertRaises(RpcError) as refused:
+            await session.design_tool("open", "/etc/passwd.html")
+        self.assertEqual((refused.exception.code, refused.exception.message), (INVALID_PARAMS, "not inside the worktree"))
+        await self.core.next()
+        # While strata-core is away it cannot wait for the next attach.
+        self.host.detach()
+        with self.assertRaises(RuntimeError):
+            await session.design_tool("open", ".strata/design/a.html")
 
 
 if __name__ == "__main__":

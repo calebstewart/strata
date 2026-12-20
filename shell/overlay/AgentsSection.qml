@@ -1,9 +1,11 @@
 // The Agents box: one line per agent from the `agents` state part
 // (docs/protocol.md), those waiting for you first. A line is a state dot and
 // `title · detail`, cut short so it never runs past the box. Clicking a line
-// opens the agent's project.
+// opens the agent's project and, for a hosted agent, its session in the
+// project's agent window.
 import QtQuick
 import ".."
+import "../agents"
 
 Box {
     id: root
@@ -73,7 +75,15 @@ Box {
             anchors.fill: parent
             enabled: line.modelData.project !== null && line.modelData.project !== undefined
             cursorShape: Qt.PointingHandCursor
-            onClicked: StrataState.call("project.open", { project: String(line.modelData.project) })
+            onClicked: {
+                const a = line.modelData;
+                // A hosted agent's session lives in its project's agent
+                // window, which opens the project on the way.
+                if (a.hosted === true && typeof a.projectId === "number")
+                    AgentWindows.open(a.projectId, a.id);
+                else
+                    StrataState.call("project.open", { project: String(a.project) });
+            }
         }
     }
 }

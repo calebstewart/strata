@@ -33,7 +33,7 @@ pkgs.runCommand "strata-composer-test"
     sed -e 's/^import Quickshell$//' -e 's/^Singleton {/QtObject {/' \
       ${shell}/share/strata/shell/Theme.qml > t/Theme.qml
     echo 'singleton Theme 1.0 Theme.qml' > t/qmldir
-    cp ${shell}/share/strata/shell/agents/Composer.qml t/agents/
+    cp ${shell}/share/strata/shell/agents/{Composer,NotesBar}.qml t/agents/
     cp ${./composer.qml} t/tests/tst_composer.qml
     qmltestrunner -input t/tests
     touch $out

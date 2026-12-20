@@ -650,7 +650,7 @@ impl AgentService {
     }
 
     /// `agent.host.design`: the agent itself opens or closes its design
-    /// (the sidecar's `strata_design_open`), with the same checks.
+    /// (the sidecar's `mcp__strata__design_open`), with the same checks.
     pub async fn host_design(
         &self,
         session: &str,

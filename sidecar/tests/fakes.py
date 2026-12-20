@@ -19,6 +19,7 @@ class FakeSession:
         ask: Any = None,
         model: str | None = None,
         mode: str | None = None,
+        design_tool: Any = None,
     ):
         self.session = session
         self.cwd = cwd
@@ -31,6 +32,8 @@ class FakeSession:
         # The permission callback, as the SDK would call it: tests call it
         # (in a task) to make the session ask something.
         self.ask = ask
+        # The design tool, as the `strata` MCP server would call it.
+        self.design_tool = design_tool
         self.prompts: list[str] = []
         self.interrupts = 0
         # Renames it took through its process; `takes_renames` False is a
@@ -103,10 +106,11 @@ class FakeBackend:
         ask: Any,
         model: str | None = None,
         mode: str | None = None,
+        design_tool: Any = None,
     ) -> FakeSession:
         if self.fail:
             raise RuntimeError(self.fail)
-        s = FakeSession(session, cwd, resume, ask, model, mode)
+        s = FakeSession(session, cwd, resume, ask, model, mode, design_tool)
         s.commands = list(self.commands)
         self.sessions.append(s)
         return s

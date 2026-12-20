@@ -1,5 +1,6 @@
 // One agent's conversation, newest at the bottom: prompts, replies, tool
-// calls folded to one line (click to see the input and output), requests
+// calls folded to one line (click to see the input and output; the design
+// tools as a mauve "◧ design_open settings.html"), requests
 // inline where they happened, interruptions and turn results.
 //
 // It follows the agent through strata-core's message stream
@@ -184,6 +185,20 @@ Item {
         });
     }
 
+    // The design tools the sidecar gives a hosted agent (#131) show as one
+    // mauve line, "◧ design_open settings.html", rather than the generic
+    // one; "" for any other tool.
+    function designLine(item) {
+        const name = item.tool ?? "";
+        if (name === "mcp__strata__design_close")
+            return "design_close";
+        if (name !== "mcp__strata__design_open")
+            return "";
+        const path = item.input && typeof item.input.path === "string" ? item.input.path : "";
+        const parts = path.split("/").filter(s => s);
+        return "design_open" + (parts.length > 0 ? " " + parts[parts.length - 1] : "");
+    }
+
     function money(usd) {
         return typeof usd === "number" ? "$" + usd.toFixed(2) : "";
     }
@@ -327,6 +342,7 @@ Item {
                     readonly property var result: root.rev >= 0 ? root.results[row.item.toolUseId] ?? null : null
                     readonly property bool open: root.rev >= 0 && !!root.expanded[row.key]
                     readonly property var whole: root.rev >= 0 ? root.full[row.item.toolUseId] ?? null : null
+                    readonly property string design: root.designLine(row.item)
 
                     width: row.inner
                     spacing: Theme.spaceXs
@@ -347,8 +363,8 @@ Item {
                                 id: mark
 
                                 textFormat: Text.PlainText
-                                text: !tool.result ? "…" : tool.result.isError ? "✗" : "✓"
-                                color: !tool.result ? Theme.accent : tool.result.isError ? Theme.error : Theme.ok
+                                text: tool.result && tool.result.isError ? "✗" : tool.design !== "" ? "◧" : !tool.result ? "…" : "✓"
+                                color: tool.result && tool.result.isError ? Theme.error : tool.design !== "" ? Theme.attention : !tool.result ? Theme.accent : Theme.ok
                                 font: Theme.hint
                             }
 
@@ -356,8 +372,8 @@ Item {
                                 width: parent.width - mark.width - parent.spacing
                                 elide: Text.ElideRight
                                 textFormat: Text.PlainText
-                                text: row.item.summary ?? row.item.tool ?? ""
-                                color: tool.open ? Theme.text2 : Theme.text3
+                                text: tool.design !== "" ? tool.design : row.item.summary ?? row.item.tool ?? ""
+                                color: tool.design !== "" ? Theme.attention : tool.open ? Theme.text2 : Theme.text3
                                 font: Theme.hint
                             }
                         }

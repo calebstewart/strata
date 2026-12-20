@@ -65,19 +65,27 @@ Singleton {
 
     // Opens a notification, as clicking its toast does: its default action
     // while the sender still listens; otherwise its project; otherwise the
-    // sending app's window, found by its desktop entry or name.
+    // sending app's window, found by its desktop entry or name. Opened
+    // either way, it has been dealt with and leaves the history (the
+    // daemon does that itself for the default action), unless it is
+    // resident and still open (a player's controls).
     // `done(error message | "")`.
     function activate(n, done) {
         const finish = err => {
             if (done)
                 done(err ? err.message : "");
         };
+        const opened = err => {
+            if (!err && !(n.open && n.resident))
+                StrataState.call("notifications.dismiss", { id: n.id }, () => {});
+            finish(err);
+        };
         if (n.open && (n.actions ?? []).some(a => a.key === "default")) {
             StrataState.call("notifications.invoke", { id: n.id, action: "default" }, finish);
         } else if (n.project !== null && n.project !== undefined) {
-            StrataState.call("project.open", { project: String(n.project) }, finish);
+            StrataState.call("project.open", { project: String(n.project) }, opened);
         } else {
-            focusWindow(n, finish);
+            focusWindow(n, opened);
         }
     }
 
