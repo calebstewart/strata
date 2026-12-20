@@ -95,6 +95,8 @@ Item {
             required property var modelData
             required property int index
             readonly property bool active: modelData.active
+            // The pointer is on this column, line or label: both brighten.
+            readonly property bool hot: area.containsMouse
             readonly property bool full: active || root.allNames
             // Room for the label inside the segment.
             readonly property real room: Math.max(0, width - 2 * Theme.spaceM)
@@ -109,8 +111,15 @@ Item {
                 height: tab.active ? Theme.statusLineHeight + root.reveal * (Theme.statusTabHeight - Theme.statusLineHeight) : Theme.statusLineHeight
                 bottomLeftRadius: tab.active ? root.reveal * Theme.radiusChip : 0
                 bottomRightRadius: bottomLeftRadius
-                color: StatusSegments.projectColor(tab.modelData)
-                opacity: tab.active ? 1 : Theme.projectDimOpacity
+                color: tab.hot ? Theme.hovered(StatusSegments.projectColor(tab.modelData)) : StatusSegments.projectColor(tab.modelData)
+                opacity: tab.active || tab.hot ? 1 : Theme.projectDimOpacity
+
+                Behavior on color {
+                    ColorAnimation {
+                        duration: Theme.motionFast
+                        easing.type: Theme.motionEasing
+                    }
+                }
 
                 Behavior on opacity {
                     NumberAnimation {
@@ -129,7 +138,14 @@ Item {
                 opacity: root.reveal
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
-                color: tab.active ? Theme.foreground : root.allNames ? Theme.text2 : Theme.text3
+                color: tab.active || tab.hot ? Theme.foreground : root.allNames ? Theme.text2 : Theme.text3
+
+                Behavior on color {
+                    ColorAnimation {
+                        duration: Theme.motionFast
+                        easing.type: Theme.motionEasing
+                    }
+                }
                 font: tab.active ? Theme.withFont(Theme.body, { weight: Font.Medium }) : Theme.body
                 text: tab.modelData.name ?? ""
             }
@@ -150,9 +166,13 @@ Item {
                 text: root.counts(tab.modelData)
             }
 
+            // The whole column, line included, is one target; the pointer
+            // stays an arrow.
             MouseArea {
+                id: area
+
                 anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
+                hoverEnabled: true
                 onClicked: StrataState.call("project.open", { project: String(tab.modelData.id) })
             }
         }

@@ -319,6 +319,14 @@ rec {
               return projectColours[((index % n) + n) % n];
           }
 
+          // The hover variant of a colour: lifted toward the foreground by
+          // hoverLift. A hovered status line segment and its label use it,
+          // with motionFast.
+          readonly property real hoverLift: 0.3
+          function hovered(c: color): color {
+              return Qt.tint(c, Qt.alpha(foreground, hoverLift));
+          }
+
           readonly property real scale: ${num scale}
 
           // Font families, from programs.strata.fonts.
