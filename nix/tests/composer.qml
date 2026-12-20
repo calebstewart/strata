@@ -184,15 +184,16 @@ Rectangle {
                 {id: 13, kind: "text", note: "Too wordy.", quote: "how we reach you", prefix: "Choose ", suffix: " or", start: ["#notif p", 7], end: ["#notif p", 23], createdAt: 2, sentAt: null}
             ];
             c.notesPath = ".strata/design/settings.html";
-            // The bar's ListView builds its delegates when layout settles, a
-            // tick or more after the notes land; wait for the rows, not a tick.
-            tryVerify(() => bar.visible && texts(bar, []).length === 11);
-            verify(c.implicitHeight > plain);
-            compare(texts(bar, []), [
+            const barTexts = [
                 "◧ 2 notes on settings.html", "clear all · Ctrl+Backspace",
                 "1", "#notif button", "“Save <b>changes</b>”", "Should be secondary …", "×",
                 "2", "“how we reach you”", "Too wordy.", "×"
-            ]);
+            ];
+            // The bar's ListView builds its delegates when layout settles, a
+            // tick or more after the notes land; wait for the rows, not a tick.
+            tryVerify(() => bar.visible && texts(bar, []).length === barTexts.length);
+            verify(c.implicitHeight > plain);
+            compare(texts(bar, []), barTexts);
             const all = [];
             (function collect(item) {
                 for (const child of item.children) {
