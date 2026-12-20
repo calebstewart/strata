@@ -1049,6 +1049,28 @@ Rectangle {
             compare(block.openList, "output");
         }
 
+        function test_wifi_and_bluetooth_lists_swap() {
+            showBluetooth();
+            const w = network();
+            const b = bluetoothTile();
+            mouseClick(w, w.width / 2, w.height - 4);
+            compare(block.openList, "wifi");
+            verify(sys.wifiScanning);
+            // Bluetooth's list takes its place, and pins too; the scan stops.
+            mouseClick(b, b.width / 2, b.height - 4);
+            compare(block.openList, "bluetooth");
+            verify(!w.open);
+            verify(b.open);
+            verify(!sys.wifiScanning);
+            compare(openedList().title, "Bluetooth · 4 paired");
+            mouseClick(w, w.width / 2, w.height - 4);
+            compare(block.openList, "wifi");
+            verify(!b.open);
+            verify(sys.wifiScanning);
+            compare(openedList().title, "Wi-Fi · 5 networks");
+            compare(host.calls.filter(c => c === "pin").length, 3);
+        }
+
         function test_the_wheel_does_nothing_on_bluetooth() {
             showBluetooth();
             const t = bluetoothTile();
