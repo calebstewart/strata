@@ -73,6 +73,16 @@ fn app(summary: &str, urgency: Urgency) -> Incoming {
     }
 }
 
+/// The ids in the history the part publishes, newest first.
+fn history_ids(part: &Value) -> Vec<u32> {
+    part["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["id"].as_u64().unwrap() as u32)
+        .collect()
+}
+
 fn with_actions(mut n: Incoming, keys: &[&str]) -> Incoming {
     n.actions = keys
         .iter()
@@ -199,7 +209,8 @@ async fn normal_toasts_expire_into_unread_history() {
     assert_eq!(part["history"][0]["read"], json!(false));
     assert!(f.outcome().is_none());
 
-    // Clicking it in the history afterwards still reaches the app.
+    // Clicking it in the history afterwards still reaches the app, and
+    // takes it out of the history: it has been dealt with.
     f.router.invoke(id, "default").unwrap();
     assert_eq!(f.outcome(), Some((id, Outcome::Action("default".into()))));
     assert_eq!(
@@ -207,7 +218,7 @@ async fn normal_toasts_expire_into_unread_history() {
         Some((id, Outcome::Closed(CloseReason::Dismissed)))
     );
     assert_eq!(f.part()["unread"], json!(0));
-    assert_eq!(f.part()["history"][0]["open"], json!(false));
+    assert_eq!(f.part()["history"], json!([]));
 }
 
 #[tokio::test]
@@ -248,13 +259,13 @@ async fn critical_toasts_stay_until_dismissed() {
 }
 
 #[tokio::test]
-async fn removing_dismisses_and_drops_the_history_entry() {
+async fn dismissing_drops_the_history_entry() {
     let mut f = Fixture::new();
     let kept = f.notify(app("kept", Urgency::Low));
     let id = f.notify(app("gone", Urgency::Critical));
     while f.event().is_some() {}
 
-    f.router.remove(id).unwrap();
+    f.router.dismiss(id).unwrap();
     assert_eq!(
         f.event(),
         Some(("notifications.closed".into(), json!({"id": id})))
@@ -263,21 +274,13 @@ async fn removing_dismisses_and_drops_the_history_entry() {
         f.outcome(),
         Some((id, Outcome::Closed(CloseReason::Dismissed)))
     );
-    let ids: Vec<Value> = f.part()["history"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|h| h["id"].clone())
-        .collect();
-    assert_eq!(ids, [json!(kept)]);
+    assert_eq!(history_ids(&f.part()), [kept]);
     assert_eq!(f.part()["unread"], json!(0));
 
-    // A closed entry is removed all the same; then it is unknown.
     f.router.dismiss(kept).unwrap();
-    f.router.remove(kept).unwrap();
     assert_eq!(f.part()["history"], json!([]));
     assert_eq!(
-        f.router.remove(kept).unwrap_err().code,
+        f.router.dismiss(kept).unwrap_err().code,
         strata_ipc::codes::NOT_FOUND
     );
 }
@@ -458,8 +461,9 @@ async fn actions_replies_and_withdrawal() {
         f.outcome(),
         Some((cid, Outcome::Closed(CloseReason::Dismissed)))
     );
+    assert!(!history_ids(&f.part()).contains(&cid));
 
-    // The sender closing it counts as read.
+    // The sender closing it: it no longer applies, so it leaves the history.
     f.router.withdraw(id);
     assert_eq!(
         f.outcome(),
@@ -469,8 +473,8 @@ async fn actions_replies_and_withdrawal() {
         f.router.invoke(id, "accept").unwrap_err().code,
         strata_ipc::codes::NOT_FOUND
     );
-    // Every one was acted on, so none is unread; the resident one is still
-    // open.
+    // Only the resident one is left, open and read.
+    assert_eq!(history_ids(&f.part()), [rid]);
     assert_eq!(f.part()["unread"], json!(0));
     let open: Vec<Value> = f.part()["history"]
         .as_array()
@@ -533,6 +537,22 @@ async fn the_oldest_open_notifications_are_closed_past_the_limit() {
         Some((first, Outcome::Closed(CloseReason::Expired)))
     );
     assert!(f.outcome().is_none());
+
+    // Closed, but not dealt with: it stays in the history (past the part's
+    // newest 50, so listed). Its sender can no longer take it out (nor can a
+    // stray CloseNotification); the user can.
+    let listed = |f: &Fixture| {
+        f.router
+            .list(usize::MAX)
+            .unwrap()
+            .iter()
+            .any(|h| h["id"] == json!(first))
+    };
+    assert!(listed(&f));
+    f.router.withdraw(first);
+    assert!(listed(&f));
+    f.router.dismiss(first).unwrap();
+    assert!(!listed(&f));
 }
 
 /// A private dbus-daemon with a config of its own (so it does not depend on

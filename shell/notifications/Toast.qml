@@ -23,8 +23,8 @@
 // slide or fade), shows its age and × together, shows its buttons while
 // `selected` as well, and a left click on it is `activated` (the drawer
 // opens it: its default action, else its project or app) rather than a
-// dismissal. × calls `dismissMethod`: the drawer's takes it out of the
-// history (`notifications.remove`), as the overlay's list did.
+// dismissal. × dismisses it in both (`notifications.dismiss`), which
+// takes it out of the history.
 import QtQuick
 import ".."
 
@@ -40,7 +40,6 @@ GlassPanel {
     property bool inDrawer: false
     // The drawer's keyboard selection.
     property bool selected: false
-    property string dismissMethod: "notifications.dismiss"
     signal activated
 
     signal startReply
@@ -113,13 +112,13 @@ GlassPanel {
                 return;
             console.warn("strata toasts:", method, "failed:", err.message);
             // Not after dismiss: the toast is already gone then.
-            if (err.code === -32001 && method !== card.dismissMethod)
+            if (err.code === -32001 && method !== "notifications.dismiss")
                 card.stale();
         });
     }
 
     function dismiss() {
-        call(dismissMethod, { id: toast.id });
+        call("notifications.dismiss", { id: toast.id });
         // Without waiting for `closed`: a toast the daemon has already
         // hidden would never get one, and must still go away.
         stale();

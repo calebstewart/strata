@@ -5,7 +5,9 @@
 //! without asking) or `auto` (Claude Code's classifier decides), a
 //! notification says so, once per change: the user may not be looking at
 //! its agent window, where the status strip shows the mode in the warning
-//! colour. It is withdrawn when the agent leaves the mode or is forgotten.
+//! colour. It is closed when the agent leaves the mode or is forgotten, but
+//! stays in the history (read): an agent that ran without asking while the
+//! user was away is still worth knowing about afterwards.
 //! Clicking it opens the agent's window. Agents already in such a mode when
 //! strata-core starts are not announced again.
 
@@ -69,7 +71,7 @@ impl Bridge {
             .collect();
         for id in gone {
             if let Some(n) = self.entries.remove(&id).and_then(|e| e.notification) {
-                self.router.withdraw(n);
+                self.router.retire(n);
             }
         }
         for agent in hosted {
@@ -105,7 +107,7 @@ impl Bridge {
                 }
                 _ => {
                     if let Some(old) = old {
-                        self.router.withdraw(old);
+                        self.router.retire(old);
                     }
                 }
             }
@@ -260,14 +262,20 @@ mod tests {
             .sync(&[agent("a", Some("auto")), agent("b", Some("auto"))]);
         assert_eq!(f.open(), ["Fix the bug is in Auto mode"]);
         assert_eq!(f.history().len(), 1);
-        // Leaving it withdraws it; so does going away.
+        // Leaving it closes it, but it stays in the history, read; so does
+        // going away.
         f.bridge
             .sync(&[agent("a", Some("default")), agent("b", Some("plan"))]);
         assert!(f.open().is_empty());
+        let history = f.history();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0]["summary"], "Fix the bug is in Auto mode");
+        assert_eq!(history[0]["read"], true);
         f.bridge.sync(&[agent("b", Some("bypassPermissions"))]);
         assert_eq!(f.open().len(), 1);
         f.bridge.sync(&[]);
         assert!(f.open().is_empty());
+        assert_eq!(f.history().len(), 2);
 
         // Agents in terminals are not ours.
         let mut terminal = agent("c", Some("bypassPermissions"));
