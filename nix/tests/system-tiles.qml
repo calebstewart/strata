@@ -41,6 +41,10 @@ Rectangle {
             calls.push(["volume", level]);
             volumePercent = Math.round(level * 100);
         }
+        function setBrightness(level) {
+            calls.push(["brightness", level]);
+            brightnessPercent = Math.round(level * 100);
+        }
         function setMuted(m) {
             calls.push(["muted", m]);
             muted = m;
@@ -524,12 +528,36 @@ Rectangle {
             compare(block.openList, "");
         }
 
-        function test_brightness_takes_no_input_yet() {
+        function test_brightness_drags_and_scrolls_with_a_floor() {
             const b = sliders()[1];
-            mouseClick(b, b.width / 2, b.height / 2);
+            compare(b.minimum, 0.01);
+            mousePress(b, b.width / 2, b.height / 2);
+            mouseMove(b, -40, b.height / 2);
+            mouseRelease(b, -40, b.height / 2);
+            compare(sys.calls.slice(-1), [["brightness", 0.01]]);
             mouseWheel(b, b.width / 2, b.height / 2, 0, 120);
-            compare(sys.calls, []);
-            compare(host.calls, []);
+            compare(sys.calls.slice(-1), [["brightness", 0.06]]);
+            mouseWheel(b, b.width / 2, b.height / 2, 0, -120);
+            mouseWheel(b, b.width / 2, b.height / 2, 0, -120);
+            compare(sys.calls.slice(-1), [["brightness", 0.01]]);
+        }
+
+        function test_a_touchpad_scrolls_in_small_deltas() {
+            const v = sliders()[0];
+            // 62% now; 24 units (one percent) are due per step.
+            for (let i = 0; i < 5; i++)
+                mouseWheel(v, v.width / 2, v.height / 2, 0, 8);
+            // Five of 8 is 40: one percent so far, 16 carried.
+            compare(sys.calls, [["volume", 0.63]]);
+            for (let i = 0; i < 3; i++)
+                mouseWheel(v, v.width / 2, v.height / 2, 0, 8);
+            compare(sys.calls, [["volume", 0.63], ["volume", 0.64]]);
+            // Turning round drops what was carried.
+            mouseWheel(v, v.width / 2, v.height / 2, 0, -8);
+            compare(sys.calls.length, 2);
+            for (let i = 0; i < 2; i++)
+                mouseWheel(v, v.width / 2, v.height / 2, 0, -8);
+            compare(sys.calls.slice(-1), [["volume", 0.63]]);
         }
 
         function test_a_minimum_level() {
@@ -541,6 +569,7 @@ Rectangle {
             compare(b.wheelLevel(0.04, 120), 0.09);
             b.minimum = 0;
             compare(b.levelAt(0), 0);
+            b.minimum = 0.01;
         }
 
         function test_a_clickable_tile_and_its_button() {
@@ -598,6 +627,59 @@ Rectangle {
                             return true;
                 return false;
             });
+        }
+    }
+
+    BacklightWriter {
+        id: writer
+
+        device: "intel_backlight"
+        max: 96000
+        property var writes: []
+        onWrite: (device, raw) => writes.push([device, raw])
+    }
+
+    TestCase {
+        name: "BacklightWriter"
+
+        function init() {
+            writer.writes = [];
+            writer.busy = false;
+            writer.pending = -1;
+        }
+
+        function test_maps_percent_to_raw_with_a_floor() {
+            compare(writer.rawFor(0.5), 48000);
+            compare(writer.rawFor(1), 96000);
+            compare(writer.rawFor(0.01), 960);
+            // Never zero, never over max.
+            compare(writer.rawFor(0), 1);
+            compare(writer.rawFor(2), 96000);
+        }
+
+        function test_one_call_in_flight_and_the_last_value_wins() {
+            writer.request(0.5);
+            compare(writer.writes, [["intel_backlight", 48000]]);
+            writer.request(0.6);
+            writer.request(0.7);
+            writer.request(0.8);
+            compare(writer.writes.length, 1);
+            verify(writer.active);
+            writer.finished();
+            compare(writer.writes, [["intel_backlight", 48000], ["intel_backlight", 76800]]);
+            writer.finished();
+            compare(writer.writes.length, 2);
+            verify(!writer.active);
+            // Idle again: the next request goes straight out.
+            writer.request(0.1);
+            compare(writer.writes.length, 3);
+        }
+
+        function test_nothing_without_a_device() {
+            writer.device = "";
+            writer.request(0.5);
+            compare(writer.writes, []);
+            writer.device = "intel_backlight";
         }
     }
 }

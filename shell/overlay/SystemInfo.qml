@@ -9,6 +9,15 @@
 // no change events, so it is only polled while the overlay is visible. A Wi-Fi
 // network's band is not in Quickshell's API either; it comes from nmcli, once
 // per network while the overlay is up, and is left out if nmcli is missing.
+//
+// Brightness is written through logind, not brightnessctl: the backlight's
+// sysfs file is root-owned, so brightnessctl needs a udev rule or a setuid
+// helper, while logind's Session.SetBrightness lets the user's own active
+// session write it with no setup and no extra package. It is called with
+// busctl (part of systemd) on /org/freedesktop/login1/session/auto, which
+// logind resolves to the caller's session. It fails quietly outside an
+// active session (a TTY switch, an ssh login); the tile then goes back to
+// the real value.
 import Quickshell
 import Quickshell.Io
 import Quickshell.Networking
@@ -145,15 +154,62 @@ Scope {
     readonly property bool hasBacklight: backlightName !== ""
     property int brightnessPercent: -1
 
+    // Sets the backlight to level (0..1, never below 1% of the raw range).
+    // The tile shows the new level at once; the writer limits the calls to
+    // one in flight, the last request winning.
+    function setBrightness(level) {
+        if (!hasBacklight)
+            return;
+        brightnessPercent = Math.round(100 * writer.rawFor(level) / writer.max);
+        writer.request(level);
+    }
+
+    // The sysfs reads that arrive after a write began are stale, so they are
+    // dropped; `writes` tells a read it started before one.
+    property int writes: 0
+
+    BacklightWriter {
+        id: writer
+
+        device: root.backlightName
+        onWrite: (device, raw) => {
+            root.writes++;
+            setBrightness.command = ["busctl", "--system", "call", "org.freedesktop.login1", "/org/freedesktop/login1/session/auto", "org.freedesktop.login1.Session", "SetBrightness", "ssu", "backlight", device, String(raw)];
+            setBrightness.running = true;
+        }
+    }
+
+    Process {
+        id: setBrightness
+
+        // A failure (no session, not the active one) is not reported: the
+        // read after it shows what the panel really is.
+        stderr: StdioCollector {}
+        stdout: StdioCollector {}
+        onExited: {
+            writer.finished();
+            if (!writer.active)
+                backlight.running = true;
+        }
+    }
+
     Process {
         id: backlight
 
+        property int startedAt: 0
+
         command: ["sh", "-c", "for d in /sys/class/backlight/*; do [ -r \"$d/brightness\" ] && echo \"${d##*/} $(cat \"$d/brightness\") $(cat \"$d/max_brightness\")\" && exit 0; done; exit 1"]
+        onStarted: startedAt = root.writes
         stdout: StdioCollector {
             onStreamFinished: {
                 const [name, cur, max] = text.trim().split(" ");
                 const ok = Number(max) > 0;
                 root.backlightName = ok ? name : "";
+                writer.max = ok ? Number(max) : 0;
+                // Not while a drag's writes are going out: the panel is
+                // behind the pointer, and the fill would jump back.
+                if (writer.active || backlight.startedAt !== root.writes)
+                    return;
                 root.brightnessPercent = ok ? Math.round(100 * Number(cur) / Number(max)) : -1;
             }
         }
