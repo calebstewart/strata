@@ -106,6 +106,13 @@ def place_figures(lines, figures, site, source):
             i += 1
         while i < len(lines) and lines[i].strip():
             i += 1
+        # A paragraph ending in a colon introduces what follows: keep them
+        # together, and place the figure after that block instead.
+        if lines[i - 1].rstrip().endswith(":"):
+            while i < len(lines) and not lines[i].strip():
+                i += 1
+            while i < len(lines) and lines[i].strip():
+                i += 1
         placed.append((i, figure))
     for i, figure in sorted(placed, key=lambda p: p[0], reverse=True):
         lines[i:i] = ["", figure_html(site, figure), ""]
@@ -175,12 +182,12 @@ def stage_page(page, weight, text, anchors, site, repo, rev):
 
 
 def readme_intro(readme):
-    """The README's paragraphs between its title and the first heading or
-    blockquote: what strata is, for the landing page."""
+    """The README's paragraphs between its title and the first heading,
+    list or blockquote: what strata is, for the landing page."""
     paras = []
     for block in readme.split("\n\n")[1:]:
         block = block.strip()
-        if not block or block.startswith(("#", ">")):
+        if not block or block.startswith(("#", ">", "- ", "* ", "|")):
             break
         paras.append(block)
     if not paras:

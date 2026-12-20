@@ -33,4 +33,4 @@ skip_prefixes = ["https://github.com/calebstewart/strata/"]
 repo = "https://github.com/calebstewart/strata"
 rev = "@REV@"
 # Sidebar groups, in order; each page names its group (site/pages.toml).
-groups = ["Get started", "The shell", "Agents", "Reference"]
+groups = ["Guide", "Reference"]

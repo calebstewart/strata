@@ -9,8 +9,8 @@
   <h1>Terminals, browser views and <em>agents</em>, organised into projects.</h1>
   <div class="intro">{{ section.content | safe }}</div>
   <div class="ctas">
-    <a class="cta pri" href="{{ get_url(path='@/install.md') }}">Install with the flake</a>
-    <a class="cta sec" href="{{ get_url(path='@/look-and-feel.md') }}">Read the docs</a>
+    <a class="cta pri" href="#install">Install with the flake</a>
+    <a class="cta sec" href="{{ get_url(path='@/usage.md') }}">Read the guide</a>
     <a class="cta sec" href="{{ get_url(path='@/design.md') }}">Design <span class="mono">design.md</span></a>
   </div>
 </section>
@@ -21,7 +21,7 @@
 </figure>
 
 <section class="feats">
-  <a class="feat" href="{{ get_url(path='@/projects.md') }}">
+  <a class="feat" href="{{ get_url(path='@/usage.md') }}#projects">
     <div class="viz ill" aria-hidden="true"><div class="chips">
       <span style="--c:var(--project-1)" class="on">strata</span><span style="--c:var(--project-2)">dotfiles</span><span style="--c:var(--project-3)">blog</span>
     </div></div>
@@ -29,7 +29,7 @@
     <h3>One key switches everything</h3>
     <p>A project is a git repo with its terminals, browser tabs and agents. Switching project switches all of them together, and closing one hides rather than destroys.</p>
   </a>
-  <a class="feat" href="{{ get_url(path='@/overlay.md') }}">
+  <a class="feat" href="{{ get_url(path='@/usage.md') }}#status-line-and-overlay">
     <div class="viz ill" aria-hidden="true">
       {% include "illustrations/statusline-bar.html" %}
       <div class="legend"><span>← projects</span><span>unread · agent · battery →</span></div>
@@ -49,21 +49,24 @@
   </a>
 </section>
 
-<section class="inst">
+<section class="inst" id="install">
   <div>
     <h2>Install with the flake</h2>
     <p>One home-manager module: daemon, CLI, Quickshell UI, lock screen, idle chain and keymap. Any base16 palette, Catppuccin Mocha by default.</p>
-    <p><a href="{{ get_url(path='@/install.md') }}">The options and what the module installs →</a></p>
+    <p><a href="{{ get_url(path='@/usage.md') }}#first-run">First run →</a><br><a href="{{ get_url(path='@/configuration.md') }}">Every option →</a></p>
   </div>
 <pre class="code"><span class="c"># flake.nix</span>
-inputs.strata.url = <span class="s">"github:calebstewart/strata"</span>;
+inputs.strata = {
+  url = <span class="s">"github:calebstewart/strata"</span>;
+  inputs.nixpkgs.follows = <span class="s">"nixpkgs"</span>;
+};
 
-<span class="c"># a home-manager module</span>
+<span class="c"># home.nix</span>
 imports = [ inputs.strata.homeModules.default ];
-programs.strata = {
-  enable  = <span class="n">true</span>;
-  palette = config.colorScheme.palette;
-  layout  = <span class="s">"scrolling"</span>;
-};</pre>
+wayland.windowManager.hyprland.configType = <span class="s">"lua"</span>;
+programs.strata.enable = <span class="n">true</span>;
+
+<span class="c"># Optional: agents. strata's hooks and agent host turn on with Claude Code.</span>
+programs.claude-code.enable = <span class="n">true</span>;</pre>
 </section>
 {% endblock main %}
