@@ -12,6 +12,11 @@
 // opens only when clicked, through Qt.openUrlExternally, and its scheme is
 // checked again here; the address it opens is the text that is shown.
 //
+// Text is selectable with the mouse, within one paragraph, heading, table cell
+// or code block (SelectableText.qml; Esc gives the keyboard back through
+// `escaped`), and each code block has a copy button for just its code.
+// Selecting never writes the clipboard.
+//
 // `blocks` can be replaced as a reply grows: blocks that stay are updated
 // in place (only the last one usually changes), so nothing is rebuilt and
 // the height only grows at the end. Without blocks (an older strata-core)
@@ -25,6 +30,9 @@ Column {
     property var blocks: []
     property string text: ""
     property color color: Theme.foreground
+
+    // Esc in a selection: the window gives the keyboard back to the reply box.
+    signal escaped
 
     // The blocks shown, by type only: each delegate reads its block from
     // `blocks` by index, so a block that changes is updated in place.
@@ -62,15 +70,12 @@ Column {
     }
 
     // No blocks: the text, plain.
-    Text {
+    SelectableText {
         visible: shown.count === 0 && root.text.length > 0
         width: root.width
-        wrapMode: Text.Wrap
-        textFormat: Text.PlainText
-        text: root.text
+        content: root.text
         color: root.color
-        font: Theme.body
-        lineHeight: 1.15
+        onEscaped: root.escaped()
     }
 
     Repeater {
@@ -142,27 +147,22 @@ Column {
             Component {
                 id: textBlock
 
-                Text {
+                SelectableText {
                     readonly property int level: blk.type === "heading" ? blk.block.level ?? 1 : 0
 
                     width: body.width
                     // More space above a heading.
                     topPadding: level > 0 && blk.index > 0 ? Theme.spaceS : 0
-                    wrapMode: Text.Wrap
-                    // Never RichText or MarkdownText: see the header.
-                    textFormat: Text.StyledText
-                    text: root.styled(blk.block.markup)
+                    // Rich text only for strata-core's markup (see the header
+                    // and SelectableText.safe); never MarkdownText.
+                    rich: true
+                    content: root.styled(blk.block.markup)
                     color: root.color
-                    linkColor: Theme.accent
                     font: level === 0 ? Theme.body : level <= 2 ? Theme.title : Theme.withFont(Theme.body, {
                         weight: Font.DemiBold
                     })
-                    lineHeight: 1.15
                     onLinkActivated: link => root.openLink(link)
-
-                    HoverHandler {
-                        cursorShape: parent.hoveredLink.length > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
-                    }
+                    onEscaped: root.escaped()
                 }
             }
 
@@ -178,31 +178,52 @@ Column {
                     border.width: Theme.hairline
                     border.color: Theme.surfaceHigh
 
-                    Text {
-                        id: lang
+                    HoverHandler {
+                        id: hover
+                    }
+
+                    // The language, then (on hover) the copy button, in the
+                    // corner.
+                    Row {
+                        id: corner
 
                         anchors.right: parent.right
                         anchors.top: parent.top
                         anchors.rightMargin: Theme.spaceS
                         anchors.topMargin: Theme.spaceXs
-                        visible: text.length > 0
-                        textFormat: Text.PlainText
-                        text: blk.block.lang ?? ""
-                        color: Theme.text3
-                        font: Theme.hint
+                        spacing: Theme.spaceS
+
+                        Text {
+                            id: lang
+
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: text.length > 0
+                            textFormat: Text.PlainText
+                            text: blk.block.lang ?? ""
+                            color: Theme.text3
+                            font: Theme.hint
+                        }
+
+                        CopyButton {
+                            compact: true
+                            // Kept while it says Copied, even off the box.
+                            opacity: hover.hovered || done ? 1 : 0
+                            enabled: opacity > 0
+                            payload: blk.block.text ?? ""
+                        }
                     }
 
-                    Text {
+                    SelectableText {
                         id: code
 
                         x: Theme.spaceM
                         y: Theme.spaceS
-                        width: parent.width - 2 * Theme.spaceM - (lang.visible ? lang.width + Theme.spaceS : 0)
-                        wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                        textFormat: Text.PlainText
-                        text: blk.block.text ?? ""
+                        width: parent.width - 2 * Theme.spaceM - corner.width - Theme.spaceS
+                        wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
+                        content: blk.block.text ?? ""
                         color: Theme.text2
                         font: Theme.hint
+                        onEscaped: root.escaped()
                     }
                 }
             }
@@ -243,23 +264,18 @@ Column {
                         Repeater {
                             model: table.cells
 
-                            Text {
+                            SelectableText {
                                 required property var modelData
 
                                 width: Math.min(implicitWidth, table.cellMax)
-                                wrapMode: Text.Wrap
-                                textFormat: Text.StyledText
-                                text: root.styled(modelData.markup)
+                                rich: true
+                                content: root.styled(modelData.markup)
                                 color: modelData.head ? root.color : Theme.text2
-                                linkColor: Theme.accent
                                 font: modelData.head ? Theme.withFont(Theme.body, {
                                     weight: Font.DemiBold
                                 }) : Theme.body
                                 onLinkActivated: link => root.openLink(link)
-
-                                HoverHandler {
-                                    cursorShape: parent.hoveredLink.length > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                }
+                                onEscaped: root.escaped()
                             }
                         }
                     }

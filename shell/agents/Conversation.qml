@@ -12,8 +12,17 @@
 // is scrolled to the bottom, so reading further up is not interrupted.
 //
 // Replies are markdown, drawn from the safe blocks strata-core makes of
-// them (Markdown.qml). Everything else is plain text (Text.PlainText): your
+// them (Markdown.qml). Everything else is plain text (never markup): your
 // own prompts, and tool output, which is whatever the tool printed.
+//
+// Text can be selected with the mouse, within one piece of text (a
+// paragraph, a code block, a prompt, a tool's input or output:
+// SelectableText.qml); Ctrl+C copies the selection. Hovering a message
+// shows a copy button for the whole message (a reply as its markdown
+// source, a tool call as its line, input and output), and a reply's code
+// blocks have their own. Only those and Ctrl+C write the clipboard. A click
+// into the text gives it the keyboard (for Ctrl+C); Esc gives it back to the
+// reply box through requestReleased, as does a click in the box.
 import QtQuick
 import ".."
 
@@ -225,6 +234,12 @@ Item {
 
             width: list.width
             height: loader.height
+            // The pointer is over the message: its copy button shows.
+            readonly property bool hovered: hover.hovered
+
+            HoverHandler {
+                id: hover
+            }
 
             Loader {
                 id: loader
@@ -258,18 +273,24 @@ Item {
                         radius: Theme.radiusCard
                         color: Theme.surfaceHigh
 
-                        Text {
+                        SelectableText {
                             id: promptText
 
                             x: Theme.spaceM
                             y: Theme.spaceS
                             width: Math.min(implicitWidth, row.inner * 0.8 - 2 * Theme.spaceM)
-                            wrapMode: Text.Wrap
-                            textFormat: Text.PlainText
-                            text: (row.item.text ?? "") + (row.item.truncated ? " …" : "")
-                            color: Theme.foreground
-                            font: Theme.body
+                            content: (row.item.text ?? "") + (row.item.truncated ? " …" : "")
+                            onEscaped: root.requestReleased()
                         }
+                    }
+
+                    CopyButton {
+                        anchors.right: bubble.left
+                        anchors.rightMargin: Theme.spaceS
+                        anchors.verticalCenter: bubble.verticalCenter
+                        opacity: row.hovered || done ? 1 : 0
+                        enabled: opacity > 0
+                        payload: row.item.text ?? ""
                     }
                 }
             }
@@ -278,10 +299,26 @@ Item {
             Component {
                 id: replyRow
 
-                Markdown {
+                Column {
                     width: row.inner * 0.92
-                    blocks: row.item.blocks ?? []
-                    text: (row.item.text ?? "") + (row.item.truncated ? " …" : "")
+                    spacing: Theme.spaceXs
+
+                    Markdown {
+                        width: parent.width
+                        blocks: row.item.blocks ?? []
+                        text: (row.item.text ?? "") + (row.item.truncated ? " …" : "")
+                        onEscaped: root.requestReleased()
+                    }
+
+                    // Under the reply, always taking its room so that nothing
+                    // moves when the button shows. The reply's own text is
+                    // its markdown source.
+                    CopyButton {
+                        label: "copy message"
+                        opacity: row.hovered || done ? 1 : 0
+                        enabled: opacity > 0
+                        payload: row.item.text ?? ""
+                    }
                 }
             }
 
@@ -336,6 +373,17 @@ Item {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: root.toggle(row.key)
                         }
+
+                        // Over the end of the line: the line, then the input
+                        // and output as shown, folded or not (`content`: an
+                        // item's `visible` is false while the call is folded).
+                        CopyButton {
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            opacity: row.hovered || done ? 1 : 0
+                            enabled: opacity > 0
+                            payload: [row.item.summary ?? row.item.tool ?? "", toolInput.content, toolOutput.content].filter(s => s !== "").join("\n\n")
+                        }
                     }
 
                     // Expanded: the input, then the output.
@@ -354,23 +402,27 @@ Item {
                             width: parent.width - 2 * Theme.spaceM
                             spacing: Theme.spaceS
 
-                            Text {
+                            SelectableText {
+                                id: toolInput
+
                                 width: parent.width
-                                wrapMode: Text.WrapAnywhere
-                                textFormat: Text.PlainText
-                                text: root.pretty(tool.whole && !tool.whole.error ? tool.whole.input : row.item.input)
+                                wrapMode: TextEdit.WrapAnywhere
+                                content: root.pretty(tool.whole && !tool.whole.error ? tool.whole.input : row.item.input)
                                 color: Theme.text2
                                 font: Theme.hint
+                                onEscaped: root.requestReleased()
                             }
 
-                            Text {
+                            SelectableText {
+                                id: toolOutput
+
                                 visible: !!tool.result || !!(tool.whole && tool.whole.output !== undefined && tool.whole.output !== null)
                                 width: parent.width
-                                wrapMode: Text.WrapAnywhere
-                                textFormat: Text.PlainText
-                                text: tool.whole && !tool.whole.error && typeof tool.whole.output === "string" ? tool.whole.output : tool.result ? tool.result.output ?? "" : ""
+                                wrapMode: TextEdit.WrapAnywhere
+                                content: tool.whole && !tool.whole.error && typeof tool.whole.output === "string" ? tool.whole.output : tool.result ? tool.result.output ?? "" : ""
                                 color: tool.result && tool.result.isError ? Theme.error : Theme.foreground
                                 font: Theme.hint
+                                onEscaped: root.requestReleased()
                             }
 
                             // Cut short for the stream: fetch it whole.
