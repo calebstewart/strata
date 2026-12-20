@@ -19,6 +19,15 @@
 // with the project. AgentWindows decides when it exists; closing it (the
 // bind, or closing the window) never stops an agent.
 //
+// Each tab's conversation is kept once shown (up to `keptMax`, the most
+// recently shown): it stays subscribed and built while another tab shows, so
+// switching back is instant and keeps what was unfolded, where it was
+// scrolled to and history past what a fresh subscribe sends. A tab's
+// conversation goes, unsubscribing, when its agent leaves the window
+// (closed, forgotten, or a Start or Close replacing the intake
+// conversation). After a resync only the shown one asks for its history
+// again at once; the others do when they are next shown.
+//
 // The keyboard: the reply box has it whenever the window has focus, as any
 // text window would. Nothing here moves focus when a message arrives: only
 // the user's own clicks and keys do (a tab, "Deny and say why…").
@@ -144,6 +153,16 @@ FloatingWindow {
                 out[String(r.id)] = r;
         return out;
     }
+    // What each agent waits on, by agent id then request id: the kept
+    // conversations' requests.
+    readonly property var pendingFor: {
+        const out = {};
+        for (const r of StrataState.parts.agentRequests ?? []) {
+            out[r.agent] = out[r.agent] ?? {};
+            out[r.agent][String(r.id)] = r;
+        }
+        return out;
+    }
     // A question the reply box can answer: one that asks one thing.
     readonly property var question: {
         for (const id in pending) {
@@ -161,6 +180,37 @@ FloatingWindow {
     readonly property bool notesAlone: notes.length > 0 && !question && selectedId !== "new"
     // Every tab, in order.
     readonly property var tabIds: ["intake"].concat(sessions.map(a => a.id), ["new"])
+
+    // The conversations kept (`kept`: {agentId}, in the order made), the
+    // most recently shown last in `recent`, and the one shown.
+    readonly property int keptMax: 8
+    property var recent: []
+    property Conversation conversation: null
+
+    ListModel {
+        id: kept
+    }
+
+    // Keeps the shown agent's conversation, and lets go of the ones whose
+    // agent left the window and the least recently shown past `keptMax`.
+    function keepConversations() {
+        const live = sessions.map(a => a.id);
+        if (intakeAgent)
+            live.push(intakeAgent.id);
+        let order = recent.filter(id => live.indexOf(id) >= 0);
+        if (agent)
+            order = order.filter(id => id !== agent.id).concat([agent.id]);
+        order = order.slice(Math.max(0, order.length - keptMax));
+        recent = order;
+        for (let i = kept.count - 1; i >= 0; i--)
+            if (order.indexOf(kept.get(i).agentId) < 0)
+                kept.remove(i);
+        if (agent && !Array.from({ length: kept.count }, (_, i) => kept.get(i).agentId).includes(agent.id))
+            kept.append({ agentId: agent.id });
+    }
+    onAgentChanged: keepConversations()
+    onSessionsChanged: keepConversations()
+    onIntakeAgentChanged: keepConversations()
 
     // Half-typed replies, per tab, so switching tabs never sends one to
     // the wrong agent.
@@ -210,6 +260,7 @@ FloatingWindow {
         }
         draftFor = selectedId;
         askBrief();
+        keepConversations();
         if (!intakePart || !intakePart.snapshot)
             openIntake();
         if (reviewing)
@@ -984,9 +1035,10 @@ FloatingWindow {
                             return "";
                         if (!win.intakeStarted)
                             return chips.modelLabel(win.intakeAgent.model ?? "") + " · new conversation";
-                        const bits = ["turn " + Math.max(1, conversation.prompts)];
-                        if (conversation.spentUsd >= 0)
-                            bits.push("$" + conversation.spentUsd.toFixed(2) + " est.");
+                        const conv = win.conversation;
+                        const bits = ["turn " + Math.max(1, conv ? conv.prompts : 0)];
+                        if (conv && conv.spentUsd >= 0)
+                            bits.push("$" + conv.spentUsd.toFixed(2) + " est.");
                         return bits.join(" · ");
                     }
                     color: modelArea.containsMouse ? Theme.foreground : Theme.text3
@@ -1109,20 +1161,42 @@ FloatingWindow {
             onModeClicked: chip => win.openModeMenu(chip)
         }
 
-        Conversation {
-            id: conversation
+        // Each kept tab's conversation; the selected one shows.
+        Repeater {
+            model: kept
 
-            // Kept while the project tab is blank, so it already follows
-            // the conversation when the first prompt goes.
-            visible: !!win.agent && !win.reviewing && (!win.intakeShown || win.intakeStarted)
-            anchors.top: strip.bottom
-            anchors.bottom: card.visible ? card.top : reply.top
-            anchors.bottomMargin: card.visible ? Theme.spaceM : 0
-            width: parent.width
-            agentId: win.agent ? win.agent.id : ""
-            pending: win.pending
-            fromIntake: !!win.agent && win.fromIntake[win.agent.id] === true
-            onRequestReleased: reply.forceActiveFocus()
+            Conversation {
+                id: conv
+
+                // agentId: the model's (a required property).
+                readonly property bool shown: !!win.agent && win.agent.id === agentId
+
+                // Kept while the project tab is blank, so it already
+                // follows the conversation when the first prompt goes.
+                visible: shown && !win.reviewing && (!win.intakeShown || win.intakeStarted)
+                anchors.top: strip.bottom
+                anchors.bottom: card.visible ? card.top : reply.top
+                anchors.bottomMargin: card.visible ? Theme.spaceM : 0
+                width: parent.width
+                pending: win.pendingFor[agentId] ?? ({})
+                fromIntake: win.fromIntake[agentId] === true
+                // A resync's fresh history waits until the tab shows.
+                active: shown
+                onRequestReleased: reply.forceActiveFocus()
+
+                onShownChanged: {
+                    if (shown)
+                        win.conversation = conv;
+                }
+                Component.onCompleted: {
+                    if (shown)
+                        win.conversation = conv;
+                }
+                Component.onDestruction: {
+                    if (win.conversation === conv)
+                        win.conversation = null;
+                }
+            }
         }
 
         // The project tab, blank: the snapshot, or why there is none.
