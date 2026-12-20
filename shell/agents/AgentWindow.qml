@@ -616,11 +616,31 @@ FloatingWindow {
             }
         }
 
+        // The agent host runs an older build than strata-core and restarts
+        // when its agents are idle (agents/upgrade.rs).
+        Text {
+            id: hostNotice
+
+            visible: text !== ""
+            anchors.top: tabBar.bottom
+            width: parent.width
+            height: visible ? implicitHeight : 0
+            leftPadding: Theme.spaceL + Theme.spaceXs
+            rightPadding: Theme.spaceL + Theme.spaceXs
+            topPadding: Theme.spaceXs
+            bottomPadding: Theme.spaceXs
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: StrataState.parts.agentHost?.notice ?? ""
+            color: Theme.warn
+            font: Theme.label
+        }
+
         // The session: its name and worktree, and Conversation | Changes.
         Item {
             id: header
 
-            anchors.top: tabBar.bottom
+            anchors.top: hostNotice.bottom
             width: parent.width
             height: Theme.controlHeight + Theme.spaceS
 

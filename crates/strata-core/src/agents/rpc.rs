@@ -119,6 +119,9 @@ struct RenameParams {
 struct AttachParams {
     #[serde(default)]
     sessions: Vec<HostedSession>,
+    /// The host's build (its store path), if it knows it (`upgrade`).
+    #[serde(default)]
+    build: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -312,8 +315,12 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
                     "agent.host.attach needs a connection to call back",
                 ));
             }
-            let (generation, orphans, deliveries) =
-                s.host_attach(Arc::new(PeerHost(peer.clone())), p.sessions, now_ms())?;
+            let (generation, orphans, deliveries) = s.host_attach(
+                Arc::new(PeerHost(peer.clone())),
+                p.sessions,
+                p.build,
+                now_ms(),
+            )?;
             let watch = s.clone();
             tokio::spawn(async move {
                 peer.closed().await;

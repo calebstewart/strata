@@ -145,6 +145,14 @@ async fn run(config: Config) -> Result<(), String> {
     );
     agents.use_git(config.git.clone());
     agents.use_claude(config.claude.clone());
+    if let Some(build) = &config.agent_host.build {
+        agents.use_host_build(
+            build.clone(),
+            Arc::new(agents::upgrade::CommandRestarter(
+                config.agent_host.restart.clone(),
+            )),
+        );
+    }
     tokio::spawn(agents.clone().run());
     notifications.set_activator(attention::comms::Comms::new(
         config.comms.classes.clone(),

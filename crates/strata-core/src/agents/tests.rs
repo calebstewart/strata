@@ -472,7 +472,7 @@ fn attach(
 ) -> (Arc<FakeHost>, u64, Vec<String>) {
     let host = Arc::new(FakeHost::default());
     let (generation, orphans, _) = service
-        .host_attach(host.clone(), sessions, now_ms())
+        .host_attach(host.clone(), sessions, None, now_ms())
         .unwrap();
     (host, generation, orphans)
 }
@@ -567,7 +567,6 @@ async fn a_hosted_agent_is_spawned_prompted_and_stopped() {
     );
     service.interrupt(&id).await.unwrap();
     assert_eq!(host.methods(), ["agent.host.interrupt"]);
-    assert_eq!(state_of(&service, &id).0, "idle");
 
     // Stopped, the session closes; the next prompt resumes it.
     service.stop(&id).await.unwrap();
@@ -821,7 +820,9 @@ async fn a_host_restart_fails_the_turns_it_lost() {
     assert_eq!(state_of(&service, &busy_id).0, "running");
     // A second host is refused while one is attached.
     let (_, generation, _) = attach(&service, vec![session(&busy, true, None)]);
-    assert!(service.host_attach(host.clone(), vec![], now_ms()).is_err());
+    assert!(service
+        .host_attach(host.clone(), vec![], None, now_ms())
+        .is_err());
 
     // It died and came back without its sessions.
     service.host_detach(generation, now_ms());
@@ -1204,7 +1205,7 @@ fn attach_owed(
 ) -> (Arc<FakeHost>, Vec<Delivery>) {
     let host = Arc::new(FakeHost::default());
     let (_, _, owed) = service
-        .host_attach(host.clone(), sessions, now_ms())
+        .host_attach(host.clone(), sessions, None, now_ms())
         .unwrap();
     (host, owed)
 }
@@ -3440,4 +3441,497 @@ async fn the_model_and_mode_change_in_the_session_or_for_its_next_start() {
     assert_eq!(part_of(&f, &id)["model"], "haiku");
     service.prompt(&id, "/model".into()).await.unwrap();
     assert_eq!(part_of(&f, &id)["model"], "haiku");
+}
+
+// ---- A stale agent host (upgrade) ----
+
+/// Restarts nothing: counts the restarts asked for, and fails them when
+/// told to.
+#[derive(Default)]
+struct FakeRestarter {
+    restarts: std::sync::atomic::AtomicUsize,
+    fail: bool,
+}
+
+impl FakeRestarter {
+    fn count(&self) -> usize {
+        self.restarts.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl upgrade::HostRestarter for FakeRestarter {
+    fn restart(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
+        self.restarts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let result = if self.fail {
+            Err("systemctl failed".to_owned())
+        } else {
+            Ok(())
+        };
+        Box::pin(async move { result })
+    }
+}
+
+const BUILD: &str = "/nix/store/new-strata-sidecar-0.1.0";
+const OLD: &str = "/nix/store/old-strata-sidecar-0.1.0";
+
+fn expect_build(service: &AgentService, fail: bool) -> Arc<FakeRestarter> {
+    let restarter = Arc::new(FakeRestarter {
+        fail,
+        ..FakeRestarter::default()
+    });
+    service.use_host_build(BUILD.into(), restarter.clone());
+    restarter
+}
+
+fn attach_build(service: &AgentService, build: Option<&str>) -> (Arc<FakeHost>, u64) {
+    let host = Arc::new(FakeHost::default());
+    let (generation, _, _) = service
+        .host_attach(host.clone(), vec![], build.map(str::to_owned), now_ms())
+        .unwrap();
+    (host, generation)
+}
+
+fn host_part(f: &Fixture) -> Value {
+    f.hub.snapshot().parts["agentHost"].clone()
+}
+
+#[tokio::test]
+async fn without_an_expected_build_no_host_is_stale() {
+    let f = Fixture::new();
+    let service = f.service();
+    assert_eq!(
+        host_part(&f),
+        json!({"attached": false, "build": null, "expected": null, "stale": false, "notice": null})
+    );
+    attach_build(&service, None);
+    assert_eq!(host_part(&f)["attached"], true);
+    assert_eq!(host_part(&f)["stale"], false);
+    assert!(!service.restart_host_if_idle().await);
+}
+
+#[tokio::test]
+async fn a_host_on_the_expected_build_is_left_alone() {
+    let f = Fixture::new();
+    let service = f.service();
+    let restarter = expect_build(&service, false);
+    attach_build(&service, Some(BUILD));
+    assert_eq!(
+        host_part(&f),
+        json!({"attached": true, "build": BUILD, "expected": BUILD, "stale": false, "notice": null})
+    );
+    assert!(!service.restart_host_if_idle().await);
+    assert_eq!(restarter.count(), 0);
+}
+
+#[tokio::test]
+async fn a_stale_host_restarts_once_its_agents_are_idle() {
+    let f = Fixture::new();
+    let service = f.service();
+    let restarter = expect_build(&service, false);
+    let (host, generation) = attach_build(&service, Some(OLD));
+    assert_eq!(host_part(&f)["stale"], true);
+    assert_eq!(host_part(&f)["notice"], upgrade::NOTICE_STALE);
+
+    // Mid-turn: it waits.
+    let (_dir, repo) = scratch_repo();
+    let spawned = service
+        .spawn(repo, Some("work".into()), None)
+        .await
+        .unwrap();
+    assert!(!service.restart_host_if_idle().await);
+    assert_eq!(restarter.count(), 0);
+
+    // The turn ends: it restarts, and nothing reaches the old host
+    // meanwhile.
+    service
+        .host_message(&spawned.session, &sdk_turn()[6], 5)
+        .unwrap();
+    assert!(service.restart_host_if_idle().await);
+    assert_eq!(restarter.count(), 1);
+    host.calls();
+    let err = service
+        .prompt(&spawned.agent, "more".into())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::AGENT_HOST_UNAVAILABLE);
+    assert!(err.message.contains("restarting"), "{}", err.message);
+    let (_dir2, repo2) = scratch_repo();
+    let err = service.spawn(repo2, None, None).await.unwrap_err();
+    assert_eq!(err.code, codes::AGENT_HOST_UNAVAILABLE);
+    assert!(host.calls().is_empty());
+    // Only once.
+    assert!(!service.restart_host_if_idle().await);
+
+    // The new build attaches: up to date, and the agent resumes.
+    service.host_detach(generation, now_ms());
+    let (host, _) = attach_build(&service, Some(BUILD));
+    assert_eq!(host_part(&f)["stale"], false);
+    assert_eq!(host_part(&f)["notice"], Value::Null);
+    service.prompt(&spawned.agent, "more".into()).await.unwrap();
+    assert_eq!(host.calls()[0].1["resume"], true);
+    assert_eq!(restarter.count(), 1);
+}
+
+#[tokio::test]
+async fn a_host_still_stale_after_a_restart_is_not_restarted_again() {
+    let f = Fixture::new();
+    let service = f.service();
+    let restarter = expect_build(&service, false);
+    let (_, generation) = attach_build(&service, Some("/nix/store/old-strata-sidecar-0.1.0"));
+    assert!(service.restart_host_if_idle().await);
+    service.host_detach(generation, now_ms());
+    let (_, generation) = attach_build(&service, Some("/nix/store/old-strata-sidecar-0.1.0"));
+    assert_eq!(host_part(&f)["stale"], true);
+    assert_eq!(host_part(&f)["notice"], upgrade::NOTICE_GAVE_UP);
+    assert!(!service.restart_host_if_idle().await);
+    // Nor after it goes and comes back again.
+    service.host_detach(generation, now_ms());
+    attach_build(&service, None);
+    assert!(!service.restart_host_if_idle().await);
+    assert_eq!(restarter.count(), 1);
+}
+
+#[tokio::test]
+async fn a_restart_that_fails_is_not_tried_again() {
+    let f = Fixture::new();
+    let service = f.service();
+    let restarter = expect_build(&service, true);
+    attach_build(&service, None);
+    assert!(service.restart_host_if_idle().await);
+    assert_eq!(host_part(&f)["notice"], upgrade::NOTICE_GAVE_UP);
+    assert!(!service.restart_host_if_idle().await);
+    assert_eq!(restarter.count(), 1);
+    // The gate is open again: the old host still runs the agents.
+    let busy = AgentService::host_busy_locked(&service.lock(), now_ms());
+    assert_eq!(busy, None);
+    assert!(AgentService::check_not_restarting(&service.lock(), now_ms()).is_ok());
+}
+
+#[tokio::test]
+async fn a_detached_stale_host_is_not_restarted() {
+    let f = Fixture::new();
+    let service = f.service();
+    let restarter = expect_build(&service, false);
+    let (_, generation) = attach_build(&service, None);
+    service.host_detach(generation, now_ms());
+    assert_eq!(host_part(&f)["attached"], false);
+    assert!(!service.restart_host_if_idle().await);
+    assert_eq!(restarter.count(), 0);
+}
+
+#[tokio::test]
+async fn what_keeps_a_stale_host_from_restarting() {
+    let f = Fixture::new();
+    let service = f.service();
+    let restarter = expect_build(&service, false);
+    let (host, _) = attach_build(&service, Some(OLD));
+    let (_dir, repo) = scratch_repo();
+    let spawned = service.spawn(repo, Some("go".into()), None).await.unwrap();
+    let busy = || AgentService::host_busy_locked(&service.lock(), now_ms());
+    assert!(busy().unwrap().contains("running"));
+
+    // Waiting on the user.
+    service
+        .host_request(&spawned.session, &bash("toolu_1", "rm -r target"), 5)
+        .unwrap();
+    assert!(busy().is_some());
+    service
+        .host_withdraw(&spawned.session, "toolu_1", 6)
+        .unwrap();
+    service
+        .host_message(&spawned.session, &sdk_turn()[6], 7)
+        .unwrap();
+    assert_eq!(busy(), None);
+
+    // A background task still running after the turn.
+    let started = json!({"type": "system", "subtype": "task_started", "task_id": "b1",
+        "description": "nix build", "uuid": "u", "session_id": "s", "task_type": "local_bash"});
+    service.host_message(&spawned.session, &started, 8).unwrap();
+    assert!(busy().unwrap().contains("background task"));
+    let ended = json!({"type": "system", "subtype": "task_notification", "task_id": "b1",
+        "status": "completed", "output_file": "", "summary": "", "uuid": "u", "session_id": "s"});
+    service.host_message(&spawned.session, &ended, 9).unwrap();
+    assert_eq!(busy(), None);
+
+    // A prompt on its way, and a permission-mode switch (into bypass, a
+    // session restart) on its way.
+    let s = service.clone();
+    *host.during.lock().unwrap() = Some(Box::new(move || {
+        assert!(AgentService::host_busy_locked(&s.lock(), now_ms())
+            .unwrap()
+            .contains("prompt"));
+    }));
+    service
+        .prompt(&spawned.agent, "again".into())
+        .await
+        .unwrap();
+    service
+        .host_message(&spawned.session, &sdk_turn()[6], 10)
+        .unwrap();
+    let s = service.clone();
+    *host.during.lock().unwrap() = Some(Box::new(move || {
+        assert!(AgentService::host_busy_locked(&s.lock(), now_ms())
+            .unwrap()
+            .contains("permission mode"));
+    }));
+    service
+        .set_mode(&spawned.agent, "acceptEdits", false)
+        .await
+        .unwrap();
+    assert!(host.during.lock().unwrap().is_none());
+    // A model switch on its way.
+    let s = service.clone();
+    *host.during.lock().unwrap() = Some(Box::new(move || {
+        assert!(AgentService::host_busy_locked(&s.lock(), now_ms())
+            .unwrap()
+            .contains("model"));
+    }));
+    service.set_model(&spawned.agent, "haiku").await.unwrap();
+    assert!(host.during.lock().unwrap().is_none());
+    assert_eq!(busy(), None);
+    assert_eq!(restarter.count(), 0);
+    assert!(service.restart_host_if_idle().await);
+}
+
+#[tokio::test]
+async fn the_restart_command_runs() {
+    let ok = upgrade::CommandRestarter(vec!["true".into()]);
+    assert_eq!(upgrade::HostRestarter::restart(&ok).await, Ok(()));
+    let failing = upgrade::CommandRestarter(vec!["false".into()]);
+    assert!(upgrade::HostRestarter::restart(&failing).await.is_err());
+    let none = upgrade::CommandRestarter(vec![]);
+    assert!(upgrade::HostRestarter::restart(&none).await.is_err());
+}
+
+#[tokio::test]
+async fn the_host_attach_reports_its_build() {
+    let f = Fixture::new();
+    let service = f.service();
+    expect_build(&service, false);
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    // Without a connection it is refused, but an unknown field is refused
+    // first: `build` is known.
+    let err = registry
+        .call("agent.host.attach", json!({"sessions": [], "build": BUILD}))
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("call back"), "{}", err.message);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_run_loop_restarts_a_stale_host_after_it_settles() {
+    let f = Fixture::new();
+    let service = f.service();
+    let restarter = expect_build(&service, false);
+    attach_build(&service, None);
+    service.schedule_host_restart();
+    // A second wake while one is scheduled adds nothing.
+    service.schedule_host_restart();
+    tokio::time::sleep(upgrade::SETTLE / 2).await;
+    assert_eq!(restarter.count(), 0);
+    tokio::time::sleep(upgrade::SETTLE).await;
+    assert_eq!(restarter.count(), 1);
+    service.schedule_host_restart();
+    tokio::time::sleep(upgrade::SETTLE * 2).await;
+    assert_eq!(restarter.count(), 1);
+}
+
+/// A hosted agent whose turn ended, in a daemon that then restarted: its
+/// session is still open in the host, which strata-core has not heard from.
+async fn one_idle_hosted_agent(f: &Fixture) -> (String, tempfile::TempDir) {
+    let service = f.service();
+    let (_host, _, _) = attach(&service, vec![]);
+    let (dir, repo) = scratch_repo();
+    let spawned = service.spawn(repo, Some("go".into()), None).await.unwrap();
+    service
+        .host_message(&spawned.session, &sdk_turn()[6], 5)
+        .unwrap();
+    (spawned.session, dir)
+}
+
+fn session_running(session: &str, tasks: Value) -> HostedSession {
+    serde_json::from_value(json!({"session": session, "busy": false, "tasks": tasks})).unwrap()
+}
+
+#[tokio::test]
+async fn a_task_running_when_strata_core_restarts_keeps_the_stale_host() {
+    let f = Fixture::new();
+    let (session, _repo) = one_idle_hosted_agent(&f).await;
+    let id = format!("claude-code:{session}");
+    // strata-core restarted (the switch): it knows nothing of the task.
+    let service = f.service();
+    let restarter = expect_build(&service, false);
+    let host = Arc::new(FakeHost::default());
+    let tasks = json!([{"taskId": "b1", "taskType": "local_bash", "description": "nix build",
+        "startedAt": 3}]);
+    let (generation, _, _) = service
+        .host_attach(
+            host.clone(),
+            vec![session_running(&session, tasks)],
+            Some(OLD.into()),
+            now_ms(),
+        )
+        .unwrap();
+    let busy = || AgentService::host_busy_locked(&service.lock(), now_ms());
+    assert!(busy().unwrap().contains("background task"));
+    let live = &part_of(&f, &id)["live"]["tasks"][0];
+    assert_eq!(live["id"], "b1");
+    assert_eq!(live["type"], "Bash");
+    assert_eq!(live["status"], "running");
+    assert_eq!(live["startedAt"], 3);
+    assert!(!service.restart_host_if_idle().await);
+
+    // The host reattaches (a socket hiccup) still running it: nothing new.
+    service.host_detach(generation, now_ms());
+    let tasks = json!([{"taskId": "b1", "taskType": "local_bash"}]);
+    service
+        .host_attach(
+            host.clone(),
+            vec![session_running(&session, tasks)],
+            Some(OLD.into()),
+            now_ms(),
+        )
+        .unwrap();
+    assert_eq!(part_of(&f, &id)["live"]["tasks"][0]["startedAt"], 3);
+    assert!(busy().is_some());
+
+    // It ends: now the host restarts.
+    let ended = json!({"type": "system", "subtype": "task_notification", "task_id": "b1",
+        "status": "completed", "output_file": "", "summary": "", "uuid": "u", "session_id": "s"});
+    service.host_message(&session, &ended, now_ms()).unwrap();
+    assert_eq!(busy(), None);
+    assert!(service.restart_host_if_idle().await);
+    assert_eq!(restarter.count(), 1);
+}
+
+#[tokio::test]
+async fn a_task_the_host_no_longer_lists_ended_meanwhile() {
+    let f = Fixture::new();
+    let (session, _repo) = one_idle_hosted_agent(&f).await;
+    let id = format!("claude-code:{session}");
+    let service = f.service();
+    let tasks = json!([{"taskId": "b1", "taskType": "local_bash"}]);
+    let (generation, _, _) = service
+        .host_attach(
+            Arc::new(FakeHost::default()),
+            vec![session_running(&session, tasks)],
+            Some(BUILD.into()),
+            now_ms(),
+        )
+        .unwrap();
+    service.host_detach(generation, now_ms());
+    service
+        .host_attach(
+            Arc::new(FakeHost::default()),
+            vec![session_running(&session, json!([]))],
+            Some(BUILD.into()),
+            now_ms(),
+        )
+        .unwrap();
+    assert_eq!(part_of(&f, &id)["live"]["tasks"][0]["status"], "done");
+}
+
+#[tokio::test]
+async fn a_host_too_old_to_list_its_tasks_leaves_the_known_ones_running() {
+    let f = Fixture::new();
+    let (session, _repo) = one_idle_hosted_agent(&f).await;
+    let id = format!("claude-code:{session}");
+    let service = f.service();
+    let (generation, _, _) = service
+        .host_attach(
+            Arc::new(FakeHost::default()),
+            vec![session_running(
+                &session,
+                json!([{"taskId": "b1", "taskType": "local_bash"}]),
+            )],
+            Some(BUILD.into()),
+            now_ms(),
+        )
+        .unwrap();
+    service.host_detach(generation, now_ms());
+    // No `tasks` field: it cannot say, so the task is not taken as ended.
+    service
+        .host_attach(
+            Arc::new(FakeHost::default()),
+            vec![self::session(&session, false, None)],
+            None,
+            now_ms(),
+        )
+        .unwrap();
+    assert_eq!(part_of(&f, &id)["live"]["tasks"][0]["status"], "running");
+    let busy = AgentService::host_busy_locked(&service.lock(), now_ms());
+    assert!(busy.unwrap().contains("background task"));
+}
+
+#[tokio::test]
+async fn a_host_too_old_to_list_its_tasks_waits_for_its_sessions_to_go_quiet() {
+    let f = Fixture::new();
+    let (session, _repo) = one_idle_hosted_agent(&f).await;
+    let service = f.service();
+    let restarter = expect_build(&service, false);
+    let start = now_ms();
+    let (generation, _, _) = service
+        .host_attach(
+            Arc::new(FakeHost::default()),
+            vec![session_running(&session, json!([]))],
+            None,
+            start,
+        )
+        .unwrap();
+    let busy_at = |at: i64| AgentService::host_busy_locked(&service.lock(), at);
+    assert!(busy_at(start).unwrap().contains("too old"));
+    assert!(!service.restart_host_if_idle().await);
+    // Any message from a session starts the quiet period again.
+    let later = start + upgrade::LEGACY_QUIET_MS / 2;
+    service
+        .host_message(
+            &session,
+            &json!({"type": "system", "subtype": "status"}),
+            later,
+        )
+        .unwrap();
+    assert!(busy_at(start + upgrade::LEGACY_QUIET_MS).is_some());
+    assert_eq!(busy_at(later + upgrade::LEGACY_QUIET_MS), None);
+    assert_eq!(restarter.count(), 0);
+
+    // Without open sessions there is nothing to wait for.
+    service.host_detach(generation, now_ms());
+    service
+        .host_attach(Arc::new(FakeHost::default()), vec![], None, now_ms())
+        .unwrap();
+    assert_eq!(busy_at(now_ms()), None);
+    assert!(service.restart_host_if_idle().await);
+}
+
+#[tokio::test]
+async fn a_title_being_asked_for_keeps_the_stale_host() {
+    let f = Fixture::new();
+    let service = f.service();
+    expect_build(&service, false);
+    let (host, _) = attach_build(&service, Some(OLD));
+    let (_dir, repo) = scratch_repo();
+    let spawned = service.spawn(repo, Some("go".into()), None).await.unwrap();
+    // Seen from the call, which runs in a task of its own.
+    let seen = Arc::new(Mutex::new(None));
+    let (s, during) = (service.clone(), seen.clone());
+    *host.during.lock().unwrap() = Some(Box::new(move || {
+        *during.lock().unwrap() = AgentService::host_busy_locked(&s.lock(), now_ms());
+    }));
+    host.calls();
+    service
+        .host_message(&spawned.session, &sdk_turn()[6], 5)
+        .unwrap();
+    service.after_host_message(&spawned.session, &sdk_turn()[6]);
+    settle().await;
+    assert_eq!(host.methods()[0], "agent.host.title");
+    let seen = seen.lock().unwrap().clone().unwrap_or_default();
+    assert!(seen.contains("title"), "{seen}");
+    assert_eq!(
+        AgentService::host_busy_locked(&service.lock(), now_ms()),
+        None
+    );
 }

@@ -26,6 +26,7 @@ pub struct Config {
     /// The Claude Code a hand-off runs in its terminal (`claude --resume`):
     /// the one the agent host runs, when the home-manager module knows it.
     pub claude: String,
+    pub agent_host: AgentHostConfig,
 }
 
 impl Default for Config {
@@ -39,6 +40,32 @@ impl Default for Config {
             comms: CommsConfig::default(),
             git: "git".into(),
             claude: "claude".into(),
+            agent_host: AgentHostConfig::default(),
+        }
+    }
+}
+
+/// The agent host (`strata-sidecar`), kept on the build strata-core was
+/// configured with (agents::upgrade).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentHostConfig {
+    /// The build the host should report when it attaches: the sidecar
+    /// package's store path. A host that reports another (or none) is
+    /// restarted once no hosted agent is busy. `None` (the default without
+    /// the home-manager module): any build will do.
+    pub build: Option<String>,
+    /// The command that restarts the host.
+    pub restart: Vec<String>,
+}
+
+impl Default for AgentHostConfig {
+    fn default() -> Self {
+        Self {
+            build: None,
+            restart: ["systemctl", "--user", "restart", "strata-sidecar.service"]
+                .map(String::from)
+                .to_vec(),
         }
     }
 }
@@ -136,6 +163,7 @@ mod tests {
         assert_eq!(config.layout, Layout::Scrolling);
         assert_eq!(config.hyprland.dispatch_syntax, DispatchSyntax::Lua);
         assert_eq!(config.terminal.class, "Alacritty");
+        assert_eq!(config.agent_host.build, None);
     }
 
     #[test]
@@ -145,7 +173,8 @@ mod tests {
                 "layout": "zones",
                 "hyprland": {"dispatchSyntax": "hyprlang"},
                 "terminal": {"command": ["/bin/alacritty"], "restoreCommands": ["nvim"]},
-                "snapshotIntervalSecs": 5
+                "snapshotIntervalSecs": 5,
+                "agentHost": {"build": "/nix/store/abc-strata-sidecar-0.1.0"}
             }"#,
         )
         .unwrap();
@@ -154,6 +183,11 @@ mod tests {
         assert_eq!(config.terminal.restore_commands, vec!["nvim"]);
         // Unset nested fields keep their defaults.
         assert_eq!(config.terminal.class, "Alacritty");
+        assert_eq!(
+            config.agent_host.build.as_deref(),
+            Some("/nix/store/abc-strata-sidecar-0.1.0")
+        );
+        assert_eq!(config.agent_host.restart[0], "systemctl");
     }
 
     #[test]

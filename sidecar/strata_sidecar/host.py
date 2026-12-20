@@ -7,6 +7,13 @@ sessions are open, whether a turn is running, and the last turn's result.
 That is how a restart of strata-core loses nothing: the next attach brings
 it up to date.
 
+Each attach also says which build this host is (`build`, the package's
+store path), so strata-core can tell that a home-manager switch left it on an
+older one and restart it once no agent is busy. So that it can tell when
+none is, each session also lists the background tasks and sub-agents still
+running in it (`tasks`, followed from its task messages), which can outlive
+a turn.
+
 A session starts with the model and permission mode strata-core gives it
 (`agent.host.spawn`), and strata-core switches them while it runs
 (`agent.host.model`, `agent.host.mode`). What a session runs with, it says
@@ -28,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
@@ -60,6 +68,10 @@ class Hosted:
     # data they were merged from.
     commands: list[dict[str, Any]] = field(default_factory=list, repr=False)
     init: dict[str, Any] | None = field(default=None, repr=False)
+    # Its background tasks and sub-agents still running (`track_task`), by
+    # id: they can outlive a turn, and only the host can tell strata-core
+    # about them after it restarts.
+    tasks: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
 
 
 @dataclass
@@ -69,6 +81,58 @@ class Waiting:
 
     request: dict[str, Any]
     answer: asyncio.Future[dict[str, Any]]
+
+
+# Tasks kept per session, and the longest label kept, as strata-core keeps
+# them (agents/live.rs).
+MAX_TASKS = 32
+MAX_LABEL = 160
+# What a `task_updated` status says when the task is over.
+_TASK_ENDED = frozenset({"completed", "failed", "stopped", "killed"})
+
+
+def _task_field(message: dict[str, Any], name: str) -> Any:
+    """A field of a task message: at its top level, else in its raw `data`."""
+    value = message.get(name)
+    data = message.get("data")
+    if value is None and isinstance(data, dict):
+        value = data.get(name)
+    return value
+
+
+def track_task(tasks: dict[str, dict[str, Any]], message: dict[str, Any], now_ms: int) -> None:
+    """Follows the task messages (`task_started`, `task_progress`,
+    `task_notification`, `task_updated`) into `tasks`, the ones still
+    running, as `agent.host.attach` reports them."""
+    if message.get("type") != "system":
+        return
+    subtype = message.get("subtype")
+    task_id = _task_field(message, "task_id")
+    if not isinstance(subtype, str) or not isinstance(task_id, str) or not task_id:
+        return
+    if subtype == "task_started" or (subtype == "task_progress" and task_id not in tasks):
+        task: dict[str, Any] = {"taskId": task_id, "startedAt": now_ms}
+        for key, name in (
+            ("taskType", "task_type"),
+            ("subagentType", "subagent_type"),
+            ("description", "description"),
+        ):
+            value = _task_field(message, name)
+            if isinstance(value, str) and value:
+                task[key] = value[:MAX_LABEL]
+        tasks.pop(task_id, None)
+        tasks[task_id] = task
+        while len(tasks) > MAX_TASKS:
+            del tasks[next(iter(tasks))]
+    elif subtype == "task_notification":
+        tasks.pop(task_id, None)
+    elif subtype == "task_updated":
+        status = message.get("status")
+        patch = _task_field(message, "patch")
+        if status is None and isinstance(patch, dict):
+            status = patch.get("status")
+        if status in _TASK_ENDED:
+            tasks.pop(task_id, None)
 
 
 def _str(params: dict[str, Any], name: str, optional: bool = False) -> str | None:
@@ -91,8 +155,10 @@ def _mode(params: dict[str, Any], name: str, optional: bool = False) -> str | No
 
 
 class Host:
-    def __init__(self, backend: Backend):
+    def __init__(self, backend: Backend, build: str | None = None):
         self._backend = backend
+        # What `agent.host.attach` reports as this host's build.
+        self._build = build
         self.sessions: dict[str, Hosted] = {}
         self._core: Connection | None = None
         # Reports go out one at a time, each answered before the next, so
@@ -133,10 +199,26 @@ class Host:
                     "lastResult": h.last_result,
                     "requests": [w.request for w in h.requests.values()],
                     "commands": h.commands,
+                    "tasks": list(h.tasks.values()),
                 }
                 for h in self.sessions.values()
             ]
-            await core.call("agent.host.attach", {"sessions": sessions})
+            params: dict[str, Any] = {"sessions": sessions}
+            if self._build is not None:
+                params["build"] = self._build
+            try:
+                await core.call("agent.host.attach", params)
+            except RpcError as err:
+                # A strata-core older than the build handshake (a rollback)
+                # refuses the new fields; it has nothing to do with them.
+                if err.code != INVALID_PARAMS or not (
+                    "build" in err.message or "tasks" in err.message
+                ):
+                    raise
+                params.pop("build", None)
+                for s in sessions:
+                    del s["tasks"]
+                await core.call("agent.host.attach", params)
             self._core = core
 
     def detach(self) -> None:
@@ -426,6 +508,7 @@ class Host:
                 # Bounded for the socket; strata-core is told when it was
                 # cut.
                 message, truncated = fit(whole)
+                track_task(hosted.tasks, whole, int(time.time() * 1000))
                 if message.get("type") == "result":
                     hosted.busy = False
                     hosted.persisted = True

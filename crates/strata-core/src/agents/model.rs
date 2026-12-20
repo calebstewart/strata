@@ -38,7 +38,8 @@ use serde_json::{json, Value};
 use strata_ipc::{codes, RpcError};
 
 use super::adapter::util::str_field;
-use super::{AgentService, Inner};
+use super::host::{Claim, ClaimKind};
+use super::{now_ms, AgentService, Inner};
 
 /// Claude Code's permission modes, as the SDK names them.
 pub const MODES: [&str; 6] = [
@@ -188,8 +189,20 @@ impl AgentService {
     /// `agent.model`: sets a hosted agent's model.
     pub async fn set_model(&self, id: &str, model: &str) -> Result<ModelSet, RpcError> {
         let model = check_model(model)?;
+        // As for a mode switch: none reaches a host being restarted, and
+        // the host is not idle while one is on its way (`upgrade`).
+        let _claim;
         let (session, loaded) = {
             let mut inner = self.lock();
+            if Self::hosted(&mut inner, id)?.loaded {
+                Self::check_not_restarting(&inner, now_ms())?;
+            }
+            *inner.switching.entry(id.to_owned()).or_default() += 1;
+            _claim = Claim {
+                service: self,
+                id: id.to_owned(),
+                kind: ClaimKind::Mode,
+            };
             let agent = Self::hosted(&mut inner, id)?;
             agent.model = model.clone();
             let found = (agent.session.clone(), agent.loaded);
@@ -221,10 +234,24 @@ impl AgentService {
         if mode == BYPASS && !confirm {
             return Err(bypass_unconfirmed());
         }
+        // The host is not idle while a switch is on its way: a bypass
+        // restart stops the session and expects the next prompt to resume
+        // it (`upgrade`).
+        let _claim;
         let (session, loaded, busy) = {
             let mut inner = self.lock();
             let agent = Self::hosted(&mut inner, id)?;
-            (agent.session.clone(), agent.loaded, agent.state.is_busy())
+            let found = (agent.session.clone(), agent.loaded, agent.state.is_busy());
+            if found.1 {
+                Self::check_not_restarting(&inner, now_ms())?;
+            }
+            *inner.switching.entry(id.to_owned()).or_default() += 1;
+            _claim = Claim {
+                service: self,
+                id: id.to_owned(),
+                kind: ClaimKind::Mode,
+            };
+            found
         };
         let mut applied = Applied::NextStart;
         if loaded {

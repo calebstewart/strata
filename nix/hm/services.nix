@@ -76,6 +76,21 @@ let
       # A hand-off (agent.handOff) resumes the session in a terminal with the
       # Claude Code the agent host runs; without one, `claude` on PATH.
       // lib.optionalAttrs (cfg.agents.host.claude != null) { inherit (cfg.agents.host) claude; }
+      # The agent host's build (crates/strata-core/src/agents/upgrade.rs): a
+      # switch leaves the running sidecar alone, so strata-core restarts one
+      # that reports another build once no hosted agent is busy. A new
+      # sidecar is a new path here, so the switch restarts strata-core.
+      // lib.optionalAttrs cfg.agents.host.enable {
+        agentHost = {
+          build = "${cfg.sidecarPackage}";
+          restart = [
+            "${pkgs.systemd}/bin/systemctl"
+            "--user"
+            "restart"
+            "strata-sidecar.service"
+          ];
+        };
+      }
     )
   );
 in

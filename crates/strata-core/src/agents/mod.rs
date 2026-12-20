@@ -22,6 +22,8 @@
 //! - `model`: a hosted agent's model and permission mode.
 //! - `live`: what a hosted agent is doing right now: its tool, the turn's
 //!   time, tokens and cost, and its sub-agents and background tasks.
+//! - `upgrade`: restarting a stale agent host onto the expected build once
+//!   no hosted agent is busy.
 //! - `rpc`: `agent.event` (what hooks call), `agent.list`, `agent.forget`,
 //!   `agent.spawn` and the other hosted-agent methods, and `agent.host.*`.
 //!
@@ -56,6 +58,7 @@ pub mod spend;
 mod store;
 pub mod suggestion;
 pub mod title;
+pub mod upgrade;
 pub mod worktree;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -214,6 +217,9 @@ struct Inner {
     /// Agents whose title was asked of the host this run (`title`): asked
     /// once, whatever the answer.
     titling: HashSet<String>,
+    /// Agents whose title is being asked of the host right now: the host
+    /// is not idle meanwhile ([`upgrade`]).
+    asking_title: HashSet<String>,
     /// Agents whose Claude Code session does not have their title yet: it
     /// is sent again after their next turn.
     title_pending: HashSet<String>,
@@ -225,6 +231,12 @@ struct Inner {
     /// The model each running hosted session last reported ([`model`]).
     /// Not stored.
     models: HashMap<String, String>,
+    /// Permission-mode switches on their way to the host, by agent (a
+    /// switch into bypass restarts the session): the host is not idle
+    /// meanwhile ([`upgrade`]).
+    switching: HashMap<String, usize>,
+    /// Whether the host runs the expected build ([`upgrade`]).
+    upgrade: upgrade::Upgrade,
 }
 
 pub struct AgentService {
@@ -252,6 +264,13 @@ pub struct AgentService {
     /// Each agent's conversation, for clients that follow it. Never locks
     /// `inner`.
     messages: Arc<messages::Streams>,
+    /// The host build expected and how to restart a host that runs another
+    /// ([`upgrade`]); unset, no host is stale.
+    host_build: OnceLock<(String, Arc<dyn upgrade::HostRestarter>)>,
+    /// Woken on changes while the host waits for a restart.
+    host_wake: tokio::sync::Notify,
+    /// A restart is scheduled ([`AgentService::schedule_host_restart`]).
+    upgrade_pending: std::sync::atomic::AtomicBool,
 }
 
 pub fn now_ms() -> i64 {
@@ -328,6 +347,9 @@ impl AgentService {
             claude: OnceLock::new(),
             terminals: OnceLock::new(),
             worktree_lock: tokio::sync::Mutex::new(()),
+            host_build: OnceLock::new(),
+            host_wake: tokio::sync::Notify::new(),
+            upgrade_pending: std::sync::atomic::AtomicBool::new(false),
         });
         // The part exists from the start, so the shell can tell "no agents"
         // from "agents feature not running".
@@ -386,7 +408,10 @@ impl AgentService {
                     // sweep rolls the part over (an unchanged value is not
                     // re-sent).
                     self.publish_spend(now);
+                    self.schedule_host_restart();
                 }
+                // Something changed while the host waits for a restart.
+                _ = self.host_wake.notified() => self.schedule_host_restart(),
                 // Transcripts to read: off the runtime, one batch at a time.
                 _ = self.spend.wake.notified() => {
                     let s = self.clone();
@@ -866,6 +891,13 @@ impl AgentService {
             "agentRequests",
             serde_json::to_value(requests).unwrap_or_default(),
         );
+        let host = self.host_info(inner);
+        self.hub
+            .set("agentHost", serde_json::to_value(host).unwrap_or_default());
+        // Whatever changed may have left the host idle.
+        if inner.upgrade.due() {
+            self.host_wake.notify_one();
+        }
     }
 }
 

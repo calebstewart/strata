@@ -125,6 +125,11 @@ in
         (`agent.spawn`), each a Claude Code session driven through the Agent
         SDK. Agents in terminals do not need it.
 
+        A switch does not restart it (that would stop hosted agents
+        mid-turn). strata-core restarts it onto the new build once no hosted
+        agent is busy, and until then the agent window and the inbox say
+        it is out of date.
+
         It uses the Claude Code login already on this machine (or an API key
         in the user manager's environment); strata adds no login of its own.
       '';
@@ -176,7 +181,9 @@ in
           Wants = [ "strata-core.service" ];
           # Restarting it stops every hosted agent mid-turn (their Claude
           # Code processes are in this unit's cgroup), so a switch leaves the
-          # running one alone; a new build takes over at the next restart.
+          # running one alone. strata-core, which a switch does restart,
+          # knows the new build (`agentHost.build` in its config) and
+          # restarts this unit onto it once no hosted agent is busy.
           X-RestartIfChanged = false;
         };
         Service = {
