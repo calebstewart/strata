@@ -7,6 +7,9 @@ repository.workspace = true
 
 [dependencies]
 futures-util = { version = "0.3", default-features = false }
+# Agent replies are markdown: parsed here and sent as a safe subset
+# (agents/messages/markdown.rs). No HTML writer, no command-line tool.
+pulldown-cmark = { version = "0.13", default-features = false }
 rusqlite = "0.37"
 serde.workspace = true
 serde_json.workspace = true

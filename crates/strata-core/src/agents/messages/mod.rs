@@ -31,6 +31,7 @@
 //! cut short with `truncated` set, and `agent.messages.full` fetches one
 //! tool call whole from the transcript.
 
+pub mod markdown;
 pub mod text;
 pub mod transcript;
 
@@ -95,8 +96,13 @@ pub struct Item {
 pub enum Body {
     /// What the user (or strata, for them) asked.
     Prompt { text: String, truncated: bool },
-    /// The agent's text.
-    Reply { text: String, truncated: bool },
+    /// The agent's text, and the same as markdown made safe to draw
+    /// ([`markdown`]).
+    Reply {
+        text: String,
+        truncated: bool,
+        blocks: Vec<markdown::Block>,
+    },
     /// A tool call: its input with strings cut short, and one line.
     ToolCall {
         tool_use_id: String,
