@@ -23,6 +23,10 @@ Item {
     // Every name in full, as when hovered (the status line's peek).
     property bool showAll: false
     readonly property bool allNames: hovered || showAll
+    // The id of the project the pointer is on (its column, line or label),
+    // "" when none. The status line brightens that project's segment too
+    // while the peek covers it.
+    property string hotProject: ""
 
     // A cut-short project name.
     readonly property real shortWidth: 3 * Theme.spaceXxl
@@ -97,6 +101,14 @@ Item {
             readonly property bool active: modelData.active
             // The pointer is on this column, line or label: both brighten.
             readonly property bool hot: area.containsMouse
+
+            onHotChanged: {
+                const id = String(modelData.id);
+                if (hot)
+                    root.hotProject = id;
+                else if (root.hotProject === id)
+                    root.hotProject = "";
+            }
             readonly property bool full: active || root.allNames
             // Room for the label inside the segment.
             readonly property real room: Math.max(0, width - 2 * Theme.spaceM)

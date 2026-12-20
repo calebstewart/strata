@@ -102,7 +102,9 @@ PanelWindow {
             height: parent.height
             width: root.layout.projectWidth
             x: root.layout.projectX(index)
-            readonly property bool hot: area.containsMouse
+            // Under the pointer here, or in the open peek, which takes the
+            // pointer from this window.
+            readonly property bool hot: area.containsMouse || root.peek.hotProject === String(modelData.id)
 
             color: hot ? Theme.hovered(StatusSegments.projectColor(modelData)) : StatusSegments.projectColor(modelData)
             opacity: modelData.active || hot ? 1 : Theme.projectDimOpacity

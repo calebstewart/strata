@@ -22,6 +22,11 @@ PanelWindow {
     // The pointer is on the open strip (StatusLine keeps the peek up for it).
     readonly property bool hovered: hover.hovered
 
+    // The project the pointer is on in the open strip, "" when none: the
+    // status line underneath brightens its segment, as this surface has
+    // taken the pointer from it.
+    readonly property string hotProject: open ? strip.hotProject : ""
+
     // 0 hidden .. 1 shown. The strip slides down from behind the status line
     // as it opens and back up as it closes, like the overlay's shade.
     property real reveal: open ? 1 : 0
