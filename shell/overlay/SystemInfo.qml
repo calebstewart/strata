@@ -285,13 +285,17 @@ Scope {
     // The mic: the default source, the one the mic-mute key toggles
     // (@DEFAULT_AUDIO_SOURCE@).
     readonly property var source: Pipewire.defaultAudioSource
-    // Both tracked only while the overlay is up: an untracked node has no
-    // audio properties, so a tile reads "--" for the first moments after
-    // show.
+    // Set by the tiles while the output or input list is open: the listed
+    // devices are tracked too, so their rows get the properties that say
+    // how they are connected.
+    property bool listingAudio: false
+    // Tracked only while the overlay is up. An untracked node is not
+    // `ready`: its level and properties are not there, so a tile reads "--"
+    // for the first moments after show.
     PwObjectTracker {
-        objects: root.active ? [root.sink, root.source].filter(n => n) : []
+        objects: !root.active ? [] : [root.sink, root.source].concat(root.listingAudio ? root.sinkNodes.concat(root.sourceNodes) : []).filter(n => n)
     }
-    readonly property bool hasVolume: sink !== null && sink.audio !== null
+    readonly property bool hasVolume: sink !== null && sink.ready && sink.audio !== null
     readonly property int volumePercent: hasVolume ? Math.round(sink.audio.volume * 100) : -1
     readonly property bool muted: hasVolume && sink.audio.muted
     // The sink's name for people ("Speakers"), for the tile's detail.
@@ -301,26 +305,21 @@ Scope {
     // tracked. `hasSource` needs no tracking, so the tile never pops in a
     // moment after the overlay does.
     readonly property bool hasSource: source !== null
-    readonly property bool hasMic: hasSource && source.audio !== null
+    readonly property bool hasMic: hasSource && source.ready && source.audio !== null
     readonly property int micPercent: hasMic ? Math.round(source.audio.volume * 100) : -1
     readonly property bool micMuted: hasMic && source.audio.muted
     readonly property string sourceName: source ? nodeName(source) : ""
 
     // Every audio output, for the volume tile's list, and every audio input,
     // for the mic's: { id, name, kind, bluetooth, webcam, isDefault }, by
-    // name. Empty without PipeWire. Inputs are capture devices only: no app
-    // streams and no monitors of outputs.
+    // name. Empty without PipeWire. Inputs are capture devices only, by the
+    // node's type, which is there untracked (its properties are not): no
+    // app streams, no duplex nodes and no monitors of outputs.
     readonly property var audioNodes: (Pipewire.nodes?.values ?? []).filter(n => n && n.audio && !n.isStream)
     readonly property var sinkNodes: audioNodes.filter(n => n.isSink)
-    readonly property var sourceNodes: audioNodes.filter(n => !n.isSink && isCaptureDevice(n))
+    readonly property var sourceNodes: audioNodes.filter(n => n.type === PwNodeType.AudioSource && !(n.name ?? "").endsWith(".monitor"))
     readonly property var sinks: devices(sinkNodes, sink)
     readonly property var sources: devices(sourceNodes, source)
-
-    function isCaptureDevice(n) {
-        const props = n.properties ?? {};
-        const mediaClass = props["media.class"] ?? "Audio/Source";
-        return mediaClass.startsWith("Audio/Source") && props["stream.monitor"] !== "true" && !(n.name ?? "").endsWith(".monitor");
-    }
 
     function devices(nodes, current) {
         return nodes.map(n => {

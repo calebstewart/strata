@@ -32,8 +32,12 @@ Column {
     // "bluetooth", or "" for none.
     property string openList: ""
 
-    // Networks are looked for only while their list is open.
-    onOpenListChanged: system.wifiScanning = openList === "wifi"
+    // Networks are looked for, and the audio devices tracked, only while
+    // their list is open.
+    onOpenListChanged: {
+        system.wifiScanning = openList === "wifi";
+        system.listingAudio = openList === "output" || openList === "input";
+    }
 
     // Open a tile's list, swapping out any other, or close it if it is the
     // one open. Opening pins the shade; closing leaves it pinned.
@@ -110,11 +114,14 @@ Column {
     }
 
     // The mic tile is there with an input device, and stays as "--" without
-    // PipeWire, like volume; with PipeWire up and no input it is absent.
-    readonly property bool hasMicTile: system.hasSource || !system.pipewireReady
+    // PipeWire, like volume; with PipeWire up and no input it is absent. An
+    // input with none of them the default still shows it, as "--", so one
+    // can be chosen.
+    readonly property bool hasMicTile: !system.pipewireReady || system.hasSource || (system.sources ?? []).length > 0
 
-    // The inputs, the default one checked.
-    readonly property bool hasInputList: system.hasMic && (system.sources ?? []).length >= 2
+    // The inputs, the default one checked: two or more to choose between,
+    // or any when there is no default.
+    readonly property bool hasInputList: (system.sources ?? []).length >= (system.hasSource ? 2 : 1)
     readonly property var inputList: {
         const sources = system.sources ?? [];
         return {
@@ -342,7 +349,7 @@ Column {
             glyph: block.system.micMuted ? "mic-off" : "mic"
             iconKind: !available ? "disabled" : block.system.micMuted ? "off" : "neutral"
             eyebrow: "Mic"
-            detail: block.system.pipewireReady ? block.system.sourceName : "no PipeWire"
+            detail: !block.system.pipewireReady ? "no PipeWire" : block.system.hasSource ? block.system.sourceName : "no default input"
             level: available ? block.system.micPercent / 100 : -1
             muted: available && block.system.micMuted
             host: block.host

@@ -43,6 +43,7 @@ Rectangle {
         property bool micMuted: false
         property string sourceName: "Digital Microphone"
         property var sources: twoSources
+        property bool listingAudio: false
         property var bluetooth: bt
 
         // What the tiles asked for, in order.
@@ -460,6 +461,7 @@ Rectangle {
             compare(sliders()[0].width, (block.width - Theme.spaceS) / 2);
             compare(micTile().width, sliders()[0].width);
             sys.hasSource = false;
+            sys.sources = [];
             compare(sliders()[0].width, block.width);
             // The height still counts both rows.
             compare(block.height, Theme.sliderHeight + Theme.spaceS + Theme.tileHeight);
@@ -733,7 +735,42 @@ Rectangle {
             const m = micTile();
             verify(m.visible);
             compare(texts(m, []), ["Mic", " · Digital Microphone", "--"]);
-            verify(!chevronOf(m).visible);
+            compare(m.fillWidth, 0);
+            // The inputs are listed without tracking, so the list is there.
+            verify(chevronOf(m).visible);
+        }
+
+        function test_inputs_with_no_default_keep_the_mic_to_choose_one() {
+            // The remembered default was unplugged; a USB mic is there.
+            sys.hasSource = false;
+            sys.hasMic = false;
+            sys.sourceName = "";
+            const usb = { id: 70, name: "Scarlett 2i2", kind: "USB", bluetooth: false, webcam: false, isDefault: false };
+            sys.sources = [usb];
+            const m = micTile();
+            verify(m.visible);
+            compare(texts(m, []), ["Mic", " · no default input", "--"]);
+            verify(chevronOf(m).visible);
+            mouseClick(chevronOf(m));
+            compare(block.openList, "input");
+            const list = openedList();
+            compare(rowsOf(list), ["Scarlett 2i2"]);
+            compare(list.rows[0].glyph, "mic");
+            mouseClick(find(list, Text, []).find(t => t.text === "Scarlett 2i2").parent);
+            compare(sys.calls, [["defaultSource", 70]]);
+            sys.sourceName = "Digital Microphone";
+        }
+
+        function test_audio_devices_are_tracked_only_while_their_list_is_open() {
+            verify(!sys.listingAudio);
+            block.toggleList("input");
+            verify(sys.listingAudio);
+            block.toggleList("output");
+            verify(sys.listingAudio);
+            block.toggleList("wifi");
+            verify(!sys.listingAudio);
+            block.closeList();
+            verify(!sys.listingAudio);
         }
 
         function test_the_mic_button_mutes_and_dragging_unmutes() {
