@@ -27,6 +27,10 @@ pub enum UiStatus {
     Locking,
     /// The compositor confirmed every output is covered.
     Locked,
+    /// Authenticated, and fading out: the session unlocks in a moment
+    /// (a fixed, short wait). Still locked, but not to be suspended on, and
+    /// a lock request now calls the unlock off.
+    Unlocking,
     /// Unlocked after successful PAM authentication. The only status that
     /// means the user is back.
     Unlocked,
@@ -40,6 +44,7 @@ impl UiStatus {
             "idle" => Some(Self::Idle),
             "locking" => Some(Self::Locking),
             "locked" => Some(Self::Locked),
+            "unlocking" => Some(Self::Unlocking),
             "unlocked" => Some(Self::Unlocked),
             _ => None,
         }
@@ -225,6 +230,18 @@ impl Machine {
                 actions.extend(self.release_if_secure());
                 actions
             }
+            // Not secure (release_if_secure wants Locked), so a pending
+            // suspend keeps waiting. If one is already pending, call the
+            // unlock off: lock() cancels it and the status goes back to
+            // Locked, which lets the suspend go ahead.
+            UiStatus::Unlocking => {
+                self.want_locked = true;
+                if self.sleeping {
+                    vec![Action::RequestLock]
+                } else {
+                    Vec::new()
+                }
+            }
             UiStatus::Unlocked => {
                 if self.sleeping {
                     // Authenticated in the moment between PrepareForSleep and
@@ -252,6 +269,8 @@ impl Machine {
             // as a restore (opaque).
             None => Vec::new(),
             Some(UiStatus::Locking | UiStatus::Locked) => Vec::new(),
+            // About to unlock: the request wins and calls that off.
+            Some(UiStatus::Unlocking) => vec![Action::RequestLock],
             Some(UiStatus::Idle | UiStatus::Unlocked) if from_desktop && !restoring => {
                 vec![Action::RequestLockFromDesktop]
             }
@@ -307,6 +326,7 @@ mod tests {
         assert_eq!(UiStatus::parse("idle"), Some(Idle));
         assert_eq!(UiStatus::parse("unlocked"), Some(Unlocked));
         assert_eq!(UiStatus::parse("locking"), Some(Locking));
+        assert_eq!(UiStatus::parse("unlocking"), Some(Unlocking));
         assert_eq!(UiStatus::parse(""), None);
         assert_eq!(UiStatus::parse("LOCKED"), None);
     }
@@ -569,6 +589,45 @@ mod tests {
         assert_eq!(machine.handle(LockRequested), vec![RequestLock]);
         let mut machine = started(true);
         assert_eq!(machine.handle(Ui(Idle)), vec![RequestLock]);
+    }
+
+    #[test]
+    fn suspend_during_the_unlock_fade_calls_it_off() {
+        let mut machine = started(false);
+        machine.handle(Ui(Idle));
+        machine.handle(LockRequested);
+        machine.handle(Ui(Locked));
+        assert_eq!(machine.handle(Ui(Unlocking)), vec![]);
+        // Not secure: the inhibitor is kept, and the unlock is called off.
+        assert_eq!(machine.handle(PrepareForSleep), vec![RequestLock]);
+        // lock() cancelled it: locked again, and the suspend may proceed.
+        assert_eq!(machine.handle(Ui(Locked)), vec![ReleaseInhibitor]);
+    }
+
+    #[test]
+    fn unlocking_reported_after_prepare_for_sleep_is_called_off() {
+        let mut machine = started(false);
+        machine.handle(Ui(Idle));
+        machine.handle(LockRequested);
+        machine.handle(Ui(Locked));
+        assert_eq!(machine.handle(PrepareForSleep), vec![ReleaseInhibitor]);
+        assert_eq!(machine.handle(Ui(Unlocking)), vec![RequestLock]);
+        assert!(machine.wants_locked());
+    }
+
+    #[test]
+    fn lock_during_the_unlock_fade_calls_it_off() {
+        let mut machine = started(false);
+        machine.handle(Ui(Idle));
+        machine.handle(LockRequested);
+        machine.handle(Ui(Locked));
+        machine.handle(Ui(Unlocking));
+        assert_eq!(machine.handle(LockRequested), vec![RequestLock]);
+        // Or it completes: an ordinary authenticated unlock.
+        assert_eq!(
+            machine.handle(Ui(Unlocked)),
+            vec![SetLockedHint(false), SessionUnlocked]
+        );
     }
 
     #[test]

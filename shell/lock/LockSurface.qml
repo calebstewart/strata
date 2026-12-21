@@ -38,8 +38,9 @@ WlSessionLockSurface {
     // Not `required`: a missing required property would make this surface
     // fail to instantiate, which is the one failure shell.qml avoids.
     property Auth auth
-    // From shell.qml: authenticated, and about to unlock. The content fades
-    // out; nothing takes input.
+    // From shell.qml: authenticated, and about to unlock or just unlocked
+    // (it stays true until the surface is gone). The content fades out;
+    // nothing takes input. Going false means the unlock was called off.
     property bool leaving: false
     // From shell.qml: this surface belongs to a fresh lock taken from the
     // desktop, so the veil starts transparent. Read once, at creation.
@@ -50,15 +51,21 @@ WlSessionLockSurface {
     color: seeThrough ? "transparent" : Theme.background
 
     // Only with seeThrough. Follows the content's `backdrop` during the
-    // fade-in and the fade-out, and is 1 the rest of the time; the watchdog
-    // is a plain Timer, independent of the animations.
+    // fade-in and the fade-out, and is 1 the rest of the time. Each fade has
+    // a watchdog, a plain Timer independent of the animations: one that
+    // outlasts its fade by far (an unlock that never came) covers the
+    // desktop again.
     Rectangle {
         id: veil
 
         anchors.fill: parent
         visible: surface.seeThrough
         color: Theme.background
-        opacity: surface.leaving || !watchdog.settled ? content.backdrop : 1
+        opacity: {
+            if (surface.leaving)
+                return exitWatchdog.expired ? 1 : content.backdrop;
+            return watchdog.settled ? 1 : content.backdrop;
+        }
 
         Timer {
             id: watchdog
@@ -68,6 +75,21 @@ WlSessionLockSurface {
             interval: Theme.motionNormal + 100
             running: true
             onTriggered: settled = true
+        }
+
+        // shell.qml unlocks well inside this; by then the surface is gone.
+        Timer {
+            id: exitWatchdog
+
+            property bool expired: false
+
+            interval: Theme.motionNormal + 500
+            running: surface.leaving
+            onRunningChanged: {
+                if (running)
+                    expired = false;
+            }
+            onTriggered: expired = true
         }
     }
 

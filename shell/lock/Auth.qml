@@ -27,6 +27,11 @@ Scope {
     // and forgets what was typed.
     property bool active: false
 
+    // An authenticated unlock is under way (shell.qml's UnlockSequence):
+    // keys are ignored and no conversation starts. Unlike `active`, going
+    // true and back keeps passwordRequired, since the lock never ended.
+    property bool held: false
+
     signal authenticated
 
     // What has been typed so far. Never shown, only counted.
@@ -68,7 +73,7 @@ Scope {
             // the password-only hint; errors stay.
             if (!messageIsError)
                 message = "";
-        } else if (active && LockConfig.fingerprint && !fingerprint.active) {
+        } else if (active && !held && LockConfig.fingerprint && !fingerprint.active) {
             // A build without fingerprint has no pam.d/fingerprint to start.
             // LockConfig.fingerprint, not fingerprintAllowed: that binding
             // may not have caught up with passwordRequired in this handler.
@@ -78,7 +83,7 @@ Scope {
     }
 
     function handleKey(event): void {
-        if (!active)
+        if (!active || held)
             return;
 
         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
@@ -105,7 +110,7 @@ Scope {
     }
 
     function submit(): void {
-        if (password.active || buffer.length === 0)
+        if (!active || held || password.active || buffer.length === 0)
             return;
         pending = buffer;
         buffer = "";
@@ -138,6 +143,21 @@ Scope {
         password.abort();
         fingerprint.abort();
         root.authenticated();
+    }
+
+    onHeldChanged: {
+        if (held) {
+            password.abort();
+            fingerprint.abort();
+            fingerprintRetry.stop();
+            buffer = "";
+            pending = "";
+        } else if (active) {
+            // The unlock was called off: back to waiting for an attempt.
+            fingerprintRetry.errors = 0;
+            if (fingerprintAllowed && !fingerprint.active)
+                fingerprint.start();
+        }
     }
 
     onActiveChanged: {
@@ -247,7 +267,7 @@ Scope {
         readonly property int maxErrors: 5
 
         function schedule(): void {
-            if (!root.active || !root.fingerprintAllowed || errors >= maxErrors)
+            if (!root.active || root.held || !root.fingerprintAllowed || errors >= maxErrors)
                 return;
             interval = errors > 0 ? 2000 : 500;
             restart();
@@ -261,7 +281,7 @@ Scope {
         }
 
         onTriggered: {
-            if (root.active && root.fingerprintAllowed && !fingerprint.active)
+            if (root.active && !root.held && root.fingerprintAllowed && !fingerprint.active)
                 fingerprint.start();
         }
     }

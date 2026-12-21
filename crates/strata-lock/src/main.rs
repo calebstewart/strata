@@ -180,7 +180,9 @@ async fn lock_once(quickshell: &Quickshell, timeout: Duration) -> ExitCode {
         // `Idle` straight after the request means the lock was refused at
         // once (no lock surface, protocol unsupported): keep trying.
         let error = match quickshell.lock().await {
-            Ok(UiStatus::Locking | UiStatus::Locked) => return ExitCode::SUCCESS,
+            Ok(UiStatus::Locking | UiStatus::Locked | UiStatus::Unlocking) => {
+                return ExitCode::SUCCESS
+            }
             Ok(status) => format!("lock screen is {status:?} after the request"),
             Err(error) => error.to_string(),
         };
@@ -280,7 +282,10 @@ async fn daemon(quickshell: Quickshell, options: DaemonOptions) -> Result<(), St
 /// (`Some(false)`), or says nothing about it (`None`).
 fn locks_screen(event: Event) -> Option<bool> {
     match event {
-        Event::Ui(status) => Some(matches!(status, UiStatus::Locking | UiStatus::Locked)),
+        Event::Ui(status) => Some(matches!(
+            status,
+            UiStatus::Locking | UiStatus::Locked | UiStatus::Unlocking
+        )),
         Event::UiLost => Some(false),
         _ => None,
     }

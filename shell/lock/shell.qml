@@ -8,9 +8,10 @@
 //   `unlockAuthenticated()`, whose only caller is Auth's `authenticated`
 //   signal, emitted for PamResult.Success and nothing else.
 // - The unlock waits a fixed, short time after authentication so the
-//   surfaces can fade out (UnlockSequence). For that wait Auth is inactive
-//   (no input, no second attempt) and the status still says "locked". A
-//   lock request during it calls the unlock off: the password is needed
+//   surfaces can fade out (UnlockSequence). For that wait Auth is held (no
+//   input, no second attempt) and the status says "unlocking": still
+//   locked, but strata-lockd will not let a suspend go ahead on it, and a
+//   lock request during it calls the unlock off, so the password is needed
 //   again. The wait is a timer, never an animation, so nothing drawn can
 //   delay or hasten the unlock.
 // - There is no unlock over IPC. The `lock` IPC target can lock, report
@@ -55,10 +56,20 @@ ShellRoot {
     // back after a crash or before suspend (plain lock()).
     property bool fromDesktop: false
 
-    // idle | locking | locked | unlocked, as strata-lockd reads it.
+    // Set by finishUnlock() just before the surfaces go, cleared by the next
+    // engage() before it locks. Keeps the surfaces faded out once
+    // UnlockSequence clears `unlocking`, so none can fade back in over the
+    // desktop in the moment before Quickshell destroys it.
+    property bool fadedOut: false
+
+    // idle | locking | locked | unlocking | unlocked, as strata-lockd reads
+    // it.
     readonly property string status: {
-        if (locked)
+        if (locked) {
+            if (unlockSequence.unlocking)
+                return "unlocking";
             return secure ? "locked" : "locking";
+        }
         return authenticatedUnlock ? "unlocked" : "idle";
     }
 
@@ -76,7 +87,8 @@ ShellRoot {
             unlockSequence.cancel();
         if (sessionLock.locked)
             return;
-        // Before locking, so the surfaces it creates see it.
+        // Before locking, so the surfaces it creates see them.
+        fadedOut = false;
         fromDesktop = desktop && LockConfig.desktopFade && !LockConfig.safeMode;
         if (fromDesktop)
             freshLock.restart();
@@ -103,6 +115,7 @@ ShellRoot {
         if (!sessionLock.locked)
             return;
         authenticatedUnlock = true;
+        fadedOut = true;
         sessionLock.locked = false;
         sync();
     }
@@ -128,7 +141,7 @@ ShellRoot {
         // wrong lives inside LockSurface's content instead.
         LockSurface {
             auth: authentication
-            leaving: unlockSequence.unlocking
+            leaving: unlockSequence.unlocking || root.fadedOut
             fromDesktop: root.fromDesktop
         }
     }
@@ -155,9 +168,11 @@ ShellRoot {
     Auth {
         id: authentication
 
-        // Off during the fade-out too: the attempt has succeeded, and no
-        // other may start before the session unlocks.
-        active: root.locked && !unlockSequence.unlocking
+        active: root.locked
+        // The attempt has succeeded: no input and no other attempt before
+        // the session unlocks. Held rather than inactive, so a cancelled
+        // unlock keeps what strata-lockd said about the keyring.
+        held: unlockSequence.unlocking
         onAuthenticated: root.unlockAuthenticated()
     }
 
