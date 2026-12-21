@@ -271,11 +271,18 @@ pub struct Incoming {
 /// The `app` of an agent's notification: "<project name> agents", or
 /// "Agents" outside every project. Said in full, as it shows where no agent
 /// mark does (the CLI, the overlay's newest line), and kept apart from
-/// strata's own "strata" (source `system`) for `clear --app`.
-pub fn agent_app(project_name: Option<&str>) -> String {
-    match project_name.map(str::trim).filter(|n| !n.is_empty()) {
-        Some(name) => format!("{name}{AGENTS_SUFFIX}"),
-        None => NO_PROJECT_AGENTS.to_owned(),
+/// strata's own "strata" (source `system`) for `clear --app`. An agent in a
+/// project whose name is not known (yet) is "project <id> agents", never
+/// "Agents": that would put it with the agents in no project once its
+/// project is gone, for the centre's label and for `clear --app Agents`.
+pub fn agent_app(project: Option<&str>, project_name: Option<&str>) -> String {
+    match (
+        project_name.map(str::trim).filter(|n| !n.is_empty()),
+        project,
+    ) {
+        (Some(name), _) => format!("{name}{AGENTS_SUFFIX}"),
+        (None, Some(id)) => format!("project {id}{AGENTS_SUFFIX}"),
+        (None, None) => NO_PROJECT_AGENTS.to_owned(),
     }
 }
 
@@ -326,7 +333,7 @@ impl Incoming {
         body: impl Into<String>,
     ) -> Self {
         Self {
-            app: agent_app(project_name),
+            app: agent_app(project.as_deref(), project_name),
             summary: summary.into(),
             body: body.into(),
             source: Source::Agent,

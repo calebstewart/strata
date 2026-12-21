@@ -101,6 +101,12 @@ fn agents_send_as_their_project() {
     assert_eq!(n.project.as_deref(), Some("1"));
     assert_eq!(Incoming::agent(None, None, "x", "").app, "Agents");
     assert_eq!(Incoming::agent(None, Some("  "), "x", "").app, "Agents");
+    // In a project whose name is not known: not one of the agents in no
+    // project.
+    assert_eq!(
+        Incoming::agent(Some("7".into()), None, "x", "").app,
+        "project 7 agents"
+    );
 }
 
 #[test]
@@ -780,10 +786,14 @@ async fn agent_groups_are_named_after_their_project_as_it_is_now() {
     assert_eq!(apps[1]["group"], json!("agent:2"));
     assert_eq!(apps[1]["groupName"], json!("notes"));
 
-    // A project since deleted: the name it was sent with.
+    // A project since deleted: the name it was sent with; sent before its
+    // name was known, its id, never "Agents" (the agents in no project).
     f.notify(Incoming::agent(Some("9".into()), Some("gone"), "hi", ""));
     assert_eq!(f.part()["history"][0]["groupName"], json!("gone"));
+    f.notify(Incoming::agent(Some("8".into()), None, "hi", ""));
+    assert_eq!(f.part()["history"][0]["groupName"], json!("project 8"));
 
+    assert_eq!(f.router.clear(Clear::App("Agents")).unwrap(), 1);
     assert_eq!(f.router.clear(Clear::Group("agent:2")).unwrap(), 1);
     assert_eq!(f.part()["count"], json!(2));
 }
