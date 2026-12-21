@@ -68,8 +68,14 @@ pub enum Event {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
-    /// Ask the lock screen to lock. Idempotent on its side.
+    /// Ask the lock screen to lock. Idempotent on its side. Opaque from the
+    /// first frame: used to take a lock back (the user is away) and before
+    /// suspend (a frame from mid-fade could be the first shown on resume).
     RequestLock,
+    /// The same, for logind's `Lock` while the session is in use: the lock
+    /// screen may fade in from the desktop (if configured to). When both
+    /// kinds are pending, the opaque one wins.
+    RequestLockFromDesktop,
     /// Take a logind `sleep` delay inhibitor.
     TakeInhibitor,
     /// Drop the delay inhibitor, letting a pending suspend proceed.
@@ -126,7 +132,7 @@ impl Machine {
         self.inhibiting = true;
         let mut actions = vec![Action::TakeInhibitor];
         if locked_hint {
-            actions.extend(self.request_lock());
+            actions.extend(self.request_lock(false));
         }
         actions
     }
@@ -138,11 +144,14 @@ impl Machine {
 
     pub fn handle(&mut self, event: Event) -> Vec<Action> {
         match event {
-            Event::LockRequested => self.request_lock(),
+            Event::LockRequested => {
+                let fresh = !self.sleeping;
+                self.request_lock(fresh)
+            }
             Event::UnlockRequested => Vec::new(),
             Event::PrepareForSleep => {
                 self.sleeping = true;
-                let mut actions = self.request_lock();
+                let mut actions = self.request_lock(false);
                 actions.extend(self.release_if_secure());
                 actions
             }
@@ -231,12 +240,21 @@ impl Machine {
         }
     }
 
-    fn request_lock(&mut self) -> Vec<Action> {
+    /// `from_desktop`: the session is in use and the lock is fresh (see
+    /// [`Action::RequestLockFromDesktop`]).
+    fn request_lock(&mut self, from_desktop: bool) -> Vec<Action> {
+        // Already wanted and not taken: the lock screen came back from a
+        // crash, or not up yet. Opaque either way.
+        let restoring = self.want_locked;
         self.want_locked = true;
         match self.ui {
-            // Not reachable yet: the request is made when it reports `Idle`.
+            // Not reachable yet: the request is made when it reports `Idle`,
+            // as a restore (opaque).
             None => Vec::new(),
             Some(UiStatus::Locking | UiStatus::Locked) => Vec::new(),
+            Some(UiStatus::Idle | UiStatus::Unlocked) if from_desktop && !restoring => {
+                vec![Action::RequestLockFromDesktop]
+            }
             Some(UiStatus::Idle | UiStatus::Unlocked) => vec![Action::RequestLock],
         }
     }
@@ -310,7 +328,7 @@ mod tests {
     fn lock_signal_locks() {
         let mut machine = started(false);
         assert_eq!(machine.handle(Ui(Idle)), vec![StartGrace]);
-        assert_eq!(machine.handle(LockRequested), vec![RequestLock]);
+        assert_eq!(machine.handle(LockRequested), vec![RequestLockFromDesktop]);
         assert_eq!(machine.handle(Ui(Locking)), vec![]);
         assert_eq!(machine.handle(Ui(Locked)), vec![SetLockedHint(true)]);
     }
@@ -319,7 +337,7 @@ mod tests {
     fn double_lock_is_a_no_op() {
         let mut machine = started(false);
         machine.handle(Ui(Idle));
-        assert_eq!(machine.handle(LockRequested), vec![RequestLock]);
+        assert_eq!(machine.handle(LockRequested), vec![RequestLockFromDesktop]);
         machine.handle(Ui(Locking));
         assert_eq!(machine.handle(LockRequested), vec![]);
         machine.handle(Ui(Locked));
@@ -355,7 +373,7 @@ mod tests {
         );
         assert!(!machine.wants_locked());
         // A later lock works again.
-        assert_eq!(machine.handle(LockRequested), vec![RequestLock]);
+        assert_eq!(machine.handle(LockRequested), vec![RequestLockFromDesktop]);
     }
 
     #[test]
@@ -421,7 +439,7 @@ mod tests {
         // reply is read; suspend must still go ahead once secure.
         let mut machine = started(false);
         machine.handle(Ui(Idle));
-        assert_eq!(machine.handle(LockRequested), vec![RequestLock]);
+        assert_eq!(machine.handle(LockRequested), vec![RequestLockFromDesktop]);
         assert_eq!(machine.handle(Ui(Locked)), vec![SetLockedHint(true)]);
         assert_eq!(machine.handle(Ui(Locking)), vec![]);
         assert_eq!(machine.handle(PrepareForSleep), vec![ReleaseInhibitor]);
@@ -501,7 +519,7 @@ mod tests {
     fn lock_requested_during_the_grace_wins() {
         let mut machine = started(false);
         machine.handle(Ui(Idle));
-        assert_eq!(machine.handle(LockRequested), vec![RequestLock]);
+        assert_eq!(machine.handle(LockRequested), vec![RequestLockFromDesktop]);
         assert_eq!(machine.handle(GraceElapsed), vec![]);
     }
 
@@ -522,6 +540,35 @@ mod tests {
             machine.handle(Ui(Unlocked)),
             vec![SetLockedHint(false), SessionUnlocked]
         );
+    }
+
+    #[test]
+    fn only_a_fresh_lock_may_fade_from_the_desktop() {
+        // logind's Lock while in use: from the desktop.
+        let mut machine = started(false);
+        machine.handle(Ui(Idle));
+        assert_eq!(machine.handle(LockRequested), vec![RequestLockFromDesktop]);
+
+        // Before suspend, and a Lock that arrives during it: opaque.
+        let mut machine = started(false);
+        machine.handle(Ui(Idle));
+        assert_eq!(machine.handle(PrepareForSleep), vec![RequestLock]);
+        let mut machine = started(false);
+        machine.handle(Ui(Idle));
+        machine.handle(PrepareForSleep);
+        machine.handle(Ui(Idle));
+        assert_eq!(machine.handle(LockRequested), vec![RequestLock]);
+
+        // Taking the lock back after a crash, or at startup: opaque.
+        let mut machine = started(false);
+        machine.handle(Ui(Idle));
+        machine.handle(LockRequested);
+        machine.handle(Ui(Locked));
+        machine.handle(UiLost);
+        assert_eq!(machine.handle(Ui(Idle)), vec![RequestLock]);
+        assert_eq!(machine.handle(LockRequested), vec![RequestLock]);
+        let mut machine = started(true);
+        assert_eq!(machine.handle(Ui(Idle)), vec![RequestLock]);
     }
 
     #[test]

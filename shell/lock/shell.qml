@@ -3,9 +3,16 @@
 //
 // Security rules this file exists to keep:
 //
-// - The only code path that unlocks is `unlockAuthenticated()`, and the only
-//   caller is Auth's `authenticated` signal, emitted for PamResult.Success and
-//   nothing else.
+// - The only code path that unlocks is `finishUnlock()`. Its only caller is
+//   UnlockSequence's `finished`, which follows only a begin() from
+//   `unlockAuthenticated()`, whose only caller is Auth's `authenticated`
+//   signal, emitted for PamResult.Success and nothing else.
+// - The unlock waits a fixed, short time after authentication so the
+//   surfaces can fade out (UnlockSequence). For that wait Auth is inactive
+//   (no input, no second attempt) and the status still says "locked". A
+//   lock request during it calls the unlock off: the password is needed
+//   again. The wait is a timer, never an animation, so nothing drawn can
+//   delay or hasten the unlock.
 // - There is no unlock over IPC. The `lock` IPC target can lock, report
 //   status, and turn fingerprint unlock off or back on (setPasswordRequired),
 //   nothing more. Back on is never more than LockConfig.fingerprint allows.
@@ -41,6 +48,13 @@ ShellRoot {
     property bool locked: false
     property bool secure: false
 
+    // True for the first moments of a lock strata-lockd asked for with
+    // lockFromDesktop() (and LockConfig.desktopFade on): surfaces created
+    // then fade in from the live desktop. Every other surface starts opaque:
+    // one for a screen connected while locked, and every one of a lock taken
+    // back after a crash or before suspend (plain lock()).
+    property bool fromDesktop: false
+
     // idle | locking | locked | unlocked, as strata-lockd reads it.
     readonly property string status: {
         if (locked)
@@ -55,9 +69,17 @@ ShellRoot {
         secure = sessionLock.secure;
     }
 
-    function engage(): void {
+    function engage(desktop: bool): void {
+        // A lock request during the unlock's fade-out wins: the unlock is
+        // called off and Auth starts over.
+        if (unlockSequence.unlocking)
+            unlockSequence.cancel();
         if (sessionLock.locked)
             return;
+        // Before locking, so the surfaces it creates see it.
+        fromDesktop = desktop && LockConfig.desktopFade && !LockConfig.safeMode;
+        if (fromDesktop)
+            freshLock.restart();
         sessionLock.locked = true;
         // Synchronous, so lock()'s reply already says "locking".
         sync();
@@ -67,7 +89,17 @@ ShellRoot {
         authenticatedUnlock = false;
     }
 
+    // Auth's `authenticated` only. Starts the fade-out; the unlock itself
+    // is finishUnlock(), once it is done.
     function unlockAuthenticated(): void {
+        if (!sessionLock.locked)
+            return;
+        unlockSequence.begin();
+    }
+
+    // UnlockSequence's `finished` only (see the header). If the compositor
+    // ended the lock during the wait there is nothing left to unlock.
+    function finishUnlock(): void {
         if (!sessionLock.locked)
             return;
         authenticatedUnlock = true;
@@ -96,13 +128,36 @@ ShellRoot {
         // wrong lives inside LockSurface's content instead.
         LockSurface {
             auth: authentication
+            leaving: unlockSequence.unlocking
+            fromDesktop: root.fromDesktop
         }
+    }
+
+    // How long the fade-out gets before the session unlocks: the surfaces'
+    // content fade (motionFast; with the desktop fade, the background's
+    // motionNormal) and a few frames for the last one to reach the screen.
+    UnlockSequence {
+        id: unlockSequence
+
+        delay: LockConfig.safeMode ? 0 : LockConfig.desktopFade ? Theme.motionNormal + 30 : Theme.motionFast + 50
+        onFinished: root.finishUnlock()
+    }
+
+    // Long enough for WlSessionLock to create the lock's own surfaces; a
+    // screen connected after this is not part of the fade-in.
+    Timer {
+        id: freshLock
+
+        interval: 500
+        onTriggered: root.fromDesktop = false
     }
 
     Auth {
         id: authentication
 
-        active: root.locked
+        // Off during the fade-out too: the attempt has succeeded, and no
+        // other may start before the session unlocks.
+        active: root.locked && !unlockSequence.unlocking
         onAuthenticated: root.unlockAuthenticated()
     }
 
@@ -115,7 +170,16 @@ ShellRoot {
         // right after, because `quickshell ipc` exits 0 even when a call
         // fails: a status on stdout is how callers know it arrived.
         function lock(): string {
-            root.engage();
+            root.engage(false);
+            return root.status;
+        }
+
+        // The same, for a lock taken while the session is in use (logind's
+        // Lock): with LockConfig.desktopFade the surfaces fade in from the
+        // desktop. strata-lockd uses plain lock() to take a lock back after
+        // a crash and before suspend, which must never show the desktop.
+        function lockFromDesktop(): string {
+            root.engage(true);
             return root.status;
         }
 

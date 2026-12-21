@@ -324,7 +324,8 @@ in
         description = ''
           The lock screen's Quickshell configuration. It must accept
           `themePalette`, `uiScale`, `uiFonts`, `fingerprintPamModule`,
-          `keyringPamModule` and `systemStatus` through `.override`.
+          `keyringPamModule`, `systemStatus` and `desktopFade` through
+          `.override`.
         '';
       };
 
@@ -344,6 +345,20 @@ in
           minute.
         '';
       };
+
+      desktopFade.enable = lib.mkEnableOption ''
+        the desktop fade: the live desktop dissolves into the lock screen
+        when it locks, and back out when it unlocks, instead of the lock
+        screen fading in over a flat background and the desktop returning in
+        one frame. Sets Hyprland's `misc:session_lock_xray`, which keeps
+        Hyprland drawing the workspaces under the lock screen (at some GPU
+        cost while locked, e.g. a video left playing).
+
+        The lock surface stays opaque except during the fade itself, and
+        always opaque for a lock taken back after a crash, a lock before
+        suspend, a screen connected while locked, and in safe mode. What
+        Hyprland shows in place of a lock screen that has just crashed,
+        with `session_lock_xray` on, is up to Hyprland'';
 
       fingerprint = {
         enable = lib.mkEnableOption ''

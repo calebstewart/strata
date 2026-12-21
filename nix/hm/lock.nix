@@ -1,7 +1,7 @@
 # The lock screen: strata-lock.service (its own Quickshell instance) and
 # strata-lockd.service (logind -> lock screen), both under strata.target,
 # strata-unlocked.target (reached at the first unlock), and the one Hyprland
-# setting the lock depends on.
+# settings the lock depends on.
 #
 # Why two units and not a lock in the main shell: the session must never
 # unlock because something crashed, and the smaller the process holding the
@@ -36,6 +36,7 @@ let
         else
           null;
       systemStatus = lockCfg.systemStatus.enable;
+      desktopFade = lockCfg.desktopFade.enable;
     }
   }/share/strata/lock";
 
@@ -72,7 +73,16 @@ let
   # crashed one. Without it Hyprland treats the new lock as a protocol error
   # and kills the client, so the session would sit on Hyprland's "lock screen
   # crashed" screen until fixed from a TTY.
-  hyprSettings.misc.allow_session_lock_restore = lib.mkDefault true;
+  #
+  # The desktop fade needs Hyprland to keep drawing the workspaces under the
+  # lock surface (session_lock_xray); the lock screen keeps its surface
+  # opaque except while that fade runs.
+  hyprSettings.misc = {
+    allow_session_lock_restore = lib.mkDefault true;
+  }
+  // lib.optionalAttrs lockCfg.desktopFade.enable {
+    session_lock_xray = lib.mkDefault true;
+  };
 
   # A dead lock screen must always come back, however often it dies: while
   # it is down the session is locked with nothing to unlock it. So no start
