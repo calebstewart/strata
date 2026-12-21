@@ -19,6 +19,8 @@
 #   keyringPamModule        path to pam_gnome_keyring.so, or null. When set,
 #                           a typed password also unlocks the login keyring.
 #   systemStatus            whether the footer shows battery and network.
+#   desktopFade             whether a fresh lock fades in from the live
+#                           desktop (needs Hyprland's session_lock_xray).
 #
 # Run a build directly with `quickshell -p result/share/strata/lock`, but only
 # inside a nested compositor: it locks whatever session it is started in.
@@ -31,6 +33,7 @@
   fingerprintPamModule ? null,
   keyringPamModule ? null,
   systemStatus ? true,
+  desktopFade ? false,
 }:
 let
   theme = import ./theme.nix { inherit lib; };
@@ -82,6 +85,10 @@ let
         // Whether the footer shows battery and network (Quickshell's UPower
         // and NetworkManager clients).
         readonly property bool systemStatus: ${lib.boolToString systemStatus}
+        // Whether the surface may be see-through while it fades in from, and
+        // out to, the live desktop. Hyprland draws the desktop under it only
+        // with misc:session_lock_xray, which nix/hm/lock.nix sets with this.
+        readonly property bool desktopFade: ${lib.boolToString desktopFade}
         // Started after a crash loop (STRATA_LOCK_SAFE, set by the unit's
         // start script): leave out every optional part that runs native code
         // of its own (the footer's status, the gradient).

@@ -4,7 +4,8 @@
 // battery and network on the right.
 //
 // The root must always instantiate (see shell.qml), so it holds no logic of
-// its own, and the parts that import optional modules (QtQuick.Shapes,
+// its own (the veil and its watchdog are a plain Rectangle and Timer; the
+// animations live in `content`), and the parts that import optional modules (QtQuick.Shapes,
 // Networking, UPower) are Loaders: if one failed to load, the surface would
 // still come up without it. After a crash loop (LockConfig.safeMode) they
 // are left out altogether: a native crash is not a load failure, and takes
@@ -12,8 +13,22 @@
 // share Auth, so typing lands in the same buffer whichever screen has
 // keyboard focus.
 //
-// Nothing animates except the cursor, and nothing moves: the hint line's
+// The surface itself cannot be animated (the compositor maps it at once),
+// so its plain `background` is what shows first. Over that, the gradient and
+// the content ease in (Theme.motionNormal): a fade, and a short rise of the
+// clock and the password field. Before an authenticated unlock the content
+// fades out (Theme.motionFast) while shell.qml waits to unlock. Keys work
+// from the first frame: focus does not depend on opacity. In safe mode
+// nothing animates. Otherwise nothing moves but the cursor: the hint line's
 // space is always reserved, whatever it says.
+//
+// With LockConfig.desktopFade the surface is transparent, and during a fade
+// Hyprland draws the desktop under it (session_lock_xray, set by
+// nix/hm/lock.nix for this option). An opaque `veil` then stands in
+// for the surface colour, and fades from and to the desktop. It is opaque
+// unless an animation is actively taking it down, and a watchdog makes it
+// opaque if the fade-in has not finished in time: a bug here must not leave
+// the desktop showing behind a locked screen.
 import Quickshell
 import Quickshell.Wayland
 import QtQuick
@@ -24,11 +39,67 @@ WlSessionLockSurface {
     // Not `required`: a missing required property would make this surface
     // fail to instantiate, which is the one failure shell.qml avoids.
     property Auth auth
+    // From shell.qml: authenticated, and about to unlock or just unlocked
+    // (it stays true until the surface is gone). The content fades out;
+    // nothing takes input. Going false means the unlock was called off.
+    property bool leaving: false
+    // From shell.qml: this surface belongs to a fresh lock taken from the
+    // desktop, so the veil starts transparent. Read at creation; going false
+    // before the fade-in is done covers the desktop at once.
+    property bool fromDesktop: false
 
-    color: Theme.background
+    readonly property bool seeThrough: LockConfig.desktopFade && !LockConfig.safeMode
+
+    color: seeThrough ? "transparent" : Theme.background
+
+    // Only with seeThrough. Follows the content's `backdrop` during the
+    // fade-in and the fade-out, and is 1 the rest of the time. Each fade has
+    // a watchdog, a plain Timer independent of the animations: one that
+    // outlasts its fade by far (an unlock that never came) covers the
+    // desktop again.
+    Rectangle {
+        id: veil
+
+        anchors.fill: parent
+        visible: surface.seeThrough
+        color: Theme.background
+        opacity: {
+            if (surface.leaving)
+                return exitWatchdog.expired || !content.toDesktop ? 1 : content.backdrop;
+            return watchdog.settled ? 1 : content.backdrop;
+        }
+
+        Timer {
+            id: watchdog
+
+            property bool settled: false
+
+            interval: Theme.motionNormal + 100
+            running: true
+            onTriggered: settled = true
+        }
+
+        // shell.qml unlocks well inside this; by then the surface is gone.
+        Timer {
+            id: exitWatchdog
+
+            property bool expired: false
+
+            interval: Theme.motionNormal + 500
+            running: surface.leaving
+            onRunningChanged: {
+                if (running)
+                    expired = false;
+            }
+            onTriggered: expired = true
+        }
+    }
 
     Loader {
         anchors.fill: parent
+        // With the veil, the gradient goes with it; without, it fades in
+        // over the surface's own colour.
+        opacity: surface.seeThrough ? veil.opacity : content.entered
         source: LockConfig.safeMode ? "" : "Background.qml"
     }
 
@@ -39,18 +110,154 @@ WlSessionLockSurface {
         // error colour goes with the message.
         readonly property bool showingError: surface.auth.messageIsError && surface.auth.message.length > 0
 
+        // The fade-in, 0 to 1: the content's opacity and rise, and (without
+        // the veil) the gradient's opacity.
+        property real entered: LockConfig.safeMode ? 1 : 0
+        // The fade-out, 0 to 1.
+        property real gone: 0
+        // The veil's opacity while it is animated (see `veil`): 0 shows the
+        // desktop, 1 covers it.
+        property real backdrop: 1
+        // Set as the fade-out starts, with the veil: the veil fades to the
+        // desktop. Cleared if the unlock is called off.
+        property bool toDesktop: false
+
+        function leave(): void {
+            if (LockConfig.safeMode)
+                return;
+            toDesktop = surface.seeThrough;
+            fadeIn.stop();
+            fadeBack.stop();
+            fadeOut.start();
+        }
+
+        // The unlock was called off: cover the desktop again at once, and
+        // bring the content back.
+        function stay(): void {
+            fadeOut.stop();
+            toDesktop = false;
+            backdrop = 1;
+            if (!LockConfig.safeMode)
+                fadeBack.start();
+        }
+
+        // The fade-in from the desktop was cut short (a suspend is coming):
+        // cover the desktop at once, and let the content finish quickly.
+        function cover(): void {
+            // During the unlock's fade-out the veil is the fade-out's.
+            if (backdrop >= 1 || surface.leaving)
+                return;
+            fadeIn.stop();
+            backdrop = 1;
+            if (!surface.leaving && !LockConfig.safeMode)
+                fadeBack.start();
+        }
+
         anchors.fill: parent
         anchors.leftMargin: parent.width * 0.08
         anchors.rightMargin: parent.width * 0.08
         anchors.topMargin: parent.height * 0.07
         anchors.bottomMargin: parent.height * 0.07
+        opacity: entered * (1 - gone)
         focus: true
-        // The counts are fetched only while a lock surface exists.
-        Component.onCompleted: Counts.surfaces += 1
+        Component.onCompleted: {
+            // The counts are fetched only while a lock surface exists.
+            Counts.surfaces += 1;
+            if (LockConfig.safeMode)
+                return;
+            // A screen connected during the fade-out: nothing to show.
+            if (surface.leaving) {
+                entered = 1;
+                gone = 1;
+                return;
+            }
+            if (surface.seeThrough && surface.fromDesktop)
+                backdrop = 0;
+            fadeIn.start();
+        }
         Component.onDestruction: Counts.surfaces -= 1
         Keys.onPressed: event => {
             surface.auth.handleKey(event);
             event.accepted = true;
+        }
+
+        ParallelAnimation {
+            id: fadeIn
+
+            NumberAnimation {
+                target: content
+                property: "entered"
+                to: 1
+                duration: Theme.motionNormal
+                easing.type: Theme.motionEasing
+            }
+
+            NumberAnimation {
+                target: content
+                property: "backdrop"
+                to: 1
+                duration: Theme.motionNormal
+                easing.type: Theme.motionEasing
+            }
+        }
+
+        // The content goes first; with the veil, the background follows
+        // over the longer motionNormal, so the desktop is back before the
+        // unlock. shell.qml's UnlockSequence waits for both.
+        ParallelAnimation {
+            id: fadeOut
+
+            NumberAnimation {
+                target: content
+                property: "gone"
+                to: 1
+                duration: Theme.motionFast
+                easing.type: Easing.InCubic
+            }
+
+            NumberAnimation {
+                target: content
+                property: "backdrop"
+                to: surface.seeThrough ? 0 : 1
+                duration: Theme.motionNormal
+                easing.type: Theme.motionEasing
+            }
+        }
+
+        ParallelAnimation {
+            id: fadeBack
+
+            NumberAnimation {
+                target: content
+                property: "gone"
+                to: 0
+                duration: Theme.motionFast
+                easing.type: Theme.motionEasing
+            }
+
+            NumberAnimation {
+                target: content
+                property: "entered"
+                to: 1
+                duration: Theme.motionFast
+                easing.type: Theme.motionEasing
+            }
+        }
+
+        Connections {
+            target: surface
+
+            function onLeavingChanged(): void {
+                if (surface.leaving)
+                    content.leave();
+                else
+                    content.stay();
+            }
+
+            function onFromDesktopChanged(): void {
+                if (!surface.fromDesktop)
+                    content.cover();
+            }
         }
 
         SystemClock {
@@ -65,6 +272,9 @@ WlSessionLockSurface {
             anchors.top: parent.top
             anchors.left: parent.left
             spacing: Theme.spaceXs
+            transform: Translate {
+                y: (1 - content.entered) * Theme.spaceM
+            }
 
             Text {
                 text: Qt.formatTime(clock.date, Theme.clockFormat)
@@ -90,6 +300,10 @@ WlSessionLockSurface {
             y: Math.round(above + (below - above - height) / 2)
             width: parent.width * 0.46
             spacing: Theme.spaceS
+            // A transform, not `y`, so the centring above is unaffected.
+            transform: Translate {
+                y: (1 - content.entered) * Theme.spaceM
+            }
 
             // The password field: a dot per character typed, and the cursor.
             Rectangle {

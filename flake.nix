@@ -175,6 +175,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The lock screen's unlock wait: never early, once, cancellable,
+          # and immediate in safe mode, offscreen.
+          lock-unlock = import ./nix/tests/lock-unlock.nix {
+            inherit pkgs;
+            lock = (mkPackages pkgs).strata-lock;
+          };
+
           # The overlay's system tiles in every display state, offscreen.
           system-tiles = import ./nix/tests/system-tiles.nix {
             inherit pkgs;

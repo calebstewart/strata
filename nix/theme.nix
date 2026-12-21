@@ -230,8 +230,8 @@ rec {
     # Durations in ms. fast: fades and hover. normal: toasts, the palette.
     # slow: the overlay shade, eased OutCubic. pulse: one half of the status
     # line's agent pulse. dwell: how long the pointer rests on the status line
-    # before its labels show. The lock screen does not animate (only its
-    # cursor blinks).
+    # before its labels show. The lock screen eases in over normal and its
+    # content out over fast.
     motion = {
       fast = 120;
       normal = 220;
@@ -442,7 +442,8 @@ rec {
 
           // Motion, in ms. Fast: fades and hover. Normal: toasts, the palette.
           // Slow: the overlay shade, with motionEasing. Pulse: half of the
-          // status line's agent pulse. The lock screen does not animate.
+          // status line's agent pulse. The lock screen: normal to ease in,
+          // fast to ease its content out.
           readonly property int motionFast: ${num t.motion.fast}
           readonly property int motionNormal: ${num t.motion.normal}
           readonly property int motionSlow: ${num t.motion.slow}

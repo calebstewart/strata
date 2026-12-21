@@ -97,7 +97,8 @@ let
   # A second home with settings away from their defaults: a suspend command
   # with everything a string literal must escape (both quotes, a backslash,
   # a `$` and a newline), which must reach ShellConfig.qml as exactly this
-  # command, no lock on idle, and the lock screen's footer status off.
+  # command, no lock on idle, the lock screen's footer status off and its
+  # desktop fade on.
   quotedSuspend = "systemctl suspend && echo \"it's done\" \\ \${HOME}\n";
   altFiles =
     (hm.extendModules {
@@ -106,6 +107,7 @@ let
           programs.strata.idle.suspendCommand = pkgs.lib.mkForce quotedSuspend;
           programs.strata.idle.lockAfter = null;
           programs.strata.lock.systemStatus.enable = false;
+          programs.strata.lock.desktopFade.enable = true;
         }
       ];
     }).config.home-files;
@@ -515,6 +517,17 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   altLock=$(grep -o '/nix/store/[^ ]*/share/strata/lock' "$altStart" | head -n1)
   grep -qx 'readonly property bool systemStatus: false' <(sed 's/^ *//' "$altLock/LockConfig.qml") \
     || { echo "lock.systemStatus.enable = false does not reach LockConfig.qml"; exit 1; }
+  # The desktop fade: off by default. On, it needs Hyprland to keep drawing
+  # the desktop under the lock.
+  grep -qx 'readonly property bool desktopFade: false' <(sed 's/^ *//' "$lock/LockConfig.qml") \
+    || { echo "the lock screen's desktop fade is on by default"; cat "$lock/LockConfig.qml"; exit 1; }
+  grep -qx 'readonly property bool desktopFade: true' <(sed 's/^ *//' "$altLock/LockConfig.qml") \
+    || { echo "lock.desktopFade.enable does not reach LockConfig.qml"; exit 1; }
+  if grep -q 'session_lock_xray' ${files}/.config/hypr/${hyprFile}; then
+    echo "session_lock_xray is set without the desktop fade"; exit 1
+  fi
+  grep -qE 'session_lock_xray"?\]? ?= ?true' ${altFiles}/.config/hypr/${hyprFile} \
+    || { echo "lock.desktopFade.enable does not set session_lock_xray"; cat ${altFiles}/.config/hypr/${hyprFile}; exit 1; }
 
   # The start script goes to safe mode from the 4th start within a minute,
   # and back once those starts are a minute old. Run with its `exec` swapped

@@ -2,8 +2,9 @@
 //!
 //! Quickshell's IPC protocol is private to Quickshell, so this runs the
 //! `quickshell ipc` client rather than speaking it. The lock screen exposes
-//! exactly four things on its `lock` target: `lock()`, `getStatus()`,
-//! `setPasswordRequired()` and the `statusChanged` signal. There is no unlock
+//! exactly five things on its `lock` target: `lock()`, `lockFromDesktop()`,
+//! `getStatus()`, `setPasswordRequired()` and the `statusChanged` signal.
+//! There is no unlock
 //! function, so nothing that can reach the IPC socket can unlock the session;
 //! the most `setPasswordRequired(false)` can do is offer the fingerprint
 //! unlock the lock screen was configured with.
@@ -86,6 +87,18 @@ impl Quickshell {
     /// Locking an already locked screen does nothing.
     pub async fn lock(&self) -> io::Result<UiStatus> {
         self.call("lock", &[]).await
+    }
+
+    /// The same, for a lock taken while the session is in use: with the
+    /// desktop fade configured, the lock screen fades in from the desktop.
+    /// Never for taking a lock back or before suspend, which must not show
+    /// the desktop at all. A lock screen without this function (one built
+    /// before it) is locked with plain `lock()` instead.
+    pub async fn lock_from_desktop(&self) -> io::Result<UiStatus> {
+        match self.call("lockFromDesktop", &[]).await {
+            Ok(status) => Ok(status),
+            Err(_) => self.lock().await,
+        }
     }
 
     pub async fn status(&self) -> io::Result<UiStatus> {
@@ -208,6 +221,9 @@ if [ -e "$dir/notarget" ]; then echo "Target not found." >&2; exit 0; fi
 case "$4 $6" in
   "call getStatus") cat "$dir/status" ;;
   "call lock") echo lock >> "$dir/calls"; echo locking ;;
+  "call lockFromDesktop")
+    if [ -e "$dir/nodesktop" ]; then echo "Function not found." >&2; exit 0; fi
+    echo lockFromDesktop >> "$dir/calls"; echo locking ;;
   "call setPasswordRequired") echo "$7" >> "$dir/required"; cat "$dir/status" ;;
   # Give the caller time to read the status first, as a real listener
   # would sit idle until something changes.
@@ -244,8 +260,22 @@ esac
         assert_eq!(quickshell.lock().await.expect("lock"), UiStatus::Locking);
         quickshell.lock().await.expect("lock");
         assert_eq!(
+            quickshell
+                .lock_from_desktop()
+                .await
+                .expect("lock from desktop"),
+            UiStatus::Locking
+        );
+        // A lock screen without lockFromDesktop is still locked, plainly.
+        write(&dir, "nodesktop", "");
+        quickshell
+            .lock_from_desktop()
+            .await
+            .expect("lock from desktop, fallback");
+        fs::remove_file(dir.join("nodesktop")).expect("remove nodesktop");
+        assert_eq!(
             fs::read_to_string(dir.join("calls")).expect("calls"),
-            "lock\nlock\n"
+            "lock\nlock\nlockFromDesktop\nlock\n"
         );
 
         write(&dir, "status", "locked\n");

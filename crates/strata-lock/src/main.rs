@@ -35,6 +35,7 @@ mod ui;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -179,7 +180,9 @@ async fn lock_once(quickshell: &Quickshell, timeout: Duration) -> ExitCode {
         // `Idle` straight after the request means the lock was refused at
         // once (no lock surface, protocol unsupported): keep trying.
         let error = match quickshell.lock().await {
-            Ok(UiStatus::Locking | UiStatus::Locked) => return ExitCode::SUCCESS,
+            Ok(UiStatus::Locking | UiStatus::Locked | UiStatus::Unlocking) => {
+                return ExitCode::SUCCESS
+            }
             Ok(status) => format!("lock screen is {status:?} after the request"),
             Err(error) => error.to_string(),
         };
@@ -215,7 +218,7 @@ async fn daemon(quickshell: Quickshell, options: DaemonOptions) -> Result<(), St
     });
 
     let (events_tx, mut events) = mpsc::unbounded_channel();
-    let lock_wanted = Arc::new(Notify::new());
+    let lock_wanted = Arc::new(LockWanted::default());
 
     let mut watcher = tokio::spawn(ui::watch(quickshell.clone(), events_tx.clone()));
     // Without --keyring nothing reads the view; the lock screen then stays
@@ -279,7 +282,10 @@ async fn daemon(quickshell: Quickshell, options: DaemonOptions) -> Result<(), St
 /// (`Some(false)`), or says nothing about it (`None`).
 fn locks_screen(event: Event) -> Option<bool> {
     match event {
-        Event::Ui(status) => Some(matches!(status, UiStatus::Locking | UiStatus::Locked)),
+        Event::Ui(status) => Some(matches!(
+            status,
+            UiStatus::Locking | UiStatus::Locked | UiStatus::Unlocking
+        )),
         Event::UiLost => Some(false),
         _ => None,
     }
@@ -302,7 +308,7 @@ fn update_lock_view(view: &mut keyring::LockView, locked: bool) -> bool {
 /// Where the machine's actions go.
 struct Effects<'a> {
     logind: &'a Logind,
-    lock_wanted: Arc<Notify>,
+    lock_wanted: Arc<LockWanted>,
     inhibitor: Option<zbus::zvariant::OwnedFd>,
     events: mpsc::UnboundedSender<Event>,
     unlocked_unit: Option<String>,
@@ -312,7 +318,8 @@ impl Effects<'_> {
     async fn perform(&mut self, actions: Vec<Action>) {
         for action in actions {
             match action {
-                Action::RequestLock => self.lock_wanted.notify_one(),
+                Action::RequestLock => self.lock_wanted.request(false),
+                Action::RequestLockFromDesktop => self.lock_wanted.request(true),
                 Action::TakeInhibitor => {
                     if self.inhibitor.is_none() {
                         match self.logind.inhibit_sleep().await {
@@ -355,18 +362,47 @@ impl Effects<'_> {
     }
 }
 
+/// Lock requests waiting for [`request_locks`]. `Notify` coalesces them;
+/// `opaque` remembers whether any of the coalesced ones had to be opaque,
+/// which then wins over a fade from the desktop.
+#[derive(Default)]
+struct LockWanted {
+    notify: Notify,
+    opaque: AtomicBool,
+}
+
+impl LockWanted {
+    fn request(&self, from_desktop: bool) {
+        if !from_desktop {
+            self.opaque.store(true, Ordering::SeqCst);
+        }
+        self.notify.notify_one();
+    }
+
+    /// Waits for a request; returns whether it may fade from the desktop.
+    async fn next(&self) -> bool {
+        self.notify.notified().await;
+        !self.opaque.swap(false, Ordering::SeqCst)
+    }
+}
+
 /// Sends lock requests to the lock screen, one at a time. `Notify` coalesces
 /// requests made while one is in flight. Each request returns the status
 /// right after it, which is fed back so the machine hears the outcome even if
 /// the `ipc listen` stream missed it.
 async fn request_locks(
     quickshell: Quickshell,
-    wanted: Arc<Notify>,
+    wanted: Arc<LockWanted>,
     events: mpsc::UnboundedSender<Event>,
 ) {
     loop {
-        wanted.notified().await;
-        match quickshell.lock().await {
+        let from_desktop = wanted.next().await;
+        let reply = if from_desktop {
+            quickshell.lock_from_desktop().await
+        } else {
+            quickshell.lock().await
+        };
+        match reply {
             Ok(status) => {
                 if events.send(Event::Ui(status)).is_err() {
                     return;

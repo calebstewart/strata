@@ -36,6 +36,7 @@ let
         else
           null;
       systemStatus = lockCfg.systemStatus.enable;
+      desktopFade = lockCfg.desktopFade.enable;
     }
   }/share/strata/lock";
 
@@ -72,7 +73,14 @@ let
   # crashed one. Without it Hyprland treats the new lock as a protocol error
   # and kills the client, so the session would sit on Hyprland's "lock screen
   # crashed" screen until fixed from a TTY.
-  hyprSettings.misc.allow_session_lock_restore = lib.mkDefault true;
+  hyprSettings.misc = {
+    allow_session_lock_restore = lib.mkDefault true;
+  }
+  # The desktop fade needs Hyprland to draw the workspaces under the lock.
+  # It is on for the whole session: see the option's warning.
+  // lib.optionalAttrs lockCfg.desktopFade.enable {
+    session_lock_xray = lib.mkDefault true;
+  };
 
   # A dead lock screen must always come back, however often it dies: while
   # it is down the session is locked with nothing to unlock it. So no start
