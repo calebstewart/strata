@@ -426,7 +426,13 @@ Scope {
 
     onBacklightNameChanged: {
         backlightLabel = Backlight.labelFor(backlightName, "", "");
-        if (backlightName === "")
+        readBacklightInfo();
+    }
+
+    // Reads the link for the current name. A read already running for an
+    // old name is left to finish: onExited starts this one after it.
+    function readBacklightInfo() {
+        if (backlightName === "" || backlightInfo.running)
             return;
         backlightInfo.command = ["sh", "-c", "d=/sys/class/backlight/$1; cat \"$d/type\" 2>/dev/null || echo; l=$(readlink -f \"$d/device\" 2>/dev/null); echo \"${l##*/}\"", "sh", backlightName];
         backlightInfo.running = true;
@@ -501,6 +507,12 @@ Scope {
         property string name: ""
 
         onStarted: name = root.backlightName
+        // The name changed while this ran: its output is dropped, so read
+        // again for the new one.
+        onExited: {
+            if (name !== root.backlightName)
+                Qt.callLater(root.readBacklightInfo);
+        }
         stdout: StdioCollector {
             onStreamFinished: {
                 if (backlightInfo.name !== root.backlightName)
