@@ -3,14 +3,22 @@
     python3 site/stage.py --repo . --out build --rev 1a2b3c4
 
 Copies site/ (config, templates, static) to --out and writes content/ from
-README.md and docs/*.md, as site/pages.toml lists them:
+README.md, docs/*.md and site/features/*.md, as site/pages.toml lists them:
 
-- each page gets front matter (title, order, sidebar group, its source file);
-  its own `# Title` line is dropped, as the template prints the title;
+- docs/*.md become the Documentation section (content/documentation/), the
+  source of truth for every detail; each keeps its old URL (/usage/ and so
+  on) as a redirect;
+- site/features/*.md become the Features section (content/features/):
+  short, hand-written pages that show one feature and link into the docs;
+- each page gets front matter (title, order, its source file, and a docs
+  page's sidebar group or a feature's summary, key and card figure); its
+  own `# Title` line is dropped, as the template prints the title;
 - every heading gets an explicit id, slugged as GitHub does, so the anchors
   the docs already link to (written for GitHub) work on the site too;
-- links between docs become Zola's checked `@/page.md#anchor` links, and
-  links to anything else in the repo go to it on GitHub at this commit;
+- links between pages, written as relative links that work on GitHub
+  (`../../docs/usage.md#projects` from a feature), become Zola's checked
+  `@/documentation/usage.md#projects` links, and links to anything else in
+  the repo go to it on GitHub at this commit;
 - illustrations are placed after the first paragraph of their heading;
 - the landing page takes the README's two opening paragraphs;
 - the logo SVGs in assets/ are copied into static/ (favicon, top bar).
@@ -75,16 +83,21 @@ def headings(lines):
 
 
 def toml_str(s):
-    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+
+
+def illustration(site, name):
+    """An illustration's HTML as one markdown HTML block."""
+    path = site / "templates" / "illustrations" / f"{name}.html"
+    if not path.is_file():
+        raise StageError(f"figure {name!r}: no {path}")
+    # A markdown HTML block ends at a blank line, and an indented line after
+    # one would become code: the figure must be one block with no blank line.
+    return "\n".join(l.strip() for l in path.read_text().splitlines() if l.strip())
 
 
 def figure_html(site, figure):
-    path = site / "templates" / "illustrations" / f"{figure['name']}.html"
-    if not path.is_file():
-        raise StageError(f"figure {figure['name']!r}: no {path}")
-    # A markdown HTML block ends at a blank line, and an indented line after
-    # one would become code: the figure must be one block with no blank line.
-    body = "\n".join(l.strip() for l in path.read_text().splitlines() if l.strip())
+    body = illustration(site, figure["name"])
     return (
         f'<figure class="fig" id="fig-{figure["name"]}">'
         f'<div class="stage ill">{body}<span class="ill-tag">Illustration</span></div>'
@@ -120,8 +133,10 @@ def place_figures(lines, figures, site, source):
     return lines
 
 
-def rewrite_link(target, source, anchors, repo, rev):
-    """A link as the site should write it, or a StageError."""
+def rewrite_link(target, source, anchors, sections, repo, rev):
+    """A link as the site should write it, or a StageError. `source` and the
+    keys of `anchors` and `sections` are paths in the repo
+    (docs/usage.md); `sections` maps each to its page under content/."""
     if re.match(r"^[a-z]+:", target):  # http:, https:, mailto:
         return target
     path, _, anchor = target.partition("#")
@@ -129,12 +144,11 @@ def rewrite_link(target, source, anchors, repo, rev):
         if anchor not in anchors[source]:
             raise StageError(f"{source}: no heading for #{anchor}")
         return target
-    resolved = posixpath.normpath(posixpath.join("docs", path))
-    if resolved.startswith("docs/") and resolved[5:] in anchors:
-        page = resolved[5:]
-        if anchor and anchor not in anchors[page]:
-            raise StageError(f"{source}: link to {page}#{anchor}, which has no such heading")
-        return f"@/{page}" + (f"#{anchor}" if anchor else "")
+    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(source), path))
+    if resolved in sections:
+        if anchor and anchor not in anchors[resolved]:
+            raise StageError(f"{source}: link to {resolved}#{anchor}, which has no such heading")
+        return f"@/{sections[resolved]}" + (f"#{anchor}" if anchor else "")
     if resolved.startswith("..") or not (repo / resolved).exists():
         raise StageError(f"{source}: link to {target}, which is not in the repository")
     kind = "tree" if (repo / resolved).is_dir() else "blob"
@@ -143,8 +157,9 @@ def rewrite_link(target, source, anchors, repo, rev):
     return f"https://github.com/calebstewart/strata/{kind}/{rev}/{resolved}" + (f"#{anchor}" if anchor else "")
 
 
-def stage_page(page, weight, text, anchors, site, repo, rev):
-    source = page["source"]
+def stage_page(source, page, front, text, anchors, sections, site, repo, rev):
+    """A page's content file: `front` (TOML lines after the title) as front
+    matter, then its text with ids on headings, figures and links."""
     lines = place_figures(text.splitlines(), page.get("figure", []), site, source)
     heads = {i: (level, slug) for i, level, _, slug in headings(lines)}
     out = []
@@ -163,22 +178,12 @@ def stage_page(page, weight, text, anchors, site, repo, rev):
             # Not inside inline code: `[x](y)` there is text, not a link.
             parts = re.split(r"(`[^`]*`)", line)
             parts = [
-                p if p.startswith("`") else LINK.sub(lambda m: m.group(1) + rewrite_link(m.group(2), source, anchors, repo, rev) + m.group(3), p)
+                p if p.startswith("`") else LINK.sub(lambda m: m.group(1) + rewrite_link(m.group(2), source, anchors, sections, repo, rev) + m.group(3), p)
                 for p in parts
             ]
             line = "".join(parts)
         out.append(line)
-    front = "\n".join(
-        [
-            "+++",
-            f"title = {toml_str(page['title'])}",
-            f"weight = {weight}",
-            "[extra]",
-            f"group = {toml_str(page['group'])}",
-            f"source = {toml_str('docs/' + source)}",
-            "+++",
-        ]
-    )
+    front = "\n".join(["+++", f"title = {toml_str(page['title'])}", *front, "+++"])
     return front + "\n" + "\n".join(out).strip("\n") + "\n"
 
 
@@ -202,7 +207,8 @@ def readme_intro(readme):
 
 def stage(repo, out, rev):
     site = repo / "site"
-    pages = tomllib.loads((site / "pages.toml").read_text())["page"]
+    toml = tomllib.loads((site / "pages.toml").read_text())
+    docs, features = toml["page"], toml["feature"]
     groups = tomllib.loads((site / "config.toml").read_text())["extra"]["groups"]
 
     if out.exists():
@@ -218,25 +224,74 @@ def stage(repo, out, rev):
     config = (site / "config.toml").read_text()
     (out / "config.toml").write_text(config.replace("@REV@", rev))
 
-    texts = {}
-    for page in pages:
+    # Every page by its path in the repo, and where it goes under content/.
+    sections = {}
+    for page in docs:
         if page["group"] not in groups:
             raise StageError(f"{page['source']}: group {page['group']!r} is not in config.toml's extra.groups")
-        path = repo / "docs" / page["source"]
+        sections[f"docs/{page['source']}"] = f"documentation/{page['source']}"
+    for page in features:
+        sections[f"site/features/{page['source']}"] = f"features/{page['source']}"
+    texts = {}
+    for source in sections:
+        path = repo / source
         if not path.is_file():
-            raise StageError(f"site/pages.toml lists {page['source']}, which is not in docs/")
-        texts[page["source"]] = path.read_text()
+            raise StageError(f"site/pages.toml lists {source}, which is not in the repository")
+        texts[source] = path.read_text()
     anchors = {name: {slug for *_, slug in headings(text.splitlines())} for name, text in texts.items()}
 
-    content = out / "content"
-    content.mkdir()
-    for weight, page in enumerate(pages, start=1):
-        staged = stage_page(page, weight, texts[page["source"]], anchors, site, repo, rev)
-        (content / page["source"]).write_text(staged)
+    def write(source, page, front):
+        staged = stage_page(source, page, front, texts[source], anchors, sections, site, repo, rev)
+        dest = out / "content" / sections[source]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(staged)
 
+    for weight, page in enumerate(docs, start=1):
+        slug = page["source"].removesuffix(".md")
+        write(
+            f"docs/{page['source']}",
+            page,
+            [
+                f"weight = {weight}",
+                # The URL each doc had before the Documentation section.
+                f"aliases = [{toml_str(f'/{slug}/')}]",
+                "[extra]",
+                f"group = {toml_str(page['group'])}",
+                f"description = {toml_str(page['description'])}",
+                f"source = {toml_str('docs/' + page['source'])}",
+            ],
+        )
+    for weight, page in enumerate(features, start=1):
+        if not page.get("figure"):
+            raise StageError(f"site/features/{page['source']}: a feature needs a figure, its first is its card's")
+        write(
+            f"site/features/{page['source']}",
+            page,
+            [
+                f"weight = {weight}",
+                f"description = {toml_str(page['summary'])}",
+                "[extra]",
+                f"key = {toml_str(page.get('key', ''))}",
+                f"figure = {toml_str(illustration(site, page['figure'][0]['name']))}",
+                f"source = {toml_str('site/features/' + page['source'])}",
+            ],
+        )
+
+    content = out / "content"
+    (content / "documentation" / "_index.md").write_text(
+        "+++\n" 'title = "Documentation"\n' 'sort_by = "weight"\n' 'template = "documentation.html"\n' "+++\n"
+    )
+    (content / "features" / "_index.md").write_text(
+        "+++\n"
+        'title = "Features"\n'
+        'sort_by = "weight"\n'
+        'template = "features.html"\n'
+        'page_template = "feature.html"\n'
+        "+++\n" + (site / "features" / "_index.md").read_text()
+    )
     intro = readme_intro((repo / "README.md").read_text())
     (content / "_index.md").write_text(
-        "+++\n" 'title = "strata"\n' 'sort_by = "weight"\n' 'template = "index.html"\n' "+++\n" + intro + "\n"
+        "+++\n" 'title = "strata"\n' 'template = "index.html"\n' "+++\n" + intro + "\n"
     )
 
 

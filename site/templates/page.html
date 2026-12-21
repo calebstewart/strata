@@ -1,21 +1,14 @@
-{#- A docs page: the sidebar (the groups in config.extra.groups, the pages
-    in each by weight), the article, and the page's headings. -#}
+{#- A Documentation page: the sidebar (docs-sidebar.html), the article,
+    and the page's headings. -#}
 {% extends "base.html" %}
 {% block title %}{{ page.title }} · {{ config.title }}{% endblock title %}
 {% block og_title %}{{ page.title }} · {{ config.title }}{% endblock og_title %}
 {% block main %}
-{%- set index = get_section(path="_index.md") -%}
+{%- set current = page.path -%}
 <div class="dp">
-  <nav class="side" aria-label="Pages">
-    {%- for group in config.extra.groups %}
-    <h5>{{ group }}</h5>
-    {%- for p in index.pages %}{% if p.extra.group == group %}
-    <a href="{{ p.permalink }}"{% if p.path == page.path %} class="on" aria-current="page"{% endif %}>{{ p.title }}</a>
-    {%- endif %}{% endfor %}
-    {%- endfor %}
-  </nav>
+  {% include "docs-sidebar.html" %}
   <article class="art">
-    <div class="crumb">{{ page.extra.group }} / {{ page.title }}</div>
+    <div class="crumb"><a href="{{ get_url(path='@/documentation/_index.md') }}">Documentation</a> / {{ page.extra.group }} / {{ page.title }}</div>
     <h1>{{ page.title }}</h1>
     {{ page.content | safe }}
     <div class="ghlink"><a href="{{ config.extra.repo }}/blob/main/{{ page.extra.source }}">Edit this page on GitHub: {{ page.extra.source }} ↗</a></div>

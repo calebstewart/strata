@@ -1,6 +1,6 @@
 # Zola's config for strata's docs site. The site is not built from this
-# directory alone: nix/docs-site.nix stages docs/*.md into content/ first
-# (site/stage.py), adds the generated theme CSS and the fonts, and fills
+# directory alone: nix/docs-site.nix stages docs/*.md (Documentation) and
+# site/features/*.md (Features) into content/ first (site/stage.py), adds the generated theme CSS and the fonts, and fills
 # in @REV@. Build it with `nix build .#docs-site`.
 
 # Every URL is under /strata: the umbrella domain serves each repo's Pages

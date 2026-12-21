@@ -1,0 +1,38 @@
+# Projects
+
+A project is a git repository with its own Hyprland workspace, terminals and agents. Switching project switches all of them at once. There are no numbered workspaces: each project is one, and the status line along the top of the screen is its tab bar.
+
+## One workspace per repository
+
+`strata project open ~/src/app` creates the project and switches to it. It's named after its directory. After that, you get back to it through the [command palette](palette.md), or with `Mod+Tab`, which goes back to the previous project.
+
+| Key | Does |
+|---|---|
+| `Mod+Tab` | Back to the previous project |
+| `Mod+Shift+Tab` | Send the window to the previous project |
+| `Mod+Enter` | A terminal in the project's directory |
+| `Mod+Space` | The palette, to find any project by name |
+
+## The status line is the tab bar
+
+strata has no bar. Along the top of each monitor is a 3px line of colour, and its left part is a slot for each open project, in that project's colour. The current project's slot is wider and bright, and the others are dim. The right end has the signals: cyan for unread notifications, a pulsing mauve when an agent needs you, and grey for the battery.
+
+**Hover** the line for a moment and a strip of labels slides down under it with every project's name, so you can see which slot is which. Click a slot or a label to switch to that project. **Hold `Mod`** and the same strip is the top of the [system overlay](overlay.md).
+
+## Closing hides, opening is instant
+
+`strata project close` hides a project's windows on a special workspace instead of closing them. Opening the project again brings them all back at once.
+
+Terminals on a project's workspace are remembered with their working directory and started again after a reboot. Programs such as `nvim` and `less` come back with the files they had open. Scrollback and other running programs aren't kept.
+
+## Colours that never look like alerts
+
+Projects get their colours in order, and a colour is freed when its project closes. Cyan, mauve and the battery colours are never handed out, so a project can't be mistaken for unread mail or an agent waiting on you.
+
+## In the documentation
+
+- [Projects](../../docs/usage.md#projects): the commands, closing, restored terminals and colours.
+- [Status line and overlay](../../docs/usage.md#status-line-and-overlay): what each segment means.
+- [Keys](../../docs/usage.md#keys): the full keymap, and how to rebind it.
+- [Terminals](../../docs/configuration.md#terminals): which programs are restarted after a reboot.
+- [Design: Shell](../../docs/design.md#shell): why projects work this way.

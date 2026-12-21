@@ -1,6 +1,13 @@
-# The docs site's page map: which file in docs/ is which page, its title,
-# its sidebar group, and the illustrations placed in it. Pages appear in
-# their group in this order. site/stage.py reads this.
+# The docs site's page map. site/stage.py reads this.
+#
+# [[page]]: a file in docs/, a page of the Documentation section, with its
+# title, sidebar group, a line for the Documentation index, and the
+# illustrations placed in it. Pages appear in their group in this order.
+#
+# [[feature]]: a file in site/features/, a page of the Features section,
+# with its title, the key that reaches it (if any), a summary for the Features
+# index, and its illustrations; the first is also its card on the index.
+# Features appear in this order.
 #
 # A figure goes after the first paragraph under the heading named in
 # `after` (its text as written, without the #s), or after the list that
@@ -11,6 +18,7 @@
 source = "usage.md"
 title = "Using strata"
 group = "Guide"
+description = "First run, keys, the status line and overlay, palette, notifications, projects, spaces, lock and the CLI."
 
 [[page.figure]]
 after = "Status line and overlay"
@@ -36,6 +44,7 @@ caption = "The status line, with its labels down: a slot per project in its colo
 source = "agents.md"
 title = "Agents"
 group = "Guide"
+description = "Terminal and hosted agents: the agent window, requests, inbox, review, intake, design mode and spend."
 
 [[page.figure]]
 after = "Agent window"
@@ -46,6 +55,7 @@ caption = "A project's agent window: the project tab and two sessions, the statu
 source = "configuration.md"
 title = "Configuration"
 group = "Guide"
+description = "Every programs.strata option of the home-manager module."
 
 [[page.figure]]
 after = "Look"
@@ -56,8 +66,102 @@ caption = "The default palette's colour roles and project colours, from nix/them
 source = "design.md"
 title = "Design"
 group = "Reference"
+description = "The decisions behind strata's architecture, and what is not built yet."
 
 [[page]]
 source = "protocol.md"
 title = "Protocol"
 group = "Reference"
+description = "The strata-core socket API: methods, the state stream and its parts."
+
+# ---------------------------------------------------------------- features
+
+[[feature]]
+source = "projects.md"
+title = "Projects"
+key = "Mod+Tab"
+summary = "A git repository with its own workspace, terminals and agents. The 3px status line is the tab bar: one coloured slot per project."
+
+[[feature.figure]]
+after = "Projects"
+name = "statusline"
+caption = "The status line with its labels down: a slot per project in its colour, the current one bright, then unread, an agent that needs you, and battery."
+
+[[feature.figure]]
+after = "The status line is the tab bar"
+name = "statusline-anatomy"
+caption = "The same line with nothing hovered, drawn taller than its 3px, and what each segment means."
+
+[[feature]]
+source = "palette.md"
+title = "Command palette"
+key = "Mod+Space"
+summary = "One search over projects, windows, apps and system actions, ranked by what you pick. It also starts agents."
+
+[[feature.figure]]
+after = "Command palette"
+name = "palette"
+caption = "Searching for dot: a project, a window, an app and system actions in one list."
+
+[[feature.figure]]
+after = "Start an agent from it"
+name = "palette-spawn"
+caption = "\"New agent in strata\": the input holds the prompt, and the footer shows the branch it will get."
+
+[[feature]]
+source = "overlay.md"
+title = "System overlay"
+key = "hold Mod"
+summary = "Hold Mod and a shade pulls down: the clock, volume, brightness, Wi-Fi, Bluetooth, agent spend, agents and notifications."
+
+[[feature.figure]]
+after = "System overlay"
+name = "overlay"
+caption = "Holding Mod: the shade with the tab strip, the clock, system tiles, agents and the notification summary."
+
+[[feature]]
+source = "notifications.md"
+title = "Notifications"
+key = "Mod+N"
+summary = "strata is the notification server: glass toasts, a notification centre grouped by app, and focus mode per project."
+
+[[feature.figure]]
+after = "Notifications"
+name = "toasts"
+caption = "An agent's permission request, a message and a critical toast, with more waiting."
+
+[[feature.figure]]
+after = "The notification centre"
+name = "notification-centre"
+caption = "The notification centre down the right edge: grouped by app, an agent's request, and a reply typed inline."
+
+[[feature]]
+source = "hosted-agents.md"
+title = "Hosted agents"
+key = "Mod+A"
+summary = "Claude Code sessions that strata runs in worktrees of their own. Talk an idea through at intake, answer from the inbox, review and merge."
+
+[[feature.figure]]
+after = "Hosted agents"
+name = "agent-window"
+caption = "A project's agent window: the project tab and two sessions, the status strip, and a permission request answered inline."
+
+[[feature.figure]]
+after = "Talk it through first: project intake"
+name = "intake"
+caption = "The project tab: the orchestrator's proposal card, editable before anything is created."
+
+[[feature.figure]]
+after = "The inbox"
+name = "inbox"
+caption = "The inbox: every project's hosted agents, what needs you first, answered from the keyboard."
+
+[[feature]]
+source = "design-mode.md"
+title = "Design mode"
+summary = "An agent shows you an HTML design beside its window. Pin notes to what should change; they go with your next prompt."
+
+[[feature.figure]]
+after = "Design mode"
+name = "design-mode"
+caption = "A design beside its agent window: two notes pinned, one being written, and the unsent note above the reply box."
