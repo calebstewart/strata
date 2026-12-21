@@ -162,6 +162,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # Web addresses found in text, marked while Ctrl is held, and
+          # found under a point, offscreen.
+          links = import ./nix/tests/links.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The overlay tab strip's hovered project, offscreen.
           tab-strip = import ./nix/tests/tab-strip.nix {
             inherit pkgs;
