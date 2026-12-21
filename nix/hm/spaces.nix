@@ -111,6 +111,31 @@ let
       end
       return { pass_event = true }
     end'';
+
+  # Shows `name`, or hides it when it is the shown one. A plain toggle from
+  # one space to another makes Hyprland swap them in one step
+  # (CMonitor::setSpecialWorkspace): the outgoing space's out-animation
+  # starts on the same frame as the incoming one's in-animation, under the
+  # incoming windows, so it looks like it vanished. Closing the shown space
+  # first and opening `name` a moment later lets each animation be seen.
+  # Only strata spaces on the focused monitor are closed this way; any other
+  # special workspace is swapped as before. `before` runs first in every case
+  # (research starts its browser there).
+  switchLua = name: before: ''
+    function()
+      ${lib.optionalString (before != "") "${before}\n  "}local spaces = { ${
+        lib.concatMapStringsSep ", " (other: ''["special:${other}"] = "${other}"'') enabledSpaces
+      } }
+      local ws = hl.get_active_special_workspace()
+      if ws ~= nil and spaces[ws.name] ~= nil and spaces[ws.name] ~= "${name}" then
+        hl.dispatch(hl.dsp.workspace.toggle_special(spaces[ws.name]))
+        hl.timer(function()
+          hl.dispatch(${toggleLua name})
+        end, { timeout = ${toString sp.switchDelay}, type = "oneshot" })
+        return nil
+      end
+      hl.dispatch(${toggleLua name})
+    end'';
   escapeActive = sp.escape && enabledSpaces != [ ];
 
   researchCommand = lib.escapeShellArgs (
@@ -134,6 +159,17 @@ in
         focused monitor and otherwise passes the key to the focused app. Lua
         config only: with `configType = "hyprlang"` it is not bound and a
         warning says so.
+      '';
+    };
+
+    switchDelay = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 50;
+      description = ''
+        Milliseconds between closing the shown space and opening the other
+        when you switch straight from one space to the other, so the outgoing
+        space's animation plays before the incoming one covers it. Lua config
+        only: hyprlang swaps the two in one step.
       '';
     };
 
@@ -267,21 +303,17 @@ in
     programs.strata.binds = {
       comms = lib.mkIf sp.comms.enable {
         key = sp.comms.key;
-        lua = toggleLua "comms";
+        lua = switchLua "comms" "";
         hyprlang = toggleHyprlang "comms";
       };
       research = lib.mkIf sp.research.enable {
         key = sp.research.key;
         # A closed browser is started first, so the space is not empty.
-        lua =
-          if sp.research.startOnToggle then
-            ''
-              function()
-                hl.dispatch(hl.dsp.exec_cmd("${startResearch}"))
-                hl.dispatch(${toggleLua "research"})
-              end''
-          else
-            toggleLua "research";
+        lua = switchLua "research" (
+          lib.optionalString sp.research.startOnToggle ''hl.dispatch(hl.dsp.exec_cmd("${startResearch}"))''
+        );
+        # No callbacks in hyprlang: switching between spaces is the one-step
+        # swap, without the outgoing space's animation.
         hyprlang = lib.optional sp.research.startOnToggle "exec, ${startResearch}" ++ [
           (toggleHyprlang "research")
         ];
