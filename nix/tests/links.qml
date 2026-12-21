@@ -227,6 +227,23 @@ Rectangle {
             verify(rich.ctrlMarkup.indexOf("<u><font color=\"" + Theme.accent + "\">https://e.org/l") < 0, rich.ctrlMarkup);
         }
 
+        function test_text_running_on_from_a_link_is_not_an_address() {
+            rich.content = "<a href=\"https://e.org\">https://e.org</a>/admin";
+            const shown = rich.getText(0, rich.length);
+            compare(shown, "https://e.org/admin");
+            const link = middle(rich, 3);
+            compare(rich.addressAt(link.x, link.y), "https://e.org");
+            const after = middle(rich, shown.indexOf("admin"));
+            compare(rich.addressAt(after.x, after.y), "");
+            compare(rich.ctrlMarkup, "");
+        }
+
+        function test_a_carriage_return_stays_plain() {
+            plain.content = "https://e.org\r\nx";
+            compare(plain.textFormat, TextEdit.PlainText);
+            compare(plain.ctrlMarkup, "");
+        }
+
         function test_unsafe_markup_stays_text() {
             rich.content = "<img src=\"https://e.org/i.png\"> https://e.org/x";
             compare(rich.asMarkup, false);

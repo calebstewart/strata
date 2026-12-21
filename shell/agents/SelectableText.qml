@@ -66,7 +66,9 @@ TextEdit {
             return runMarkup;
         if (asMarkup)
             return content.replace(/<a href=/g, "<a style=\"color:" + linkColor + "\" href=");
-        if (hasAddress)
+        // Not with a carriage return, which rich text would read otherwise
+        // (strata-core removes them anyway).
+        if (hasAddress && content.indexOf("\r") < 0)
             return "<span style=\"white-space:pre-wrap\">" + Syntax.escape(content) + "</span>";
         return "";
     }
@@ -74,9 +76,11 @@ TextEdit {
     // Ctrl is held; "" when there are none.
     readonly property string ctrlMarkup: hasAddress && restMarkup !== "" ? Links.mark(restMarkup, Theme.accent) : ""
     // Marked only while it can be seen (`visible` is false under a hidden
-    // parent too): the conversations of the other tabs are kept, and
-    // change only when shown.
-    readonly property string drawn: Modifiers.ctrl && visible && ctrlMarkup !== "" ? ctrlMarkup : restMarkup !== "" ? restMarkup : content
+    // parent too: the conversations of the other tabs are kept) in the
+    // window that has the keyboard, so Ctrl changes one window, the one
+    // whose keys it is.
+    property bool inActiveWindow: Window.active
+    readonly property string drawn: Modifiers.ctrl && visible && inActiveWindow && ctrlMarkup !== "" ? ctrlMarkup : restMarkup !== "" ? restMarkup : content
 
     // The address under the pointer while Ctrl is held, or "".
     readonly property string hoveredAddress: Modifiers.ctrl && pointer.hovered ? addressAt(pointer.point.position.x, pointer.point.position.y) : ""
@@ -118,8 +122,17 @@ TextEdit {
         return -1;
     }
 
+    // Whether character `c` is part of a link.
+    function linked(c) {
+        const a = positionToRectangle(c);
+        const b = positionToRectangle(c + 1);
+        return linkAt(b.y === a.y ? (a.x + b.x) / 2 : a.x + 1, a.y + a.height / 2) !== "";
+    }
+
     // The web address at a point: a link's own, else one written out as
     // text (anywhere on it, on any of the lines it wraps over); "" for none.
+    // As for marking, text that runs on from a link is not an address of its
+    // own (`<https://e.org>/admin` opens only https://e.org, from the link).
     function addressAt(x, y) {
         const link = linkAt(x, y);
         if (link !== "")
@@ -130,7 +143,12 @@ TextEdit {
         if (c < 0)
             return "";
         if (found.addresses === null)
-            found.addresses = Links.find(getText(0, length));
+            found.addresses = Links.find(getText(0, length)).filter(r => {
+                for (let k = r.start; k < r.end; k++)
+                    if (linked(k))
+                        return false;
+                return true;
+            });
         return Links.at(found.addresses, c);
     }
 
@@ -188,11 +206,14 @@ TextEdit {
     }
 
     // Ctrl+click: alongside the TextEdit's own press (it still places the
-    // cursor), and only a tap, not a drag.
+    // cursor), and only a tap, not a drag; once for a double or triple one.
     TapHandler {
         acceptedButtons: Qt.LeftButton
         acceptedModifiers: Qt.ControlModifier
         gesturePolicy: TapHandler.DragThreshold
-        onTapped: point => edit.open(edit.addressAt(point.position.x, point.position.y))
+        onTapped: point => {
+            if (tapCount === 1)
+                edit.open(edit.addressAt(point.position.x, point.position.y));
+        }
     }
 }

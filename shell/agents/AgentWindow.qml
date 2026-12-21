@@ -861,6 +861,21 @@ FloatingWindow {
             if (!windowActive)
                 Modifiers.ctrl = false;
         }
+        // And from each move anywhere in the window (gaps between texts,
+        // popups closed), which catches a release that went elsewhere; set
+        // that way in a window without the keyboard, it is cleared when the
+        // pointer leaves.
+        HoverHandler {
+            onPointChanged: {
+                const ctrl = (point.modifiers & Qt.ControlModifier) !== 0;
+                if (Modifiers.ctrl !== ctrl)
+                    Modifiers.ctrl = ctrl;
+            }
+            onHoveredChanged: {
+                if (!hovered && !parent.windowActive)
+                    Modifiers.ctrl = false;
+            }
+        }
 
         // Shortcuts live on an item, so they belong to the window's keyboard.
         Shortcut {
