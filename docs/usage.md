@@ -68,7 +68,7 @@ The status line is the 3px line along the top of each monitor:
 - **The clock and date.**
 - **Volume.** Drag or scroll the slider (5% a step) and click the icon to mute. Moving a muted slider unmutes it. With two or more outputs, a chevron at the right end opens a list for choosing the output.
 - **Mic.** A slider like volume for the default input, shown when there is one. The icon mutes it, the same as the mic-mute key, and with two or more inputs the chevron opens a list for choosing the input.
-- **Brightness.** A slider like volume, shown only when there is a backlight.
+- **Brightness.** A slider like volume, shown only when there is a backlight. It names the display it dims, such as "Built-in display · eDP-1".
 - **Wi-Fi.** The round button turns the radio on or off. Click the rest of the tile to list saved networks and join one. On a wired connection the tile shows that instead.
 - **Bluetooth.** Shown only when there is an adapter. The button turns the adapter on or off, and the tile lists paired devices to connect or disconnect.
 - **Keep awake.** The button holds off the [idle chain](#lock-and-idle) until you turn it off. The tile lists 30 minutes, 1, 2 and 4 hours, and counts down the one running. While off, it says what idling does next ("locks after 3 min idle").
