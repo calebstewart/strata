@@ -5290,6 +5290,92 @@ async fn the_snapshot_is_capped_and_its_values_cleaned() {
     assert!(text.len() < 6 * 1024, "{} bytes:\n{text}", text.len());
 }
 
+fn snapshot_agents(snapshot: &Value, list: &str) -> Vec<String> {
+    snapshot[list]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["agent"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn closed_and_deleted_sessions_leave_the_snapshot_at_once() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (_host, _, _) = attach(&service, vec![]);
+    let closed = spawn_in(&service, &dirs[0]).await;
+    let deleted = spawn_in(&service, &dirs[0]).await;
+    let open = spawn_in(&service, &dirs[0]).await;
+    service.open_intake(1).await.unwrap();
+    assert_eq!(intake_part(&f)[0]["snapshot"]["sessionsTotal"], 3);
+
+    // The tab's Close and Delete…
+    registry
+        .call("agent.forget", json!({"id": closed.agent}))
+        .await
+        .unwrap();
+    registry
+        .call("agent.discard", json!({"id": deleted.agent}))
+        .await
+        .unwrap();
+
+    // …take them out of "In flight" without waiting for a refresh. The
+    // closed one's worktree stays, so it is an orphan now.
+    let snapshot = intake_part(&f)[0]["snapshot"].clone();
+    assert_eq!(
+        snapshot_agents(&snapshot, "sessions"),
+        [open.agent.as_str()]
+    );
+    assert_eq!(snapshot["sessionsTotal"], 1);
+    assert_eq!(
+        snapshot_agents(&snapshot, "orphans"),
+        [closed.agent.as_str()]
+    );
+    assert_eq!(snapshot["orphansTotal"], 1);
+    assert_eq!(snapshot["orphans"][0]["branch"], closed.branch.as_str());
+
+    // As a snapshot built afresh has them.
+    let fresh = json!(service.refresh_snapshot(1).await.unwrap());
+    for list in ["sessions", "orphans"] {
+        assert_eq!(
+            snapshot_agents(&fresh, list),
+            snapshot_agents(&snapshot, list)
+        );
+    }
+    assert_eq!(fresh["sessionsTotal"], snapshot["sessionsTotal"]);
+    assert_eq!(fresh["orphansTotal"], snapshot["orphansTotal"]);
+}
+
+#[tokio::test]
+async fn a_session_whose_worktree_was_removed_by_hand_keeps_its_project() {
+    let f = Fixture::new();
+    let service = f.service();
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (_host, _, _) = attach(&service, vec![]);
+    let spawned = spawn_in(&service, &dirs[0]).await;
+    std::fs::remove_dir_all(&spawned.worktree).unwrap();
+    drop(service);
+
+    // After a restart nothing remembers where the directory led; without
+    // a project the session had no tab to be closed or deleted from.
+    let service = f.service();
+    service.set_projects(Some(&json!([{
+        "id": 1, "name": "strata", "path": dirs[0], "workspace": "strata", "open": true,
+        "active": false, "windows": 0, "terminals": 0, "lastOpenedAt": null
+    }])));
+    let entry = agent_entry(&f, &spawned.agent);
+    assert_eq!(entry["projectId"], 1);
+    assert_eq!(entry["worktree"], spawned.worktree.as_str());
+
+    // So it can be deleted as any other.
+    service.discard(&spawned.agent).await.unwrap();
+    assert_eq!(f.agents(), json!([]));
+}
+
 // ---- The orchestrator's tools and Start (#146) ----
 
 fn intake_session(id: &str) -> String {

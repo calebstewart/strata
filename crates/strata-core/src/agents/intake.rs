@@ -993,6 +993,42 @@ impl AgentService {
         }
     }
 
+    /// Takes the forgotten agent `id` out of the open sessions of every
+    /// snapshot that lists it, so the tab's "In flight" loses a closed or
+    /// deleted session at once rather than at the next refresh. A closed
+    /// one's worktree stays: it is an orphan from now on, as a snapshot
+    /// built afresh would list it. (A session past [`MAX_SESSIONS`] is not
+    /// listed, so its snapshot's total stays until the next refresh.)
+    pub(super) fn drop_snapshot_session_locked(&self, inner: &mut Inner, id: &str) {
+        let tree = inner.worktrees.get(id).cloned();
+        for intake in inner.intakes.values_mut() {
+            let Some(snapshot) = intake.snapshot.as_mut() else {
+                continue;
+            };
+            let Some(at) = snapshot.sessions.iter().position(|s| s.agent == id) else {
+                continue;
+            };
+            let line = snapshot.sessions.remove(at);
+            snapshot.sessions_total = snapshot.sessions_total.saturating_sub(1);
+            let Some(tree) = &tree else {
+                continue;
+            };
+            let orphan = Orphan {
+                agent: line.agent,
+                branch: line.branch,
+                title: Some(line.title).filter(|t| !t.is_empty()),
+                created_at: tree.created_at,
+            };
+            // Newest first, as `build_snapshot` sorts them.
+            let at = snapshot
+                .orphans
+                .partition_point(|o| (o.created_at, &o.agent) > (orphan.created_at, &orphan.agent));
+            snapshot.orphans.insert(at, orphan);
+            snapshot.orphans.truncate(MAX_ORPHANS);
+            snapshot.orphans_total += 1;
+        }
+    }
+
     /// The project whose current intake conversation is the hosted
     /// session `session`; refused for any other session.
     fn intake_project(&self, session: &str) -> Result<(i64, String), RpcError> {
