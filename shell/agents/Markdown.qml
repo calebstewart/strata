@@ -11,9 +11,9 @@
 // rule. A code block's `spans`, when strata-core sends them, colour its
 // text by syntax (syntax.js); without them it is one colour, as from an
 // older strata-core. `indent`, `marker` and `quote` place it in lists and
-// quotes. A link
-// opens only when clicked, through Qt.openUrlExternally, and its scheme is
-// checked again here; the address it opens is the text that is shown.
+// quotes. A link, or a web address written out as text, opens only on
+// Ctrl+click (SelectableText.qml), and its scheme is checked again there;
+// the address it opens is the text that is shown.
 //
 // Text is selectable with the mouse, within one paragraph, heading, table cell
 // or code block (SelectableText.qml; Esc gives the keyboard back through
@@ -64,12 +64,6 @@ Column {
     // escaped), so this swaps tags, never text.
     function styled(markup) {
         return String(markup ?? "").replace(/<code>/g, "<font color=\"" + Theme.notify + "\">").replace(/<\/code>/g, "</font>");
-    }
-
-    function openLink(link) {
-        // strata-core only lets these through; check again all the same.
-        if (/^(https?:\/\/|mailto:)/i.test(link))
-            Qt.openUrlExternally(link);
     }
 
     // No blocks: the text, plain.
@@ -164,7 +158,6 @@ Column {
                     font: level === 0 ? Theme.body : level <= 2 ? Theme.title : Theme.withFont(Theme.body, {
                         weight: Font.DemiBold
                     })
-                    onLinkActivated: link => root.openLink(link)
                     onEscaped: root.escaped()
                 }
             }
@@ -279,7 +272,6 @@ Column {
                                 font: modelData.head ? Theme.withFont(Theme.body, {
                                     weight: Font.DemiBold
                                 }) : Theme.body
-                                onLinkActivated: link => root.openLink(link)
                                 onEscaped: root.escaped()
                             }
                         }

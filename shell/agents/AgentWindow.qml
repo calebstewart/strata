@@ -843,6 +843,25 @@ FloatingWindow {
         anchors.fill: parent
         color: Theme.background
 
+        // Ctrl, for Ctrl+click on a web address (Modifiers.qml): a key the
+        // focused item leaves (the reply box and the text leave Ctrl alone)
+        // comes up to here. Cleared when the window loses the keyboard, as
+        // the release may go elsewhere.
+        Keys.onPressed: event => {
+            Modifiers.ctrl = event.key === Qt.Key_Control || (event.modifiers & Qt.ControlModifier) !== 0;
+            event.accepted = false;
+        }
+        Keys.onReleased: event => {
+            if (event.key === Qt.Key_Control)
+                Modifiers.ctrl = false;
+            event.accepted = false;
+        }
+        readonly property bool windowActive: Window.active
+        onWindowActiveChanged: {
+            if (!windowActive)
+                Modifiers.ctrl = false;
+        }
+
         // Shortcuts live on an item, so they belong to the window's keyboard.
         Shortcut {
             sequence: "Ctrl+."

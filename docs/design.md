@@ -144,7 +144,7 @@ Everything an agent, a page or a tool wrote is untrusted: replies, tool input an
 
 - Control characters, terminal escapes, and bidirectional and invisible formatting characters are removed, so text never displays in an order other than its own.
 - Every field has a size bound. A cut is marked `truncated`, and the full text is fetched on demand.
-- Text is drawn as plain text. The only markup is what strata-core itself writes: a fixed subset, with links limited to http, https and mailto. Links show their target, open only on a click, and the scheme is checked again in the shell.
+- Text is drawn as plain text. The only markup is what strata-core itself writes: a fixed subset, with links limited to http, https and mailto. Links show their target, open only on Ctrl+click, and the scheme is checked again in the shell. The shell also opens an http or https address written out as text, again only on Ctrl+click, and the address it opens is the text shown.
 - Images are never loaded. They're shown as their description and address.
 - Agent-written values shown to another agent (snapshots, search hits, design notes) are quoted with JSON escapes inside a tagged block, so they can't close the block or pass for the user's words.
 

@@ -108,6 +108,7 @@ Each of these opens the new session in the project's agent window. The branch na
 | `Ctrl+W` | Close: stop it and remove the tab; the worktree stays |
 | `F2` | Rename |
 | `Ctrl+C` | Copy the selected text |
+| `Ctrl`+click | Open a web address in the conversation |
 
 **The tab menu** (⋯, or right-click a tab) has Stop, Close, Rename…, Open design… and Delete…. Delete removes the worktree, the branch and the agent. Before it does, it lists what will be lost: uncommitted changes, new files and unmerged commits. Its default button is Cancel.
 
@@ -117,6 +118,7 @@ Each of these opens the new session in the project's agent window. The branch na
 - **Tool calls** fold to one line marked ✓, ✗ or …. Click one to see its input and output.
 - **Requests** appear inline, where the agent asked them.
 - **Copying.** Text can be selected and copied. A reply's copy button copies its markdown source, and each code block has its own copy button.
+- **Web addresses.** Ctrl+click opens a web address anywhere in the conversation, whether it's a link or written out as text in a reply, a prompt, a code block, a table or tool output. Only http and https addresses are found in text. A plain click only selects. While Ctrl is held, addresses are underlined in the accent colour and the pointer over one is a hand.
 
 **The reply box.**
 
