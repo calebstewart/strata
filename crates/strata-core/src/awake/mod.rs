@@ -158,8 +158,10 @@ impl Awake {
     }
 
     /// Turns keep awake on, for `minutes` or until turned off, or off.
-    /// Turning it on again restarts the clock from now. Fails, leaving it
-    /// off, if the inhibitor cannot be taken.
+    /// Turning it on again restarts the clock from now. Turning it on from
+    /// off fails, leaving it off, if the inhibitor cannot be taken; while it
+    /// is already on (an earlier refusal being retried), a new duration
+    /// applies and the retry goes on.
     pub async fn set(self: &Arc<Self>, on: bool, minutes: Option<u32>) -> Result<Value, RpcError> {
         if let Some(m) = minutes {
             if !on {
@@ -174,12 +176,13 @@ impl Awake {
             }
         }
         let mut inner = self.inner.lock().await;
+        let was_on = inner.on;
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         inner.on = on;
         inner.until = minutes.map(|m| (self.clock)() + i64::from(m) * 60_000);
         inner.minutes = minutes;
         self.reconcile(&mut inner).await;
-        if let Some(err) = inner.error.clone() {
+        if let Some(err) = inner.error.clone().filter(|_| !was_on) {
             inner.on = false;
             inner.until = None;
             inner.minutes = None;
@@ -199,6 +202,7 @@ impl Awake {
         if let Some(until) = inner.until {
             tokio::spawn(self.clone().run_timer(generation, until));
         }
+        self.retry_if_refused(&mut inner);
         self.publish(&inner);
         Ok(inner.to_json())
     }

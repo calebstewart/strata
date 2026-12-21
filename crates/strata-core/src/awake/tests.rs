@@ -264,6 +264,29 @@ async fn a_refusal_on_unlock_is_retried() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_new_duration_while_refused_keeps_it_on() {
+    let t = setup_all();
+    t.awake.set(true, None).await.unwrap();
+    t.awake.set_locked(true).await;
+    t.fake.refuse.store(true, Ordering::SeqCst);
+    t.awake.set_locked(false).await;
+    // Still refused: the user picks 2 h. It stays on, now timed.
+    let reply = t.awake.set(true, Some(120)).await.unwrap();
+    assert_eq!(reply["on"], true);
+    assert_eq!(reply["minutes"], 120);
+    assert_eq!(reply["error"], "access denied");
+    assert_eq!(part(&t.hub)["on"], true);
+    // The retry goes on and takes it once logind is back.
+    t.fake.refuse.store(false, Ordering::SeqCst);
+    t.pass(60).await;
+    assert_eq!(held(&t.fake), 1);
+    assert_eq!(part(&t.hub)["error"], Value::Null);
+    // And the new timer runs.
+    t.pass(120 * 60).await;
+    assert_eq!(part(&t.hub)["on"], false);
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_retry_stops_when_no_longer_wanted() {
     let t = setup_all();
     t.awake.set(true, None).await.unwrap();
