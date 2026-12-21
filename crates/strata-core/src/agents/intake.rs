@@ -63,7 +63,7 @@ use std::sync::Arc;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use strata_ipc::RpcError;
+use strata_ipc::{ProjectInfo, RpcError};
 
 use super::design::quote;
 use super::host::Spawned;
@@ -547,7 +547,7 @@ impl AgentService {
         }
 
         let (repo, name) = self.project_repo(project).await?;
-        let snapshot = self.build_snapshot(project, &repo).await?;
+        let mut snapshot = self.build_snapshot(project, &repo).await?;
         let session = new_session_id()?;
         let now = now_ms();
 
@@ -556,6 +556,7 @@ impl AgentService {
         if let Some(existing) = inner.intakes.get(&project) {
             return Ok(existing.info(&inner.ideas));
         }
+        self.settle_snapshot_locked(&inner, project, &mut snapshot);
         let intake = Intake {
             project,
             agent: hosted_id(&session),
@@ -753,8 +754,9 @@ impl AgentService {
                 .and_then(|a| a.cwd.clone())
                 .ok_or_else(|| RpcError::internal(format!("{} has no directory", intake.agent)))?
         };
-        let snapshot = self.build_snapshot(project, Path::new(&repo)).await?;
+        let mut snapshot = self.build_snapshot(project, Path::new(&repo)).await?;
         let mut inner = self.lock();
+        self.settle_snapshot_locked(&inner, project, &mut snapshot);
         if let Some(intake) = inner.intakes.get_mut(&project) {
             intake.snapshot = Some(snapshot.clone());
             self.publish(&mut inner);
@@ -995,38 +997,81 @@ impl AgentService {
 
     /// Takes the forgotten agent `id` out of the open sessions of every
     /// snapshot that lists it, so the tab's "In flight" loses a closed or
-    /// deleted session at once rather than at the next refresh. A closed
-    /// one's worktree stays: it is an orphan from now on, as a snapshot
-    /// built afresh would list it. (A session past [`MAX_SESSIONS`] is not
-    /// listed, so its snapshot's total stays until the next refresh.)
+    /// deleted session at once rather than at the next refresh. (A session
+    /// past [`MAX_SESSIONS`] is not listed, so its snapshot's total stays
+    /// until the next refresh.)
     pub(super) fn drop_snapshot_session_locked(&self, inner: &mut Inner, id: &str) {
-        let tree = inner.worktrees.get(id).cloned();
-        for intake in inner.intakes.values_mut() {
-            let Some(snapshot) = intake.snapshot.as_mut() else {
-                continue;
-            };
-            let Some(at) = snapshot.sessions.iter().position(|s| s.agent == id) else {
-                continue;
-            };
-            let line = snapshot.sessions.remove(at);
-            snapshot.sessions_total = snapshot.sessions_total.saturating_sub(1);
-            let Some(tree) = &tree else {
-                continue;
-            };
-            let orphan = Orphan {
-                agent: line.agent,
-                branch: line.branch,
-                title: Some(line.title).filter(|t| !t.is_empty()),
-                created_at: tree.created_at,
-            };
-            // Newest first, as `build_snapshot` sorts them.
-            let at = snapshot
-                .orphans
-                .partition_point(|o| (o.created_at, &o.agent) > (orphan.created_at, &orphan.agent));
-            snapshot.orphans.insert(at, orphan);
-            snapshot.orphans.truncate(MAX_ORPHANS);
-            snapshot.orphans_total += 1;
+        let Inner {
+            intakes,
+            worktrees,
+            projects,
+            ..
+        } = inner;
+        for intake in intakes.values_mut() {
+            if let Some(snapshot) = intake.snapshot.as_mut() {
+                self.drop_snapshot_session(snapshot, intake.project, id, worktrees, projects);
+            }
         }
+    }
+
+    /// Takes out of `snapshot`, built for `project` without the lock held,
+    /// the sessions forgotten while it was being built: their forget could
+    /// not reach a snapshot that was not stored yet.
+    fn settle_snapshot_locked(&self, inner: &Inner, project: i64, snapshot: &mut Snapshot) {
+        let gone: Vec<String> = snapshot
+            .sessions
+            .iter()
+            .filter(|s| !inner.agents.contains_key(&s.agent))
+            .map(|s| s.agent.clone())
+            .collect();
+        for id in gone {
+            self.drop_snapshot_session(snapshot, project, &id, &inner.worktrees, &inner.projects);
+        }
+    }
+
+    /// Takes the forgotten agent `id` out of `snapshot`'s open sessions. A
+    /// closed one's worktree stays: it joins the orphans as
+    /// [`Self::build_snapshot`] would list it, by the same rules.
+    fn drop_snapshot_session(
+        &self,
+        snapshot: &mut Snapshot,
+        project: i64,
+        id: &str,
+        worktrees: &BTreeMap<String, worktree::Worktree>,
+        projects: &[ProjectInfo],
+    ) {
+        let Some(at) = snapshot.sessions.iter().position(|s| s.agent == id) else {
+            return;
+        };
+        let line = snapshot.sessions.remove(at);
+        snapshot.sessions_total = snapshot.sessions_total.saturating_sub(1);
+        let Some(tree) = worktrees
+            .get(id)
+            .filter(|w| link::project_for(Path::new(&w.path), projects) == Some(project))
+        else {
+            return;
+        };
+        if snapshot.orphans.iter().any(|o| o.agent == id) {
+            return;
+        }
+        let title = brief::get(&self.store.conn(), id)
+            .ok()
+            .flatten()
+            .and_then(|b| b.title)
+            .and_then(|t| title::clean(&t));
+        let orphan = Orphan {
+            agent: line.agent,
+            title,
+            branch: title::clean_line(&tree.branch, MAX_TITLE_CHARS).unwrap_or_default(),
+            created_at: tree.created_at,
+        };
+        // Newest first, as `build_snapshot` sorts them.
+        let at = snapshot
+            .orphans
+            .partition_point(|o| (o.created_at, &o.agent) > (orphan.created_at, &orphan.agent));
+        snapshot.orphans.insert(at, orphan);
+        snapshot.orphans.truncate(MAX_ORPHANS);
+        snapshot.orphans_total += 1;
     }
 
     /// The project whose current intake conversation is the hosted
