@@ -810,6 +810,7 @@ impl AgentService {
         let Some(agent) = inner.agents.remove(id) else {
             return false;
         };
+        self.drop_snapshot_session_locked(inner, id);
         self.messages.end(id);
         inner.commands.remove(id);
         inner.titling.remove(id);
@@ -927,7 +928,16 @@ impl AgentService {
         });
         // An intake agent belongs to the project it takes in work for,
         // wherever its main checkout is.
-        let project_id = agent.intake.or(link.as_ref().and_then(|l| l.project));
+        // A worktree removed by hand no longer says which repository it
+        // came from; its record still does. Without a project the agent
+        // has no tab to be closed from, and would stay in the overlay.
+        let project_id = agent
+            .intake
+            .or(link.as_ref().and_then(|l| l.project))
+            .or_else(|| {
+                let tree = inner.worktrees.get(&agent.id)?;
+                link::project_for(Path::new(&tree.repo), &inner.projects)
+            });
         let project_name = project_id.and_then(|id| {
             inner
                 .projects
