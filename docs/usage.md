@@ -100,10 +100,10 @@ strata is the notification server itself. Toasts appear top-right over the focus
 
 - **Normal** toasts last a few seconds. Afterwards the notification stays unread in the history and lights the cyan segment.
 - **Critical** toasts stay until dismissed, and have a red border.
-- **Agent** toasts have a mauve border. A hosted agent's permission request has **Allow** and **Deny**, see [agents.md](agents.md#toasts).
+- **Agent** toasts have a mauve border and a robot mark, and come from their project ("strata agents", or "Agents" with no project). The notification centre groups them under the project's name. A hosted agent's permission request has **Allow** and **Deny**, see [agents.md](agents.md#toasts).
 - **Hovering** a toast pauses its timeout.
 
-**The notification centre** (`Mod+N`) is a drawer down the right edge holding every notification not yet dismissed. It shows the newest first, grouped by app, with critical ones first. Click a notification to open it, use its buttons, or reply inline.
+**The notification centre** (`Mod+N`) is a drawer down the right edge holding every notification not yet dismissed. It shows the newest first, grouped by app (agents' notifications by project), with critical ones first. Click a notification to open it, use its buttons, or reply inline.
 
 | Key | Does |
 |---|---|

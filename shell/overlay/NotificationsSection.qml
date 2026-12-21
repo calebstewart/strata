@@ -4,13 +4,14 @@
 //
 //   NOTIFICATIONS                          open ›
 //   9  from 4 apps · 3 unread
-//   [◆] 2  [S] 3  [F] 2  [!] 1
+//   [bot] 2  [S] 3  [F] 2  [!] 1
 //   Newest:  Dana  are we still on for tomorrow?
 //
-// One icon and count per app (the `notifications` part's `apps`: those
-// with a critical notification first, then by their newest), a critical
-// app's count in red; as many as fit on one line. A click on the box opens
-// the drawer; a click on an app's icon opens it scrolled to that app.
+// One icon and count per app, and per project for agents' notifications
+// (the agent mark; the `notifications` part's `apps`, one per centre
+// group: those with a critical notification first, then by their newest),
+// a critical one's count in red; as many as fit on one line. A click on the
+// box opens the drawer; a click on an icon opens it scrolled to that group.
 //
 // Text is plain text: the newest line uses the plain `body`, never markup.
 import QtQuick
@@ -139,7 +140,7 @@ Rectangle {
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: NotificationCentre.show(app.modelData.app)
+                        onClicked: NotificationCentre.show(app.modelData.group ?? ("app:" + app.modelData.app))
                     }
 
                     Row {
@@ -158,7 +159,7 @@ Rectangle {
                                     desktopEntry: app.modelData.desktopEntry
                                 })
                             tint: app.modelData.critical ? Theme.error : (app.agent ? Theme.attention : Theme.text2)
-                            glyph: app.modelData.critical ? "!" : (app.agent ? "◆" : "")
+                            glyph: app.modelData.critical ? "!" : ""
                             tinted: app.modelData.critical || app.agent
                         }
 

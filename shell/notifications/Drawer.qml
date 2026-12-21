@@ -12,8 +12,9 @@
 // while open, and takes the keyboard (exclusively) only then. A click
 // outside the drawer closes it.
 //
-// Groups: one per app (a notification's `app`), with its icon, name, count
-// and a Clear. Those holding a critical notification come first, the rest
+// Groups: one per app (a notification's `app`), and one per project for
+// agents' notifications (named after the project, "Agents" for none; the
+// daemon's `group` on each row), with its icon, name, count and a Clear. Those holding a critical notification come first, the rest
 // by their newest notification. Each shows its newest 3; "+N older · show"
 // shows the rest until the drawer closes, and the caret folds a group
 // away. Transient toasts up while it is open (which the history never
@@ -24,7 +25,7 @@
 //               window; on "+N older", show them
 //   r           reply inline, where the notification takes one
 //   x, Delete   dismiss (it leaves the history, as × does)
-//   c           clear the selected notification's app (press twice)
+//   c           clear the selected notification's group (press twice)
 //   C           clear all (press twice)
 //   Esc         close (or cancel a reply)
 //
@@ -74,7 +75,7 @@ PanelWindow {
 
     // The notification whose reply field is open, or -1.
     property int replyingId: -1
-    // The armed Clear: "all", or "app:<name>".
+    // The armed Clear: "all", or "group:<group>".
     property string armed: ""
     property string status: ""
     property real now: Date.now()
@@ -131,7 +132,7 @@ PanelWindow {
         noteSeen();
         fetch();
         sync();
-        scrollTo(NotificationCentre.focusApp);
+        scrollTo(NotificationCentre.focusGroup);
         keys.forceActiveFocus();
     }
 
@@ -181,13 +182,14 @@ PanelWindow {
         // Asked again while open (the overlay's app icons): scroll there.
         function onFocusRequestChanged() {
             if (root.open)
-                root.scrollTo(NotificationCentre.focusApp);
+                root.scrollTo(NotificationCentre.focusGroup);
         }
     }
 
     // --- rows --------------------------------------------------------------
 
-    // The history by app, and what the list shows (centre.js).
+    // The history by group (an app, or an agent's project), and what the
+    // list shows (centre.js).
     readonly property var groups: Centre.groups(history)
     readonly property var rows: Centre.rows(groups, NotificationCentre.live, expanded, collapsed, perGroup)
 
@@ -276,11 +278,11 @@ PanelWindow {
         }
     }
 
-    // Selects the first notification of `app`'s group, its header at the
-    // top; for "", the first row.
-    function scrollTo(app) {
-        if (app) {
-            const h = rows.findIndex(r => r.kind === "header" && !r.live && r.app === app);
+    // Selects the first notification of a group (`group` on a history row),
+    // its header at the top; for "", the first row.
+    function scrollTo(group) {
+        if (group) {
+            const h = rows.findIndex(r => r.kind === "header" && !r.live && r.group === group);
             if (h >= 0) {
                 select(rows.findIndex((r, i) => i > h && Centre.selectable(r)));
                 list.positionViewAtIndex(h, ListView.Beginning);
@@ -293,13 +295,14 @@ PanelWindow {
 
     // --- actions -----------------------------------------------------------
 
-    function count(app) {
-        return groups.find(g => g.app === app)?.items.length ?? 0;
+    function count(group) {
+        return groups.find(g => g.group === group)?.items.length ?? 0;
     }
 
-    // The first step arms a Clear for 3 seconds; the second clears.
-    function clear(app) {
-        const which = app === null ? "all" : "app:" + app;
+    // The first step arms a Clear for 3 seconds; the second clears. `group`
+    // is a group's key, or null for all.
+    function clear(group) {
+        const which = group === null ? "all" : "group:" + group;
         if (armed !== which) {
             armed = which;
             disarm.restart();
@@ -307,7 +310,7 @@ PanelWindow {
         }
         armed = "";
         disarm.stop();
-        StrataState.call("notifications.clear", app === null ? {} : { app: app }, err => {
+        StrataState.call("notifications.clear", group === null ? {} : { group: group }, err => {
             if (err)
                 status = err.message;
         });
@@ -342,12 +345,12 @@ PanelWindow {
             keys.forceActiveFocus();
     }
 
-    function toggleFold(app) {
-        collapsed = Object.assign({}, collapsed, { [app]: collapsed[app] !== true });
+    function toggleFold(group) {
+        collapsed = Object.assign({}, collapsed, { [group]: collapsed[group] !== true });
     }
 
-    function showOlder(app) {
-        expanded = Object.assign({}, expanded, { [app]: true });
+    function showOlder(group) {
+        expanded = Object.assign({}, expanded, { [group]: true });
     }
 
     function handleKey(event) {
@@ -378,7 +381,7 @@ PanelWindow {
             return true;
         } else if (key === Qt.Key_Return || key === Qt.Key_Enter) {
             if (row.kind === "fold")
-                showOlder(row.app);
+                showOlder(row.group);
             else
                 activate(row);
         } else if (row.kind !== "note") {
@@ -389,7 +392,7 @@ PanelWindow {
             dismiss(row);
         } else if (text === "c") {
             if (!row.key.startsWith("t:"))
-                clear(row.app);
+                clear(row.group);
         } else {
             return false;
         }
@@ -592,7 +595,7 @@ PanelWindow {
                             anchors.fill: parent
                             enabled: !parent.row.live
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: root.toggleFold(parent.row.app)
+                            onClicked: root.toggleFold(parent.row.group)
                         }
 
                         Text {
@@ -626,7 +629,6 @@ PanelWindow {
                                     desktopEntry: parent.row.sample?.desktopEntry ?? null
                                 })
                             tint: parent.row.critical ? Theme.error : (parent.agent ? Theme.attention : Theme.text2)
-                            glyph: parent.agent ? "◆" : ""
                             tinted: parent.agent
                         }
 
@@ -638,7 +640,7 @@ PanelWindow {
                             anchors.verticalCenter: parent.verticalCenter
                             width: Math.min(implicitWidth, clearChip.x - x - countText.implicitWidth - Theme.spaceL)
                             elide: Text.ElideRight
-                            text: parent.row.live ? "Now" : (parent.row.app || "Unknown app")
+                            text: parent.row.live ? "Now" : (parent.row.name || "Unknown app")
                             textFormat: Text.PlainText
                             color: Theme.foreground
                             font: Theme.withFont(Theme.label, { weight: Font.DemiBold })
@@ -659,7 +661,7 @@ PanelWindow {
                         Chip {
                             id: clearChip
 
-                            readonly property string which: "app:" + parent.row.app
+                            readonly property string which: "group:" + parent.row.group
 
                             anchors.right: parent.right
                             anchors.rightMargin: Theme.spaceXs
@@ -667,7 +669,7 @@ PanelWindow {
                             visible: !parent.row.live
                             armed: root.armed === which
                             label: armed ? "Clear " + parent.row.count + "?" : "Clear"
-                            onClicked: root.clear(parent.row.app)
+                            onClicked: root.clear(parent.row.group)
                         }
                     }
                 }
@@ -733,7 +735,7 @@ PanelWindow {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: root.showOlder(entry.row.app)
+                            onClicked: root.showOlder(entry.row.group)
                         }
                     }
                 }

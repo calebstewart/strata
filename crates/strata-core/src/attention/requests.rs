@@ -43,7 +43,6 @@ use crate::state::StateHub;
 const FIT_CHARS: usize = 160;
 /// The most lines of an input a toast shows whole.
 const FIT_LINES: usize = 5;
-const APP: &str = "Claude Code";
 
 /// The tools whose input the toast spells out, with the input fields that
 /// are not what the call does (they do not change what is allowed). A tool
@@ -154,7 +153,12 @@ fn incoming(requests: &[&RequestInfo], replaces: Option<u32>) -> (Incoming, Opti
         }
     }
 
-    let mut n = Incoming::agent(APP, first.project.clone(), summary, body);
+    let mut n = Incoming::agent(
+        first.project.clone(),
+        first.project_name.as_deref(),
+        summary,
+        body,
+    );
     n.actions = actions;
     n.timeout = Timeout::Never;
     // Invoking Allow or Deny hides the toast without closing the

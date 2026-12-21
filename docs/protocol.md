@@ -128,7 +128,7 @@ How notifications are routed (toast or history), and what "open" and "unread" me
 - **`notifications.hold`** `{"id": int, "held": bool}`: the pointer is on a toast (`true`) or left it (`false`). While held its timeout stands still, for at most 5 minutes (in case the client goes away mid-hover); released, it runs on from where it stopped, for at least 1.5 s. A replacement that arrives while held stays held. No-op for sticky toasts. Returns `null`; -32001 if no toast with that id is up.
 - **`notifications.focus`** `{"project"?: <key>, "enabled"?: bool}`: turns focus mode on or off for a project (a key as for `project.open`; default the focused project), or toggles it when `enabled` is absent. Returns `{"project": "<id>", "enabled": bool}`. -32001 when there is no such project, or no key and the focused workspace is not a project's.
 - **`notifications.list`** `{"limit"?: int}`: history entries (as in the part), newest first; the part only carries the newest 50, the database keeps 500.
-- **`notifications.clear`** `{"app"?: string}`: deletes the history and closes every open notification; with `app`, only the notifications whose `app` is exactly that (the notification centre's per-app Clear). Returns `{"removed": int}`: the history entries deleted.
+- **`notifications.clear`** `{"app"?: string, "group"?: string}`: deletes the history and closes every open notification; with `app`, only the notifications whose `app` is exactly that; with `group`, only those in that notification-centre group (a history entry's `group`: the centre's per-group Clear). Not both (-32602). Returns `{"removed": int}`: the history entries deleted.
 
 ### Attention
 
@@ -136,8 +136,8 @@ How notifications are routed (toast or history), and what "open" and "unread" me
 
 What the daemon joins together (`crates/strata-core/src/attention/`):
 
-- **Agents to notifications.** An agent watched through hooks that starts waiting for the user gets one notification (source `agent`, app the adapter's label, summary "<name> needs permission" or "<name> is waiting for input", body the detail, `project` the agent's), routed like any other. A new prompt from the same agent replaces it in place; the agent moving on, or being forgotten, withdraws it (closed, and deleted from the history). Its `default` action ("Show", only for agents in a project) opens the project. Dismissing it silences that prompt until the agent next starts waiting.
-- **Hosted agents' requests to notifications.** A hosted agent with permission requests or questions pending (the `agentRequests` part) gets one notification (source `agent`, app `Claude Code`, `request` true, no timeout, resident), withdrawn when its last request is answered anywhere. Summary "<name> wants to run Bash" / "<name> wants to use <tool>", "<name> has a question", or "<name>: <n> requests" when it has several (the body then shows the oldest). The body is the request's command, path, URL or question, as plain text. Actions: `default` (opens the agent window on the session, `agent.window.open`); for a permission request, `allow:<id>` and `deny:<id>`; or, when the input is not shown whole (cut short, long, or a tool whose input is not spelled out), `deny:<id>` and `open`. "Always allow" is never offered. strata-core itself answers `allow:`/`deny:` through `agent.request.answer`, and ignores an `allow:` for any request the toast did not offer Allow for. See [agents.md](agents.md#toasts). Hosted agents get no notification from the previous item.
+- **Agents to notifications.** An agent watched through hooks that starts waiting for the user gets one notification (source `agent`, app `<project name> agents`, or `Agents` outside every project (`project <id> agents` in a project whose name is not known yet), summary "<name> needs permission" or "<name> is waiting for input", body the detail, `project` the agent's), routed like any other. A new prompt from the same agent replaces it in place; the agent moving on, or being forgotten, withdraws it (closed, and deleted from the history). Its `default` action ("Show", only for agents in a project) opens the project. Dismissing it silences that prompt until the agent next starts waiting.
+- **Hosted agents' requests to notifications.** A hosted agent with permission requests or questions pending (the `agentRequests` part) gets one notification (source `agent`, app `<project name> agents`, or `Agents` outside every project, `request` true, no timeout, resident), withdrawn when its last request is answered anywhere. Summary "<name> wants to run Bash" / "<name> wants to use <tool>", "<name> has a question", or "<name>: <n> requests" when it has several (the body then shows the oldest). The body is the request's command, path, URL or question, as plain text. Actions: `default` (opens the agent window on the session, `agent.window.open`); for a permission request, `allow:<id>` and `deny:<id>`; or, when the input is not shown whole (cut short, long, or a tool whose input is not spelled out), `deny:<id>` and `open`. "Always allow" is never offered. strata-core itself answers `allow:`/`deny:` through `agent.request.answer`, and ignores an `allow:` for any request the toast did not offer Allow for. See [agents.md](agents.md#toasts). Hosted agents get no notification from the previous item.
 - **Comms.** A notification whose `desktopEntry` or `app` names one of the comms window classes (the daemon config's `comms.classes`, from `programs.strata.spaces.comms.classes`; compared case-insensitively, also without a `.desktop` or `-desktop` suffix or a reverse-DNS prefix) lists a `default` action even if its sender offered none (with an empty label). Invoking it shows `special:comms` (unless it is already shown) and focuses that app's window. The sender hears `ActionInvoked` only if it offered `default` itself.
 - **Unlock summary.** When the session unlocks, the router shows one transient toast (source `system`, app `strata`) such as "3 notifications, 1 agent waiting": the notifications that arrived while locked and are still unread (agents aside), and the agents waiting now. Nothing to say, no toast. It is routed like any normal notification, so focus mode drops it.
 ### Keep awake
@@ -442,7 +442,8 @@ After `state.subscribe`, the daemon sends:
   "unread": 2,
   "count": 1,
   "apps": [
-    {"app": "Signal", "count": 1, "unread": 1, "critical": false, "time": 1797000000000,
+    {"app": "Signal", "group": "app:Signal", "groupName": "Signal", "project": null,
+     "count": 1, "unread": 1, "critical": false, "time": 1797000000000,
      "source": "app", "desktopEntry": "signal", "appIcon": "signal-desktop"}
   ],
   "focus": ["1"],
@@ -450,7 +451,8 @@ After `state.subscribe`, the daemon sends:
     {
       "id": 12, "app": "Signal", "summary": "Ann", "body": "lunch?", "bodyMarkup": "<b>lunch?</b>",
       "image": null, "appIcon": "signal-desktop",
-      "urgency": "normal", "source": "app", "project": null, "projectName": null, "desktopEntry": "signal",
+      "urgency": "normal", "source": "app", "project": null, "projectName": null,
+      "group": "app:Signal", "groupName": "Signal", "desktopEntry": "signal",
       "time": 1797000000000, "read": false,
       "open": true, "actions": [{"key": "default", "label": "Open"}]
     }
@@ -466,9 +468,9 @@ After `state.subscribe`, the daemon sends:
 |---|---|
 | `unread` | Notifications not yet seen: the status line's cyan segment shows while it is above 0. |
 | `count` | How many notifications the history holds (all of them, not only the 50 in `history`). |
-| `apps` | The history by app (`app` exactly): how many each has (`count`), how many unread, whether any is critical, and its newest `time`, with `source`, `desktopEntry` and `appIcon` from its newest notification to draw the app's icon. Apps with a critical notification first, then by their newest. |
+| `apps` | The history by notification-centre group (`group`, as on history entries): how many each has (`count`), how many unread, whether any is critical, and its newest `time`, with `app`, `project`, `source`, `desktopEntry` and `appIcon` from its newest notification to draw its icon, and `groupName`. Groups with a critical notification first, then by their newest. |
 | `focus` | Ids (as strings) of the projects in focus mode. |
-| `history` | The newest 50, newest first. `urgency` is `low`, `normal` or `critical`; `source` is `app` (D-Bus), `agent` or `system`; `project` is a project id as a string, or `null`, and `projectName` its display name; `time` is unix milliseconds. |
+| `history` | The newest 50, newest first. `urgency` is `low`, `normal` or `critical`; `source` is `app` (D-Bus), `agent` or `system`; `project` is a project id as a string, or `null`, and `projectName` its display name; `time` is unix milliseconds. `group` is the notification centre's group: `agent:<project id>` for an agent's (`agent:` outside every project), so a project keeps one group when renamed and two projects of one name stay apart; `app:<app>` for the rest. `groupName` is what the centre calls it: for an agent group, its project's name as it is now (`Agents` outside every project; for a deleted project, its `app` without ` agents`), else the `app`. |
 | `history[].open` | The sender still listens: its `actions` can be invoked (`notifications.invoke`). Closed notifications have no actions. |
 | `history[].body`, `bodyMarkup` | `body` is plain text (markup stripped, entities decoded), for anything that draws text. `bodyMarkup` is the same body as a safe subset of Qt `StyledText`, built by strata-core: text escaped, and only `<b>`, `<i>`, `<u>` and `<a href>` (http, https, or mailto without its query, percent-encoded), balanced. Render it with `Text.StyledText` and nothing richer, and check a link's scheme again before opening it. Never render `body` as markup. |
 | `history[].image`, `appIcon` | The notification's image as a `file://` URL to a file that was a regular image-sized file when it arrived (never a remote URL), or `null`; a themed icon name (letters, digits, `._+-`), or `null`. Pixels sent as `image-data` only reach the toast. |

@@ -95,13 +95,28 @@ fn with_actions(mut n: Incoming, keys: &[&str]) -> Incoming {
 }
 
 #[test]
+fn agents_send_as_their_project() {
+    let n = Incoming::agent(Some("1".into()), Some("strata"), "needs you", "");
+    assert_eq!(n.app, "strata agents");
+    assert_eq!(n.project.as_deref(), Some("1"));
+    assert_eq!(Incoming::agent(None, None, "x", "").app, "Agents");
+    assert_eq!(Incoming::agent(None, Some("  "), "x", "").app, "Agents");
+    // In a project whose name is not known: not one of the agents in no
+    // project.
+    assert_eq!(
+        Incoming::agent(Some("7".into()), None, "x", "").app,
+        "project 7 agents"
+    );
+}
+
+#[test]
 fn routing_rules() {
     let normal = app("n", Urgency::Normal);
     let low = app("l", Urgency::Low);
     let critical = app("c", Urgency::Critical);
-    let here = Incoming::agent("claude", Some("1".into()), "needs you", "");
-    let elsewhere = Incoming::agent("claude", Some("2".into()), "needs you", "");
-    let nowhere = Incoming::agent("claude", None, "needs you", "");
+    let here = Incoming::agent(Some("1".into()), Some("strata"), "needs you", "");
+    let elsewhere = Incoming::agent(Some("2".into()), Some("notes"), "needs you", "");
+    let nowhere = Incoming::agent(None, None, "needs you", "");
 
     let free = Context {
         current: Some("1"),
@@ -305,11 +320,21 @@ async fn focus_mode_is_per_project() {
     f.notify(app("disk full", Urgency::Critical));
     assert_eq!(f.event().unwrap().0, "notifications.toast");
 
-    f.notify(Incoming::agent("claude", Some("1".into()), "approve?", ""));
+    f.notify(Incoming::agent(
+        Some("1".into()),
+        Some("strata"),
+        "approve?",
+        "",
+    ));
     let (_, toast) = f.event().unwrap();
     assert_eq!(toast["source"], json!("agent"));
     assert_eq!(toast["projectName"], json!("strata"));
-    f.notify(Incoming::agent("claude", Some("2".into()), "approve?", ""));
+    f.notify(Incoming::agent(
+        Some("2".into()),
+        Some("notes"),
+        "approve?",
+        "",
+    ));
     assert!(
         f.event().is_none(),
         "other projects' agents do not interrupt"
@@ -485,7 +510,7 @@ async fn actions_replies_and_withdrawal() {
         .collect();
     assert_eq!(open, [json!(rid)]);
 
-    f.router.clear(None).unwrap();
+    f.router.clear(Clear::All).unwrap();
     assert_eq!(
         f.outcome(),
         Some((rid, Outcome::Closed(CloseReason::Dismissed)))
@@ -740,10 +765,44 @@ async fn serves_the_freedesktop_interface() {
 }
 
 #[tokio::test]
+async fn agent_groups_are_named_after_their_project_as_it_is_now() {
+    let f = Fixture::new();
+    tokio::spawn(f.router.clone().follow_projects());
+    f.notify(Incoming::agent(
+        Some("2".into()),
+        Some("old name"),
+        "hi",
+        "",
+    ));
+    f.notify(Incoming::agent(None, None, "hi", ""));
+    let part = f.part();
+    let (nowhere, notes) = (&part["history"][0], &part["history"][1]);
+    assert_eq!(notes["app"], json!("old name agents"));
+    assert_eq!(notes["group"], json!("agent:2"));
+    assert_eq!(notes["groupName"], json!("notes"));
+    assert_eq!(nowhere["group"], json!("agent:"));
+    assert_eq!(nowhere["groupName"], json!("Agents"));
+    let apps = &part["apps"];
+    assert_eq!(apps[1]["group"], json!("agent:2"));
+    assert_eq!(apps[1]["groupName"], json!("notes"));
+
+    // A project since deleted: the name it was sent with; sent before its
+    // name was known, its id, never "Agents" (the agents in no project).
+    f.notify(Incoming::agent(Some("9".into()), Some("gone"), "hi", ""));
+    assert_eq!(f.part()["history"][0]["groupName"], json!("gone"));
+    f.notify(Incoming::agent(Some("8".into()), None, "hi", ""));
+    assert_eq!(f.part()["history"][0]["groupName"], json!("project 8"));
+
+    assert_eq!(f.router.clear(Clear::App("Agents")).unwrap(), 1);
+    assert_eq!(f.router.clear(Clear::Group("agent:2")).unwrap(), 1);
+    assert_eq!(f.part()["count"], json!(2));
+}
+
+#[tokio::test]
 async fn project_names_follow_the_projects_part() {
     let f = Fixture::new();
     tokio::spawn(f.router.clone().follow_projects());
-    f.notify(Incoming::agent("claude", Some("2".into()), "hi", ""));
+    f.notify(Incoming::agent(Some("2".into()), Some("notes"), "hi", ""));
     assert_eq!(f.part()["history"][0]["projectName"], json!("notes"));
 
     f.hub.set(
@@ -782,7 +841,7 @@ async fn unlocking_shows_one_summary_toast() {
     f.notify(app("one", Urgency::Normal));
     f.notify(app("two", Urgency::Critical));
     f.notify(app("quiet", Urgency::Low));
-    let mut agent = Incoming::agent("Claude Code", None, "waiting", "");
+    let mut agent = Incoming::agent(None, None, "waiting", "");
     agent.urgency = Urgency::Normal;
     f.notify(agent);
     f.hub.set(
@@ -988,12 +1047,7 @@ async fn markup_bodies_are_published_plain_and_sanitised() {
     assert_eq!(row["bodyMarkup"], json!("<b>hi</b> x &amp;"));
 
     // Agents and strata send plain text: shown as written, never as tags.
-    let id = f.notify(Incoming::agent(
-        "claude",
-        None,
-        "needs you",
-        "<b>rm</b> -rf",
-    ));
+    let id = f.notify(Incoming::agent(None, None, "needs you", "<b>rm</b> -rf"));
     let (_, toast) = f.event().unwrap();
     assert_eq!(toast["id"], json!(id));
     assert_eq!(toast["body"], json!("<b>rm</b> -rf"));
@@ -1154,14 +1208,16 @@ async fn clearing_one_app_leaves_the_others() {
     assert_eq!(
         part["apps"],
         json!([
-            {"app": "test", "count": 1, "unread": 1, "critical": true,
+            {"app": "test", "group": "app:test", "groupName": "test", "project": null,
+             "count": 1, "unread": 1, "critical": true,
              "time": part["apps"][0]["time"], "source": "app", "desktopEntry": null, "appIcon": null},
-            {"app": "Signal", "count": 2, "unread": 1, "critical": false,
+            {"app": "Signal", "group": "app:Signal", "groupName": "Signal", "project": null,
+             "count": 2, "unread": 1, "critical": false,
              "time": part["apps"][1]["time"], "source": "app", "desktopEntry": null, "appIcon": null},
         ])
     );
 
-    assert_eq!(f.router.clear(Some("Signal")).unwrap(), 2);
+    assert_eq!(f.router.clear(Clear::App("Signal")).unwrap(), 2);
     // Its open notifications are closed (the toast with them); the other
     // app's are not.
     let mut closed: Vec<u32> = std::iter::from_fn(|| f.outcome())
@@ -1181,7 +1237,7 @@ async fn clearing_one_app_leaves_the_others() {
         .collect();
     assert_eq!(ids, [json!(other)]);
     assert_eq!(f.part()["count"], json!(1));
-    assert_eq!(f.router.clear(Some("Signal")).unwrap(), 0);
+    assert_eq!(f.router.clear(Clear::App("Signal")).unwrap(), 0);
 }
 
 #[tokio::test]
@@ -1203,6 +1259,15 @@ async fn clear_takes_an_optional_app_over_rpc() {
         .call("notifications.clear", json!({"app": 1}))
         .await
         .is_err());
+    assert!(registry
+        .call("notifications.clear", json!({"app": "a", "group": "app:a"}))
+        .await
+        .is_err());
+    let reply = registry
+        .call("notifications.clear", json!({"group": "app:other"}))
+        .await
+        .unwrap();
+    assert_eq!(reply, json!({"removed": 0}));
     let reply = registry
         .call("notifications.clear", Value::Null)
         .await
