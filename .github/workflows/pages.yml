@@ -11,6 +11,7 @@ on:
       - README.md
       - docs/**
       - site/**
+      - assets/**
       - nix/theme.nix
       - nix/docs-site.nix
       - flake.nix

@@ -1,4 +1,5 @@
-{#- The frame every page shares: the status line along the top, the top bar,
+{#- The frame every page shares: the status line along the top, the top bar
+    (the logo from assets/, staged into static/ by site/stage.py),
     and a footer naming the commit the site was built from. Every URL comes
     from get_url(), so the site works under base_url's /strata. -#}
 {%- set index = get_section(path="_index.md") -%}
@@ -11,6 +12,15 @@
 <title>{% block title %}{{ config.title }}{% endblock title %}</title>
 <meta name="description" content="{{ config.description }}">
 <meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#1e1e2e">
+<link rel="icon" type="image/svg+xml" href="{{ get_url(path='strata-favicon.svg') }}">
+<link rel="apple-touch-icon" href="{{ get_url(path='apple-touch-icon.png') }}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="{{ config.title }}">
+<meta property="og:title" content="{% block og_title %}{{ config.title }}{% endblock og_title %}">
+<meta property="og:description" content="{{ config.description }}">
+<meta property="og:image" content="{{ get_url(path='strata.png') }}">
+<meta name="twitter:card" content="summary">
 <link rel="stylesheet" href="{{ get_url(path='theme.css') }}">
 <link rel="stylesheet" href="{{ get_url(path='giallo.css') }}">
 <link rel="stylesheet" href="{{ get_url(path='site.css') }}">
@@ -18,7 +28,7 @@
 <body class="{% block body_class %}{% endblock body_class %}">
 {% include "illustrations/statusline-bar.html" %}
 <header class="bar">
-  <a class="logo" href="{{ get_url(path='@/_index.md') }}">strata</a>
+  <a class="logo" href="{{ get_url(path='@/_index.md') }}"><img src="{{ get_url(path='strata-favicon.svg') }}" width="22" height="22" alt="">strata</a>
   <nav class="nav">
     <a href="{{ first.permalink }}">Docs</a>
     <a href="{{ get_url(path='@/design.md') }}">Design</a>

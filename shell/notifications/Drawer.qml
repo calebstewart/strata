@@ -621,6 +621,7 @@ PanelWindow {
                             // The app's icon, not one notification's image.
                             toast: ({
                                     app: parent.row.app,
+                                    source: parent.row.sample?.source ?? null,
                                     appIcon: parent.row.sample?.appIcon ?? null,
                                     desktopEntry: parent.row.sample?.desktopEntry ?? null
                                 })
