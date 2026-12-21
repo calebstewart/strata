@@ -309,6 +309,11 @@ Scope {
     // moment after the overlay does.
     readonly property bool hasSource: source !== null
     readonly property bool hasMic: hasSource && source.ready && source.audio !== null
+    // A default input Quickshell has no audio for, tracked or not: a media
+    // class it does not map (a virtual source, "Audio/Source/Virtual"). The
+    // tile says so rather than wait for a level that never comes; the
+    // mic-mute key still works through wpctl.
+    readonly property bool micNoLevelControl: hasSource && source.audio === null
     readonly property int micPercent: hasMic ? Math.round(source.audio.volume * 100) : -1
     readonly property bool micMuted: hasMic && source.audio.muted
     readonly property string sourceName: source ? nodeName(source) : ""

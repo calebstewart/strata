@@ -42,6 +42,7 @@ Rectangle {
         property bool hasMic: true
         property int micPercent: 70
         property bool micMuted: false
+        property bool micNoLevelControl: false
         property string sourceName: "Digital Microphone"
         property var sources: twoSources
         property bool listingAudio: false
@@ -280,6 +281,7 @@ Rectangle {
             sys.hasMic = true;
             sys.micPercent = 70;
             sys.micMuted = false;
+            sys.micNoLevelControl = false;
             sys.sourceName = "Digital Microphone";
             sys.sources = twoSources;
             sys.calls = [];
@@ -769,6 +771,23 @@ Rectangle {
             compare(texts(m, []), ["Mic", " · Digital Microphone", "--"]);
             compare(m.fillWidth, 0);
             // The inputs are listed without tracking, so the list is there.
+            verify(chevronOf(m).visible);
+        }
+
+        function test_a_virtual_default_input_says_it_has_no_level_control() {
+            sys.hasMic = false;
+            sys.micNoLevelControl = true;
+            sys.sourceName = "EasyEffects Source";
+            const m = micTile();
+            verify(m.visible);
+            compare(texts(m, []), ["Mic", " · EasyEffects Source · no level control", "--"]);
+            compare(m.iconKind, "disabled");
+            compare(m.fillWidth, 0);
+            mouseClick(m, m.width / 2, m.height / 2);
+            mouseWheel(m, m.width / 2, m.height / 2, 0, 120);
+            mouseClick(find(m, TileIcon, [])[0]);
+            compare(sys.calls, []);
+            // The other inputs are still there to switch to.
             verify(chevronOf(m).visible);
         }
 

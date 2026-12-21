@@ -351,7 +351,7 @@ Column {
             glyph: block.system.micMuted ? "mic-off" : "mic"
             iconKind: !available ? "disabled" : block.system.micMuted ? "off" : "neutral"
             eyebrow: "Mic"
-            detail: !block.system.pipewireReady ? "no PipeWire" : block.system.hasSource ? block.system.sourceName : "no default input"
+            detail: !block.system.pipewireReady ? "no PipeWire" : !block.system.hasSource ? "no default input" : block.system.micNoLevelControl ? block.system.sourceName + " · no level control" : block.system.sourceName
             level: available ? block.system.micPercent / 100 : -1
             muted: available && block.system.micMuted
             host: block.host
