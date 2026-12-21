@@ -230,9 +230,7 @@ async fn run(config: Config) -> Result<(), String> {
     // fail on it must not take the notification name first.
     tokio::spawn(logind::watch(vec![
         logind::notifications(notifications.clone()),
-        Box::new(move |locked| {
-            tokio::spawn(awake.clone().set_locked(locked));
-        }),
+        awake.lock_sink(),
     ]));
     tokio::spawn(notifications.clone().follow_projects());
     tokio::spawn(start_notification_server(notifications, projects));

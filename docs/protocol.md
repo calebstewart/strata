@@ -145,7 +145,7 @@ What the daemon joins together (`crates/strata-core/src/attention/`):
 - **`awake.set`**: params `{"on": true, "minutes": 120}`; `minutes` (1 to 10080) is optional and only goes with `on: true`. Turns keep awake on, for `minutes` from now or until turned off, or off. Turning it on again restarts the clock. Returns the [`awake` part](#parts). If logind refuses the inhibitor it stays off and the call fails with `-32603`.
 - **`awake.get`**: no params. Returns the `awake` part.
 
-While keep awake is on and the session is unlocked, strata-core holds a logind `idle` block inhibitor (`systemd-inhibit --list` shows `strata`, "Keep awake"), which hypridle honours. While the session is locked (logind's `LockedHint`) it holds none: hypridle turns the screens off as usual, and its suspend listener's `condition_cmd` (`strata awake check`, which exits 1 while keep awake is on) keeps the machine up. Locking never turns keep awake off. Nothing is persisted: a daemon restart starts with keep awake off, and the inhibitor goes with the daemon's process.
+While keep awake is on and the session is unlocked, strata-core holds a logind `idle` block inhibitor (`systemd-inhibit --list` shows `strata`, "Keep awake"), which hypridle honours. While the session is locked (logind's `LockedHint`) it holds none: hypridle turns the screens off as usual, and its suspend listener's `condition_cmd` (`strata awake check`, which exits 1 while keep awake is on) keeps the machine up. Locking never turns keep awake off. A timed keep awake runs out by the wall clock, checked at least once a minute, so a suspend (a lid close) does not stretch it. `awake.get` answers from the last published state and never waits on logind. Nothing is persisted: a daemon restart starts with keep awake off, and the inhibitor goes with the daemon's process.
 
 ### `palette.rank`
 
@@ -433,7 +433,7 @@ After `state.subscribe`, the daemon sends:
 {"on": true, "until": 1797000000000, "minutes": 120, "locked": false, "inhibiting": true, "error": null}
 ```
 
-`until` is when a timed keep awake runs out (unix ms), and `minutes` how long it was turned on for; both `null` until turned off (and while off). `inhibiting`: the idle inhibitor is held (on and unlocked). `error` is why logind last refused the inhibitor (on `awake.set`, which then leaves it off, or on an unlock, which leaves it on without one), until it is taken or no longer wanted; else `null`.
+`until` is when a timed keep awake runs out (unix ms), and `minutes` how long it was turned on for; both `null` until turned off (and while off). `inhibiting`: the idle inhibitor is held (on and unlocked). `error` is why logind last refused the inhibitor (on `awake.set`, which then leaves it off, or on an unlock, which leaves it on and tries again after 5 s, backing off to once a minute), until it is taken or no longer wanted; else `null`.
 
 **`notifications`**: notification history, unread count and focus mode.
 

@@ -32,6 +32,6 @@ pub fn register(registry: &mut Registry, service: Arc<Awake>) {
     let s = service;
     registry.register("awake.get", move |_: NoParams| {
         let s = s.clone();
-        async move { Ok::<Value, RpcError>(s.get().await) }
+        async move { Ok::<Value, RpcError>(s.get()) }
     });
 }

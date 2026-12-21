@@ -12,7 +12,13 @@
 //! Nothing is persisted: the inhibitor is a file descriptor, so a crash or
 //! the session ending releases it, and a restarted daemon starts with keep
 //! awake off. The timer lives here too, so it runs out even with the shell
-//! down.
+//! down. It goes by the wall clock, checked at least once a minute, because
+//! tokio's clock stops while the machine is suspended (a lid close).
+//!
+//! `awake.get` (and so `strata awake check`, which hypridle runs before
+//! suspending) reads a copy of the state that never waits on logind. If
+//! logind refuses the inhibitor on an unlock, keep awake stays on and the
+//! daemon tries again, backing off from 5 s to a minute.
 //!
 //! Publishes the `awake` part; `awake.set` turns it on or off
 //! (docs/protocol.md).
@@ -24,14 +30,15 @@ mod tests;
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use strata_ipc::RpcError;
-use tokio::sync::Mutex;
+use tokio::sync::{mpsc, Mutex};
 
-use crate::logind::Held;
+use crate::logind::{Held, LockSink};
 use crate::state::StateHub;
 
 /// The part's name.
@@ -40,15 +47,31 @@ pub const PART: &str = "awake";
 /// The longest a timed keep awake may run: a week.
 pub const MAX_MINUTES: u32 = 7 * 24 * 60;
 
+/// How often a running timer looks at the wall clock, at most.
+const TICK_MS: i64 = 60_000;
+
+/// The first and the longest wait before taking a refused inhibitor again.
+const RETRY_FIRST: Duration = Duration::from_secs(5);
+const RETRY_MAX: Duration = Duration::from_secs(60);
+
 /// Takes the idle inhibitor (logind's in the daemon, a fake in tests).
 pub trait Inhibitor: Send + Sync {
     fn take(&self) -> Pin<Box<dyn Future<Output = Result<Held, String>> + Send + '_>>;
 }
 
+/// The wall clock in unix ms (a fake in tests).
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
 pub struct Awake {
     hub: Arc<StateHub>,
     inhibitor: Box<dyn Inhibitor>,
+    clock: Clock,
     inner: Mutex<Inner>,
+    /// The part as last published, for readers that must not wait behind a
+    /// logind call holding `inner`.
+    shown: std::sync::Mutex<Value>,
+    /// Bumped on every switch, so a timer from an earlier one stops.
+    generation: AtomicU64,
 }
 
 #[derive(Default)]
@@ -63,8 +86,8 @@ struct Inner {
     /// Why logind last refused the inhibitor; cleared once it is taken or
     /// no longer wanted.
     error: Option<String>,
-    /// Bumped on every switch, so a timer from an earlier one does nothing.
-    generation: u64,
+    /// A task is trying to take a refused inhibitor again.
+    retrying: bool,
 }
 
 impl Inner {
@@ -78,9 +101,14 @@ impl Inner {
             "error": self.error,
         })
     }
+
+    /// The inhibitor should be held, and is not.
+    fn missing(&self) -> bool {
+        self.on && !self.locked && self.held.is_none()
+    }
 }
 
-fn now_ms() -> i64 {
+fn wall_clock() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
@@ -88,18 +116,45 @@ fn now_ms() -> i64 {
 
 impl Awake {
     pub fn new(hub: Arc<StateHub>, inhibitor: Box<dyn Inhibitor>) -> Arc<Self> {
-        let awake = Arc::new(Self {
-            hub,
-            inhibitor,
-            inner: Mutex::new(Inner::default()),
-        });
-        awake.hub.set(PART, Inner::default().to_json());
-        awake
+        Self::with_clock(hub, inhibitor, Arc::new(wall_clock))
     }
 
-    /// The part's current value.
-    pub async fn get(&self) -> Value {
-        self.inner.lock().await.to_json()
+    pub fn with_clock(
+        hub: Arc<StateHub>,
+        inhibitor: Box<dyn Inhibitor>,
+        clock: Clock,
+    ) -> Arc<Self> {
+        let initial = Inner::default().to_json();
+        hub.set(PART, initial.clone());
+        Arc::new(Self {
+            hub,
+            inhibitor,
+            clock,
+            inner: Mutex::new(Inner::default()),
+            shown: std::sync::Mutex::new(initial),
+            generation: AtomicU64::new(0),
+        })
+    }
+
+    /// The part's current value. Never waits, even while a logind call is
+    /// in flight.
+    pub fn get(&self) -> Value {
+        self.shown.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// A sink for the session's lock state (`logind::watch`) that applies
+    /// the changes one at a time, in the order they came.
+    pub fn lock_sink(self: &Arc<Self>) -> LockSink {
+        let (tx, mut rx) = mpsc::unbounded_channel::<bool>();
+        let this = self.clone();
+        tokio::spawn(async move {
+            while let Some(locked) = rx.recv().await {
+                this.set_locked(locked).await;
+            }
+        });
+        Box::new(move |locked| {
+            let _ = tx.send(locked);
+        })
     }
 
     /// Turns keep awake on, for `minutes` or until turned off, or off.
@@ -119,9 +174,9 @@ impl Awake {
             }
         }
         let mut inner = self.inner.lock().await;
-        inner.generation += 1;
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         inner.on = on;
-        inner.until = minutes.map(|m| now_ms() + i64::from(m) * 60_000);
+        inner.until = minutes.map(|m| (self.clock)() + i64::from(m) * 60_000);
         inner.minutes = minutes;
         self.reconcile(&mut inner).await;
         if let Some(err) = inner.error.clone() {
@@ -141,32 +196,42 @@ impl Awake {
                 (true, Some(m)) => format!("on for {m} min"),
             }
         );
-        if let Some(m) = minutes {
-            let generation = inner.generation;
-            let this = self.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(u64::from(m) * 60)).await;
-                this.expire(generation).await;
-            });
+        if let Some(until) = inner.until {
+            tokio::spawn(self.clone().run_timer(generation, until));
         }
         self.publish(&inner);
         Ok(inner.to_json())
     }
 
     /// The session's lock state: while locked, the inhibitor is let go.
-    pub async fn set_locked(self: Arc<Self>, locked: bool) {
+    pub async fn set_locked(self: &Arc<Self>, locked: bool) {
         let mut inner = self.inner.lock().await;
         if inner.locked == locked {
             return;
         }
         inner.locked = locked;
         self.reconcile(&mut inner).await;
+        self.retry_if_refused(&mut inner);
         self.publish(&inner);
     }
 
-    async fn expire(&self, generation: u64) {
+    /// Ends a timed keep awake once the wall clock reaches `until`. tokio's
+    /// clock stops during a suspend, so it sleeps a minute at most at a
+    /// time and asks the wall clock again.
+    async fn run_timer(self: Arc<Self>, generation: u64, until: i64) {
+        loop {
+            if self.generation.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            let left = until - (self.clock)();
+            if left <= 0 {
+                break;
+            }
+            let step = left.min(TICK_MS) as u64;
+            tokio::time::sleep(Duration::from_millis(step)).await;
+        }
         let mut inner = self.inner.lock().await;
-        if inner.generation != generation || !inner.on {
+        if self.generation.load(Ordering::SeqCst) != generation || !inner.on {
             return;
         }
         tracing::info!("keep awake ran out");
@@ -175,6 +240,36 @@ impl Awake {
         inner.minutes = None;
         self.reconcile(&mut inner).await;
         self.publish(&inner);
+    }
+
+    /// After a refusal while it is on and unlocked, tries again in the
+    /// background (5 s, then doubling to a minute) until it holds the
+    /// inhibitor or no longer wants it.
+    fn retry_if_refused(self: &Arc<Self>, inner: &mut Inner) {
+        if !inner.missing() || inner.retrying {
+            return;
+        }
+        inner.retrying = true;
+        let this = self.clone();
+        tokio::spawn(async move {
+            let mut wait = RETRY_FIRST;
+            loop {
+                tokio::time::sleep(wait).await;
+                let mut inner = this.inner.lock().await;
+                if !inner.missing() {
+                    inner.retrying = false;
+                    return;
+                }
+                this.reconcile(&mut inner).await;
+                this.publish(&inner);
+                if inner.held.is_some() {
+                    tracing::info!("keep awake: took the idle inhibitor after a refusal");
+                    inner.retrying = false;
+                    return;
+                }
+                wait = (wait * 2).min(RETRY_MAX);
+            }
+        });
     }
 
     /// Holds the inhibitor exactly while it is on and unlocked.
@@ -201,6 +296,8 @@ impl Awake {
     }
 
     fn publish(&self, inner: &Inner) {
-        self.hub.set(PART, inner.to_json());
+        let value = inner.to_json();
+        *self.shown.lock().unwrap_or_else(|e| e.into_inner()) = value.clone();
+        self.hub.set(PART, value);
     }
 }
