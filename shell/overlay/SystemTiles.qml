@@ -1,10 +1,9 @@
-// The overlay's control block beside the clock (#196): volume and brightness
-// as wide sliders over a row of Wi-Fi (or the network), Bluetooth, keep awake
-// and spend.
-// Each row divides its width among the tiles in it, so a tile that is absent
-// (no backlight, no Bluetooth adapter) leaves the others the room. A tile
-// whose service is merely down (no PipeWire, no NetworkManager, no
-// strata-core) stays, as "--".
+// The overlay's control block beside the clock (#196): volume, the mic and
+// brightness as wide sliders over a row of Wi-Fi (or the network), Bluetooth,
+// keep awake and spend. Each row divides its width among the tiles in it, so
+// a tile that is absent (no backlight, no input device, no Bluetooth adapter)
+// leaves the others the room. A tile whose service is merely down (no
+// PipeWire, no NetworkManager, no strata-core) stays, as "--".
 //
 // The sliders take drag and wheel, the round buttons toggle, and a tile's
 // list opens below both rows, as wide as the block (ListPanel), pushing the
@@ -43,12 +42,16 @@ Column {
     // pointerReleased), or null.
     property var host: null
 
-    // The list that is open below the rows: "output", "wifi", "bluetooth",
-    // "awake", or "" for none.
+    // The list that is open below the rows: "output", "input", "wifi",
+    // "bluetooth", "awake", or "" for none.
     property string openList: ""
 
-    // Networks are looked for only while their list is open.
-    onOpenListChanged: system.wifiScanning = openList === "wifi"
+    // Networks are looked for, and the audio devices tracked, only while
+    // their list is open.
+    onOpenListChanged: {
+        system.wifiScanning = openList === "wifi";
+        system.listingAudio = openList === "output" || openList === "input";
+    }
 
     // Open a tile's list, swapping out any other, or close it if it is the
     // one open. Opening pins the shade; closing leaves it pinned.
@@ -71,6 +74,8 @@ Column {
         switch (openList) {
         case "output":
             return outputList;
+        case "input":
+            return inputList;
         case "wifi":
             return wifiList;
         case "bluetooth":
@@ -86,6 +91,9 @@ Column {
         switch (name) {
         case "output":
             system.setDefaultSink(row.key);
+            break;
+        case "input":
+            system.setDefaultSource(row.key);
             break;
         case "wifi":
             // The network in use does nothing: no accidental disconnect.
@@ -104,8 +112,10 @@ Column {
         }
     }
 
-    // The outputs, the default one checked.
-    readonly property bool hasOutputList: system.hasVolume && (system.sinks ?? []).length >= 2
+    // The outputs, the default one checked. The list is there when it has an
+    // output to switch to: one that is not the default (which may itself be
+    // left out of the list).
+    readonly property bool hasOutputList: (system.sinks ?? []).some(s => !s.isDefault)
     readonly property var outputList: {
         const sinks = system.sinks ?? [];
         return {
@@ -124,6 +134,35 @@ Column {
     // A list whose tile loses it (the outputs down to one) closes.
     onHasOutputListChanged: {
         if (!hasOutputList && openList === "output")
+            closeList();
+    }
+
+    // The mic tile is there with an input device, and stays as "--" without
+    // PipeWire, like volume; with PipeWire up and no input it is absent. An
+    // input with none of them the default still shows it, as "--", so one
+    // can be chosen.
+    readonly property bool hasMicTile: !system.pipewireReady || system.hasSource || (system.sources ?? []).length > 0
+
+    // The inputs, the default one checked; there when it has an input to
+    // switch to, as for the outputs.
+    readonly property bool hasInputList: (system.sources ?? []).some(s => !s.isDefault)
+    readonly property var inputList: {
+        const sources = system.sources ?? [];
+        return {
+            title: "Input · " + sources.length + (sources.length === 1 ? " device" : " devices"),
+            rows: sources.map(s => ({
+                        key: s.id,
+                        glyph: s.isDefault ? "check" : s.bluetooth ? "headphones" : s.webcam ? "webcam" : "mic",
+                        name: s.name,
+                        meta: [s.kind, s.isDefault ? "default" : ""].filter(x => x).join(" · "),
+                        hoverMeta: s.isDefault ? "" : "make default",
+                        current: s.isDefault
+                    }))
+        };
+    }
+
+    onHasInputListChanged: {
+        if (!hasInputList && openList === "input")
             closeList();
     }
 
@@ -409,7 +448,7 @@ Column {
             glyph: block.system.muted ? "mute" : "volume"
             iconKind: !available ? "disabled" : block.system.muted ? "off" : "neutral"
             eyebrow: "Volume"
-            detail: available ? block.system.sinkName : "no PipeWire"
+            detail: !block.system.pipewireReady ? "no PipeWire" : block.system.hasSink ? block.system.sinkName : "no output"
             level: available ? block.system.volumePercent / 100 : -1
             muted: available && block.system.muted
             host: block.host
@@ -426,8 +465,35 @@ Column {
             onChevronClicked: block.toggleList("output")
         }
 
-        // Absent with no backlight (an external monitor only): volume spans
-        // the row alone.
+        // The default input, as volume is for the output. The mic-mute key
+        // toggles the same source, so either shows the other's change.
+        SliderTile {
+            id: mic
+
+            readonly property bool available: block.system.hasMic
+
+            visible: block.hasMicTile
+            width: sliders.cellWidth
+            glyph: block.system.micMuted ? "mic-off" : "mic"
+            iconKind: !available ? "disabled" : block.system.micMuted ? "off" : "neutral"
+            eyebrow: "Mic"
+            detail: !block.system.pipewireReady ? "no PipeWire" : !block.system.hasSource ? "no default input" : block.system.micNoLevelControl ? block.system.sourceName + " · no level control" : block.system.sourceName
+            level: available ? block.system.micPercent / 100 : -1
+            muted: available && block.system.micMuted
+            host: block.host
+            chevron: block.hasInputList
+            open: block.openList === "input"
+            onMoved: level => {
+                block.system.setMicLevel(level);
+                if (block.system.micMuted)
+                    block.system.setMicMuted(false);
+            }
+            onIconClicked: block.system.setMicMuted(!block.system.micMuted)
+            onChevronClicked: block.toggleList("input")
+        }
+
+        // Absent with no backlight (an external monitor only): volume and
+        // the mic share the row.
         SliderTile {
             id: brightness
 

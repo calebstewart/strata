@@ -7,9 +7,9 @@ import ".."
 Canvas {
     id: glyph
 
-    // wifi, wifi-off, wired, bt, bt-off, volume, mute, headphones, mouse,
-    // sun, coin, chevron, check, lock, cup, moon, clock. Anything else draws
-    // nothing.
+    // wifi, wifi-off, wired, bt, bt-off, volume, mute, mic, mic-off, webcam,
+    // headphones, mouse, sun, coin, chevron, check, lock, cup, moon, clock.
+    // Anything else draws nothing.
     property string name
     property color color: Theme.text2
 
@@ -20,6 +20,8 @@ Canvas {
         const dot = "M10.7 19.6a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0 -2.6 0z";
         const rune = "M7 7l10 10-5 4.5V2.5L17 7 7 17";
         const speaker = "M4 9.5h3.5L12 5v14l-4.5-4.5H4z";
+        const capsule = "M12 2.5a3 3 0 0 1 3 3v5.5a3 3 0 0 1 -6 0v-5.5a3 3 0 0 1 3 -3z";
+        const stand = "M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v3.5";
         // A rounded 4x7 cup at x, from y 14 (the headphones).
         const earcup = x => "M" + (x + 1.5) + " 14h1a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1 -1.5 1.5h-1a1.5 1.5 0 0 1 -1.5 -1.5v-4a1.5 1.5 0 0 1 1.5 -1.5z";
         return {
@@ -30,6 +32,9 @@ Canvas {
             "bt-off": [{ d: rune, opacity: 0.5 }, { d: "M3 3l18 18" }],
             "volume": [{ d: speaker, fill: true }, { d: "M16 9a4.5 4.5 0 0 1 0 6M18.8 6.3a8.5 8.5 0 0 1 0 11.4" }],
             "mute": [{ d: speaker, fill: true }, { d: "M16.5 9.5l5 5M21.5 9.5l-5 5" }],
+            "mic": [{ d: capsule, fill: true }, { d: stand }],
+            "mic-off": [{ d: capsule, fill: true, opacity: 0.5 }, { d: stand, opacity: 0.5 }, { d: "M3 3l18 18" }],
+            "webcam": [{ d: "M5 6.5h9a2 2 0 0 1 2 2v7a2 2 0 0 1 -2 2h-9a2 2 0 0 1 -2 -2v-7a2 2 0 0 1 2 -2zM16 10.5l5-3v9l-5-3z" }],
             "sun": [{ d: "M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0z", fill: true }, { d: "M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4" }],
             "coin": [{ d: "M15.5 8.5c-.6-1.2-1.9-2-3.5-2-2 0-3.5 1.1-3.5 2.7 0 3.6 7 1.9 7 5.6 0 1.6-1.5 2.7-3.5 2.7-1.7 0-3.1-.8-3.6-2.1M12 4.5v2M12 17.5v2" }],
             "headphones": [{ d: "M4 15v-3a8 8 0 0 1 16 0v3" }, { d: earcup(3), fill: true }, { d: earcup(17), fill: true }],

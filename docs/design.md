@@ -176,7 +176,6 @@ Everything an agent, a page or a tool wrote is untrusted: replies, tool input an
 - **Chromium integration.** An MV3 extension over native messaging for per-project tab groups, sending a tab from research to a project, and "new project from research". The open risk is that Chromium's tab strip may stay visible, since there is no `userChrome.css`. A prototype comparing an extension-managed window with `--app` windows per tab comes first.
 - **Desktop MCP and CDP for agents.** Agents would read and drive a project's browser views, and research agents would work in the research space without a worktree.
 - **`zones` placing windows itself.** It is Hyprland's master layout until then.
-- **Overlay:** a microphone slider and an input picker beside volume.
 - **Intake:** `search_history` hits as rows with Resume and Open in the project tab, rather than only as the tool's output.
 
 ## Risks

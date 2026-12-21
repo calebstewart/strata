@@ -1,9 +1,9 @@
-// Network, Bluetooth, volume and brightness for the overlay's system tiles
+// Network, Bluetooth, volume, the mic and brightness for the overlay's system tiles
 // (SystemTiles), as plain values (the battery is the shared Battery
 // singleton).
 //
 // Quickshell's own services cover network (the NetworkManager backend),
-// Bluetooth (BlueZ, in BluetoothInfo) and volume (PipeWire). Brightness has
+// Bluetooth (BlueZ, in BluetoothInfo) and volume and the mic (PipeWire). Brightness has
 // no Quickshell service, so it reads the kernel's backlight in sysfs, which
 // needs no extra package and no permission:
 // /sys/class/backlight/*/brightness is world-readable. Sysfs sends no change
@@ -38,7 +38,8 @@ import QtQuick
 Scope {
     id: root
 
-    // Brightness is polled, and the sink tracked, only while the overlay is up.
+    // Brightness is polled, and the sink and source tracked, only while the
+    // overlay is up.
     property bool active: false
 
     // Network. Without NetworkManager there are no devices, and the tile
@@ -275,40 +276,80 @@ Scope {
         active: root.active
     }
 
+    // Whether PipeWire is up: without it volume and the mic read "--"; with
+    // it and no input device the mic tile is absent.
+    readonly property bool pipewireReady: Pipewire.ready
+
     // Volume of the default sink; -1 when PipeWire is not running.
     readonly property var sink: Pipewire.defaultAudioSink
-    // Tracked only while the overlay is up: an untracked node has no audio
-    // properties, so the tile reads "--" for the first moments after show.
+    // The mic: the default source, the one the mic-mute key toggles
+    // (@DEFAULT_AUDIO_SOURCE@).
+    readonly property var source: Pipewire.defaultAudioSource
+    // Set by the tiles while the output or input list is open: the listed
+    // devices are tracked too, so their rows get the properties that say
+    // how they are connected.
+    property bool listingAudio: false
+    // Tracked only while the overlay is up. An untracked node is not
+    // `ready`: its level and properties are not there, so a tile reads "--"
+    // for the first moments after show.
     PwObjectTracker {
-        objects: root.active && root.sink ? [root.sink] : []
+        objects: !root.active ? [] : [root.sink, root.source].concat(root.listingAudio ? root.sinkNodes.concat(root.sourceNodes) : []).filter(n => n)
     }
-    readonly property bool hasVolume: sink !== null && sink.audio !== null
+    // There is an output, and its level once tracked; untracked, the tile
+    // shows the output's name over "--".
+    readonly property bool hasSink: sink !== null
+    readonly property bool hasVolume: hasSink && sink.ready && sink.audio !== null
     readonly property int volumePercent: hasVolume ? Math.round(sink.audio.volume * 100) : -1
     readonly property bool muted: hasVolume && sink.audio.muted
     // The sink's name for people ("Speakers"), for the tile's detail.
     readonly property string sinkName: sink ? nodeName(sink) : ""
 
-    // Every audio output, for the volume tile's list: { id, name, kind,
-    // bluetooth, isDefault }, by name. `kind` is a guess at how it is
-    // connected ("Bluetooth", "HDMI", "USB", "built-in", or empty) from the
-    // node's name and properties. Empty without PipeWire.
-    readonly property var sinkNodes: (Pipewire.nodes?.values ?? []).filter(n => n && n.isSink && !n.isStream && n.audio)
-    readonly property var sinks: sinkNodes.map(n => {
-        const kind = sinkKind(n);
-        return {
-            id: n.id,
-            name: nodeName(n),
-            kind: kind,
-            bluetooth: kind === "Bluetooth",
-            isDefault: sink !== null && n.id === sink.id
-        };
-    }).sort((a, b) => a.name.localeCompare(b.name))
+    // There is an input device (the mic tile shows), and its level once
+    // tracked. `hasSource` needs no tracking, so the tile never pops in a
+    // moment after the overlay does.
+    readonly property bool hasSource: source !== null
+    readonly property bool hasMic: hasSource && source.ready && source.audio !== null
+    // A default input Quickshell has no audio for, tracked or not: a media
+    // class it does not map (a virtual source, "Audio/Source/Virtual"). The
+    // tile says so rather than wait for a level that never comes; the
+    // mic-mute key still works through wpctl.
+    readonly property bool micNoLevelControl: hasSource && source.audio === null
+    readonly property int micPercent: hasMic ? Math.round(source.audio.volume * 100) : -1
+    readonly property bool micMuted: hasMic && source.audio.muted
+    readonly property string sourceName: source ? nodeName(source) : ""
+
+    // Every audio output, for the volume tile's list, and every audio input,
+    // for the mic's: { id, name, kind, bluetooth, webcam, isDefault }, by
+    // name. Empty without PipeWire. Inputs are capture devices only, by the
+    // node's type, which is there untracked (its properties are not): no
+    // app streams, no duplex nodes and no monitors of outputs.
+    readonly property var audioNodes: (Pipewire.nodes?.values ?? []).filter(n => n && n.audio && !n.isStream)
+    readonly property var sinkNodes: audioNodes.filter(n => n.isSink)
+    readonly property var sourceNodes: audioNodes.filter(n => n.type === PwNodeType.AudioSource && !(n.name ?? "").endsWith(".monitor"))
+    readonly property var sinks: devices(sinkNodes, sink)
+    readonly property var sources: devices(sourceNodes, source)
+
+    function devices(nodes, current) {
+        return nodes.map(n => {
+            const kind = nodeKind(n);
+            return {
+                id: n.id,
+                name: nodeName(n),
+                kind: kind,
+                bluetooth: kind === "Bluetooth",
+                webcam: (n.properties ?? {})["device.form-factor"] === "webcam",
+                isDefault: current !== null && n.id === current.id
+            };
+        }).sort((a, b) => a.name.localeCompare(b.name));
+    }
 
     function nodeName(n) {
         return n.description || n.nickname || n.name;
     }
 
-    function sinkKind(n) {
+    // A guess at how a device is connected ("Bluetooth", "HDMI", "USB",
+    // "built-in", or empty) from the node's name and properties.
+    function nodeKind(n) {
         const props = n.properties ?? {};
         const name = (n.name ?? "").toLowerCase();
         if (props["device.api"] === "bluez5" || name.startsWith("bluez"))
@@ -339,6 +380,26 @@ Scope {
         const n = sinkNodes.find(s => s.id === id);
         if (n)
             Pipewire.preferredDefaultAudioSink = n;
+    }
+
+    // The mic tile's actions, on the default source.
+    function setMicLevel(level) {
+        if (hasMic)
+            source.audio.volume = Math.max(0, level);
+    }
+
+    function setMicMuted(muted) {
+        if (hasMic)
+            source.audio.muted = muted;
+    }
+
+    // Make the input with this node id the default. A Bluetooth headset's
+    // input switches it to its call profile while something records, which
+    // WirePlumber does by itself.
+    function setDefaultSource(id) {
+        const n = sourceNodes.find(s => s.id === id);
+        if (n)
+            Pipewire.preferredDefaultAudioSource = n;
     }
 
     // The backlight: its device name in sysfs ("intel_backlight"), empty
