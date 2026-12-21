@@ -109,11 +109,12 @@ PanelWindow {
         }
     }
 
-    // A list open when the shade closes is closed the next time it opens:
-    // once it has slid away, so the shade does not shrink as it goes.
+    // A list open when the shade closes is closed the next time it opens,
+    // and the now-playing card starts on the first player again: once it
+    // has slid away, so the shade does not change as it goes.
     onVisibleChanged: {
         if (!visible)
-            tiles.closeList();
+            tiles.reset();
     }
 
     onPinnedChanged: {
@@ -170,8 +171,8 @@ PanelWindow {
                 }
 
                 // The control block beside the clock: volume and brightness
-                // over the network, Bluetooth, keep awake and spend
-                // (SystemTiles).
+                // over the network, Bluetooth, keep awake and spend, then the
+                // now-playing card (SystemTiles).
                 SystemTiles {
                     id: tiles
 
@@ -183,6 +184,7 @@ PanelWindow {
                     }
                     system: root.host.system
                     host: root.host
+                    shown: root.open
                     spend: StrataState.parts.spend ?? null
                     projects: StrataState.projects
                     awake: StrataState.connected ? (StrataState.parts.awake ?? null) : null

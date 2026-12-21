@@ -73,6 +73,7 @@ The status line is the 3px line along the top of each monitor:
 - **Bluetooth.** Shown only when there is an adapter. The button turns the adapter on or off, and the tile lists paired devices to connect or disconnect.
 - **Keep awake.** The button holds off the [idle chain](#lock-and-idle) until you turn it off. The tile lists 30 minutes, 1, 2 and 4 hours, and counts down the one running. While off, it says what idling does next ("locks after 3 min idle").
 - **Spend · week.** What agents have spent since Monday, as an estimate. `strata agent spend` breaks it down.
+- **Now playing.** A card under the tiles while a media player (anything speaking MPRIS) is playing or paused: album art, the title and artist, and previous, play/pause and next. A paused player stays until you click its ×, and comes back when it plays again. With several players, dots show how many, and a dot or a sideways scroll switches between them. Click the art or title to bring the player forward.
 - **Agents.** One chip per agent. Clicking a chip opens its project, and for a hosted agent, its session.
 - **Notifications.** A summary: how many there are, from which apps, and the newest. Click it to open the notification centre, or click an app's icon to open the centre at that app.
 
