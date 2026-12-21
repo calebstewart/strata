@@ -295,7 +295,10 @@ Scope {
     PwObjectTracker {
         objects: !root.active ? [] : [root.sink, root.source].concat(root.listingAudio ? root.sinkNodes.concat(root.sourceNodes) : []).filter(n => n)
     }
-    readonly property bool hasVolume: sink !== null && sink.ready && sink.audio !== null
+    // There is an output, and its level once tracked; untracked, the tile
+    // shows the output's name over "--".
+    readonly property bool hasSink: sink !== null
+    readonly property bool hasVolume: hasSink && sink.ready && sink.audio !== null
     readonly property int volumePercent: hasVolume ? Math.round(sink.audio.volume * 100) : -1
     readonly property bool muted: hasVolume && sink.audio.muted
     // The sink's name for people ("Speakers"), for the tile's detail.

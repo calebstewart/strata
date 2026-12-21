@@ -28,6 +28,7 @@ Rectangle {
         property bool wiredConnected: false
         property string wiredInterface: ""
         property int wiredSpeed: 0
+        property bool hasSink: true
         property bool hasVolume: true
         property int volumePercent: 62
         property bool muted: false
@@ -267,6 +268,7 @@ Rectangle {
             sys.wiredConnected = false;
             sys.wiredInterface = "";
             sys.wiredSpeed = 0;
+            sys.hasSink = true;
             sys.hasVolume = true;
             sys.muted = false;
             sys.hasBacklight = true;
@@ -278,6 +280,7 @@ Rectangle {
             sys.hasMic = true;
             sys.micPercent = 70;
             sys.micMuted = false;
+            sys.sourceName = "Digital Microphone";
             sys.sources = twoSources;
             sys.calls = [];
             bt.present = false;
@@ -297,6 +300,17 @@ Rectangle {
         // Where on the volume tile the pointer sets `level`, at mid-height.
         function volumeX(v, level) {
             return v.trackStart + level * v.trackLength;
+        }
+
+        // PipeWire is not running: no nodes, no default, no level.
+        function noPipewire() {
+            sys.pipewireReady = false;
+            sys.hasSink = false;
+            sys.hasVolume = false;
+            sys.sinks = [];
+            sys.hasSource = false;
+            sys.hasMic = false;
+            sys.sources = [];
         }
 
         function chevronOf(v) {
@@ -442,7 +456,7 @@ Rectangle {
         }
 
         function test_no_pipewire_is_disabled_and_stays() {
-            sys.hasVolume = false;
+            noPipewire();
             const v = sliders()[0];
             verify(v.visible);
             compare(texts(v, []), ["Volume", " · no PipeWire", "--"]);
@@ -594,7 +608,7 @@ Rectangle {
         }
 
         function test_no_pipewire_takes_no_input() {
-            sys.hasVolume = false;
+            noPipewire();
             const v = sliders()[0];
             mouseClick(v, v.width / 2, v.height / 2);
             mouseWheel(v, v.width / 2, v.height / 2, 0, 120);
@@ -602,6 +616,24 @@ Rectangle {
             compare(sys.calls, []);
             compare(host.calls, []);
             verify(!chevronOf(v).visible);
+        }
+
+        function test_an_untracked_output_reads_dashes_with_its_name() {
+            // The first moments after show, before PipeWire's tracker binds.
+            sys.hasVolume = false;
+            const v = sliders()[0];
+            compare(texts(v, []), ["Volume", " · Speakers", "--"]);
+            compare(v.fillWidth, 0);
+            verify(chevronOf(v).visible);
+        }
+
+        function test_a_default_left_out_of_the_list_still_offers_the_rest() {
+            // The default is a node the list leaves out (a duplex or virtual
+            // device): the one listed device is still there to switch to.
+            sys.sinks = [{ id: 41, name: "Speakers", kind: "built-in", bluetooth: false, isDefault: false }];
+            sys.sources = [{ id: 44, name: "Digital Microphone", kind: "built-in", bluetooth: false, webcam: false, isDefault: false }];
+            verify(chevronOf(sliders()[0]).visible);
+            verify(chevronOf(micTile()).visible);
         }
 
         function test_the_output_chevron_needs_two_outputs() {
@@ -751,6 +783,8 @@ Rectangle {
             verify(m.visible);
             compare(texts(m, []), ["Mic", " · no default input", "--"]);
             verify(chevronOf(m).visible);
+            // The new detail lays out before the click.
+            waitForRendering(m);
             mouseClick(chevronOf(m));
             compare(block.openList, "input");
             const list = openedList();
@@ -758,7 +792,6 @@ Rectangle {
             compare(list.rows[0].glyph, "mic");
             mouseClick(find(list, Text, []).find(t => t.text === "Scarlett 2i2").parent);
             compare(sys.calls, [["defaultSource", 70]]);
-            sys.sourceName = "Digital Microphone";
         }
 
         function test_audio_devices_are_tracked_only_while_their_list_is_open() {

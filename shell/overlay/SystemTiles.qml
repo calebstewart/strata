@@ -90,8 +90,10 @@ Column {
         }
     }
 
-    // The outputs, the default one checked.
-    readonly property bool hasOutputList: system.hasVolume && (system.sinks ?? []).length >= 2
+    // The outputs, the default one checked. The list is there when it has an
+    // output to switch to: one that is not the default (which may itself be
+    // left out of the list).
+    readonly property bool hasOutputList: (system.sinks ?? []).some(s => !s.isDefault)
     readonly property var outputList: {
         const sinks = system.sinks ?? [];
         return {
@@ -119,9 +121,9 @@ Column {
     // can be chosen.
     readonly property bool hasMicTile: !system.pipewireReady || system.hasSource || (system.sources ?? []).length > 0
 
-    // The inputs, the default one checked: two or more to choose between,
-    // or any when there is no default.
-    readonly property bool hasInputList: (system.sources ?? []).length >= (system.hasSource ? 2 : 1)
+    // The inputs, the default one checked; there when it has an input to
+    // switch to, as for the outputs.
+    readonly property bool hasInputList: (system.sources ?? []).some(s => !s.isDefault)
     readonly property var inputList: {
         const sources = system.sources ?? [];
         return {
@@ -320,7 +322,7 @@ Column {
             glyph: block.system.muted ? "mute" : "volume"
             iconKind: !available ? "disabled" : block.system.muted ? "off" : "neutral"
             eyebrow: "Volume"
-            detail: available ? block.system.sinkName : "no PipeWire"
+            detail: !block.system.pipewireReady ? "no PipeWire" : block.system.hasSink ? block.system.sinkName : "no output"
             level: available ? block.system.volumePercent / 100 : -1
             muted: available && block.system.muted
             host: block.host
