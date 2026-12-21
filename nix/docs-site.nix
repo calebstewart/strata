@@ -3,10 +3,10 @@
 #   nix build .#docs-site      # the site, in result/
 #
 # Nothing generated is committed: site/stage.py writes Zola's content/ from
-# docs/*.md into the build directory, the theme CSS comes from nix/theme.nix
-# (mkThemeCss), the fonts from nixpkgs, made into woff2, and PNGs of the
-# logo (assets/strata.svg, for the Apple touch icon) and of the social
-# card (assets/strata-social.svg, the link preview). The GitHub
+# docs/*.md and site/features/*.md into the build directory, the theme CSS
+# comes from nix/theme.nix (mkThemeCss), the fonts from nixpkgs, made into
+# woff2, and PNGs of the logo (assets/strata.svg, for the Apple touch icon)
+# and of the social card (assets/strata-social.svg, the link preview). The GitHub
 # Pages workflow uploads $out as it is. Every URL is under base_url's
 # /strata, and the build fails if any page links root-absolute.
 #

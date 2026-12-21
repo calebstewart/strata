@@ -1,0 +1,1 @@
+strata is a handful of parts that work together. Each one below has a short page of its own: what it does, how it looks and where the details are. The [documentation](../../docs/usage.md) covers every key and option.

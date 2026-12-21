@@ -1,0 +1,15 @@
+{#- The Documentation sidebar: an overview link, then the groups in
+    config.extra.groups with their pages by weight. `current` is the
+    path of the page shown. -#}
+{%- set docs = get_section(path="documentation/_index.md") %}
+<nav class="side" aria-label="Documentation">
+  <a href="{{ docs.permalink }}"{% if current == docs.path %} class="on" aria-current="page"{% endif %}>Overview</a>
+  {%- for group in config.extra.groups %}
+  <h5>{{ group }}</h5>
+  {%- for p in docs.pages %}{% if p.extra.group == group %}
+  <a href="{{ p.permalink }}"{% if p.path == current %} class="on" aria-current="page"{% endif %}>{{ p.title }}</a>
+  {%- endif %}{% endfor %}
+  {%- endfor %}
+  <h5>Features</h5>
+  <a href="{{ get_url(path='@/features/_index.md') }}">Every feature, shown</a>
+</nav>
