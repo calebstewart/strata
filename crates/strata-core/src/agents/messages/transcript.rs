@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::super::claude_code::summarize_tool;
+use super::super::claude_code::describe_tool;
 use super::super::design::split_block;
 use super::super::spend::transcript::parse_timestamp;
 use super::code::{self, Call, Calls};
@@ -575,7 +575,7 @@ pub fn tool_call(id: Option<&str>, tool: &str, input: &Value) -> Body {
     Body::ToolCall {
         tool_use_id: clean_id(id),
         tool: cut_text(tool, 256).0,
-        summary: cut_input(&summarize_tool(tool, input), 1024).0,
+        summary: cut_input(&describe_tool(tool, input), 1024).0,
         input: shown,
         truncated,
         code,
