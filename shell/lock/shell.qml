@@ -80,7 +80,7 @@ ShellRoot {
         if (locked) {
             if (unlockSequence.unlocking)
                 return "unlocking";
-            return secure && !fromDesktop ? "locked" : "locking";
+            return secure && !fromDesktop && !covering.running ? "locked" : "locking";
         }
         if (lockPending)
             return "locking";
@@ -105,6 +105,7 @@ ShellRoot {
             if (!desktop && fromDesktop) {
                 freshLock.stop();
                 fromDesktop = false;
+                covering.restart();
             }
             return;
         }
@@ -193,6 +194,15 @@ ShellRoot {
             if (on && root.lockPending)
                 root.lockNow(true);
         }
+    }
+
+    // A fade-in cut short (see engage()) has made every veil opaque, but
+    // only as a property: "locked" waits a few frames for that to reach
+    // the screen, so a suspend does not freeze on the frame before it.
+    Timer {
+        id: covering
+
+        interval: 100
     }
 
     // How long a desktop lock waits for xray before locking opaque.

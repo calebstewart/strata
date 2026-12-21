@@ -149,7 +149,8 @@ WlSessionLockSurface {
         // The fade-in from the desktop was cut short (a suspend is coming):
         // cover the desktop at once, and let the content finish quickly.
         function cover(): void {
-            if (backdrop >= 1)
+            // During the unlock's fade-out the veil is the fade-out's.
+            if (backdrop >= 1 || surface.leaving)
                 return;
             fadeIn.stop();
             backdrop = 1;
