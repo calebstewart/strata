@@ -729,6 +729,74 @@ async fn a_design_window_is_moved_to_its_agents_project_once() {
 }
 
 #[tokio::test]
+async fn an_agent_window_is_moved_to_its_project_once() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let project = service.open_path(&f.repo_path()).await.unwrap().project;
+    f.spawner.take();
+    service.refresh_logged().await;
+    let title = format!("Agents · {}", project.workspace);
+    let window = |address: &str, title: &str, workspace: &str| {
+        f.hypr.state.lock().unwrap().clients.push(json!({
+            "address": address, "mapped": true, "class": "org.quickshell", "pid": 77,
+            "title": title, "initialTitle": title, "at": [0, 0],
+            "workspace": {"address": workspace, "id": -98, "name": workspace},
+        }));
+    };
+
+    // The bind pressed while comms is shown over the project: the window
+    // maps in comms, with focus. It goes to the project's workspace and
+    // keeps focus there, which hides comms.
+    let dispatches = f.hypr.dispatches().len();
+    window("0xa1", &title, "special:comms");
+    f.hypr.state.lock().unwrap().active_window = Some("0xa1".into());
+    // Another project's title, or none, stays where it maps.
+    window("0xa2", "Agents · elsewhere", "special:comms");
+    service.refresh_logged().await;
+    assert_eq!(
+        f.hypr.workspace_of("0xa1").as_deref(),
+        Some(project.workspace.as_str())
+    );
+    assert_eq!(
+        f.hypr.workspace_of("0xa2").as_deref(),
+        Some("special:comms")
+    );
+    let sent = &f.hypr.dispatches()[dispatches..];
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent[0].contains("follow = false"), "{sent:?}");
+    assert_eq!(sent[1], r#"hl.dsp.focus({ window = "address:0xa1" })"#);
+
+    // Moved by the user afterwards, it stays where they put it.
+    f.hypr.state.lock().unwrap().clients[0]["workspace"] =
+        json!({"address": "1", "id": 1, "name": "1"});
+    service.refresh_logged().await;
+    assert_eq!(f.hypr.workspace_of("0xa1").as_deref(), Some("1"));
+
+    // One that maps without focus is moved, and focus stays where it is.
+    let dispatches = f.hypr.dispatches().len();
+    window("0xa3", &title, "special:research");
+    service.refresh_logged().await;
+    assert_eq!(
+        f.hypr.workspace_of("0xa3").as_deref(),
+        Some(project.workspace.as_str())
+    );
+    assert_eq!(f.hypr.dispatches().len(), dispatches + 1);
+
+    // A project that is closed gets it with its other hidden windows,
+    // without focus.
+    service.close(Some(&project.id.to_string())).await.unwrap();
+    let dispatches = f.hypr.dispatches().len();
+    window("0xa4", &title, "1");
+    f.hypr.state.lock().unwrap().active_window = Some("0xa4".into());
+    service.refresh_logged().await;
+    assert_eq!(
+        f.hypr.workspace_of("0xa4"),
+        Some(format!("special:strata-hidden-{}", project.workspace))
+    );
+    assert_eq!(f.hypr.dispatches().len(), dispatches + 1);
+}
+
+#[tokio::test]
 async fn a_project_has_a_default_mode_but_never_bypass() {
     let f = Fixture::new().await;
     let service = f.service();

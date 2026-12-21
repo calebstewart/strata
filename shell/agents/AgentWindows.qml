@@ -48,7 +48,9 @@ Singleton {
     }
 
     // The window's title. Unique per project (workspaces are), so the
-    // window can be found in Hyprland's list and its focus told apart.
+    // window can be found in Hyprland's list and its focus told apart, and
+    // strata-core can move it to its project's workspace as it maps
+    // (AGENT_WINDOW_TITLE_PREFIX in project/mod.rs).
     function title(id) {
         const p = project(id);
         return "Agents · " + (p ? p.workspace : id);
@@ -111,8 +113,10 @@ Singleton {
             if (isOpen(id))
                 focus(id);
             else
-                // Mapped now, on the focused workspace: the project's. A new
-                // window takes focus from Hyprland on its own.
+                // Mapped now, on the focused workspace: the project's, or a
+                // special workspace (comms, research) shown over it, from
+                // which strata-core moves it to the project's, keeping its
+                // focus. A new window takes focus from Hyprland on its own.
                 projects = projects.concat([id]);
         });
     }
