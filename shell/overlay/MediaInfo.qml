@@ -75,8 +75,12 @@ Scope {
             p.raise();
     }
 
-    // Off the card until it plays again.
+    // Off the card until it plays again. Not while it plays: the × is only
+    // on a paused player, but it may have resumed as the click landed, and
+    // would then vanish at its next pause.
     function dismiss(name) {
+        if (player(name)?.isPlaying)
+            return;
         dismissed = Object.assign({}, dismissed, {
             [name]: true
         });

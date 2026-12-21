@@ -41,7 +41,7 @@ Item {
     // The overlay (Overlay.qml: interact, close, pointerPressed,
     // pointerReleased), or null.
     property var host: null
-    // The shade is open: the card animates and holds the player shown.
+    // The shade is on screen: the card animates and holds the player shown.
     property bool animate: false
     // The block's Column spacing: the gap above the card.
     property real gap: Theme.spaceS
@@ -376,7 +376,9 @@ Item {
             // The art, rounded, over a placeholder for none. Two images take
             // turns: a new track's art loads into the hidden one and fades
             // in once ready, so the old art stays meanwhile and the
-            // placeholder shows only for no art or a failed load. It loads
+            // placeholder shows only for no art or a failed load. That is
+            // for a new track of the same player: another player's art
+            // starts from the placeholder, never beside its title. It loads
             // again for each track, not only a new URL: some players write
             // every track's cover to the same file, so local files are not
             // cached either.
@@ -391,12 +393,14 @@ Item {
                 property int front: 0
 
                 function load() {
-                    if (!Selection.loadableArt(url)) {
+                    const owner = card.shown?.name ?? "";
+                    if (!Selection.loadableArt(url) || (front === 0 ? imageA : imageB).owner !== owner)
                         showArt = false;
+                    if (!Selection.loadableArt(url))
                         return;
-                    }
                     const back = front === 0 ? imageB : imageA;
                     // Through "", so the same URL loads afresh.
+                    back.owner = owner;
                     back.wanted = url;
                     back.source = "";
                     back.source = url;
@@ -461,8 +465,10 @@ Item {
                     Image {
                         id: imageA
 
-                        // The URL asked for, as the player sent it.
+                        // The URL asked for, as the player sent it, and the
+                        // player it is for.
                         property string wanted
+                        property string owner
 
                         anchors.fill: parent
                         asynchronous: true
@@ -482,8 +488,10 @@ Item {
                     Image {
                         id: imageB
 
-                        // The URL asked for, as the player sent it.
+                        // The URL asked for, as the player sent it, and the
+                        // player it is for.
                         property string wanted
+                        property string owner
 
                         anchors.fill: parent
                         asynchronous: true

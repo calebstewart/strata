@@ -184,7 +184,9 @@ PanelWindow {
                     }
                     system: root.host.system
                     host: root.host
-                    shown: root.open
+                    // On screen, not only open: the card still animates
+                    // while the shade slides away.
+                    shown: root.visible
                     spend: StrataState.parts.spend ?? null
                     projects: StrataState.projects
                     awake: StrataState.connected ? (StrataState.parts.awake ?? null) : null

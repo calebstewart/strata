@@ -42,8 +42,8 @@ Column {
     // The overlay (Overlay.qml: pin, close, interact, pointerPressed,
     // pointerReleased), or null.
     property var host: null
-    // The shade is open: the now-playing card animates and holds the player
-    // it shows.
+    // The shade is on screen (open, or sliding away): the now-playing card
+    // animates and holds the player it shows.
     property bool shown: false
 
     // The list that is open below the rows: "output", "input", "wifi",

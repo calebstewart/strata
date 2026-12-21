@@ -1937,6 +1937,23 @@ Rectangle {
             verify(art.showArt);
         }
 
+        function test_another_players_art_starts_from_the_placeholder() {
+            const path = Qt.resolvedUrl("spotify.png").toString().replace("file://", "");
+            grabImage(canvasHost).save(path);
+            mediaStub.players = [mediaPlayer({ artUrl: "file://" + path }), Object.assign({}, firefox, { artUrl: "https://example.invalid/cover.png" })];
+            const art = part("art");
+            tryCompare(art, "showArt", true);
+            // At once, not when Firefox's art fails or arrives.
+            card().switchTo(1);
+            compare(part("title").text, "Lo-fi beats");
+            verify(!art.showArt);
+            // A new track of the same player keeps its art meanwhile.
+            card().switchTo(0);
+            tryCompare(art, "showArt", true);
+            mediaStub.players = [mediaPlayer({ title: "Wait", artUrl: "file://" + path + "?next" }), firefox];
+            verify(art.showArt);
+        }
+
         function test_switch_by_dot() {
             block.shown = true;
             showPlayers([mediaPlayer({}), firefox]);
