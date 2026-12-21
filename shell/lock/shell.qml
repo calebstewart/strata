@@ -99,8 +99,15 @@ ShellRoot {
         // called off, and Auth is password-only for the rest of the lock.
         if (unlockSequence.unlocking)
             unlockSequence.cancel();
-        if (sessionLock.locked)
+        if (sessionLock.locked) {
+            // A plain lock() during a fade-in from the desktop (strata-lockd,
+            // for a suspend): cover every screen now.
+            if (!desktop && fromDesktop) {
+                freshLock.stop();
+                fromDesktop = false;
+            }
             return;
+        }
         if (desktop && LockConfig.desktopFade && !LockConfig.safeMode && hyprXray.available) {
             if (hyprXray.on) {
                 lockNow(true);

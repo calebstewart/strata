@@ -44,7 +44,8 @@ WlSessionLockSurface {
     // nothing takes input. Going false means the unlock was called off.
     property bool leaving: false
     // From shell.qml: this surface belongs to a fresh lock taken from the
-    // desktop, so the veil starts transparent. Read once, at creation.
+    // desktop, so the veil starts transparent. Read at creation; going false
+    // before the fade-in is done covers the desktop at once.
     property bool fromDesktop: false
     // From shell.qml: Hyprland is drawing the desktop under the lock
     // (Xray.qml). Without it a see-through veil would show black, so the
@@ -68,7 +69,7 @@ WlSessionLockSurface {
         color: Theme.background
         opacity: {
             if (surface.leaving)
-                return exitWatchdog.expired || !surface.xray ? 1 : content.backdrop;
+                return exitWatchdog.expired || !content.toDesktop ? 1 : content.backdrop;
             return watchdog.settled ? 1 : content.backdrop;
         }
 
@@ -121,10 +122,15 @@ WlSessionLockSurface {
         // The veil's opacity while it is animated (see `veil`): 0 shows the
         // desktop, 1 covers it.
         property real backdrop: 1
+        // Decided once, as the fade-out starts: Hyprland is drawing the
+        // desktop, so the veil fades to it. Not followed live, so xray going
+        // off as the unlock completes cannot flash the veil back.
+        property bool toDesktop: false
 
         function leave(): void {
             if (LockConfig.safeMode)
                 return;
+            toDesktop = surface.seeThrough && surface.xray;
             fadeIn.stop();
             fadeBack.stop();
             fadeOut.start();
@@ -134,8 +140,20 @@ WlSessionLockSurface {
         // bring the content back.
         function stay(): void {
             fadeOut.stop();
+            toDesktop = false;
             backdrop = 1;
             if (!LockConfig.safeMode)
+                fadeBack.start();
+        }
+
+        // The fade-in from the desktop was cut short (a suspend is coming):
+        // cover the desktop at once, and let the content finish quickly.
+        function cover(): void {
+            if (backdrop >= 1)
+                return;
+            fadeIn.stop();
+            backdrop = 1;
+            if (!surface.leaving && !LockConfig.safeMode)
                 fadeBack.start();
         }
 
@@ -238,6 +256,11 @@ WlSessionLockSurface {
                     content.leave();
                 else
                     content.stay();
+            }
+
+            function onFromDesktopChanged(): void {
+                if (!surface.fromDesktop)
+                    content.cover();
             }
         }
 

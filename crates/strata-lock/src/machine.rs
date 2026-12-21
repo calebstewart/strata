@@ -156,7 +156,16 @@ impl Machine {
             Event::UnlockRequested => Vec::new(),
             Event::PrepareForSleep => {
                 self.sleeping = true;
-                let mut actions = self.request_lock(false);
+                // A lock still coming up may be one fading in from the
+                // desktop (or waiting to): ask again, plainly, which makes
+                // the lock screen cover every screen at once. Harmless for
+                // any other lock in progress.
+                let mut actions = if self.ui == Some(UiStatus::Locking) {
+                    self.want_locked = true;
+                    vec![Action::RequestLock]
+                } else {
+                    self.request_lock(false)
+                };
                 actions.extend(self.release_if_secure());
                 actions
             }
@@ -589,6 +598,20 @@ mod tests {
         assert_eq!(machine.handle(LockRequested), vec![RequestLock]);
         let mut machine = started(true);
         assert_eq!(machine.handle(Ui(Idle)), vec![RequestLock]);
+    }
+
+    #[test]
+    fn suspend_during_a_lock_coming_up_asks_for_an_opaque_one() {
+        let mut machine = started(false);
+        machine.handle(Ui(Idle));
+        assert_eq!(machine.handle(LockRequested), vec![RequestLockFromDesktop]);
+        assert_eq!(machine.handle(Ui(Locking)), vec![]);
+        // Not secure yet: the inhibitor is kept, and the lock asked opaque.
+        assert_eq!(machine.handle(PrepareForSleep), vec![RequestLock]);
+        assert_eq!(
+            machine.handle(Ui(Locked)),
+            vec![SetLockedHint(true), ReleaseInhibitor]
+        );
     }
 
     #[test]
