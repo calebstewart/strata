@@ -3,7 +3,9 @@
 // checked is when that fires: never before the delay, exactly once per
 // begin(), never after cancel(), at once in safe mode (delay 0), and with
 // `unlocking` still true while it runs, so Auth never comes back on between
-// the authenticated attempt and the unlock.
+// the authenticated attempt and the unlock. The gate (Hyprland drawing the
+// desktop under the lock, for the desktop fade) holds the fade's start, and
+// a gate that never opens is given up on.
 import QtQuick
 import QtTest
 import "../lock"
@@ -30,6 +32,8 @@ Item {
         function init() {
             sequence.cancel();
             sequence.delay = 150;
+            sequence.gate = true;
+            sequence.gateTimeout = 300;
             top.finishes = 0;
             top.unlockingDuringFinish = [];
         }
@@ -38,6 +42,7 @@ Item {
             const started = Date.now();
             sequence.begin();
             compare(sequence.unlocking, true);
+            compare(sequence.fading, true);
             compare(top.finishes, 0);
             wait(80);
             compare(top.finishes, 0, "finished before the delay");
@@ -68,6 +73,38 @@ Item {
             // A later authentication starts a whole new wait.
             sequence.begin();
             tryCompare(top, "finishes", 1, 1000);
+        }
+
+        function test_gateHoldsTheFade() {
+            sequence.gate = false;
+            sequence.begin();
+            compare(sequence.unlocking, true);
+            compare(sequence.fading, false);
+            wait(100);
+            compare(sequence.fading, false);
+            const opened = Date.now();
+            sequence.gate = true;
+            compare(sequence.fading, true);
+            tryCompare(top, "finishes", 1, 1000);
+            verify(Date.now() - opened >= 150, "the fade got only " + (Date.now() - opened) + " ms");
+        }
+
+        function test_gateThatNeverOpensIsGivenUp() {
+            sequence.gate = false;
+            sequence.gateTimeout = 100;
+            sequence.begin();
+            tryCompare(sequence, "fading", true, 1000);
+            tryCompare(top, "finishes", 1, 1000);
+        }
+
+        function test_cancelWhileGated() {
+            sequence.gate = false;
+            sequence.begin();
+            sequence.cancel();
+            sequence.gate = true;
+            compare(sequence.fading, false);
+            wait(500);
+            compare(top.finishes, 0);
         }
 
         function test_safeModeFinishesAtOnce() {

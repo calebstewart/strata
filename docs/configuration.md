@@ -79,7 +79,7 @@ The bind names are in [usage.md](usage.md#keys).
 | `lock.fingerprint.enable` | `false` | fprintd through PAM; the host must run fprintd |
 | `lock.gnomeKeyring.enable` | `false` | Unlock the login keyring with the typed password |
 | `lock.systemStatus.enable` | `true` | Battery and network in the lock screen's footer |
-| `lock.desktopFade.enable` | `false` | Fade the lock screen in from the live desktop and back out; sets Hyprland's `misc:session_lock_xray` |
+| `lock.desktopFade.enable` | `false` | Fade the lock screen in from the live desktop and back out. Turns Hyprland's `misc:session_lock_xray` on only while a fade runs |
 | `lock.command` | (read-only) | Locks now. Pass it as Hyprland's `--locked-cmd` to start locked |
 | `idle.enable` | `true` | The hypridle chain. Turn it off to configure `services.hypridle` yourself |
 | `idle.lockAfter` | `180` | Seconds before locking, or `null` |

@@ -14,14 +14,24 @@ import QtQuick
 QtObject {
     id: root
 
-    // How long to wait, in ms. 0 or less unlocks inside begin() (safe mode).
+    // How long the fade gets, in ms. 0 or less unlocks inside begin()
+    // (safe mode).
     property int delay: 0
 
+    // Whether the fade may start. shell.qml holds it false until Hyprland
+    // draws the desktop under the lock (Xray.qml), for the desktop fade.
+    property bool gate: true
+    // How long to wait for `gate` before fading anyway. The surfaces then
+    // keep the veil opaque, and the desktop comes back in one frame.
+    property int gateTimeout: 300
+
     // From begin() until the unlock has happened (or cancel()). While it is
-    // true, shell.qml keeps Auth inactive (no input, no PAM) and the surfaces
-    // fade out. Cleared only after `finished` has run, so Auth never comes
-    // back on between the two.
+    // true, shell.qml holds Auth (no input, no PAM) and reports
+    // "unlocking". Cleared only after `finished` has run, so Auth is never
+    // released between the two.
     property bool unlocking: false
+    // The fade, and its clock, have started: what the surfaces follow.
+    property bool fading: false
 
     signal finished
 
@@ -31,24 +41,48 @@ QtObject {
         if (unlocking)
             return;
         unlocking = true;
-        if (delay > 0)
-            timer.restart();
-        else
+        if (delay <= 0)
             finish();
+        else if (gate)
+            fade();
+        else
+            gateTimer.restart();
     }
 
     // Abandons the wait without unlocking: a lock request arrived during it.
     function cancel(): void {
+        gateTimer.stop();
         timer.stop();
+        fading = false;
         unlocking = false;
     }
 
+    function fade(): void {
+        gateTimer.stop();
+        if (!unlocking || fading)
+            return;
+        fading = true;
+        timer.restart();
+    }
+
     function finish(): void {
+        gateTimer.stop();
         timer.stop();
         if (!unlocking)
             return;
         finished();
+        fading = false;
         unlocking = false;
+    }
+
+    onGateChanged: {
+        if (gate && unlocking)
+            fade();
+    }
+
+    property Timer gateTimer: Timer {
+        interval: Math.max(1, root.gateTimeout)
+        onTriggered: root.fade()
     }
 
     property Timer timer: Timer {

@@ -22,8 +22,9 @@
 // nothing animates. Otherwise nothing moves but the cursor: the hint line's
 // space is always reserved, whatever it says.
 //
-// With LockConfig.desktopFade the surface is transparent and Hyprland draws
-// the desktop under it (session_lock_xray). An opaque `veil` then stands in
+// With LockConfig.desktopFade the surface is transparent, and during a fade
+// Hyprland draws the desktop under it (session_lock_xray, turned on just for
+// the fade by Xray.qml). An opaque `veil` then stands in
 // for the surface colour, and fades from and to the desktop. It is opaque
 // unless an animation is actively taking it down, and a watchdog makes it
 // opaque if the fade-in has not finished in time: a bug here must not leave
@@ -45,6 +46,10 @@ WlSessionLockSurface {
     // From shell.qml: this surface belongs to a fresh lock taken from the
     // desktop, so the veil starts transparent. Read once, at creation.
     property bool fromDesktop: false
+    // From shell.qml: Hyprland is drawing the desktop under the lock
+    // (Xray.qml). Without it a see-through veil would show black, so the
+    // fade-out keeps the veil opaque.
+    property bool xray: false
 
     readonly property bool seeThrough: LockConfig.desktopFade && !LockConfig.safeMode
 
@@ -63,7 +68,7 @@ WlSessionLockSurface {
         color: Theme.background
         opacity: {
             if (surface.leaving)
-                return exitWatchdog.expired ? 1 : content.backdrop;
+                return exitWatchdog.expired || !surface.xray ? 1 : content.backdrop;
             return watchdog.settled ? 1 : content.backdrop;
         }
 

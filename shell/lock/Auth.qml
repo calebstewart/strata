@@ -28,9 +28,12 @@ Scope {
     property bool active: false
 
     // An authenticated unlock is under way (shell.qml's UnlockSequence):
-    // keys are ignored and no conversation starts. Unlike `active`, going
-    // true and back keeps passwordRequired, since the lock never ended.
+    // keys are ignored and no conversation starts. Going false while still
+    // active means the unlock was called off (a lock request, a suspend):
+    // the rest of this lock is password-only, whatever strata-lockd says
+    // about the keyring, until the next lock.
     property bool held: false
+    property bool passwordOnly: false
 
     signal authenticated
 
@@ -54,14 +57,14 @@ Scope {
     property bool passwordRequiredKnown: false
 
     function setPasswordRequired(required: bool): void {
-        passwordRequired = required;
+        passwordRequired = required || passwordOnly;
         if (active)
             passwordRequiredKnown = true;
     }
 
     // Fingerprint is configured but turned away because the keyring is
     // known to be locked: what the lock screen tells the user.
-    readonly property bool fingerprintBlocked: LockConfig.fingerprint && passwordRequired && passwordRequiredKnown
+    readonly property bool fingerprintBlocked: LockConfig.fingerprint && passwordRequired && passwordRequiredKnown && !passwordOnly
     readonly property bool fingerprintAllowed: LockConfig.fingerprint && !passwordRequired
     readonly property bool fingerprintAvailable: fingerprintAllowed && fingerprint.active
 
@@ -153,10 +156,10 @@ Scope {
             buffer = "";
             pending = "";
         } else if (active) {
-            // The unlock was called off: back to waiting for an attempt.
-            fingerprintRetry.errors = 0;
-            if (fingerprintAllowed && !fingerprint.active)
-                fingerprint.start();
+            // The unlock was called off: back to waiting for an attempt,
+            // with the password only.
+            passwordOnly = true;
+            passwordRequired = true;
         }
     }
 
@@ -164,6 +167,7 @@ Scope {
         // Before anything starts: each lock waits to hear the keyring is
         // unlocked before it takes a fingerprint.
         if (active) {
+            passwordOnly = false;
             passwordRequired = LockConfig.keyring;
             passwordRequiredKnown = false;
         }

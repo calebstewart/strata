@@ -56,6 +56,13 @@ ShellRoot {
     // back after a crash or before suspend (plain lock()).
     property bool fromDesktop: false
 
+    // A lockFromDesktop() waiting for Hyprland to draw the desktop under the
+    // lock (Xray.qml) before it locks. Bounded by `xrayWait`, after which it
+    // locks opaque; a plain lock() in the meantime locks at once, opaque.
+    // Reported as "locking", so strata-lockd neither asks again nor lets a
+    // suspend through.
+    property bool lockPending: false
+
     // Set by finishUnlock() just before the surfaces go, cleared by the next
     // engage() before it locks. Keeps the surfaces faded out once
     // UnlockSequence clears `unlocking`, so none can fade back in over the
@@ -64,12 +71,19 @@ ShellRoot {
 
     // idle | locking | locked | unlocking | unlocked, as strata-lockd reads
     // it.
+    //
+    // "locked" only once every surface is opaque: while a lock fades in from
+    // the desktop it stays "locking", so a suspend that comes straight after
+    // the lock waits for the fade rather than resuming on a half-covered
+    // desktop. fromDesktop outlasts each surface's fade-in watchdog.
     readonly property string status: {
         if (locked) {
             if (unlockSequence.unlocking)
                 return "unlocking";
-            return secure ? "locked" : "locking";
+            return secure && !fromDesktop ? "locked" : "locking";
         }
+        if (lockPending)
+            return "locking";
         return authenticatedUnlock ? "unlocked" : "idle";
     }
 
@@ -82,17 +96,32 @@ ShellRoot {
 
     function engage(desktop: bool): void {
         // A lock request during the unlock's fade-out wins: the unlock is
-        // called off and Auth starts over.
+        // called off, and Auth is password-only for the rest of the lock.
         if (unlockSequence.unlocking)
             unlockSequence.cancel();
         if (sessionLock.locked)
             return;
+        if (desktop && LockConfig.desktopFade && !LockConfig.safeMode && hyprXray.available) {
+            if (hyprXray.on) {
+                lockNow(true);
+            } else if (!lockPending) {
+                lockPending = true;
+                xrayWait.restart();
+            }
+            return;
+        }
+        lockNow(false);
+    }
+
+    function lockNow(desktop: bool): void {
+        xrayWait.stop();
         // Before locking, so the surfaces it creates see them.
         fadedOut = false;
-        fromDesktop = desktop && LockConfig.desktopFade && !LockConfig.safeMode;
+        fromDesktop = desktop;
         if (fromDesktop)
             freshLock.restart();
         sessionLock.locked = true;
+        lockPending = false;
         // Synchronous, so lock()'s reply already says "locking".
         sync();
         // Cleared after locking, not before, so status goes straight from
@@ -141,8 +170,32 @@ ShellRoot {
         // wrong lives inside LockSurface's content instead.
         LockSurface {
             auth: authentication
-            leaving: unlockSequence.unlocking || root.fadedOut
+            leaving: unlockSequence.fading || root.fadedOut
             fromDesktop: root.fromDesktop
+            xray: hyprXray.on
+        }
+    }
+
+    // On only for a fade: while a desktop lock waits to start, while its
+    // surfaces fade in, and from an authenticated unlock until it is done.
+    Xray {
+        id: hyprXray
+
+        want: LockConfig.desktopFade && (root.lockPending || root.fromDesktop || unlockSequence.unlocking)
+        onOnChanged: {
+            if (on && root.lockPending)
+                root.lockNow(true);
+        }
+    }
+
+    // How long a desktop lock waits for xray before locking opaque.
+    Timer {
+        id: xrayWait
+
+        interval: 300
+        onTriggered: {
+            if (root.lockPending)
+                root.lockNow(false);
         }
     }
 
@@ -153,11 +206,17 @@ ShellRoot {
         id: unlockSequence
 
         delay: LockConfig.safeMode ? 0 : LockConfig.desktopFade ? Theme.motionNormal + 30 : Theme.motionFast + 50
+        // The desktop fade waits for Hyprland to draw the desktop; given up
+        // on, the surfaces fade their content only.
+        gate: !LockConfig.desktopFade || hyprXray.on
+        gateTimeout: 300
         onFinished: root.finishUnlock()
     }
 
-    // Long enough for WlSessionLock to create the lock's own surfaces; a
-    // screen connected after this is not part of the fade-in.
+    // Long enough for WlSessionLock to create the lock's own surfaces and
+    // for their fade-in and its watchdog (motionNormal + 100) to finish. A
+    // screen connected after this is not part of the fade-in. When it ends
+    // the status becomes "locked" and xray goes off.
     Timer {
         id: freshLock
 
@@ -170,8 +229,8 @@ ShellRoot {
 
         active: root.locked
         // The attempt has succeeded: no input and no other attempt before
-        // the session unlocks. Held rather than inactive, so a cancelled
-        // unlock keeps what strata-lockd said about the keyring.
+        // the session unlocks. Held rather than inactive: a cancelled unlock
+        // leaves Auth password-only for the rest of the lock.
         held: unlockSequence.unlocking
         onAuthenticated: root.unlockAuthenticated()
     }
