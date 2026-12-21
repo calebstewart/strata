@@ -71,6 +71,9 @@ The shell reads and drives PipeWire, NetworkManager, BlueZ and UPower directly t
 - **An open list pins the shade.** Reading a list isn't a glance, so the shade stays after `Mod` is released and takes the keyboard. That's the only time it does. Escape, a click outside, or a workspace or focus change closes it, and the safety timeout is off while pinned.
 - **Brightness is written through logind** (`Session.SetBrightness`). It is unprivileged for the active session and needs no package or udev rule. The writes are rate-limited (the last value wins, one call in flight). Rejected: brightnessctl, because it needs the video group or a udev rule on some setups. (The hardware brightness keys still use brightnessctl.)
 - **Spend is an estimate**, labelled "est.". See [Spend](#spend).
+- **Now playing is one card, the block's last row.** It is there while an MPRIS player plays or is paused and not dismissed, and grows and shrinks with the shade's motion. Last, so it moves only the boxes below it, and an open list stays under its tile. It has a connected tile's tint while playing. Considered: under the clock, which is too narrow for a title, and a blurred-art background, which would be the only surface not drawn from the palette.
+  - **Paused players stay until dismissed** (×), so a pause from the card can be resumed from it, now or the next time the shade opens. Stopped players and playerctld (which re-exports the active player) are never shown. **Known cost:** a browser tab paused long ago keeps a card until dismissed or closed.
+  - **Several players share the card**, playing ones first, each most recently played first; dots and a sideways scroll switch. While the shade is open the card holds the player you're looking at, and a new player only adds a dot. Rejected: a card per player, which pushes the boxes down by a row for each paused tab.
 
 ## Notifications and attention
 

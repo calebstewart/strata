@@ -1,9 +1,10 @@
-// Network, Bluetooth, volume, the mic and brightness for the overlay's system tiles
-// (SystemTiles), as plain values (the battery is the shared Battery
-// singleton).
+// Network, Bluetooth, volume, the mic, brightness and media for the overlay's
+// system tiles (SystemTiles), as plain values (the battery is the shared
+// Battery singleton).
 //
 // Quickshell's own services cover network (the NetworkManager backend),
-// Bluetooth (BlueZ, in BluetoothInfo) and volume and the mic (PipeWire). Brightness has
+// Bluetooth (BlueZ, in BluetoothInfo), volume and the mic (PipeWire), and
+// media players (MPRIS, in MediaInfo). Brightness has
 // no Quickshell service, so it reads the kernel's backlight in sysfs, which
 // needs no extra package and no permission:
 // /sys/class/backlight/*/brightness is world-readable. Sysfs sends no change
@@ -274,6 +275,13 @@ Scope {
         id: bluetoothInfo
 
         active: root.active
+    }
+
+    // Media players, for the now-playing card (MediaInfo).
+    readonly property alias media: mediaInfo
+
+    MediaInfo {
+        id: mediaInfo
     }
 
     // Whether PipeWire is up: without it volume and the mic read "--"; with
