@@ -623,7 +623,10 @@ mod tests {
         assert_eq!(machine.handle(Ui(Unlocking)), vec![]);
         // Not secure: the inhibitor is kept, and the unlock is called off.
         assert_eq!(machine.handle(PrepareForSleep), vec![RequestLock]);
-        // lock() cancelled it: locked again, and the suspend may proceed.
+        // lock() cancelled it. The lock screen says "locking" while the
+        // covered frame reaches the screen, then "locked": only then may
+        // the suspend proceed.
+        assert_eq!(machine.handle(Ui(Locking)), vec![]);
         assert_eq!(machine.handle(Ui(Locked)), vec![ReleaseInhibitor]);
     }
 

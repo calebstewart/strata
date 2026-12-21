@@ -324,8 +324,8 @@ in
         description = ''
           The lock screen's Quickshell configuration. It must accept
           `themePalette`, `uiScale`, `uiFonts`, `fingerprintPamModule`,
-          `keyringPamModule`, `systemStatus`, `desktopFade` and
-          `xrayCommand` through `.override`.
+          `keyringPamModule`, `systemStatus` and `desktopFade` through
+          `.override`.
         '';
       };
 
@@ -350,17 +350,19 @@ in
         the desktop fade: the live desktop dissolves into the lock screen
         when it locks, and back out when it unlocks, instead of the lock
         screen fading in over a flat background and the desktop returning in
-        one frame. Needs `programs.strata.hyprland.enable`.
+        one frame.
 
-        The lock screen turns Hyprland's `misc:session_lock_xray` (draw the
-        workspaces under the lock) on with `hyprctl` only for the fade
-        itself, and off again as soon as it is over; if that fails, the lock
-        is opaque as without this option. The lock surface is opaque except
-        during the fade, and always for a lock taken back after a crash, a
-        lock before suspend, a screen connected while locked, and in safe
-        mode. A lock screen that crashes in the middle of a fade leaves
-        xray on until it restarts (about a second), and Hyprland may draw the
-        desktop under its crash screen until then'';
+        Sets Hyprland's `misc:session_lock_xray`, which keeps Hyprland
+        drawing the workspaces under the lock screen for the whole session.
+        Risk: wherever there is no opaque lock surface, the live desktop
+        shows. That includes a lock screen that has crashed (until it
+        restarts, about a second, Hyprland's crash screen may be drawn over
+        the desktop), the moment before a lock taken back after a crash
+        draws its first frame, and a screen connected while locked until
+        its surface appears. Also costs some GPU while locked (a video left
+        playing keeps rendering). The lock surface itself is opaque except
+        during a fade, and always for a lock taken back after a crash, a
+        lock before suspend and in safe mode'';
 
       fingerprint = {
         enable = lib.mkEnableOption ''

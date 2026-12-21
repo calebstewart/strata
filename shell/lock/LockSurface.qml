@@ -23,8 +23,8 @@
 // space is always reserved, whatever it says.
 //
 // With LockConfig.desktopFade the surface is transparent, and during a fade
-// Hyprland draws the desktop under it (session_lock_xray, turned on just for
-// the fade by Xray.qml). An opaque `veil` then stands in
+// Hyprland draws the desktop under it (session_lock_xray, set by
+// nix/hm/lock.nix for this option). An opaque `veil` then stands in
 // for the surface colour, and fades from and to the desktop. It is opaque
 // unless an animation is actively taking it down, and a watchdog makes it
 // opaque if the fade-in has not finished in time: a bug here must not leave
@@ -47,10 +47,6 @@ WlSessionLockSurface {
     // desktop, so the veil starts transparent. Read at creation; going false
     // before the fade-in is done covers the desktop at once.
     property bool fromDesktop: false
-    // From shell.qml: Hyprland is drawing the desktop under the lock
-    // (Xray.qml). Without it a see-through veil would show black, so the
-    // fade-out keeps the veil opaque.
-    property bool xray: false
 
     readonly property bool seeThrough: LockConfig.desktopFade && !LockConfig.safeMode
 
@@ -122,15 +118,14 @@ WlSessionLockSurface {
         // The veil's opacity while it is animated (see `veil`): 0 shows the
         // desktop, 1 covers it.
         property real backdrop: 1
-        // Decided once, as the fade-out starts: Hyprland is drawing the
-        // desktop, so the veil fades to it. Not followed live, so xray going
-        // off as the unlock completes cannot flash the veil back.
+        // Set as the fade-out starts, with the veil: the veil fades to the
+        // desktop. Cleared if the unlock is called off.
         property bool toDesktop: false
 
         function leave(): void {
             if (LockConfig.safeMode)
                 return;
-            toDesktop = surface.seeThrough && surface.xray;
+            toDesktop = surface.seeThrough;
             fadeIn.stop();
             fadeBack.stop();
             fadeOut.start();

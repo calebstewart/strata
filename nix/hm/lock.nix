@@ -37,36 +37,10 @@ let
           null;
       systemStatus = lockCfg.systemStatus.enable;
       desktopFade = lockCfg.desktopFade.enable;
-      xrayCommand = if cfg.hyprland.enable then "${xrayToggle}" else null;
     }
   }/share/strata/lock";
 
   quickshell = lib.getExe' cfg.quickshellPackage "quickshell";
-
-  # `strata-lock-xray on|off`: Hyprland's misc:session_lock_xray (draw the
-  # workspaces under the lock surface), which the desktop fade turns on only
-  # while it runs. hyprctl exits 0 even for a request it does not know (a
-  # Lua config answers `keyword` with "unknown request"), so success is its
-  # "ok".
-  hyprctl =
-    if hyprland.enable && hyprland.package != null then
-      lib.getExe' hyprland.package "hyprctl"
-    else
-      "hyprctl";
-  xrayToggle = pkgs.writeShellScript "strata-lock-xray" ''
-    case "$1" in
-      on) value=true ;;
-      off) value=false ;;
-      *) echo "usage: $0 on|off" >&2; exit 2 ;;
-    esac
-    out=$(${
-      if isLua then
-        ''${hyprctl} eval "hl.config({ misc = { session_lock_xray = $value } })"''
-      else
-        ''${hyprctl} keyword misc:session_lock_xray "$value"''
-    } 2>&1)
-    [ "$out" = ok ] || { echo "strata-lock-xray $1: $out" >&2; exit 1; }
-  '';
 
   # Starts the lock screen, in safe mode (STRATA_LOCK_SAFE=1: no footer
   # status, no gradient; LockConfig.safeMode) when this is its 4th start or
@@ -99,7 +73,14 @@ let
   # crashed one. Without it Hyprland treats the new lock as a protocol error
   # and kills the client, so the session would sit on Hyprland's "lock screen
   # crashed" screen until fixed from a TTY.
-  hyprSettings.misc.allow_session_lock_restore = lib.mkDefault true;
+  hyprSettings.misc = {
+    allow_session_lock_restore = lib.mkDefault true;
+  }
+  # The desktop fade needs Hyprland to draw the workspaces under the lock.
+  # It is on for the whole session: see the option's warning.
+  // lib.optionalAttrs lockCfg.desktopFade.enable {
+    session_lock_xray = lib.mkDefault true;
+  };
 
   # A dead lock screen must always come back, however often it dies: while
   # it is down the session is locked with nothing to unlock it. So no start

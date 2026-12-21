@@ -18,13 +18,6 @@ QtObject {
     // (safe mode).
     property int delay: 0
 
-    // Whether the fade may start. shell.qml holds it false until Hyprland
-    // draws the desktop under the lock (Xray.qml), for the desktop fade.
-    property bool gate: true
-    // How long to wait for `gate` before fading anyway. The surfaces then
-    // keep the veil opaque, and the desktop comes back in one frame.
-    property int gateTimeout: 300
-
     // From begin() until the unlock has happened (or cancel()). While it is
     // true, shell.qml holds Auth (no input, no PAM) and reports
     // "unlocking". Cleared only after `finished` has run, so Auth is never
@@ -43,22 +36,18 @@ QtObject {
         unlocking = true;
         if (delay <= 0)
             finish();
-        else if (gate)
-            fade();
         else
-            gateTimer.restart();
+            fade();
     }
 
     // Abandons the wait without unlocking: a lock request arrived during it.
     function cancel(): void {
-        gateTimer.stop();
         timer.stop();
         fading = false;
         unlocking = false;
     }
 
     function fade(): void {
-        gateTimer.stop();
         if (!unlocking || fading)
             return;
         fading = true;
@@ -66,7 +55,6 @@ QtObject {
     }
 
     function finish(): void {
-        gateTimer.stop();
         timer.stop();
         if (!unlocking)
             return;
@@ -75,15 +63,6 @@ QtObject {
         unlocking = false;
     }
 
-    onGateChanged: {
-        if (gate && unlocking)
-            fade();
-    }
-
-    property Timer gateTimer: Timer {
-        interval: Math.max(1, root.gateTimeout)
-        onTriggered: root.fade()
-    }
 
     property Timer timer: Timer {
         interval: Math.max(1, root.delay)

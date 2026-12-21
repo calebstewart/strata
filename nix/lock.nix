@@ -20,9 +20,7 @@
 #                           a typed password also unlocks the login keyring.
 #   systemStatus            whether the footer shows battery and network.
 #   desktopFade             whether a fresh lock fades in from the live
-#                           desktop. Only with xrayCommand.
-#   xrayCommand             a command taking on|off that sets Hyprland's
-#                           misc:session_lock_xray, or null.
+#                           desktop (needs Hyprland's session_lock_xray).
 #
 # Run a build directly with `quickshell -p result/share/strata/lock`, but only
 # inside a nested compositor: it locks whatever session it is started in.
@@ -36,7 +34,6 @@
   keyringPamModule ? null,
   systemStatus ? true,
   desktopFade ? false,
-  xrayCommand ? null,
 }:
 let
   theme = import ./theme.nix { inherit lib; };
@@ -90,12 +87,8 @@ let
         readonly property bool systemStatus: ${lib.boolToString systemStatus}
         // Whether the surface may be see-through while it fades in from, and
         // out to, the live desktop. Hyprland draws the desktop under it only
-        // with misc:session_lock_xray, which xrayCommand (on|off) turns on
-        // just for each fade (Xray.qml).
-        readonly property bool desktopFade: ${lib.boolToString (desktopFade && xrayCommand != null)}
-        readonly property string xrayCommand: ${
-          builtins.toJSON (if xrayCommand == null then "" else xrayCommand)
-        }
+        // with misc:session_lock_xray, which nix/hm/lock.nix sets with this.
+        readonly property bool desktopFade: ${lib.boolToString desktopFade}
         // Started after a crash loop (STRATA_LOCK_SAFE, set by the unit's
         // start script): leave out every optional part that runs native code
         // of its own (the footer's status, the gradient).
