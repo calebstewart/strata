@@ -209,6 +209,28 @@ pub(super) fn summarize_tool(name: &str, input: &Value) -> String {
     one_line(&text, DETAIL_MAX).unwrap_or_else(|| name.to_owned())
 }
 
+/// One tool call as the conversation shows it, folded: like
+/// [`summarize_tool`], but a call that says what it does in its own words
+/// (Bash's `description`: "Bash: Run the tests") reads as that rather than
+/// as its script. The command stays in the call's input, shown expanded.
+///
+/// Only for display beside the full input: a permission request or a status
+/// line must name what will run, not what the agent says it does, so those
+/// keep [`summarize_tool`].
+pub(super) fn describe_tool(name: &str, input: &Value) -> String {
+    let description = match name {
+        "Bash" | "PowerShell" | "Monitor" => input
+            .get("description")
+            .and_then(Value::as_str)
+            .and_then(|d| one_line(d, DETAIL_MAX)),
+        _ => None,
+    };
+    match description {
+        Some(d) => one_line(&format!("{name}: {d}"), DETAIL_MAX).unwrap_or(d),
+        None => summarize_tool(name, input),
+    }
+}
+
 fn question(payload: &Value) -> Option<String> {
     ask_user_question(payload.get("tool_input")?)
 }
@@ -367,6 +389,54 @@ mod tests {
                 .chars()
                 .count(),
             DETAIL_MAX + 1
+        );
+    }
+
+    #[test]
+    fn conversation_summaries_prefer_the_description() {
+        use serde_json::json;
+        assert_eq!(
+            describe_tool(
+                "Bash",
+                &json!({"command": "cargo test 2>&1 | tail", "description": "Run the tests"})
+            ),
+            "Bash: Run the tests"
+        );
+        // None, or only blanks: the command.
+        assert_eq!(describe_tool("Bash", &json!({"command": "ls"})), "Bash: ls");
+        assert_eq!(
+            describe_tool("Bash", &json!({"command": "ls", "description": " \n "})),
+            "Bash: ls"
+        );
+        assert_eq!(
+            describe_tool(
+                "Monitor",
+                &json!({"command": "tail -f log", "description": "Watch the log"})
+            ),
+            "Monitor: Watch the log"
+        );
+        // An MCP tool's `description` is an argument, not a summary.
+        assert_eq!(
+            describe_tool("mcp__github__create_issue", &json!({"description": "Body"})),
+            "github: create_issue"
+        );
+        // One line, cut like the rest.
+        let long = format!("Run\nthen {}", "x".repeat(500));
+        assert_eq!(
+            describe_tool("Bash", &json!({"command": "ls", "description": long})),
+            "Bash: Run"
+        );
+        let long = "x".repeat(500);
+        assert_eq!(
+            describe_tool("Bash", &json!({"command": "ls", "description": long}))
+                .chars()
+                .count(),
+            DETAIL_MAX + 1
+        );
+        // The status line and permission requests keep naming the command.
+        assert_eq!(
+            summarize_tool("Bash", &json!({"command": "ls", "description": "List"})),
+            "Bash: ls"
         );
     }
 }

@@ -49,7 +49,7 @@ fn a_transcript_reads_as_a_conversation() {
     assert_eq!(
         items[2],
         json!({"id": "a3:0", "at": 1_797_238_805_400i64, "kind": "toolCall", "toolUseId": "toolu_1", "tool": "Bash",
-               "input": {"command": "make test", "description": "Run the tests"}, "summary": "Bash: make test", "truncated": false,
+               "input": {"command": "make test", "description": "Run the tests"}, "summary": "Bash: Run the tests", "truncated": false,
                "code": [{"field": "command", "lang": "sh", "spans": [[9, ""]]}]})
     );
     // Colours gone, the error kept.
