@@ -49,6 +49,9 @@ const REMOVAL_GRACE: Duration = Duration::from_secs(5);
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
 /// Events are coalesced for this long before the window list is refreshed.
 const DEBOUNCE: Duration = Duration::from_millis(40);
+/// The title of a project's agent window, before the project's workspace
+/// (`AgentWindows.title` in the shell: "Agents · strata").
+pub const AGENT_WINDOW_TITLE_PREFIX: &str = "Agents · ";
 
 /// Events after which the window list or workspaces may have changed: these
 /// re-read `j/clients` (debounced). Title and focus changes, which shells
@@ -397,6 +400,12 @@ impl ProjectService {
         }
         if inner.listed {
             moves.extend(self.place_design_windows(&inner.windows, &windows, &projects));
+            moves.extend(Self::place_agent_windows(
+                &inner.windows,
+                &windows,
+                &projects,
+                inner.active_window.as_deref(),
+            ));
         }
         inner.windows = windows;
         inner.listed = true;
@@ -511,6 +520,57 @@ impl ProjectService {
                 })
             })
             .collect()
+    }
+
+    /// Agent windows that just mapped (in `windows`, not in `before`), moved to
+    /// their project: its workspace, or where its hidden windows wait while it is
+    /// closed. A new window maps on the focused workspace, which is a special
+    /// workspace (comms, research) while one is shown over the project; there
+    /// the window would hide with it and never follow the project. Moved once,
+    /// as design windows are, so the user may move it elsewhere afterwards. One
+    /// that took focus as it mapped keeps it: focusing it again on the project's
+    /// workspace hides the special workspace over it.
+    fn place_agent_windows(
+        before: &BTreeMap<String, hypr::Client>,
+        windows: &BTreeMap<String, hypr::Client>,
+        projects: &[ProjectRow],
+        active_window: Option<&str>,
+    ) -> Vec<Dispatch> {
+        let mut dispatches = Vec::new();
+        for (address, client) in windows {
+            if before.contains_key(address) {
+                continue;
+            }
+            let title = if client.initial_title.is_empty() {
+                &client.title
+            } else {
+                &client.initial_title
+            };
+            let Some(workspace) = title.strip_prefix(AGENT_WINDOW_TITLE_PREFIX) else {
+                continue;
+            };
+            let Some(project) = projects.iter().find(|p| p.workspace == workspace) else {
+                continue;
+            };
+            let target = if project.is_open {
+                project.workspace.clone()
+            } else {
+                project.park_workspace()
+            };
+            if client.workspace.key() == target {
+                continue;
+            }
+            dispatches.push(Dispatch::MoveWindowSilent {
+                address: address.clone(),
+                workspace: target,
+            });
+            if project.is_open && active_window == Some(address.as_str()) {
+                dispatches.push(Dispatch::FocusWindow {
+                    address: address.clone(),
+                });
+            }
+        }
+        dispatches
     }
 
     /// Reads cwd, foreground program and column order of every live
