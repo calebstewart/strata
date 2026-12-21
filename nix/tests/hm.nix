@@ -261,13 +261,18 @@ let
         ''["active_border"] = "rgba(89b4faff)"''
         ''["allow_session_lock_restore"] = true''
         ''hl.bind("ALT + T", (hl.dsp.exec_cmd("true")))''
-        ''hl.bind("ALT + C", (hl.dsp.workspace.toggle_special("comms")))''
+        ''hl.bind("ALT + C", (function()''
         ''hl.dispatch(hl.dsp.exec_cmd("${startResearch}"))''
         ''hl.bind("ALT + T", (hl.dsp.exec_cmd("false")), ({ release = true }))''
         ''hl.bind("Alt_L", (hl.dsp.global("strata:overlay")), ({ ignore_mods = true, non_consuming = true }))''
         ''hl.bind("ALT + F", (hl.dsp.exec_cmd("${focusCommand}")))''
         ''["workspace"] = "special:comms silent"''
         ''["workspace"] = "special:research silent"''
+        # The spaces' slide direction (spaces.animation).
+        "hl.workspace_rule({"
+        ''["animation"] = "slide right",''
+        ''["workspace"] = "special:comms"''
+        ''["workspace"] = "special:research"''
         ''["class"] = "^strata-research$"''
         ''["class"] = "(?i)^(signal|vesktop|equibop|legcord|discord)$"''
         # The design viewer tiles and never takes focus as it maps.
@@ -304,6 +309,9 @@ let
         "bind=ALT, F, exec, ${focusCommand}"
         "windowrule=workspace special:comms silent, match:class (?i)^(signal|vesktop|equibop|legcord|discord)$"
         "windowrule=workspace special:research silent, match:class ^strata-research$"
+        # The spaces' slide direction (spaces.animation).
+        "workspace=special:comms, animation:slide right"
+        "workspace=special:research, animation:slide right"
         # The design viewer tiles and never takes focus as it maps.
         "windowrule=tile on, match:class ^strata-design$"
         "windowrule=no_initial_focus on, match:class ^strata-design$"
@@ -638,6 +646,25 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
         }; do
           grep -qF -- "$want" "$hypr" || { echo "Escape bind lacks: $want"; exit 1; }
         done
+
+        # Switching from one space straight to the other closes the shown one
+        # first and opens the other on a timer, so both animations play; the
+        # key of the shown space still just closes it. Research starts its
+        # browser before anything else.
+        for pair in comms:C research:R; do
+          space=''${pair%%:*}
+          bind=$(grep -A12 "^hl.bind(\"ALT + ''${pair#*:}\"" "$hypr")
+          for want in \
+            "spaces[ws.name] ~= \"$space\" then" \
+            "hl.dispatch(hl.dsp.workspace.toggle_special(spaces[ws.name]))" \
+            "hl.timer(function()" \
+            "hl.dispatch(hl.dsp.workspace.toggle_special(\"$space\"))" \
+            'end, { timeout = 50, type = "oneshot" })'; do
+            grep -qF -- "$want" <<<"$bind" || { echo "$space bind lacks: $want"; echo "$bind"; exit 1; }
+          done
+        done
+        grep -A1 '^hl.bind("ALT + R"' "$hypr" | grep -qF 'strata-research.service' \
+          || { echo "the research bind does not start the browser first"; exit 1; }
       ''
     else
       ''
