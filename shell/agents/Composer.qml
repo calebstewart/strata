@@ -487,6 +487,10 @@ FocusScope {
                         root.submit();
                     } else if (ctrl && event.key === Qt.Key_Backspace && edit.text === "" && root.notes.length > 0) {
                         root.clearNotes();
+                    } else if (ctrl && event.key === Qt.Key_U && !edit.readOnly) {
+                        // Clears the whole draft, as Ctrl+U clears a
+                        // terminal's line; an edit, so Ctrl+Z brings it back.
+                        edit.remove(0, edit.length);
                     } else if (event.key === Qt.Key_Escape) {
                         root.stop();
                     } else if (!ctrl && shift && event.key === Qt.Key_Backtab) {

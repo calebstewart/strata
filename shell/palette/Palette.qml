@@ -684,7 +684,12 @@ PanelWindow {
 
                     Keys.onPressed: event => {
                         const ctrl = event.modifiers & Qt.ControlModifier;
-                        if (root.designing) {
+                        // Ctrl+U clears the line, as in a terminal, in every
+                        // mode; the text change refilters or is stored as the
+                        // spawn field like any typing.
+                        if (ctrl && event.key === Qt.Key_U) {
+                            input.remove(0, input.length);
+                        } else if (root.designing) {
                             if (event.key === Qt.Key_Escape)
                                 root.endDesign();
                             else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
