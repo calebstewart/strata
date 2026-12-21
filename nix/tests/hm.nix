@@ -268,6 +268,11 @@ let
         ''hl.bind("ALT + F", (hl.dsp.exec_cmd("${focusCommand}")))''
         ''["workspace"] = "special:comms silent"''
         ''["workspace"] = "special:research silent"''
+        # The spaces' slide direction (spaces.animation).
+        "hl.workspace_rule({"
+        ''["animation"] = "slide right",''
+        ''["workspace"] = "special:comms"''
+        ''["workspace"] = "special:research"''
         ''["class"] = "^strata-research$"''
         ''["class"] = "(?i)^(signal|vesktop|equibop|legcord|discord)$"''
         # The design viewer tiles and never takes focus as it maps.
@@ -304,6 +309,9 @@ let
         "bind=ALT, F, exec, ${focusCommand}"
         "windowrule=workspace special:comms silent, match:class (?i)^(signal|vesktop|equibop|legcord|discord)$"
         "windowrule=workspace special:research silent, match:class ^strata-research$"
+        # The spaces' slide direction (spaces.animation).
+        "workspace=special:comms, animation:slide right"
+        "workspace=special:research, animation:slide right"
         # The design viewer tiles and never takes focus as it maps.
         "windowrule=tile on, match:class ^strata-design$"
         "windowrule=no_initial_focus on, match:class ^strata-design$"

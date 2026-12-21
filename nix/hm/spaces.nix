@@ -6,6 +6,7 @@
 #   - a key binding per space, through `programs.strata.binds`;
 #   - window rules that send the apps to the space, in both Hyprland config
 #     formats (Lua `hl.window_rule`, hyprlang `windowrule`);
+#   - a workspace rule per space giving its slide direction (`animation`);
 #   - one systemd user unit per app, so the spaces are filled at every login
 #     (at the first unlock when strata's lock is on; see lock.nix).
 #   - `Esc` to return from a space (Lua config only).
@@ -60,6 +61,21 @@ let
     workspace = "${rule.workspace} silent";
   };
   hyprlangRule = rule: "workspace ${rule.workspace} silent, match:class ${rule.class}";
+
+  # The spaces' own slide direction (`spaces.animation`). Hyprland starts a
+  # special workspace's in-animation as if moving left and its out-animation
+  # as if moving right (CMonitor::setSpecialWorkspace), so with a plain
+  # `slide` a space enters from the right edge and leaves by the same edge,
+  # and on a switch the two cross there. A direction in the style
+  # (`slide right`) holds for both: enter from the right, leave to the
+  # left, so a switch reads as one push. Hyprland reads the style once, as
+  # the workspace is created, so it cannot be changed for a switch alone.
+  spaceWorkspaces = map (rule: rule.workspace) activeRules;
+  luaWorkspaceRule = workspace: {
+    inherit workspace;
+    animation = sp.animation;
+  };
+  hyprlangWorkspaceRule = workspace: "${workspace}, animation:${sp.animation}";
 
   # With strata's lock, apps start at the first unlock (lock.nix), not at
   # login: Signal, Discord and Chromium read the login keyring as they start,
@@ -170,6 +186,21 @@ in
         when you switch straight from one space to the other, so the outgoing
         space's animation plays before the incoming one covers it. Lua config
         only: hyprlang swaps the two in one step.
+      '';
+    };
+
+    animation = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = "slide right";
+      example = "slidevert bottom";
+      description = ''
+        Animation style of the spaces' workspaces, as a Hyprland workspace
+        rule. Only the style is set: speed and curve stay those of your
+        `specialWorkspace` (or `workspaces`) animation. The default enters
+        from the right and leaves to the left, so switching from one space
+        to the other reads as one push rather than both crossing the same
+        edge; closing a space also leaves to the left. `null` sets no rule,
+        and the spaces use your own style.
       '';
     };
 
@@ -341,9 +372,15 @@ in
 
     wayland.windowManager.hyprland.settings = lib.mkIf cfg.hyprland.enable (
       if isLua then
-        { window_rule = map luaRule activeRules; }
+        {
+          window_rule = map luaRule activeRules;
+          workspace_rule = lib.optionals (sp.animation != null) (map luaWorkspaceRule spaceWorkspaces);
+        }
       else
-        { windowrule = map hyprlangRule activeRules; }
+        {
+          windowrule = map hyprlangRule activeRules;
+          workspace = lib.optionals (sp.animation != null) (map hyprlangWorkspaceRule spaceWorkspaces);
+        }
     );
 
     systemd.user.services =
