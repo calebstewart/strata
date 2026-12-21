@@ -1,0 +1,51 @@
+{#- The frame every page shares: the status line along the top, the top bar
+    (the logo from assets/, staged into static/ by site/stage.py),
+    and a footer naming the commit the site was built from. Every URL comes
+    from get_url(), so the site works under base_url's /strata. -#}
+{%- set index = get_section(path="_index.md") -%}
+{%- set first = index.pages | first -%}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{{ config.title }}{% endblock title %}</title>
+<meta name="description" content="{{ config.description }}">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#1e1e2e">
+<link rel="icon" type="image/svg+xml" href="{{ get_url(path='strata-favicon.svg') }}">
+<link rel="apple-touch-icon" href="{{ get_url(path='apple-touch-icon.png') }}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="{{ config.title }}">
+<meta property="og:title" content="{% block og_title %}{{ config.title }}{% endblock og_title %}">
+<meta property="og:description" content="{{ config.description }}">
+<meta property="og:image" content="{{ get_url(path='strata-social.png') }}">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="strata: a calm, gapless Hyprland desktop for terminals, a browser and coding agents">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="{{ get_url(path='theme.css') }}">
+<link rel="stylesheet" href="{{ get_url(path='giallo.css') }}">
+<link rel="stylesheet" href="{{ get_url(path='site.css') }}">
+</head>
+<body class="{% block body_class %}{% endblock body_class %}">
+{% include "illustrations/statusline-bar.html" %}
+<header class="bar">
+  <a class="logo" href="{{ get_url(path='@/_index.md') }}"><img src="{{ get_url(path='strata-favicon.svg') }}" width="22" height="22" alt="">strata</a>
+  <nav class="nav">
+    <a href="{{ first.permalink }}">Docs</a>
+    <a href="{{ get_url(path='@/design.md') }}">Design</a>
+    <a href="{{ get_url(path='@/protocol.md') }}">Protocol</a>
+  </nav>
+  <a class="nav-r" href="{{ config.extra.repo }}">GitHub ↗</a>
+</header>
+{% block main %}{% endblock main %}
+<footer class="foot">
+  <a href="{{ get_url(path='@/_index.md') }}">strata</a>
+  <a href="{{ config.extra.repo }}">GitHub</a>
+  <a href="{{ get_url(path='@/design.md') }}">Design</a>
+  <a href="{{ get_url(path='@/protocol.md') }}">Protocol</a>
+  <span class="rev">built from <a href="{{ config.extra.repo }}/commit/{{ config.extra.rev }}">{{ config.extra.rev }}</a></span>
+</footer>
+</body>
+</html>

@@ -1,0 +1,63 @@
+# The docs site's page map: which file in docs/ is which page, its title,
+# its sidebar group, and the illustrations placed in it. Pages appear in
+# their group in this order. site/stage.py reads this.
+#
+# A figure goes after the first paragraph under the heading named in
+# `after` (its text as written, without the #s), or after the list that
+# paragraph introduces when it ends in a colon. Its `name` is a file in
+# templates/illustrations/. The build fails if the heading is missing.
+
+[[page]]
+source = "usage.md"
+title = "Using strata"
+group = "Guide"
+
+[[page.figure]]
+after = "Status line and overlay"
+name = "overlay"
+caption = "Holding Mod: the shade with the tab strip, the clock, system tiles, agents and the notification summary."
+
+[[page.figure]]
+after = "Palette"
+name = "palette"
+caption = "One search over projects, windows, apps and system actions."
+
+[[page.figure]]
+after = "Notifications"
+name = "toasts"
+caption = "An agent's permission request, a message and a critical toast, with more waiting."
+
+[[page.figure]]
+after = "Projects"
+name = "statusline"
+caption = "The status line, with its labels down: a slot per project in its colour, the active one bright, then unread, an agent that needs you, and battery."
+
+[[page]]
+source = "agents.md"
+title = "Agents"
+group = "Guide"
+
+[[page.figure]]
+after = "Agent window"
+name = "agent-window"
+caption = "A project's agent window: the project tab and two sessions, the status strip, and a permission request answered inline."
+
+[[page]]
+source = "configuration.md"
+title = "Configuration"
+group = "Guide"
+
+[[page.figure]]
+after = "Look"
+name = "swatches"
+caption = "The default palette's colour roles and project colours, from nix/theme.nix."
+
+[[page]]
+source = "design.md"
+title = "Design"
+group = "Reference"
+
+[[page]]
+source = "protocol.md"
+title = "Protocol"
+group = "Reference"

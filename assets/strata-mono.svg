@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <title>strata</title>
+  <!-- one colour: inherits currentColor, depth shown with opacity -->
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="13.5" fill="none" stroke="currentColor" stroke-width="2.5" opacity=".5"/>
+  <g fill="currentColor">
+    <rect x="12" y="14" width="16" height="3" rx="1.5"/>
+    <rect x="30" y="14" width="11" height="3" rx="1.5"/>
+    <rect x="43" y="14" width="9" height="3" rx="1.5"/>
+    <rect x="12" y="27" width="40" height="2" rx="1" opacity=".5"/>
+    <rect x="12" y="37" width="34" height="2" rx="1" opacity=".35"/>
+    <rect x="12" y="47" width="26" height="2" rx="1" opacity=".2"/>
+  </g>
+</svg>
