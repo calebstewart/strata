@@ -1,0 +1,336 @@
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
+
+use super::{Awake, Inhibitor, PART};
+use crate::logind::Held;
+use crate::state::StateHub;
+
+/// Counts the inhibitors held; refuses while `refuse` is set, and takes
+/// `delay` seconds to answer (a slow system bus).
+#[derive(Clone, Default)]
+struct Fake {
+    held: Arc<AtomicUsize>,
+    refuse: Arc<AtomicBool>,
+    delay: Arc<AtomicU64>,
+}
+
+struct Guard(Arc<AtomicUsize>);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Inhibitor for Fake {
+    fn take(&self) -> Pin<Box<dyn Future<Output = Result<Held, String>> + Send + '_>> {
+        Box::pin(async move {
+            let delay = self.delay.load(Ordering::SeqCst);
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+            }
+            if self.refuse.load(Ordering::SeqCst) {
+                return Err("access denied".into());
+            }
+            self.held.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(Guard(self.held.clone())) as Held)
+        })
+    }
+}
+
+/// The wall clock, in unix ms, moved by hand.
+static START: i64 = 1_797_000_000_000;
+
+struct Setup {
+    awake: Arc<Awake>,
+    fake: Fake,
+    hub: Arc<StateHub>,
+    wall: Arc<AtomicI64>,
+}
+
+impl Setup {
+    /// Time passes, on the wall clock and on tokio's alike.
+    async fn pass(&self, secs: u64) {
+        self.wall.fetch_add(secs as i64 * 1000, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(secs)).await;
+    }
+
+    /// The machine sleeps: the wall clock moves, tokio's does not.
+    fn suspend(&self, secs: u64) {
+        self.wall.fetch_add(secs as i64 * 1000, Ordering::SeqCst);
+    }
+}
+
+fn setup_all() -> Setup {
+    let hub = Arc::new(StateHub::new());
+    let fake = Fake::default();
+    let wall = Arc::new(AtomicI64::new(START));
+    let clock = {
+        let wall = wall.clone();
+        Arc::new(move || wall.load(Ordering::SeqCst))
+    };
+    let awake = Awake::with_clock(hub.clone(), Box::new(fake.clone()), clock);
+    Setup {
+        awake,
+        fake,
+        hub,
+        wall,
+    }
+}
+
+fn setup() -> (Arc<Awake>, Fake, Arc<StateHub>) {
+    let s = setup_all();
+    (s.awake, s.fake, s.hub)
+}
+
+fn part(hub: &StateHub) -> Value {
+    hub.snapshot().parts[PART].clone()
+}
+
+fn held(fake: &Fake) -> usize {
+    fake.held.load(Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn starts_off() {
+    let (_awake, fake, hub) = setup();
+    let p = part(&hub);
+    assert_eq!(p["on"], false);
+    assert_eq!(p["until"], Value::Null);
+    assert_eq!(p["inhibiting"], false);
+    assert_eq!(held(&fake), 0);
+}
+
+#[tokio::test]
+async fn on_holds_the_inhibitor_until_off() {
+    let (awake, fake, hub) = setup();
+    awake.set(true, None).await.unwrap();
+    assert_eq!(held(&fake), 1);
+    assert_eq!(part(&hub)["on"], true);
+    assert_eq!(part(&hub)["inhibiting"], true);
+    assert_eq!(part(&hub)["until"], Value::Null);
+
+    // On again keeps the one inhibitor.
+    awake.set(true, None).await.unwrap();
+    assert_eq!(held(&fake), 1);
+
+    awake.set(false, None).await.unwrap();
+    assert_eq!(held(&fake), 0);
+    assert_eq!(part(&hub)["on"], false);
+}
+
+#[tokio::test]
+async fn locking_lets_go_and_unlocking_takes_it_back() {
+    let (awake, fake, hub) = setup();
+    awake.set(true, None).await.unwrap();
+    awake.set_locked(true).await;
+    assert_eq!(held(&fake), 0);
+    // Locking never turns it off.
+    assert_eq!(part(&hub)["on"], true);
+    assert_eq!(part(&hub)["locked"], true);
+    assert_eq!(part(&hub)["inhibiting"], false);
+
+    awake.set_locked(false).await;
+    assert_eq!(held(&fake), 1);
+    assert_eq!(part(&hub)["inhibiting"], true);
+}
+
+#[tokio::test]
+async fn on_while_locked_waits_for_the_unlock() {
+    let (awake, fake, hub) = setup();
+    awake.set_locked(true).await;
+    awake.set(true, Some(30)).await.unwrap();
+    assert_eq!(held(&fake), 0);
+    assert_eq!(part(&hub)["on"], true);
+    awake.set_locked(false).await;
+    assert_eq!(held(&fake), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_timed_one_runs_out() {
+    let t = setup_all();
+    t.awake.set(true, Some(30)).await.unwrap();
+    assert_eq!(part(&t.hub)["until"], START + 30 * 60_000);
+    assert_eq!(part(&t.hub)["minutes"], 30);
+
+    t.pass(29 * 60).await;
+    assert_eq!(held(&t.fake), 1);
+    t.pass(2 * 60).await;
+    assert_eq!(held(&t.fake), 0);
+    assert_eq!(part(&t.hub)["on"], false);
+    assert_eq!(part(&t.hub)["until"], Value::Null);
+    assert_eq!(part(&t.hub)["minutes"], Value::Null);
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_runs_out_by_the_wall_clock_after_a_suspend() {
+    let t = setup_all();
+    t.awake.set(true, Some(30)).await.unwrap();
+    t.pass(60).await;
+    // Eight hours asleep: tokio's clock stood still.
+    t.suspend(8 * 3600);
+    assert_eq!(part(&t.hub)["on"], true);
+    // Within a minute of waking it notices.
+    t.pass(60).await;
+    assert_eq!(part(&t.hub)["on"], false);
+    assert_eq!(held(&t.fake), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_switch_cancels_the_old_timer() {
+    let t = setup_all();
+    t.awake.set(true, Some(30)).await.unwrap();
+    t.pass(20 * 60).await;
+    // Until turned off now: the 30 min timer must not end it.
+    t.awake.set(true, None).await.unwrap();
+    t.pass(20 * 60).await;
+    assert_eq!(held(&t.fake), 1);
+    assert_eq!(part(&t.hub)["on"], true);
+
+    // A fresh 60 min restarts the clock.
+    t.awake.set(true, Some(60)).await.unwrap();
+    t.pass(59 * 60).await;
+    assert_eq!(part(&t.hub)["on"], true);
+    t.pass(2 * 60).await;
+    assert_eq!(part(&t.hub)["on"], false);
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_runs_out_behind_the_lock() {
+    let t = setup_all();
+    t.awake.set(true, Some(30)).await.unwrap();
+    t.awake.set_locked(true).await;
+    t.pass(31 * 60).await;
+    assert_eq!(part(&t.hub)["on"], false);
+    t.awake.set_locked(false).await;
+    assert_eq!(held(&t.fake), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn get_never_waits_on_logind() {
+    let t = setup_all();
+    t.awake.set(true, None).await.unwrap();
+    t.awake.set_locked(true).await;
+    // The unlock's Inhibit call takes 10 s.
+    t.fake.delay.store(10, Ordering::SeqCst);
+    let unlock = tokio::spawn({
+        let awake = t.awake.clone();
+        async move { awake.set_locked(false).await }
+    });
+    tokio::task::yield_now().await;
+    // Meanwhile hypridle asks: it is on, right away.
+    assert_eq!(t.awake.get()["on"], true);
+    unlock.await.unwrap();
+    assert_eq!(t.awake.get()["inhibiting"], true);
+}
+
+#[tokio::test(start_paused = true)]
+async fn lock_changes_apply_in_order() {
+    let t = setup_all();
+    t.awake.set(true, None).await.unwrap();
+    let sink = t.awake.lock_sink();
+    // A lock cancelled at once, then a slow bus for the unlock's take.
+    t.fake.delay.store(1, Ordering::SeqCst);
+    sink(true);
+    sink(false);
+    sink(true);
+    sink(false);
+    t.pass(10).await;
+    assert_eq!(part(&t.hub)["locked"], false);
+    assert_eq!(held(&t.fake), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_on_unlock_is_retried() {
+    let t = setup_all();
+    t.awake.set(true, None).await.unwrap();
+    t.awake.set_locked(true).await;
+    t.fake.refuse.store(true, Ordering::SeqCst);
+    t.awake.set_locked(false).await;
+    assert_eq!(part(&t.hub)["error"], "access denied");
+    // Still refused at 5 s, then logind is back: taken by the 15 s retry.
+    t.pass(6).await;
+    assert_eq!(held(&t.fake), 0);
+    t.fake.refuse.store(false, Ordering::SeqCst);
+    t.pass(10).await;
+    assert_eq!(held(&t.fake), 1);
+    assert_eq!(part(&t.hub)["inhibiting"], true);
+    assert_eq!(part(&t.hub)["error"], Value::Null);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_duration_while_refused_keeps_it_on() {
+    let t = setup_all();
+    t.awake.set(true, None).await.unwrap();
+    t.awake.set_locked(true).await;
+    t.fake.refuse.store(true, Ordering::SeqCst);
+    t.awake.set_locked(false).await;
+    // Still refused: the user picks 2 h. It stays on, now timed.
+    let reply = t.awake.set(true, Some(120)).await.unwrap();
+    assert_eq!(reply["on"], true);
+    assert_eq!(reply["minutes"], 120);
+    assert_eq!(reply["error"], "access denied");
+    assert_eq!(part(&t.hub)["on"], true);
+    // The retry goes on and takes it once logind is back.
+    t.fake.refuse.store(false, Ordering::SeqCst);
+    t.pass(60).await;
+    assert_eq!(held(&t.fake), 1);
+    assert_eq!(part(&t.hub)["error"], Value::Null);
+    // And the new timer runs.
+    t.pass(120 * 60).await;
+    assert_eq!(part(&t.hub)["on"], false);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_retry_stops_when_no_longer_wanted() {
+    let t = setup_all();
+    t.awake.set(true, None).await.unwrap();
+    t.awake.set_locked(true).await;
+    t.fake.refuse.store(true, Ordering::SeqCst);
+    t.awake.set_locked(false).await;
+    t.awake.set_locked(true).await;
+    t.fake.refuse.store(false, Ordering::SeqCst);
+    t.pass(120).await;
+    // Locked again: nothing taken behind the lock.
+    assert_eq!(held(&t.fake), 0);
+    assert_eq!(part(&t.hub)["error"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_refused_inhibitor_leaves_it_off() {
+    let (awake, fake, hub) = setup();
+    fake.refuse.store(true, Ordering::SeqCst);
+    let err = awake.set(true, None).await.unwrap_err();
+    assert!(err.message.contains("access denied"), "{}", err.message);
+    assert_eq!(part(&hub)["on"], false);
+    assert_eq!(part(&hub)["error"], "access denied");
+}
+
+#[tokio::test]
+async fn a_refusal_on_unlock_stays_on_and_says_why() {
+    let (awake, fake, hub) = setup();
+    awake.set(true, None).await.unwrap();
+    awake.set_locked(true).await;
+    fake.refuse.store(true, Ordering::SeqCst);
+    awake.set_locked(false).await;
+    assert_eq!(part(&hub)["on"], true);
+    assert_eq!(part(&hub)["inhibiting"], false);
+    assert_eq!(part(&hub)["error"], "access denied");
+
+    // Turning it off clears the error.
+    awake.set(false, None).await.unwrap();
+    assert_eq!(part(&hub)["error"], Value::Null);
+}
+
+#[tokio::test]
+async fn rejects_bad_durations() {
+    let (awake, _fake, _hub) = setup();
+    assert!(awake.set(true, Some(0)).await.is_err());
+    assert!(awake.set(true, Some(super::MAX_MINUTES + 1)).await.is_err());
+    assert!(awake.set(false, Some(30)).await.is_err());
+}

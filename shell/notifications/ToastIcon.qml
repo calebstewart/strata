@@ -1,8 +1,9 @@
 // A toast's icon: the notification's image, else its app icon (the sender's
 // themed `app_icon`, else the icon of its desktop entry), else a glyph: the
 // app's first letter. A tinted toast (agents, critical) shows its `glyph`
-// in its `tint` instead, and strata's own (source `system`, which no D-Bus
-// sender can claim) shows strata's mark.
+// in its `tint` instead, or, an agent's with no glyph, the agent mark
+// (AgentMark: a robot head) in it. Strata's own (source `system`, which no
+// D-Bus sender can claim) shows strata's mark.
 //
 // The image comes from strata-core as a `file://` URL to a file that was an
 // image file when it arrived, or a small PNG `data:` URL (docs/protocol.md);
@@ -21,6 +22,10 @@ ClippingRectangle {
     property string glyph: ""
     property bool tinted: false
     readonly property bool own: !tinted && toast.source === "system"
+    // An agent's: sent as its project ("<project> agents"), which is no
+    // application, so no icon is looked up for it.
+    readonly property bool agent: toast.source === "agent"
+    readonly property bool robot: tinted && agent && glyph === ""
 
     // A desktop entry's icon is a themed name or an absolute path.
     function themed(name) {
@@ -33,6 +38,8 @@ ClippingRectangle {
 
     readonly property var entry: {
         const id = toast.desktopEntry;
+        if (agent)
+            return null;
         const byId = id ? DesktopEntries.byId(id) : null;
         return byId ?? (toast.app ? DesktopEntries.heuristicLookup(toast.app) : null);
     }
@@ -77,9 +84,17 @@ ClippingRectangle {
         visible: root.own
     }
 
+    // In the middle three quarters of the tile.
+    AgentMark {
+        anchors.fill: parent
+        anchors.margins: width / 8
+        visible: root.robot
+        color: root.tint
+    }
+
     Text {
         anchors.centerIn: parent
-        visible: !root.pictured && !root.own
+        visible: !root.pictured && !root.own && !root.robot
         text: root.glyph || (root.toast.app ?? "?").charAt(0).toUpperCase() || "?"
         textFormat: Text.PlainText
         color: root.tint

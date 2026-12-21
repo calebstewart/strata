@@ -11,7 +11,7 @@ strata groups everything into **projects**: a git repo with its own workspace, t
 - **Palette**: one search over projects, windows, apps and power actions
 - **Notifications**: glass toasts, a notification centre and per-project focus mode
 - **Agents**: run Claude Code sessions, answer them, review their diffs and merge, all from the desktop
-- **Lock and idle**: a PAM and fingerprint lock screen and an idle chain, built in
+- **Lock and idle**: a PAM and fingerprint lock screen and an idle chain, built in, with a keep-awake switch
 
 > Linux only: NixOS with home-manager, Hyprland 0.57 or newer (Lua config), Alacritty, Chromium and Claude Code. Built for a Framework 13 and a Framework Desktop.
 

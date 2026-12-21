@@ -1,6 +1,7 @@
 // The overlay's system tiles (shell/overlay/SystemTiles.qml); run by
 // nix/tests/system-tiles.nix. `sys` stands in for SystemInfo and `host` for
-// the overlay; nothing reads real hardware or services.
+// the overlay, and `daemon` for strata-core (keep awake); nothing reads real
+// hardware or services.
 import QtQuick
 import QtTest
 import "../overlay"
@@ -138,6 +139,17 @@ Rectangle {
         { id: 58, name: "WH-1000XM4", kind: "Bluetooth", bluetooth: true, webcam: false, isDefault: false }
     ]
 
+    // strata-core, as keep awake sees it: awake.set calls, recorded.
+    QtObject {
+        id: daemon
+
+        property var calls: []
+
+        function call(method, params) {
+            calls.push([method, params]);
+        }
+    }
+
     // The overlay, as the tiles see it.
     QtObject {
         id: host
@@ -164,6 +176,8 @@ Rectangle {
         width: 800
         system: sys
         host: host
+        daemon: daemon
+        now: new Date(2026, 11, 20, 14, 27, 0)
         projects: [
             { id: 1, name: "strata", color: 0 },
             { id: 2, name: "stewos", color: 1 }
@@ -254,6 +268,15 @@ Rectangle {
         return tiles().find(t => t.eyebrow === "Bluetooth");
     }
 
+    function awakeTile() {
+        return tiles().find(t => t.eyebrow === "Keep awake");
+    }
+
+    // The `awake` part, on or off.
+    function awakePart(fields) {
+        return Object.assign({ on: false, until: null, minutes: null, locked: false, inhibiting: false, error: null }, fields);
+    }
+
     TestCase {
         name: "SystemTiles"
         when: windowShown
@@ -297,6 +320,9 @@ Rectangle {
             panel.activations = [];
             mouseMove(block, block.width / 2, block.height + 50);
             block.spend = null;
+            block.awake = null;
+            block.idle = { managed: true, lockAfter: 180, screenOffAfter: 300, suspendAfter: 600 };
+            daemon.calls = [];
         }
 
         // Where on the volume tile the pointer sets `level`, at mid-height.
@@ -327,7 +353,7 @@ Rectangle {
         // next polish.
         function showBluetooth() {
             bt.present = true;
-            tryVerify(() => bluetoothTile().x > network().x + network().width && spendTile().x > bluetoothTile().x + bluetoothTile().width);
+            tryVerify(() => bluetoothTile().x > network().x + network().width && awakeTile().x > bluetoothTile().x + bluetoothTile().width && spendTile().x > awakeTile().x + awakeTile().width);
         }
 
         // The open list, once the column has laid it out below the rows.
@@ -349,8 +375,11 @@ Rectangle {
             compare(volume.width, (block.width - 2 * Theme.spaceS) / 3);
             compare(mic.width, volume.width);
             compare(brightness.width, volume.width);
-            compare(network().width, (block.width - Theme.spaceS) / 2);
-            compare(spendTile().width, network().width);
+            // Network, keep awake and spend share the toggle row.
+            const third = (block.width - 2 * Theme.spaceS) / 3;
+            compare(network().width, third);
+            compare(awakeTile().width, third);
+            compare(spendTile().width, third);
         }
 
         function test_wifi_connected_is_tinted_with_its_signal_and_band() {
@@ -1101,19 +1130,21 @@ Rectangle {
 
         function test_no_adapter_no_bluetooth_tile() {
             verify(!bluetoothTile().visible);
-            compare(network().width, (block.width - Theme.spaceS) / 2);
-            // An adapter appears: three tiles share the row.
-            showBluetooth();
-            verify(bluetoothTile().visible);
             const third = (block.width - 2 * Theme.spaceS) / 3;
             compare(network().width, third);
-            compare(bluetoothTile().width, third);
-            compare(spendTile().width, third);
-            // Between the network and spend.
-            verify(network().x < bluetoothTile().x && bluetoothTile().x < spendTile().x);
+            // An adapter appears: four tiles share the row.
+            showBluetooth();
+            verify(bluetoothTile().visible);
+            const quarter = (block.width - 3 * Theme.spaceS) / 4;
+            compare(network().width, quarter);
+            compare(bluetoothTile().width, quarter);
+            compare(awakeTile().width, quarter);
+            compare(spendTile().width, quarter);
+            // Network, Bluetooth, keep awake, spend.
+            verify(network().x < bluetoothTile().x && bluetoothTile().x < awakeTile().x && awakeTile().x < spendTile().x);
             bt.present = false;
             verify(!bluetoothTile().visible);
-            compare(spendTile().width, (block.width - Theme.spaceS) / 2);
+            compare(spendTile().width, third);
         }
 
         function test_bluetooth_connected_devices() {
@@ -1319,8 +1350,125 @@ Rectangle {
             compare(block.openList, "");
         }
 
+        // --- keep awake ---------------------------------------------------
+
+        function test_keep_awake_without_strata_core_is_disabled() {
+            const t = awakeTile();
+            compare(t.value, "--");
+            compare(t.detail, "no strata-core");
+            compare(t.iconKind, "disabled");
+            verify(!t.chevron);
+            verify(!t.clickable);
+            mouseClick(find(t, TileIcon, [])[0]);
+            mouseClick(t, t.width / 2, t.height - 4);
+            compare(daemon.calls, []);
+            compare(block.openList, "");
+        }
+
+        function test_keep_awake_off_says_what_idling_does_next() {
+            block.awake = awakePart({});
+            const t = awakeTile();
+            compare(t.value, "Off");
+            compare(t.valueColor, Theme.text3);
+            compare(t.iconKind, "off");
+            compare(t.detail, "locks after 3 min idle");
+            verify(!t.connected);
+            verify(t.chevron);
+            block.idle = { managed: true, lockAfter: -1, screenOffAfter: 300, suspendAfter: 3600 };
+            compare(t.detail, "screens off after 5 min idle");
+            block.idle = { managed: true, lockAfter: -1, screenOffAfter: -1, suspendAfter: 3600 };
+            compare(t.detail, "suspends after 1 h idle");
+            block.idle = { managed: true, lockAfter: -1, screenOffAfter: -1, suspendAfter: -1 };
+            compare(t.detail, "nothing happens on idle");
+            block.idle = { managed: false, lockAfter: 180, screenOffAfter: 300, suspendAfter: 600 };
+            compare(t.detail, "idle as configured");
+        }
+
+        function test_keep_awake_on_is_tinted() {
+            block.awake = awakePart({ on: true, inhibiting: true });
+            const t = awakeTile();
+            compare(t.value, "Awake");
+            compare(t.iconKind, "on");
+            verify(t.connected);
+            compare(t.detail, "until turned off");
+        }
+
+        function test_keep_awake_counts_down() {
+            const start = block.now.getTime();
+            block.awake = awakePart({ on: true, until: start + 102 * 60000, minutes: 120, inhibiting: true });
+            const t = awakeTile();
+            compare(t.detail, "1 h 42 min left · until " + Qt.formatTime(new Date(start + 102 * 60000), Theme.clockFormat));
+            block.awake = awakePart({ on: true, until: start + 30000, minutes: 30, inhibiting: true });
+            verify(t.detail.startsWith("less than a minute left"));
+            block.awake = awakePart({ on: true, until: start + 120 * 60000, minutes: 120, inhibiting: true });
+            verify(t.detail.startsWith("2 h left"));
+        }
+
+        function test_keep_awake_refused() {
+            block.awake = awakePart({ error: "access denied" });
+            compare(awakeTile().value, "Off");
+            compare(awakeTile().detail, "logind refused: access denied");
+            block.awake = awakePart({ on: true, error: "access denied" });
+            compare(awakeTile().value, "Awake");
+            compare(awakeTile().detail, "logind refused: access denied");
+        }
+
+        function test_the_keep_awake_button_toggles() {
+            block.awake = awakePart({});
+            const t = awakeTile();
+            mouseClick(find(t, TileIcon, [])[0]);
+            compare(daemon.calls, [["awake.set", { on: true }]]);
+            compare(block.openList, "");
+            block.awake = awakePart({ on: true, until: block.now.getTime() + 3600000, minutes: 60 });
+            mouseClick(find(t, TileIcon, [])[0]);
+            compare(daemon.calls[1], ["awake.set", { on: false }]);
+        }
+
+        function test_the_keep_awake_list() {
+            block.awake = awakePart({});
+            const t = awakeTile();
+            mouseClick(t, t.width / 2, t.height - 4);
+            compare(block.openList, "awake");
+            verify(t.open);
+            compare(host.calls, ["pressed", "released", "pin"]);
+            const list = openedList();
+            compare(list.title, "Keep awake · off");
+            compare(rowsOf(list), ["For 30 minutes", "For 1 hour", "For 2 hours", "For 4 hours", "Until turned off"]);
+            compare(list.rows.map(r => r.meta), ["until " + Qt.formatTime(new Date(2026, 11, 20, 14, 57), Theme.clockFormat), "until " + Qt.formatTime(new Date(2026, 11, 20, 15, 27), Theme.clockFormat), "until " + Qt.formatTime(new Date(2026, 11, 20, 16, 27), Theme.clockFormat), "until " + Qt.formatTime(new Date(2026, 11, 20, 18, 27), Theme.clockFormat), ""]);
+            compare(list.rows.map(r => r.current), [false, false, false, false, false]);
+            const row = name => find(list, Text, []).find(x => x.text === name).parent;
+            mouseClick(row("For 2 hours"));
+            mouseClick(row("Until turned off"));
+            compare(daemon.calls, [["awake.set", { on: true, minutes: 120 }], ["awake.set", { on: true }]]);
+
+            // On for 2 h: that row is checked, with its time left, and off
+            // is offered.
+            block.awake = awakePart({ on: true, until: block.now.getTime() + 102 * 60000, minutes: 120, inhibiting: true });
+            compare(list.title, "Keep awake · on");
+            tryCompare(list, "rows", list.rows);
+            compare(rowsOf(list), ["For 30 minutes", "For 1 hour", "For 2 hours", "For 4 hours", "Until turned off", "Turn off"]);
+            compare(list.rows.map(r => r.current ?? false), [false, false, true, false, false, false]);
+            compare(list.rows[2].glyph, "check");
+            compare(list.rows[2].meta, "1 h 42 min left");
+            daemon.calls = [];
+            mouseClick(row("Turn off"));
+            compare(daemon.calls, [["awake.set", { on: false }]]);
+
+            // Until turned off: that row is checked.
+            block.awake = awakePart({ on: true, inhibiting: true });
+            compare(list.rows.map(r => r.current ?? false), [false, false, false, false, true, false]);
+        }
+
+        function test_the_keep_awake_list_closes_without_strata_core() {
+            block.awake = awakePart({});
+            block.toggleList("awake");
+            openedList();
+            block.awake = null;
+            compare(block.openList, "");
+        }
+
         function test_a_glyph_draws() {
-            for (const name of ["wifi", "bt", "bt-off", "mouse"]) {
+            for (const name of ["wifi", "bt", "bt-off", "mouse", "cup", "moon", "clock"]) {
                 glyph.name = name;
                 tryVerify(() => {
                     const img = grabImage(canvasHost);

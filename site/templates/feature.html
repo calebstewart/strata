@@ -1,0 +1,30 @@
+{#- A feature page (site/features/*.md): the features in a sidebar, the
+    page, and the previous and next feature. Its details live in the
+    Documentation, which each page links to at its end. -#}
+{% extends "base.html" %}
+{% block title %}{{ page.title }} · {{ config.title }}{% endblock title %}
+{% block og_title %}{{ page.title }} · {{ config.title }}{% endblock og_title %}
+{% block main %}
+{%- set features = get_section(path="features/_index.md") -%}
+<div class="dp dp-2 feature">
+  <nav class="side" aria-label="Features">
+    <a href="{{ features.permalink }}">Overview</a>
+    <h5>Features</h5>
+    {%- for p in features.pages %}
+    <a href="{{ p.permalink }}"{% if p.path == page.path %} class="on" aria-current="page"{% endif %}>{{ p.title }}</a>
+    {%- endfor %}
+    <h5>Details</h5>
+    <a href="{{ get_url(path='@/documentation/_index.md') }}">Documentation</a>
+  </nav>
+  <article class="art">
+    <div class="crumb"><a href="{{ features.permalink }}">Features</a> / {{ page.title }}{% if page.extra.key %}<span class="kbd">{{ page.extra.key }}</span>{% endif %}</div>
+    <h1>{{ page.title }}</h1>
+    {{ page.content | safe }}
+    <nav class="pn" aria-label="More features">
+      {%- if page.lower %}<a class="prev" href="{{ page.lower.permalink }}"><small>Previous</small>{{ page.lower.title }}</a>{% else %}<span></span>{% endif %}
+      {%- if page.higher %}<a class="next" href="{{ page.higher.permalink }}"><small>Next</small>{{ page.higher.title }}</a>{% else %}<a class="next" href="{{ get_url(path='@/documentation/_index.md') }}"><small>Next</small>Documentation</a>{% endif %}
+    </nav>
+    <div class="ghlink"><a href="{{ config.extra.repo }}/blob/main/{{ page.extra.source }}">Edit this page on GitHub: {{ page.extra.source }} ↗</a></div>
+  </article>
+</div>
+{% endblock main %}

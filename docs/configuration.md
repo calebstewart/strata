@@ -80,7 +80,7 @@ The bind names are in [usage.md](usage.md#keys).
 | `lock.gnomeKeyring.enable` | `false` | Unlock the login keyring with the typed password |
 | `lock.systemStatus.enable` | `true` | Battery and network in the lock screen's footer |
 | `lock.command` | (read-only) | Locks now. Pass it as Hyprland's `--locked-cmd` to start locked |
-| `idle.enable` | `true` | The hypridle chain. Turn it off to configure `services.hypridle` yourself |
+| `idle.enable` | `true` | The hypridle chain. Turn it off to configure `services.hypridle` yourself (see [keep awake](usage.md#lock-and-idle) for the suspend condition) |
 | `idle.lockAfter` | `180` | Seconds before locking, or `null` |
 | `idle.screenOffAfter` | `300` | Seconds before the screens turn off, or `null` |
 | `idle.suspendAfter` | `600` | Seconds before suspending, or `null` |

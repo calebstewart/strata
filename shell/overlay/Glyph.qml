@@ -8,7 +8,8 @@ Canvas {
     id: glyph
 
     // wifi, wifi-off, wired, bt, bt-off, volume, mute, mic, mic-off, webcam,
-    // headphones, mouse, sun, coin, chevron, check, lock. Anything else draws nothing.
+    // headphones, mouse, sun, coin, chevron, check, lock, cup, moon, clock.
+    // Anything else draws nothing.
     property string name
     property color color: Theme.text2
 
@@ -40,7 +41,11 @@ Canvas {
             "mouse": [{ d: "M12 3a6 6 0 0 1 6 6v6a6 6 0 0 1 -12 0v-6a6 6 0 0 1 6 -6zM12 7v3" }],
             "chevron": [{ d: "M6 9l6 6 6-6", width: 3.6 }],
             "check": [{ d: "M5 12.5l4.5 4.5L19 7.5", width: 2.6 }],
-            "lock": [{ d: "M7 11h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6a2 2 0 0 1 2 -2zM8 11V8a4 4 0 0 1 8 0v3" }]
+            "lock": [{ d: "M7 11h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6a2 2 0 0 1 2 -2zM8 11V8a4 4 0 0 1 8 0v3" }],
+            // Keep awake: a cup with steam; and idling again.
+            "cup": [{ d: "M4.5 9.5h11v4.5a5 5 0 0 1 -5 5h-1a5 5 0 0 1 -5 -5zM15.5 11h1.5a2.5 2.5 0 0 1 0 5h-1.5M8 3.5v2.5M12 3.5v2.5" }],
+            "moon": [{ d: "M20 14.5A8.5 8.5 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z" }],
+            "clock": [{ d: "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0 -17zM12 7.5V12l3 2" }]
         };
     }
 

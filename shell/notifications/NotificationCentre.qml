@@ -5,7 +5,7 @@ pragma Singleton
 // which screen, and which app it should scroll to. Drawer.qml draws it;
 // this is what everything else talks to.
 //
-//   NotificationCentre.show("Signal")   // open, scrolled to an app ("": the top)
+//   NotificationCentre.show("app:Signal")   // open, scrolled to a group ("": the top)
 //   NotificationCentre.toggle()         // the bind (Mod+N)
 //   NotificationCentre.live             // transient toasts up (from Toasts)
 //
@@ -31,9 +31,10 @@ Singleton {
     property bool open: false
     // The screen the drawer is on: the focused one, chosen when it opens.
     property var screen: null
-    // The app to scroll to when it opens ("": the top), and a counter that
-    // changes on every request, so asking for the same app again scrolls.
-    property string focusApp: ""
+    // The group to scroll to when it opens (`group` on a history row: an
+    // app's, or an agent project's; "": the top), and a counter that changes
+    // on every request, so asking for the same group again scrolls.
+    property string focusGroup: ""
     property int focusRequest: 0
 
     // Transient toasts up right now, as their `notifications.toast` params.
@@ -45,12 +46,12 @@ Singleton {
     onLockedChanged: if (locked)
         close()
 
-    function show(app) {
+    function show(group) {
         if (locked || !StrataState.connected)
             return;
         if (!open)
             screen = FocusedScreen.screen;
-        focusApp = app ?? "";
+        focusGroup = group ?? "";
         focusRequest++;
         open = true;
     }
@@ -84,6 +85,9 @@ Singleton {
             StrataState.call("notifications.invoke", { id: n.id, action: "default" }, finish);
         } else if (n.project !== null && n.project !== undefined) {
             StrataState.call("project.open", { project: String(n.project) }, opened);
+        } else if (n.source === "agent") {
+            // Sent as "Agents", which names no window.
+            finish({ message: "This agent is in no project." });
         } else {
             focusWindow(n, opened);
         }

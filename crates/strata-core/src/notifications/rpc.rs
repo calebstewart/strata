@@ -80,9 +80,11 @@ struct ListParams {
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct ClearParams {
-    /// Only this application's notifications (as their `app`); all of
-    /// them when absent.
+    /// Only the notifications sent as this `app`.
     app: Option<String>,
+    /// Only those in this notification-centre group (`group` on a history
+    /// row). Not with `app`. All of them when neither is given.
+    group: Option<String>,
 }
 
 pub fn register(registry: &mut Registry, service: Arc<Notifications>) {
@@ -152,6 +154,16 @@ pub fn register(registry: &mut Registry, service: Arc<Notifications>) {
     let s = service;
     registry.register("notifications.clear", move |p: ClearParams| {
         let s = s.clone();
-        async move { s.clear(p.app.as_deref()).map(|n| json!({ "removed": n })) }
+        async move {
+            let filter = match (p.app.as_deref(), p.group.as_deref()) {
+                (None, None) => super::Clear::All,
+                (Some(app), None) => super::Clear::App(app),
+                (None, Some(group)) => super::Clear::Group(group),
+                (Some(_), Some(_)) => {
+                    return Err(RpcError::invalid_params("give app or group, not both"))
+                }
+            };
+            s.clear(filter).map(|n| json!({ "removed": n }))
+        }
     });
 }

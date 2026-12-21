@@ -1,0 +1,25 @@
+# Command palette
+
+`Mod+Space` opens one search over everything: projects, windows, desktop apps and system actions. It replaces the launcher, the window switcher and the power menu.
+
+## One list, ranked by habit
+
+Results are ranked by how well they match what you typed and by what you pick often and recently, so the project you work in every day comes first after a letter or two. Each row says what kind of thing it is: a project, a window, an app or an action.
+
+Typing an absolute path (`/…` or `~/…`) offers to open it as a [project](projects.md).
+
+## Start an agent from it
+
+The palette has an action for agents in each project: "New agent in …". Choose it and the input holds the agent's prompt instead of a search. The branch name comes from the prompt, and `Tab` lets you edit it. `Enter` starts the agent in a worktree of its own, and the session opens in the project's agent window.
+
+The palette also has "Project intake in …", "Open design for …" and "Hand off … to a terminal" for [hosted agents](hosted-agents.md).
+
+## Power actions that ask first
+
+Reboot, power off and log out ask for a second `Enter`. Lock and suspend happen at once. `Esc` or a click outside closes the palette.
+
+## In the documentation
+
+- [Palette](../../docs/usage.md#palette): what it searches and how it ranks.
+- [Starting an agent](../../docs/agents.md#starting-one): every way to start a hosted agent.
+- [Design: Principles](../../docs/design.md#principles): "One search for everything".

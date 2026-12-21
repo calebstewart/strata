@@ -87,7 +87,9 @@ GlassPanel {
             return "critical · stays until dismissed";
         const parts = [];
         if (agent) {
-            parts.push(toast.projectName || toast.app || "agent", "agent");
+            // Its project: as named now, else as sent ("<project> agents").
+            const sent = toast.project === null || toast.project === undefined ? "" : (toast.app ?? "").replace(/ agents$/, "");
+            parts.push(toast.projectName || sent, "agent");
         } else {
             parts.push(toast.app || "");
             if (toast.projectName)
@@ -267,8 +269,9 @@ GlassPanel {
             height: card.iconSize
             toast: card.toast
             tint: card.tint
-            // Agents and critical toasts show their mark, not an image.
-            glyph: card.critical ? "!" : (card.agent ? "◆" : "")
+            // Agents (the agent mark) and critical toasts ("!") show their
+            // mark, not an image.
+            glyph: card.critical ? "!" : ""
             tinted: card.critical || card.agent
         }
 

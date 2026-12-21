@@ -18,6 +18,14 @@ let
       uiScale = cfg.ui.scale;
       uiFonts = lib.mapAttrs (_: font: font.family) cfg.fonts;
       suspendCommand = cfg.idle.suspendCommand;
+      idle = {
+        inherit (cfg.idle)
+          enable
+          lockAfter
+          screenOffAfter
+          suspendAfter
+          ;
+      };
     }
   }/share/strata/shell";
 

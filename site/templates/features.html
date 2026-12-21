@@ -1,0 +1,31 @@
+{#- The Features section's index: each feature's card figure, summary
+    and key, in pages.toml's order, linking to its page. The intro is
+    site/features/_index.md. -#}
+{% extends "base.html" %}
+{% block title %}Features · {{ config.title }}{% endblock title %}
+{% block og_title %}Features · {{ config.title }}{% endblock og_title %}
+{% block main %}
+<section class="fx-head">
+  <div class="eb">Features</div>
+  <h1>What strata does, one part at a time.</h1>
+  <div class="intro">{{ section.content | safe }}</div>
+  <nav class="fx-jump" aria-label="Features">
+    {%- for p in section.pages %}
+    <a href="#{{ p.slug }}">{{ p.title }}</a>
+    {%- endfor %}
+  </nav>
+</section>
+<div class="fx-list">
+  {%- for p in section.pages %}
+  <section class="fx-row" id="{{ p.slug }}">
+    <a class="fx-fig ill" href="{{ p.permalink }}" tabindex="-1" aria-hidden="true">{{ p.extra.figure | safe }}<span class="ill-tag">Illustration</span></a>
+    <div class="fx-text">
+      <div class="eb">{{ loop.index }} / {{ section.pages | length }}{% if p.extra.key %} · <span class="kbd">{{ p.extra.key }}</span>{% endif %}</div>
+      <h2><a href="{{ p.permalink }}">{{ p.title }}</a></h2>
+      <p>{{ p.description }}</p>
+      <a class="more" href="{{ p.permalink }}">More about {{ p.title | lower }} →</a>
+    </div>
+  </section>
+  {%- endfor %}
+</div>
+{% endblock main %}

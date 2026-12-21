@@ -1,6 +1,6 @@
 {#- The landing page. Its introduction is the README's opening paragraphs
     (section.content, staged by site/stage.py); the headline and the three
-    cards are the only prose that lives in site/ rather than docs/. -#}
+    cards are site/'s own, and each card opens its feature's page. -#}
 {% extends "base.html" %}
 {% block body_class %}landing{% endblock body_class %}
 {% block main %}
@@ -10,8 +10,8 @@
   <div class="intro">{{ section.content | safe }}</div>
   <div class="ctas">
     <a class="cta pri" href="#install">Install with the flake</a>
-    <a class="cta sec" href="{{ get_url(path='@/usage.md') }}">Read the guide</a>
-    <a class="cta sec" href="{{ get_url(path='@/design.md') }}">Design <span class="mono">design.md</span></a>
+    <a class="cta sec" href="{{ get_url(path='@/features/_index.md') }}">See the features</a>
+    <a class="cta sec" href="{{ get_url(path='@/documentation/_index.md') }}">Documentation</a>
   </div>
 </section>
 
@@ -21,7 +21,7 @@
 </figure>
 
 <section class="feats">
-  <a class="feat" href="{{ get_url(path='@/usage.md') }}#projects">
+  <a class="feat" href="{{ get_url(path='@/features/projects.md') }}">
     <div class="viz ill" aria-hidden="true"><div class="chips">
       <span style="--c:var(--project-1)" class="on">strata</span><span style="--c:var(--project-2)">dotfiles</span><span style="--c:var(--project-3)">blog</span>
     </div></div>
@@ -29,7 +29,7 @@
     <h3>One key switches everything</h3>
     <p>A project is a git repo with its terminals, browser tabs and agents. Switching project switches all of them together, and closing one hides rather than destroys.</p>
   </a>
-  <a class="feat" href="{{ get_url(path='@/usage.md') }}#status-line-and-overlay">
+  <a class="feat" href="{{ get_url(path='@/features/projects.md') }}#the-status-line-is-the-tab-bar">
     <div class="viz ill" aria-hidden="true">
       {% include "illustrations/statusline-bar.html" %}
       <div class="legend"><span>← projects</span><span>unread · agent · battery →</span></div>
@@ -38,7 +38,7 @@
     <h3>A 3px status line</h3>
     <p>No bar, no gaps, no title bars. Colour only: a slot per project, cyan for unread, a pulsing mauve when an agent needs you. Hold <code>Mod</code> for the overlay.</p>
   </a>
-  <a class="feat" href="{{ get_url(path='@/agents.md') }}">
+  <a class="feat" href="{{ get_url(path='@/features/hosted-agents.md') }}">
     <div class="viz ill" aria-hidden="true"><div class="agents">
       <div><span class="dot" style="background:var(--attention)"></span>refactor-hooks<small>needs you</small></div>
       <div><span class="dot" style="background:var(--accent)"></span>docs-site<small>Edit · 1m 42s</small></div>
@@ -48,12 +48,13 @@
     <p>Hosted Claude Code sessions in worktrees of their own. You look at one when it's blocked, finished or failed, then review, merge, rebase or discard.</p>
   </a>
 </section>
+<p class="feats-more"><a href="{{ get_url(path='@/features/_index.md') }}">All six features: projects, palette, overlay, notifications, hosted agents and design mode →</a></p>
 
 <section class="inst" id="install">
   <div>
     <h2>Install with the flake</h2>
     <p>One home-manager module: daemon, CLI, Quickshell UI, lock screen, idle chain and keymap. Any base16 palette, Catppuccin Mocha by default.</p>
-    <p><a href="{{ get_url(path='@/usage.md') }}#first-run">First run →</a><br><a href="{{ get_url(path='@/configuration.md') }}">Every option →</a></p>
+    <p><a href="{{ get_url(path='@/documentation/usage.md') }}#first-run">First run →</a><br><a href="{{ get_url(path='@/documentation/configuration.md') }}">Every option →</a></p>
   </div>
 <pre class="code"><span class="c"># flake.nix</span>
 inputs.strata = {
