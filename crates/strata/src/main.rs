@@ -46,6 +46,12 @@ enum Command {
     /// Project intake: each project's orchestrator conversation.
     #[command(subcommand)]
     Intake(IntakeCommand),
+    /// Keep awake: hold off the idle chain (lock, screens off, suspend).
+    /// Without a subcommand, shows whether it is on.
+    Awake {
+        #[command(subcommand)]
+        command: Option<AwakeCommand>,
+    },
     /// Print the state the UI draws (and follow it with --watch).
     State {
         /// Keep printing updates, one JSON object per line.
@@ -289,6 +295,21 @@ enum RulesCommand {
 }
 
 #[derive(Subcommand)]
+enum AwakeCommand {
+    /// Keep awake until turned off.
+    On,
+    /// Stop keeping awake: idling locks, turns the screens off and
+    /// suspends again.
+    Off,
+    /// Keep awake for a while: `90` or `90m` (minutes), `2h`.
+    For { duration: String },
+    /// For hypridle's suspend `condition_cmd`: exits 1 while keep awake is
+    /// on, and 0 otherwise, also when strata-core does not answer within a
+    /// second, so a stuck daemon never keeps the machine up. Prints nothing.
+    Check,
+}
+
+#[derive(Subcommand)]
 enum WindowCommand {
     /// List windows, with the project each belongs to.
     List,
@@ -317,6 +338,17 @@ fn main() -> ExitCode {
     if let Command::Agent(AgentCommand::Hook { adapter }) = &cli.command {
         hook::run(adapter);
         return ExitCode::SUCCESS;
+    }
+    // So must the idle check: any error means "not awake".
+    if let Command::Awake {
+        command: Some(AwakeCommand::Check),
+    } = &cli.command
+    {
+        return if awake_on() {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        };
     }
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
@@ -846,6 +878,22 @@ fn run(cli: Cli) -> Result<(), String> {
         },
         // Handled in main.
         Command::Agent(AgentCommand::Hook { .. }) => {}
+        Command::Awake { command } => {
+            let reply = match command {
+                None | Some(AwakeCommand::Check) => call(&mut client, "awake.get", Value::Null)?,
+                Some(AwakeCommand::On) => call(&mut client, "awake.set", json!({ "on": true }))?,
+                Some(AwakeCommand::Off) => call(&mut client, "awake.set", json!({ "on": false }))?,
+                Some(AwakeCommand::For { duration }) => {
+                    let minutes = parse_minutes(&duration)?;
+                    call(
+                        &mut client,
+                        "awake.set",
+                        json!({ "on": true, "minutes": minutes }),
+                    )?
+                }
+            };
+            print_or(json_out, &reply, || describe_awake(&reply));
+        }
         Command::State { watch, parts } => {
             let params = if parts.is_empty() {
                 Value::Null
@@ -875,6 +923,81 @@ fn run(cli: Cli) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Whether keep awake is on, asking with a one-second timeout; false on
+/// any error.
+fn awake_on() -> bool {
+    let Ok(mut client) = Client::connect_default() else {
+        return false;
+    };
+    if client
+        .set_timeout(Some(std::time::Duration::from_secs(1)))
+        .is_err()
+    {
+        return false;
+    }
+    client
+        .call("awake.get", Value::Null)
+        .is_ok_and(|reply| reply["on"] == json!(true))
+}
+
+/// `90`, `90m`, `2h` or `1h30m` as minutes.
+fn parse_minutes(text: &str) -> Result<u64, String> {
+    let bad = || format!("cannot read {text:?} as a duration: try 90, 90m or 2h");
+    let text = text.trim();
+    if let Ok(minutes) = text.parse::<u64>() {
+        return Ok(minutes);
+    }
+    let mut total = 0u64;
+    let mut number = String::new();
+    for c in text.chars() {
+        match c {
+            '0'..='9' => number.push(c),
+            'h' | 'm' => {
+                let n: u64 = number.parse().map_err(|_| bad())?;
+                total += if c == 'h' { n * 60 } else { n };
+                number.clear();
+            }
+            _ => return Err(bad()),
+        }
+    }
+    if !number.is_empty() || total == 0 {
+        return Err(bad());
+    }
+    Ok(total)
+}
+
+/// The `awake` part as a line.
+fn describe_awake(part: &Value) -> String {
+    if part["on"] != json!(true) {
+        return "keep awake is off".into();
+    }
+    let how = match part["until"].as_i64() {
+        Some(until) => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64);
+            let minutes = ((until - now).max(0) + 59_999) / 60_000;
+            format!("for {} more", format_minutes(minutes))
+        }
+        None => "until turned off".into(),
+    };
+    let mut line = format!("keep awake is on {how}");
+    if let Some(err) = part["error"].as_str() {
+        line.push_str(&format!(" (but logind refused the inhibitor: {err})"));
+    } else if part["locked"] == json!(true) {
+        line.push_str(" (locked: the screens may go off, the machine stays up)");
+    }
+    line
+}
+
+fn format_minutes(minutes: i64) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
 }
 
 fn call(client: &mut Client, method: &str, params: Value) -> Result<Value, String> {
@@ -1071,6 +1194,33 @@ fn print_or(json_out: bool, reply: &Value, human: impl FnOnce() -> String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn awake_durations() {
+        assert_eq!(parse_minutes("90"), Ok(90));
+        assert_eq!(parse_minutes("90m"), Ok(90));
+        assert_eq!(parse_minutes("2h"), Ok(120));
+        assert_eq!(parse_minutes("1h30m"), Ok(90));
+        assert!(parse_minutes("").is_err());
+        assert!(parse_minutes("2x").is_err());
+        assert!(parse_minutes("1h30").is_err());
+    }
+
+    #[test]
+    fn awake_lines() {
+        assert_eq!(describe_awake(&json!({"on": false})), "keep awake is off");
+        assert_eq!(
+            describe_awake(&json!({"on": true, "until": null, "locked": false})),
+            "keep awake is on until turned off"
+        );
+        assert!(
+            describe_awake(&json!({"on": true, "until": null, "locked": true}))
+                .ends_with("(locked: the screens may go off, the machine stays up)")
+        );
+        assert_eq!(format_minutes(102), "1 h 42 min");
+        assert_eq!(format_minutes(120), "2 h");
+        assert_eq!(format_minutes(5), "5 min");
+    }
 
     #[test]
     fn open_takes_paths_or_names() {

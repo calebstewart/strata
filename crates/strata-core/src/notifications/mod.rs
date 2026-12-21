@@ -60,7 +60,6 @@
 
 pub mod dbus;
 pub mod image;
-pub mod logind;
 pub mod markup;
 pub mod rpc;
 pub mod store;

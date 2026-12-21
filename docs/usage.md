@@ -70,6 +70,7 @@ The status line is the 3px line along the top of each monitor:
 - **Brightness.** A slider like volume, shown only when there is a backlight.
 - **Wi-Fi.** The round button turns the radio on or off. Click the rest of the tile to list saved networks and join one. On a wired connection the tile shows that instead.
 - **Bluetooth.** Shown only when there is an adapter. The button turns the adapter on or off, and the tile lists paired devices to connect or disconnect.
+- **Keep awake.** The button holds off the [idle chain](#lock-and-idle) until you turn it off. The tile lists 30 minutes, 1, 2 and 4 hours, and counts down the one running. While off, it says what idling does next ("locks after 3 min idle").
 - **Spend · week.** What agents have spent since Monday, as an estimate. `strata agent spend` breaks it down.
 - **Agents.** One chip per agent. Clicking a chip opens its project, and for a hosted agent, its session.
 - **Notifications.** A summary: how many there are, from which apps, and the newest. Click it to open the notification centre, or click an app's icon to open the centre at that app.
@@ -88,6 +89,7 @@ If your own Hyprland config binds `Mod` with a mouse button (`bindm = SUPER, mou
 `Mod+Space` opens one search over:
 
 - projects, windows, desktop apps and system actions;
+- keep awake: "Keep awake", "Keep awake for 1 hour", or "Stop keeping awake" while it is on;
 - agent actions: "New agent in …", "Project intake in …", "Open design for …" and "Hand off … to a terminal".
 
 Results are ranked by fuzzy match and by what you pick often and recently. Type an absolute path (`/…` or `~/…`) to open it as a project. Reboot, power off and log out ask for a second `Enter`; lock and suspend run at once. `Esc` or a click outside closes the palette.
@@ -158,6 +160,13 @@ While a space is shown, `Esc` closes it and returns you to where you were. Every
 
 The idle chain locks the session after 3 minutes, turns the screens off after 5 and suspends after 10. Each step is an `idle.*` option, and `null` skips it. Idle inhibitors are honoured, so a playing video keeps the screen on.
 
+**Keep awake** holds the chain off by hand: the overlay's tile, the palette, or `strata awake on`, `off` or `for 2h`. While it is on, nothing locks, blanks or suspends, and `systemd-inhibit --list` shows strata's inhibitor.
+
+- **Locking by hand** leaves keep awake on. Behind the lock the screens still turn off, but the machine does not suspend. If a timed keep awake runs out while locked, the machine suspends within a minute.
+- **Closing the lid** still suspends.
+- **It never sticks.** Keep awake ends when you log out or strata-core stops or crashes, and it is off after a restart.
+- **With `idle.enable = false`** it still works while unlocked. To keep the machine up while locked too, add `condition_cmd = strata awake check` and a `condition_retry` to your own suspend listener.
+
 Never start the lock screen's config with `quickshell -p` in your own session: it locks it.
 
 ## CLI
@@ -170,6 +179,7 @@ Never start the lock screen's config with `quickshell -p` in your own session: i
 | `strata project …` | [Projects](#projects) |
 | `strata window list \| focus` | Windows and their projects |
 | `strata notifications …` | [Notifications](#notifications) |
+| `strata awake [on \| off \| for 2h]` | [Keep awake](#lock-and-idle); `strata awake check` exits 1 while it is on |
 | `strata agent …`, `strata intake start` | [Agents](agents.md#cli) |
 | `strata state [--watch] [--part <name>]` | The state the UI draws, as JSON |
 | `strata call <method> [<json>]` | Call any [protocol](protocol.md) method |

@@ -4,6 +4,12 @@
 # goes through logind (`loginctl lock-session`), which strata-lockd answers;
 # strata-lockd also locks before suspend, so hypridle needs no sleep hook.
 # Idle inhibitors are honoured, so a playing video keeps the screen awake.
+#
+# Keep awake (strata-core's `awake`) holds a logind idle inhibitor while the
+# session is unlocked. While it is locked it holds none, so the screens go off
+# as usual, and the suspend listener's condition (`strata awake check`, which
+# exits 1 while keep awake is on and 0 on any error) keeps the machine up. Its
+# retry suspends within a minute of keep awake running out behind the lock.
 {
   lib,
   config,
@@ -12,6 +18,7 @@
 let
   cfg = config.programs.strata;
   idle = cfg.idle;
+  strata = lib.getExe' cfg.package "strata";
   hyprland = config.wayland.windowManager.hyprland;
   isLua = (hyprland.configType or "hyprlang") == "lua";
 
@@ -90,6 +97,8 @@ in
           ++ lib.optional (idle.suspendAfter != null) {
             timeout = idle.suspendAfter;
             on-timeout = idle.suspendCommand;
+            condition_cmd = "${strata} awake check";
+            condition_retry = 60;
           }
         );
       };

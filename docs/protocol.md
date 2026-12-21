@@ -140,6 +140,13 @@ What the daemon joins together (`crates/strata-core/src/attention/`):
 - **Hosted agents' requests to notifications.** A hosted agent with permission requests or questions pending (the `agentRequests` part) gets one notification (source `agent`, app `Claude Code`, `request` true, no timeout, resident), withdrawn when its last request is answered anywhere. Summary "<name> wants to run Bash" / "<name> wants to use <tool>", "<name> has a question", or "<name>: <n> requests" when it has several (the body then shows the oldest). The body is the request's command, path, URL or question, as plain text. Actions: `default` (opens the agent window on the session, `agent.window.open`); for a permission request, `allow:<id>` and `deny:<id>`; or, when the input is not shown whole (cut short, long, or a tool whose input is not spelled out), `deny:<id>` and `open`. "Always allow" is never offered. strata-core itself answers `allow:`/`deny:` through `agent.request.answer`, and ignores an `allow:` for any request the toast did not offer Allow for. See [agents.md](agents.md#toasts). Hosted agents get no notification from the previous item.
 - **Comms.** A notification whose `desktopEntry` or `app` names one of the comms window classes (the daemon config's `comms.classes`, from `programs.strata.spaces.comms.classes`; compared case-insensitively, also without a `.desktop` or `-desktop` suffix or a reverse-DNS prefix) lists a `default` action even if its sender offered none (with an empty label). Invoking it shows `special:comms` (unless it is already shown) and focuses that app's window. The sender hears `ActionInvoked` only if it offered `default` itself.
 - **Unlock summary.** When the session unlocks, the router shows one transient toast (source `system`, app `strata`) such as "3 notifications, 1 agent waiting": the notifications that arrived while locked and are still unread (agents aside), and the agents waiting now. Nothing to say, no toast. It is routed like any normal notification, so focus mode drops it.
+### Keep awake
+
+- **`awake.set`**: params `{"on": true, "minutes": 120}`; `minutes` (1 to 10080) is optional and only goes with `on: true`. Turns keep awake on, for `minutes` from now or until turned off, or off. Turning it on again restarts the clock. Returns the [`awake` part](#parts). If logind refuses the inhibitor when turning it on from off, it stays off and the call fails with `-32603`; while it is already on (a refusal after an unlock, being retried), a new duration applies and the retry goes on.
+- **`awake.get`**: no params. Returns the `awake` part.
+
+While keep awake is on and the session is unlocked, strata-core holds a logind `idle` block inhibitor (`systemd-inhibit --list` shows `strata`, "Keep awake"), which hypridle honours. While the session is locked (logind's `LockedHint`) it holds none: hypridle turns the screens off as usual, and its suspend listener's `condition_cmd` (`strata awake check`, which exits 1 while keep awake is on) keeps the machine up. Locking never turns keep awake off. A timed keep awake runs out by the wall clock, checked at least once a minute, so a suspend (a lid close) does not stretch it. `awake.get` answers from the last published state and never waits on logind. Nothing is persisted: a daemon restart starts with keep awake off, and the inhibitor goes with the daemon's process.
+
 ### `palette.rank`
 
 Params: `{"query": "gc", "items": [Item], "limit": 50}`; `query` and `limit` are optional (default 50, at most 200). An `Item` is `{"kind": "app", "key": "org.mozilla.firefox", "label": "Firefox", "extra": "Web Browser"}`; `extra` is optional secondary text that may match too, at half weight.
@@ -419,6 +426,14 @@ After `state.subscribe`, the daemon sends:
 `activeWorkspace` is the workspace's name as Hyprland reports it (`"2"`, `"strata"`, `"special:comms"`). `activeWindow` and `activeProject` are `null` when nothing is focused or the workspace is not a project's. While `connected` is false the other fields are stale.
 
 **`projects`**: `[Project]`, as `project.list` returns it.
+
+**`awake`**: keep awake (`awake.set`).
+
+```json
+{"on": true, "until": 1797000000000, "minutes": 120, "locked": false, "inhibiting": true, "error": null}
+```
+
+`until` is when a timed keep awake runs out (unix ms), and `minutes` how long it was turned on for; both `null` until turned off (and while off). `inhibiting`: the idle inhibitor is held (on and unlocked). `error` is why logind last refused the inhibitor (on `awake.set`, which then leaves it off, or on an unlock, which leaves it on and tries again after 5 s, backing off to once a minute), until it is taken or no longer wanted; else `null`.
 
 **`notifications`**: notification history, unread count and focus mode.
 
