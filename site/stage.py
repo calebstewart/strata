@@ -12,7 +12,8 @@ README.md and docs/*.md, as site/pages.toml lists them:
 - links between docs become Zola's checked `@/page.md#anchor` links, and
   links to anything else in the repo go to it on GitHub at this commit;
 - illustrations are placed after the first paragraph of their heading;
-- the landing page takes the README's two opening paragraphs.
+- the landing page takes the README's two opening paragraphs;
+- the logo SVGs in assets/ are copied into static/ (favicon, top bar).
 
 Nothing is written into the repository. Any link to a page or anchor that
 does not exist, a figure whose heading is missing, or a relative link to a
@@ -183,9 +184,13 @@ def stage_page(page, weight, text, anchors, site, repo, rev):
 
 def readme_intro(readme):
     """The README's paragraphs between its title and the first heading,
-    list or blockquote: what strata is, for the landing page."""
+    list or blockquote: what strata is, for the landing page. Anything above
+    the title (the logo) is skipped."""
+    title = re.search(r"^# .*$", readme, re.MULTILINE)
+    if not title:
+        raise StageError("README.md: no # title")
     paras = []
-    for block in readme.split("\n\n")[1:]:
+    for block in readme[title.end() :].strip().split("\n\n"):
         block = block.strip()
         if not block or block.startswith(("#", ">", "- ", "* ", "|")):
             break
@@ -205,6 +210,11 @@ def stage(repo, out, rev):
     out.mkdir(parents=True)
     shutil.copytree(site / "templates", out / "templates")
     shutil.copytree(site / "static", out / "static")
+    logos = sorted((repo / "assets").glob("strata*.svg"))
+    if not logos:
+        raise StageError("assets/: no strata*.svg logo to copy")
+    for svg in logos:
+        shutil.copy(svg, out / "static" / svg.name)
     config = (site / "config.toml").read_text()
     (out / "config.toml").write_text(config.replace("@REV@", rev))
 
@@ -232,7 +242,7 @@ def stage(repo, out, rev):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--repo", type=Path, required=True, help="the checkout (with README.md, docs/ and site/)")
+    parser.add_argument("--repo", type=Path, required=True, help="the checkout (with README.md, docs/, site/ and assets/)")
     parser.add_argument("--out", type=Path, required=True, help="the build directory to write (replaced)")
     parser.add_argument("--rev", default="main", help="the commit, for GitHub links and the footer")
     args = parser.parse_args()

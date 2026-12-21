@@ -28,7 +28,9 @@ code, pre, .mono { font-family: var(--font-mono); }
 
 /* ---------- top bar and footer ---------- */
 .bar { height: 52px; display: flex; align-items: center; gap: var(--space-xl); padding: 0 var(--space-xl); border-bottom: 1px solid var(--surface-high); }
-.logo { font: 600 16px var(--font-sans); letter-spacing: -.01em; color: var(--foreground); }
+.logo { display: flex; align-items: center; gap: 9px; font: 600 16px var(--font-sans); letter-spacing: -.01em; color: var(--foreground); }
+.logo:hover { text-decoration: none; }
+.logo img { display: block; }
 .nav { display: flex; gap: 20px; font-size: 13.5px; }
 .nav a, .nav-r { color: var(--text-2); }
 .nav a:hover, .nav-r:hover { color: var(--foreground); text-decoration: none; }

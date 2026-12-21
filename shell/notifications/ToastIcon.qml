@@ -1,7 +1,8 @@
 // A toast's icon: the notification's image, else its app icon (the sender's
 // themed `app_icon`, else the icon of its desktop entry), else a glyph: the
 // app's first letter. A tinted toast (agents, critical) shows its `glyph`
-// in its `tint` instead.
+// in its `tint` instead, and strata's own (source `system`, which no D-Bus
+// sender can claim) shows strata's mark.
 //
 // The image comes from strata-core as a `file://` URL to a file that was an
 // image file when it arrived, or a small PNG `data:` URL (docs/protocol.md);
@@ -19,6 +20,7 @@ ClippingRectangle {
     property color tint: Theme.text2
     property string glyph: ""
     property bool tinted: false
+    readonly property bool own: !tinted && toast.source === "system"
 
     // A desktop entry's icon is a themed name or an absolute path.
     function themed(name) {
@@ -36,7 +38,7 @@ ClippingRectangle {
     }
 
     readonly property var candidates: {
-        if (tinted)
+        if (tinted || own)
             return [];
         const out = [];
         const image = toast.image ?? "";
@@ -51,7 +53,7 @@ ClippingRectangle {
     readonly property bool pictured: picture.status === Image.Ready
 
     radius: Theme.radiusRow
-    color: pictured ? "transparent" : (tinted ? Qt.alpha(tint, 0.16) : Theme.surfaceHigh)
+    color: pictured || own ? "transparent" : (tinted ? Qt.alpha(tint, 0.16) : Theme.surfaceHigh)
 
     Image {
         id: picture
@@ -70,9 +72,14 @@ ClippingRectangle {
         }
     }
 
+    StrataMark {
+        anchors.fill: parent
+        visible: root.own
+    }
+
     Text {
         anchors.centerIn: parent
-        visible: !root.pictured
+        visible: !root.pictured && !root.own
         text: root.glyph || (root.toast.app ?? "?").charAt(0).toUpperCase() || "?"
         textFormat: Text.PlainText
         color: root.tint

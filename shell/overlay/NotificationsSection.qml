@@ -153,6 +153,7 @@ Rectangle {
                             radius: Theme.radiusChip
                             toast: ({
                                     app: app.modelData.app,
+                                    source: app.modelData.source,
                                     appIcon: app.modelData.appIcon,
                                     desktopEntry: app.modelData.desktopEntry
                                 })
