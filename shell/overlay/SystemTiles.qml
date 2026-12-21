@@ -512,7 +512,7 @@ Column {
             width: sliders.cellWidth
             glyph: "sun"
             eyebrow: "Brightness"
-            detail: block.system.backlightName
+            detail: block.system.backlightLabel
             host: block.host
             // The panel never goes fully black from here.
             minimum: 0.01

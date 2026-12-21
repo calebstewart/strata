@@ -5,6 +5,7 @@
 // services.
 import QtQuick
 import QtTest
+import "../overlay/backlight.js" as Backlight
 import "../overlay"
 import "../overlay/MediaSelection.js" as Selection
 import ".."
@@ -38,6 +39,7 @@ Rectangle {
         property string sinkName: "Speakers"
         property bool hasBacklight: true
         property string backlightName: "intel_backlight"
+        property string backlightLabel: "Built-in display · eDP-1"
         property int brightnessPercent: 40
         property var sinks: twoSinks
         property bool pipewireReady: true
@@ -558,7 +560,7 @@ Rectangle {
 
         function test_brightness_is_a_label_and_absent_without_a_backlight() {
             const b = brightnessTile();
-            compare(texts(b, []), ["Brightness", " · intel_backlight", "40%"]);
+            compare(texts(b, []), ["Brightness", " · Built-in display · eDP-1", "40%"]);
             compare(b.iconKind, "label");
             sys.hasBacklight = false;
             verify(!b.visible);
@@ -1660,6 +1662,34 @@ Rectangle {
         max: 96000
         property var writes: []
         onWrite: (device, raw) => writes.push([device, raw])
+    }
+
+    TestCase {
+        name: "BacklightLabel"
+
+        function test_a_connector_names_the_display() {
+            compare(Backlight.labelFor("intel_backlight", "raw", "card1-eDP-1"), "Built-in display · eDP-1");
+            compare(Backlight.labelFor("amdgpu_bl1", "raw", "card0-eDP-2"), "Built-in display · eDP-2");
+            compare(Backlight.labelFor("acpi_video0", "firmware", "card0-LVDS-1"), "Built-in display · LVDS-1");
+            compare(Backlight.labelFor("panel", "raw", "card0-DSI-1"), "Built-in display · DSI-1");
+            // A connector that isn't a panel's is not called built in.
+            compare(Backlight.labelFor("ddc", "raw", "card0-DP-3"), "Display · DP-3");
+        }
+
+        function test_without_a_connector_known_backlights_are_built_in() {
+            // The link points at a PCI device, or isn't there.
+            compare(Backlight.labelFor("intel_backlight", "raw", "0000:00:02.0"), "Built-in display");
+            compare(Backlight.labelFor("intel_backlight", "", ""), "Built-in display");
+            compare(Backlight.labelFor("amdgpu_bl0", "raw", "device"), "Built-in display");
+            compare(Backlight.labelFor("nvidia_0", "raw", ""), "Built-in display");
+            compare(Backlight.labelFor("acpi_video0", "", ""), "Built-in display");
+            compare(Backlight.labelFor("dell_backlight", "firmware", ""), "Built-in display");
+        }
+
+        function test_an_unknown_backlight_shows_its_name() {
+            compare(Backlight.labelFor("ddcci7", "raw", "7-0037"), "ddcci7");
+            compare(Backlight.labelFor("", "", ""), "");
+        }
     }
 
     TestCase {

@@ -35,6 +35,7 @@ import Quickshell.Io
 import Quickshell.Networking
 import Quickshell.Services.Pipewire
 import QtQuick
+import "backlight.js" as Backlight
 
 Scope {
     id: root
@@ -417,6 +418,19 @@ Scope {
     property string backlightName: ""
     readonly property bool hasBacklight: backlightName !== ""
     property int brightnessPercent: -1
+    // What the tile shows for it ("Built-in display · eDP-1", backlight.js).
+    // Named from the sysfs name alone until the link is read; read when the
+    // name changes (once, at startup), never on the poll. backlightName
+    // stays the device the writes go to.
+    property string backlightLabel: ""
+
+    onBacklightNameChanged: {
+        backlightLabel = Backlight.labelFor(backlightName, "", "");
+        if (backlightName === "")
+            return;
+        backlightInfo.command = ["sh", "-c", "d=/sys/class/backlight/$1; cat \"$d/type\" 2>/dev/null || echo; l=$(readlink -f \"$d/device\" 2>/dev/null); echo \"${l##*/}\"", "sh", backlightName];
+        backlightInfo.running = true;
+    }
 
     // Sets the backlight to level (0..1, never below 1% of the raw range).
     // The tile shows the new level at once; the writer limits the calls to
@@ -475,6 +489,24 @@ Scope {
                 if (writer.active || backlight.startedAt !== root.writes)
                     return;
                 root.brightnessPercent = ok ? Math.round(100 * Number(cur) / Number(max)) : -1;
+            }
+        }
+    }
+
+    // The backlight's type and the device its `device` link points at, one
+    // per line ("raw", "card1-eDP-1"); either can be empty.
+    Process {
+        id: backlightInfo
+
+        property string name: ""
+
+        onStarted: name = root.backlightName
+        stdout: StdioCollector {
+            onStreamFinished: {
+                if (backlightInfo.name !== root.backlightName)
+                    return;
+                const [type, device] = text.split("\n").map(s => s.trim());
+                root.backlightLabel = Backlight.labelFor(root.backlightName, type ?? "", device ?? "");
             }
         }
     }
