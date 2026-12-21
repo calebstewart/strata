@@ -97,8 +97,8 @@ impl Bridge {
             match mode.as_deref().and_then(about) {
                 Some((label, body)) if fresh => {
                     let mut n = Incoming::agent(
-                        agent.adapter_label.clone(),
                         agent.project.clone(),
+                        agent.project_name.as_deref(),
                         format!("{} is in {label} mode", agent.title),
                         body,
                     );

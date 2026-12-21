@@ -1,6 +1,7 @@
 // The overlay's system tiles (shell/overlay/SystemTiles.qml); run by
 // nix/tests/system-tiles.nix. `sys` stands in for SystemInfo and `host` for
-// the overlay; nothing reads real hardware or services.
+// the overlay, and `daemon` for strata-core (keep awake); nothing reads real
+// hardware or services.
 import QtQuick
 import QtTest
 import "../overlay"
@@ -28,6 +29,7 @@ Rectangle {
         property bool wiredConnected: false
         property string wiredInterface: ""
         property int wiredSpeed: 0
+        property bool hasSink: true
         property bool hasVolume: true
         property int volumePercent: 62
         property bool muted: false
@@ -36,6 +38,15 @@ Rectangle {
         property string backlightName: "intel_backlight"
         property int brightnessPercent: 40
         property var sinks: twoSinks
+        property bool pipewireReady: true
+        property bool hasSource: true
+        property bool hasMic: true
+        property int micPercent: 70
+        property bool micMuted: false
+        property bool micNoLevelControl: false
+        property string sourceName: "Digital Microphone"
+        property var sources: twoSources
+        property bool listingAudio: false
         property var bluetooth: bt
 
         // What the tiles asked for, in order.
@@ -55,6 +66,17 @@ Rectangle {
         }
         function setDefaultSink(id) {
             calls.push(["default", id]);
+        }
+        function setMicLevel(level) {
+            calls.push(["mic", level]);
+            micPercent = Math.round(level * 100);
+        }
+        function setMicMuted(m) {
+            calls.push(["micMuted", m]);
+            micMuted = m;
+        }
+        function setDefaultSource(id) {
+            calls.push(["defaultSource", id]);
         }
         function setWifiEnabled(on) {
             calls.push(["wifi", on]);
@@ -112,6 +134,22 @@ Rectangle {
         { id: 57, name: "WH-1000XM4", kind: "Bluetooth", bluetooth: true, isDefault: false }
     ]
 
+    readonly property var twoSources: [
+        { id: 44, name: "Digital Microphone", kind: "built-in", bluetooth: false, webcam: false, isDefault: true },
+        { id: 58, name: "WH-1000XM4", kind: "Bluetooth", bluetooth: true, webcam: false, isDefault: false }
+    ]
+
+    // strata-core, as keep awake sees it: awake.set calls, recorded.
+    QtObject {
+        id: daemon
+
+        property var calls: []
+
+        function call(method, params) {
+            calls.push([method, params]);
+        }
+    }
+
     // The overlay, as the tiles see it.
     QtObject {
         id: host
@@ -138,6 +176,8 @@ Rectangle {
         width: 800
         system: sys
         host: host
+        daemon: daemon
+        now: new Date(2026, 11, 20, 14, 27, 0)
         projects: [
             { id: 1, name: "strata", color: 0 },
             { id: 2, name: "stewos", color: 1 }
@@ -204,6 +244,14 @@ Rectangle {
         return find(block, SliderTile, []);
     }
 
+    function micTile() {
+        return sliders()[1];
+    }
+
+    function brightnessTile() {
+        return sliders()[2];
+    }
+
     function tiles() {
         return find(block, Tile, []);
     }
@@ -218,6 +266,15 @@ Rectangle {
 
     function bluetoothTile() {
         return tiles().find(t => t.eyebrow === "Bluetooth");
+    }
+
+    function awakeTile() {
+        return tiles().find(t => t.eyebrow === "Keep awake");
+    }
+
+    // The `awake` part, on or off.
+    function awakePart(fields) {
+        return Object.assign({ on: false, until: null, minutes: null, locked: false, inhibiting: false, error: null }, fields);
     }
 
     TestCase {
@@ -235,12 +292,21 @@ Rectangle {
             sys.wiredConnected = false;
             sys.wiredInterface = "";
             sys.wiredSpeed = 0;
+            sys.hasSink = true;
             sys.hasVolume = true;
             sys.muted = false;
             sys.hasBacklight = true;
             sys.brightnessPercent = 40;
             sys.volumePercent = 62;
             sys.sinks = twoSinks;
+            sys.pipewireReady = true;
+            sys.hasSource = true;
+            sys.hasMic = true;
+            sys.micPercent = 70;
+            sys.micMuted = false;
+            sys.micNoLevelControl = false;
+            sys.sourceName = "Digital Microphone";
+            sys.sources = twoSources;
             sys.calls = [];
             bt.present = false;
             bt.enabled = true;
@@ -254,11 +320,25 @@ Rectangle {
             panel.activations = [];
             mouseMove(block, block.width / 2, block.height + 50);
             block.spend = null;
+            block.awake = null;
+            block.idle = { managed: true, lockAfter: 180, screenOffAfter: 300, suspendAfter: 600 };
+            daemon.calls = [];
         }
 
         // Where on the volume tile the pointer sets `level`, at mid-height.
         function volumeX(v, level) {
             return v.trackStart + level * v.trackLength;
+        }
+
+        // PipeWire is not running: no nodes, no default, no level.
+        function noPipewire() {
+            sys.pipewireReady = false;
+            sys.hasSink = false;
+            sys.hasVolume = false;
+            sys.sinks = [];
+            sys.hasSource = false;
+            sys.hasMic = false;
+            sys.sources = [];
         }
 
         function chevronOf(v) {
@@ -273,7 +353,7 @@ Rectangle {
         // next polish.
         function showBluetooth() {
             bt.present = true;
-            tryVerify(() => bluetoothTile().x > network().x + network().width && spendTile().x > bluetoothTile().x + bluetoothTile().width);
+            tryVerify(() => bluetoothTile().x > network().x + network().width && awakeTile().x > bluetoothTile().x + bluetoothTile().width && spendTile().x > awakeTile().x + awakeTile().width);
         }
 
         // The open list, once the column has laid it out below the rows.
@@ -291,11 +371,15 @@ Rectangle {
         function test_two_rows_beside_the_clock() {
             // The column lays out on the next polish.
             tryCompare(block, "height", Theme.sliderHeight + Theme.spaceS + Theme.tileHeight);
-            const [volume, brightness] = sliders();
-            compare(volume.width, (block.width - Theme.spaceS) / 2);
+            const [volume, mic, brightness] = sliders();
+            compare(volume.width, (block.width - 2 * Theme.spaceS) / 3);
+            compare(mic.width, volume.width);
             compare(brightness.width, volume.width);
-            compare(network().width, volume.width);
-            compare(spendTile().width, volume.width);
+            // Network, keep awake and spend share the toggle row.
+            const third = (block.width - 2 * Theme.spaceS) / 3;
+            compare(network().width, third);
+            compare(awakeTile().width, third);
+            compare(spendTile().width, third);
         }
 
         function test_wifi_connected_is_tinted_with_its_signal_and_band() {
@@ -403,7 +487,7 @@ Rectangle {
         }
 
         function test_no_pipewire_is_disabled_and_stays() {
-            sys.hasVolume = false;
+            noPipewire();
             const v = sliders()[0];
             verify(v.visible);
             compare(texts(v, []), ["Volume", " · no PipeWire", "--"]);
@@ -412,12 +496,17 @@ Rectangle {
         }
 
         function test_brightness_is_a_label_and_absent_without_a_backlight() {
-            const b = sliders()[1];
+            const b = brightnessTile();
             compare(texts(b, []), ["Brightness", " · intel_backlight", "40%"]);
             compare(b.iconKind, "label");
             sys.hasBacklight = false;
             verify(!b.visible);
-            // Volume spans the row alone.
+            // Volume and the mic share the row; without an input too, volume
+            // spans it alone.
+            compare(sliders()[0].width, (block.width - Theme.spaceS) / 2);
+            compare(micTile().width, sliders()[0].width);
+            sys.hasSource = false;
+            sys.sources = [];
             compare(sliders()[0].width, block.width);
             // The height still counts both rows.
             compare(block.height, Theme.sliderHeight + Theme.spaceS + Theme.tileHeight);
@@ -457,8 +546,10 @@ Rectangle {
         function test_a_chevron_only_when_asked() {
             const t = spendTile();
             const chevrons = () => find(block, Glyph, []).filter(g => g.name === "chevron" && g.visible);
-            // Volume's needs two outputs, Wi-Fi's the radio on.
+            // Volume's needs two outputs, the mic's two inputs, Wi-Fi's the
+            // radio on.
             sys.sinks = [twoSinks[0]];
+            sys.sources = [twoSources[0]];
             sys.wifiEnabled = false;
             compare(chevrons().length, 0);
             t.chevron = true;
@@ -548,7 +639,7 @@ Rectangle {
         }
 
         function test_no_pipewire_takes_no_input() {
-            sys.hasVolume = false;
+            noPipewire();
             const v = sliders()[0];
             mouseClick(v, v.width / 2, v.height / 2);
             mouseWheel(v, v.width / 2, v.height / 2, 0, 120);
@@ -556,6 +647,24 @@ Rectangle {
             compare(sys.calls, []);
             compare(host.calls, []);
             verify(!chevronOf(v).visible);
+        }
+
+        function test_an_untracked_output_reads_dashes_with_its_name() {
+            // The first moments after show, before PipeWire's tracker binds.
+            sys.hasVolume = false;
+            const v = sliders()[0];
+            compare(texts(v, []), ["Volume", " · Speakers", "--"]);
+            compare(v.fillWidth, 0);
+            verify(chevronOf(v).visible);
+        }
+
+        function test_a_default_left_out_of_the_list_still_offers_the_rest() {
+            // The default is a node the list leaves out (a duplex or virtual
+            // device): the one listed device is still there to switch to.
+            sys.sinks = [{ id: 41, name: "Speakers", kind: "built-in", bluetooth: false, isDefault: false }];
+            sys.sources = [{ id: 44, name: "Digital Microphone", kind: "built-in", bluetooth: false, webcam: false, isDefault: false }];
+            verify(chevronOf(sliders()[0]).visible);
+            verify(chevronOf(micTile()).visible);
         }
 
         function test_the_output_chevron_needs_two_outputs() {
@@ -635,8 +744,166 @@ Rectangle {
             compare(block.openList, "");
         }
 
+        function test_the_mic_fills_to_its_level() {
+            const m = micTile();
+            verify(m.visible);
+            compare(texts(m, []), ["Mic", " · Digital Microphone", "70%"]);
+            compare(m.iconKind, "neutral");
+            compare(m.glyph, "mic");
+            fuzzyCompare(m.fillWidth, m.width * 0.7, 0.01);
+        }
+
+        function test_the_mic_muted_keeps_the_level_in_grey() {
+            // As the mic-mute key leaves it.
+            sys.micMuted = true;
+            const m = micTile();
+            compare(texts(m, []), ["Mic", " · Digital Microphone", "Muted", "70%"]);
+            compare(m.iconKind, "off");
+            compare(m.glyph, "mic-off");
+            verify(m.muted);
+            // Volume is not muted with it.
+            verify(!sliders()[0].muted);
+        }
+
+        function test_no_input_device_drops_the_mic() {
+            sys.hasSource = false;
+            sys.hasMic = false;
+            sys.sources = [];
+            verify(!micTile().visible);
+            const [volume, , brightness] = sliders();
+            compare(volume.width, (block.width - Theme.spaceS) / 2);
+            compare(brightness.width, volume.width);
+        }
+
+        function test_no_pipewire_the_mic_stays_and_takes_no_input() {
+            sys.pipewireReady = false;
+            sys.hasSource = false;
+            sys.hasMic = false;
+            sys.sources = [];
+            const m = micTile();
+            verify(m.visible);
+            compare(texts(m, []), ["Mic", " · no PipeWire", "--"]);
+            compare(m.iconKind, "disabled");
+            compare(m.fillWidth, 0);
+            mouseClick(m, m.width / 2, m.height / 2);
+            mouseWheel(m, m.width / 2, m.height / 2, 0, 120);
+            mouseClick(find(m, TileIcon, [])[0]);
+            compare(sys.calls, []);
+            verify(!chevronOf(m).visible);
+        }
+
+        function test_an_untracked_mic_reads_dashes_with_its_name() {
+            // The first moments after show, before PipeWire's tracker binds.
+            sys.hasMic = false;
+            const m = micTile();
+            verify(m.visible);
+            compare(texts(m, []), ["Mic", " · Digital Microphone", "--"]);
+            compare(m.fillWidth, 0);
+            // The inputs are listed without tracking, so the list is there.
+            verify(chevronOf(m).visible);
+        }
+
+        function test_a_virtual_default_input_says_it_has_no_level_control() {
+            sys.hasMic = false;
+            sys.micNoLevelControl = true;
+            sys.sourceName = "EasyEffects Source";
+            const m = micTile();
+            verify(m.visible);
+            compare(texts(m, []), ["Mic", " · EasyEffects Source · no level control", "--"]);
+            compare(m.iconKind, "disabled");
+            compare(m.fillWidth, 0);
+            mouseClick(m, m.width / 2, m.height / 2);
+            mouseWheel(m, m.width / 2, m.height / 2, 0, 120);
+            mouseClick(find(m, TileIcon, [])[0]);
+            compare(sys.calls, []);
+            // The other inputs are still there to switch to.
+            verify(chevronOf(m).visible);
+        }
+
+        function test_inputs_with_no_default_keep_the_mic_to_choose_one() {
+            // The remembered default was unplugged; a USB mic is there.
+            sys.hasSource = false;
+            sys.hasMic = false;
+            sys.sourceName = "";
+            const usb = { id: 70, name: "Scarlett 2i2", kind: "USB", bluetooth: false, webcam: false, isDefault: false };
+            sys.sources = [usb];
+            const m = micTile();
+            verify(m.visible);
+            compare(texts(m, []), ["Mic", " · no default input", "--"]);
+            verify(chevronOf(m).visible);
+            // The new detail lays out before the click.
+            waitForRendering(m);
+            mouseClick(chevronOf(m));
+            compare(block.openList, "input");
+            const list = openedList();
+            compare(rowsOf(list), ["Scarlett 2i2"]);
+            compare(list.rows[0].glyph, "mic");
+            mouseClick(find(list, Text, []).find(t => t.text === "Scarlett 2i2").parent);
+            compare(sys.calls, [["defaultSource", 70]]);
+        }
+
+        function test_audio_devices_are_tracked_only_while_their_list_is_open() {
+            verify(!sys.listingAudio);
+            block.toggleList("input");
+            verify(sys.listingAudio);
+            block.toggleList("output");
+            verify(sys.listingAudio);
+            block.toggleList("wifi");
+            verify(!sys.listingAudio);
+            block.closeList();
+            verify(!sys.listingAudio);
+        }
+
+        function test_the_mic_button_mutes_and_dragging_unmutes() {
+            const m = micTile();
+            mouseClick(find(m, TileIcon, [])[0]);
+            compare(sys.calls, [["micMuted", true]]);
+            compare(m.glyph, "mic-off");
+            sys.calls = [];
+            mousePress(m, volumeX(m, 0.4), m.height / 2);
+            compare(sys.calls, [["mic", 0.4], ["micMuted", false]]);
+            mouseRelease(m, volumeX(m, 0.4), m.height / 2);
+            mouseWheel(m, m.width / 2, m.height / 2, 0, 120);
+            compare(sys.calls.slice(-1), [["mic", 0.45]]);
+            verify(!sys.calls.some(c => c[0] === "volume" || c[0] === "muted"));
+        }
+
+        function test_the_input_chevron_opens_the_input_list() {
+            const m = micTile();
+            sys.sources = twoSources.concat([{ id: 63, name: "C920 HD Pro Webcam", kind: "USB", bluetooth: false, webcam: true, isDefault: false }]);
+            mouseClick(chevronOf(m));
+            compare(block.openList, "input");
+            verify(m.open);
+            verify(!sliders()[0].open);
+            compare(host.calls, ["pressed", "released", "pin"]);
+            const list = openedList();
+            compare(list.title, "Input · 3 devices");
+            compare(rowsOf(list), ["Digital Microphone", "WH-1000XM4", "C920 HD Pro Webcam"]);
+            compare(list.rows.map(r => r.glyph), ["check", "headphones", "webcam"]);
+            compare(list.rows[0].meta, "built-in · default");
+            compare(list.rows[1].meta, "Bluetooth");
+            compare(list.rows[2].meta, "USB");
+            const row = find(list, Text, []).find(t => t.text === "WH-1000XM4").parent;
+            mouseClick(row);
+            compare(sys.calls, [["defaultSource", 58]]);
+            // Down to one input: no chevron, and the list closes.
+            sys.sources = [twoSources[0]];
+            verify(!chevronOf(m).visible);
+            compare(block.openList, "");
+        }
+
+        function test_output_and_input_lists_swap() {
+            block.toggleList("output");
+            block.toggleList("input");
+            compare(block.openList, "input");
+            verify(!sliders()[0].open);
+            verify(micTile().open);
+            const list = find(block, ListPanel, [])[0];
+            compare(list.title, "Input · 2 devices");
+        }
+
         function test_brightness_drags_and_scrolls_with_a_floor() {
-            const b = sliders()[1];
+            const b = brightnessTile();
             compare(b.minimum, 0.01);
             mousePress(b, b.width / 2, b.height / 2);
             mouseMove(b, -40, b.height / 2);
@@ -668,7 +935,7 @@ Rectangle {
         }
 
         function test_a_minimum_level() {
-            const b = sliders()[1];
+            const b = brightnessTile();
             b.minimum = 0.01;
             compare(b.levelAt(0), 0.01);
             compare(b.levelAt(b.width), 1);
@@ -863,19 +1130,21 @@ Rectangle {
 
         function test_no_adapter_no_bluetooth_tile() {
             verify(!bluetoothTile().visible);
-            compare(network().width, (block.width - Theme.spaceS) / 2);
-            // An adapter appears: three tiles share the row.
-            showBluetooth();
-            verify(bluetoothTile().visible);
             const third = (block.width - 2 * Theme.spaceS) / 3;
             compare(network().width, third);
-            compare(bluetoothTile().width, third);
-            compare(spendTile().width, third);
-            // Between the network and spend.
-            verify(network().x < bluetoothTile().x && bluetoothTile().x < spendTile().x);
+            // An adapter appears: four tiles share the row.
+            showBluetooth();
+            verify(bluetoothTile().visible);
+            const quarter = (block.width - 3 * Theme.spaceS) / 4;
+            compare(network().width, quarter);
+            compare(bluetoothTile().width, quarter);
+            compare(awakeTile().width, quarter);
+            compare(spendTile().width, quarter);
+            // Network, Bluetooth, keep awake, spend.
+            verify(network().x < bluetoothTile().x && bluetoothTile().x < awakeTile().x && awakeTile().x < spendTile().x);
             bt.present = false;
             verify(!bluetoothTile().visible);
-            compare(spendTile().width, (block.width - Theme.spaceS) / 2);
+            compare(spendTile().width, third);
         }
 
         function test_bluetooth_connected_devices() {
@@ -1081,8 +1350,125 @@ Rectangle {
             compare(block.openList, "");
         }
 
+        // --- keep awake ---------------------------------------------------
+
+        function test_keep_awake_without_strata_core_is_disabled() {
+            const t = awakeTile();
+            compare(t.value, "--");
+            compare(t.detail, "no strata-core");
+            compare(t.iconKind, "disabled");
+            verify(!t.chevron);
+            verify(!t.clickable);
+            mouseClick(find(t, TileIcon, [])[0]);
+            mouseClick(t, t.width / 2, t.height - 4);
+            compare(daemon.calls, []);
+            compare(block.openList, "");
+        }
+
+        function test_keep_awake_off_says_what_idling_does_next() {
+            block.awake = awakePart({});
+            const t = awakeTile();
+            compare(t.value, "Off");
+            compare(t.valueColor, Theme.text3);
+            compare(t.iconKind, "off");
+            compare(t.detail, "locks after 3 min idle");
+            verify(!t.connected);
+            verify(t.chevron);
+            block.idle = { managed: true, lockAfter: -1, screenOffAfter: 300, suspendAfter: 3600 };
+            compare(t.detail, "screens off after 5 min idle");
+            block.idle = { managed: true, lockAfter: -1, screenOffAfter: -1, suspendAfter: 3600 };
+            compare(t.detail, "suspends after 1 h idle");
+            block.idle = { managed: true, lockAfter: -1, screenOffAfter: -1, suspendAfter: -1 };
+            compare(t.detail, "nothing happens on idle");
+            block.idle = { managed: false, lockAfter: 180, screenOffAfter: 300, suspendAfter: 600 };
+            compare(t.detail, "idle as configured");
+        }
+
+        function test_keep_awake_on_is_tinted() {
+            block.awake = awakePart({ on: true, inhibiting: true });
+            const t = awakeTile();
+            compare(t.value, "Awake");
+            compare(t.iconKind, "on");
+            verify(t.connected);
+            compare(t.detail, "until turned off");
+        }
+
+        function test_keep_awake_counts_down() {
+            const start = block.now.getTime();
+            block.awake = awakePart({ on: true, until: start + 102 * 60000, minutes: 120, inhibiting: true });
+            const t = awakeTile();
+            compare(t.detail, "1 h 42 min left · until " + Qt.formatTime(new Date(start + 102 * 60000), Theme.clockFormat));
+            block.awake = awakePart({ on: true, until: start + 30000, minutes: 30, inhibiting: true });
+            verify(t.detail.startsWith("less than a minute left"));
+            block.awake = awakePart({ on: true, until: start + 120 * 60000, minutes: 120, inhibiting: true });
+            verify(t.detail.startsWith("2 h left"));
+        }
+
+        function test_keep_awake_refused() {
+            block.awake = awakePart({ error: "access denied" });
+            compare(awakeTile().value, "Off");
+            compare(awakeTile().detail, "logind refused: access denied");
+            block.awake = awakePart({ on: true, error: "access denied" });
+            compare(awakeTile().value, "Awake");
+            compare(awakeTile().detail, "logind refused: access denied");
+        }
+
+        function test_the_keep_awake_button_toggles() {
+            block.awake = awakePart({});
+            const t = awakeTile();
+            mouseClick(find(t, TileIcon, [])[0]);
+            compare(daemon.calls, [["awake.set", { on: true }]]);
+            compare(block.openList, "");
+            block.awake = awakePart({ on: true, until: block.now.getTime() + 3600000, minutes: 60 });
+            mouseClick(find(t, TileIcon, [])[0]);
+            compare(daemon.calls[1], ["awake.set", { on: false }]);
+        }
+
+        function test_the_keep_awake_list() {
+            block.awake = awakePart({});
+            const t = awakeTile();
+            mouseClick(t, t.width / 2, t.height - 4);
+            compare(block.openList, "awake");
+            verify(t.open);
+            compare(host.calls, ["pressed", "released", "pin"]);
+            const list = openedList();
+            compare(list.title, "Keep awake · off");
+            compare(rowsOf(list), ["For 30 minutes", "For 1 hour", "For 2 hours", "For 4 hours", "Until turned off"]);
+            compare(list.rows.map(r => r.meta), ["until " + Qt.formatTime(new Date(2026, 11, 20, 14, 57), Theme.clockFormat), "until " + Qt.formatTime(new Date(2026, 11, 20, 15, 27), Theme.clockFormat), "until " + Qt.formatTime(new Date(2026, 11, 20, 16, 27), Theme.clockFormat), "until " + Qt.formatTime(new Date(2026, 11, 20, 18, 27), Theme.clockFormat), ""]);
+            compare(list.rows.map(r => r.current), [false, false, false, false, false]);
+            const row = name => find(list, Text, []).find(x => x.text === name).parent;
+            mouseClick(row("For 2 hours"));
+            mouseClick(row("Until turned off"));
+            compare(daemon.calls, [["awake.set", { on: true, minutes: 120 }], ["awake.set", { on: true }]]);
+
+            // On for 2 h: that row is checked, with its time left, and off
+            // is offered.
+            block.awake = awakePart({ on: true, until: block.now.getTime() + 102 * 60000, minutes: 120, inhibiting: true });
+            compare(list.title, "Keep awake · on");
+            tryCompare(list, "rows", list.rows);
+            compare(rowsOf(list), ["For 30 minutes", "For 1 hour", "For 2 hours", "For 4 hours", "Until turned off", "Turn off"]);
+            compare(list.rows.map(r => r.current ?? false), [false, false, true, false, false, false]);
+            compare(list.rows[2].glyph, "check");
+            compare(list.rows[2].meta, "1 h 42 min left");
+            daemon.calls = [];
+            mouseClick(row("Turn off"));
+            compare(daemon.calls, [["awake.set", { on: false }]]);
+
+            // Until turned off: that row is checked.
+            block.awake = awakePart({ on: true, inhibiting: true });
+            compare(list.rows.map(r => r.current ?? false), [false, false, false, false, true, false]);
+        }
+
+        function test_the_keep_awake_list_closes_without_strata_core() {
+            block.awake = awakePart({});
+            block.toggleList("awake");
+            openedList();
+            block.awake = null;
+            compare(block.openList, "");
+        }
+
         function test_a_glyph_draws() {
-            for (const name of ["wifi", "bt", "bt-off", "mouse"]) {
+            for (const name of ["wifi", "bt", "bt-off", "mouse", "cup", "moon", "clock"]) {
                 glyph.name = name;
                 tryVerify(() => {
                     const img = grabImage(canvasHost);

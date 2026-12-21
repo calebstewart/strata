@@ -97,13 +97,15 @@ let
   # A second home with settings away from their defaults: a suspend command
   # with everything a string literal must escape (both quotes, a backslash,
   # a `$` and a newline), which must reach ShellConfig.qml as exactly this
-  # command, the lock screen's footer status off and its desktop fade on.
+  # command, no lock on idle, the lock screen's footer status off and its
+  # desktop fade on.
   quotedSuspend = "systemctl suspend && echo \"it's done\" \\ \${HOME}\n";
   altFiles =
     (hm.extendModules {
       modules = [
         {
           programs.strata.idle.suspendCommand = pkgs.lib.mkForce quotedSuspend;
+          programs.strata.idle.lockAfter = null;
           programs.strata.lock.systemStatus.enable = false;
           programs.strata.lock.desktopFade.enable = true;
         }
@@ -487,6 +489,13 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   sed -n 's/^ *readonly property string suspendCommand: //p' "$qshell/ShellConfig.qml" \
     | ${pkgs.lib.getExe pkgs.jq} -e --arg want ${pkgs.lib.escapeShellArg quotedSuspend} '. == $want' >/dev/null \
     || { echo "ShellConfig.qml mangles a quoted suspendCommand"; cat "$qshell/ShellConfig.qml"; exit 1; }
+  # The keep-awake tile says what idling does next, from the idle chain.
+  for want in 'idleManaged: true' 'idleLockAfter: 180' 'idleScreenOffAfter: 300' 'idleSuspendAfter: 600'; do
+    grep -qF "$want" "$shell/ShellConfig.qml" \
+      || { echo "ShellConfig.qml lacks: $want"; cat "$shell/ShellConfig.qml"; exit 1; }
+  done
+  grep -qF 'idleLockAfter: -1' "$qshell/ShellConfig.qml" \
+    || { echo "ShellConfig.qml lacks a skipped lock as -1"; cat "$qshell/ShellConfig.qml"; exit 1; }
   test ! -e "$shell/lock" \
     || { echo "the main shell config carries the lock screen"; exit 1; }
   test ! -e "$shell/design" || { echo "the main shell config carries the design viewer"; exit 1; }
@@ -665,9 +674,12 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   # The idle chain: lock, screens off, then the configured suspend.
   idle=${files}/.config/hypr/hypridle.conf
   test -e "$idle" || { echo "no hypridle.conf"; exit 1; }
-  for want in "on-timeout=loginctl lock-session" "timeout=300" "on-timeout=systemctl suspend-then-hibernate" "ignore_dbus_inhibit=false"; do
+  for want in "on-timeout=loginctl lock-session" "timeout=300" "on-timeout=systemctl suspend-then-hibernate" "ignore_dbus_inhibit=false" "ignore_systemd_inhibit=false" "condition_retry=60"; do
     grep -qF -- "$want" "$idle" || { echo "hypridle.conf lacks: $want"; cat "$idle"; exit 1; }
   done
+  # Keep awake holds suspend off while locked (strata awake check).
+  grep -qE -- '^ *condition_cmd=/nix/store/[^ ]*/bin/strata awake check$' "$idle" \
+    || { echo "the suspend listener lacks the keep-awake condition"; cat "$idle"; exit 1; }
   test -e "$units/hypridle.service" || { echo "hypridle.service is not installed"; exit 1; }
 
   ${verifyScript}

@@ -1,15 +1,15 @@
 // One system tile on the overlay's second row (Wi-Fi or the network,
-// spend): an icon and a mono eyebrow over a value in title type and a detail
-// line in hint type, or a bar of shares in its place. A connected tile is
-// tinted with the accent; a disabled one (its service is down) shows its
-// value in text3.
+// Bluetooth, keep awake, spend): an icon and a mono eyebrow over a value in
+// title type and a detail line in hint type, or a bar of shares in its
+// place. A connected tile (or keep awake while on) is tinted with the
+// accent; a disabled one (its service is down) shows its value in text3.
 //
-// A `clickable` tile (Wi-Fi, Bluetooth) emits `clicked` for a click anywhere
-// but its round button, to open its list, and lights up under the pointer;
-// the chevron there is only a hint. The round button emits `iconClicked`
-// (toggle the radio). The wheel does nothing. `host` is the overlay
-// (Overlay.qml) or null: a press holds the shade through a release of the
-// key.
+// A `clickable` tile (Wi-Fi, Bluetooth, keep awake) emits `clicked` for a
+// click anywhere but its round button, to open its list, and lights up
+// under the pointer; the chevron there is only a hint. The round button
+// emits `iconClicked` (toggle the radio, or keep awake). The wheel does
+// nothing. `host` is the overlay (Overlay.qml) or null: a press holds the
+// shade through a release of the key.
 import QtQuick
 import ".."
 

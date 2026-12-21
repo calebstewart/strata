@@ -81,7 +81,7 @@ The bind names are in [usage.md](usage.md#keys).
 | `lock.systemStatus.enable` | `true` | Battery and network in the lock screen's footer |
 | `lock.desktopFade.enable` | `false` | Fade the lock screen in from the live desktop and back out. Sets Hyprland's `misc:session_lock_xray`: the desktop can show wherever there is no lock surface, e.g. after a lock screen crash |
 | `lock.command` | (read-only) | Locks now. Pass it as Hyprland's `--locked-cmd` to start locked |
-| `idle.enable` | `true` | The hypridle chain. Turn it off to configure `services.hypridle` yourself |
+| `idle.enable` | `true` | The hypridle chain. Turn it off to configure `services.hypridle` yourself (see [keep awake](usage.md#lock-and-idle) for the suspend condition) |
 | `idle.lockAfter` | `180` | Seconds before locking, or `null` |
 | `idle.screenOffAfter` | `300` | Seconds before the screens turn off, or `null` |
 | `idle.suspendAfter` | `600` | Seconds before suspending, or `null` |

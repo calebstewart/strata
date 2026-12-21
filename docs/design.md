@@ -61,7 +61,7 @@ The shell reads and drives PipeWire, NetworkManager, BlueZ and UPower directly t
 
 - **A pull-down shade** from the status line, on the focused monitor only, capped at 60% of the screen height. The 3px line keeps its colours and becomes a tab strip with neutral labels under it, so colour stays an accent.
 - **Hover shows labels only.** Resting the pointer on the line slides down just the labels, so you can switch project without holding a key.
-- **The tiles are controls.** Volume and brightness are wide sliders in a top row. Wi-Fi (or wired), Bluetooth and spend form a row under them. Considered: five tiles in one row, which is compact but gives short sliders and elided names, and a separate "controls" bind, which means one more key and tiles that look clickable but aren't. Two rows give long sliders, and a tile's list opens across both rows' width.
+- **The tiles are controls.** Volume and brightness are wide sliders in a top row. Wi-Fi (or wired), Bluetooth, keep awake and spend form a row under them. Considered: five tiles in one row, which is compact but gives short sliders and elided names, and a separate "controls" bind, which means one more key and tiles that look clickable but aren't. Two rows give long sliders, and a tile's list opens across both rows' width.
   - A missing device drops its tile out. A service that is down reads `--`.
   - Only saved networks and paired devices are shown. strata never asks for a Wi-Fi password, scans or pairs, because that needs text input in the shade. A settings app does it.
   - The wheel steps sliders by 5%. Brightness never goes below 1%, so the panel never goes black.
@@ -96,6 +96,10 @@ The shell reads and drives PipeWire, NetworkManager, BlueZ and UPower directly t
 - **logind drives it.** `strata-lockd` locks on logind's `Lock` signal, so `loginctl lock-session` and hypridle work. It also holds a sleep-delay inhibitor, so the machine never suspends unlocked.
 - **No screen capture.** The background is a gradient from the palette. A blurred desktop would need a capture taken before locking, and that would put what was on screen into the lock process.
 - **Counts only.** The footer shows how many agents and unread notifications there are, never their content. Agents can't be approved from the lock screen, and they keep running while it is locked.
+- **Keep awake is a tile and a palette entry**, between Bluetooth and spend, with no keybinding. Its button means "until turned off". Its list offers 30 min, 1 h, 2 h and 4 h, so it can be bounded without a nix option. Considered: a button on the brightness tile (gone without a backlight, no room for a countdown) and a palette command alone (undiscoverable, nowhere to see the time left). **Known cost:** a fourth tile makes the row about 25% narrower, so long Wi-Fi and device names cut off sooner.
+- **No status-line indicator for keep awake.** The line's hues are taken by projects, unread, agents and the battery, and a fifth signal would start to make it a status bar. The tinted tile and the timer stand in for it.
+- **strata-core holds a logind `idle` inhibitor** while keep awake is on and the session is unlocked. hypridle honours it through logind's `BlockInhibited`. It is a file descriptor and nothing is persisted, so a crash, a restart or logging out ends it. The timer runs in the daemon by the wall clock, so it runs out with the shell down and after a suspend. Rejected: Quickshell's `IdleInhibitor`, which a shell restart silently drops and which only counts while its surface is visible; and spawning `systemd-inhibit` from the shell, which can be orphaned and keep the machine up forever.
+- **Locked, the screens may blank but the machine stays up.** hypridle cannot block one step with an inhibitor and not another. So while locked the daemon lets the inhibitor go, and the suspend step's `condition_cmd` (`strata awake check`: exit 1 while on, 0 on any error or after a 1 s timeout) holds suspend off. It retries every minute, so a keep awake that runs out behind the lock still suspends. Rejected: a logind sleep inhibitor, because hypridle tries to suspend once per idle stretch and would not try again. Locking never turns keep awake off.
 
 ## Agents
 
@@ -172,7 +176,6 @@ Everything an agent, a page or a tool wrote is untrusted: replies, tool input an
 - **Chromium integration.** An MV3 extension over native messaging for per-project tab groups, sending a tab from research to a project, and "new project from research". The open risk is that Chromium's tab strip may stay visible, since there is no `userChrome.css`. A prototype comparing an extension-managed window with `--app` windows per tab comes first.
 - **Desktop MCP and CDP for agents.** Agents would read and drive a project's browser views, and research agents would work in the research space without a worktree.
 - **`zones` placing windows itself.** It is Hyprland's master layout until then.
-- **Overlay:** a microphone slider and an input picker beside volume.
 - **Intake:** `search_history` hits as rows with Resume and Open in the project tab, rather than only as the tool's output.
 
 ## Risks

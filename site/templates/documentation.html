@@ -1,0 +1,24 @@
+{#- The Documentation section's index: what each page of docs/ covers, by
+    group, and a pointer to the Features pages for an overview. -#}
+{% extends "base.html" %}
+{% block title %}Documentation · {{ config.title }}{% endblock title %}
+{% block og_title %}Documentation · {{ config.title }}{% endblock og_title %}
+{% block main %}
+{%- set current = section.path -%}
+<div class="dp dp-2">
+  {% include "docs-sidebar.html" %}
+  <article class="art">
+    <div class="crumb">Documentation</div>
+    <h1>Documentation</h1>
+    <p>Everything about using and configuring strata, and how it is built. New to it? The <a href="{{ get_url(path='@/features/_index.md') }}">features</a> show each part in a page or two.</p>
+    {%- for group in config.extra.groups %}
+    <h2>{{ group }}</h2>
+    <div class="doclist">
+      {%- for p in section.pages %}{% if p.extra.group == group %}
+      <a class="docrow" href="{{ p.permalink }}"><b>{{ p.title }}</b><span>{{ p.extra.description }}</span><code>{{ p.extra.source }}</code></a>
+      {%- endif %}{% endfor %}
+    </div>
+    {%- endfor %}
+  </article>
+</div>
+{% endblock main %}

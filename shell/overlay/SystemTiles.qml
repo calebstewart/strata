@@ -1,9 +1,9 @@
-// The overlay's control block beside the clock (#196): volume and brightness
-// as wide sliders over a row of Wi-Fi (or the network), Bluetooth and spend.
-// Each row divides its width among the tiles in it, so a tile that is absent
-// (no backlight, no Bluetooth adapter) leaves the others the room. A tile
-// whose service is merely down (no PipeWire, no NetworkManager) stays, as
-// "--".
+// The overlay's control block beside the clock (#196): volume, the mic and
+// brightness as wide sliders over a row of Wi-Fi (or the network), Bluetooth,
+// keep awake and spend. Each row divides its width among the tiles in it, so
+// a tile that is absent (no backlight, no input device, no Bluetooth adapter)
+// leaves the others the room. A tile whose service is merely down (no
+// PipeWire, no NetworkManager, no strata-core) stays, as "--".
 //
 // The sliders take drag and wheel, the round buttons toggle, and a tile's
 // list opens below both rows, as wide as the block (ListPanel), pushing the
@@ -23,16 +23,35 @@ Column {
     property var spend: null
     // The `projects` part, for the spend bar's hues.
     property var projects: []
+    // The `awake` part (keep awake), or null while strata-core is down.
+    property var awake: null
+    // Calls strata-core: anything with StrataState's call(method, params),
+    // or null.
+    property var daemon: null
+    // The time, for keep awake's countdown (the overlay's clock).
+    property var now: new Date()
+    // The idle chain (ShellConfig): whether strata runs it, and the seconds
+    // idle before each step, -1 for a skipped one.
+    property var idle: ({
+            managed: true,
+            lockAfter: 180,
+            screenOffAfter: 300,
+            suspendAfter: 600
+        })
     // The overlay (Overlay.qml: pin, interact, pointerPressed,
     // pointerReleased), or null.
     property var host: null
 
-    // The list that is open below the rows: "output", "wifi", "bluetooth",
-    // or "" for none.
+    // The list that is open below the rows: "output", "input", "wifi",
+    // "bluetooth", "awake", or "" for none.
     property string openList: ""
 
-    // Networks are looked for only while their list is open.
-    onOpenListChanged: system.wifiScanning = openList === "wifi"
+    // Networks are looked for, and the audio devices tracked, only while
+    // their list is open.
+    onOpenListChanged: {
+        system.wifiScanning = openList === "wifi";
+        system.listingAudio = openList === "output" || openList === "input";
+    }
 
     // Open a tile's list, swapping out any other, or close it if it is the
     // one open. Opening pins the shade; closing leaves it pinned.
@@ -55,10 +74,14 @@ Column {
         switch (openList) {
         case "output":
             return outputList;
+        case "input":
+            return inputList;
         case "wifi":
             return wifiList;
         case "bluetooth":
             return bluetoothList;
+        case "awake":
+            return awakeList;
         default:
             return { title: "", rows: [] };
         }
@@ -69,6 +92,9 @@ Column {
         case "output":
             system.setDefaultSink(row.key);
             break;
+        case "input":
+            system.setDefaultSource(row.key);
+            break;
         case "wifi":
             // The network in use does nothing: no accidental disconnect.
             if (!row.current)
@@ -77,11 +103,19 @@ Column {
         case "bluetooth":
             bluetooth.toggleDevice(row.key);
             break;
+        case "awake":
+            if (row.key === "off")
+                setAwake(false, 0);
+            else
+                setAwake(true, row.minutes);
+            break;
         }
     }
 
-    // The outputs, the default one checked.
-    readonly property bool hasOutputList: system.hasVolume && (system.sinks ?? []).length >= 2
+    // The outputs, the default one checked. The list is there when it has an
+    // output to switch to: one that is not the default (which may itself be
+    // left out of the list).
+    readonly property bool hasOutputList: (system.sinks ?? []).some(s => !s.isDefault)
     readonly property var outputList: {
         const sinks = system.sinks ?? [];
         return {
@@ -100,6 +134,35 @@ Column {
     // A list whose tile loses it (the outputs down to one) closes.
     onHasOutputListChanged: {
         if (!hasOutputList && openList === "output")
+            closeList();
+    }
+
+    // The mic tile is there with an input device, and stays as "--" without
+    // PipeWire, like volume; with PipeWire up and no input it is absent. An
+    // input with none of them the default still shows it, as "--", so one
+    // can be chosen.
+    readonly property bool hasMicTile: !system.pipewireReady || system.hasSource || (system.sources ?? []).length > 0
+
+    // The inputs, the default one checked; there when it has an input to
+    // switch to, as for the outputs.
+    readonly property bool hasInputList: (system.sources ?? []).some(s => !s.isDefault)
+    readonly property var inputList: {
+        const sources = system.sources ?? [];
+        return {
+            title: "Input · " + sources.length + (sources.length === 1 ? " device" : " devices"),
+            rows: sources.map(s => ({
+                        key: s.id,
+                        glyph: s.isDefault ? "check" : s.bluetooth ? "headphones" : s.webcam ? "webcam" : "mic",
+                        name: s.name,
+                        meta: [s.kind, s.isDefault ? "default" : ""].filter(x => x).join(" · "),
+                        hoverMeta: s.isDefault ? "" : "make default",
+                        current: s.isDefault
+                    }))
+        };
+    }
+
+    onHasInputListChanged: {
+        if (!hasInputList && openList === "input")
             closeList();
     }
 
@@ -204,6 +267,110 @@ Column {
         }
     }
 
+    // Keep awake: strata-core holds an idle inhibitor while it is on (and
+    // the session unlocked), for a while or until turned off. The round
+    // button turns it on until turned off, or off; the list picks a while.
+    readonly property bool hasAwake: awake !== null
+    readonly property bool awakeOn: awake?.on ?? false
+    readonly property var awakeDurations: [30, 60, 120, 240]
+
+    onHasAwakeChanged: {
+        if (!hasAwake && openList === "awake")
+            closeList();
+    }
+
+    // Turns keep awake on, for `minutes` (0: until turned off), or off.
+    function setAwake(on, minutes) {
+        const params = { on: on };
+        if (on && minutes > 0)
+            params.minutes = minutes;
+        daemon?.call("awake.set", params);
+    }
+
+    // Seconds as "3 min", "2 h", "45 s".
+    function idleSpan(seconds) {
+        if (seconds < 60)
+            return seconds + " s";
+        if (seconds % 3600 === 0)
+            return seconds / 3600 + " h";
+        return Math.round(seconds / 60) + " min";
+    }
+
+    // Minutes as "1 h 42 min", "2 h", "5 min".
+    function minutesSpan(minutes) {
+        const h = Math.floor(minutes / 60), m = minutes % 60;
+        return h === 0 ? m + " min" : m === 0 ? h + " h" : h + " h " + m + " min";
+    }
+
+    // What idling does next, while keep awake is off.
+    readonly property string idleNext: {
+        const i = idle ?? {};
+        if (i.managed === false)
+            return "idle as configured";
+        if (i.lockAfter > 0)
+            return "locks after " + idleSpan(i.lockAfter) + " idle";
+        if (i.screenOffAfter > 0)
+            return "screens off after " + idleSpan(i.screenOffAfter) + " idle";
+        if (i.suspendAfter > 0)
+            return "suspends after " + idleSpan(i.suspendAfter) + " idle";
+        return "nothing happens on idle";
+    }
+
+    // Time left on a timed keep awake: "1 h 42 min left".
+    function awakeLeft(until) {
+        const ms = until - now.getTime();
+        if (ms < 60000)
+            return "less than a minute left";
+        return minutesSpan(Math.ceil(ms / 60000)) + " left";
+    }
+
+    readonly property var awakeState: {
+        const a = awake;
+        if (!a)
+            return { iconKind: "disabled", value: "--", valueColor: Theme.text3, detail: "no strata-core" };
+        if (!a.on)
+            return { iconKind: "off", value: "Off", valueColor: Theme.text3, detail: a.error ? "logind refused: " + a.error : idleNext };
+        if (a.error)
+            return { iconKind: "on", value: "Awake", connected: true, detail: "logind refused: " + a.error };
+        const until = typeof a.until === "number" ? a.until : null;
+        return {
+            iconKind: "on",
+            value: "Awake",
+            connected: true,
+            detail: until === null ? "until turned off" : awakeLeft(until) + " · until " + Qt.formatTime(new Date(until), Theme.clockFormat)
+        };
+    }
+
+    // A while to keep awake for (the one running checked), until turned
+    // off, and, while on, off.
+    readonly property var awakeList: {
+        const a = awake ?? {};
+        const on = a.on ?? false;
+        const timed = typeof a.until === "number";
+        const rows = awakeDurations.map(m => {
+            const current = on && timed && a.minutes === m;
+            return {
+                key: "m" + m,
+                minutes: m,
+                glyph: current ? "check" : "clock",
+                name: m < 60 ? "For " + m + " minutes" : m === 60 ? "For 1 hour" : "For " + m / 60 + " hours",
+                meta: current ? awakeLeft(a.until) : "until " + Qt.formatTime(new Date(now.getTime() + m * 60000), Theme.clockFormat),
+                current: current
+            };
+        });
+        rows.push({
+            key: "forever",
+            minutes: 0,
+            glyph: on && !timed ? "check" : "cup",
+            name: "Until turned off",
+            meta: "",
+            current: on && !timed
+        });
+        if (on)
+            rows.push({ key: "off", glyph: "moon", name: "Turn off", meta: "idle again" });
+        return { title: "Keep awake · " + (on ? "on" : "off"), rows: rows };
+    }
+
     // The network tile, from the most to the least connected state. A
     // switch of the radio in flight shows until NetworkManager reports it.
     readonly property var network: {
@@ -281,7 +448,7 @@ Column {
             glyph: block.system.muted ? "mute" : "volume"
             iconKind: !available ? "disabled" : block.system.muted ? "off" : "neutral"
             eyebrow: "Volume"
-            detail: available ? block.system.sinkName : "no PipeWire"
+            detail: !block.system.pipewireReady ? "no PipeWire" : block.system.hasSink ? block.system.sinkName : "no output"
             level: available ? block.system.volumePercent / 100 : -1
             muted: available && block.system.muted
             host: block.host
@@ -298,8 +465,35 @@ Column {
             onChevronClicked: block.toggleList("output")
         }
 
-        // Absent with no backlight (an external monitor only): volume spans
-        // the row alone.
+        // The default input, as volume is for the output. The mic-mute key
+        // toggles the same source, so either shows the other's change.
+        SliderTile {
+            id: mic
+
+            readonly property bool available: block.system.hasMic
+
+            visible: block.hasMicTile
+            width: sliders.cellWidth
+            glyph: block.system.micMuted ? "mic-off" : "mic"
+            iconKind: !available ? "disabled" : block.system.micMuted ? "off" : "neutral"
+            eyebrow: "Mic"
+            detail: !block.system.pipewireReady ? "no PipeWire" : !block.system.hasSource ? "no default input" : block.system.micNoLevelControl ? block.system.sourceName + " · no level control" : block.system.sourceName
+            level: available ? block.system.micPercent / 100 : -1
+            muted: available && block.system.micMuted
+            host: block.host
+            chevron: block.hasInputList
+            open: block.openList === "input"
+            onMoved: level => {
+                block.system.setMicLevel(level);
+                if (block.system.micMuted)
+                    block.system.setMicMuted(false);
+            }
+            onIconClicked: block.system.setMicMuted(!block.system.micMuted)
+            onChevronClicked: block.toggleList("input")
+        }
+
+        // Absent with no backlight (an external monitor only): volume and
+        // the mic share the row.
         SliderTile {
             id: brightness
 
@@ -372,6 +566,26 @@ Column {
                 if ((block.bluetooth.pending ?? "") === "")
                     block.bluetooth.setEnabled(!block.bluetooth.enabled);
             }
+        }
+
+        // Keep awake. Always there; "--" with strata-core down.
+        Tile {
+            id: awakeTile
+
+            width: toggles.cellWidth
+            glyph: "cup"
+            iconKind: block.awakeState.iconKind
+            eyebrow: "Keep awake"
+            value: block.awakeState.value
+            valueColor: block.awakeState.valueColor ?? Theme.foreground
+            detail: block.awakeState.detail
+            connected: block.awakeState.connected ?? false
+            chevron: block.hasAwake
+            clickable: block.hasAwake
+            open: block.openList === "awake"
+            host: block.host
+            onClicked: block.toggleList("awake")
+            onIconClicked: block.setAwake(!block.awakeOn, 0)
         }
 
         // What agents spent since Monday (the `spend` part): estimated from

@@ -249,6 +249,39 @@ PanelWindow {
                 design: a
             });
         }
+        // Keep awake (awake.set), while strata-core is there to hold it:
+        // on until turned off or for an hour, or, while on, off.
+        const awake = StrataState.connected ? (StrataState.parts.awake ?? null) : null;
+        if (awake && awake.on) {
+            out.push({
+                kind: "action",
+                key: "awake-off",
+                glyph: "◌",
+                label: "Stop keeping awake",
+                extra: "awake idle sleep lock screen inhibit caffeine",
+                hint: typeof awake.until === "number" ? "on until " + Qt.formatTime(new Date(awake.until), Theme.clockFormat) : "on until turned off",
+                awake: { on: false }
+            });
+        } else if (awake) {
+            out.push({
+                kind: "action",
+                key: "awake-on",
+                glyph: "◐",
+                label: "Keep awake",
+                extra: "awake idle sleep lock screen inhibit caffeine",
+                hint: "until turned off",
+                awake: { on: true }
+            });
+            out.push({
+                kind: "action",
+                key: "awake-hour",
+                glyph: "◐",
+                label: "Keep awake for 1 hour",
+                extra: "awake idle sleep lock screen inhibit caffeine",
+                hint: "until " + Qt.formatTime(new Date(Date.now() + 3600000), Theme.clockFormat),
+                awake: { on: true, minutes: 60 }
+            });
+        }
         for (const a of Actions.power) {
             out.push({
                 kind: "action",
@@ -384,6 +417,8 @@ PanelWindow {
             });
         } else if (entry.design) {
             beginDesign(entry.design);
+        } else if (entry.awake) {
+            StrataState.call("awake.set", entry.awake, err => err ? fail(err.message) : done(entry));
         } else if (entry.handOff) {
             // The palette closes when it is done: the terminal takes focus.
             StrataState.call("agent.handOff", { id: entry.handOff.id }, err => err ? fail(err.message) : close());
