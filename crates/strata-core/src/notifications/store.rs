@@ -155,15 +155,33 @@ pub fn clear_app(conn: &Connection, app: &str) -> rusqlite::Result<usize> {
     conn.execute("DELETE FROM notifications WHERE app = ?1", [app])
 }
 
+/// The rows in a notification-centre group (`super::group_key`, which this
+/// spells in SQL).
+pub fn clear_group(conn: &Connection, group: &str) -> rusqlite::Result<usize> {
+    conn.execute(
+        &format!("DELETE FROM notifications WHERE {GROUP} = ?1"),
+        [group],
+    )
+}
+
+/// `super::group_key` in SQL.
+const GROUP: &str = "CASE WHEN source = 'agent' THEN 'agent:' || coalesce(project, '') \
+                     ELSE 'app:' || app END";
+
 /// How many rows the history holds.
 pub fn count(conn: &Connection) -> rusqlite::Result<i64> {
     conn.query_row("SELECT count(*) FROM notifications", [], |r| r.get(0))
 }
 
-/// One application's share of the history.
+/// One notification-centre group's share of the history: an application's,
+/// or an agent project's (`super::group_key`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppRow {
+    pub group: String,
+    /// The `app` of its newest notification.
     pub app: String,
+    /// The project of its newest notification.
+    pub project: Option<String>,
     pub count: i64,
     pub unread: i64,
     /// Holds at least one critical notification.
@@ -176,37 +194,42 @@ pub struct AppRow {
     pub app_icon: Option<String>,
 }
 
-/// The history by application: those with a critical notification first,
-/// then the rest, each newest first (how the notification centre orders its
-/// groups).
+/// The history by notification-centre group: those with a critical
+/// notification first, then the rest, each newest first (how the centre
+/// orders its groups).
 pub fn apps(conn: &Connection) -> rusqlite::Result<Vec<AppRow>> {
-    let mut stmt = conn.prepare_cached(
-        "WITH g AS (
-             SELECT app, count(*) AS n, sum(read = 0) AS unread,
+    let mut stmt = conn.prepare_cached(&format!(
+        "WITH keyed AS (
+             SELECT *, {GROUP} AS grp FROM notifications
+         ),
+         g AS (
+             SELECT grp, count(*) AS n, sum(read = 0) AS unread,
                     max(urgency = 'critical') AS critical, max(created_at) AS newest
-             FROM notifications GROUP BY app
+             FROM keyed GROUP BY grp
          ),
          latest AS (
-             SELECT app, source, desktop_entry, app_icon,
-                    row_number() OVER (PARTITION BY app ORDER BY created_at DESC, id DESC) AS rank
-             FROM notifications
+             SELECT grp, app, project, source, desktop_entry, app_icon,
+                    row_number() OVER (PARTITION BY grp ORDER BY created_at DESC, id DESC) AS rank
+             FROM keyed
          )
-         SELECT g.app, g.n, g.unread, g.critical, g.newest,
+         SELECT g.grp, latest.app, latest.project, g.n, g.unread, g.critical, g.newest,
                 latest.source, latest.desktop_entry, latest.app_icon
-         FROM g JOIN latest ON latest.app = g.app AND latest.rank = 1
-         ORDER BY g.critical DESC, g.newest DESC, g.app",
-    )?;
+         FROM g JOIN latest ON latest.grp = g.grp AND latest.rank = 1
+         ORDER BY g.critical DESC, g.newest DESC, latest.app"
+    ))?;
     let rows = stmt.query_map([], |row| {
-        let source: String = row.get(5)?;
+        let source: String = row.get(7)?;
         Ok(AppRow {
-            app: row.get(0)?,
-            count: row.get(1)?,
-            unread: row.get(2)?,
-            critical: row.get(3)?,
-            newest: row.get(4)?,
+            group: row.get(0)?,
+            app: row.get(1)?,
+            project: row.get(2)?,
+            count: row.get(3)?,
+            unread: row.get(4)?,
+            critical: row.get(5)?,
+            newest: row.get(6)?,
             source: Source::parse(&source).unwrap_or(Source::App),
-            desktop_entry: row.get(6)?,
-            app_icon: row.get(7)?,
+            desktop_entry: row.get(8)?,
+            app_icon: row.get(9)?,
         })
     })?;
     rows.collect()
@@ -289,6 +312,53 @@ mod tests {
         put(&conn, &replaced, 10).unwrap();
         let rows = recent(&conn, 10).unwrap();
         assert_eq!(rows, [replaced]);
+    }
+
+    #[test]
+    fn agents_are_grouped_by_project_whatever_they_were_sent_as() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let agent = |id, at, app: &str, project: Option<&str>| {
+            let mut r = row(id, at);
+            r.app = app.into();
+            r.source = Source::Agent;
+            r.project = project.map(String::from);
+            r
+        };
+        // A row from before agents sent as their project, the project
+        // since renamed, a second project of the same name, and one with
+        // no project. An app that happens to share a name stays apart.
+        let rows = [
+            agent(1, 10, "Claude Code", Some("1")),
+            agent(2, 20, "old agents", Some("1")),
+            agent(3, 30, "old agents", Some("2")),
+            agent(4, 40, "Agents", None),
+        ];
+        let mut app = row(5, 50);
+        app.app = "old agents".into();
+        for r in rows.iter().chain([&app]) {
+            put(&conn, r, 10).unwrap();
+        }
+        let apps = apps(&conn).unwrap();
+        let groups: Vec<(&str, &str, i64)> = apps
+            .iter()
+            .map(|a| (a.group.as_str(), a.app.as_str(), a.count))
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                ("app:old agents", "old agents", 1),
+                ("agent:", "Agents", 1),
+                ("agent:2", "old agents", 1),
+                ("agent:1", "old agents", 2),
+            ]
+        );
+        assert_eq!(apps[3].project.as_deref(), Some("1"));
+
+        assert_eq!(clear_group(&conn, "agent:1").unwrap(), 2);
+        assert_eq!(clear_group(&conn, "agent:").unwrap(), 1);
+        assert_eq!(clear_group(&conn, "app:old agents").unwrap(), 1);
+        assert_eq!(count(&conn).unwrap(), 1);
     }
 
     #[test]

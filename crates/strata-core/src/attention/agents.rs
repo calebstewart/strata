@@ -77,8 +77,8 @@ fn incoming(agent: &AgentInfo, replaces: Option<u32>, quiet: bool) -> Incoming {
         _ => format!("{} is waiting for input", agent.title),
     };
     let mut n = Incoming::agent(
-        agent.adapter_label.clone(),
         agent.project.clone(),
+        agent.project_name.as_deref(),
         summary,
         agent.detail.clone().unwrap_or_default(),
     );
@@ -371,7 +371,7 @@ mod tests {
             detail: Some("Bash: cargo test".into()),
             updated_at: 0,
             project_id: project.and_then(|p| p.parse().ok()),
-            project_name: None,
+            project_name: project.map(|_| "strata".into()),
             adapter: "claude-code".into(),
             adapter_label: "Claude Code".into(),
             session: id.into(),
@@ -428,7 +428,7 @@ mod tests {
         assert_eq!(history.len(), 1);
         let n = &history[0];
         assert_eq!(n["source"], "agent");
-        assert_eq!(n["app"], "Claude Code");
+        assert_eq!(n["app"], "strata agents");
         assert_eq!(n["summary"], "Fix the bug needs permission");
         assert_eq!(n["body"], "Bash: cargo test");
         assert_eq!(n["project"], "1");

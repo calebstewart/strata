@@ -83,6 +83,16 @@ use store::HistoryRow;
 
 type Names = std::collections::HashMap<String, String>;
 
+/// What [`Notifications::clear`] empties.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clear<'a> {
+    All,
+    /// Those sent as this `app`.
+    App(&'a str),
+    /// Those in this centre group ([`group_key`]).
+    Group(&'a str),
+}
+
 /// How long a normal toast stays up when the sender leaves it to us.
 pub const TOAST_MS: u32 = 4000;
 /// History rows kept in the database.
@@ -258,17 +268,65 @@ pub struct Incoming {
     pub app_icon: Option<String>,
 }
 
+/// The `app` of an agent's notification: "<project name> agents", or
+/// "Agents" outside every project. Said in full, as it shows where no agent
+/// mark does (the CLI, the overlay's newest line), and kept apart from
+/// strata's own "strata" (source `system`) for `clear --app`.
+pub fn agent_app(project_name: Option<&str>) -> String {
+    match project_name.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(name) => format!("{name}{AGENTS_SUFFIX}"),
+        None => NO_PROJECT_AGENTS.to_owned(),
+    }
+}
+
+const AGENTS_SUFFIX: &str = " agents";
+/// The `app` and the centre group name of agents outside every project.
+const NO_PROJECT_AGENTS: &str = "Agents";
+
+/// The notification centre's group a notification is in: its project for an
+/// agent's (`agent:<project id>`, `agent:` outside every project), so a
+/// renamed project keeps one group and two projects of the same name stay
+/// apart; its application for everything else (`app:<app>`). Published as
+/// `group` on history rows and on the `apps` summary, and what
+/// `notifications.clear` takes as `group`.
+pub fn group_key(source: Source, project: Option<&str>, app: &str) -> String {
+    match source {
+        Source::Agent => format!("agent:{}", project.unwrap_or_default()),
+        Source::App | Source::System => format!("app:{app}"),
+    }
+}
+
+/// A group's label. An agent group's is its project's name as it is now (it
+/// may have been renamed since; the agent mark beside it says "agent"):
+/// "Agents" outside every project, and for a project since deleted, the
+/// name it was sent with. Any other group's is its `app`.
+fn group_name(source: Source, project: Option<&str>, app: &str, names: &Names) -> String {
+    match (source, project) {
+        (Source::Agent, None) => NO_PROJECT_AGENTS.to_owned(),
+        (Source::Agent, Some(p)) => match names.get(p) {
+            Some(name) => name.clone(),
+            None => app.strip_suffix(AGENTS_SUFFIX).unwrap_or(app).to_owned(),
+        },
+        _ => app.to_owned(),
+    }
+}
+
 impl Incoming {
     /// An agent that needs the user. Give it actions (`y`/`n`, say) and a
     /// [`Sink`] to hear which one was picked.
+    ///
+    /// The project is the sender: `app` is [`agent_app`] of its name. The
+    /// notification centre groups agent notifications by `project` (and
+    /// labels them with its current name), so this is the label for rows
+    /// whose project has gone, and what `notifications.clear --app` matches.
     pub fn agent(
-        name: impl Into<String>,
         project: Option<String>,
+        project_name: Option<&str>,
         summary: impl Into<String>,
         body: impl Into<String>,
     ) -> Self {
         Self {
-            app: name.into(),
+            app: agent_app(project_name),
             summary: summary.into(),
             body: body.into(),
             source: Source::Agent,
@@ -901,16 +959,21 @@ impl Notifications {
         Ok(changed)
     }
 
-    /// Empties the history, closing every open notification; or, given an
-    /// `app`, only that application's (the notification centre's per-app
-    /// Clear). Returns how many history entries went.
-    pub fn clear(&self, app: Option<&str>) -> Result<usize, RpcError> {
+    /// Empties the history, closing every open notification; or only those
+    /// sent as `app` (`strata notifications clear --app`), or only those in
+    /// a centre `group` ([`group_key`]: the centre's per-group Clear).
+    /// Returns how many history entries went.
+    pub fn clear(&self, filter: Clear<'_>) -> Result<usize, RpcError> {
         {
             let mut inner = self.lock();
             let ids: Vec<u32> = inner
                 .open
                 .iter()
-                .filter(|(_, o)| app.is_none_or(|a| o.app == a))
+                .filter(|(_, o)| match filter {
+                    Clear::All => true,
+                    Clear::App(a) => o.app == a,
+                    Clear::Group(g) => group_key(o.source, o.project.as_deref(), &o.app) == g,
+                })
                 .map(|(&id, _)| id)
                 .collect();
             for id in ids {
@@ -918,9 +981,10 @@ impl Notifications {
             }
         }
         let conn = self.store.conn();
-        let removed = match app {
-            Some(app) => store::clear_app(&conn, app),
-            None => store::clear(&conn),
+        let removed = match filter {
+            Clear::All => store::clear(&conn),
+            Clear::App(app) => store::clear_app(&conn, app),
+            Clear::Group(group) => store::clear_group(&conn, group),
         }
         .map_err(db_err)?;
         drop(conn);
@@ -1197,7 +1261,7 @@ impl Notifications {
             json!({
                 "unread": unread,
                 "count": count,
-                "apps": apps.iter().map(app_json).collect::<Vec<_>>(),
+                "apps": apps.iter().map(|a| app_json(a, &names)).collect::<Vec<_>>(),
                 "focus": inner.focus.iter().collect::<Vec<_>>(),
                 "history": rows.iter().map(|r| history_json(r, &inner, &names)).collect::<Vec<_>>(),
                 "locked": inner.locked,
@@ -1264,9 +1328,12 @@ fn toast_json(id: u32, n: &Open, timeout_ms: Option<u32>, names: &Names) -> Valu
     })
 }
 
-fn app_json(row: &store::AppRow) -> Value {
+fn app_json(row: &store::AppRow, names: &Names) -> Value {
     json!({
         "app": row.app,
+        "group": row.group,
+        "groupName": group_name(row.source, row.project.as_deref(), &row.app, names),
+        "project": row.project,
         "count": row.count,
         "unread": row.unread,
         "critical": row.critical,
@@ -1292,6 +1359,8 @@ fn history_json(row: &HistoryRow, inner: &Inner, names: &Names) -> Value {
         "source": row.source,
         "project": row.project,
         "projectName": row.project.as_ref().and_then(|p| names.get(p)),
+        "group": group_key(row.source, row.project.as_deref(), &row.app),
+        "groupName": group_name(row.source, row.project.as_deref(), &row.app, names),
         "desktopEntry": row.desktop_entry,
         "time": row.created_at,
         "read": row.read,
