@@ -26,6 +26,7 @@ QtObject {
     property var applied: null
 
     function apply(): void {
+        retryOff.stop();
         if (!available || process.running || applied === want)
             return;
         if (!want)
@@ -37,6 +38,14 @@ QtObject {
 
     onWantChanged: apply()
     Component.onCompleted: apply()
+
+    property Timer retryOff: Timer {
+        interval: 2000
+        onTriggered: {
+            if (!root.want)
+                root.apply();
+        }
+    }
 
     property Process process: Process {
         property bool target: false
@@ -52,12 +61,14 @@ QtObject {
             console.warn("lock: could not turn session_lock_xray", target ? "on" : "off");
             root.applied = null;
             root.on = false;
-            // No retry loop: a failed "on" leaves the fade waiting for it to
-            // give up (opaque); it is still turned off if no longer wanted,
-            // since it may have half worked. A failed "off" is tried again
-            // the next time `want` changes.
+            // A failed "on" is not retried: the fade waiting for it gives up
+            // (opaque). It is still turned off if no longer wanted, since it
+            // may have half worked. A failed "off" is retried until it
+            // works: xray left on is what this file exists to prevent.
             if (target && !root.want)
                 root.apply();
+            else if (!target)
+                retryOff.restart();
         }
     }
 }
