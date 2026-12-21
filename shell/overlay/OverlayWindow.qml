@@ -170,7 +170,8 @@ PanelWindow {
                 }
 
                 // The control block beside the clock: volume and brightness
-                // over the network and spend (SystemTiles).
+                // over the network, Bluetooth, keep awake and spend
+                // (SystemTiles).
                 SystemTiles {
                     id: tiles
 
@@ -184,6 +185,15 @@ PanelWindow {
                     host: root.host
                     spend: StrataState.parts.spend ?? null
                     projects: StrataState.projects
+                    awake: StrataState.connected ? (StrataState.parts.awake ?? null) : null
+                    daemon: StrataState
+                    now: root.host.now
+                    idle: ({
+                            managed: ShellConfig.idleManaged,
+                            lockAfter: ShellConfig.idleLockAfter,
+                            screenOffAfter: ShellConfig.idleScreenOffAfter,
+                            suspendAfter: ShellConfig.idleSuspendAfter
+                        })
                 }
 
                 Row {

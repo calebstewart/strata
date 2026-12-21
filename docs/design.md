@@ -28,7 +28,7 @@ A from-scratch Hyprland desktop environment for someone who uses two apps, a ter
 ## On-screen UI
 
 - **Status line (3px, colour only).** Each open project has a slot in its own colour (see "Project colours are assigned in order" below), bright for the current project and dimmed for the rest; cyan (`base0C`) means unread notifications, a pulsing mauve (`base0E`) means an agent needs you, and grey shows battery. Resting the pointer on the line slides its labels down (as in the overlay's tab strip) until the pointer leaves them; a project's slot and its label brighten together under the pointer (which stays an arrow), and clicking either the slot or the label switches to that project, with or without the labels showing.
-- **Hold Alt: overlay.** A shade pulls down from the status line on the focused monitor (up to 60% of the screen height). The status line becomes a tab strip, with a label under each segment. The shade shows the clock, system status (battery, network, volume, brightness), agent states (clicking one opens its project, and a hosted agent's session in the agent window) and a summary of the notifications (how many, from which apps, how many unread, the newest) that opens the notification centre. The "spend this week" tile shows what agents spent since Monday, as an estimate (see [agents.md](agents.md#spend)).
+- **Hold Alt: overlay.** A shade pulls down from the status line on the focused monitor (up to 60% of the screen height). The status line becomes a tab strip, with a label under each segment. The shade shows the clock, system status (battery, network, volume, brightness) and a keep-awake switch, agent states (clicking one opens its project, and a hosted agent's session in the agent window) and a summary of the notifications (how many, from which apps, how many unread, the newest) that opens the notification centre. The "spend this week" tile shows what agents spent since Monday, as an estimate (see [agents.md](agents.md#spend)).
 - **Alt+Space: palette.** Searches projects, terminal windows, tabs, agents and actions together, and replaces rofi.
 - **Alt+N: notification centre.** A drawer down the right edge holding every notification not yet dismissed, grouped by app; see "Notification centre" below.
 - **Alt+A: agent inbox (phase 3).** Shows pending permission requests (allow, always allow, deny), plus running, finished, failed and idle agents, across every project. Each project also gets an agent window for talking to its hosted agents; see "Phase 3" below.
@@ -99,6 +99,13 @@ spawn → running ⇄ needs permission
 - Shows a big thin clock and date top-left and a password field on the left, over a gradient background made from the palette (no screen capture). The footer shows **counts only** (agents running or waiting, unread notifications) and never content. Agents can't be approved from the lock screen.
 - Agents keep running while the screen is locked. On unlock, a single toast summarizes what happened.
 - Runs as its own Quickshell instance. With `misc:allow_session_lock_restore` set, a crashed shell can take the lock back, and the session never unlocks on a crash.
+
+## Keep awake
+
+- Approved design: [`docs/designs/keep-awake.html`](designs/keep-awake.html). A manual switch that holds off the idle chain (lock, screens off, suspend): a tile in the overlay's toggle row, between Bluetooth and spend, and a palette entry. No keybinding. The round button turns it on until turned off, or off; the tile lists 30 min, 1 h, 2 h and 4 h, and the running one counts down ("1 h 42 min left").
+- No status-line indicator: the line stays colour-only and its hues are taken. The tile is tinted while on, and a timer bounds how long it can be forgotten.
+- strata-core holds a logind `idle` block inhibitor while it is on and the session unlocked; hypridle honours it. A file descriptor, so a crash or the session ending releases it; nothing is persisted, and the timer runs in the daemon, not the shell.
+- Locking never turns it off. While locked the daemon lets the inhibitor go, so the screens blank as usual, and the suspend listener's `condition_cmd` (`strata awake check`, exit 1 while on, 0 on any error) keeps the machine up, retrying every minute so a keep awake that runs out behind the lock still suspends. A logind sleep inhibitor was not used: hypridle tries to suspend once per idle stretch and would not try again.
 
 ## Architecture
 

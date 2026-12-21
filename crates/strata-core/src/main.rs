@@ -19,13 +19,17 @@
 //!   strata runs itself through the agent host (the Agent SDK sidecar).
 //! - `attention`: joins them: agents to the notification router, comms
 //!   notifications to the comms space, counts for the lock screen.
+//! - `logind`: the session's lock state and logind inhibitors.
+//! - `awake`: keep awake, an idle inhibitor held on request.
 //!
 //! The wire protocol is documented in docs/protocol.md.
 
 mod agents;
 mod attention;
+mod awake;
 mod config;
 mod hypr;
+mod logind;
 mod notifications;
 mod palette;
 mod project;
@@ -206,6 +210,8 @@ async fn run(config: Config) -> Result<(), String> {
         notifications.clone(),
     ));
 
+    let awake = awake::Awake::new(hub.clone(), Box::<logind::IdleInhibitor>::default());
+
     let mut registry = Registry::new();
     register_core(&mut registry, hub.clone());
     attention::register(&mut registry, hub.clone());
@@ -213,6 +219,7 @@ async fn run(config: Config) -> Result<(), String> {
     palette::register(&mut registry, palette);
     notifications::rpc::register(&mut registry, notifications.clone());
     agents::rpc::register(&mut registry, agents);
+    awake::rpc::register(&mut registry, awake.clone());
 
     let listener = rpc::server::bind(&socket)
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
@@ -221,7 +228,12 @@ async fn run(config: Config) -> Result<(), String> {
 
     // Only after the socket is ours: a second strata-core that is about to
     // fail on it must not take the notification name first.
-    tokio::spawn(notifications::logind::watch(notifications.clone()));
+    tokio::spawn(logind::watch(vec![
+        logind::notifications(notifications.clone()),
+        Box::new(move |locked| {
+            tokio::spawn(awake.clone().set_locked(locked));
+        }),
+    ]));
     tokio::spawn(notifications.clone().follow_projects());
     tokio::spawn(start_notification_server(notifications, projects));
 
