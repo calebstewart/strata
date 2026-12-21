@@ -94,7 +94,7 @@ If your own Hyprland config binds `Mod` with a mouse button (`bindm = SUPER, mou
 - keep awake: "Keep awake", "Keep awake for 1 hour", or "Stop keeping awake" while it is on;
 - agent actions: "New agent in …", "Project intake in …", "Open design for …" and "Hand off … to a terminal".
 
-Results are ranked by fuzzy match and by what you pick often and recently. Type an absolute path (`/…` or `~/…`) to open it as a project. Reboot, power off and log out ask for a second `Enter`; lock and suspend run at once. `Esc` or a click outside closes the palette.
+Results are ranked by fuzzy match and by what you pick often and recently. Type an absolute path (`/…` or `~/…`) to open it as a project. Reboot, power off and log out ask for a second `Enter`; lock and suspend run at once. `↓` `↑` or `Ctrl+N` `Ctrl+P` move through the results. `Ctrl+U` clears the input, also while typing an agent's prompt or name or a design's path. `Esc` or a click outside closes the palette.
 
 ## Notifications
 

@@ -101,6 +101,7 @@ Each of these opens the new session in the project's agent window. The branch na
 |---|---|
 | `Enter` / `Shift+Enter` | Send / new line |
 | `Esc` | Interrupt the turn |
+| `Ctrl+U` | Clear the reply box (`Ctrl+Z` brings it back) |
 | `Shift+Tab` | Cycle the mode: Default → Accept edits → Plan |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+1`…`9` | Switch tabs |
 | `Ctrl+N` | New agent |
