@@ -434,6 +434,7 @@ Scope {
     function readBacklightInfo() {
         if (backlightName === "" || backlightInfo.running)
             return;
+        backlightInfo.name = backlightName;
         backlightInfo.command = ["sh", "-c", "d=/sys/class/backlight/$1; cat \"$d/type\" 2>/dev/null || echo; l=$(readlink -f \"$d/device\" 2>/dev/null); echo \"${l##*/}\"", "sh", backlightName];
         backlightInfo.running = true;
     }
@@ -504,9 +505,9 @@ Scope {
     Process {
         id: backlightInfo
 
+        // The name the command reads, set with it.
         property string name: ""
 
-        onStarted: name = root.backlightName
         // The name changed while this ran: its output is dropped, so read
         // again for the new one.
         onExited: {
