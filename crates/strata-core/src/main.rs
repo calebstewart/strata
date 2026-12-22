@@ -201,6 +201,9 @@ async fn run(config: Config) -> Result<(), String> {
                         }
                     }
                 }
+                let Some(project) = project else {
+                    return;
+                };
                 if let Err(err) = projects.open_key(&project).await {
                     tracing::warn!("cannot focus project {project}: {}", err.message);
                 }

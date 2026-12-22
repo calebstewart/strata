@@ -19,13 +19,14 @@
 //! - Nothing is saved: after a reboot the first toggle starts a fresh one.
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{json, Value};
 use strata_ipc::RpcError;
 
 use super::store::{self, ProjectRow};
+use super::terminal::ProcFs;
 use super::{db_err, Inner, ProjectService, LAUNCH_TIMEOUT};
 use crate::config::Config;
 use crate::hypr::{self, Dispatch};
@@ -39,16 +40,24 @@ pub const TITLE_PREFIX: &str = "strata-scratch:";
 /// terminal.
 const REVEAL_GENERATIONS: usize = 8;
 
+/// How long a scratch whose process is still running is waited for, past
+/// `LAUNCH_TIMEOUT` (a slow launcher, a cold start).
+const SLOW_LAUNCH_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// A scratch started and not yet mapped, so a second toggle meanwhile does
-/// not start another.
+/// not start another (two scratches for one key, one of them unreachable).
 pub(super) struct ScratchLaunch {
     key: String,
+    pid: i64,
     started: Instant,
 }
 
 impl ScratchLaunch {
-    pub(super) fn pending(&self) -> bool {
-        self.started.elapsed() < LAUNCH_TIMEOUT
+    /// Still on its way: recently started, or started a while ago and its
+    /// process still running.
+    pub(super) fn pending(&self, proc: &ProcFs) -> bool {
+        let age = self.started.elapsed();
+        age < LAUNCH_TIMEOUT || (age < SLOW_LAUNCH_TIMEOUT && proc.alive(self.pid))
     }
 }
 
@@ -147,18 +156,19 @@ impl ProjectService {
         } else if !inner
             .scratch_launches
             .iter()
-            .any(|l| l.key == key && l.pending())
+            .any(|l| l.key == key && l.pending(&self.proc))
         {
             // A new window maps on the focused workspace (the special one,
             // if shown) and takes focus: nothing to move.
             let cwd = project.map(|p| PathBuf::from(&p.path)).unwrap_or_else(home);
             let cwd = if cwd.is_dir() { cwd } else { home() };
             let argv = scratch_argv(&self.config, key, &cwd);
-            self.spawner.spawn(&argv, &cwd).map_err(|e| {
+            let pid = self.spawner.spawn(&argv, &cwd).map_err(|e| {
                 RpcError::internal(format!("cannot start the scratch terminal: {e}"))
             })?;
             inner.scratch_launches.push(ScratchLaunch {
                 key: key.to_owned(),
+                pid,
                 started: Instant::now(),
             });
             started = true;
@@ -198,11 +208,13 @@ impl ProjectService {
                 .into_iter()
                 .find(|p| !key.is_empty() && p.workspace == key)
         };
+        let project_workspace = project.as_ref().map(|p| p.workspace.clone());
         if let Some(project) = project {
             self.open(project, None, false).await?;
         }
         let mut inner = self.inner.lock().await;
         self.refresh(&mut inner).await?;
+        let special = self.focused_special().await?;
         if let Some(shown) = inner
             .windows
             .iter()
@@ -215,9 +227,22 @@ impl ProjectService {
         {
             self.move_to(&mut inner, &shown, SCRATCH_WORKSPACE).await?;
         }
-        let target = match self.focused_special().await? {
-            Some(special) => special,
-            None => inner.active_workspace.clone(),
+        // A project's scratch belongs on its project's workspace (anywhere
+        // else it would be hidden again as a stray): a space shown over the
+        // project is closed first. The shared one shows over the space.
+        let target = match (project_workspace, special) {
+            (Some(workspace), Some(special)) => {
+                let name = special.strip_prefix("special:").unwrap_or(&special);
+                self.hypr
+                    .dispatch(&Dispatch::ToggleSpecial {
+                        name: name.to_owned(),
+                    })
+                    .await?;
+                workspace
+            }
+            (Some(workspace), None) => workspace,
+            (None, Some(special)) => special,
+            (None, None) => inner.active_workspace.clone(),
         };
         self.show(&mut inner, address, &target).await?;
         self.publish(&inner);
@@ -341,8 +366,9 @@ impl ProjectService {
     ) -> Result<Vec<Dispatch>, RpcError> {
         let config = &self.config;
         let windows = &inner.windows;
+        let proc = &self.proc;
         inner.scratch_launches.retain(|l| {
-            l.pending()
+            l.pending(proc)
                 && !windows
                     .values()
                     .any(|c| scratch_key(config, c) == Some(l.key.as_str()))
@@ -409,5 +435,29 @@ impl ProjectService {
             }
             None => json!({ "shown": false }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_scratch_stays_pending_while_its_process_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let proc = ProcFs::new(root.path());
+        let launch = |pid, age| ScratchLaunch {
+            key: "strata".into(),
+            pid,
+            started: Instant::now() - age,
+        };
+        std::fs::create_dir_all(root.path().join("77")).unwrap();
+        // Recent: pending whether or not its process is seen.
+        assert!(launch(76, Duration::from_secs(1)).pending(&proc));
+        // Past the launch timeout: only while its process still runs.
+        assert!(launch(77, LAUNCH_TIMEOUT * 2).pending(&proc));
+        assert!(!launch(76, LAUNCH_TIMEOUT * 2).pending(&proc));
+        // And never forever.
+        assert!(!launch(77, SLOW_LAUNCH_TIMEOUT * 2).pending(&proc));
     }
 }

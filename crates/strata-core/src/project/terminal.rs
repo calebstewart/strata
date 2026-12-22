@@ -71,6 +71,11 @@ impl ProcFs {
         children
     }
 
+    /// Whether a process `pid` exists.
+    pub fn alive(&self, pid: i64) -> bool {
+        self.pid_dir(pid).exists()
+    }
+
     fn stat(&self, pid: i64) -> Option<Stat> {
         let text = std::fs::read_to_string(self.pid_dir(pid).join("stat")).ok()?;
         // The command name is in parentheses and may contain anything,

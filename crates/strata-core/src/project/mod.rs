@@ -270,9 +270,21 @@ impl ProjectService {
         inner
             .launches
             .retain(|l| l.started.elapsed() < LAUNCH_TIMEOUT);
-        inner.scratch_launches.retain(|l| l.pending());
+        let proc = &self.proc;
+        inner.scratch_launches.retain(|l| l.pending(proc));
         if !inner.connected {
             return;
+        }
+        // Hyprland sends no event when a floating window is dragged or
+        // resized, so while a scratch is shown its box (the hole in the
+        // shell's click-outside layer) is re-read every second.
+        let scratch_shown = inner.windows.values().any(|c| {
+            scratch::is_scratch(&self.config, c) && c.workspace.key() != scratch::SCRATCH_WORKSPACE
+        });
+        if scratch_shown {
+            if let Err(err) = self.refresh(&mut inner).await {
+                tracing::debug!("refresh failed: {err}");
+            }
         }
         let expired: Vec<i64> = inner
             .removals

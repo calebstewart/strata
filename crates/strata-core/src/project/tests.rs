@@ -1151,3 +1151,29 @@ async fn an_agent_in_a_hidden_scratch_is_revealed_and_notifies_as_its_project() 
         Some("0x5c")
     );
 }
+
+#[tokio::test]
+async fn revealing_a_project_scratch_over_a_space_closes_the_space() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let project = service.open_path(&f.repo_path()).await.unwrap().project;
+    let ws = project.workspace.clone();
+    fake_terminal_proc(
+        f.proc_root.path(),
+        4242,
+        4243,
+        &f.repo_path(),
+        Some((4300, &["claude"])),
+    );
+    add_scratch(&f, "0x5c", &ws, scratch::SCRATCH_WORKSPACE);
+    f.hypr.state.lock().unwrap().special = "special:comms".into();
+    service.refresh_logged().await;
+
+    // It goes on its project's workspace, not into comms (where it would be
+    // hidden again as a stray), and comms closes.
+    assert!(service.reveal_scratch(4300).await.unwrap());
+    assert_eq!(f.hypr.state.lock().unwrap().special, "");
+    assert_eq!(f.hypr.workspace_of("0x5c").as_deref(), Some(ws.as_str()));
+    service.refresh_logged().await;
+    assert_eq!(f.hypr.workspace_of("0x5c").as_deref(), Some(ws.as_str()));
+}
