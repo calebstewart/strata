@@ -2,7 +2,7 @@
 // focused screen after a volume, mute, mic-mute or brightness key.
 //
 // The key binds ask for it (nix/hm/keymap.nix): each runs its wpctl or
-// brightnessctl command, then `quickshell ipc call osd show <kind>`, or
+// brightnessctl command, then `quickshell ipc call osd volume` (or `mic`), or
 // `osd brightness <percent>` with the level brightnessctl reported. So it
 // shows exactly when a key is pressed, not when the overlay's slider moves or
 // an app changes the volume, and it works for brightness, which sends no
@@ -54,12 +54,19 @@ Scope {
     IpcHandler {
         target: "osd"
 
-        // kind: "volume" or "mic", after a wpctl command. Nothing shows
-        // without the device: the key did nothing.
-        function show(kind: string): void {
-            if ((kind === "volume" && root.sink === null) || (kind === "mic" && root.source === null))
-                return;
-            state.show(kind);
+        // After a wpctl command on the default sink (volume) or source
+        // (mic). Nothing shows without the device: the key did nothing.
+        //
+        // One function per kind, and none named `show`: `quickshell ipc`
+        // reads `show` as its own subcommand, so `call osd show volume`
+        // fails before it reaches the shell.
+        function volume(): void {
+            if (root.sink !== null)
+                state.show("volume");
+        }
+        function mic(): void {
+            if (root.source !== null)
+                state.show("mic");
         }
 
         // The backlight's new level, from the brightnessctl command that set

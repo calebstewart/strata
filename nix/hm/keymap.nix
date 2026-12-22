@@ -64,7 +64,7 @@ let
     kind: command:
     "${pkgs.writeShellScript "strata-key-${kind}" ''
       "$@"
-      ${osdCall} show ${kind} >/dev/null 2>&1 || true
+      ${osdCall} ${kind} >/dev/null 2>&1 || true
     ''} ${command}";
   # brightnessctl's own report of the level it set (`-m`: device, class,
   # current, percent, max), so the pill shows the device that changed, not
