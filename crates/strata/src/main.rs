@@ -94,6 +94,18 @@ enum ProjectCommand {
     List,
     /// Hide a project's windows. Defaults to the focused project.
     Close { project: Option<String> },
+    /// Back to the project the focused monitor showed before (Mod+Tab).
+    Previous,
+    /// Move a project to another monitor and show it there. Defaults to the
+    /// focused project, and to the monitor after the one it is on. It
+    /// belongs to that monitor from then on.
+    Move {
+        /// A project's name, id or path.
+        project: Option<String>,
+        /// A monitor's name, as `hyprctl monitors` prints it (`DP-2`).
+        #[arg(long)]
+        monitor: Option<String>,
+    },
     /// Show or set the permission mode new hosted sessions in a project
     /// start in when none is picked for them: default (ask), acceptEdits,
     /// plan, auto or dontAsk (see `strata agent mode`), or none to leave it
@@ -367,6 +379,21 @@ enum WindowCommand {
     List,
     /// Focus a window by address, showing its project if hidden.
     Focus { address: String },
+    /// Send a window to the project shown on another monitor; focus stays.
+    /// Defaults to the focused window and the monitor after its own.
+    MoveMonitor {
+        #[arg(long)]
+        address: Option<String>,
+        /// A monitor's name (`DP-2`).
+        #[arg(long)]
+        monitor: Option<String>,
+    },
+    /// Send a window (the focused one by default) to the project the
+    /// focused monitor showed before, and follow it (Mod+Shift+Tab).
+    ToPrevious {
+        #[arg(long)]
+        address: Option<String>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -485,6 +512,29 @@ fn run(cli: Cli) -> Result<(), String> {
                 format!("closed {}", clean(reply["name"].as_str().unwrap_or("?")))
             });
         }
+        Command::Project(ProjectCommand::Previous) => {
+            let reply = call(&mut client, "project.previous", Value::Null)?;
+            print_or(json_out, &reply, || {
+                match reply["project"]["name"].as_str() {
+                    Some(name) => format!("back to {}", clean(name)),
+                    None => "no previous project on this monitor".into(),
+                }
+            });
+        }
+        Command::Project(ProjectCommand::Move { project, monitor }) => {
+            let reply = call(
+                &mut client,
+                "project.moveToMonitor",
+                json!({ "project": project, "monitor": monitor }),
+            )?;
+            print_or(json_out, &reply, || {
+                let name = clean(reply["name"].as_str().unwrap_or("?"));
+                match reply["monitor"].as_str() {
+                    Some(m) => format!("{name} is on {}", clean(m)),
+                    None => format!("{name} is on no monitor"),
+                }
+            });
+        }
         Command::Project(ProjectCommand::Mode { project, mode }) => {
             let reply = match mode {
                 Some(mode) => {
@@ -538,6 +588,34 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Window(WindowCommand::Focus { address }) => {
             call(&mut client, "window.focus", json!({ "address": address }))?;
+        }
+        Command::Window(WindowCommand::MoveMonitor { address, monitor }) => {
+            let reply = call(
+                &mut client,
+                "window.moveToMonitor",
+                json!({ "address": address, "monitor": monitor }),
+            )?;
+            print_or(json_out, &reply, || {
+                if reply["moved"] == json!(true) {
+                    "moved".into()
+                } else {
+                    "no other monitor".into()
+                }
+            });
+        }
+        Command::Window(WindowCommand::ToPrevious { address }) => {
+            let reply = call(
+                &mut client,
+                "window.toPrevious",
+                json!({ "address": address }),
+            )?;
+            print_or(json_out, &reply, || {
+                if reply["moved"] == json!(true) {
+                    "moved".into()
+                } else {
+                    "no previous project on this monitor".into()
+                }
+            });
         }
         Command::Scratch(ScratchCommand::Toggle) => {
             let reply = call(&mut client, "scratch.toggle", Value::Null)?;

@@ -292,7 +292,10 @@ let
         ''hl.bind("ALT + H", (hl.dsp.focus({ direction = "l" })))''
         ''hl.bind("ALT + SHIFT + H", (hl.dsp.layout("swapcol l")))''
         ''hl.bind("ALT + SHIFT + J", (hl.dsp.window.move({ direction = "d" })))''
-        ''hl.bind("ALT + Tab", (hl.dsp.focus({ workspace = "previous" })))''
+        ''hl.bind("ALT + Tab", (hl.dsp.exec_cmd("/nix/store/''
+        ''/bin/strata project previous")))''
+        ''hl.bind("ALT + O", (hl.dsp.exec_cmd("/nix/store/''
+        ''/bin/strata project move")))''
         ''hl.bind("ALT + Q", (hl.dsp.window.close()))''
         ''hl.bind("ALT + Return", (hl.dsp.exec_cmd("/nix/store/''
         ''hl.bind("XF86AudioRaiseVolume", (hl.dsp.exec_cmd("''
@@ -331,7 +334,10 @@ let
         "bind=ALT, H, movefocus, l"
         "bind=ALT SHIFT, H, layoutmsg, swapcol l"
         "bind=ALT SHIFT, J, movewindow, d"
-        "bind=ALT, Tab, workspace, previous"
+        "bind=ALT, Tab, exec, /nix/store/"
+        "/bin/strata project previous"
+        "bind=ALT SHIFT, O, exec, /nix/store/"
+        "/bin/strata window move-monitor"
         "bind=ALT, Q, killactive,"
         "bind=ALT, Return, exec, /nix/store/"
         "bindle=, XF86AudioRaiseVolume, exec, "

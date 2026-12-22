@@ -20,12 +20,15 @@
 //!
 //! - Each project also has a scratch terminal, shown over its workspace on a
 //!   key and hidden again (see [`scratch`]).
+//! - With more than one monitor, each shows its own project, and a project
+//!   keeps its monitor across unplugging it (see [`monitors`]).
 //!
 //! The service keeps a copy of Hyprland's window list, refreshed from
 //! `j/clients` after any window or workspace event (debounced) and every
 //! `snapshotIntervalSecs`. Diffing the list is simpler and more robust than
 //! interpreting each event.
 
+mod monitors;
 pub mod rpc;
 pub mod scratch;
 pub mod store;
@@ -78,6 +81,9 @@ const REFRESH_EVENTS: &[&str] = &[
     "activespecialv2",
     "renameworkspace",
     "destroyworkspacev2",
+    "moveworkspacev2",
+    "monitoraddedv2",
+    "monitorremovedv2",
 ];
 
 struct PendingLaunch {
@@ -116,6 +122,32 @@ struct Inner {
     /// the home directory before Home existed): its windows, live or
     /// parked, are moved onto a numbered workspace by the next refresh.
     adopt_from: Option<String>,
+    /// The monitors, in id order (see [`monitors`]).
+    screens: Vec<monitors::Screen>,
+    /// The screens as the last monitor reconciliation saw them, which is
+    /// what hotplug is found against (`screens` is also re-read outside a
+    /// refresh, by opening and moving projects). None since Hyprland
+    /// (re)connected.
+    reconciled: Option<Vec<monitors::Screen>>,
+    /// Monitors (by name) Hyprland reported removed since the last
+    /// reconciliation: one removed and added back in between is otherwise
+    /// invisible to it.
+    removed_monitors: Vec<String>,
+    /// Monitor key -> when this daemon last recorded it as attached, so
+    /// `monitors_seen` is written at most hourly per monitor.
+    seen_written: HashMap<String, Instant>,
+    /// Workspace -> the monitor (name) it is on, for those that exist.
+    ws_monitor: HashMap<String, String>,
+    /// Numbered (Home) workspace -> the monitor (key) it belongs to: kept
+    /// when Hyprland moves it off an unplugged monitor, which is how such a
+    /// workspace is recognised and merged.
+    home_origin: HashMap<String, String>,
+    /// Monitor key -> the projects it showed, most recent first.
+    history: HashMap<String, Vec<i64>>,
+    /// Monitor key -> the workspace it showed when it was unplugged.
+    shown_at_removal: HashMap<String, String>,
+    /// The `monitors` list of the `hyprland` part, as of the last refresh.
+    monitors_part: serde_json::Value,
 }
 
 #[derive(Debug, Serialize)]
@@ -220,6 +252,8 @@ impl ProjectService {
                         let mut inner = self.inner.lock().await;
                         inner.connected = false;
                         inner.listed = false;
+                        inner.reconciled = None;
+                        inner.removed_monitors.clear();
                         // The compositor is going away (or crashed): keep the
                         // rows of terminals that just closed.
                         inner.removals.clear();
@@ -232,6 +266,12 @@ impl ProjectService {
                         // pair the new window with the old workspace and
                         // project, or show a new window as null; the refresh
                         // publishes the consistent picture instead.
+                        if event.name == "monitorremovedv2" {
+                            // ID,NAME,DESCRIPTION
+                            if let Some(name) = event.data.split(',').nth(1) {
+                                self.inner.lock().await.removed_monitors.push(name.to_owned());
+                            }
+                        }
                         if self.apply_event(&event, deadline.is_none()).await {
                             continue;
                         }
@@ -382,7 +422,11 @@ impl ProjectService {
     /// terminals.
     async fn refresh(&self, inner: &mut Inner) -> Result<(), RpcError> {
         let clients = self.hypr.clients().await?;
-        inner.active_workspace = self.hypr.active_workspace().await?;
+        let before = inner.reconciled.clone();
+        self.read_screens(inner).await?;
+        if inner.screens.is_empty() {
+            inner.active_workspace = self.hypr.active_workspace().await?;
+        }
         inner.active_window = self
             .hypr
             .active_window()
@@ -569,6 +613,23 @@ impl ProjectService {
                 }
             }
         }
+        // Logged, not returned, as above: the windows are read either way.
+        // On an error the next refresh tries again from the same `before`.
+        match self.reconcile_monitors(inner, before, &projects).await {
+            Ok(dispatched) => {
+                if dispatched {
+                    if let Err(err) = self.read_screens(inner).await {
+                        tracing::debug!("cannot read the monitors: {}", err.message);
+                    }
+                }
+                inner.reconciled = Some(inner.screens.clone());
+                inner.removed_monitors.clear();
+            }
+            Err(err) => tracing::warn!("cannot place projects on monitors: {}", err.message),
+        }
+        let projects = store::list(&self.store.conn()).map_err(db_err)?;
+        self.record_history(inner, &projects);
+        inner.monitors_part = monitors::monitors_part(inner, &projects);
         inner.active_project = projects
             .iter()
             .find(|p| p.owns(&inner.active_workspace))
@@ -852,7 +913,7 @@ impl ProjectService {
         let target = if project.owns(&inner.active_workspace) {
             inner.active_workspace.clone()
         } else if project.is_home() {
-            home_target(&inner)
+            monitors::focused_home_target(&inner)
         } else {
             project.workspace.clone()
         };
@@ -874,6 +935,10 @@ impl ProjectService {
                 })
                 .await?;
         }
+        // A closed project opens on the focused monitor, which becomes its
+        // own; an open one is shown on the monitor it is on.
+        self.place_opened(&mut inner, &project, !project.is_open)
+            .await?;
         // Focusing the workspace that is already focused would, with
         // `binds:workspace_back_and_forth`, switch *away* from it. (For
         // Home, any numbered workspace already focused is Home's.)
@@ -1045,23 +1110,11 @@ impl ProjectService {
         }
         store::set_open(&self.store.conn(), project.id, false).map_err(db_err)?;
 
-        // Leaving the user on an empty workspace is pointless: go to the
-        // most recently opened project still open, else Home.
-        if inner.active_workspace == project.workspace {
-            let projects = store::list(&self.store.conn()).map_err(db_err)?;
-            let next = match projects.iter().find(|p| p.is_open && p.id != project.id) {
-                Some(next) => Some(next.workspace.clone()),
-                None => projects
-                    .iter()
-                    .any(|p| p.is_home())
-                    .then(|| home_target(&inner)),
-            };
-            if let Some(workspace) = next {
-                self.hypr
-                    .dispatch(&Dispatch::FocusWorkspace { workspace })
-                    .await?;
-            }
-        }
+        // Leaving a monitor on an empty workspace is pointless: each one
+        // that showed it goes to the project it showed before, else the
+        // most recently opened project still open on it, else Home there.
+        // Focus stays on the monitor that had it.
+        self.replace_closed(&mut inner, &project).await?;
 
         self.refresh(&mut inner).await?;
         self.infos(&inner)?
@@ -1207,6 +1260,7 @@ impl ProjectService {
                 "activeWorkspace": inner.active_workspace,
                 "activeWindow": active_window,
                 "activeProject": active_project,
+                "monitors": inner.monitors_part,
             }),
         );
     }
@@ -1239,30 +1293,6 @@ fn project_for_workspace<'a>(projects: &'a [ProjectRow], ws: &str) -> Option<&'a
         .find(|p| p.owns(ws) || p.park_workspace() == ws)
 }
 
-/// Where opening Home goes from elsewhere: the numbered workspace focused
-/// last that still has windows, else any numbered workspace with windows
-/// (one not focused since the daemon started, on another monitor), else
-/// the one focused last, else Home's own.
-fn home_target(inner: &Inner) -> String {
-    let has_windows = |ws: &str| inner.windows.values().any(|c| c.workspace.key() == ws);
-    let mut numbered: Vec<&str> = inner
-        .windows
-        .values()
-        .map(|c| c.workspace.key())
-        .filter(|ws| store::is_numbered(ws))
-        .collect();
-    numbered.sort_by_key(|ws| ws.parse::<u32>().unwrap_or(u32::MAX));
-    inner
-        .home_recent
-        .iter()
-        .map(String::as_str)
-        .find(|ws| has_windows(ws))
-        .or(numbered.first().copied())
-        .or(inner.home_recent.first().map(String::as_str))
-        .unwrap_or(store::HOME_WORKSPACE)
-        .to_owned()
-}
-
 fn project_infos(
     config: &Config,
     inner: &Inner,
@@ -1289,6 +1319,7 @@ fn project_infos(
                 // Home is never closed; it shows while it has windows.
                 open: if p.is_home() { windows > 0 } else { p.is_open },
                 active: p.owns(&inner.active_workspace),
+                monitor: monitors::shown_on(inner, p),
                 windows,
                 terminals: rows
                     .iter()

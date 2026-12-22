@@ -5,8 +5,8 @@
 #
 # Built around strata's model rather than a classic desktop's: a project is a
 # named workspace, so there are no numbered workspaces (the palette and
-# `Mod+Tab` switch projects), and the window keys move through the scrolling
-# layout's columns.
+# `Mod+Tab` switch projects, on the focused monitor), and the window keys move
+# through the scrolling layout's columns.
 #
 # Every binding is an ordinary `programs.strata.binds` entry at `mkDefault`,
 # so a host rebinds one (`binds.close-window.key = "W"`) or drops it
@@ -148,17 +148,17 @@ let
       { key = "Space"; } // dsp ''hl.dsp.window.float({ action = "toggle" })'' "togglefloating,"
     );
 
-    # Projects. Each is a workspace, so "previous workspace" is the project
-    # you were in before; the palette reaches any other.
-    previous-project = bind (
-      { key = "Tab"; } // dsp ''hl.dsp.focus({ workspace = "previous" })'' "workspace, previous"
-    );
-    move-to-previous-project = shifted (
-      {
-        key = "Tab";
-      }
-      // dsp ''hl.dsp.window.move({ workspace = "previous" })'' "movetoworkspace, previous"
-    );
+    # Projects. strata-core keeps each monitor's history of projects, so
+    # "previous" is the one this monitor showed before, skipping projects
+    # closed or moved away since (Hyprland's own `previous` is one history
+    # for every monitor, and is lost when a monitor is unplugged). The
+    # palette reaches any other project.
+    previous-project = bind ({ key = "Tab"; } // exec "${strata} project previous");
+    move-to-previous-project = shifted ({ key = "Tab"; } // exec "${strata} window to-previous");
+    # More than one monitor: send the project, or the window, to the next
+    # one. Nothing happens with one.
+    move-project-to-monitor = bind ({ key = "O"; } // exec "${strata} project move");
+    move-window-to-monitor = shifted ({ key = "O"; } // exec "${strata} window move-monitor");
     terminal = bind ({ key = "Return"; } // exec "${projectTerminal}");
 
     # Session.
