@@ -4,3 +4,11 @@
 -- so the project goes back when it returns. NULL until first placed.
 
 ALTER TABLE projects ADD COLUMN monitor TEXT;
+
+-- When each monitor was last attached (Unix seconds), by the same key. A
+-- project keeps a monitor that is away only while it was seen recently: one
+-- gone for good stops holding its projects.
+CREATE TABLE monitors_seen (
+    key TEXT PRIMARY KEY,
+    last_seen INTEGER NOT NULL
+);

@@ -104,6 +104,9 @@ PanelWindow {
     // waits for it rather than acting on stale rows.
     property bool rankPending: false
     property bool activateWhenRanked: false
+    // The waiting Enter was Shift+Enter (bring the project here). Read only
+    // while activateWhenRanked is set.
+    property bool bringWhenRanked: false
     property bool resetOnRank: false
     // True once the surface has had keyboard focus, so a focus-lost close is
     // not triggered by the focus not having arrived yet.
@@ -335,6 +338,12 @@ PanelWindow {
     // Shift+Enter: the selected project moves to the focused monitor and is
     // shown there (a closed one opens there); anything else is plain Enter.
     function bringHere(index) {
+        // As Enter: the rows are for an older query until ranking answers.
+        if (rankPending) {
+            activateWhenRanked = true;
+            bringWhenRanked = true;
+            return;
+        }
         const entry = results[index]?.entry;
         if (!canBringHere(entry)) {
             activate(index);
@@ -631,7 +640,10 @@ PanelWindow {
             current = Math.max(at, 0);
             if (activateWhenRanked) {
                 activateWhenRanked = false;
-                activate(current);
+                if (bringWhenRanked)
+                    bringHere(current);
+                else
+                    activate(current);
             }
         });
     }
@@ -652,6 +664,7 @@ PanelWindow {
     function activate(index) {
         if (rankPending) {
             activateWhenRanked = true;
+            bringWhenRanked = false;
             return;
         }
         const item = results[index];

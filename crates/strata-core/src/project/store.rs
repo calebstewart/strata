@@ -1,6 +1,7 @@
 //! Queries on the `projects` and `project_terminals` tables
 //! (`store/migrations/0001_projects.sql`, `0005_project_colours.sql`,
-//! `0023_project_default_mode.sql`, `0026_project_monitor.sql`).
+//! `0023_project_default_mode.sql`, `0026_project_monitor.sql`), and
+//! `monitors_seen` (`0026_project_monitor.sql`).
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
@@ -281,6 +282,26 @@ pub fn set_monitor(conn: &Connection, id: i64, monitor: &str) -> rusqlite::Resul
     conn.execute(
         "UPDATE projects SET monitor = ?2 WHERE id = ?1",
         params![id, monitor],
+    )?;
+    Ok(())
+}
+
+/// When the monitor known as `key` was last attached, if ever.
+pub fn monitor_seen(conn: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT last_seen FROM monitors_seen WHERE key = ?1",
+        [key],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+/// Records that the monitor known as `key` was attached at `at`.
+pub fn set_monitor_seen(conn: &Connection, key: &str, at: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO monitors_seen (key, last_seen) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET last_seen = excluded.last_seen",
+        params![key, at],
     )?;
     Ok(())
 }

@@ -433,8 +433,13 @@ fn handle(state: &Mutex<MockState>, request: &str) -> String {
                 if let Some(monitor) = lua_field(dispatch, "monitor") {
                     state.focus_monitor(&monitor);
                 } else if let Some(workspace) = workspace {
-                    // On the monitor it is on, which takes focus.
-                    let monitor = state.monitor_of(&workspace);
+                    // On the monitor it is on, which takes focus; one that
+                    // does not exist is created on the focused monitor.
+                    let monitor = if state.workspaces().contains(&workspace) {
+                        state.monitor_of(&workspace)
+                    } else {
+                        state.focused.clone()
+                    };
                     state.focus_monitor(&monitor);
                     state.set_shown(&monitor, &workspace);
                 } else if let Some(window) = window {

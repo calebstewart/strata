@@ -7,7 +7,8 @@
 //!   unplugged it moves the monitor's workspaces to another one and never
 //!   moves them back. So each project remembers its monitor (the `monitor`
 //!   column), by [`Screen::key`]: set when the project is opened on a
-//!   monitor or moved to one, and kept while that monitor is away. When the
+//!   monitor or moved to one, and kept while that monitor is away, for up to
+//!   [`AWAY_LIMIT`] since it was last seen (`monitors_seen`). When the
 //!   monitor returns, its projects are moved back to it, and it shows again
 //!   the project it showed when it went.
 //! - Home owns every numbered workspace, and each monitor starts on one, so
@@ -29,6 +30,12 @@ use crate::hypr::{self, Dispatch};
 
 /// How many projects a monitor's history holds.
 const HISTORY: usize = 16;
+/// How long a project keeps a monitor that is not attached, since it was
+/// last seen: longer than a weekend undocked, short enough that a monitor
+/// gone for good stops holding its projects.
+pub(super) const AWAY_LIMIT: i64 = 7 * 24 * 3600;
+/// How often an attached monitor's `monitors_seen` row is refreshed.
+const SEEN_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// A monitor as strata tracks it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,34 +43,40 @@ pub(super) struct Screen {
     pub id: i64,
     /// The connector, `DP-2`: what dispatchers select it by.
     pub name: String,
-    /// What the project remembers it by: make, model and serial, or the
-    /// connector name when those are empty or another attached monitor has
-    /// the same ones (two identical panels without serials).
+    /// What the project remembers it by (see [`key`]).
     pub key: String,
     pub focused: bool,
     /// The (regular) workspace it shows.
     pub workspace: String,
 }
 
+/// What a monitor is remembered by: make, model and serial, which stay
+/// the same on any port or dock. A monitor without a serial cannot be told
+/// from an identical one, so its connector is added (it then follows its
+/// port), and one with no EDID at all is its connector. Never depends on
+/// which other monitors are attached, so plugging one in does not change
+/// another's key.
+pub(super) fn key(monitor: &hypr::Monitor) -> String {
+    let description = monitor.description();
+    if description.is_empty() {
+        monitor.name.clone()
+    } else if monitor.serial.trim().is_empty() {
+        format!("{description} ({})", monitor.name)
+    } else {
+        description
+    }
+}
+
 /// The screens, in Hyprland's id order (which "the other monitor" follows).
 pub(super) fn screens(monitors: &[hypr::Monitor]) -> Vec<Screen> {
-    let descriptions: Vec<String> = monitors.iter().map(hypr::Monitor::description).collect();
     let mut out: Vec<Screen> = monitors
         .iter()
-        .zip(&descriptions)
-        .map(|(m, d)| {
-            let shared = descriptions.iter().filter(|o| *o == d).count() > 1;
-            Screen {
-                id: m.id,
-                name: m.name.clone(),
-                key: if d.is_empty() || shared {
-                    m.name.clone()
-                } else {
-                    d.clone()
-                },
-                focused: m.focused,
-                workspace: m.active_workspace().to_owned(),
-            }
+        .map(|m| Screen {
+            id: m.id,
+            name: m.name.clone(),
+            key: key(m),
+            focused: m.focused,
+            workspace: m.active_workspace().to_owned(),
         })
         .collect();
     out.sort_by_key(|s| s.id);
@@ -245,11 +258,23 @@ impl ProjectService {
         Ok(())
     }
 
-    /// Focuses `ws` unless it is focused already: with
-    /// `binds:workspace_back_and_forth`, focusing the focused workspace
-    /// would switch away from it.
-    async fn show_workspace(&self, inner: &mut Inner, ws: &str) -> Result<(), RpcError> {
+    /// Shows `ws` on `monitor`, with focus, unless it is focused already:
+    /// with `binds:workspace_back_and_forth`, focusing the focused
+    /// workspace would switch away from it. A workspace that exists is
+    /// shown on the monitor it is on; one that does not is created where
+    /// focus is, so `monitor` is focused first.
+    async fn show_on(&self, inner: &mut Inner, monitor: &str, ws: &str) -> Result<(), RpcError> {
         self.read_screens(inner).await?;
+        if !inner.ws_monitor.contains_key(ws)
+            && focused_screen(inner).is_some_and(|s| s.name != monitor)
+        {
+            self.hypr
+                .dispatch(&Dispatch::FocusMonitor {
+                    monitor: monitor.to_owned(),
+                })
+                .await?;
+            self.read_screens(inner).await?;
+        }
         if inner.active_workspace != ws {
             self.hypr
                 .dispatch(&Dispatch::FocusWorkspace {
@@ -261,13 +286,29 @@ impl ProjectService {
         Ok(())
     }
 
+    /// Focuses monitor `name` again, unless it has focus.
+    async fn refocus(&self, inner: &mut Inner, name: Option<String>) -> Result<(), RpcError> {
+        let Some(name) = name else {
+            return Ok(());
+        };
+        if focused_screen(inner).is_some_and(|s| s.name == name) {
+            return Ok(());
+        }
+        self.hypr
+            .dispatch(&Dispatch::FocusMonitor { monitor: name })
+            .await?;
+        self.read_screens(inner).await
+    }
+
     /// Part of every refresh, after the windows are read: keeps each
     /// monitor's history, merges the Home workspaces of a monitor that went
     /// away, records which monitor projects belong to, and moves projects
-    /// back to a monitor that returned. `before` is the previous refresh's
-    /// screens, None on the first one since Hyprland (re)connected (which
-    /// moves nothing). Returns whether it dispatched anything (the caller
-    /// then reads the screens again).
+    /// back to a monitor that returned. `before` is the screens as the last
+    /// reconciliation saw them, None on the first one since Hyprland
+    /// (re)connected (which moves nothing). A monitor Hyprland reported
+    /// removed in between (`removed_monitors`) that is attached again is
+    /// one that went and came back. Returns whether it dispatched anything
+    /// (the caller then reads the screens again).
     pub(super) async fn reconcile_monitors(
         &self,
         inner: &mut Inner,
@@ -276,22 +317,34 @@ impl ProjectService {
     ) -> Result<bool, RpcError> {
         let now: HashSet<String> = inner.screens.iter().map(|s| s.key.clone()).collect();
         let mut added: Vec<String> = Vec::new();
+        // Went and came back since the last reconciliation.
+        let mut flapped: HashSet<String> = HashSet::new();
+        let mut removed: Vec<String> = Vec::new();
         if let Some(before) = &before {
             for s in before {
-                if !now.contains(&s.key) {
+                let reported = inner.removed_monitors.contains(&s.name);
+                if !now.contains(&s.key) || reported {
                     inner
                         .shown_at_removal
                         .insert(s.key.clone(), s.workspace.clone());
+                    removed.push(s.key.clone());
+                }
+                if now.contains(&s.key) && reported {
+                    flapped.insert(s.key.clone());
                 }
             }
             let had: HashSet<&String> = before.iter().map(|s| &s.key).collect();
             added = inner
                 .screens
                 .iter()
-                .filter(|s| !had.contains(&s.key))
+                .filter(|s| !had.contains(&s.key) || flapped.contains(&s.key))
                 .map(|s| s.key.clone())
                 .collect();
         }
+        self.record_seen(inner, &removed)?;
+        // Away: not attached (or just back after going), so what was moved
+        // off it is not the user's doing.
+        let away = |k: &str| !now.contains(k) || flapped.contains(k);
         self.record_history(inner, projects);
         let key_of = |inner: &Inner, ws: &str| -> Option<String> {
             let name = inner.ws_monitor.get(ws)?;
@@ -315,7 +368,7 @@ impl ProjectService {
             };
             match inner.home_origin.get(ws) {
                 Some(origin) if *origin == current => {}
-                Some(origin) if !now.contains(origin) => {
+                Some(origin) if away(origin) => {
                     evacuated.push((ws.clone(), inner.ws_monitor[ws].clone()));
                 }
                 _ => {
@@ -366,10 +419,15 @@ impl ProjectService {
                 };
                 let keep = match &p.monitor {
                     Some(k) if *k == current => true,
-                    // Its monitor is away (Hyprland moved it), or just came
-                    // back (it is moved there below).
-                    Some(k) => !now.contains(k) || added.contains(k),
-                    None => false,
+                    // Just came back: it is moved there below.
+                    Some(k) if added.contains(k) => true,
+                    // Away, and seen recently: Hyprland moved it, and it
+                    // goes back when the monitor does. A monitor gone for
+                    // longer than AWAY_LIMIT (or never seen) lets go.
+                    Some(k) if away(k) => store::monitor_seen(&conn, k)
+                        .map_err(db_err)?
+                        .is_some_and(|at| store::now() - at < AWAY_LIMIT),
+                    _ => false,
                 };
                 if !keep {
                     store::set_monitor(&conn, p.id, &current).map_err(db_err)?;
@@ -416,7 +474,7 @@ impl ProjectService {
             self.read_screens(inner).await?;
             // The returned monitor shows what it showed when it went.
             if let Some(ws) = shown_then.filter(|ws| returning.iter().any(|p| p.workspace == *ws)) {
-                self.show_workspace(inner, &ws).await?;
+                self.show_on(inner, &target.name, &ws).await?;
             }
             // A monitor whose project went back shows its previous one.
             let ids: Vec<i64> = returning.iter().map(|p| p.id).collect();
@@ -426,16 +484,37 @@ impl ProjectService {
                     .unwrap_or(screen.clone());
                 if let Some(prev) = previous_on(inner, projects, &screen, &ids) {
                     let ws = workspace_for(inner, prev, &screen.name);
-                    self.show_workspace(inner, &ws).await?;
+                    self.show_on(inner, &screen.name, &ws).await?;
                 }
             }
-            if let Some(name) = focused {
-                self.hypr
-                    .dispatch(&Dispatch::FocusMonitor { monitor: name })
-                    .await?;
-            }
+            self.refocus(inner, focused).await?;
         }
         Ok(dispatched)
+    }
+
+    /// Records in `monitors_seen` when monitors were attached: now for
+    /// those just `removed` (they were attached until now), and for those
+    /// attached, at most every [`SEEN_EVERY`].
+    fn record_seen(&self, inner: &mut Inner, removed: &[String]) -> Result<(), RpcError> {
+        let at = store::now();
+        let conn = self.store.conn();
+        for key in removed {
+            store::set_monitor_seen(&conn, key, at).map_err(db_err)?;
+            inner.seen_written.remove(key);
+        }
+        for screen in &inner.screens {
+            let due = inner
+                .seen_written
+                .get(&screen.key)
+                .is_none_or(|t| t.elapsed() >= SEEN_EVERY);
+            if due {
+                store::set_monitor_seen(&conn, &screen.key, at).map_err(db_err)?;
+                inner
+                    .seen_written
+                    .insert(screen.key.clone(), std::time::Instant::now());
+            }
+        }
+        Ok(())
     }
 
     /// Puts each monitor's project at the front of its history.
@@ -581,11 +660,12 @@ impl ProjectService {
             let left = screen_by_name(&inner, &left.name).cloned().unwrap_or(left);
             if let Some(prev) = previous_on(&inner, &projects, &left, &[project.id]) {
                 let ws = workspace_for(&inner, prev, &left.name);
-                self.show_workspace(&mut inner, &ws).await?;
+                self.show_on(&mut inner, &left.name, &ws).await?;
             }
         }
         // ...and it is shown, with focus, where it went.
-        self.show_workspace(&mut inner, &project.workspace).await?;
+        self.show_on(&mut inner, &target.name, &project.workspace)
+            .await?;
         self.refresh(&mut inner).await?;
         self.info(&inner, project.id)
     }
@@ -677,16 +757,16 @@ impl ProjectService {
         Ok(())
     }
 
-    /// Where focus goes after the focused project closes: the focused
-    /// monitor's previous project, else the most recently opened project
-    /// still open on it, else Home there.
-    pub(super) fn after_close(
+    /// What `screen` shows after the project it showed (`closed`) closes:
+    /// its previous project, else the most recently opened project still
+    /// open on it, else Home there.
+    fn after_close(
         &self,
         inner: &Inner,
         projects: &[ProjectRow],
         closed: i64,
+        screen: &Screen,
     ) -> Option<String> {
-        let screen = focused_screen(inner)?;
         if let Some(prev) = previous_on(inner, projects, screen, &[closed]) {
             return Some(workspace_for(inner, prev, &screen.name));
         }
@@ -707,6 +787,33 @@ impl ProjectService {
             .any(|p| p.is_home())
             .then(|| home_target(inner, &screen.name))
     }
+
+    /// After a project closes: every monitor that showed it shows
+    /// something else (see [`Self::after_close`]), and focus stays on the
+    /// monitor that had it.
+    pub(super) async fn replace_closed(
+        &self,
+        inner: &mut Inner,
+        closed: &ProjectRow,
+    ) -> Result<(), RpcError> {
+        let showing: Vec<Screen> = inner
+            .screens
+            .iter()
+            .filter(|s| s.workspace == closed.workspace)
+            .cloned()
+            .collect();
+        if showing.is_empty() {
+            return Ok(());
+        }
+        let focused = focused_screen(inner).map(|s| s.name.clone());
+        let projects = store::list(&self.store.conn()).map_err(db_err)?;
+        for screen in showing {
+            if let Some(ws) = self.after_close(inner, &projects, closed.id, &screen) {
+                self.show_on(inner, &screen.name, &ws).await?;
+            }
+        }
+        self.refocus(inner, focused).await
+    }
 }
 
 #[cfg(test)]
@@ -722,21 +829,28 @@ mod tests {
     }
 
     #[test]
-    fn screens_are_known_by_their_serial_unless_two_share_it() {
+    fn screens_are_known_by_their_serial_or_else_their_connector() {
         let s = screens(&[
             monitor(1, "DP-2", "A1", "strata", false),
             monitor(0, "eDP-1", "", "1", true),
         ]);
         assert_eq!(s[0].name, "eDP-1");
-        assert_eq!(s[0].key, "Dell U2723QE");
+        assert_eq!(s[0].key, "Dell U2723QE (eDP-1)");
         assert_eq!(s[1].key, "Dell U2723QE A1");
-        // Two identical panels with no serial: told apart by connector.
-        let s = screens(&[
+        // Two identical panels with no serial: told apart by connector,
+        // and each keeps its key whether or not the other is attached.
+        let both = screens(&[
             monitor(0, "DP-1", "", "1", true),
             monitor(1, "DP-2", "", "2", false),
         ]);
-        assert_eq!(s[0].key, "DP-1");
-        assert_eq!(s[1].key, "DP-2");
+        assert_eq!(both[0].key, "Dell U2723QE (DP-1)");
+        assert_eq!(both[1].key, "Dell U2723QE (DP-2)");
+        let one = screens(&[monitor(0, "DP-1", "", "1", true)]);
+        assert_eq!(one[0].key, both[0].key);
+        // No EDID at all: the connector.
+        let bare: hypr::Monitor =
+            serde_json::from_value(json!({"id": 0, "name": "HDMI-A-1"})).unwrap();
+        assert_eq!(key(&bare), "HDMI-A-1");
     }
 
     #[test]
