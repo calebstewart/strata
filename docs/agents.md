@@ -74,7 +74,7 @@ With `programs.claude-code` enabled, `strata-sidecar.service` runs hosted agents
 
 - **Login and settings.** The sidecar uses your existing Claude Code login, or an API key if one is in the environment. Each session loads your user, project and local Claude Code settings (`CLAUDE.md`, permission rules, hooks), as it would in a terminal.
 - **Worktrees.** Each agent works in its own worktree, `<repo>-wt/<name>`, on a new branch `<name>`, never in your checkout. Spawning from `~/src/app` makes `~/src/app-wt/fix-login`.
-- **What outlives an agent.** Closing an agent keeps its worktree. Only Delete (or `strata agent discard`) removes the worktree and branch. `strata agent worktrees` lists the worktrees, including orphaned ones whose agent was closed.
+- **What outlives an agent.** Closing an agent keeps its worktree, and you can [reopen it](#reopening-a-closed-session) later. Only Delete (or `strata agent discard`) removes the worktree and branch. `strata agent worktrees` lists the worktrees, including orphaned ones whose agent was closed.
 - **Approval.** Nothing is allowed automatically: anything your Claude Code settings don't already allow waits for you.
 
 ### Starting one
@@ -105,7 +105,7 @@ Each of these opens the new session in the project's agent window. The branch na
 | `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+1`…`9` | Switch tabs |
 | `Ctrl+N` | New agent |
 | `Ctrl+.` | Stop: end the turn and the Claude Code process; the next prompt resumes it |
-| `Ctrl+W` | Close: stop it and remove the tab; the worktree stays |
+| `Ctrl+W` | Close: stop it and remove the tab; the worktree stays, and **+ new** lists it to reopen |
 | `F2` | Rename |
 | `Ctrl+C` | Copy the selected text |
 
@@ -136,6 +136,22 @@ Under the header, a strip shows what the selected session is doing:
 - **Model and mode** controls.
 - **Stop turn.** Shown while the session works or waits on you.
 - **Sub-agents and background tasks.** One line each, collapsed to a count when there are more than four.
+
+### Reopening a closed session
+
+The **+ new** tab lists the project's closed sessions under the form, most recently closed first. Each row shows the title, the branch, when it was closed and what's left of it:
+
+- **N unmerged commits**: commits your checkout's branch doesn't have;
+- **merged**: everything it committed is in your checkout's branch;
+- **uncommitted changes**: work left in its worktree;
+- **worktree missing**: the directory was removed, but the branch is still there;
+- **transcript only**: the directory and the branch are both gone.
+
+**Reopen** puts the session back as a tab, with its title, model and mode, and nothing starts until you reply. Your next prompt continues the same conversation in its worktree, as it would after a stop. If the worktree is missing, Reopen makes it again from the branch. A transcript-only session reopens so you can read the conversation, but it can't continue.
+
+**Discard…** asks first, as Delete does, then removes the worktree and branch. Once discarded, the session is gone from the list.
+
+While the reply box is empty, `↑` `↓` choose a row, `Enter` reopens it and `Delete` discards it. The palette also offers "Reopen <session>", and the CLI has `strata agent closed [--project <p>]` and `strata agent reopen <id>`.
 
 ### Model and permission mode
 
@@ -274,6 +290,8 @@ strata agent answer <id> allow|always|deny [--reason …] | --text …
 strata agent rules [revoke <id>]
 strata agent merge | rebase | dismiss | discard <id>
 strata agent worktrees                # hosted worktrees, including orphaned ones
+strata agent closed [--project <p>]   # closed sessions, and what is left of each
+strata agent reopen <id>              # put a closed session back, in its agent window
 strata agent design <id> <path> | --close
 strata agent spend [--since YYYY-MM-DD]
 strata agent forget <id>

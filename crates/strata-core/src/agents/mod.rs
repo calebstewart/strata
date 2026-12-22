@@ -34,6 +34,8 @@
 //!   starts from.
 //! - `idea`: parked ideas: intake conversations set aside to resume
 //!   later, and parking idle ones.
+//! - `reopen`: closed sessions: listing the hosted agents that were closed
+//!   with their worktree kept, and reopening one where it left off.
 //! - `rpc`: `agent.event` (what hooks call), `agent.list`, `agent.forget`,
 //!   `agent.spawn` and the other hosted-agent methods, and `agent.host.*`.
 //!
@@ -65,6 +67,7 @@ pub mod live;
 pub mod machine;
 pub mod messages;
 pub mod model;
+pub mod reopen;
 pub mod requests;
 pub mod review;
 pub mod rpc;
@@ -821,7 +824,16 @@ impl AgentService {
         if let Err(err) = store::delete(&self.store.conn(), id) {
             tracing::warn!("cannot forget agent {id}: {err}");
         }
-        if let Some(w) = inner.worktrees.get(id) {
+        if let Some(w) = inner.worktrees.get_mut(id) {
+            // Kept for `agent.reopen` (`reopen`).
+            w.closed_at = Some(now_ms());
+            w.closed_with = worktree::Closed {
+                model: agent.model.clone(),
+                permission_mode: agent.permission_mode.clone(),
+            };
+            if let Err(err) = worktree::save(&self.store.conn(), w) {
+                tracing::warn!("cannot save the worktree {}: {err}", w.path);
+            }
             tracing::info!("forgot {id}; its worktree {} stays", w.path);
         }
         self.drop_requests_locked(inner, id);

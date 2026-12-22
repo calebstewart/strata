@@ -42,6 +42,8 @@
 //   Ctrl+Tab       next tab (Ctrl+Shift+Tab the previous one)
 //   Ctrl+1…9       the first to ninth tab (Ctrl+1: the project)
 //   Ctrl+N         the + new tab, which starts a session without intake
+//   Up / Down      on the + new tab, with the box empty: choose a closed
+//                  session (Enter reopens it, Delete discards it)
 //   Ctrl+Enter     on the project tab, Start the proposed session
 //   Ctrl+.         stop the session (its tab stays; the next prompt resumes it)
 //   Ctrl+W         close the session: stop it and remove its tab
@@ -49,6 +51,11 @@
 //   Shift+Tab      the next permission mode: Default → Accept edits → Plan
 //                  (never into Auto, Don't ask or Bypass)
 //   Ctrl+Backspace in an empty box: clear the design's unsent notes
+//
+// The + new tab lists the project's closed sessions under the form
+// (ClosedSessions, #234: agent.closed.list): Reopen puts one back as a tab
+// (agent.reopen), whose next prompt resumes its conversation; Discard…
+// confirms as Delete does.
 //
 // The status strip shows the session's model and permission mode as two
 // controls; a click opens a menu of models (Claude Code's aliases, or
@@ -269,6 +276,10 @@ FloatingWindow {
         commandsFrom = "";
         renaming = "";
         askBrief();
+        // The + new tab's closed sessions, asked afresh each time it shows.
+        closedChosen = -1;
+        if (selectedId === "new")
+            loadClosed();
     }
     Component.onCompleted: {
         // A window opened without a tab to show: a session that needs you,
@@ -510,6 +521,10 @@ FloatingWindow {
     function send() {
         const text = reply.text.trim();
         const tab = selectedId;
+        if (tab === "new" && !text && closedChosen >= 0) {
+            reopenClosed(closedSessions[closedChosen]);
+            return;
+        }
         // An empty box sends only the design's notes (strata-core takes a
         // prompt with notes and no text).
         if ((!text && !notesAlone) || sending)
@@ -627,6 +642,73 @@ FloatingWindow {
             if (err)
                 status = err.message;
         });
+    }
+
+    // ---- Closed sessions, on the + new tab (#234) ----
+
+    // agent.closed.list's answer for this project, and the row Up/Down
+    // chose (-1: none).
+    property var closedSessions: []
+    property int closedTotal: 0
+    property int closedChosen: -1
+    // Which loadClosed() an answer is for.
+    property int closedRequest: 0
+    // Changes when a session opens or closes: the list is asked again.
+    readonly property string sessionIds: sessions.map(a => a.id).join(" ")
+    onSessionIdsChanged: {
+        if (selectedId === "new")
+            loadClosed();
+    }
+
+    function loadClosed() {
+        const r = ++closedRequest;
+        StrataState.call("agent.closed.list", { project: projectId }, (err, result) => {
+            if (r !== closedRequest)
+                return;
+            // A strata-core without it (-32601) has no list to show.
+            if (err) {
+                if (err.code !== -32601)
+                    status = err.message;
+                return;
+            }
+            closedSessions = result.sessions ?? [];
+            closedTotal = result.total ?? closedSessions.length;
+            if (closedChosen >= closedSessions.length)
+                closedChosen = closedSessions.length - 1;
+        });
+    }
+
+    // Up/Down in the empty box: -1 is above the first row (none chosen).
+    function chooseClosed(delta) {
+        const n = closedSessions.length;
+        if (n === 0)
+            return;
+        closedChosen = Math.max(-1, Math.min(n - 1, closedChosen + delta));
+    }
+
+    function reopenClosed(row) {
+        if (!row || sending)
+            return;
+        sending = true;
+        const tab = selectedId;
+        StrataState.call("agent.reopen", { id: row.agent }, (err, result) => {
+            if (!done(tab, err))
+                return;
+            closedChosen = -1;
+            // Selected as soon as it reaches the agents part.
+            AgentWindows.select(projectId, result.agent);
+            if (result.transcriptOnly)
+                status = "Its worktree and branch are gone: only the conversation is back.";
+        });
+    }
+
+    function discardClosed(row) {
+        if (row)
+            deleteConfirm.show({
+                id: row.agent,
+                title: row.title,
+                name: row.branch
+            });
     }
 
     // ---- Session actions: the tab menu and its keys (the CLI has them as
@@ -1421,6 +1503,47 @@ FloatingWindow {
                     }
                 }
             }
+
+            // Closed sessions, scrolling in the room the form leaves.
+            Flickable {
+                id: closedView
+
+                visible: win.selectedId === "new" && win.closedSessions.length > 0
+                width: parent.width
+                height: Math.max(0, reply.y - (parent.y + y) - Theme.spaceL)
+                contentHeight: closedList.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+
+                ClosedSessions {
+                    id: closedList
+
+                    width: closedView.width
+                    sessions: win.closedSessions
+                    total: win.closedTotal
+                    chosen: win.closedChosen
+                    onChoose: index => {
+                        win.closedChosen = index;
+                        reply.forceActiveFocus();
+                    }
+                    onReopen: row => win.reopenClosed(row)
+                    onDiscard: row => win.discardClosed(row)
+                    onChosenChanged: {
+                        // Keep the chosen row in view.
+                        let item = null;
+                        for (let i = 0, n = -1; i < closedList.children.length && !item; i++) {
+                            if (closedList.children[i].objectName === "closedSession" && ++n === chosen)
+                                item = closedList.children[i];
+                        }
+                        if (!item)
+                            return;
+                        if (item.y < closedView.contentY)
+                            closedView.contentY = item.y;
+                        else if (item.y + item.height > closedView.contentY + closedView.height)
+                            closedView.contentY = item.y + item.height - closedView.height;
+                    }
+                }
+            }
         }
 
         // The reply box (Composer), its key hints and the slash-command
@@ -1438,6 +1561,14 @@ FloatingWindow {
             busy: win.busy && !win.handedOff
             asking: !!win.question
             moreKeys: {
+                if (win.selectedId === "new" && win.closedSessions.length > 0)
+                    return win.closedChosen >= 0 ? [{
+                            key: "Del",
+                            label: "discard"
+                        }] : [{
+                            key: "↑↓",
+                            label: "closed sessions"
+                        }];
                 if (!win.intakeShown)
                     return [];
                 const out = [];
@@ -1454,7 +1585,7 @@ FloatingWindow {
             }
             ctrlSubmits: win.intakeShown && !!win.proposal
             onCtrlSubmit: card.submit()
-            sendLabel: win.selectedId === "new" ? "start" : win.question ? "answer" : win.notes.length > 0 ? "send with " + win.notes.length + (win.notes.length === 1 ? " note" : " notes") : "send"
+            sendLabel: win.selectedId === "new" ? (win.closedChosen >= 0 && reply.text.trim() === "" ? "reopen" : "start") : win.question ? "answer" : win.notes.length > 0 ? "send with " + win.notes.length + (win.notes.length === 1 ? " note" : " notes") : "send"
             notes: win.handedOff ? [] : win.notes
             queued: win.queued
             notesPath: win.design ? win.design.path : ""
@@ -1476,6 +1607,12 @@ FloatingWindow {
                 if (win.question)
                     return "Answer " + win.agentTitle + "'s question…";
                 return "Reply to " + win.agentTitle + "…" + (win.busy ? " (queued until it is free)" : "");
+            }
+            picking: win.selectedId === "new" && win.closedSessions.length > 0
+            onPick: delta => win.chooseClosed(delta)
+            onPickDelete: {
+                if (win.closedChosen >= 0)
+                    win.discardClosed(win.closedSessions[win.closedChosen]);
             }
             onSubmit: win.send()
             onStop: win.interrupt()
@@ -1505,7 +1642,12 @@ FloatingWindow {
         DeleteConfirm {
             id: deleteConfirm
 
-            onClosed: (win.reviewing ? review : reply).forceActiveFocus()
+            onClosed: {
+                (win.reviewing ? review : reply).forceActiveFocus();
+                // A closed session discarded from the + new tab leaves it.
+                if (win.selectedId === "new")
+                    win.loadClosed();
+            }
             onFailed: message => win.status = message
         }
 

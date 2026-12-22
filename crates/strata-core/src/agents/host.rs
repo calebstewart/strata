@@ -856,6 +856,8 @@ impl AgentService {
             base: origin.base,
             created_at: now,
             reviewed_at: None,
+            closed_at: None,
+            closed_with: Default::default(),
         };
         {
             let mut inner = self.lock();
@@ -1059,6 +1061,10 @@ impl AgentService {
             Some((block, ids)) => (format!("{}\n\n{block}", text.trim_end()), ids),
             None => (text.clone(), Vec::new()),
         };
+        // A session reopened as transcript only has nowhere to work.
+        if let Some(err) = self.worktree_gone(id) {
+            return Err(err);
+        }
         let conn = self.connection()?;
         // An intake conversation's session starts (or resumes) with its
         // snapshot and read-only tools.
