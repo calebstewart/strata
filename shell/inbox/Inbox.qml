@@ -136,6 +136,10 @@ PanelWindow {
         notice = "";
         focusSeen = false;
         now = Date.now();
+        // The scratch terminal holds the keyboard while it is up
+        // (`stay_focused`): hide it first.
+        if (StrataState.parts.scratch?.shown)
+            StrataState.call("scratch.hide", {});
         open = true;
         reselect();
         fetchStats();
@@ -420,11 +424,29 @@ PanelWindow {
 
     function goToProject(row) {
         const pid = projectId(row);
-        if (typeof pid !== "number") {
-            status = "This agent is in no project.";
+        const open = () => {
+            if (typeof pid !== "number")
+                status = "This agent is in no project.";
+            else
+                StrataState.call("project.open", { project: pid }, err => err ? status = err.message : close());
+        };
+        // A terminal agent in a scratch terminal (its project's, or the
+        // shared one outside every project): show the scratch, which opens
+        // the project too. A request row has no agent of its own: its pid
+        // comes from the agents part.
+        const id = agentId(row);
+        const agent = row.agent ?? (StrataState.parts.agents ?? []).find(a => a.id === id);
+        const agentPid = agent?.pid;
+        if (typeof agentPid !== "number") {
+            open();
             return;
         }
-        StrataState.call("project.open", { project: pid }, err => err ? status = err.message : close());
+        StrataState.call("scratch.reveal", { pid: agentPid }, (err, result) => {
+            if (!err && result?.shown)
+                close();
+            else
+                open();
+        });
     }
 
     function toggleTail(row) {

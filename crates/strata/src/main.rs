@@ -40,6 +40,10 @@ enum Command {
     /// Windows strata knows about.
     #[command(subcommand)]
     Window(WindowCommand),
+    /// The scratch terminal: a floating terminal per project, shown over
+    /// the workspace on a key.
+    #[command(subcommand)]
+    Scratch(ScratchCommand),
     /// Coding agents (Claude Code) and the hook they report through.
     #[command(subcommand)]
     Agent(AgentCommand),
@@ -96,6 +100,15 @@ enum ProjectCommand {
         /// The mode; without one, shows the current default.
         mode: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum ScratchCommand {
+    /// Show the focused project's scratch terminal (outside a project, the
+    /// shared one in $HOME), starting it if needed; or hide the shown one.
+    Toggle,
+    /// Hide the shown scratch terminal, if any.
+    Hide,
 }
 
 #[derive(Subcommand)]
@@ -165,9 +178,20 @@ enum AgentCommand {
     /// List the worktrees strata made for hosted agents, and which belong
     /// to no agent any more.
     Worktrees,
+    /// List closed sessions: hosted agents closed with their worktree kept,
+    /// most recently closed first, with what is left of each.
+    Closed {
+        /// Only this project's (its name, id or path).
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Reopen a closed session, from `strata agent closed`, and show it in
+    /// its agent window. Its next prompt continues the conversation in its
+    /// worktree.
+    Reopen { id: String },
     /// Throw away a hosted agent's work: stop it, remove its worktree and
     /// its branch, and forget it. Also takes a forgotten agent's id, from
-    /// `strata agent worktrees`.
+    /// `strata agent worktrees` or `strata agent closed`.
     Discard { id: String },
     /// Merge a finished hosted agent's branch into the branch the
     /// project's checkout is on, and close its review. Refused, with
@@ -490,6 +514,19 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Window(WindowCommand::Focus { address }) => {
             call(&mut client, "window.focus", json!({ "address": address }))?;
         }
+        Command::Scratch(ScratchCommand::Toggle) => {
+            let reply = call(&mut client, "scratch.toggle", Value::Null)?;
+            print_or(json_out, &reply, || {
+                if reply["shown"] == json!(true) {
+                    "scratch shown".to_owned()
+                } else {
+                    "scratch hidden".to_owned()
+                }
+            });
+        }
+        Command::Scratch(ScratchCommand::Hide) => {
+            call(&mut client, "scratch.hide", Value::Null)?;
+        }
         Command::Notifications(NotificationsCommand::List { limit }) => {
             let reply = call(&mut client, "notifications.list", json!({ "limit": limit }))?;
             print_or(json_out, &reply, || {
@@ -617,6 +654,34 @@ fn run(cli: Cli) -> Result<(), String> {
                 match reply["applied"].as_str() {
                     Some("nextStart") => format!("{id} is in {mode} from its next prompt"),
                     _ => format!("{id} is in {mode}"),
+                }
+            });
+        }
+        Command::Agent(AgentCommand::Closed { project }) => {
+            let params = match project {
+                Some(target) => {
+                    let projects = call(&mut client, "project.list", Value::Null)?;
+                    json!({ "project": project_id(&projects, &target)? })
+                }
+                None => json!({}),
+            };
+            let reply = call(&mut client, "agent.closed.list", params)?;
+            print_or(json_out, &reply, || closed_lines(&reply, now_ms()));
+        }
+        Command::Agent(AgentCommand::Reopen { id }) => {
+            let reply = call(&mut client, "agent.reopen", json!({ "id": id }))?;
+            // A session in no project has no agent window to show it in.
+            if reply["project"].is_i64() {
+                call(&mut client, "agent.window.open", json!({ "agent": id }))?;
+            }
+            print_or(json_out, &reply, || {
+                let tree = clean(reply["worktree"].as_str().unwrap_or("?"));
+                if reply["transcriptOnly"] == true {
+                    format!("reopened {id}: its worktree and branch are gone, so only its conversation is back")
+                } else if reply["restored"] == true {
+                    format!("reopened {id} in {tree}, made again from its branch")
+                } else {
+                    format!("reopened {id} in {tree}")
                 }
             });
         }
@@ -1091,6 +1156,52 @@ fn age(then: i64, now_ms: i64) -> String {
     }
 }
 
+/// `agent.closed.list`'s reply, one session a line:
+/// `  2h  strata  fix-login  Fix the login  [2 unmerged]  (claude-code:…)`.
+fn closed_lines(reply: &Value, now_ms: i64) -> String {
+    let rows = reply["sessions"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if rows.is_empty() {
+        return "no closed sessions".into();
+    }
+    let mut lines: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            let text = |k: &str| clean(r[k].as_str().unwrap_or("-"));
+            let when = r["closedAt"]
+                .as_i64()
+                .map(|t| age(t, now_ms))
+                .unwrap_or_else(|| "?".into());
+            let left = match (r["left"].as_str(), r["unmerged"].as_u64()) {
+                (Some("transcriptOnly"), _) => "transcript only".to_owned(),
+                (Some("branch"), _) => "worktree missing".to_owned(),
+                (_, Some(0)) if r["commits"].as_u64().unwrap_or(0) > 0 => "merged".to_owned(),
+                (_, Some(n)) if n > 0 => format!("{n} unmerged"),
+                _ => "no commits".to_owned(),
+            };
+            let uncommitted = if r["uncommitted"] == true {
+                ", uncommitted"
+            } else {
+                ""
+            };
+            format!(
+                "{when:>4}  {:<16} {:<24} {}  [{left}{uncommitted}]  ({})",
+                text("projectName"),
+                text("branch"),
+                text("title"),
+                text("agent")
+            )
+        })
+        .collect();
+    let total = reply["total"].as_u64().unwrap_or(0) as usize;
+    if total > rows.len() {
+        lines.push(format!("… and {} more", total - rows.len()));
+    }
+    lines.join("\n")
+}
+
 /// One waiting request: `12   3m  strata  feature  Bash: cargo test`.
 fn request_line(r: &Value, now_ms: i64) -> String {
     let text = |k: &str| clean(r[k].as_str().unwrap_or("-"));
@@ -1370,6 +1481,39 @@ mod tests {
                 if prompt == ["fix", "it"] && title.as_deref() == Some("Fix: it")
         ));
         assert!(Cli::try_parse_from(["strata", "agent", "spawn"]).is_err());
+    }
+
+    #[test]
+    fn closed_lines_say_what_is_left() {
+        let row = |left: &str, commits: Value, unmerged: Value, uncommitted: bool| {
+            json!({"agent": "claude-code:s1", "projectName": "strata", "branch": "fix",
+                   "title": "Fix\u{1b}[31m it", "closedAt": 0, "left": left,
+                   "commits": commits, "unmerged": unmerged, "uncommitted": uncommitted})
+        };
+        let reply = json!({"total": 6, "sessions": [
+            row("worktree", json!(2), json!(2), true),
+            row("worktree", json!(2), json!(0), false),
+            row("worktree", json!(0), json!(0), false),
+            row("branch", json!(1), json!(1), false),
+            row("transcriptOnly", Value::Null, Value::Null, false),
+        ]});
+        let text = closed_lines(&reply, 2 * 3600 * 1000);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[0],
+            "  2h  strata           fix                      Fix [31m it  [2 unmerged, uncommitted]  (claude-code:s1)"
+        );
+        assert!(lines[1].contains("[merged]"), "{text}");
+        assert!(lines[2].contains("[no commits]"), "{text}");
+        assert!(lines[3].contains("[worktree missing]"), "{text}");
+        assert!(lines[4].contains("[transcript only]"), "{text}");
+        assert_eq!(lines[5], "… and 1 more");
+        assert_eq!(
+            closed_lines(&json!({"total": 0, "sessions": []}), 0),
+            "no closed sessions"
+        );
+        assert!(Cli::try_parse_from(["strata", "agent", "reopen", "claude-code:s1"]).is_ok());
+        assert!(Cli::try_parse_from(["strata", "agent", "closed", "--project", "x"]).is_ok());
     }
 
     #[test]

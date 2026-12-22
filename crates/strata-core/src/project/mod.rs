@@ -12,12 +12,16 @@
 //!   terminal without a live window is started again; after a reboot that is
 //!   all of them.
 //!
+//! - Each project also has a scratch terminal, shown over its workspace on a
+//!   key and hidden again (see [`scratch`]).
+//!
 //! The service keeps a copy of Hyprland's window list, refreshed from
 //! `j/clients` after any window or workspace event (debounced) and every
 //! `snapshotIntervalSecs`. Diffing the list is simpler and more robust than
 //! interpreting each event.
 
 pub mod rpc;
+pub mod scratch;
 pub mod store;
 pub mod terminal;
 
@@ -89,6 +93,8 @@ struct Inner {
     launches: Vec<PendingLaunch>,
     /// Terminal row id -> when its window closed.
     removals: HashMap<i64, Instant>,
+    /// Scratch terminals started and not yet mapped.
+    scratch_launches: Vec<scratch::ScratchLaunch>,
     /// `windows` has been listed since Hyprland (re)connected: a window not
     /// in it is one that just mapped.
     listed: bool,
@@ -264,8 +270,21 @@ impl ProjectService {
         inner
             .launches
             .retain(|l| l.started.elapsed() < LAUNCH_TIMEOUT);
+        let proc = &self.proc;
+        inner.scratch_launches.retain(|l| l.pending(proc));
         if !inner.connected {
             return;
+        }
+        // Hyprland sends no event when a floating window is dragged or
+        // resized, so while a scratch is shown its box (the hole in the
+        // shell's click-outside layer) is re-read every second.
+        let scratch_shown = inner.windows.values().any(|c| {
+            scratch::is_scratch(&self.config, c) && c.workspace.key() != scratch::SCRATCH_WORKSPACE
+        });
+        if scratch_shown {
+            if let Err(err) = self.refresh(&mut inner).await {
+                tracing::debug!("refresh failed: {err}");
+            }
         }
         let expired: Vec<i64> = inner
             .removals
@@ -409,6 +428,12 @@ impl ProjectService {
         }
         inner.windows = windows;
         inner.listed = true;
+        // Logged, not returned: an error here must not stop the terminal
+        // rows below from being saved.
+        match self.stray_scratches(inner).await {
+            Ok(dispatches) => moves.extend(dispatches),
+            Err(err) => tracing::debug!("cannot check the scratch terminal: {}", err.message),
+        }
 
         // New terminals, then the live state of every live terminal.
         {
@@ -863,18 +888,23 @@ impl ProjectService {
         self.refresh(&mut inner).await?;
 
         let park = project.park_workspace();
-        let visible: Vec<String> = inner
+        let visible: Vec<(String, bool)> = inner
             .windows
             .iter()
             .filter(|(_, c)| c.workspace.key() == project.workspace)
-            .map(|(a, _)| a.clone())
+            .map(|(a, c)| (a.clone(), scratch::is_scratch(&self.config, c)))
             .collect();
-        for address in visible {
+        for (address, is_scratch) in visible {
+            // A scratch shown over the project goes back into hiding with
+            // the other scratches, not with the project's windows: reopening
+            // the project must not bring it back in front.
+            let workspace = if is_scratch {
+                scratch::SCRATCH_WORKSPACE.to_owned()
+            } else {
+                park.clone()
+            };
             self.hypr
-                .dispatch(&Dispatch::MoveWindowSilent {
-                    address,
-                    workspace: park.clone(),
-                })
+                .dispatch(&Dispatch::MoveWindowSilent { address, workspace })
                 .await?;
         }
         store::set_open(&self.store.conn(), project.id, false).map_err(db_err)?;
@@ -965,7 +995,15 @@ impl ProjectService {
     pub async fn windows(&self) -> Result<Vec<WindowInfo>, RpcError> {
         let projects = store::list(&self.store.conn()).map_err(db_err)?;
         let inner = self.inner.lock().await;
-        Ok(window_infos(&inner, &projects))
+        Ok(window_infos(&self.config, &inner, &projects, false))
+    }
+
+    /// Every window, scratch terminals included (each with its own
+    /// project): for matching a process to its project.
+    pub async fn all_windows(&self) -> Result<Vec<WindowInfo>, RpcError> {
+        let projects = store::list(&self.store.conn()).map_err(db_err)?;
+        let inner = self.inner.lock().await;
+        Ok(window_infos(&self.config, &inner, &projects, true))
     }
 
     /// Focuses a window, first opening its project if it is parked.
@@ -978,6 +1016,10 @@ impl ProjectService {
                 .windows
                 .get(&address)
                 .ok_or_else(|| RpcError::not_found(format!("no window {address}")))?;
+            if scratch::is_scratch(&self.config, client) {
+                drop(inner);
+                return self.focus_scratch(&address).await;
+            }
             let projects = store::list(&self.store.conn()).map_err(db_err)?;
             projects
                 .into_iter()
@@ -996,7 +1038,7 @@ impl ProjectService {
         let conn = self.store.conn();
         let projects = store::list(&conn).map_err(db_err)?;
         let rows = store::terminals(&conn).map_err(db_err)?;
-        Ok(project_infos(inner, &projects, &rows))
+        Ok(project_infos(&self.config, inner, &projects, &rows))
     }
 
     /// Publishes only the `hyprland` part, from memory: no database or
@@ -1038,7 +1080,7 @@ impl ProjectService {
             }
         };
         drop(conn);
-        let infos = project_infos(inner, &projects, &rows);
+        let infos = project_infos(&self.config, inner, &projects, &rows);
         let active_project = projects
             .iter()
             .find(|p| p.workspace == inner.active_workspace)
@@ -1046,6 +1088,7 @@ impl ProjectService {
         self.set_hyprland_part(inner, active_project);
         self.hub
             .set("projects", serde_json::to_value(infos).unwrap_or_default());
+        self.hub.set("scratch", self.scratch_part(inner, &projects));
     }
 }
 
@@ -1055,7 +1098,12 @@ fn project_for_workspace<'a>(projects: &'a [ProjectRow], ws: &str) -> Option<&'a
         .find(|p| p.workspace == ws || p.park_workspace() == ws)
 }
 
-fn project_infos(inner: &Inner, projects: &[ProjectRow], rows: &[TerminalRow]) -> Vec<ProjectInfo> {
+fn project_infos(
+    config: &Config,
+    inner: &Inner,
+    projects: &[ProjectRow],
+    rows: &[TerminalRow],
+) -> Vec<ProjectInfo> {
     projects
         .iter()
         .map(|p| {
@@ -1072,7 +1120,7 @@ fn project_infos(inner: &Inner, projects: &[ProjectRow], rows: &[TerminalRow]) -
                     .values()
                     .filter(|c| {
                         let ws = c.workspace.key();
-                        ws == p.workspace || ws == park
+                        (ws == p.workspace || ws == park) && !scratch::is_scratch(config, c)
                     })
                     .count(),
                 terminals: rows
@@ -1087,17 +1135,34 @@ fn project_infos(inner: &Inner, projects: &[ProjectRow], rows: &[TerminalRow]) -
         .collect()
 }
 
-fn window_infos(inner: &Inner, projects: &[ProjectRow]) -> Vec<WindowInfo> {
+/// The windows; the scratch terminals only with `scratch` (the public list
+/// leaves them out: they are reached by their key). A scratch's project is
+/// the one it belongs to, wherever it is shown or hidden.
+fn window_infos(
+    config: &Config,
+    inner: &Inner,
+    projects: &[ProjectRow],
+    scratch: bool,
+) -> Vec<WindowInfo> {
     inner
         .windows
         .iter()
-        .map(|(address, c)| WindowInfo {
-            address: address.clone(),
-            class: c.class.clone(),
-            title: c.title.clone(),
-            workspace: c.workspace.key().to_owned(),
-            pid: c.pid,
-            project: project_for_workspace(projects, c.workspace.key()).map(|p| p.id),
+        .filter_map(|(address, c)| {
+            let project = match scratch::scratch_key(config, c) {
+                Some(_) if !scratch => return None,
+                Some(key) => projects
+                    .iter()
+                    .find(|p| !key.is_empty() && p.workspace == key),
+                None => project_for_workspace(projects, c.workspace.key()),
+            };
+            Some(WindowInfo {
+                address: address.clone(),
+                class: c.class.clone(),
+                title: c.title.clone(),
+                workspace: c.workspace.key().to_owned(),
+                pid: c.pid,
+                project: project.map(|p| p.id),
+            })
         })
         .collect()
 }

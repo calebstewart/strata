@@ -156,6 +156,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # Closed sessions on the + new tab (#234): what is left of each,
+          # titles as plain text, and Reopen and Discard…, offscreen.
+          closed-sessions = import ./nix/tests/closed-sessions.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # Code blocks coloured by syntax, and copied exactly, offscreen.
           syntax = import ./nix/tests/syntax.nix {
             inherit pkgs;

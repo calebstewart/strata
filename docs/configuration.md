@@ -64,6 +64,14 @@ The bind names are in [usage.md](usage.md#keys).
 | `spaces.research.autostart` | `true` | Start it at login |
 | `spaces.research.startOnToggle` | `true` | Start it when the key is pressed |
 
+## Scratch terminal
+
+| Option | Default | |
+|---|---|---|
+| `scratch.enable` / `.key` | `true` / `"grave"` | The [scratch terminal](usage.md#scratch-terminal) |
+| `scratch.class` | `"strata-scratch"` | Its window class, which the window rules match. Must differ from your other terminals' |
+| `scratch.args` | `-o window.opacity=0.78 -o window.padding.x=16 -o window.padding.y=12` | Further terminal arguments: the glass and padding, as Alacritty overrides |
+
 ## Terminals
 
 | Option | Default | |

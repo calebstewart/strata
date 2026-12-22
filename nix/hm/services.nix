@@ -110,6 +110,11 @@ let
           ];
         };
       }
+      # The scratch terminal (hm/scratch.nix): its class, which the window
+      # rules match, and the glass it is started with.
+      // lib.optionalAttrs cfg.scratch.enable {
+        scratch = { inherit (cfg.scratch) class args; };
+      }
       # Design mode's viewer (hm/design.nix), which strata-core starts
       # through `terminal.launcher` while a design is open.
       // lib.optionalAttrs cfg.agents.design.enable {

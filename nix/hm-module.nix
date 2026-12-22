@@ -40,6 +40,7 @@
     ./hm/services.nix
     ./hm/hyprland.nix
     ./hm/spaces.nix
+    ./hm/scratch.nix
     ./hm/lock.nix
     ./hm/notifications.nix
     ./hm/palette.nix

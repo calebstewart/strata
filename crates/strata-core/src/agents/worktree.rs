@@ -46,6 +46,26 @@ pub struct Worktree {
     /// When its review was last closed (merged or dismissed), unix
     /// milliseconds.
     pub reviewed_at: Option<i64>,
+    /// When its agent was closed (forgotten) with the worktree kept, unix
+    /// milliseconds; `None` while the agent is open, and for one orphaned
+    /// before this was kept.
+    pub closed_at: Option<i64>,
+    /// The model and permission mode its agent's session had when it was
+    /// closed, for `agent.reopen`.
+    #[serde(skip)]
+    pub closed_with: Closed,
+}
+
+/// The model and permission mode a closed agent's session ran with, and
+/// whether it can be reopened.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Closed {
+    pub model: Option<String>,
+    pub permission_mode: Option<String>,
+    /// `Some(true)`: the user closed the hosted session. `Some(false)`: it
+    /// went another way (handed off to a terminal, a failed spawn), and is
+    /// never reopened. `None`: orphaned before this was kept.
+    pub reopenable: Option<bool>,
 }
 
 /// Where a new worktree comes from: a repository and the commit its
@@ -61,8 +81,9 @@ pub struct Origin {
 
 pub fn load(conn: &Connection) -> rusqlite::Result<Vec<Worktree>> {
     let mut stmt = conn.prepare(
-        "SELECT agent, repo, path, branch, base, created_at, reviewed_at FROM agent_worktrees
-         ORDER BY created_at",
+        "SELECT agent, repo, path, branch, base, created_at, reviewed_at, closed_at, model,
+                permission_mode, reopenable
+         FROM agent_worktrees ORDER BY created_at",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok(Worktree {
@@ -73,6 +94,12 @@ pub fn load(conn: &Connection) -> rusqlite::Result<Vec<Worktree>> {
             base: r.get(4)?,
             created_at: r.get(5)?,
             reviewed_at: r.get(6)?,
+            closed_at: r.get(7)?,
+            closed_with: Closed {
+                model: r.get(8)?,
+                permission_mode: r.get(9)?,
+                reopenable: r.get(10)?,
+            },
         })
     })?;
     rows.collect()
@@ -81,8 +108,9 @@ pub fn load(conn: &Connection) -> rusqlite::Result<Vec<Worktree>> {
 pub fn save(conn: &Connection, w: &Worktree) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO agent_worktrees
-             (agent, repo, path, branch, base, created_at, reviewed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             (agent, repo, path, branch, base, created_at, reviewed_at, closed_at, model,
+              permission_mode, reopenable)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             w.agent,
             w.repo,
@@ -90,7 +118,11 @@ pub fn save(conn: &Connection, w: &Worktree) -> rusqlite::Result<()> {
             w.branch,
             w.base,
             w.created_at,
-            w.reviewed_at
+            w.reviewed_at,
+            w.closed_at,
+            w.closed_with.model,
+            w.closed_with.permission_mode,
+            w.closed_with.reopenable
         ],
     )?;
     Ok(())
@@ -534,6 +566,12 @@ mod tests {
             base: "abc".into(),
             created_at: 5,
             reviewed_at: Some(6),
+            closed_at: Some(7),
+            closed_with: Closed {
+                model: Some("opus".into()),
+                permission_mode: Some("plan".into()),
+                reopenable: Some(true),
+            },
         };
         save(&conn, &w).unwrap();
         save(&conn, &w).unwrap();
