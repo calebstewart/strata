@@ -30,7 +30,9 @@
 // A session started from project intake (#149: `fromIntake`, its brief
 // records the conversation) shows its first prompt as its brief, marked
 // and folded (BriefBubble.qml). Design notes a prompt carried show as
-// cards under its text, not as the <design-notes> block (PromptNotes.qml).
+// cards under its text, not as the <design-notes> block (PromptNotes.qml);
+// review notes likewise, not as the <review-notes> block
+// (PromptReviewNotes.qml).
 import QtQuick
 import ".."
 
@@ -548,18 +550,21 @@ Item {
                     Rectangle {
                         id: bubble
 
-                        // The design notes it carried, as cards under
-                        // the text (PromptNotes.qml); a prompt of notes
-                        // alone has no text.
+                        // The design and review notes it carried, as cards
+                        // under the text (PromptNotes.qml,
+                        // PromptReviewNotes.qml); a prompt of notes alone
+                        // has no text.
                         readonly property var notes: row.item.designNotes ?? null
-                        readonly property bool hasText: !notes || (row.item.text ?? "") !== ""
+                        readonly property var reviewNotes: row.item.reviewNotes ?? null
+                        readonly property bool anyNotes: notes !== null || reviewNotes !== null
+                        readonly property bool hasText: !anyNotes || (row.item.text ?? "") !== ""
                         readonly property real widest: row.inner * 0.8 - 2 * Theme.spaceM
 
                         // Attachments or strata's line alone: no bubble.
-                        visible: !parent.brief && (notes !== null || (row.item.text ?? "") !== "" || (parent.attached.length === 0 && parent.strata === ""))
+                        visible: !parent.brief && (anyNotes || (row.item.text ?? "") !== "" || (parent.attached.length === 0 && parent.strata === ""))
                         anchors.right: parent.right
                         y: parent.chipsHeight
-                        width: (notes ? widest : Math.min(promptText.implicitWidth, widest)) + 2 * Theme.spaceM
+                        width: (anyNotes ? widest : Math.min(promptText.implicitWidth, widest)) + 2 * Theme.spaceM
                         height: content.implicitHeight + 2 * Theme.spaceS
                         radius: Theme.radiusCard
                         color: Theme.surfaceHigh
@@ -585,6 +590,13 @@ Item {
                                 visible: bubble.notes !== null
                                 width: bubble.widest
                                 sent: bubble.notes
+                                onEscaped: root.requestReleased()
+                            }
+
+                            PromptReviewNotes {
+                                visible: bubble.reviewNotes !== null
+                                width: bubble.widest
+                                sent: bubble.reviewNotes
                                 onEscaped: root.requestReleased()
                             }
                         }

@@ -7894,3 +7894,176 @@ async fn the_agent_host_cannot_start_an_issue() {
     assert!(err.message.contains("agent host"), "{}", err.message);
     assert!(service.worktrees().is_empty());
 }
+
+// ---- Review notes ----
+
+fn review_part(f: &Fixture) -> Value {
+    f.hub.snapshot().parts["reviewNotes"].clone()
+}
+
+fn line_note(text: &str) -> review_notes::NoteInput {
+    serde_json::from_value(json!({
+        "path": "src/lib.rs",
+        "lines": [
+            {"kind": "removed", "old": 19, "text": "let d = 200;"},
+            {"kind": "added", "new": 19, "text": "let d = 450;"},
+        ],
+        "note": text,
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn review_notes_go_to_the_agent_with_the_next_prompt() {
+    let f = Fixture::new();
+    let service = f.service();
+    assert_eq!(review_part(&f), json!({}), "the part exists from the start");
+    let (host, _, _) = attach(&service, vec![]);
+    let (id, _session, _tree, _dir) = agent_with_design(&f, &service).await;
+    host.calls();
+
+    // Notes come, change and go; the part has the unsent ones.
+    let first = service
+        .add_review_note(&id, line_note("Use the theme's duration"))
+        .unwrap();
+    let second = service
+        .add_review_note(&id, line_note("Drop this"))
+        .unwrap();
+    service.remove_review_note(&id, second.id).unwrap();
+    assert_eq!(
+        service.remove_review_note(&id, second.id).unwrap_err().code,
+        codes::NOT_FOUND
+    );
+    let updated = service
+        .update_review_note(&id, first.id, "Use Theme.motionSlow")
+        .unwrap();
+    assert_eq!(updated.pinned.note, "Use Theme.motionSlow");
+    assert_eq!(
+        service
+            .update_review_note(&id, first.id, " ")
+            .unwrap_err()
+            .code,
+        codes::INVALID_PARAMS
+    );
+    let notes = review_part(&f)[&id].clone();
+    assert_eq!(notes.as_array().unwrap().len(), 1);
+    assert_eq!(notes[0]["id"], first.id);
+    assert_eq!(notes[0]["path"], "src/lib.rs");
+    assert_eq!(notes[0]["location"], "line 19 (old 19)");
+    assert_eq!(notes[0]["lines"][1]["text"], "let d = 450;");
+    assert_eq!(notes[0]["note"], "Use Theme.motionSlow");
+
+    // They survive a restart.
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    assert_eq!(review_part(&f)[&id][0]["id"], first.id);
+
+    // With a design's notes too, the review block goes after the design's.
+    service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    service.add_note(&id, element_note("Smaller")).unwrap();
+    service.prompt(&id, "Two things".into()).await.unwrap();
+    let calls = host.calls();
+    let prompt = calls[0].1["prompt"].as_str().unwrap();
+    let design_at = prompt.find("\n\n<design-notes ").unwrap();
+    let review_at = prompt.find("\n\n<review-notes branch=").unwrap();
+    assert!(prompt.starts_with("Two things\n\n"), "{prompt}");
+    assert!(design_at < review_at, "{prompt}");
+    assert!(
+        prompt.ends_with(
+            "1. \"src/lib.rs\"  line 19 (old 19)\n   - \"let d = 200;\"\n   + \"let d = 450;\"\n   note: Use Theme.motionSlow\n</review-notes>"
+        ),
+        "{prompt}"
+    );
+    // The host keeps the user's own text, without the notes.
+    assert_eq!(calls[0].1["text"], "Two things");
+    // Sent: no longer kept.
+    assert_eq!(review_part(&f), json!({}));
+    assert!(f.service().lock().review_notes.is_empty());
+
+    // Notes alone: the block is the prompt.
+    service.add_review_note(&id, line_note("Again")).unwrap();
+    service.prompt(&id, "".into()).await.unwrap();
+    let calls = host.calls();
+    let prompt = calls[0].1["prompt"].as_str().unwrap();
+    assert!(prompt.starts_with("<review-notes branch="), "{prompt}");
+    assert_eq!(
+        state_of(&service, &id).1.as_deref(),
+        Some("Review notes (1)")
+    );
+
+    // A prompt the host refuses leaves them unsent.
+    service.add_review_note(&id, line_note("Later")).unwrap();
+    *host.fail.lock().unwrap() = Some(RpcError::internal("no"));
+    service.prompt(&id, "x".into()).await.unwrap_err();
+    assert_eq!(review_part(&f)[&id][0]["note"], "Later");
+    *host.fail.lock().unwrap() = None;
+
+    // Clearing drops them; clearing none is no error.
+    service.clear_review_notes(&id).unwrap();
+    service.clear_review_notes(&id).unwrap();
+    assert_eq!(review_part(&f), json!({}));
+    assert_eq!(
+        service.clear_review_notes("nobody").unwrap_err().code,
+        codes::NOT_FOUND
+    );
+
+    // At most so many wait.
+    for i in 0..review_notes::MAX_UNSENT {
+        service
+            .add_review_note(&id, line_note(&format!("n{i}")))
+            .unwrap();
+    }
+    assert_eq!(
+        service
+            .add_review_note(&id, line_note("one more"))
+            .unwrap_err()
+            .code,
+        codes::INVALID_PARAMS
+    );
+}
+
+#[tokio::test]
+async fn review_notes_stay_through_a_stop_and_go_with_their_agent() {
+    let f = Fixture::new();
+    let service = f.service();
+    attach(&service, vec![]);
+    let opened = terminals(&service);
+
+    // Stopped: they stay for the next prompt.
+    let (id, _, _, _a) = agent_with_design(&f, &service).await;
+    service.add_review_note(&id, line_note("n")).unwrap();
+    service.stop(&id).await.unwrap();
+    assert_eq!(review_part(&f)[&id].as_array().unwrap().len(), 1);
+
+    // Forgotten: they go.
+    service.forget_agent(&id).await.unwrap();
+    assert_eq!(review_part(&f), json!({}));
+
+    // Discarded: they go.
+    let (id, _, _, _b) = agent_with_design(&f, &service).await;
+    service.add_review_note(&id, line_note("n")).unwrap();
+    service.discard(&id).await.unwrap();
+    assert_eq!(review_part(&f), json!({}));
+
+    // Handed off: they go, unless the hand-off is undone; a terminal
+    // agent takes none.
+    let (id, _, _, _c) = agent_with_design(&f, &service).await;
+    service.add_review_note(&id, line_note("n")).unwrap();
+    *opened.fail.lock().unwrap() = Some(RpcError::internal("no Hyprland"));
+    service.hand_off(&id).await.unwrap_err();
+    assert!(review_part(&f).get(&id).is_some());
+    *opened.fail.lock().unwrap() = None;
+    service.hand_off(&id).await.unwrap();
+    assert_eq!(review_part(&f), json!({}));
+    assert_eq!(
+        service
+            .add_review_note(&id, line_note("n"))
+            .unwrap_err()
+            .code,
+        codes::INVALID_PARAMS
+    );
+    assert!(f.service().lock().review_notes.is_empty());
+}

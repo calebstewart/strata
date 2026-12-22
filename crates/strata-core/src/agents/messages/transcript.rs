@@ -42,6 +42,7 @@ use super::super::archive::split_strata;
 use super::super::attachment::{self, Sent};
 use super::super::claude_code::describe_tool;
 use super::super::design::split_block;
+use super::super::review_notes::split_block as split_review_block;
 use super::super::spend::transcript::parse_timestamp;
 use super::code::{self, Call, Calls};
 use super::highlight::Span;
@@ -159,6 +160,7 @@ fn prompt(text: &str) -> Option<Body> {
             text,
             truncated,
             design_notes: None,
+            review_notes: None,
             strata,
             uuid: None,
             attachments: Vec::new(),
@@ -179,25 +181,31 @@ fn prompt(text: &str) -> Option<Body> {
             text,
             truncated,
             design_notes: None,
+            review_notes: None,
             strata,
             uuid: None,
             attachments: Vec::new(),
         });
     }
     // What strata added (a resumed idea's snapshot, a request to park),
-    // shown as a line, not text; then design notes strata added
-    // (`agents/design.rs`), split off to show as cards; a block that does
-    // not read back stays in the text.
+    // shown as a line, not text; then design and review notes strata
+    // added (`agents/design.rs`, `agents/review_notes.rs`), split off to
+    // show as cards; a block that does not read back stays in the text.
     let (text, strata) = split_strata(text);
     let (text, design_notes) = match split_block(text) {
         Some((rest, notes)) => (rest, Some(notes)),
         None => (text.to_owned(), None),
+    };
+    let (text, review_notes) = match split_review_block(&text) {
+        Some((rest, notes)) => (rest, Some(notes)),
+        None => (text, None),
     };
     let (text, truncated) = cut_text(&text, TEXT_MAX);
     Some(Body::Prompt {
         text,
         truncated,
         design_notes,
+        review_notes,
         strata,
         uuid: None,
         attachments: Vec::new(),
@@ -268,6 +276,7 @@ fn attach_to_prompt(items: &mut Vec<Item>, found: Vec<Sent>, id: String, at: i64
             text: String::new(),
             truncated: false,
             design_notes: None,
+            review_notes: None,
             strata: None,
             uuid: None,
             attachments: found,
@@ -670,6 +679,7 @@ fn queued_command(entry: &Value, calls: &Calls) -> Option<Body> {
                     text: String::new(),
                     truncated: false,
                     design_notes: None,
+                    review_notes: None,
                     strata: None,
                     uuid: None,
                     attachments: Vec::new(),

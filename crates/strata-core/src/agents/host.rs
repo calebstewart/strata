@@ -1143,8 +1143,10 @@ impl AgentService {
     /// Sends a hosted agent a prompt: a follow-up, or the first one after
     /// its session was stopped (which resumes it). The unsent notes of its
     /// open design go with it, as a `<design-notes>` block after the text
-    /// ([`super::design`]), and are marked sent once the host has it; with
-    /// notes, the text may be empty.
+    /// ([`super::design`]), and its unsent review notes as a
+    /// `<review-notes>` block after that ([`super::review_notes`]); both
+    /// are marked sent once the host has it. With notes, the text may be
+    /// empty.
     pub async fn prompt(&self, id: &str, text: String) -> Result<(), RpcError> {
         self.prompt_with(id, text, &[]).await
     }
@@ -1161,13 +1163,42 @@ impl AgentService {
         let attached = self.resolve_attachments(attachments)?;
         let staged = &attached.staged;
         let notes = self.design_notes_block(id);
-        if (notes.is_none() && staged.is_empty()) || !text.trim().is_empty() {
+        let reviewed = self.review_notes_block(id);
+        if (notes.is_none() && reviewed.is_none() && staged.is_empty()) || !text.trim().is_empty() {
             check_prompt(&text)?;
         }
-        let (mut prompt, sent) = match notes {
-            Some((block, ids)) if text.trim().is_empty() => (block, ids),
-            Some((block, ids)) => (format!("{}\n\n{block}", text.trim_end()), ids),
-            None => (text.clone(), Vec::new()),
+        // The user's text, then each block, a blank line between.
+        let mut prompt = text.trim_end().to_owned();
+        let mut add = |block: &str| {
+            if !prompt.is_empty() {
+                prompt.push_str("\n\n");
+            }
+            prompt.push_str(block);
+        };
+        let sent = match notes {
+            Some((block, ids)) => {
+                add(&block);
+                ids
+            }
+            None => Vec::new(),
+        };
+        let reviewed_sent = match reviewed {
+            Some((block, ids)) => {
+                add(&block);
+                ids
+            }
+            None => Vec::new(),
+        };
+        if sent.is_empty() && reviewed_sent.is_empty() {
+            prompt = text.clone();
+        }
+        // What stands for notes sent without text, in the queue and the
+        // agent's detail line.
+        let notes_line = match (sent.len(), reviewed_sent.len()) {
+            (0, 0) => None,
+            (d, 0) => Some(format!("Design notes ({d})")),
+            (0, r) => Some(format!("Review notes ({r})")),
+            (d, r) => Some(format!("Notes ({})", d + r)),
         };
         // A session reopened as transcript only has nowhere to work.
         if let Some(err) = self.worktree_gone(id) {
@@ -1223,16 +1254,14 @@ impl AgentService {
                 kind: ClaimKind::Prompt,
             };
             let detail = one_line(&text, DETAIL_MAX)
-                .or_else(|| (!sent.is_empty()).then(|| format!("Design notes ({})", sent.len())))
+                .or_else(|| notes_line.clone())
                 .or_else(|| attachments_line(staged));
             // Queued before the host has it: Claude Code can report it
             // taken before the call returns.
-            let shown = if text.trim().is_empty() && sent.is_empty() {
-                String::new()
-            } else if text.trim().is_empty() {
-                format!("Design notes ({})", sent.len())
-            } else {
-                text.clone()
+            let shown = match &notes_line {
+                Some(line) if text.trim().is_empty() => line.clone(),
+                _ if text.trim().is_empty() => String::new(),
+                _ => text.clone(),
             };
             let live = inner.live.entry(id.to_owned()).or_default();
             live.queue(&uuid, &shown, &text, mid_turn, now_ms());
@@ -1285,6 +1314,9 @@ impl AgentService {
                 drop(inner);
                 if !sent.is_empty() {
                     self.mark_notes_sent(id, &sent, now_ms());
+                }
+                if !reviewed_sent.is_empty() {
+                    self.mark_review_notes_sent(id, &reviewed_sent);
                 }
                 if intake.is_some() {
                     self.note_intake_prompt(id, &text, now_ms());
@@ -1617,8 +1649,10 @@ impl AgentService {
                 None => false,
             };
             if !undone {
-                // Handed off all the same: its design goes with the hosting.
+                // Handed off all the same: its design and review notes go
+                // with the hosting.
                 self.close_design_locked(&mut inner, id);
+                self.drop_review_notes_locked(&mut inner, id);
                 self.publish(&mut inner);
             }
             let outcome = if undone {
@@ -1632,10 +1666,12 @@ impl AgentService {
             ));
         }
         // Notes go to the agent with a prompt, which a terminal agent
-        // never gets from strata: its design closes.
+        // never gets from strata: its design closes, and its review notes
+        // go.
         {
             let mut inner = self.lock();
-            if self.close_design_locked(&mut inner, id) {
+            let design = self.close_design_locked(&mut inner, id);
+            if self.drop_review_notes_locked(&mut inner, id) || design {
                 self.publish(&mut inner);
             }
         }

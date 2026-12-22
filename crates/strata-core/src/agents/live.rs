@@ -495,7 +495,7 @@ impl Live {
 
     /// A prompt sent with `uuid`: queued until the session reports it done.
     /// `text` is what to show of it, `whole` what to give back if it is
-    /// never sent (the user's text; empty for design notes alone, which
+    /// never sent (the user's text; empty for notes alone, which
     /// are not given back), `mid_turn` whether a turn ran when it was sent.
     pub fn queue(&mut self, uuid: &str, text: &str, whole: &str, mid_turn: bool, now: i64) {
         let (text, truncated) = cut_text(text, MAX_QUEUED_TEXT);
@@ -565,7 +565,7 @@ impl Live {
                     let shown = if r.prompt.trim().is_empty() && !r.attachments.is_empty() {
                         ""
                     } else if r.prompt.trim().is_empty() {
-                        "Design notes"
+                        "Notes"
                     } else {
                         &r.prompt
                     };
@@ -1158,7 +1158,7 @@ mod tests {
             ],
             7,
         );
-        assert_eq!(live.queued[1].text, "Design notes");
+        assert_eq!(live.queued[1].text, "Notes");
         live.end_session(8);
         let taken = live.take_unsent();
         assert_eq!(taken.len(), 1);

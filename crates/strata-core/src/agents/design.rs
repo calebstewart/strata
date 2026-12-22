@@ -363,20 +363,20 @@ pub(super) fn quote(s: &str) -> String {
     out
 }
 
-/// Every `<`, backslashes, `/design-notes` (in any case) in `text` with
-/// one backslash more (`add`) or one fewer: how a note's closing tag is
-/// defused and put back. Each sequence keeps its `<` and only gains or
-/// loses a backslash after it, so adding one and then taking it away gives
-/// back any text, even one that already had `<\/design-notes` in it.
-fn shift_escapes(text: &str, add: bool) -> String {
-    const TAG: &str = "/design-notes";
+/// Every `<`, backslashes, `/<tag>` (in any case; `tag` is lower case) in
+/// `text` with one backslash more (`add`) or one fewer: how a note's
+/// closing tag is defused and put back. Each sequence keeps its `<` and
+/// only gains or loses a backslash after it, so adding one and then taking
+/// it away gives back any text, even one that already had
+/// `<\/design-notes` in it.
+fn shift_escapes(text: &str, tag: &str, add: bool) -> String {
     let lower = text.to_ascii_lowercase();
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     let mut from = 0;
-    while let Some(i) = lower[from..].find(TAG) {
+    while let Some(i) = lower[from..].find(tag) {
         let slash = from + i;
-        from = slash + TAG.len();
+        from = slash + tag.len();
         let lead = lower[..slash].trim_end_matches('\\');
         if !lead.ends_with('<') || (!add && lead.len() == slash) {
             continue;
@@ -401,7 +401,12 @@ fn shift_escapes(text: &str, add: bool) -> String {
 /// `<\/design-notes`, and a backslash added to one already written so, so
 /// it reads back as it was: [`unnote`]).
 fn note_text(note: &str) -> String {
-    shift_escapes(note, true)
+    tagged_note_text(note, "/design-notes")
+}
+
+/// [`note_text`] for a block closed by `</name>` (`tag` is `/name`).
+pub(super) fn tagged_note_text(note: &str, tag: &str) -> String {
+    shift_escapes(note, tag, true)
         .lines()
         .collect::<Vec<_>>()
         .join("\n         ")
@@ -511,7 +516,7 @@ pub struct SentNote {
 
 /// The value of a double-quoted string at the start of `s`, as [`quote`]
 /// writes one, and what follows it.
-fn unquote(s: &str) -> Option<(String, &str)> {
+pub(super) fn unquote(s: &str) -> Option<(String, &str)> {
     let mut chars = s.strip_prefix('"')?.char_indices();
     let body = &s[1..];
     let mut out = String::new();
@@ -542,7 +547,7 @@ fn unquote(s: &str) -> Option<(String, &str)> {
 }
 
 /// [`unquote`] for a string that is all of `s`.
-fn unquote_all(s: &str) -> Option<String> {
+pub(super) fn unquote_all(s: &str) -> Option<String> {
     unquote(s).and_then(|(value, rest)| rest.is_empty().then_some(value))
 }
 
@@ -550,12 +555,17 @@ fn unquote_all(s: &str) -> Option<String> {
 /// continuation `lines`, with the backslash it added to each closing tag
 /// taken away.
 fn unnote(first: &str, rest: &[&str]) -> String {
+    tagged_unnote(first, rest, "/design-notes")
+}
+
+/// [`unnote`] for a block closed by `</name>` (`tag` is `/name`).
+pub(super) fn tagged_unnote(first: &str, rest: &[&str], tag: &str) -> String {
     let mut text = first.to_owned();
     for line in rest {
         text.push('\n');
         text.push_str(line);
     }
-    shift_escapes(&text, false)
+    shift_escapes(&text, tag, false)
 }
 
 /// A whole block, as [`block`] writes it, from its opening tag to its
@@ -667,32 +677,48 @@ fn page_path(path: &str) -> String {
 /// which outlives the agent. Not worth it for a block nobody types by
 /// accident.
 pub fn split_block(text: &str) -> Option<(String, SentNotes)> {
-    const OPEN: &str = "<design-notes file=";
-    const CLOSE: &str = "\n</design-notes>";
+    split_tagged(
+        text,
+        "<design-notes file=",
+        "\n</design-notes>",
+        parse_block,
+    )
+}
+
+/// The first block in `text` that starts with `open` at the start of a
+/// line, ends with `close` (a line break and the closing tag) on a line of
+/// its own, and that `parse` reads whole; and the text around it, joined
+/// with a blank line. What [`split_block`] does for any block.
+pub(super) fn split_tagged<T>(
+    text: &str,
+    open: &str,
+    close: &str,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Option<(String, T)> {
     let mut from = 0;
     // The first closing tag at or after the last opening one tried: still
     // the first after the next while it lies past it, so a prompt of many
     // opening lines is not searched to its end for each.
-    let mut close: Option<usize> = None;
-    while let Some(i) = text[from..].find(OPEN) {
+    let mut found: Option<usize> = None;
+    while let Some(i) = text[from..].find(open) {
         let start = from + i;
-        from = start + OPEN.len();
+        from = start + open.len();
         if start > 0 && !text[..start].ends_with('\n') {
             continue;
         }
-        let c = match close {
+        let c = match found {
             Some(c) if c >= start => c,
-            _ => match text[start..].find(CLOSE) {
+            _ => match text[start..].find(close) {
                 Some(j) => start + j,
                 None => break,
             },
         };
-        close = Some(c);
-        let end = c + CLOSE.len();
+        found = Some(c);
+        let end = c + close.len();
         if end < text.len() && !text[end..].starts_with('\n') {
             continue;
         }
-        let Some(notes) = parse_block(&text[start..end]) else {
+        let Some(parsed) = parse(&text[start..end]) else {
             continue;
         };
         let before = text[..start].trim_end();
@@ -702,7 +728,7 @@ pub fn split_block(text: &str) -> Option<(String, SentNotes)> {
             (true, false) => after.to_owned(),
             (false, false) => format!("{before}\n\n{after}"),
         };
-        return Some((rest, notes));
+        return Some((rest, parsed));
     }
     None
 }
