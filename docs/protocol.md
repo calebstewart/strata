@@ -85,19 +85,27 @@ Params: exactly one of
 - `{"path": "/abs/dir"}`: a directory inside the project. The project is the nearest ancestor containing `.git` (or the directory itself outside a repository). Created on first use. Relative paths are refused: the daemon does not share the caller's working directory.
 - `{"project": <key>}`: an existing project, where a key is its id (number or numeric string), path, workspace name or display name.
 
-Shows the project's hidden windows, switches to its workspace, and starts every saved terminal that has no window (after a reboot, all of them). A project with no terminals and no windows gets one terminal at its root, unless `"terminal": false` is given (with either form): the agent window opens its project so, to be the only window on an empty workspace.
+Shows the project's hidden windows, switches to its workspace, and starts every saved terminal that has no window (after a reboot, all of them). With more than one monitor: a project shown or open on another monitor is shown there and focus goes to it, without moving it; a closed one opens on the focused monitor, which becomes [its monitor](#monitors). A project with no terminals and no windows gets one terminal at its root, unless `"terminal": false` is given (with either form): the agent window opens its project so, to be the only window on an empty workspace.
 
 Returns `{"project": Project, "shown": int, "launched": int}`: windows brought back and terminals started.
 
 ### `project.close`
 
-Params: `{"project"?: <key>}`, defaulting to the project on the focused workspace. Hides every window on the project's workspace (nothing is closed or killed) and, if that workspace was focused, switches to the most recently opened project still open, or to Home when none is. Returns the `Project`.
+Params: `{"project"?: <key>}`, defaulting to the project on the focused workspace. Hides every window on the project's workspace (nothing is closed or killed) and, if that workspace was focused, switches to the project the focused monitor showed before it, else the most recently opened project still open on that monitor, else Home there. Returns the `Project`.
 
 Errors with -32001 when no key is given and the focused workspace is not a project's, and with -32602 for Home, which cannot be closed.
 
 ### `project.list`
 
 No params. Returns `[Project]`, most recently opened first.
+
+### `project.previous`
+
+No params. Switches the focused monitor back to the project it showed before (Home included), skipping projects closed or moved to another monitor since. Each monitor has its own history, kept in memory. Returns what `project.open` returns, or `null` when the monitor has shown no other project. `strata project previous` calls it (`Mod+Tab`).
+
+### `project.moveToMonitor`
+
+Params: `{"project"?: <key>, "monitor"?: string}`. Moves a project (default: the focused one) to a monitor by name (`"DP-2"`; default: the monitor after the one the project is on, in Hyprland's id order, wrapping), shows it there with focus, and makes that [its monitor](#monitors). If it was shown where it was, that monitor shows its previous project. A closed project (or an open one with no windows) is opened on the target. With one monitor and no `monitor`, nothing moves. Returns the `Project`. -32602 for Home, which every monitor has its own of; -32001 for an unknown project or monitor. `strata project move` calls it (`Mod+O`), and the palette's Shift+Enter on a project calls it with the focused monitor.
 
 ### `project.defaultMode`
 
@@ -116,6 +124,14 @@ No params. Returns every mapped Hyprland window:
 ### `window.focus`
 
 Params: `{"address": "0x..."}`. Focuses the window. If it belongs to a closed project, the project is opened first. A scratch terminal is shown (its project opened first, any other shown scratch hidden) rather than focused in hiding, so an agent in one can be jumped to. Returns `null`.
+
+### `window.moveToMonitor`
+
+Params: `{"address"?: "0x...", "monitor"?: string}`. Moves a window (default: the focused one) to the workspace shown on a monitor (default: the one after the window's own), silently: focus stays where it was. Returns `{"moved": bool}`, false with one monitor. `strata window move-monitor` calls it (`Mod+Shift+O`).
+
+### `window.toPrevious`
+
+Params: `{"address"?: "0x..."}`. Moves a window (default: the focused one) to the project the focused monitor showed before (as `project.previous`), switches there and focuses it. Returns `{"moved": bool}`, false when there is no previous project. `strata window to-previous` calls it (`Mod+Shift+Tab`).
 
 ### `scratch.toggle`
 
@@ -455,6 +471,7 @@ Every value from the page (and the file's path) is in double quotes, with `"`, `
   "workspace": "strata",
   "open": true,
   "active": true,
+  "monitor": "eDP-1",
   "windows": 3,
   "terminals": 2,
   "lastOpenedAt": 1797000000,
@@ -470,6 +487,7 @@ Every value from the page (and the file's path) is in double quotes, with `"`, `
 | `workspace` | Hyprland workspace name (select it as `name:<workspace>`). A slug of the name, unique among projects, and never all digits. Home's is `1`. |
 | `open` | Its windows are on its workspace (true) or hidden (false). For Home: it has at least one window. |
 | `active` | Its workspace is the focused one (for Home, any numbered workspace). |
+| `monitor` | The monitor (connector name) showing it, or `null`. Home can be on several at once; then the focused one comes first. Absent from an older daemon. |
 | `windows` | Live windows on its workspace or hidden for it (for Home, on every numbered workspace). |
 | `terminals` | Saved terminals: live, or waiting to be restored. |
 | `lastOpenedAt` | Unix seconds, or `null` if never opened. |
@@ -501,10 +519,18 @@ After `state.subscribe`, the daemon sends:
 **`hyprland`**: the compositor connection and focus.
 
 ```json
-{"connected": true, "activeWorkspace": "strata", "activeWindow": {"address": "0x...", "class": "Alacritty", "title": "nvim"}, "activeProject": 1}
+{"connected": true, "activeWorkspace": "strata", "activeWindow": {"address": "0x...", "class": "Alacritty", "title": "nvim"}, "activeProject": 1,
+ "monitors": [{"name": "eDP-1", "description": "BOE NE135A1M-NY1 (eDP-1)", "focused": true, "workspace": "strata", "project": 1},
+              {"name": "DP-2", "description": "Dell Inc. DELL U2723QE 8XK2", "focused": false, "workspace": "stewos", "project": 4}]}
 ```
 
 `activeWorkspace` is the workspace's name as Hyprland reports it (`"2"`, `"strata"`, `"special:comms"`). `activeWindow` and `activeProject` are `null` when nothing is focused or the workspace is not a project's. While `connected` is false the other fields are stale.
+
+`monitors` is every monitor, in Hyprland's id order: its connector `name`, the `description` a project [remembers it by](#monitors), whether it is `focused`, the (regular) `workspace` it shows, and the id of the `project` that workspace is (Home for a numbered one), or `null`. Each status line lights the project its own monitor shows. Absent from an older daemon.
+
+#### Monitors
+
+With more than one monitor, each shows its own project (#240). A project remembers the monitor it belongs to (`projects.monitor`), by make, model and serial, so it survives a different port or dock (a monitor without a serial, or with a placeholder of zeros, adds its connector, `"Dell U2723QE (DP-2)"`, and one with no EDID is its connector). It is set when the project is opened on a monitor (a closed one opens on the focused monitor) or moved to one, and kept while that monitor is unplugged, for up to 7 days since it was last attached (`monitors_seen`); after that, or for a monitor never seen, the project belongs to the monitor it is on: Hyprland moves the workspaces of an unplugged monitor to another, and when the monitor returns strata-core moves its open projects back and shows on it the project it showed when it went. The monitor it took one back from shows its previous project, and focus stays where it was. The windows on an unplugged monitor's numbered (Home) workspaces join Home on the monitor they were moved to, so it does not end up with two, and stay there when it returns.
 
 **`projects`**: `[Project]`, as `project.list` returns it. A project's `windows` does not count its scratch terminal.
 

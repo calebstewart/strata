@@ -1,6 +1,7 @@
 //! Queries on the `projects` and `project_terminals` tables
 //! (`store/migrations/0001_projects.sql`, `0005_project_colours.sql`,
-//! `0023_project_default_mode.sql`).
+//! `0023_project_default_mode.sql`, `0026_project_monitor.sql`), and
+//! `monitors_seen` (`0026_project_monitor.sql`).
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
@@ -19,6 +20,9 @@ pub struct ProjectRow {
     /// picked for them (#175); never `bypassPermissions`. `None`: Claude
     /// Code's settings decide.
     pub default_permission_mode: Option<String>,
+    /// The monitor it belongs to (#240), by its key (see
+    /// `project::monitors`); kept while that monitor is unplugged.
+    pub monitor: Option<String>,
 }
 
 /// The Home project's workspace, as stored. Home owns every numbered
@@ -65,7 +69,7 @@ pub struct TerminalRow {
 }
 
 const PROJECT_COLUMNS: &str =
-    "id, path, name, workspace, is_open, last_opened_at, color, default_permission_mode";
+    "id, path, name, workspace, is_open, last_opened_at, color, default_permission_mode, monitor";
 const TERMINAL_COLUMNS: &str = "id, project_id, window_address, cwd, command, position";
 
 fn project(row: &Row) -> rusqlite::Result<ProjectRow> {
@@ -78,6 +82,7 @@ fn project(row: &Row) -> rusqlite::Result<ProjectRow> {
         last_opened_at: row.get(5)?,
         color: row.get::<_, Option<u32>>(6)?,
         default_permission_mode: row.get(7)?,
+        monitor: row.get(8)?,
     })
 }
 
@@ -272,6 +277,35 @@ pub fn set_open(conn: &Connection, id: i64, open: bool) -> rusqlite::Result<()> 
     Ok(())
 }
 
+/// Sets the monitor a project belongs to.
+pub fn set_monitor(conn: &Connection, id: i64, monitor: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE projects SET monitor = ?2 WHERE id = ?1",
+        params![id, monitor],
+    )?;
+    Ok(())
+}
+
+/// When the monitor known as `key` was last attached, if ever.
+pub fn monitor_seen(conn: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT last_seen FROM monitors_seen WHERE key = ?1",
+        [key],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+/// Records that the monitor known as `key` was attached at `at`.
+pub fn set_monitor_seen(conn: &Connection, key: &str, at: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO monitors_seen (key, last_seen) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET last_seen = excluded.last_seen",
+        params![key, at],
+    )?;
+    Ok(())
+}
+
 /// Sets (or, with `None`, clears) the permission mode new hosted sessions
 /// in the project start in. The caller checks the mode.
 pub fn set_default_mode(conn: &Connection, id: i64, mode: Option<&str>) -> rusqlite::Result<bool> {
@@ -451,14 +485,16 @@ mod tests {
         assert_eq!(find(&conn, "strata-2").unwrap(), Some(b));
     }
 
-    /// Adds the column a later migration gives `projects` (0023), which the
-    /// queries read, to a database migrated only part of the way.
+    /// Adds the columns later migrations give `projects` (0023, 0026),
+    /// which the queries read, to a database migrated only part of the way.
     fn later_project_columns(conn: &Connection) {
-        let m = crate::store::MIGRATIONS
-            .iter()
-            .find(|m| m.version == 23)
-            .unwrap();
-        conn.execute_batch(m.sql).unwrap();
+        for version in [23, 26] {
+            let m = crate::store::MIGRATIONS
+                .iter()
+                .find(|m| m.version == version)
+                .unwrap();
+            conn.execute_batch(m.sql).unwrap();
+        }
     }
 
     fn colour_of(conn: &Connection, path: &str) -> Option<u32> {

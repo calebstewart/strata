@@ -207,6 +207,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn comms_slides_over_the_focused_monitor_only() {
+        let mock = MockHyprland::start().await;
+        let hypr = Hypr::new(Locator::Dir(mock.path()), DispatchSyntax::Lua);
+        mock.add_monitor("DP-2", "2", "strata");
+        mock.add_client("0xs", "signal", 20, "special:comms", 0);
+
+        // Shown from DP-2: over DP-2, not over the other monitor.
+        mock.focus_monitor("DP-2");
+        show(&hypr, "signal").await.unwrap();
+        assert_eq!(mock.state.lock().unwrap().special, "special:comms");
+        assert_eq!(mock.shown("DP-2"), "strata");
+        mock.focus_monitor("mock-1");
+        assert_eq!(mock.state.lock().unwrap().special, "");
+
+        // Comms up on DP-2 does not count as shown where focus is now: it
+        // is toggled onto this monitor.
+        show(&hypr, "signal").await.unwrap();
+        assert_eq!(mock.state.lock().unwrap().special, "special:comms");
+        assert_eq!(mock.shown("mock-1"), "1");
+    }
+
+    #[tokio::test]
     async fn a_window_moved_out_of_comms_is_focused_where_it_is() {
         let mock = MockHyprland::start().await;
         let hypr = Hypr::new(Locator::Dir(mock.path()), DispatchSyntax::Lua);

@@ -9,11 +9,23 @@ import Quickshell
 import QtQuick
 
 Singleton {
-    // Open projects (and the focused one), in colour order: an open project
-    // keeps its colour index until it is closed, so its slot stays put. A
-    // focused project that is not open has no colour (`color` is null): it
-    // goes last, in a neutral colour, so it never repeats an open one's.
-    readonly property var projects: (StrataState.projects ?? []).filter(p => p.open || p.active).sort((a, b) => colourIndex(a) - colourIndex(b))
+    // Open projects (and those shown on a monitor), in colour order: an open
+    // project keeps its colour index until it is closed, so its slot stays
+    // put. A shown project that is not open has no colour (`color` is
+    // null): it goes last, in a neutral colour, so it never repeats an open
+    // one's.
+    readonly property var projects: (StrataState.projects ?? []).filter(p => p.open || p.active || p.monitor).sort((a, b) => colourIndex(a) - colourIndex(b))
+
+    // Each monitor and the project it shows (#240): every status line
+    // lights its own monitor's project.
+    readonly property var monitors: StrataState.hyprland?.monitors ?? []
+
+    // Whether `p` is the project shown on the screen named `screenName`.
+    // Without the monitor list (an older daemon), the focused project.
+    function shownOn(p, screenName) {
+        const m = monitors.find(m => m.name === screenName);
+        return m ? m.project === p.id : !!p.active;
+    }
 
     readonly property int unreadCount: StrataState.parts.notifications?.unread ?? 0
     readonly property bool unread: unreadCount > 0
