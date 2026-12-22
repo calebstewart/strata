@@ -136,6 +136,7 @@ async fn run(config: Config) -> Result<(), String> {
     tokio::spawn(hypr::events::run(hypr.locator().clone(), hypr_tx));
 
     let notifications = notifications::Notifications::new(store.clone(), hub.clone())?;
+    let battery = config.battery;
     // Hyprland's events pass the screencast watch on their way to the
     // project service: no toasts while the screen is shared.
     let (signals_tx, signals_rx) = mpsc::channel(256);
@@ -234,6 +235,17 @@ async fn run(config: Config) -> Result<(), String> {
         hub.clone(),
         notifications.clone(),
     ));
+    // Low and critical battery warnings, from UPower.
+    {
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(attention::battery::follow_upower(tx));
+        tokio::spawn(attention::battery::run(
+            battery,
+            notifications.clone(),
+            rx,
+            Arc::new(|action| Box::pin(logind::sleep(action))),
+        ));
+    }
 
     let awake = awake::Awake::new(hub.clone(), Box::<logind::IdleInhibitor>::default());
 

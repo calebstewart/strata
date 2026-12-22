@@ -94,6 +94,9 @@ The bind names are in [usage.md](usage.md#keys).
 | `idle.screenOffAfter` | `300` | Seconds before the screens turn off, or `null` |
 | `idle.suspendAfter` | `600` | Seconds before suspending, or `null` |
 | `idle.suspendCommand` | `"systemctl suspend"` | Also used by the palette's Suspend |
+| `battery.low` | `20` | Battery percentage for one low-battery notification, on battery only, once per discharge. `0`: off |
+| `battery.critical` | `10` | Battery percentage for a critical notification that stays until dismissed (or the battery charges). `0`: off |
+| `battery.criticalAction` | `"none"` | `"suspend"` or `"hibernate"` a minute after the critical notification, if still on battery. Never while charging |
 
 ## Agents
 

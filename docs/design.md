@@ -95,6 +95,7 @@ The shell reads and drives PipeWire, NetworkManager, BlueZ and UPower directly t
 - **While the centre is open, toasts are not shown.** New notifications appear in it live. Nothing is lost, because a critical or agent toast still up when the centre closes shows again.
 - **Focus mode is per project.** Normal toasts go to the history. Critical alerts and the focused project's agents still interrupt, and agents in other projects only light the status line.
 - **Nothing toasts while the screen is shared.** While a Hyprland screencast runs, every notification goes to the history unread, critical and agent ones too, and a toast already up is hidden. Nothing is replayed when sharing stops: the status line and the centre already hold it. Overlapping shares count as one until the last stops. It is a rule of its own beside the lock and focus mode, so they combine.
+- **Battery warnings are system notifications through the router.** One at the low threshold and a sticky critical one, each at most once per discharge and never while charging, so they obey the lock, sharing and focus mode like the rest. The optional suspend or hibernate waits a minute after the critical warning and re-checks that the machine is still on battery. The status line keeps its own battery colours, read by the shell from UPower.
 
 ## Lock and idle
 
