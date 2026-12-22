@@ -162,6 +162,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "usage_limits",
         sql: include_str!("migrations/0028_usage_limits.sql"),
     },
+    Migration {
+        version: 29,
+        name: "tracked_designs",
+        sql: include_str!("migrations/0029_tracked_designs.sql"),
+    },
 ];
 
 /// A shared handle to the database. The daemon's queries are few and tiny,
@@ -205,7 +210,7 @@ impl Store {
     }
 }
 
-fn migrate(conn: &mut Connection, migrations: &[Migration]) -> rusqlite::Result<()> {
+pub(crate) fn migrate(conn: &mut Connection, migrations: &[Migration]) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
              version    INTEGER PRIMARY KEY,

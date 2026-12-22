@@ -12,7 +12,11 @@ Design mode is part of [hosted agents](hosted-agents.md). (The [Design](../../do
 4. **Send them.** Unsent notes wait above the reply box. `Enter` sends them with your reply, or on their own when the box is empty.
 5. **The agent revises the same file** and opens it again. The view reloads as a new revision, and notes you haven't sent yet stay.
 
-You can also open a design yourself with "Open design…" in a tab's menu, from the palette, or with `strata agent design <id> <path>`.
+## Every design, kept
+
+strata keeps every design a session has opened, not only the one on screen. When the agent moves on to a new file, the old design is hidden, not deleted. "Open design…" in the palette lists them all, most recently opened first, by the page's title, session and project. Search and press Enter to bring one back beside its session. A tab's menu lists that session's designs, and `strata agent design --list` prints them. Closing a session keeps its designs for when you reopen it. They go when the session is discarded, or when you forget one with Shift+Del in the list.
+
+Each design belongs to the session that made it. An agent works only on its own designs. Ask it about another session's design and it points you there instead of editing someone else's file.
 
 ## A document, not only a picture
 
@@ -24,7 +28,7 @@ A design runs in its own viewer process, never inside the shell. The page can't 
 
 ## In the documentation
 
-- [Design mode](../../docs/agents.md#design-mode): opening, notes, revisions.
+- [Design mode](../../docs/agents.md#design-mode): opening, finding a design again, notes, revisions.
 - [Design: Design mode](../../docs/design.md#design-mode): the viewer, its isolation and the theme.
 - [Protocol: Design mode](../../docs/protocol.md#design-mode): the methods and the notes block an agent receives.
 - [Configuration: Agents](../../docs/configuration.md#agents): `agents.design.enable`.

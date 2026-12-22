@@ -5,9 +5,9 @@
 //
 // `other` adds a last entry, "Other…", that turns into a field for a value
 // typed in full (a full model id); Enter there picks it.
-// With no `items`, the menu is that field alone, open for typing: the tab
-// menu's "Open design…" asks for a path this way, starting from
-// `otherText`, under a `heading`.
+// With no `items`, the menu is that field alone, open for typing, starting
+// from `otherText`, under a `heading`: the tab menu's "Open design…" asks
+// for a path this way when the session has no designs yet.
 //
 // Like SessionMenu, it covers the window: a click outside it or Esc closes
 // it. ↑ ↓ (or j k) move, Enter picks. It takes the keyboard while open and
