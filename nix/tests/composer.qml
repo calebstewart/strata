@@ -32,6 +32,8 @@ Rectangle {
     SignalSpy { id: cycles; target: c; signalName: "cycle" }
     SignalSpy { id: removes; target: c; signalName: "removeNote" }
     SignalSpy { id: clears; target: c; signalName: "clearNotes" }
+    SignalSpy { id: unattaches; target: c; signalName: "removeAttachment" }
+    SignalSpy { id: pastes; target: c; signalName: "pasteWanted" }
     SignalSpy { id: picks; target: c; signalName: "pick" }
     SignalSpy { id: pickDeletes; target: c; signalName: "pickDelete" }
 
@@ -270,6 +272,80 @@ Rectangle {
 
             c.notes = [];
             tryVerify(() => !bar.visible);
+            compare(c.implicitHeight, plain);
+        }
+
+        function test_attachments_show_as_chips_above_the_box() {
+            c.text = "";
+            c.forceActiveFocus();
+            const plain = c.implicitHeight;
+            c.attachments = [
+                {id: "a1", name: "Pasted image.png", kind: "image", bytes: 1900000, preview: ""},
+                {id: "a2", name: "build.log", kind: "text", bytes: 20480},
+                {id: "a3", name: "spec.pdf", kind: "file", bytes: 2200000}
+            ];
+            const chips = find(c, x => x.attachments !== undefined && x.editable === true);
+            // Laid out a frame later, pushing the box down.
+            tryVerify(() => chips.visible && chips.height > 0 && c.implicitHeight > plain + chips.height);
+            const shown = texts(chips, []);
+            verify(shown.includes("Pasted image.png"), shown);
+            verify(shown.includes("1.8 MiB"), shown);
+            verify(shown.includes("20 KiB · contents"), shown);
+            verify(shown.includes("2.1 MiB · path"), shown);
+
+            // × removes that one.
+            const xs = [];
+            (function collect(item) {
+                for (const child of item.children) {
+                    if (child instanceof Text && child.visible && child.text === "×")
+                        xs.push(child);
+                    collect(child);
+                }
+            })(chips);
+            compare(xs.length, 3);
+            mouseClick(xs[1]);
+            compare(unattaches.count, 1);
+            compare(unattaches.signalArguments[0][0], "a2");
+
+            // While a send is on its way, nothing comes off.
+            c.readOnly = true;
+            tryVerify(() => {
+                const shown = [];
+                (function collect(item) {
+                    for (const child of item.children) {
+                        if (child instanceof Text && child.visible && child.text === "×")
+                            shown.push(child);
+                        collect(child);
+                    }
+                })(chips);
+                return shown.length === 0;
+            });
+            c.readOnly = false;
+
+            // A late text paste goes where the caret was at Ctrl+V.
+            c.text = "ab";
+            const edit = layers()[2];
+            edit.cursorPosition = 1;
+            const at = c.caret();
+            compare(at, 1);
+            edit.cursorPosition = 2;
+            c.pasteText(at);
+            compare(edit.cursorPosition, 1);
+            c.text = "";
+
+            // Ctrl+V asks the window; nothing is pasted meanwhile.
+            pastes.clear();
+            keyClick(Qt.Key_V, Qt.ControlModifier);
+            compare(pastes.count, 1);
+            compare(c.text, "");
+            // Not while nothing can be typed.
+            c.readOnly = true;
+            keyClick(Qt.Key_V, Qt.ControlModifier);
+            compare(pastes.count, 1);
+            c.readOnly = false;
+
+            c.attachments = [];
+            tryVerify(() => !chips.visible);
             compare(c.implicitHeight, plain);
         }
 

@@ -48,6 +48,7 @@ use serde_json::{json, Value};
 use strata_ipc::{codes, RpcError};
 
 use super::adapter::util::one_line;
+use super::attachment::{Sent, Staged};
 use super::brief;
 use super::claude_code::DETAIL_MAX;
 use super::commands::Command;
@@ -127,6 +128,8 @@ pub(super) struct HostSlot {
     generation: u64,
     /// When the last host went away (or the daemon started without one).
     detached_since: Option<i64>,
+    /// What the attached host says it can do (`ATTACHMENTS_FEATURE`).
+    features: Vec<String>,
 }
 
 impl HostSlot {
@@ -135,6 +138,7 @@ impl HostSlot {
             conn: None,
             generation: 0,
             detached_since: Some(now),
+            features: Vec::new(),
         }
     }
 }
@@ -297,7 +301,76 @@ fn check_prompt(prompt: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
+/// A prompt's detail line when it is only attachments: "Attachments (2)".
+/// What the host says it can do when it attaches: send attachments
+/// (`content` on `agent.host.prompt` and `.spawn`).
+pub const ATTACHMENTS_FEATURE: &str = "attachments";
+
+/// A prompt's attachments, resolved: what they are, and their content
+/// blocks for the host.
+#[derive(Default)]
+struct Attached {
+    staged: Vec<Staged>,
+    blocks: Value,
+}
+
+impl Attached {
+    /// Adds them to the host's `params`: `content`, the blocks it sends
+    /// after `prompt` (the text, which stays where it was), and
+    /// `attachments`, what the host keeps of them for its queue.
+    fn add_to(&self, params: &mut Value) {
+        if self.staged.is_empty() {
+            return;
+        }
+        let sent: Vec<Sent> = self.staged.iter().map(Sent::from).collect();
+        params["content"] = self.blocks.clone();
+        params["attachments"] = json!(sent);
+    }
+}
+
+fn attachments_line(staged: &[Staged]) -> Option<String> {
+    match staged.len() {
+        0 => None,
+        1 => Some(format!("Attached {}", staged[0].name)),
+        n => Some(format!("Attachments ({n})")),
+    }
+}
+
 impl AgentService {
+    /// The staged attachments `ids` names, checked ([`super::attachment`]).
+    /// The staged attachments `ids` names, checked, and their content
+    /// blocks for the host ([`super::attachment`]). Done before anything
+    /// changes, so a prompt they fail leaves nothing behind. Refused while
+    /// the attached host is one that cannot send them (it would send the
+    /// text alone): it is restarted on the new build once no agent is busy.
+    fn resolve_attachments(&self, ids: &[String]) -> Result<Attached, RpcError> {
+        if ids.is_empty() {
+            return Ok(Attached::default());
+        }
+        {
+            let host = self.host();
+            if host.conn.is_some() && !host.features.iter().any(|f| f == ATTACHMENTS_FEATURE) {
+                return Err(RpcError::invalid_params(
+                    "the agent host is an older build that cannot send attachments; \
+                     it is restarted once no agent is busy: send them again then",
+                ));
+            }
+        }
+        let stage = self.attachments()?;
+        let staged = stage.resolve(ids)?;
+        let blocks = stage.blocks(&staged);
+        Ok(Attached { staged, blocks })
+    }
+
+    /// The features the attached host `generation` says it has
+    /// (`agent.host.attach`'s `features`).
+    pub fn set_host_features(&self, generation: u64, features: Vec<String>) {
+        let mut host = self.host();
+        if host.generation == generation {
+            host.features = features;
+        }
+    }
+
     fn host(&self) -> MutexGuard<'_, HostSlot> {
         self.host.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -415,6 +488,8 @@ impl AgentService {
             }
             host.generation += 1;
             host.conn = Some(conn);
+            // Until it says otherwise (`set_host_features`).
+            host.features.clear();
             host.detached_since = None;
             host.generation
         };
@@ -737,7 +812,7 @@ impl AgentService {
         prompt: Option<String>,
         name: Option<String>,
     ) -> Result<Spawned, RpcError> {
-        self.spawn_with(cwd, prompt, name, None, Start::default())
+        self.spawn_with(cwd, prompt, name, None, Start::default(), &[])
             .await
     }
 
@@ -750,6 +825,8 @@ impl AgentService {
     /// session starts with ([`super::model`]); without a mode of its own, it
     /// starts in its project's default mode, if the project has one
     /// (`project.defaultMode`). The prompt is kept as its brief ([`brief`]).
+    /// `attachments` are staged attachments' ids ([`super::attachment`]),
+    /// sent with the first prompt; with them, its text may be empty.
     pub async fn spawn_with(
         &self,
         cwd: String,
@@ -757,13 +834,16 @@ impl AgentService {
         name: Option<String>,
         title: Option<String>,
         start: Start,
+        attachments: &[String],
     ) -> Result<Spawned, RpcError> {
-        self.spawn_from(cwd, prompt, name, title, start, None).await
+        self.spawn_from(cwd, prompt, name, title, start, None, attachments)
+            .await
     }
 
     /// [`spawn_with`](Self::spawn_with), for a session started from the
     /// intake conversation `intake` (its agent id), which its brief
     /// records.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn spawn_from(
         &self,
         cwd: String,
@@ -772,14 +852,24 @@ impl AgentService {
         title: Option<String>,
         mut start: Start,
         intake: Option<String>,
+        attachments: &[String],
     ) -> Result<Spawned, RpcError> {
         if !cwd.starts_with('/') || !std::path::Path::new(&cwd).is_dir() {
             return Err(RpcError::invalid_params(format!(
                 "{cwd} is not an absolute directory"
             )));
         }
+        let attached = self.resolve_attachments(attachments)?;
+        let staged = &attached.staged;
+        // Attachments alone are a prompt, with no text.
+        let prompt = match prompt {
+            None if !staged.is_empty() => Some(String::new()),
+            p => p,
+        };
         if let Some(prompt) = &prompt {
-            check_prompt(prompt)?;
+            if staged.is_empty() || !prompt.trim().is_empty() {
+                check_prompt(prompt)?;
+            }
         }
         if let Some(name) = &name {
             worktree::check_name(name)?;
@@ -879,7 +969,10 @@ impl AgentService {
             agent.permission_mode = start.mode.clone();
             agent.start_mode = start.mode.clone();
             agent.title = title.clone();
-            let detail = prompt.as_deref().and_then(|p| one_line(p, DETAIL_MAX));
+            let detail = prompt
+                .as_deref()
+                .and_then(|p| one_line(p, DETAIL_MAX))
+                .or_else(|| attachments_line(staged));
             if prompt.is_some() {
                 agent.apply(&Activity::Working { tool: None }, detail, false, now);
                 inner.live.entry(id.clone()).or_default().begin_turn(now);
@@ -904,6 +997,7 @@ impl AgentService {
 
         let mut params =
             json!({"session": session, "cwd": tree.path, "prompt": prompt, "resume": false});
+        attached.add_to(&mut params);
         start.add_to(&mut params);
         let started = Self::call_host(&conn, "agent.host.spawn", params).await;
         // The session may have ended already (Claude Code exited, or the
@@ -1052,8 +1146,22 @@ impl AgentService {
     /// ([`super::design`]), and are marked sent once the host has it; with
     /// notes, the text may be empty.
     pub async fn prompt(&self, id: &str, text: String) -> Result<(), RpcError> {
+        self.prompt_with(id, text, &[]).await
+    }
+
+    /// [`prompt`](Self::prompt) with staged attachments
+    /// ([`super::attachment`]): each goes after the text (and notes); with
+    /// them, the text may be empty.
+    pub async fn prompt_with(
+        &self,
+        id: &str,
+        text: String,
+        attachments: &[String],
+    ) -> Result<(), RpcError> {
+        let attached = self.resolve_attachments(attachments)?;
+        let staged = &attached.staged;
         let notes = self.design_notes_block(id);
-        if notes.is_none() || !text.trim().is_empty() {
+        if (notes.is_none() && staged.is_empty()) || !text.trim().is_empty() {
             check_prompt(&text)?;
         }
         let (mut prompt, sent) = match notes {
@@ -1115,21 +1223,20 @@ impl AgentService {
                 kind: ClaimKind::Prompt,
             };
             let detail = one_line(&text, DETAIL_MAX)
-                .or_else(|| Some(format!("Design notes ({})", sent.len())));
+                .or_else(|| (!sent.is_empty()).then(|| format!("Design notes ({})", sent.len())))
+                .or_else(|| attachments_line(staged));
             // Queued before the host has it: Claude Code can report it
             // taken before the call returns.
-            let shown = if text.trim().is_empty() {
+            let shown = if text.trim().is_empty() && sent.is_empty() {
+                String::new()
+            } else if text.trim().is_empty() {
                 format!("Design notes ({})", sent.len())
             } else {
                 text.clone()
             };
-            inner.live.entry(id.to_owned()).or_default().queue(
-                &uuid,
-                &shown,
-                &text,
-                mid_turn,
-                now_ms(),
-            );
+            let live = inner.live.entry(id.to_owned()).or_default();
+            live.queue(&uuid, &shown, &text, mid_turn, now_ms());
+            live.attach(&uuid, staged.iter().map(Sent::from).collect());
             self.apply_locked(
                 &mut inner,
                 id,
@@ -1146,18 +1253,16 @@ impl AgentService {
         // own, without the notes or snapshot added to it.
         let mut resume = json!({"session": session, "cwd": cwd, "prompt": prompt,
             "resume": true, "uuid": uuid, "text": text});
+        attached.add_to(&mut resume);
+        let mut follow_up =
+            json!({"session": session, "prompt": prompt, "uuid": uuid, "text": text});
+        attached.add_to(&mut follow_up);
         start.add_to(&mut resume);
         if let Some(launch) = &intake {
             launch.add_to(&mut resume);
         }
         let result = if loaded {
-            match Self::call_host(
-                &conn,
-                "agent.host.prompt",
-                json!({"session": session, "prompt": prompt, "uuid": uuid, "text": text}),
-            )
-            .await
-            {
+            match Self::call_host(&conn, "agent.host.prompt", follow_up).await {
                 // The session closed meanwhile: start it again.
                 Err(err) if err.code == codes::NOT_FOUND => {
                     Self::call_host(&conn, "agent.host.spawn", resume).await
@@ -1199,9 +1304,11 @@ impl AgentService {
     }
 
     /// Takes back the prompts the agent's session ended without taking
-    /// (`agent.prompt.unsent`): `{"prompts": [{"uuid", "text", "truncated"}]}`,
-    /// oldest first, each the whole text the user wrote (`truncated` when
-    /// only its start was kept). They are no longer kept: whoever asks
+    /// (`agent.prompt.unsent`): `{"prompts": [{"uuid", "text", "truncated",
+    /// "attachments", "lost"}]}`, oldest first, each the whole text the
+    /// user wrote (`truncated` when only its start was kept), the
+    /// attachments still staged (as `agent.attachment.add` returns them),
+    /// and the names of those that are not. They are no longer kept: whoever asks
     /// puts them back in a reply box.
     pub fn take_unsent(&self, id: &str) -> Result<Value, RpcError> {
         let mut inner = self.lock();
@@ -1214,9 +1321,28 @@ impl AgentService {
         if !unsent.is_empty() {
             self.publish(&mut inner);
         }
+        drop(inner);
+        // Its attachments go back to the reply box while still staged; the
+        // others are named, as lost.
+        let stage = self.attachments.get();
         let prompts: Vec<Value> = unsent
             .iter()
-            .map(|q| json!({"uuid": q.uuid, "text": q.whole, "truncated": q.whole_truncated}))
+            .map(|q| {
+                let (kept, lost): (Vec<_>, Vec<_>) = q
+                    .attachments
+                    .iter()
+                    .map(|a| {
+                        (
+                            a,
+                            a.id.as_deref().zip(stage).and_then(|(id, st)| st.get(id)),
+                        )
+                    })
+                    .partition(|(_, staged)| staged.is_some());
+                let kept: Vec<Staged> = kept.into_iter().filter_map(|(_, s)| s).collect();
+                let lost: Vec<&str> = lost.into_iter().map(|(a, _)| a.name.as_str()).collect();
+                json!({"uuid": q.uuid, "text": q.whole, "truncated": q.whole_truncated,
+                    "attachments": kept, "lost": lost})
+            })
             .collect();
         Ok(json!({ "prompts": prompts }))
     }

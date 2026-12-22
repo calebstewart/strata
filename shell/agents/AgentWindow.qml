@@ -80,6 +80,14 @@
 // prompt: docs/protocol.md, "Design mode"); × removes one, Ctrl+Backspace in
 // an empty box clears them. The tab menu's "Open design…" opens a file from
 // the worktree as its design.
+//
+// Attachments (#235): Ctrl+V with an image on the clipboard (and no text)
+// attaches it; files dropped on the window are attached too. Each shows as
+// a chip above the reply box (× removes it) and goes with the next prompt
+// or start, as strata-core staged it (agent.attachment.*: an image as
+// itself, a small text file as its contents, any other file as its path).
+// Each tab keeps its own. An answer to a question takes text only: the
+// chips wait for the next prompt.
 import Quickshell
 import QtQuick
 import ".."
@@ -197,6 +205,8 @@ FloatingWindow {
     readonly property var notes: design ? design.notes ?? [] : []
     // Enter sends the notes from an empty box: a prompt, not an answer.
     readonly property bool notesAlone: notes.length > 0 && !question && selectedId !== "new"
+    // Attachments go without text (not with an answer, which is text).
+    readonly property bool attachedAlone: attached.length > 0 && !question
     // Every tab, in order.
     readonly property var tabIds: ["intake"].concat(sessions.map(a => a.id), ["new"])
     // The session tabs, by agent id: the tabs (and their turning dots) stay
@@ -242,6 +252,10 @@ FloatingWindow {
     // the wrong agent.
     property var drafts: ({})
     property string draftFor: ""
+    // Attachments for the next prompt (as agent.attachment.add returns
+    // them): the shown tab's, and the other tabs' by tab.
+    property var attached: []
+    property var attachedDrafts: ({})
     property string status: ""
     property bool sending: false
     // The selected tab's slash commands (agent.commands), and the session
@@ -266,9 +280,12 @@ FloatingWindow {
     readonly property bool modal: menu.open || deleteConfirm.open || renaming !== "" || modelMenu.open || modeMenu.open || bypassConfirm.open || designMenu.open
 
     onSelectedIdChanged: {
-        if (draftFor !== "")
+        if (draftFor !== "") {
             drafts[draftFor] = reply.text;
+            attachedDrafts[draftFor] = attached;
+        }
         reply.text = drafts[selectedId] ?? "";
+        attached = attachedDrafts[selectedId] ?? [];
         draftFor = selectedId;
         status = "";
         Qt.callLater(restoreUnsent);
@@ -503,7 +520,9 @@ FloatingWindow {
     // A send from tab `tab` finished. The user may have switched tabs while
     // it was in flight: clear the draft of the tab that sent, not the one
     // shown now, so nothing is lost or sent twice.
-    function done(tab, err) {
+    // `sentIds`: the attachments the send took (an answer takes none). Only
+    // those leave the box: one that arrived while it was on its way stays.
+    function done(tab, err, sentIds) {
         sending = false;
         // Held back while the send was on its way (restoreUnsent).
         Qt.callLater(restoreUnsent);
@@ -512,22 +531,102 @@ FloatingWindow {
             return false;
         }
         drafts[tab] = "";
+        if (sentIds && sentIds.length > 0)
+            setAttached(tab, attachedOf(tab).filter(a => !sentIds.includes(a.id)));
         if (selectedId === tab)
             reply.text = "";
         status = "";
         return true;
     }
 
+    function attachedOf(tab) {
+        return tab === selectedId ? attached : attachedDrafts[tab] ?? [];
+    }
+
+    function setAttached(tab, list) {
+        if (tab === selectedId)
+            attached = list;
+        else
+            attachedDrafts[tab] = list;
+    }
+
+    // Adds a staged attachment to tab `tab`'s chips (once).
+    function addAttached(tab, a) {
+        const list = attachedOf(tab);
+        if (!a || list.some(x => x.id === a.id))
+            return;
+        setAttached(tab, list.concat([a]));
+    }
+
+    // × on a chip: gone from the box, and unstaged. Not while a send is on
+    // its way: the host may not have read it yet.
+    function removeAttached(id) {
+        if (sending)
+            return;
+        attached = attached.filter(a => a.id !== id);
+        StrataState.call("agent.attachment.remove", { id: id }, () => {});
+    }
+
+    // Ctrl+V: the clipboard's image as an attachment; anything else (or
+    // no strata-core) is pasted as text, as it always was. The answer takes
+    // a moment (strata-core asks the clipboard, for at most 2 s): text goes
+    // where the caret was when Ctrl+V was pressed, and nowhere once the tab
+    // has changed.
+    function pasteAttachment() {
+        const tab = selectedId;
+        const at = reply.caret();
+        const pasteText = () => {
+            if (selectedId === tab)
+                reply.pasteText(at);
+        };
+        StrataState.call("agent.attachment.paste", {}, (err, result) => {
+            if (err) {
+                if (selectedId === tab)
+                    status = err.message;
+                pasteText();
+            } else if (result && result.attachment) {
+                addAttached(tab, result.attachment);
+                if (selectedId === tab)
+                    status = "";
+            } else {
+                pasteText();
+            }
+        });
+    }
+
+    // Files dropped on the window: each attached as strata-core makes of
+    // it, or the reason it was refused.
+    function attachFiles(urls) {
+        const tab = selectedId;
+        for (const url of urls) {
+            const s = String(url);
+            if (!s.startsWith("file://")) {
+                status = "Only files can be attached.";
+                continue;
+            }
+            const path = decodeURIComponent(s.slice("file://".length));
+            StrataState.call("agent.attachment.add", { path: path }, (err, result) => {
+                if (err)
+                    status = err.message;
+                else
+                    addAttached(tab, result.attachment);
+            });
+        }
+    }
+
     function send() {
         const text = reply.text.trim();
         const tab = selectedId;
-        if (tab === "new" && !text && closedChosen >= 0) {
+        const ids = attached.map(a => a.id);
+        // An empty box with nothing attached reopens the closed session
+        // chosen beside it; with attachments, it starts a new one.
+        if (tab === "new" && !text && ids.length === 0 && closedChosen >= 0) {
             reopenClosed(closedSessions[closedChosen]);
             return;
         }
-        // An empty box sends only the design's notes (strata-core takes a
-        // prompt with notes and no text).
-        if ((!text && !notesAlone) || sending)
+        // An empty box sends only the design's notes, or the attachments
+        // (strata-core takes a prompt with either and no text).
+        if ((!text && !notesAlone && !attachedAlone) || sending)
             return;
         if (tab === "new") {
             if (!project)
@@ -537,6 +636,8 @@ FloatingWindow {
                 cwd: project.path,
                 prompt: text
             };
+            if (ids.length > 0)
+                params.attachments = ids;
             if (newModel !== "")
                 params.model = newModel;
             if (newMode !== "") {
@@ -545,7 +646,7 @@ FloatingWindow {
                 params.confirm = newMode === "bypassPermissions";
             }
             StrataState.call("agent.spawn", params, (err, result) => {
-                if (!done(tab, err))
+                if (!done(tab, err, ids))
                     return;
                 AgentWindows.select(projectId, result.agent);
                 // Bypass was confirmed for that agent, not the next one.
@@ -555,6 +656,8 @@ FloatingWindow {
         } else if (!agent || handedOff) {
             return;
         } else if (question) {
+            if (!text)
+                return;
             sending = true;
             StrataState.call("agent.request.answer", { id: question.id, text: text }, (err, result) => {
                 if (done(tab, err) && result && !result.answered)
@@ -562,7 +665,13 @@ FloatingWindow {
             });
         } else {
             sending = true;
-            StrataState.call("agent.prompt", { id: agent.id, prompt: text }, err => done(tab, err));
+            const params = {
+                id: agent.id,
+                prompt: text
+            };
+            if (ids.length > 0)
+                params.attachments = ids;
+            StrataState.call("agent.prompt", params, err => done(tab, err, ids));
         }
     }
 
@@ -604,8 +713,17 @@ FloatingWindow {
             restoring = "";
             const prompts = err || !result ? [] : result.prompts ?? [];
             const texts = prompts.map(p => p.text ?? "").filter(t => t.trim() !== "");
-            if (texts.length === 0)
+            // Their attachments come back as chips while still staged.
+            const back = prompts.flatMap(p => p.attachments ?? []);
+            const lost = prompts.flatMap(p => p.lost ?? []);
+            for (const a of back)
+                addAttached(tab, a);
+            const lostNote = lost.length === 0 ? "" : " " + lost.join(", ") + (lost.length === 1 ? " is" : " are") + " no longer attached.";
+            if (texts.length === 0) {
+                if ((back.length > 0 || lost.length > 0) && selectedId === tab)
+                    status = "The session ended before taking your reply: its attachments are back." + lostNote;
                 return;
+            }
             // Switched tabs meanwhile: the replies wait in that tab's draft.
             const shown = selectedId === tab;
             const typed = shown ? reply.text : drafts[tab] ?? "";
@@ -615,7 +733,7 @@ FloatingWindow {
                 return;
             reply.text = text;
             const cut = prompts.some(p => p.truncated === true);
-            status = (texts.length === 1 ? "The session ended before taking your reply: it is back in the box." : "The session ended before taking " + texts.length + " replies: they are back in the box.") + (cut ? " Only the start of one was kept." : "");
+            status = (texts.length === 1 ? "The session ended before taking your reply: it is back in the box." : "The session ended before taking " + texts.length + " replies: they are back in the box.") + (cut ? " Only the start of one was kept." : "") + lostNote;
         });
     }
 
@@ -1630,8 +1748,9 @@ FloatingWindow {
             sendLabel: win.selectedId === "new" ? (win.closedChosen >= 0 && reply.text.trim() === "" ? "reopen" : "start") : win.question ? "answer" : win.notes.length > 0 ? "send with " + win.notes.length + (win.notes.length === 1 ? " note" : " notes") : "send"
             notes: win.handedOff ? [] : win.notes
             queued: win.queued
+            attachments: win.handedOff ? [] : win.attached
             notesPath: win.design ? win.design.path : ""
-            sendsEmpty: win.notesAlone && !win.handedOff
+            sendsEmpty: (win.notesAlone || win.attachedAlone) && !win.handedOff
             status: win.status !== "" ? win.status : win.sending ? "Sending…" : ""
             statusIsError: win.status !== ""
             commands: win.commands
@@ -1666,6 +1785,8 @@ FloatingWindow {
                     id: id
                 }, err => win.report(err))
             onCancelQueued: uuid => win.cancelQueued(uuid)
+            onRemoveAttachment: id => win.removeAttached(id)
+            onPasteWanted: win.pasteAttachment()
             onClearNotes: StrataState.call("design.note.clear", {
                     agent: win.agent.id
                 }, err => win.report(err))
@@ -1724,6 +1845,45 @@ FloatingWindow {
 
             onConfirmed: win.setMode(win.pickFor, "bypassPermissions", true)
             onClosed: (win.reviewing ? review : reply).forceActiveFocus()
+        }
+
+        // Files dragged over the window: attached to the next prompt.
+        DropArea {
+            id: dropArea
+
+            readonly property bool takes: !win.handedOff && !win.reviewing && !win.sending && (win.selectedId === "new" || !!win.agent)
+
+            anchors.fill: parent
+            keys: ["text/uri-list"]
+            onEntered: drag => drag.accepted = takes && drag.hasUrls
+            onDropped: event => {
+                if (!takes || !event.hasUrls)
+                    return;
+                event.acceptProposedAction();
+                win.attachFiles(event.urls);
+                reply.forceActiveFocus();
+            }
+        }
+
+        Rectangle {
+            visible: dropArea.containsDrag && dropArea.takes
+            anchors.fill: parent
+            anchors.margins: Theme.spaceM
+            radius: Theme.radiusCard
+            color: Qt.alpha(Theme.accent, 0.06)
+            border.width: Theme.hairline * 2
+            border.color: Theme.accent
+
+            Text {
+                anchors.centerIn: parent
+                width: parent.width - 2 * Theme.spaceL
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: "Drop to attach · images go as images, text files as their contents, anything else as its path"
+                color: Theme.accent
+                font: Theme.label
+            }
         }
     }
 }

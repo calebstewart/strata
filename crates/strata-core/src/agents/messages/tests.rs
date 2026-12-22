@@ -479,3 +479,83 @@ fn messages_between_sessions() {
     );
     assert_eq!(items[8]["status"], "idle");
 }
+
+#[test]
+fn a_prompt_shows_its_attachments_as_chips_never_their_data() {
+    let data = "iVBORw0KGgo".repeat(100);
+    let sent = item(
+        json!({"type": "user", "uuid": "u1", "timestamp": "2026-12-20T17:45:13.747Z",
+        "message": {"role": "user", "content": [
+            {"type": "text", "text": "Why is the header cut off?"},
+            {"type": "text", "text": "<attachment name=\"Shot &lt;1&gt;.png\" type=\"image/png\" bytes=\"1843211\"/>"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}},
+            {"type": "text", "text": "<attachment name=\"build.log\" path=\"/tmp/build.log\" bytes=\"20\">\nerror\n</attachment>"},
+            {"type": "text", "text": "<attachment name=\"dump.bin\" path=\"/tmp/dump.bin\" bytes=\"88\"/>"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "AAAA"}}
+        ]}}),
+    );
+    assert_eq!(
+        sent,
+        [
+            json!({"id": "u1:0", "at": 1_797_788_713_747i64, "kind": "prompt",
+            "text": "Why is the header cut off?", "truncated": false, "uuid": "u1",
+            "attachments": [
+                {"name": "Shot <1>.png", "kind": "image", "bytes": 1_843_211},
+                {"name": "build.log", "kind": "text", "bytes": 20},
+                {"name": "dump.bin", "kind": "file", "bytes": 88},
+                {"name": "image · JPEG", "kind": "image", "bytes": 3}
+            ]})
+        ]
+    );
+    assert!(!sent[0].to_string().contains("iVBOR"));
+
+    // Attachments alone: a prompt with no text.
+    let alone = item(json!({"type": "user", "uuid": "u2",
+    "message": {"role": "user", "content": [
+        {"type": "text", "text": "<attachment name=\"a.png\" type=\"image/png\" bytes=\"3\"/>"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}
+    ]}}));
+    assert_eq!(alone.len(), 1);
+    assert_eq!(alone[0]["kind"], "prompt");
+    assert_eq!(alone[0]["text"], "");
+    assert_eq!(alone[0]["uuid"], "u2");
+    assert_eq!(alone[0]["attachments"][0]["name"], "a.png");
+
+    // Taken mid-turn: the queued command's blocks.
+    let taken = item(json!({"type": "attachment", "uuid": "at1",
+    "attachment": {"type": "queued_command", "commandMode": "prompt", "source_uuid": "s1",
+        "prompt": [
+            {"type": "text", "text": "and this one"},
+            {"type": "text", "text": "<attachment name=\"b.png\" type=\"image/png\" bytes=\"3\"/>"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}
+        ]}}));
+    assert_eq!(taken[0]["text"], "and this one");
+    assert_eq!(taken[0]["uuid"], "s1");
+    assert_eq!(
+        taken[0]["attachments"],
+        json!([{"name": "b.png", "kind": "image", "bytes": 3}])
+    );
+
+    // A tool's image is not yours: still "[image]" in its result.
+    let result = item(json!({"type": "user", "uuid": "u3",
+    "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}]}
+    ]}}));
+    assert_eq!(result[0]["kind"], "toolResult");
+    assert_eq!(result[0]["output"], "[image]");
+    assert!(result[0].get("attachments").is_none());
+}
+
+#[test]
+fn a_prompt_lists_at_most_32_attachments() {
+    let image = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}});
+    let mut content = vec![json!({"type": "text", "text": "many"})];
+    content.extend(std::iter::repeat_n(image, 40));
+    let items = item(
+        json!({"type": "user", "uuid": "u1", "message": {"role": "user", "content": content}}),
+    );
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["text"], "many");
+    assert_eq!(items[0]["attachments"].as_array().map(Vec::len), Some(32));
+}

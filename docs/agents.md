@@ -110,6 +110,7 @@ Each of these opens the new session in the project's agent window. The branch na
 | `F2` | Rename |
 | `Ctrl+C` | Copy the selected text |
 | `Ctrl`+click | Open a web address in the conversation |
+| `Ctrl+V` | Paste: the clipboard's image as an attachment when it has no text, else its text |
 
 **The tab menu** (⋯, or right-click a tab) has Stop, Close, Rename…, Open design… and Delete…. Delete removes the worktree, the branch and the agent. Before it does, it lists what will be lost: uncommitted changes, new files and unmerged commits. Its default button is Cancel.
 
@@ -126,6 +127,7 @@ Each of these opens the new session in the project's agent window. The branch na
 - **Highlighting.** Markdown is highlighted as you type, but only the look changes: what's sent is exactly what you typed.
 - **Slash commands.** `/` at the start opens a list of the session's commands.
 - **Queued prompts.** A prompt sent mid-turn waits above the box as "queued", with × to withdraw it.
+- **Attachments.** Paste a screenshot (`Ctrl+V`), or drop images and files on the window. Each shows as a chip above the box, with × to remove it, and goes with the next prompt (or the new agent's first). An image (PNG, JPEG, GIF or WebP, up to 3.75 MiB) goes to Claude as an image; a text file up to 256 KiB as its contents; anything else as its path, for the agent to read. Up to ten a prompt. The chip says which, and an image's chip shows a small thumbnail. A refused one (too big, not a file) says why in the hint line. The conversation shows what a prompt carried as chips with names and sizes, never the image itself. A prompt the session ended without taking comes back to the box with its attachments. An answer to a question is text only: the chips wait for the next prompt.
 - **Suggested replies.** After a turn, Claude Code may suggest what you'd send next. It shows dimmed while the box is empty, and Tab or → puts it in the box. A suggestion is never sent on its own. To turn suggestions off, set `promptSuggestionEnabled: false` in Claude Code's settings.
 
 **The keyboard** belongs to the reply box whenever the window has focus. Nothing that arrives (a message, a request, a state change) ever moves focus.

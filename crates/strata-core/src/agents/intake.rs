@@ -1329,6 +1329,7 @@ impl AgentService {
                 Some(card.title),
                 start,
                 Some(intake.clone()),
+                &[],
             )
             .await?;
         tracing::info!("intake {intake} started {}", spawned.agent);

@@ -85,6 +85,9 @@ let
         };
         # Hosted agents' worktrees (crates/strata-core/src/agents/worktree.rs).
         git = lib.getExe config.programs.git.package;
+        # A screenshot pasted into an agent's reply box
+        # (crates/strata-core/src/agents/attachment.rs).
+        clipboard = lib.getExe' pkgs.wl-clipboard "wl-paste";
       }
       # The intake orchestrator's GitHub tools read with `gh auth token`'s
       # token when strata-core has no GITHUB_TOKEN; without this, `gh` on

@@ -30,6 +30,9 @@ pub struct Config {
     /// The Claude Code a hand-off runs in its terminal (`claude --resume`):
     /// the one the agent host runs, when the home-manager module knows it.
     pub claude: String,
+    /// The `wl-paste` (wl-clipboard) a screenshot is pasted into an agent's
+    /// reply box with (agents::attachment).
+    pub clipboard: String,
     pub agent_host: AgentHostConfig,
     pub design: DesignConfig,
     pub battery: BatteryConfig,
@@ -48,6 +51,7 @@ impl Default for Config {
             git: "git".into(),
             gh: "gh".into(),
             claude: "claude".into(),
+            clipboard: "wl-paste".into(),
             agent_host: AgentHostConfig::default(),
             design: DesignConfig::default(),
             battery: BatteryConfig::default(),

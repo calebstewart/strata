@@ -32,6 +32,12 @@
 // Queued replies: what was sent while the agent was mid-turn and has not
 // reached the conversation yet shows above all that (QueuedPrompts), each
 // with × to withdraw it (`cancelQueued`) until the agent takes it.
+//
+// Attachments (#235): what goes with the next prompt shows as chips
+// (AttachmentChips) between the queued replies and the box, each with × to
+// remove it (`removeAttachment`). Ctrl+V asks the window first
+// (`pasteWanted`), which attaches the clipboard's image if it has one and
+// otherwise pastes its text (`pasteText`). Dropped files are the window's.
 import QtQuick
 import ".."
 
@@ -64,6 +70,8 @@ FocusScope {
     property string notesPath: ""
     // Replies waiting for the agent (QueuedPrompts' `prompts`).
     property var queued: []
+    // What goes with the next prompt (AttachmentChips' `attachments`).
+    property var attachments: []
     // Enter sends from an empty box (there are notes to send).
     property bool sendsEmpty: false
     // More keys for the hint line, after its own: [{key, label}].
@@ -93,6 +101,26 @@ FocusScope {
     property bool picking: false
     signal pick(int delta)
     signal pickDelete
+
+    // × on an attachment chip: its id.
+    signal removeAttachment(string id)
+    // Ctrl+V: the window attaches an image, or calls `pasteText`.
+    signal pasteWanted
+
+    // Where the caret is, for `pasteText`.
+    function caret() {
+        return edit.cursorPosition;
+    }
+
+    // Pastes the clipboard's text as Ctrl+V would: at the caret, or at `at`
+    // (where it was when Ctrl+V was pressed) if it has moved since.
+    function pasteText(at) {
+        if (root.readOnly)
+            return;
+        if (at !== undefined && at >= 0 && at <= edit.length && at !== edit.cursorPosition)
+            edit.cursorPosition = at;
+        edit.paste();
+    }
 
     function focusInput() {
         root.forceActiveFocus();
@@ -334,6 +362,23 @@ FocusScope {
         onCancel: uuid => root.cancelQueued(uuid)
     }
 
+    AttachmentChips {
+        id: attachmentChips
+
+        visible: root.attachments.length > 0
+        x: box.x
+        y: queuedPrompts.visible ? queuedPrompts.y + queuedPrompts.height + Theme.spaceS : Theme.spaceM
+        width: box.width
+        attachments: root.attachments
+        editable: true
+        // Nothing comes off while a send is on its way.
+        locked: root.readOnly
+        onRemove: id => root.removeAttachment(id)
+    }
+
+    // Where the notes bar, or else the box, starts.
+    readonly property real belowAbove: attachmentChips.visible ? attachmentChips.y + attachmentChips.height + Theme.spaceS : queuedPrompts.visible ? queuedPrompts.y + queuedPrompts.height + Theme.spaceS : Theme.spaceM
+
     // The design's notes, which the box joins: its top border is drawn
     // over the bar's bottom one.
     NotesBar {
@@ -341,7 +386,7 @@ FocusScope {
 
         visible: root.notes.length > 0
         x: box.x
-        y: queuedPrompts.visible ? queuedPrompts.y + queuedPrompts.height + Theme.spaceS : Theme.spaceM
+        y: root.belowAbove
         width: box.width
         height: visible ? implicitHeight : 0
         notes: root.notes
@@ -355,7 +400,7 @@ FocusScope {
         id: box
 
         x: Theme.spaceL + Theme.spaceXs
-        y: notesBar.visible ? notesBar.y + notesBar.height - Theme.hairline : queuedPrompts.visible ? queuedPrompts.y + queuedPrompts.height + Theme.spaceS : Theme.spaceM
+        y: notesBar.visible ? notesBar.y + notesBar.height - Theme.hairline : root.belowAbove
         width: parent.width - 2 * x
         height: Math.max(button.height + 2 * Theme.spaceS, Math.min(edit.contentHeight, metrics.lineSpacing * 8) + 2 * Theme.spaceM)
         radius: Theme.radiusRow
@@ -495,6 +540,8 @@ FocusScope {
                         root.ctrlSubmit();
                     } else if (enter && !shift) {
                         root.submit();
+                    } else if (ctrl && !shift && event.key === Qt.Key_V && !root.readOnly) {
+                        root.pasteWanted();
                     } else if (ctrl && event.key === Qt.Key_Backspace && edit.text === "" && root.notes.length > 0) {
                         root.clearNotes();
                     } else if (ctrl && event.key === Qt.Key_U && !edit.readOnly) {

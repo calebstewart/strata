@@ -1,6 +1,6 @@
 //! The `agent.*` methods: what hooks call (`agent.event`), what clients
 //! call (`agent.list`, `agent.forget`, `agent.spend`, `agent.window.open`,
-//! and `agent.spawn`, `agent.prompt`, `agent.interrupt`, `agent.stop`,
+//! and `agent.spawn`, `agent.prompt`, `agent.attachment.*`, `agent.interrupt`, `agent.stop`,
 //! `agent.rename`, `agent.brief`, `agent.model`, `agent.mode`, `agent.discard`, `agent.worktrees`, `agent.diffStat` and `agent.handOff` for hosted agents,
 //! `agent.diff`, `agent.merge`, `agent.rebase` and `agent.dismiss` for diff review,
 //! `agent.request.*` and `agent.rule.*` for what they ask, `agent.commands`
@@ -85,6 +85,10 @@ struct SpawnParams {
     /// Required for `bypassPermissions`.
     #[serde(default)]
     confirm: bool,
+    /// Staged attachments' ids (`agent.attachment.*`), sent with the
+    /// prompt.
+    #[serde(default)]
+    attachments: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -109,7 +113,17 @@ struct ModeParams {
 #[serde(deny_unknown_fields)]
 struct PromptParams {
     id: String,
+    #[serde(default)]
     prompt: String,
+    #[serde(default)]
+    attachments: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachFileParams {
+    /// The file's absolute path.
+    path: String,
 }
 
 #[derive(Deserialize)]
@@ -147,6 +161,10 @@ struct AttachParams {
     /// The host's build (its store path), if it knows it (`upgrade`).
     #[serde(default)]
     build: Option<String>,
+    /// What it can do beyond the base protocol: `attachments` (`content`
+    /// on `agent.host.prompt` and `.spawn`).
+    #[serde(default)]
+    features: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -255,7 +273,8 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
         let s = s.clone();
         async move {
             let start = Start::new(p.model.as_deref(), p.permission_mode.as_deref(), p.confirm)?;
-            s.spawn_with(p.cwd, p.prompt, p.name, p.title, start).await
+            s.spawn_with(p.cwd, p.prompt, p.name, p.title, start, &p.attachments)
+                .await
         }
     });
     let s = service.clone();
@@ -271,7 +290,36 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     let s = service.clone();
     registry.register("agent.prompt", move |p: PromptParams| {
         let s = s.clone();
-        async move { s.prompt(&p.id, p.prompt).await }
+        async move { s.prompt_with(&p.id, p.prompt, &p.attachments).await }
+    });
+    // Attachments (`agents::attachment`): files read in a blocking task.
+    let s = service.clone();
+    registry.register("agent.attachment.paste", move |_: NoParams| {
+        let s = s.clone();
+        async move {
+            let pasted = tokio::task::spawn_blocking(move || s.attachments()?.paste())
+                .await
+                .map_err(|e| RpcError::internal(format!("agent.attachment.paste failed: {e}")))??;
+            Ok::<_, RpcError>(json!({ "attachment": pasted }))
+        }
+    });
+    let s = service.clone();
+    registry.register("agent.attachment.add", move |p: AttachFileParams| {
+        let s = s.clone();
+        async move {
+            let added = tokio::task::spawn_blocking(move || s.attachments()?.add(&p.path))
+                .await
+                .map_err(|e| RpcError::internal(format!("agent.attachment.add failed: {e}")))??;
+            Ok::<_, RpcError>(json!({ "attachment": added }))
+        }
+    });
+    let s = service.clone();
+    registry.register("agent.attachment.remove", move |p: IdParams| {
+        let s = s.clone();
+        async move {
+            s.attachments()?.remove(&p.id)?;
+            Ok::<_, RpcError>(json!({}))
+        }
     });
     let s = service.clone();
     registry.register("agent.prompt.cancel", move |p: CancelPromptParams| {
@@ -372,6 +420,7 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
                 p.build,
                 now_ms(),
             )?;
+            s.set_host_features(generation, p.features);
             let watch = s.clone();
             tokio::spawn(async move {
                 peer.closed().await;

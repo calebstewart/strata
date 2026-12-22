@@ -55,6 +55,7 @@
 
 pub mod adapter;
 pub mod archive;
+pub mod attachment;
 pub mod brief;
 pub mod claude_code;
 pub mod commands;
@@ -326,6 +327,9 @@ pub struct AgentService {
     viewer: Mutex<design::ViewerSlot>,
     /// How the design viewer is started; unset, it never is.
     viewer_launcher: OnceLock<design::ViewerLauncher>,
+    /// Where attachments are staged, and the clipboard they are pasted
+    /// from ([`attachment`]); unset, nothing can be attached.
+    attachments: OnceLock<attachment::Stage>,
 }
 
 pub fn now_ms() -> i64 {
@@ -465,6 +469,7 @@ impl AgentService {
             upgrade_pending: std::sync::atomic::AtomicBool::new(false),
             viewer: Mutex::new(design::ViewerSlot::new(waiting_since)),
             viewer_launcher: OnceLock::new(),
+            attachments: OnceLock::new(),
         });
         // The part exists from the start, so the shell can tell "no agents"
         // from "agents feature not running".
@@ -477,6 +482,19 @@ impl AgentService {
     /// the first call counts.
     pub fn use_git(&self, program: String) {
         let _ = self.git.set(program);
+    }
+
+    /// Stages attachments with `stage` ([`attachment`]). Only the first
+    /// call counts.
+    pub fn use_attachments(&self, stage: attachment::Stage) {
+        stage.prune(std::time::SystemTime::now());
+        let _ = self.attachments.set(stage);
+    }
+
+    pub(super) fn attachments(&self) -> Result<&attachment::Stage, RpcError> {
+        self.attachments.get().ok_or_else(|| {
+            RpcError::internal("attachments are not available: no runtime directory")
+        })
     }
 
     fn git(&self) -> String {

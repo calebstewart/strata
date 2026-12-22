@@ -235,6 +235,26 @@ Item {
             compare(copy.payload, "Bash: cargo test\n\n{\n  \"command\": \"cargo test\"\n}\n\nok: 3 passed");
         }
 
+        // A prompt's attachments are chips with names and sizes, never an
+        // image; one of attachments alone has no bubble.
+        function test_attachmentsAreChips() {
+            push({ id: "pa", at: 0, kind: "prompt", text: "Why is this cut off?", truncated: false,
+                   attachments: [{ name: "Shot 1.png", kind: "image", bytes: 1843211 }, { name: "build.log", kind: "text", bytes: 20 }] });
+            push({ id: "pb", at: 0, kind: "prompt", text: "", truncated: false,
+                   attachments: [{ name: "only.png", kind: "image", bytes: 3 }] });
+            const has = text => find(list.contentItem, c => c.text === text && c.visible).length > 0;
+            tryVerify(() => has("Shot 1.png") && has("1.8 MiB") && has("build.log") && has("only.png"));
+            // No × and no "contents": these were sent.
+            verify(!has("20 B · contents"));
+            compare(find(list.contentItem, c => c instanceof Image && c.visible).length, 0);
+            const bubbles = find(list.contentItem, c => c.notes !== undefined && c.hasText !== undefined);
+            const withText = bubbles.find(b => b.parent.attached.length === 2);
+            verify(withText && withText.visible);
+            const only = bubbles.find(b => b.parent.attached.length === 1 && b.parent.attached[0].name === "only.png");
+            verify(only && !only.visible);
+            verify(only.parent.height > 0);
+        }
+
         // Messages between sessions: a card for one that came in, ✉ on a
         // send, and a held message's card, which Deliver asks strata-core
         // to deliver and its release folds to one line.

@@ -43,10 +43,14 @@ GITHUB_ACTIONS = frozenset({"github_search", "github_get"})
 class Session(Protocol):
     """One open Claude Code session."""
 
-    async def send(self, prompt: str, uuid: str | None = None) -> None:
+    async def send(
+        self, prompt: str, uuid: str | None = None, content: list[dict[str, Any]] | None = None
+    ) -> None:
         """Sends a prompt. Returns once it is sent, not when the turn ends.
         With `uuid`, Claude Code reports what becomes of it under that id
-        (`command_lifecycle` messages), and `cancel` can withdraw it."""
+        (`command_lifecycle` messages), and `cancel` can withdraw it. With
+        `content` (the SDK's blocks: text and images, `attachments`), those
+        are sent rather than `prompt`."""
 
     async def cancel(self, uuid: str) -> bool:
         """Withdraws the prompt sent with `uuid` if the session has not
