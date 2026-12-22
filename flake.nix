@@ -143,6 +143,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The palette's agent picker for a screenshot's Send to…: what
+          # it lists, in what order, and what it preselects, offscreen.
+          send-picker = import ./nix/tests/send-picker.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The agent window's status strip and task lines, offscreen.
           status-strip = import ./nix/tests/status-strip.nix {
             inherit pkgs;
