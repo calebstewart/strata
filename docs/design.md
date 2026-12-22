@@ -193,7 +193,7 @@ Everything an agent, a page or a tool wrote is untrusted: replies, tool input an
 
 - **The same loop as design mode.** Notes pinned to lines of an agent's diff are appended to your next prompt as an escaped `<review-notes>` block, after any `<design-notes>` block, and the conversation reads them back as cards.
 - **A note keeps what you saw.** It stores the file, the lines' kinds and numbers and their text, not just line numbers. An agent that keeps working before the note is sent can't make it point at a line you never commented on. In Changes, notes are placed by their text, nearest their old number, and one whose lines are gone is listed apart and still sent as written.
-- **Their own store, not design notes.** Design notes belong to an open design and go when it closes. Review notes belong to the agent and last until sent, so they have their own table, part and calls. Sent notes are deleted, because the transcript keeps them.
+- **Their own store, not design notes.** Design notes belong to an open design and go when it closes. Review notes belong to the agent and last until sent, so they have their own table, part and calls. Sent notes are deleted once the session takes their prompt, because the transcript keeps them; until then they are on their way, and come back if the prompt is withdrawn or the session ends without it.
 
 ### Spend
 

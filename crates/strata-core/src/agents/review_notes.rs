@@ -9,9 +9,16 @@
 //! (`review_notes`), so they survive a restart, and published in the
 //! `reviewNotes` part, agent id → its unsent notes, oldest first. The next
 //! `agent.prompt` carries them as one `<review-notes>` block after the
-//! user's text (and any `<design-notes>` block) ([`block`]); they are
-//! deleted once the host has the prompt. The conversation reads the block
+//! user's text (and any `<design-notes>` block) ([`block`]). From then on
+//! they are on their way: out of the part, and neither edited nor removed.
+//! They come back if the host refuses the prompt, or if it leaves the
+//! queue untaken (withdrawn, cancelled, or the session ended first); they
+//! are deleted once the session takes it. The conversation reads the block
 //! back as the prompt's `reviewNotes` ([`split_block`]).
+//!
+//! Which notes are on their way is not stored: after a restart of
+//! strata-core, they are unsent again (and may be sent twice) rather than
+//! lost.
 //!
 //! The lines' text and the path come from the diff, which the agent wrote:
 //! untrusted. They are cleaned and cut to their bounds when the note is
@@ -150,6 +157,18 @@ pub struct ReviewNote {
     pub location: String,
     /// Unix milliseconds.
     pub created_at: i64,
+    /// The prompt carrying it; `None` while it waits to be sent.
+    #[serde(skip)]
+    pub sending: Option<Sending>,
+}
+
+/// A note on its way to the agent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sending {
+    /// The prompt's uuid.
+    pub uuid: String,
+    /// The host has the prompt: the note goes once the session takes it.
+    pub handed: bool,
 }
 
 impl ReviewNote {
@@ -160,7 +179,12 @@ impl ReviewNote {
             pinned,
             location,
             created_at,
+            sending: None,
         }
+    }
+
+    fn unsent(&self) -> bool {
+        self.sending.is_none()
     }
 }
 
@@ -525,7 +549,11 @@ impl AgentService {
         let pinned = input.checked()?;
         let mut inner = self.lock();
         Self::check_reviewable(&mut inner, id)?;
-        if inner.review_notes.get(id).map_or(0, Vec::len) >= MAX_UNSENT {
+        let waiting = inner
+            .review_notes
+            .get(id)
+            .map_or(0, |notes| notes.iter().filter(|n| n.unsent()).count());
+        if waiting >= MAX_UNSENT {
             return Err(invalid(format!(
                 "{id} has {MAX_UNSENT} unsent review notes; send or remove some first"
             )));
@@ -547,11 +575,17 @@ impl AgentService {
         id: &str,
         note: i64,
     ) -> Result<&'a mut ReviewNote, RpcError> {
-        inner
+        let found = inner
             .review_notes
             .get_mut(id)
             .and_then(|notes| notes.iter_mut().find(|n| n.id == note))
-            .ok_or_else(|| RpcError::not_found(format!("{id} has no unsent review note {note}")))
+            .ok_or_else(|| RpcError::not_found(format!("{id} has no unsent review note {note}")))?;
+        if !found.unsent() {
+            return Err(invalid(format!(
+                "review note {note} is on its way to {id}; it cannot change now"
+            )));
+        }
+        Ok(found)
     }
 
     /// `review.note.update`: changes an unsent note's text.
@@ -586,16 +620,26 @@ impl AgentService {
         Ok(())
     }
 
-    /// `review.note.clear`: removes every unsent note of the agent.
+    /// `review.note.clear`: removes every unsent note of the agent (those
+    /// on their way stay).
     pub fn clear_review_notes(&self, id: &str) -> Result<(), RpcError> {
         let mut inner = self.lock();
         if !inner.agents.contains_key(id) {
             return Err(RpcError::not_found(format!("no agent {id}")));
         }
-        if inner.review_notes.remove(id).is_some() {
-            delete_agent(&self.store.conn(), id).map_err(db_err)?;
-            self.publish(&mut inner);
+        let Some(notes) = inner.review_notes.get_mut(id) else {
+            return Ok(());
+        };
+        let ids: Vec<i64> = notes.iter().filter(|n| n.unsent()).map(|n| n.id).collect();
+        if ids.is_empty() {
+            return Ok(());
         }
+        delete_ids(&self.store.conn(), &ids).map_err(db_err)?;
+        notes.retain(|n| !n.unsent());
+        if notes.is_empty() {
+            inner.review_notes.remove(id);
+        }
+        self.publish(&mut inner);
         Ok(())
     }
 
@@ -611,43 +655,125 @@ impl AgentService {
     }
 
     /// The `<review-notes>` block for `id`'s unsent notes, and their ids;
-    /// `None` without any.
-    pub(super) fn review_notes_block(&self, id: &str) -> Option<(String, Vec<i64>)> {
-        let inner = self.lock();
-        let notes: Vec<&ReviewNote> = inner.review_notes.get(id)?.iter().collect();
-        if notes.is_empty() {
-            return None;
-        }
+    /// `None` without any. The notes it carries are on their way from now
+    /// (out of the part, and unchangeable) under the prompt `uuid`, until
+    /// [`Self::handed_review_notes`] or [`Self::restore_review_notes`].
+    pub(super) fn take_review_notes_block(
+        &self,
+        id: &str,
+        uuid: &str,
+    ) -> Option<(String, Vec<i64>)> {
+        let mut inner = self.lock();
         let (branch, base) = inner
             .worktrees
             .get(id)
-            .map(|w| (w.branch.as_str(), w.base.as_str()))
+            .map(|w| (w.branch.clone(), w.base.clone()))
             .unwrap_or_default();
-        Some(block(branch, base, &notes))
+        let notes = inner.review_notes.get_mut(id)?;
+        let unsent: Vec<&ReviewNote> = notes.iter().filter(|n| n.unsent()).collect();
+        if unsent.is_empty() {
+            return None;
+        }
+        let (text, ids) = block(&branch, &base, &unsent);
+        for note in notes.iter_mut().filter(|n| ids.contains(&n.id)) {
+            note.sending = Some(Sending {
+                uuid: uuid.to_owned(),
+                handed: false,
+            });
+        }
+        self.publish(&mut inner);
+        Some((text, ids))
     }
 
-    /// The notes `ids` went to the agent with a prompt: they are no longer
-    /// kept (the transcript has them).
-    pub(super) fn mark_review_notes_sent(&self, id: &str, ids: &[i64]) {
+    /// The prompt `uuid` did not go: its notes wait to be sent again.
+    pub(super) fn restore_review_notes(&self, id: &str, uuid: &str) {
         let mut inner = self.lock();
         let Some(notes) = inner.review_notes.get_mut(id) else {
             return;
         };
-        notes.retain(|n| !ids.contains(&n.id));
-        if notes.is_empty() {
-            inner.review_notes.remove(id);
+        let mut changed = false;
+        for note in notes.iter_mut() {
+            if note.sending.as_ref().is_some_and(|s| s.uuid == uuid) {
+                note.sending = None;
+                changed = true;
+            }
         }
-        if let Err(err) = delete_ids(&self.store.conn(), ids) {
-            tracing::warn!("cannot delete the sent review notes of {id}: {err}");
+        if changed {
+            self.publish(&mut inner);
+        }
+    }
+
+    /// The host has the prompt `uuid`: its notes go once the session takes
+    /// it, and come back if it leaves untaken ([`Self::settle_review_notes`]).
+    pub(super) fn handed_review_notes(&self, id: &str, uuid: &str) {
+        let mut inner = self.lock();
+        let Some(notes) = inner.review_notes.get_mut(id) else {
+            return;
+        };
+        for note in notes.iter_mut() {
+            if let Some(s) = note.sending.as_mut().filter(|s| s.uuid == uuid) {
+                s.handed = true;
+            }
         }
         self.publish(&mut inner);
     }
 
-    /// Publishes the `reviewNotes` part: agent id → its unsent notes.
+    /// Settles the notes whose prompt the host has, against what the
+    /// session did with it (`live`): taken, they are deleted; untaken, they
+    /// wait to be sent again; still queued, they stay on their way.
+    fn settle_review_notes(&self, inner: &mut Inner) {
+        let mut sent = Vec::new();
+        for (id, notes) in inner.review_notes.iter_mut() {
+            let mut live = inner.live.get_mut(id);
+            let mut uuids: Vec<String> = notes
+                .iter()
+                .filter_map(|n| n.sending.as_ref().filter(|s| s.handed))
+                .map(|s| s.uuid.clone())
+                .collect();
+            uuids.dedup();
+            for uuid in uuids {
+                let untaken = live.as_mut().is_some_and(|l| l.was_untaken(&uuid));
+                let taken = !untaken && live.as_ref().is_none_or(|l| l.taken(&uuid));
+                if !untaken && !taken {
+                    continue;
+                }
+                for note in notes.iter_mut() {
+                    if note.sending.as_ref().is_some_and(|s| s.uuid == uuid) {
+                        note.sending = None;
+                        if taken {
+                            sent.push(note.id);
+                        }
+                    }
+                }
+                if untaken {
+                    tracing::info!(
+                        "{id}'s prompt {uuid} was not taken: its review notes wait again"
+                    );
+                }
+            }
+            notes.retain(|n| !sent.contains(&n.id));
+        }
+        inner.review_notes.retain(|_, notes| !notes.is_empty());
+        if !sent.is_empty() {
+            if let Err(err) = delete_ids(&self.store.conn(), &sent) {
+                tracing::warn!("cannot delete sent review notes: {err}");
+            }
+        }
+    }
+
+    /// Publishes the `reviewNotes` part: agent id → its unsent notes (not
+    /// those on their way). Settles the notes on their way first.
     pub(super) fn publish_review_notes(&self, inner: &mut Inner) {
+        self.settle_review_notes(inner);
+        let part: BTreeMap<&String, Vec<&ReviewNote>> = inner
+            .review_notes
+            .iter()
+            .map(|(id, notes)| (id, notes.iter().filter(|n| n.unsent()).collect::<Vec<_>>()))
+            .filter(|(_, notes)| !notes.is_empty())
+            .collect();
         self.hub.set(
             "reviewNotes",
-            serde_json::to_value(&inner.review_notes).unwrap_or_default(),
+            serde_json::to_value(part).unwrap_or_default(),
         );
     }
 }

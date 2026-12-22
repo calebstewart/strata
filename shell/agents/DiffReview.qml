@@ -69,12 +69,23 @@ FocusScope {
     // The line cursor (a row of `rows`), and where a range began (-1: none).
     property int cursor: -1
     property int anchor: -1
-    // The note editor: {id (0 for a new note), lo, hi} (rows), or null;
-    // and what is typed in it.
+    // The note editor: {id (0 for a new note), path, lines (what the note
+    // is pinned to, as review.note.add takes them), more, lo, hi (its rows
+    // now; -1 when they are no longer in the diff)}, or null; and what is
+    // typed in it.
     property var editing: null
     property string draft: ""
     // `]` or `[` pressed, waiting for its `n`.
     property string bracket: ""
+    // The note `] n` last went to (its id), and where the cursor was then:
+    // the next jump goes on from it while the cursor stays.
+    property int jumpedTo: 0
+    property string jumpPath: ""
+    property int jumpCursor: -1
+    // The rows before the last change, and their file: a reload of the
+    // same file keeps the cursor and the editor on their lines.
+    property var lastRows: []
+    property string lastPath: ""
 
     signal leave
     signal cycle(int delta)
@@ -116,18 +127,57 @@ FocusScope {
         cursor = -1;
         anchor = -1;
     }
-    // Another file: the cursor starts on its first line.
-    onSelectedPathChanged: resetCursor()
+    // Another file: the cursor starts on its first line. The same file
+    // again (the agent changed something): the cursor, its range and the
+    // editor stay on their lines, wherever those are now.
     onRowsChanged: {
-        if (!Notes.isLine(rows[cursor]))
+        const path = file ? file.path : "";
+        if (path !== lastPath) {
             resetCursor();
+        } else {
+            const c = relocate(lastRows, cursor);
+            const a = relocate(lastRows, anchor);
+            cursor = c >= 0 ? c : Notes.lineAt(rows, 0, 1);
+            anchor = c >= 0 && a >= 0 && a !== c && sameHunk(a, c) ? a : -1;
+            if (editing)
+                placeEditor();
+        }
+        lastRows = rows;
+        lastPath = path;
     }
 
     function resetCursor() {
         anchor = -1;
         cursor = Notes.lineAt(rows, 0, 1);
-        if (editing)
+        if (editing && (!file || editing.path !== file.path))
             closeEditor();
+    }
+
+    // Row `i` of `before` on the rows now: the same line, nearest its
+    // number; -1 if it is gone.
+    function relocate(before, i) {
+        if (i < 0 || !Notes.isLine(before[i]))
+            return -1;
+        const at = Notes.place(rows, [{
+                    id: -1,
+                    lines: [before[i]],
+                    more: 0
+                }]).at[-1];
+        return at ? at[0] : -1;
+    }
+
+    // The editor's rows, found again by its lines.
+    function placeEditor() {
+        const e = editing;
+        const at = Notes.place(rows, [{
+                    id: -1,
+                    lines: e.lines,
+                    more: e.more ?? 0
+                }]).at[-1];
+        editing = Object.assign({}, e, {
+            lo: at ? at[0] : -1,
+            hi: at ? at[1] : -1
+        });
     }
 
     function load() {
@@ -249,6 +299,9 @@ FocusScope {
         }
         editing = {
             id: 0,
+            path: file.path,
+            lines: Notes.linesOf(rows, lo, hi),
+            more: 0,
             lo: lo,
             hi: hi
         };
@@ -262,6 +315,9 @@ FocusScope {
             return;
         editing = {
             id: n.id,
+            path: n.path,
+            lines: n.lines ?? [],
+            more: n.more ?? 0,
             lo: at[0],
             hi: at[1]
         };
@@ -301,8 +357,8 @@ FocusScope {
             StrataState.call("review.note.add", {
                 agent: id,
                 note: {
-                    path: file.path,
-                    lines: Notes.linesOf(rows, e.lo, e.hi),
+                    path: e.path,
+                    lines: e.lines,
                     note: text
                 }
             }, done);
@@ -329,7 +385,12 @@ FocusScope {
     function jumpNote(dir) {
         if (notes.length === 0)
             return;
-        const here = noteAt(cursor);
+        // On from the last jump while the cursor is where it left it (a
+        // note no longer in the diff, or one of several on a line, has no
+        // line of its own to start from); else from the note under the
+        // cursor.
+        const stayed = jumpedTo !== 0 && cursor === jumpCursor && file && file.path === jumpPath && Notes.number(notes, jumpedTo) > 0;
+        const here = stayed ? notes.find(n => n.id === jumpedTo) : noteAt(cursor);
         let at = here ? Notes.number(notes, here.id) - 1 : dir > 0 ? -1 : notes.length;
         at = (at + dir + notes.length) % notes.length;
         const n = notes[at];
@@ -343,6 +404,9 @@ FocusScope {
         const where = placed.at[n.id];
         cursor = where ? where[0] : Notes.lineAt(rows, 0, 1);
         showRow(where ? where[1] : 0);
+        jumpedTo = n.id;
+        jumpCursor = cursor;
+        jumpPath = n.path;
     }
 
     // ---- Actions ----
@@ -838,6 +902,16 @@ FocusScope {
                     font: Theme.hint
                 }
 
+                // The editor, when the lines it was opened on are no
+                // longer in the diff: what is typed stays, and saving pins
+                // it to the lines as they were chosen.
+                Loader {
+                    active: !!root.editing && root.editing.hi < 0 && !!root.file && root.editing.path === root.file.path
+                    visible: active
+                    width: parent.width
+                    sourceComponent: editorComponent
+                }
+
                 Repeater {
                     model: root.placed.unplaced
 
@@ -1057,13 +1131,15 @@ FocusScope {
                     textFormat: Text.PlainText
                     text: {
                         const e = root.editing;
-                        if (!e || !root.file)
+                        if (!e)
                             return "";
-                        const first = root.rows[e.lo];
-                        const last = root.rows[e.hi];
+                        const lines = e.lines ?? [];
                         const num = r => r ? (r.new ?? r.old) : "";
-                        const where = e.lo === e.hi ? "line " + num(first) : "lines " + num(first) + "–" + num(last);
-                        return (e.id ? "Edit the note on " : "Note on ") + root.file.path + " " + where;
+                        const first = lines[0];
+                        const last = lines[lines.length - 1];
+                        const where = lines.length <= 1 ? "line " + num(first) : "lines " + num(first) + "–" + num(last);
+                        const gone = e.hi < 0 ? " (no longer in the diff)" : "";
+                        return (e.id ? "Edit the note on " : "Note on ") + e.path + " " + where + gone;
                     }
                     color: Theme.text3
                     font: Theme.hint
@@ -1083,9 +1159,14 @@ FocusScope {
                     font: Theme.hint
                     text: root.draft
                     onTextChanged: root.draft = text
+                    // Focused once it is in place: it may replace another
+                    // editor (its lines moved) that still has the keys.
                     Component.onCompleted: {
                         cursorPosition = length;
-                        forceActiveFocus();
+                        Qt.callLater(() => {
+                            if (root.editing)
+                                forceActiveFocus();
+                        });
                     }
                     Keys.onPressed: event => {
                         if (event.key === Qt.Key_Escape) {

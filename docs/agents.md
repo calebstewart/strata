@@ -250,7 +250,8 @@ With the mouse, click a line to move the cursor there, Shift+click to stretch it
 
 - **Where notes show.** A note is a card under its last line, and its lines get a mauve edge. Files with notes show how many. While notes wait, a strip above the actions says so, with **Send now**.
 - **Sending.** Notes also show in the bar above the reply box, beside a design's notes. Enter sends them with your reply, or on their own from an empty box. × removes one, and Ctrl+Backspace in an empty box clears them all.
-- **If the agent changes the lines.** A note keeps the lines as you saw them. One whose lines are no longer in the diff is listed above the file and is still sent as written.
+- **If the agent changes the lines.** A note keeps the lines as you saw them. One whose lines are no longer in the diff is listed above the file and is still sent as written. A note you are writing keeps the lines you chose, too: the editor moves with them, or above the file if they are gone, and your text stays.
+- **Until the agent takes them.** Sent notes leave the bar. If the agent never takes the prompt (you withdraw it, or the session ends first), they come back.
 - **Before merging.** With notes unsent, `m`, `r` and `z` ask once: press the key again to go ahead, or `s` to send the notes. Notes stay through a stop and go when the session is closed, discarded or handed off.
 - **Hosted sessions only.** Notes go with a prompt, so a session that has been handed off to a terminal takes none.
 - **In the conversation.** A prompt that carried notes shows them as cards under its text: the file and lines, the first few lines, and your note.

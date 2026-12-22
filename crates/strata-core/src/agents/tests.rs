@@ -7979,9 +7979,31 @@ async fn review_notes_go_to_the_agent_with_the_next_prompt() {
     );
     // The host keeps the user's own text, without the notes.
     assert_eq!(calls[0].1["text"], "Two things");
-    // Sent: no longer kept.
+    // On their way: out of the part, and unchangeable, until the session
+    // takes the prompt.
     assert_eq!(review_part(&f), json!({}));
-    assert!(f.service().lock().review_notes.is_empty());
+    assert_eq!(service.lock().review_notes[&id].len(), 1);
+    assert_eq!(
+        service
+            .update_review_note(&id, first.id, "x")
+            .unwrap_err()
+            .code,
+        codes::INVALID_PARAMS
+    );
+    let session = id.strip_prefix("claude-code:").unwrap().to_owned();
+    let lifecycle = |uuid: &Value, state: &str| json!({"type": "command_lifecycle", "command_uuid": uuid, "state": state});
+    service
+        .host_message(
+            &session,
+            &lifecycle(&calls[0].1["uuid"], "started"),
+            now_ms(),
+        )
+        .unwrap();
+    assert!(service.lock().review_notes.is_empty());
+    assert!(
+        f.service().lock().review_notes.is_empty(),
+        "deleted from the table"
+    );
 
     // Notes alone: the block is the prompt.
     service.add_review_note(&id, line_note("Again")).unwrap();
@@ -7993,13 +8015,65 @@ async fn review_notes_go_to_the_agent_with_the_next_prompt() {
         state_of(&service, &id).1.as_deref(),
         Some("Review notes (1)")
     );
+    // Withdrawn before the session takes it: the notes wait again.
+    let uuid = calls[0].1["uuid"].clone();
+    service
+        .host_message(&session, &lifecycle(&uuid, "queued"), now_ms())
+        .unwrap();
+    host.results
+        .lock()
+        .unwrap()
+        .insert("agent.host.cancel".into(), json!({"cancelled": true}));
+    assert!(service
+        .cancel_prompt(&id, uuid.as_str().unwrap())
+        .await
+        .unwrap());
+    assert_eq!(review_part(&f)[&id][0]["note"], "Again");
+
+    // Cancelled by Claude Code before it took it: the same.
+    host.calls();
+    service.prompt(&id, "go".into()).await.unwrap();
+    let uuid = host.calls()[0].1["uuid"].clone();
+    assert_eq!(review_part(&f), json!({}));
+    service
+        .host_message(&session, &lifecycle(&uuid, "cancelled"), now_ms())
+        .unwrap();
+    assert_eq!(review_part(&f)[&id][0]["note"], "Again");
+
+    // The session ends before taking it: the same.
+    service.prompt(&id, "go".into()).await.unwrap();
+    let uuid = host.calls()[0].1["uuid"].clone();
+    service
+        .host_message(&session, &lifecycle(&uuid, "queued"), now_ms())
+        .unwrap();
+    service.stop(&id).await.unwrap();
+    assert_eq!(review_part(&f)[&id][0]["note"], "Again");
+    host.calls();
 
     // A prompt the host refuses leaves them unsent.
     service.add_review_note(&id, line_note("Later")).unwrap();
     *host.fail.lock().unwrap() = Some(RpcError::internal("no"));
     service.prompt(&id, "x".into()).await.unwrap_err();
-    assert_eq!(review_part(&f)[&id][0]["note"], "Later");
+    assert_eq!(review_part(&f)[&id][1]["note"], "Later");
     *host.fail.lock().unwrap() = None;
+
+    // An edit while the prompt is on its way is refused, not lost.
+    let during = service.clone();
+    let editing = id.clone();
+    let note = review_part(&f)[&id][0]["id"].as_i64().unwrap();
+    let refused = Arc::new(Mutex::new(None));
+    let seen = refused.clone();
+    *host.during.lock().unwrap() = Some(Box::new(move || {
+        *seen.lock().unwrap() = Some(during.update_review_note(&editing, note, "changed"));
+    }));
+    service.prompt(&id, "x".into()).await.unwrap();
+    let edit = refused.lock().unwrap().take().unwrap();
+    assert_eq!(edit.unwrap_err().code, codes::INVALID_PARAMS);
+    let uuid = host.calls().last().unwrap().1["uuid"].clone();
+    service
+        .host_message(&session, &lifecycle(&uuid, "cancelled"), now_ms())
+        .unwrap();
+    assert_eq!(review_part(&f)[&id][0]["note"], "Again");
 
     // Clearing drops them; clearing none is no error.
     service.clear_review_notes(&id).unwrap();

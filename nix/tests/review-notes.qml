@@ -238,6 +238,90 @@ Rectangle {
             compare(review.cursor, 2);
         }
 
+        // The diff with `n` lines added at the top of a.rs's first hunk, or
+        // with its d = 450 line changed.
+        function shifted(n, change) {
+            const d = JSON.parse(JSON.stringify(page.diff));
+            const lines = d.files[0].hunks[0].lines;
+            const extra = [];
+            for (let i = 0; i < n; i++)
+                extra.push(page.added(2 + i, "    // new " + i));
+            for (const l of lines) {
+                if (l.new !== null && l.new >= 2)
+                    l.new += n;
+            }
+            if (change)
+                lines[2].text = "    let d = 999;";
+            lines.splice(1, 0, ...extra);
+            return d;
+        }
+
+        function cleanup() {
+            if (StrataState.diff !== page.diff) {
+                StrataState.diff = page.diff;
+                review.load();
+            }
+        }
+
+        function test_the_editor_keeps_its_lines_when_the_diff_changes() {
+            keyClick(Qt.Key_Tab);
+            keyClick(Qt.Key_J);
+            keyClick(Qt.Key_J, Qt.ShiftModifier);
+            keyClick(Qt.Key_C);
+            const editor = page.find(review, x => x.objectName === "reviewNoteEditor");
+            tryVerify(() => editor && editor.activeFocus);
+            editor.text = "Use the theme";
+            // The agent adds three lines above: the editor and the cursor
+            // follow their lines.
+            StrataState.diff = shifted(3, false);
+            review.load();
+            compare([review.editing.lo, review.editing.hi], [5, 6]);
+            compare([review.lo, review.hi], [5, 6]);
+            compare(review.draft, "Use the theme");
+            const moved = page.find(review, x => x.objectName === "reviewNoteEditor" && x.visible);
+            tryVerify(() => moved && moved.activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(StrataState.calls[0].params.note.lines, [{ kind: "removed", old: 2, text: "    let d = 200;" }, { kind: "added", new: 2, text: "    let d = 450;" }]);
+        }
+
+        function test_the_editor_keeps_its_draft_when_its_lines_go() {
+            keyClick(Qt.Key_Tab);
+            keyClick(Qt.Key_J);
+            keyClick(Qt.Key_J, Qt.ShiftModifier);
+            keyClick(Qt.Key_C);
+            let editor = page.find(review, x => x.objectName === "reviewNoteEditor");
+            tryVerify(() => editor && editor.activeFocus);
+            editor.text = "Use the theme";
+            StrataState.diff = shifted(0, true);
+            review.load();
+            verify(review.editing);
+            compare(review.editing.hi, -1);
+            editor = page.find(review, x => x.objectName === "reviewNoteEditor" && x.visible);
+            verify(editor);
+            compare(editor.text, "Use the theme");
+            tryVerify(() => editor.activeFocus);
+            // Saved, it is pinned to the lines as they were chosen.
+            keyClick(Qt.Key_Return);
+            compare(StrataState.calls[0].params.note.lines[1].text, "    let d = 450;");
+        }
+
+        function test_jumps_go_past_a_stale_note() {
+            review.notes = [
+                page.note(1, "src/a.rs", [added(3, "    let e = 1;")], "one"),
+                page.note(2, "src/a.rs", [added(3, "    gone;")], "stale"),
+                page.note(3, "src/b.rs", [added(6, "use c;")], "three")
+            ];
+            const visit = () => {
+                keyClick(Qt.Key_BracketRight);
+                keyClick(Qt.Key_N);
+                return review.jumpedTo;
+            };
+            compare([visit(), visit(), visit(), visit()], [1, 2, 3, 1]);
+            keyClick(Qt.Key_BracketLeft);
+            keyClick(Qt.Key_N);
+            compare(review.jumpedTo, 3);
+        }
+
         function test_a_stale_note_is_listed_above_the_file() {
             review.notes = [page.note(9, "src/a.rs", [added(2, "    let d = 999;")], "Gone")];
             tryVerify(() => page.all(review, "staleNote", []).length === 1);

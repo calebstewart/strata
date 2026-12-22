@@ -207,6 +207,24 @@ pub(super) enum ClaimKind {
     Title,
 }
 
+/// Review notes on their way with a prompt that has not reached the host
+/// yet: put back to wait again if it never does (an error, or the call
+/// failing), unless disarmed once the host has it.
+struct OnTheWay<'a> {
+    service: &'a AgentService,
+    id: &'a str,
+    uuid: &'a str,
+    armed: bool,
+}
+
+impl Drop for OnTheWay<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.service.restore_review_notes(self.id, self.uuid);
+        }
+    }
+}
+
 /// A prompt on its way to the host, a permission-mode switch or hand-off
 /// under way, or a merge or rebase of its branch, for one
 /// agent; released when dropped, however the call returns.
@@ -1162,8 +1180,19 @@ impl AgentService {
     ) -> Result<(), RpcError> {
         let attached = self.resolve_attachments(attachments)?;
         let staged = &attached.staged;
+        // Claude Code reports what becomes of the prompt under this id
+        // (`command_lifecycle`) and keeps it in the transcript.
+        let uuid = new_session_id()?;
         let notes = self.design_notes_block(id);
-        let reviewed = self.review_notes_block(id);
+        // Review notes are on their way from here: they come back if the
+        // prompt does not reach the host.
+        let reviewed = self.take_review_notes_block(id, &uuid);
+        let mut on_the_way = OnTheWay {
+            service: self,
+            id,
+            uuid: &uuid,
+            armed: reviewed.is_some(),
+        };
         if (notes.is_none() && reviewed.is_none() && staged.is_empty()) || !text.trim().is_empty() {
             check_prompt(&text)?;
         }
@@ -1212,9 +1241,6 @@ impl AgentService {
         if let Some(append) = intake.as_ref().and_then(|l| l.append.as_deref()) {
             prompt = format!("{}\n\n{append}", prompt.trim_end());
         }
-        // Claude Code reports what becomes of the prompt under this id
-        // (`command_lifecycle`) and keeps it in the transcript.
-        let uuid = new_session_id()?;
         let _claim;
         let (session, cwd, loaded, start) = {
             let mut inner = self.lock();
@@ -1316,7 +1342,8 @@ impl AgentService {
                     self.mark_notes_sent(id, &sent, now_ms());
                 }
                 if !reviewed_sent.is_empty() {
-                    self.mark_review_notes_sent(id, &reviewed_sent);
+                    on_the_way.armed = false;
+                    self.handed_review_notes(id, &uuid);
                 }
                 if intake.is_some() {
                     self.note_intake_prompt(id, &text, now_ms());
@@ -1406,7 +1433,7 @@ impl AgentService {
             if inner
                 .live
                 .get_mut(id)
-                .is_some_and(|live| live.unqueue(uuid))
+                .is_some_and(|live| live.withdraw(uuid))
             {
                 self.publish(&mut inner);
             }

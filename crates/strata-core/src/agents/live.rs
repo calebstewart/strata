@@ -116,7 +116,15 @@ pub struct Live {
     /// The responses counted this turn: (output tokens, cost) by id.
     #[serde(skip)]
     counted: HashMap<String, (u64, f64)>,
+    /// Prompts that left the queue without the session taking them
+    /// (withdrawn, cancelled, or the session ended first), by uuid, until
+    /// the review notes they carried are put back ([`Self::was_untaken`]).
+    #[serde(skip)]
+    untaken: Vec<String>,
 }
+
+/// Untaken prompts remembered, at most.
+const MAX_UNTAKEN: usize = 64;
 
 /// A message from another session that the session holds rather than
 /// gives to Claude.
@@ -435,10 +443,12 @@ impl Live {
         for q in std::mem::take(&mut self.queued) {
             if q.in_flight {
                 self.queued.push(q);
-            } else if q.seen
-                && !q.taken
-                && (!q.whole.trim().is_empty() || !q.attachments.is_empty())
-            {
+                continue;
+            }
+            if !q.taken {
+                self.note_untaken(&q.uuid);
+            }
+            if q.seen && !q.taken && (!q.whole.trim().is_empty() || !q.attachments.is_empty()) {
                 self.unsent.push(q);
             }
         }
@@ -544,8 +554,43 @@ impl Live {
         std::mem::take(&mut self.unsent)
     }
 
-    /// The prompt `uuid` is gone: withdrawn, or never sent. Returns
-    /// whether it was there.
+    /// The user withdrew the prompt `uuid` before the session took it.
+    /// Returns whether it was there.
+    pub fn withdraw(&mut self, uuid: &str) -> bool {
+        let gone = self.unqueue(uuid);
+        if gone {
+            self.note_untaken(uuid);
+        }
+        gone
+    }
+
+    fn note_untaken(&mut self, uuid: &str) {
+        self.untaken.push(uuid.to_owned());
+        let skip = self.untaken.len().saturating_sub(MAX_UNTAKEN);
+        self.untaken.drain(..skip);
+    }
+
+    /// Whether the prompt `uuid` left the queue untaken; it is forgotten
+    /// once asked.
+    pub fn was_untaken(&mut self, uuid: &str) -> bool {
+        let before = self.untaken.len();
+        self.untaken.retain(|u| u != uuid);
+        self.untaken.len() != before
+    }
+
+    /// Whether the session has taken the prompt `uuid`: it says so, or the
+    /// prompt has left the queue (done, or never reported by an older
+    /// host). Whether one left untaken is [`Self::was_untaken`], which the
+    /// caller asks first.
+    pub fn taken(&self, uuid: &str) -> bool {
+        self.queued
+            .iter()
+            .find(|q| q.uuid == uuid)
+            .is_none_or(|q| q.taken)
+    }
+
+    /// The prompt `uuid` is gone: done, or never sent. Returns whether it
+    /// was there.
     pub fn unqueue(&mut self, uuid: &str) -> bool {
         let before = self.queued.len();
         self.queued.retain(|q| q.uuid != uuid);
@@ -610,8 +655,14 @@ impl Live {
                     q.seen = true;
                 }
             }
-            Some("completed") | Some("cancelled") => {
+            Some("completed") => {
                 self.unqueue(uuid);
+            }
+            Some("cancelled") => {
+                let taken = self.queued.iter().any(|q| q.uuid == uuid && q.taken);
+                if self.unqueue(uuid) && !taken {
+                    self.note_untaken(uuid);
+                }
             }
             _ => {}
         }
