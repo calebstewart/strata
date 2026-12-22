@@ -102,7 +102,11 @@ fn unescape(text: &str) -> String {
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let Some(end) = rest[..rest.len().min(12)].find(';') else {
+        // By byte: the 12th may fall inside a character, and ';' is ASCII.
+        let Some(end) = rest.as_bytes()[..rest.len().min(12)]
+            .iter()
+            .position(|&b| b == b';')
+        else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -350,6 +354,8 @@ mod tests {
             "a <b> &\"c'A"
         );
         assert_eq!(unescape("AT&T &bogus; &"), "AT&T &bogus; &");
+        // A multibyte character across the 12th byte after '&'.
+        assert_eq!(unescape("a &b c d e f…"), "a &b c d e f…");
     }
 
     #[test]
