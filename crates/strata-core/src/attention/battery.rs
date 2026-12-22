@@ -507,7 +507,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_critical_warning_while_sharing_reaches_the_history() {
         let f = Fixture::new(CriticalAction::None);
-        f.router.set_sharing(true);
+        f.router.screencast(crate::notifications::Screencast::Started);
         f.send(on_battery(9.0)).await;
         let part = f.part();
         assert_eq!(part["toasts"], json!([]));

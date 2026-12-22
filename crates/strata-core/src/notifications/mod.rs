@@ -58,7 +58,8 @@
 //! so nothing private reaches the share: every notification goes to the
 //! history, unread, and a toast up when sharing starts is hidden. It is a
 //! rule of its own beside the lock and focus mode, and there is no summary
-//! when sharing stops.
+//! when sharing stops. When unsure whether a share still runs (the event
+//! socket reconnected), the router keeps counting it as shared.
 //!
 //! **Activating** a notification (clicking it: the `default` action) tells
 //! its sender, and may make strata act itself: an [`Activator`] (the comms
@@ -497,6 +498,16 @@ pub fn route(n: &Incoming, ctx: &Context) -> Route {
     }
 }
 
+/// A change in the screencasts Hyprland runs ([`Notifications::screencast`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screencast {
+    Started,
+    Stopped,
+    /// Every share ended: a new compositor, or the user said so
+    /// (`notifications.endSharing`) after a stop was lost.
+    AllEnded,
+}
+
 /// Whether the D-Bus side runs (published as the part's `server` field).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerStatus {
@@ -585,8 +596,8 @@ struct Shown {
 
 struct Inner {
     locked: bool,
-    /// A screencast runs (see [`Notifications::set_sharing`]).
-    sharing: bool,
+    /// Screencasts running (see [`Notifications::screencast`]).
+    screencasts: u32,
     focus: BTreeSet<String>,
     open: BTreeMap<u32, Open>,
     /// Shown toasts, by id.
@@ -630,7 +641,7 @@ impl Notifications {
             hub,
             inner: Mutex::new(Inner {
                 locked: false,
-                sharing: false,
+                screencasts: 0,
                 focus: focus.into_iter().collect(),
                 open: BTreeMap::new(),
                 toasts: BTreeMap::new(),
@@ -726,7 +737,7 @@ impl Notifications {
             let mut inner = self.lock();
             let ctx = Context {
                 locked: inner.locked,
-                sharing: inner.sharing,
+                sharing: inner.screencasts > 0,
                 current: current.as_deref(),
                 focus_mode: current.as_ref().is_some_and(|c| inner.focus.contains(c)),
             };
@@ -1082,18 +1093,27 @@ impl Notifications {
         }
     }
 
-    /// Whether a screencast runs (from Hyprland, see `attention::screencast`).
-    /// While one does, nothing toasts, as while locked: notifications go to
-    /// the history, unread. Starting one hides every toast up, which stays
-    /// unread in the history. Stopping one replays nothing: the history and
-    /// the status line hold what arrived meanwhile.
-    pub fn set_sharing(&self, sharing: bool) {
-        {
+    /// A change in Hyprland's screencasts (from `attention::screencast`, or
+    /// `notifications.endSharing`). While any runs, nothing toasts, as while
+    /// locked: notifications go to the history, unread. The first start
+    /// hides every toast up, which stays unread in the history. The last
+    /// stop replays nothing: the history and the status line hold what
+    /// arrived meanwhile. Returns whether the screen counts as shared now.
+    pub fn screencast(&self, change: Screencast) -> bool {
+        let sharing = {
             let mut inner = self.lock();
-            if inner.sharing == sharing {
-                return;
+            let before = inner.screencasts > 0;
+            inner.screencasts = match change {
+                Screencast::Started => inner.screencasts.saturating_add(1),
+                // A stop with no start counted (strata-core started during
+                // a share) cannot take the count below zero.
+                Screencast::Stopped => inner.screencasts.saturating_sub(1),
+                Screencast::AllEnded => 0,
+            };
+            let sharing = inner.screencasts > 0;
+            if sharing == before {
+                return sharing;
             }
-            inner.sharing = sharing;
             if sharing {
                 let ids: Vec<u32> = inner.toasts.keys().copied().collect();
                 for id in ids {
@@ -1104,7 +1124,8 @@ impl Notifications {
                     }
                 }
             }
-        }
+            sharing
+        };
         tracing::info!(
             "screen {}: toasts {}",
             if sharing {
@@ -1115,6 +1136,7 @@ impl Notifications {
             if sharing { "suppressed" } else { "resumed" }
         );
         self.publish();
+        sharing
     }
 
     /// The unlock summary: how many of `missed` are still unread, and how
@@ -1326,7 +1348,7 @@ impl Notifications {
                 "focus": inner.focus.iter().collect::<Vec<_>>(),
                 "history": rows.iter().map(|r| history_json(r, &inner, &names)).collect::<Vec<_>>(),
                 "locked": inner.locked,
-                "sharing": inner.sharing,
+                "sharing": inner.screencasts > 0,
                 "server": inner.server.as_str(),
                 "toasts": inner.toasts.keys().collect::<Vec<_>>(),
                 "toastTimeouts": inner
