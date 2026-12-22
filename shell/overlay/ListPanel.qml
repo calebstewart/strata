@@ -13,6 +13,9 @@
 //   dim        in text3, and takes no click (an unsaved network)
 //   pending    takes no click; meta says what it waits for ("connecting…")
 //   error      shown in place of meta, in the error colour
+//   inert      only says something: takes no click, never lights up
+//   metaColor  meta's colour, instead of text3 (a limit past its warning)
+//   swatch     a dot of this colour in place of the glyph (a project's hue)
 // A click on any other row emits `activated(row)`. `host` is the overlay
 // (Overlay.qml) or null: a press holds the shade through a release of the key.
 import QtQuick
@@ -62,7 +65,7 @@ Rectangle {
 
                     required property var modelData
 
-                    readonly property bool clickable: !modelData.dim && !modelData.pending
+                    readonly property bool clickable: !modelData.dim && !modelData.pending && !modelData.inert
                     readonly property bool hovered: clickable && area.containsMouse
                     readonly property string meta: {
                         const d = modelData;
@@ -86,8 +89,17 @@ Rectangle {
                             leftMargin: Theme.spaceS
                             verticalCenter: parent.verticalCenter
                         }
-                        name: row.modelData.glyph ?? ""
+                        name: row.modelData.swatch ? "" : row.modelData.glyph ?? ""
                         color: row.modelData.dim ? Theme.text3 : Theme.text2
+
+                        Rectangle {
+                            visible: !!row.modelData.swatch
+                            anchors.centerIn: parent
+                            width: Theme.spaceS
+                            height: width
+                            radius: width / 2
+                            color: row.modelData.swatch ?? "transparent"
+                        }
                     }
 
                     Text {
@@ -144,7 +156,7 @@ Rectangle {
                         textFormat: Text.PlainText
                         text: row.meta
                         font: Theme.hint
-                        color: row.modelData.error ? Theme.error : row.modelData.pending ? Theme.text2 : Theme.text3
+                        color: row.modelData.error ? Theme.error : row.modelData.metaColor ? row.modelData.metaColor : row.modelData.pending ? Theme.text2 : Theme.text3
                         elide: Text.ElideRight
                     }
 

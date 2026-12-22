@@ -4,6 +4,10 @@
 // place. A connected tile (or keep awake while on) is tinted with the
 // accent; a disabled one (its service is down) shows its value in text3.
 //
+// With `meters` (spend's usage limit windows), the value and detail give
+// way to one labelled bar per meter, and `aside` (the dollar figure) moves
+// to the eyebrow's line.
+//
 // A `clickable` tile (Wi-Fi, Bluetooth, keep awake) emits `clicked` for a
 // click anywhere but its round button, to open its list, and lights up
 // under the pointer; the chevron there is only a hint. The round button
@@ -30,6 +34,15 @@ Rectangle {
     // A bar of shares in place of the detail line: [{ weight, color }], in
     // order. Shares with no weight are left out.
     property var shares: []
+    // Bars in place of the value and detail, one per line: [{ label, level
+    // (0 to 1), text, color }]. The label ("5h") is before the bar, the
+    // text ("48m") after it, both in `color` past a warning.
+    property var meters: []
+    // Small, at the end of the eyebrow's line, with `asideUnit` after it
+    // in text3 (spend's "$41 est." while meters show).
+    property string aside
+    property string asideUnit
+    readonly property bool metered: (meters ?? []).length > 0
     // Tinted with the accent: on a network, or a device connected.
     property bool connected: false
     // A hint that the tile opens a list, and whether that list is open.
@@ -115,7 +128,8 @@ Rectangle {
             anchors {
                 left: icon.right
                 leftMargin: Theme.spaceS
-                right: chevron.visible ? chevron.left : parent.right
+                right: asideRow.visible ? asideRow.left : chevron.visible ? chevron.left : parent.right
+                rightMargin: asideRow.visible ? Theme.spaceXs : 0
                 verticalCenter: parent.verticalCenter
             }
             textFormat: Text.PlainText
@@ -123,6 +137,35 @@ Rectangle {
             font: Theme.eyebrow
             color: tile.connected ? Qt.tint(Theme.text3, Qt.alpha(Theme.accent, 0.6)) : Theme.text3
             elide: Text.ElideRight
+        }
+
+        Row {
+            id: asideRow
+
+            visible: tile.aside !== ""
+            anchors {
+                right: chevron.visible ? chevron.left : parent.right
+                rightMargin: chevron.visible ? Theme.spaceXs : 0
+                verticalCenter: parent.verticalCenter
+            }
+            spacing: Theme.spaceXs
+
+            Text {
+                id: asideText
+
+                textFormat: Text.PlainText
+                text: tile.aside
+                font: Theme.hint
+                color: Theme.text2
+            }
+            Text {
+                visible: tile.asideUnit !== ""
+                anchors.baseline: asideText.baseline
+                textFormat: Text.PlainText
+                text: tile.asideUnit
+                font: Theme.hint
+                color: Theme.text3
+            }
         }
 
         // A hint only: the whole tile opens the list.
@@ -139,6 +182,7 @@ Rectangle {
     }
 
     Row {
+        visible: !tile.metered
         anchors {
             bottom: footer.top
             left: parent.left
@@ -170,9 +214,91 @@ Rectangle {
         }
     }
 
+    // The meters, bottom up from where the footer is.
+    Column {
+        id: meterColumn
+
+        visible: tile.metered
+        anchors {
+            bottom: parent.bottom
+            bottomMargin: Theme.spaceS
+            left: parent.left
+            leftMargin: Theme.spaceM
+            right: parent.right
+            rightMargin: Theme.spaceM
+        }
+        spacing: Theme.spaceXs
+
+        Repeater {
+            model: tile.meters ?? []
+
+            Item {
+                id: meter
+
+                required property var modelData
+                readonly property color tone: modelData.color ?? Theme.text2
+
+                width: meterColumn.width
+                height: meterLabel.implicitHeight
+
+                Text {
+                    id: meterLabel
+
+                    width: meterLabelWidth.implicitWidth
+                    textFormat: Text.PlainText
+                    text: meter.modelData.label ?? ""
+                    font: Theme.hint
+                    color: meter.modelData.color ? meter.tone : Theme.text3
+                }
+
+                Rectangle {
+                    id: track
+
+                    anchors {
+                        left: meterLabel.right
+                        leftMargin: Theme.spaceS
+                        right: meterText.left
+                        rightMargin: Theme.spaceS
+                        verticalCenter: parent.verticalCenter
+                    }
+                    height: Theme.trackHeight
+                    radius: height / 2
+                    color: Theme.muted
+
+                    Rectangle {
+                        width: parent.width * Math.max(0, Math.min(1, meter.modelData.level ?? 0))
+                        height: parent.height
+                        radius: parent.radius
+                        color: meter.tone
+                    }
+                }
+
+                Text {
+                    id: meterText
+
+                    anchors.right: parent.right
+                    textFormat: Text.PlainText
+                    text: meter.modelData.text ?? ""
+                    font: Theme.hint
+                    color: meter.modelData.color ? meter.tone : Theme.text2
+                }
+            }
+        }
+
+        // The widest label, so the bars line up.
+        Text {
+            id: meterLabelWidth
+
+            visible: false
+            text: "wk"
+            font: Theme.hint
+        }
+    }
+
     Item {
         id: footer
 
+        visible: !tile.metered
         height: detailText.implicitHeight
         anchors {
             bottom: parent.bottom

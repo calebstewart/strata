@@ -21,6 +21,8 @@ Column {
     required property var system
     // The `spend` part, or null before the first one.
     property var spend: null
+    // The `limits` part (usage limit windows), or null.
+    property var limits: null
     // The `projects` part, for the spend bar's hues.
     property var projects: []
     // The `awake` part (keep awake), or null while strata-core is down.
@@ -43,7 +45,7 @@ Column {
     property var host: null
 
     // The list that is open below the rows: "output", "input", "wifi",
-    // "bluetooth", "awake", or "" for none.
+    // "bluetooth", "awake", "spend", or "" for none.
     property string openList: ""
 
     // Networks are looked for, and the audio devices tracked, only while
@@ -82,6 +84,8 @@ Column {
             return bluetoothList;
         case "awake":
             return awakeList;
+        case "spend":
+            return spendList;
         default:
             return { title: "", rows: [] };
         }
@@ -403,6 +407,113 @@ Column {
         return { eyebrow: "Network", glyph: "wired", iconKind: "label", value: "Offline", valueColor: Theme.text2, detail: "" };
     }
 
+    // Usage limits (#241): the 5-hour and weekly windows, as the last hosted
+    // turn reported them. A window turns amber at the API's warning or
+    // WARN_AT used, and red while it refuses requests.
+    readonly property real limitWarnAt: 0.8
+    readonly property var limitWindows: (limits?.windows ?? []).filter(w => w.type !== "overage")
+    readonly property var limitMeterWindows: ["five_hour", "seven_day"].map(t => limitWindows.find(w => w.type === t)).filter(w => !!w)
+    readonly property bool hasLimits: limitMeterWindows.length > 0
+
+    function limitColor(w) {
+        if (w.status === "rejected")
+            return Theme.error;
+        if (w.status === "allowed_warning" || (w.utilization ?? 0) >= limitWarnAt)
+            return Theme.warn;
+        return null;
+    }
+
+    // When a window resets, short: "48m" within the hour, "14:30" within
+    // the day (and always while it refuses requests), else "Mon".
+    function resetShort(w) {
+        if (typeof w.resetsAt !== "number" || w.stale)
+            return w.stale ? "reset" : "";
+        const ms = w.resetsAt - now.getTime();
+        const at = new Date(w.resetsAt);
+        if (ms < 60 * 60000 && w.status !== "rejected")
+            return Math.max(1, Math.ceil(ms / 60000)) + "m";
+        if (ms < 24 * 60 * 60000)
+            return Qt.formatTime(at, Theme.clockFormat);
+        return Qt.formatDate(at, Theme.weekdayFormat);
+    }
+
+    // When a window resets, in full: "14:30", "Mon 09:00".
+    function resetLong(w) {
+        if (typeof w.resetsAt !== "number")
+            return "";
+        const at = new Date(w.resetsAt);
+        const sameDay = at.toDateString() === now.toDateString();
+        return (sameDay ? "" : Qt.formatDate(at, Theme.weekdayFormat) + " ") + Qt.formatTime(at, Theme.clockFormat);
+    }
+
+    function windowName(type) {
+        return ({
+                five_hour: "5-hour window",
+                seven_day: "Weekly window",
+                seven_day_opus: "Weekly · Opus",
+                seven_day_sonnet: "Weekly · Sonnet"
+            })[type] ?? type;
+    }
+
+    readonly property var spendMeters: limitMeterWindows.map(w => ({
+                label: w.type === "five_hour" ? "5h" : "wk",
+                level: w.status === "rejected" ? 1 : (w.utilization ?? 0),
+                text: resetShort(w),
+                color: limitColor(w)
+            }))
+
+    // "4m ago", for how old the limit figures are.
+    function ago(ms) {
+        const m = Math.floor(Math.max(0, now.getTime() - ms) / 60000);
+        if (m < 1)
+            return "just now";
+        if (m < 60)
+            return m + "m ago";
+        const h = Math.floor(m / 60);
+        return h < 24 ? h + "h ago" : Math.floor(h / 24) + "d ago";
+    }
+
+    // The spend tile's list: the limit windows in full, then what each
+    // project spent this week (the shares the tile shows without limits).
+    readonly property bool hasSpendList: hasLimits || (spend?.projects ?? []).length > 0
+    readonly property var spendList: {
+        const rows = limitWindows.map(w => {
+            const parts = [];
+            if (w.status === "rejected")
+                parts.push("limit reached");
+            else if (typeof w.utilization === "number")
+                parts.push(Math.round(w.utilization * 100) + "%");
+            if (w.stale)
+                parts.push("reset");
+            else if (resetLong(w) !== "")
+                parts.push("resets " + resetLong(w));
+            return {
+                key: "limit:" + w.type,
+                glyph: "clock",
+                name: windowName(w.type),
+                meta: parts.join(" · "),
+                metaColor: limitColor(w),
+                inert: true
+            };
+        });
+        for (const share of (spend?.projects ?? []))
+            rows.push({
+                key: "project:" + share.project,
+                swatch: projectColour(share.project),
+                name: share.projectName ?? "outside projects",
+                meta: "$" + share.costUsd.toFixed(2),
+                inert: true
+            });
+        const seen = Math.max(0, ...limitWindows.map(w => w.seenAt ?? 0));
+        const title = ["Spend since Monday", spend ? "$" + spend.costUsd.toFixed(2) + " est." : "", seen > 0 ? "limits as of " + ago(seen) : ""];
+        return { title: title.filter(x => x).join(" · "), rows: rows };
+    }
+
+    onHasSpendListChanged: {
+        if (!hasSpendList && openList === "spend")
+            closeList();
+    }
+
     // The spend bar: the most expensive shares (spend outside every project
     // in subtle), as many as there are project hues.
     readonly property var spendShares: (spend?.projects ?? []).slice(0, 5).map(share => ({
@@ -590,18 +701,28 @@ Column {
 
         // What agents spent since Monday (the `spend` part): estimated from
         // API list prices, which on a subscription is a measure of usage,
-        // not a bill; "est." says so.
+        // not a bill; "est." says so. With usage limits known (the `limits`
+        // part), the 5-hour and weekly windows take the tile's body and the
+        // dollars move beside the eyebrow; the shares move to the list.
         Tile {
             id: spendTile
 
             width: toggles.cellWidth
             glyph: "coin"
-            eyebrow: "Spend · week"
+            eyebrow: block.hasLimits ? "Spend" : "Spend · week"
             value: block.spend ? "$" + block.spend.costUsd.toFixed(2) : "--"
             valueColor: block.spend ? Theme.foreground : Theme.text3
             unit: block.spend ? "est." : ""
             detail: block.spend ? "" : "no spend yet"
             shares: block.spendShares
+            meters: block.spendMeters
+            aside: block.hasLimits ? "$" + (block.spend ? Math.round(block.spend.costUsd) : 0) : ""
+            asideUnit: block.hasLimits ? "est." : ""
+            chevron: block.hasSpendList
+            clickable: block.hasSpendList
+            open: block.openList === "spend"
+            host: block.host
+            onClicked: block.toggleList("spend")
         }
     }
 

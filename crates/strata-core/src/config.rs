@@ -28,6 +28,7 @@ pub struct Config {
     pub claude: String,
     pub agent_host: AgentHostConfig,
     pub design: DesignConfig,
+    pub spend: SpendConfig,
 }
 
 impl Default for Config {
@@ -43,6 +44,7 @@ impl Default for Config {
             claude: "claude".into(),
             agent_host: AgentHostConfig::default(),
             design: DesignConfig::default(),
+            spend: SpendConfig::default(),
         }
     }
 }
@@ -70,6 +72,15 @@ impl Default for AgentHostConfig {
                 .to_vec(),
         }
     }
+}
+
+/// What agents spend (agents::spend, attention::limits).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpendConfig {
+    /// A notification when the week's estimated spend passes this many US
+    /// dollars, once a week. `None` (the default): none.
+    pub weekly_alert_usd: Option<f64>,
 }
 
 /// Design mode (agents::design).
@@ -178,6 +189,7 @@ mod tests {
         assert_eq!(config.terminal.class, "Alacritty");
         assert_eq!(config.agent_host.build, None);
         assert!(config.design.viewer.is_empty());
+        assert_eq!(config.spend.weekly_alert_usd, None);
     }
 
     #[test]
@@ -189,10 +201,12 @@ mod tests {
                 "terminal": {"command": ["/bin/alacritty"], "restoreCommands": ["nvim"]},
                 "snapshotIntervalSecs": 5,
                 "agentHost": {"build": "/nix/store/abc-strata-sidecar-0.1.0"},
-                "design": {"viewer": ["/bin/strata-design"]}
+                "design": {"viewer": ["/bin/strata-design"]},
+                "spend": {"weeklyAlertUsd": 50}
             }"#,
         )
         .unwrap();
+        assert_eq!(config.spend.weekly_alert_usd, Some(50.0));
         assert_eq!(config.design.viewer, vec!["/bin/strata-design"]);
         assert_eq!(config.layout, Layout::Zones);
         assert_eq!(config.hyprland.dispatch_syntax, DispatchSyntax::Hyprlang);

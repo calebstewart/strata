@@ -176,6 +176,21 @@ pub struct Agent {
     /// For a hosted agent: its session is open in the host right now. Not
     /// stored; the host says which sessions it has when it attaches.
     pub loaded: bool,
+    /// The usage limit that ended its last turn (`super::limits`), while it
+    /// is failed on it.
+    pub limit: Option<Limit>,
+    /// When strata is to prompt it to go on (`resume at reset`), unix
+    /// milliseconds. Only while `limit` is set.
+    pub resume_at: Option<i64>,
+}
+
+/// A usage limit an agent's turn ran into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Limit {
+    /// The window (`five_hour`, `seven_day`, ...), if strata knows it.
+    pub kind: Option<String>,
+    /// When it resets, unix milliseconds, if strata knows.
+    pub resets_at: Option<i64>,
 }
 
 impl Agent {
@@ -202,6 +217,8 @@ impl Agent {
             start_mode: None,
             intake: None,
             loaded: false,
+            limit: None,
+            resume_at: None,
         }
     }
 
@@ -280,6 +297,13 @@ impl Agent {
         }
         if !self.state.needs_attention() {
             self.pending = None;
+        }
+        // A limit belongs to the failure it caused: the agent moving on (or
+        // failing again, which may set it anew) clears it, and with it a
+        // resume at its reset.
+        if self.state != AgentState::Failed || *activity == Activity::Failed {
+            self.limit = None;
+            self.resume_at = None;
         }
 
         if (self.state, &self.detail) != (before.0, &before.1) {

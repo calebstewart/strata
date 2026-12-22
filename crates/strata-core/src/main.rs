@@ -170,6 +170,7 @@ async fn run(config: Config) -> Result<(), String> {
         hypr.clone(),
     ));
 
+    let weekly_alert_usd = config.spend.weekly_alert_usd;
     let projects = project::ProjectService::new(
         config,
         store,
@@ -208,6 +209,12 @@ async fn run(config: Config) -> Result<(), String> {
         agents.clone(),
         hub.clone(),
         notifications.clone(),
+    ));
+    tokio::spawn(attention::limits::run(
+        agents.clone(),
+        hub.clone(),
+        notifications.clone(),
+        weekly_alert_usd,
     ));
 
     let awake = awake::Awake::new(hub.clone(), Box::<logind::IdleInhibitor>::default());

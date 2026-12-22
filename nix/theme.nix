@@ -240,10 +240,12 @@ rec {
       dwell = 150;
     };
 
-    # Qt date/time formats: `23:04` and `Friday, 18 December`.
+    # Qt date/time formats: `23:04`, `Friday, 18 December`, and `Fri` (a
+    # time later this week, as `Fri 09:00`).
     formats = {
       clock = "HH:mm";
       date = "dddd, d MMMM";
+      weekday = "ddd";
     };
   };
 
@@ -455,6 +457,7 @@ rec {
           // The one clock and date format: `23:04`, `Friday, 18 December`.
           readonly property string clockFormat: ${str t.formats.clock}
           readonly property string dateFormat: ${str t.formats.date}
+          readonly property string weekdayFormat: ${str t.formats.weekday}
       }
     '';
 

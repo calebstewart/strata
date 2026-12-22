@@ -104,6 +104,11 @@ let
       // lib.optionalAttrs cfg.agents.design.enable {
         design.viewer = cfg.agents.design.command;
       }
+      # A toast when the week's agent spend passes it
+      # (crates/strata-core/src/attention/limits.rs).
+      // lib.optionalAttrs (cfg.agents.spend.weeklyAlertUsd != null) {
+        spend.weeklyAlertUsd = cfg.agents.spend.weeklyAlertUsd;
+      }
     )
   );
 in

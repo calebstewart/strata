@@ -629,6 +629,17 @@ FloatingWindow {
         });
     }
 
+    // Resume the agent when the usage limit that stopped it resets, or no
+    // longer (#241).
+    function resumeAtReset(on) {
+        if (!agent)
+            return;
+        StrataState.call("agent.resumeAtReset", { id: agent.id, on: on }, err => {
+            if (err)
+                status = err.message;
+        });
+    }
+
     // ---- Session actions: the tab menu and its keys (the CLI has them as
     // `strata agent stop`, `rename`, `forget` and `discard`) ----
 
@@ -1238,6 +1249,7 @@ FloatingWindow {
             height: visible ? implicitHeight : 0
             agent: win.agent
             onStop: win.interrupt()
+            onResumeAtReset: on => win.resumeAtReset(on)
             designOpen: !!win.design
             onDesignClicked: AgentWindows.focusDesign(win.agent.id, message => win.status = message)
             onModelClicked: chip => win.openModelMenu(chip)

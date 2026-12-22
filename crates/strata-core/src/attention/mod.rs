@@ -10,6 +10,9 @@
 //!   service.
 //! - [`modes`]: a hosted agent going into Bypass or Auto (it no longer asks
 //!   about everything) gets a toast saying so.
+//! - [`limits`]: an agent stopped by a usage limit, a limit window nearly
+//!   used up and the week's spend past a set amount get toasts; a limited
+//!   hosted agent's has Resume at reset.
 //! - [`comms`]: activating a notification from a comms app (Signal, the
 //!   Discord client) shows `special:comms` on that app's window.
 //! - `attention.counts` (below): numbers, and only numbers, for the lock
@@ -17,6 +20,7 @@
 
 pub mod agents;
 pub mod comms;
+pub mod limits;
 pub mod modes;
 pub mod requests;
 

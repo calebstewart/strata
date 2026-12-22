@@ -185,6 +185,7 @@ Interrupting a turn denies whatever it waits on. Requests survive a restart of s
 | `Enter` / `p` | Open the session in its agent window / go to its project |
 | `d` `m` `r` `z`, `x` twice | On a done agent: [review](#diff-review), merge, rebase, dismiss, discard |
 | `Space` | On a failed agent: show its last 50 lines |
+| `r` | On an agent a [usage limit](#usage-limits) stopped: resume it when the limit resets, or no longer |
 | `Esc` | Close |
 
 A request whose input can't be shown whole offers no `y` or `a`. Press `Enter` to see it in the agent window.
@@ -255,6 +256,18 @@ The overlay's **Spend · week** tile and `strata agent spend [--since YYYY-MM-DD
 - **Terminal agents** are read from their transcripts.
 
 On a subscription, the figure measures usage; it isn't a bill.
+
+`programs.strata.agents.spend.weeklyAlertUsd = 50;` sends a notification once a week when the estimate passes $50. It is off by default.
+
+#### Usage limits
+
+Hosted turns report the account's usage limits: the 5-hour window and the weekly one, how much of each is used, and when each resets. Once a hosted agent has run, the Spend tile shows them as two bars, `5h` and `wk`, each with its reset time. The dollar figure moves beside the tile's title, still marked "est.". A bar turns amber when the window is nearly used up (Claude's warning, or 80%), and red while a limit is in force. Click the tile for the exact reset times, how old the figures are, and what each project spent. Terminal agents don't report limits, so with no hosted agent running the figures can be old.
+
+- **A window nearly used up** gets a notification, once per window: "5-hour usage at 86%", with its reset time.
+- **An agent stopped by a limit** reads **Limited** instead of Failed, with the window and its reset time. It also gets a notification under its project.
+- **Resume at reset.** For a hosted agent, choose **Resume at** in the status strip, `r` in the inbox, or **Resume at reset** on the notification. A minute after the limit resets, strata prompts it: "Continue where you left off. Your last turn was stopped by a usage limit." The strip then reads "Resumes 14:31", with **Cancel**. Prompting the agent yourself cancels it. If the resumed turn hits a limit again (the weekly one behind the 5-hour one, say), strata doesn't set it again on its own.
+
+A terminal agent stopped by a limit gets the notification but no resume, since strata can't prompt it.
 
 ### Restarts
 
