@@ -42,7 +42,11 @@ Item {
     property int selectedIssue: 0
     // The agents part, for a taken session's live state.
     property var agents: []
+    // When the list was asked for; `time` moves on from it while the list
+    // shows (`ticked`), so ages and a rate limit's end keep up.
     property real now: Date.now()
+    property real ticked: 0
+    readonly property real time: Math.max(now, ticked)
 
     signal refresh
     signal sortClicked(Item chip)
@@ -118,7 +122,7 @@ Item {
     function age(ms) {
         if (typeof ms !== "number")
             return "";
-        const s = Math.max(0, (now - ms) / 1000);
+        const s = Math.max(0, (time - ms) / 1000);
         if (s < 3600)
             return Math.max(1, Math.round(s / 60)) + "m";
         if (s < 86400)
@@ -173,7 +177,7 @@ Item {
             return "from " + age(list.fetchedAt) + " ago";
         return age(list.fetchedAt) + " ago";
     }
-    readonly property bool canRefresh: !loading && !(list && list.stale && list.stale.reason === "rate_limited" && typeof list.stale.until === "number" && list.stale.until > now)
+    readonly property bool canRefresh: !loading && !(list && list.stale && list.stale.reason === "rate_limited" && typeof list.stale.until === "number" && list.stale.until > time)
 
     // Why there is no list, in a line.
     readonly property string errorText: {
@@ -199,7 +203,16 @@ Item {
             return error.message ?? "GitHub could not be read.";
         }
     }
-    readonly property bool retryable: !!error && ["no_token", "refused", "unreachable", "other", undefined].indexOf(error.reason) >= 0
+    // A rate limit can be tried again once it has reset (or if GitHub did
+    // not say when).
+    readonly property bool retryable: !!error && (["no_token", "refused", "unreachable", "other", undefined].indexOf(error.reason) >= 0 || (error.reason === "rate_limited" && !(typeof error.until === "number" && error.until > time)))
+
+    Timer {
+        interval: 30000
+        repeat: true
+        running: root.visible && (!!root.list || !!root.error)
+        onTriggered: root.ticked = Date.now()
+    }
 
     Column {
         id: body

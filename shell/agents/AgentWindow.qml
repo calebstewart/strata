@@ -778,8 +778,13 @@ FloatingWindow {
             snapshotView.contentY = Math.max(0, top - Theme.spaceS);
     }
 
-    // Start on a row: the issue's card, started as it is.
+    // Start on a row: the issue's card, started as it is; for the issue
+    // whose card is open, that card as edited.
     function quickStartIssue(n) {
+        if (issueCard && issueCard.issue === n && !proposal) {
+            card.submit();
+            return;
+        }
         openIssueCard(n, c => startIssue(c.issue, c.title, c.branch, c.brief, ""));
     }
 
@@ -808,7 +813,9 @@ FloatingWindow {
                 return;
             }
             fromIntake = Object.assign({}, fromIntake, { [result.agent]: true });
-            issueCard = null;
+            // Another issue's card, open meanwhile, stays with its edits.
+            if (issueCard && issueCard.issue === issue)
+                issueCard = null;
             selectTab(result.agent);
         });
     }

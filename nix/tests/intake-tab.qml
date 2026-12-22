@@ -702,6 +702,10 @@ Rectangle {
             issues.list = Object.assign(issueList(), { stale: { reason: "rate_limited", message: "x", until: 4 * 3600 * 1000 } });
             verify(find(issues, "issueFreshness").text.startsWith("rate limited until "));
             compare(find(issues, "issueRefresh"), null);
+            // The list's clock moves on past the reset: ↻ is back.
+            issues.ticked = 5 * 3600 * 1000;
+            verify(find(issues, "issueRefresh") !== null);
+            issues.ticked = 0;
             hideIssues();
         }
 
@@ -723,6 +727,15 @@ Rectangle {
             }
             issues.error = { reason: "rate_limited", message: "x" };
             compare(find(issues, "issueError").text, "GitHub's rate limit is used up.");
+            verify(texts(issues, []).indexOf("Try again") >= 0);
+            // Until it resets, no retry; once the clock passes it, one.
+            issues.now = 1000;
+            issues.ticked = 0;
+            issues.error = { reason: "rate_limited", message: "x", until: 5000 };
+            verify(texts(issues, []).indexOf("Try again") < 0);
+            issues.ticked = 6000;
+            verify(texts(issues, []).indexOf("Try again") >= 0);
+            issues.ticked = 0;
             // Loading: no text, the placeholder rows.
             issues.error = null;
             issues.loading = true;
