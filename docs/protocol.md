@@ -84,7 +84,7 @@ Params: exactly one of
 - `{"path": "/abs/dir"}`: a directory inside the project. The project is the nearest ancestor containing `.git` (or the directory itself outside a repository). Created on first use. Relative paths are refused: the daemon does not share the caller's working directory.
 - `{"project": <key>}`: an existing project, where a key is its id (number or numeric string), path, workspace name or display name.
 
-Shows the project's hidden windows, switches to its workspace, and starts every saved terminal that has no window (after a reboot, all of them). A project with no terminals and no windows gets one terminal at its root.
+Shows the project's hidden windows, switches to its workspace, and starts every saved terminal that has no window (after a reboot, all of them). A project with no terminals and no windows gets one terminal at its root, unless `"terminal": false` is given (with either form): the agent window opens its project so, to be the only window on an empty workspace.
 
 Returns `{"project": Project, "shown": int, "launched": int}`: windows brought back and terminals started.
 

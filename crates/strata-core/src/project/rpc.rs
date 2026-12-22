@@ -35,6 +35,14 @@ struct OpenParams {
     /// An existing project instead of a path.
     #[serde(default)]
     project: Option<ProjectKey>,
+    /// False: a project with no terminals is not given one (the agent
+    /// window, opening its project to be its only window).
+    #[serde(default = "yes")]
+    terminal: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -76,9 +84,9 @@ pub fn register(registry: &mut Registry, service: Arc<ProjectService>) {
                             "path must be absolute (the daemon has no working directory of yours)",
                         ));
                     }
-                    s.open_path(&path).await
+                    s.open_path_with(&path, p.terminal).await
                 }
-                (None, Some(key)) => s.open_key(&key.as_string()).await,
+                (None, Some(key)) => s.open_key_with(&key.as_string(), p.terminal).await,
                 _ => Err(RpcError::invalid_params(
                     "give exactly one of path and project",
                 )),
