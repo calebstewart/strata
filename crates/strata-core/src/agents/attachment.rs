@@ -55,6 +55,9 @@ pub const MAX_STAGED: usize = 50;
 pub const MAX_STAGED_BYTES: u64 = 100 * 1024 * 1024;
 /// How long a staged entry is kept.
 const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a new entry is safe from the caps: long enough for the prompt
+/// it was attached to to reach the host.
+const FRESH: Duration = Duration::from_secs(10 * 60);
 /// The longest name kept, in characters.
 const MAX_NAME: usize = 200;
 
@@ -154,14 +157,68 @@ fn wayland_display() -> Option<String> {
     found.next().is_none().then_some(first)
 }
 
+/// How long `wl-paste` may take: a clipboard owner that never answers
+/// must not leave Ctrl+V (or a blocking thread) hanging.
+pub const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Runs `cmd`, reading at most `limit` bytes of its output, for at most
+/// `timeout`; then it is killed. The output, and whether it succeeded
+/// (`false` once killed for the limit).
+pub fn run_bounded(
+    mut cmd: Command,
+    limit: u64,
+    timeout: Duration,
+) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut child = cmd.stdout(Stdio::piped()).spawn()?;
+    let out = child.stdout.take();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = match out {
+            Some(out) => out.take(limit).read_to_end(&mut bytes).map(|_| bytes),
+            None => Ok(bytes),
+        };
+        let _ = tx.send(read);
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let Ok(read) = rx.recv_timeout(timeout) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "the clipboard did not answer in time",
+        ));
+    };
+    let bytes = read?;
+    // It closed its output: let it exit, until the deadline. Over the
+    // limit, it may still be writing and need not finish.
+    let mut status = None;
+    if (bytes.len() as u64) < limit {
+        while std::time::Instant::now() < deadline {
+            if let Some(done) = child.try_wait()? {
+                status = Some(done);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    if status.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    Ok((bytes, status.is_some_and(|s| s.success())))
+}
+
 impl Clipboard for WlPaste {
     fn types(&self) -> std::io::Result<Vec<String>> {
-        let out = self.command().arg("--list-types").output()?;
+        let mut cmd = self.command();
+        cmd.arg("--list-types");
+        let (out, ok) = run_bounded(cmd, 64 * 1024, CLIPBOARD_TIMEOUT)?;
         // Nothing on the clipboard: wl-paste fails, which is no error here.
-        if !out.status.success() {
+        if !ok {
             return Ok(Vec::new());
         }
-        Ok(String::from_utf8_lossy(&out.stdout)
+        Ok(String::from_utf8_lossy(&out)
             .lines()
             .map(|l| l.trim().to_owned())
             .filter(|l| !l.is_empty())
@@ -169,19 +226,9 @@ impl Clipboard for WlPaste {
     }
 
     fn read(&self, mime: &str, limit: u64) -> std::io::Result<Vec<u8>> {
-        let mut child = self
-            .command()
-            .args(["--no-newline", "--type", mime])
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let mut bytes = Vec::new();
-        if let Some(out) = child.stdout.take() {
-            out.take(limit).read_to_end(&mut bytes)?;
-        }
-        // Over the limit, it may still be writing: it need not finish.
-        let _ = child.kill();
-        let _ = child.wait();
-        Ok(bytes)
+        let mut cmd = self.command();
+        cmd.args(["--no-newline", "--type", mime]);
+        run_bounded(cmd, limit, CLIPBOARD_TIMEOUT).map(|(bytes, _)| bytes)
     }
 }
 
@@ -189,6 +236,10 @@ impl Clipboard for WlPaste {
 pub struct Stage {
     dir: PathBuf,
     clipboard: Box<dyn Clipboard>,
+    /// Held while entries are written, pruned or removed: a prune must
+    /// never see an entry half-written (its data before its record) and
+    /// take it for a stray.
+    lock: std::sync::Mutex<()>,
 }
 
 /// An image's type, from its first bytes.
@@ -268,7 +319,11 @@ fn new_id() -> Result<String, RpcError> {
 
 impl Stage {
     pub fn new(dir: PathBuf, clipboard: Box<dyn Clipboard>) -> Self {
-        Self { dir, clipboard }
+        Self {
+            dir,
+            clipboard,
+            lock: std::sync::Mutex::new(()),
+        }
     }
 
     /// `$XDG_RUNTIME_DIR/strata/attachments`, reading the clipboard with
@@ -303,10 +358,15 @@ impl Stage {
         Ok(())
     }
 
+    fn locked(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Stages `data` (if any) and its record. Prunes first.
     fn save(&self, mut staged: Staged, data: Option<&[u8]>) -> Result<Staged, RpcError> {
         self.ensure_dir()?;
-        self.prune(SystemTime::now());
+        let _held = self.locked();
+        self.prune_locked(SystemTime::now());
         if let Some(data) = data {
             std::fs::write(self.data_path(&staged.id), data)
                 .map_err(|e| io_err("cannot stage the attachment", e))?;
@@ -450,9 +510,14 @@ impl Stage {
                 "{id} is not an attachment"
             )));
         }
+        let _held = self.locked();
+        self.remove_files(id);
+        Ok(())
+    }
+
+    fn remove_files(&self, id: &str) {
         let _ = std::fs::remove_file(self.data_path(id));
         let _ = std::fs::remove_file(self.meta_path(id));
-        Ok(())
     }
 
     /// The staged attachment `id`, or `None` once it is gone (pruned, or
@@ -519,48 +584,44 @@ impl Stage {
         Ok(out)
     }
 
-    /// The prompt's content blocks: its text, then each attachment after
-    /// its marker. An image block names the staged file (`path`); the host
-    /// reads it into `source`.
-    pub fn content(&self, text: &str, staged: &[Staged]) -> Result<Value, RpcError> {
+    /// The prompt's attachments as content blocks for the host, each after
+    /// its marker; the host puts the prompt's text before them. Nothing
+    /// staged is read here, so the line to the host stays small whatever
+    /// is attached: an image is its staged file (`path`), which the host
+    /// reads into `source`; a text file is its staged copy (`text_file`:
+    /// `path` and the marker's opening, `open`), which the host reads into
+    /// a text block.
+    pub fn blocks(&self, staged: &[Staged]) -> Value {
         let mut blocks = Vec::new();
-        if !text.trim().is_empty() {
-            blocks.push(json!({"type": "text", "text": text}));
-        }
         for s in staged {
+            let path = self.data_path(&s.id).to_string_lossy().into_owned();
             match s.kind {
                 Kind::Image => {
                     let media_type = s.media_type.as_deref().unwrap_or("image/png");
                     blocks.push(json!({"type": "text", "text": marker(s, None)}));
-                    blocks.push(json!({
-                        "type": "image",
-                        "path": self.data_path(&s.id).to_string_lossy(),
-                        "media_type": media_type,
-                    }));
+                    blocks.push(json!({"type": "image", "path": path, "media_type": media_type}));
                 }
                 Kind::Text => {
-                    let contents = std::fs::read(self.data_path(&s.id))
-                        .ok()
-                        .and_then(|d| String::from_utf8(d).ok())
-                        .ok_or_else(|| {
-                            RpcError::invalid_params(format!(
-                                "attachment {} is gone: attach it again",
-                                s.name
-                            ))
-                        })?;
-                    blocks.push(json!({"type": "text", "text": marker(s, Some(&contents))}));
+                    blocks.push(json!({"type": "text_file", "path": path, "open": open_tag(s)}));
                 }
                 Kind::File => {
                     blocks.push(json!({"type": "text", "text": marker(s, None)}));
                 }
             }
         }
-        Ok(Value::Array(blocks))
+        Value::Array(blocks)
     }
 
     /// Removes entries past [`KEEP`], records without their data, stray
-    /// files, and the oldest beyond [`MAX_STAGED`] or [`MAX_STAGED_BYTES`].
+    /// files, and the oldest beyond [`MAX_STAGED`] or [`MAX_STAGED_BYTES`]
+    /// (but none made in the last [`FRESH`], which a prompt on its way may
+    /// still need).
     pub fn prune(&self, now: SystemTime) {
+        let _held = self.locked();
+        self.prune_locked(now);
+    }
+
+    fn prune_locked(&self, now: SystemTime) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
         };
@@ -588,19 +649,20 @@ impl Stage {
                     let bytes = if s.kind == Kind::File { 0 } else { s.bytes };
                     kept.push((at, id.to_owned(), bytes));
                 }
-                _ => {
-                    let _ = self.remove(id);
-                }
+                _ => self.remove_files(id),
             }
         }
         kept.sort();
         let mut total: u64 = kept.iter().map(|k| k.2).sum();
         let mut count = kept.len();
-        for (_, id, bytes) in kept {
+        for (at, id, bytes) in kept {
             if count < MAX_STAGED && total <= MAX_STAGED_BYTES {
                 break;
             }
-            let _ = self.remove(&id);
+            if now.duration_since(at).unwrap_or_default() < FRESH {
+                continue;
+            }
+            self.remove_files(&id);
             count -= 1;
             total -= bytes;
         }
@@ -633,6 +695,21 @@ fn unescape(s: &str) -> String {
 /// An attachment's marker: `<attachment name=".." .../>`, or its contents
 /// inside `<attachment ...>`..`</attachment>`.
 pub fn marker(s: &Staged, contents: Option<&str>) -> String {
+    let open = attributes(s);
+    match contents {
+        // The contents as they are: the agent reads the file, not markup.
+        Some(c) => format!("{open}>\n{c}\n</attachment>"),
+        None => format!("{open}/>"),
+    }
+}
+
+/// A text file's marker up to its contents: `<attachment ...>`.
+pub fn open_tag(s: &Staged) -> String {
+    format!("{}>", attributes(s))
+}
+
+/// `<attachment name=".." ...`, without its end.
+fn attributes(s: &Staged) -> String {
     let mut open = format!("<attachment name=\"{}\"", escape(&s.name));
     if let Some(t) = &s.media_type {
         open.push_str(&format!(" type=\"{}\"", escape(t)));
@@ -643,11 +720,7 @@ pub fn marker(s: &Staged, contents: Option<&str>) -> String {
         }
     }
     open.push_str(&format!(" bytes=\"{}\"", s.bytes));
-    match contents {
-        // The contents as they are: the agent reads the file, not markup.
-        Some(c) => format!("{open}>\n{c}\n</attachment>"),
-        None => format!("{open}/>"),
-    }
+    open
 }
 
 /// What a text block that starts with a marker says was attached, or
@@ -745,6 +818,28 @@ mod tests {
         };
         let stage = Stage::new(dir.path().join("attachments"), Box::new(clip));
         (dir, stage)
+    }
+
+    #[test]
+    fn a_clipboard_that_never_answers_times_out() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 5"]);
+        let started = std::time::Instant::now();
+        let err = run_bounded(cmd, 10, Duration::from_millis(200)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(3));
+        // One that answers: its output, cut at the limit.
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "printf 'image/png\\ntext/plain\\n'"]);
+        let (out, ok) = run_bounded(cmd, 1024, Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            (out.as_slice(), ok),
+            (&b"image/png\ntext/plain\n"[..], true)
+        );
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "yes"]);
+        let (out, _) = run_bounded(cmd, 100, Duration::from_secs(5)).unwrap();
+        assert_eq!(out.len(), 100);
     }
 
     #[test]
@@ -858,32 +953,63 @@ mod tests {
     }
 
     #[test]
-    fn content_puts_each_attachment_after_its_marker() {
+    fn blocks_name_staged_files_and_never_inline_them() {
         let (d, stage) = make(&["image/png"], png(32));
         let img = stage.paste().unwrap().unwrap();
         let f = d.path().join("notes \"x\".md");
         std::fs::write(&f, "# Notes\n<b>").unwrap();
         let txt = stage.add(f.to_str().unwrap()).unwrap();
-        let content = stage.content("Look at this", &[img.clone(), txt]).unwrap();
+        let bin = d.path().join("dump.bin");
+        std::fs::write(&bin, [0u8, 1]).unwrap();
+        let file = stage.add(bin.to_str().unwrap()).unwrap();
+        let content = stage.blocks(&[img.clone(), txt.clone(), file]);
         let blocks = content.as_array().unwrap();
         assert_eq!(blocks.len(), 4);
-        assert_eq!(blocks[0], json!({"type": "text", "text": "Look at this"}));
         assert_eq!(
-            blocks[1]["text"],
+            blocks[0]["text"],
             "<attachment name=\"Pasted image.png\" type=\"image/png\" bytes=\"32\"/>"
         );
-        assert_eq!(blocks[2]["type"], "image");
-        assert_eq!(blocks[2]["media_type"], "image/png");
-        assert_eq!(blocks[2]["path"], img.preview.unwrap().as_str());
-        let t = blocks[3]["text"].as_str().unwrap();
+        assert_eq!(blocks[1]["type"], "image");
+        assert_eq!(blocks[1]["media_type"], "image/png");
+        assert_eq!(blocks[1]["path"], img.preview.unwrap().as_str());
+        // A text file: its staged copy, for the host to read.
+        assert_eq!(blocks[2]["type"], "text_file");
+        assert_eq!(blocks[2]["path"], txt.preview.unwrap().as_str());
+        let open = blocks[2]["open"].as_str().unwrap();
         assert!(
-            t.starts_with("<attachment name=\"notes &quot;x&quot;.md\" path=\""),
-            "{t}"
+            open.starts_with("<attachment name=\"notes &quot;x&quot;.md\" path=\""),
+            "{open}"
         );
-        assert!(t.ends_with(">\n# Notes\n<b>\n</attachment>"), "{t}");
-        // No text: only the attachments.
-        let content = stage.content("  ", &[]).unwrap();
-        assert_eq!(content, json!([]));
+        assert!(open.ends_with(" bytes=\"11\">"), "{open}");
+        assert!(!content.to_string().contains("# Notes"));
+        assert!(blocks[3]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("bytes=\"2\"/>"));
+        assert_eq!(stage.blocks(&[]), json!([]));
+    }
+
+    #[test]
+    fn concurrent_adds_never_prune_each_other() {
+        let (d, stage) = make(&[], Vec::new());
+        let stage = std::sync::Arc::new(stage);
+        let mut files = Vec::new();
+        for i in 0..16 {
+            let f = d.path().join(format!("{i}.png"));
+            std::fs::write(&f, png(64)).unwrap();
+            files.push(f);
+        }
+        let handles: Vec<_> = files
+            .into_iter()
+            .map(|f| {
+                let stage = stage.clone();
+                std::thread::spawn(move || stage.add(f.to_str().unwrap()).unwrap().id)
+            })
+            .collect();
+        let ids: Vec<String> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        for id in &ids {
+            assert!(stage.get(id).is_some(), "{id} was lost");
+        }
     }
 
     #[test]
@@ -951,7 +1077,10 @@ mod tests {
         for _ in 0..MAX_STAGED + 3 {
             ids.push(stage.paste().unwrap().unwrap().id);
         }
+        // All fresh: none goes yet, as a prompt on its way may need them.
         stage.prune(SystemTime::now());
+        assert!(ids.iter().all(|id| stage.get(id).is_some()));
+        stage.prune(SystemTime::now() + FRESH + Duration::from_secs(60));
         let left = ids.iter().filter(|id| stage.get(id).is_some()).count();
         assert!(left < MAX_STAGED, "{left}");
         // The newest stays.

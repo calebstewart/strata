@@ -509,9 +509,9 @@ FloatingWindow {
     // A send from tab `tab` finished. The user may have switched tabs while
     // it was in flight: clear the draft of the tab that sent, not the one
     // shown now, so nothing is lost or sent twice.
-    // `sentAttached`: the send took the tab's attachments (an answer does
-    // not), which go with it.
-    function done(tab, err, sentAttached) {
+    // `sentIds`: the attachments the send took (an answer takes none). Only
+    // those leave the box: one that arrived while it was on its way stays.
+    function done(tab, err, sentIds) {
         sending = false;
         // Held back while the send was on its way (restoreUnsent).
         Qt.callLater(restoreUnsent);
@@ -520,8 +520,8 @@ FloatingWindow {
             return false;
         }
         drafts[tab] = "";
-        if (sentAttached)
-            setAttached(tab, []);
+        if (sentIds && sentIds.length > 0)
+            setAttached(tab, attachedOf(tab).filter(a => !sentIds.includes(a.id)));
         if (selectedId === tab)
             reply.text = "";
         status = "";
@@ -547,25 +547,38 @@ FloatingWindow {
         setAttached(tab, list.concat([a]));
     }
 
-    // × on a chip: gone from the box, and unstaged.
+    // × on a chip: gone from the box, and unstaged. Not while a send is on
+    // its way: the host may not have read it yet.
     function removeAttached(id) {
+        if (sending)
+            return;
         attached = attached.filter(a => a.id !== id);
         StrataState.call("agent.attachment.remove", { id: id }, () => {});
     }
 
     // Ctrl+V: the clipboard's image as an attachment; anything else (or
-    // no strata-core) is pasted as text, as it always was.
+    // no strata-core) is pasted as text, as it always was. The answer takes
+    // a moment (strata-core asks the clipboard, for at most 2 s): text goes
+    // where the caret was when Ctrl+V was pressed, and nowhere once the tab
+    // has changed.
     function pasteAttachment() {
         const tab = selectedId;
+        const at = reply.caret();
+        const pasteText = () => {
+            if (selectedId === tab)
+                reply.pasteText(at);
+        };
         StrataState.call("agent.attachment.paste", {}, (err, result) => {
             if (err) {
-                status = err.message;
-                reply.pasteText();
+                if (selectedId === tab)
+                    status = err.message;
+                pasteText();
             } else if (result && result.attachment) {
                 addAttached(tab, result.attachment);
-                status = "";
+                if (selectedId === tab)
+                    status = "";
             } else {
-                reply.pasteText();
+                pasteText();
             }
         });
     }
@@ -616,7 +629,7 @@ FloatingWindow {
                 params.confirm = newMode === "bypassPermissions";
             }
             StrataState.call("agent.spawn", params, (err, result) => {
-                if (!done(tab, err, true))
+                if (!done(tab, err, ids))
                     return;
                 AgentWindows.select(projectId, result.agent);
                 // Bypass was confirmed for that agent, not the next one.
@@ -641,7 +654,7 @@ FloatingWindow {
             };
             if (ids.length > 0)
                 params.attachments = ids;
-            StrataState.call("agent.prompt", params, err => done(tab, err, true));
+            StrataState.call("agent.prompt", params, err => done(tab, err, ids));
         }
     }
 

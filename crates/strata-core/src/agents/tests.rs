@@ -474,6 +474,8 @@ fn attach(
     let (generation, orphans, _) = service
         .host_attach(host.clone(), sessions, None, now_ms())
         .unwrap();
+    // As the host this build ships with.
+    service.set_host_features(generation, vec![host::ATTACHMENTS_FEATURE.into()]);
     (host, generation, orphans)
 }
 
@@ -6672,7 +6674,7 @@ async fn attachments_go_with_a_prompt_and_come_back_unsent() {
     let mut registry = Registry::new();
     rpc::register(&mut registry, service.clone());
     let (_dir, cwd) = scratch_repo();
-    let (host, _, _) = attach(&service, vec![]);
+    let (host, generation, _) = attach(&service, vec![]);
 
     // Not configured: nothing can be attached, and a prompt naming one is
     // refused before anything is sent.
@@ -6705,13 +6707,46 @@ async fn attachments_go_with_a_prompt_and_come_back_unsent() {
     assert_eq!(added["attachment"]["kind"], "text");
     let log_id = added["attachment"]["id"].as_str().unwrap().to_owned();
 
-    // An id that is not staged is refused, and nothing is sent.
+    // An id that is not staged is refused, and nothing is sent or changed:
+    // the agent is not left running with a prompt that never went.
+    let before = state_of(&service, &id);
     let err = service
         .prompt_with(&id, "look".into(), &["f".repeat(32)])
         .await
         .unwrap_err();
     assert_eq!(err.code, codes::INVALID_PARAMS);
     assert!(host.calls().is_empty());
+    assert_eq!(state_of(&service, &id), before);
+    assert_eq!(f.agents()[0]["live"]["queued"], json!([]));
+
+    // An older host, which would send the text alone, is refused them.
+    service.set_host_features(generation, Vec::new());
+    let err = service
+        .prompt_with(&id, "look".into(), std::slice::from_ref(&image_id))
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("older build"), "{}", err.message);
+    assert!(host.calls().is_empty());
+    service.set_host_features(generation, vec![host::ATTACHMENTS_FEATURE.into()]);
+
+    // Text files never go inline: four of almost 256 KiB keep the line to
+    // the host small (the socket refuses lines over 1 MiB).
+    let mut big = Vec::new();
+    for i in 0..4 {
+        let path = stage_dir.path().join(format!("big{i}.log"));
+        std::fs::write(&path, "x".repeat(250 * 1024)).unwrap();
+        let added = registry
+            .call("agent.attachment.add", json!({"path": path}))
+            .await
+            .unwrap();
+        assert_eq!(added["attachment"]["kind"], "text");
+        big.push(added["attachment"]["id"].as_str().unwrap().to_owned());
+    }
+    service.prompt_with(&id, "logs".into(), &big).await.unwrap();
+    let calls = host.calls();
+    assert!(calls[0].1.to_string().len() < 16 * 1024);
+    let done = json!({"type": "command_lifecycle", "command_uuid": calls[0].1["uuid"], "state": "completed"});
+    service.host_message(&spawned.session, &done, 13).unwrap();
 
     // Text and attachments: `prompt` is the text, `content` the blocks.
     service
@@ -6726,19 +6761,19 @@ async fn attachments_go_with_a_prompt_and_come_back_unsent() {
     assert_eq!(calls[0].0, "agent.host.prompt");
     let params = &calls[0].1;
     assert_eq!(params["prompt"], "Why is this cut off?");
+    // `content` is the attachments alone: the host puts `prompt` first,
+    // and reads each staged file itself.
     let content = params["content"].as_array().unwrap();
-    assert_eq!(content.len(), 4);
-    assert_eq!(content[0]["text"], "Why is this cut off?");
+    assert_eq!(content.len(), 3);
     assert_eq!(
-        content[1]["text"],
+        content[0]["text"],
         "<attachment name=\"Pasted image.png\" type=\"image/png\" bytes=\"40\"/>"
     );
-    assert_eq!(content[2]["type"], "image");
-    assert_eq!(content[2]["path"], image["preview"]);
-    assert!(content[3]["text"]
-        .as_str()
-        .unwrap()
-        .ends_with(">\nerror[E0599]\n\n</attachment>"));
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(content[1]["path"], image["preview"]);
+    assert_eq!(content[2]["type"], "text_file");
+    assert_eq!(content[2]["path"], added["attachment"]["preview"]);
+    assert!(!params.to_string().contains("E0599"));
     assert_eq!(
         params["attachments"],
         json!([{"id": image_id, "name": "Pasted image.png", "kind": "image", "bytes": 40},
@@ -6757,6 +6792,7 @@ async fn attachments_go_with_a_prompt_and_come_back_unsent() {
     let params = &calls[0].1;
     assert_eq!(params["prompt"], "");
     assert_eq!(params["content"].as_array().map(Vec::len), Some(2));
+    assert_eq!(params["content"][1]["type"], "image");
     let uuid = params["uuid"].as_str().unwrap().to_owned();
     let waiting = json!({"type": "command_lifecycle", "command_uuid": uuid, "state": "queued"});
     service
@@ -6806,7 +6842,7 @@ async fn a_spawn_takes_attachments() {
     assert_eq!(calls[0].0, "agent.host.spawn");
     assert_eq!(calls[0].1["session"], spawned["session"]);
     assert_eq!(calls[0].1["prompt"], "match this mockup");
-    assert_eq!(calls[0].1["content"][2]["type"], "image");
+    assert_eq!(calls[0].1["content"][1]["type"], "image");
     // Removed, it can no longer be sent.
     registry
         .call("agent.attachment.remove", json!({"id": image_id}))

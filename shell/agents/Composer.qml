@@ -100,10 +100,19 @@ FocusScope {
     // Ctrl+V: the window attaches an image, or calls `pasteText`.
     signal pasteWanted
 
-    // Pastes the clipboard's text at the caret, as Ctrl+V would.
-    function pasteText() {
-        if (!root.readOnly)
-            edit.paste();
+    // Where the caret is, for `pasteText`.
+    function caret() {
+        return edit.cursorPosition;
+    }
+
+    // Pastes the clipboard's text as Ctrl+V would: at the caret, or at `at`
+    // (where it was when Ctrl+V was pressed) if it has moved since.
+    function pasteText(at) {
+        if (root.readOnly)
+            return;
+        if (at !== undefined && at >= 0 && at <= edit.length && at !== edit.cursorPosition)
+            edit.cursorPosition = at;
+        edit.paste();
     }
 
     function focusInput() {
@@ -355,6 +364,8 @@ FocusScope {
         width: box.width
         attachments: root.attachments
         editable: true
+        // Nothing comes off while a send is on its way.
+        locked: root.readOnly
         onRemove: id => root.removeAttachment(id)
     }
 

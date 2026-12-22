@@ -49,6 +49,42 @@ class ContentTest(unittest.TestCase):
         )
         self.assertIsNone(attachments.content({}, self.staging))
 
+    def test_the_prompt_goes_first_and_text_files_are_read_into_their_marker(self) -> None:
+        log = os.path.join(self.staging, "e" * 32)
+        with open(log, "w", encoding="utf-8") as f:
+            f.write("line 1\nline 2")
+        params = {
+            "content": [
+                {"type": "text_file", "path": log, "open": '<attachment name="a.log" bytes="13">'},
+                {"type": "text", "text": '<attachment name="b.bin" path="/x/b.bin" bytes="9"/>'},
+            ]
+        }
+        self.assertEqual(
+            attachments.content(params, self.staging, "look"),
+            [
+                {"type": "text", "text": "look"},
+                {"type": "text", "text": '<attachment name="a.log" bytes="13">\nline 1\nline 2\n</attachment>'},
+                {"type": "text", "text": '<attachment name="b.bin" path="/x/b.bin" bytes="9"/>'},
+            ],
+        )
+        # No text: the attachments alone.
+        self.assertEqual(len(attachments.content(params, self.staging, "  ")), 2)
+        # Not UTF-8, over the cap, or without its marker: refused.
+        bad = os.path.join(self.staging, "f" * 32)
+        with open(bad, "wb") as f:
+            f.write(b"\xff\xfe")
+        big = os.path.join(self.staging, "9" * 32)
+        with open(big, "w", encoding="utf-8") as f:
+            f.write("x" * (attachments.MAX_TEXT_BYTES + 1))
+        for block in (
+            {"type": "text_file", "path": bad, "open": "<attachment >"},
+            {"type": "text_file", "path": big, "open": "<attachment >"},
+            {"type": "text_file", "path": log, "open": "</attachment>"},
+            {"type": "text_file", "path": "/etc/passwd", "open": "<attachment >"},
+        ):
+            with self.assertRaises(RpcError, msg=repr(block)):
+                attachments.content({"content": [block]}, self.staging)
+
     def test_nothing_outside_the_staging_directory_is_read(self) -> None:
         outside = os.path.join(self.dir.name, "secret.png")
         with open(outside, "wb") as f:

@@ -275,6 +275,32 @@ Rectangle {
             compare(unattaches.count, 1);
             compare(unattaches.signalArguments[0][0], "a2");
 
+            // While a send is on its way, nothing comes off.
+            c.readOnly = true;
+            tryVerify(() => {
+                const shown = [];
+                (function collect(item) {
+                    for (const child of item.children) {
+                        if (child instanceof Text && child.visible && child.text === "×")
+                            shown.push(child);
+                        collect(child);
+                    }
+                })(chips);
+                return shown.length === 0;
+            });
+            c.readOnly = false;
+
+            // A late text paste goes where the caret was at Ctrl+V.
+            c.text = "ab";
+            const edit = layers()[2];
+            edit.cursorPosition = 1;
+            const at = c.caret();
+            compare(at, 1);
+            edit.cursorPosition = 2;
+            c.pasteText(at);
+            compare(edit.cursorPosition, 1);
+            c.text = "";
+
             // Ctrl+V asks the window; nothing is pasted meanwhile.
             pastes.clear();
             keyClick(Qt.Key_V, Qt.ControlModifier);

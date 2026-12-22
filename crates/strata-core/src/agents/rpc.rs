@@ -160,6 +160,10 @@ struct AttachParams {
     /// The host's build (its store path), if it knows it (`upgrade`).
     #[serde(default)]
     build: Option<String>,
+    /// What it can do beyond the base protocol: `attachments` (`content`
+    /// on `agent.host.prompt` and `.spawn`).
+    #[serde(default)]
+    features: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -415,6 +419,7 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
                 p.build,
                 now_ms(),
             )?;
+            s.set_host_features(generation, p.features);
             let watch = s.clone();
             tokio::spawn(async move {
                 peer.closed().await;

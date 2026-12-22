@@ -29,7 +29,9 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         self.host = Host(self.backend)
         self.stop = asyncio.Event()
         self.runner = asyncio.create_task(run(self.host, self.path, self.stop))
-        self.assertEqual(await self.core.next(), ("agent.host.attach", {"sessions": []}))
+        self.assertEqual(
+            await self.core.next(), ("agent.host.attach", {"sessions": [], "features": ["attachments"]})
+        )
 
     async def asyncTearDown(self) -> None:
         self.stop.set()
@@ -202,8 +204,20 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         await self.reattach(Host(self.backend, build="/nix/store/abc-strata-sidecar-0.1.0"))
         self.assertEqual(
             await self.core.next(),
-            ("agent.host.attach", {"sessions": [], "build": "/nix/store/abc-strata-sidecar-0.1.0"}),
+            (
+                "agent.host.attach",
+                {"sessions": [], "features": ["attachments"], "build": "/nix/store/abc-strata-sidecar-0.1.0"},
+            ),
         )
+
+    async def test_an_older_core_is_attached_without_the_features(self) -> None:
+        self.core.errors_once["agent.host.attach"] = {
+            "code": INVALID_PARAMS,
+            "message": "unknown field `features`, expected `sessions` or `build`",
+        }
+        await self.reattach(Host(self.backend))
+        self.assertIn("features", (await self.core.next())[1])
+        self.assertEqual(await self.core.next(), ("agent.host.attach", {"sessions": []}))
 
     async def test_an_older_core_is_attached_without_the_build(self) -> None:
         self.core.errors_once["agent.host.attach"] = {
@@ -294,6 +308,7 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         ]
         # An image alone, at spawn: no text.
         reply = await self.spawn(prompt="", uuid="u1", content=content, attachments=attached)
+        # (Its text, when there is some, goes first: see the next prompt.)
         self.assertEqual(reply["result"], {})
         (session,) = self.backend.sessions
         self.assertEqual(session.prompts, [""])
@@ -302,6 +317,27 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent[1]["source"]["media_type"], "image/png")
         self.assertNotIn("path", sent[1])
         self.assertEqual(self.host.sessions["s1"].queued["u1"]["attachments"], attached)
+        # Text and a text file: the text first, then the file inside its
+        # marker, read from the staging directory.
+        log = staging / ("b" * 32)
+        log.write_text("error[E0599]")
+        reply = await self.core.call(
+            "agent.host.prompt",
+            {
+                "session": "s1",
+                "prompt": "why?",
+                "content": [{"type": "text_file", "path": str(log), "open": '<attachment name="a.log" bytes="12">'}],
+            },
+        )
+        self.assertEqual(reply["result"], {})
+        self.assertEqual(
+            session.contents[-1],
+            [
+                {"type": "text", "text": "why?"},
+                {"type": "text", "text": '<attachment name="a.log" bytes="12">\nerror[E0599]\n</attachment>'},
+            ],
+        )
+        self.assertEqual(session.prompts[-1], "why?")
         # Without content, an empty prompt is still refused.
         reply = await self.core.call("agent.host.prompt", {"session": "s1", "prompt": ""})
         self.assertEqual(reply["error"]["code"], INVALID_PARAMS)
@@ -311,7 +347,7 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
             "agent.host.prompt", {"session": "s1", "prompt": "x", "uuid": "u2", "content": bad}
         )
         self.assertEqual(reply["error"]["code"], INVALID_PARAMS)
-        self.assertEqual(len(session.prompts), 1)
+        self.assertEqual(len(session.prompts), 2)
         self.assertNotIn("u2", self.host.sessions["s1"].queued)
 
     async def test_a_held_message_is_delivered(self) -> None:

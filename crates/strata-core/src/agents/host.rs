@@ -128,6 +128,8 @@ pub(super) struct HostSlot {
     generation: u64,
     /// When the last host went away (or the daemon started without one).
     detached_since: Option<i64>,
+    /// What the attached host says it can do (`ATTACHMENTS_FEATURE`).
+    features: Vec<String>,
 }
 
 impl HostSlot {
@@ -136,6 +138,7 @@ impl HostSlot {
             conn: None,
             generation: 0,
             detached_since: Some(now),
+            features: Vec::new(),
         }
     }
 }
@@ -299,6 +302,32 @@ fn check_prompt(prompt: &str) -> Result<(), RpcError> {
 }
 
 /// A prompt's detail line when it is only attachments: "Attachments (2)".
+/// What the host says it can do when it attaches: send attachments
+/// (`content` on `agent.host.prompt` and `.spawn`).
+pub const ATTACHMENTS_FEATURE: &str = "attachments";
+
+/// A prompt's attachments, resolved: what they are, and their content
+/// blocks for the host.
+#[derive(Default)]
+struct Attached {
+    staged: Vec<Staged>,
+    blocks: Value,
+}
+
+impl Attached {
+    /// Adds them to the host's `params`: `content`, the blocks it sends
+    /// after `prompt` (the text, which stays where it was), and
+    /// `attachments`, what the host keeps of them for its queue.
+    fn add_to(&self, params: &mut Value) {
+        if self.staged.is_empty() {
+            return;
+        }
+        let sent: Vec<Sent> = self.staged.iter().map(Sent::from).collect();
+        params["content"] = self.blocks.clone();
+        params["attachments"] = json!(sent);
+    }
+}
+
 fn attachments_line(staged: &[Staged]) -> Option<String> {
     match staged.len() {
         0 => None,
@@ -309,31 +338,37 @@ fn attachments_line(staged: &[Staged]) -> Option<String> {
 
 impl AgentService {
     /// The staged attachments `ids` names, checked ([`super::attachment`]).
-    fn resolve_attachments(&self, ids: &[String]) -> Result<Vec<Staged>, RpcError> {
+    /// The staged attachments `ids` names, checked, and their content
+    /// blocks for the host ([`super::attachment`]). Done before anything
+    /// changes, so a prompt they fail leaves nothing behind. Refused while
+    /// the attached host is one that cannot send them (it would send the
+    /// text alone): it is restarted on the new build once no agent is busy.
+    fn resolve_attachments(&self, ids: &[String]) -> Result<Attached, RpcError> {
         if ids.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Attached::default());
         }
-        self.attachments()?.resolve(ids)
+        {
+            let host = self.host();
+            if host.conn.is_some() && !host.features.iter().any(|f| f == ATTACHMENTS_FEATURE) {
+                return Err(RpcError::invalid_params(
+                    "the agent host is an older build that cannot send attachments; \
+                     it is restarted once no agent is busy: send them again then",
+                ));
+            }
+        }
+        let stage = self.attachments()?;
+        let staged = stage.resolve(ids)?;
+        let blocks = stage.blocks(&staged);
+        Ok(Attached { staged, blocks })
     }
 
-    /// Adds a prompt's attachments to the host's `params`: `content`, the
-    /// blocks it sends (`prompt` stays the text, for the queue and a host
-    /// that predates them), and `attachments`, what the host keeps of them
-    /// for its queue.
-    fn add_attachments(
-        &self,
-        params: &mut Value,
-        prompt: &str,
-        staged: &[Staged],
-    ) -> Result<(), RpcError> {
-        if staged.is_empty() {
-            return Ok(());
+    /// The features the attached host `generation` says it has
+    /// (`agent.host.attach`'s `features`).
+    pub fn set_host_features(&self, generation: u64, features: Vec<String>) {
+        let mut host = self.host();
+        if host.generation == generation {
+            host.features = features;
         }
-        let content = self.attachments()?.content(prompt, staged)?;
-        let sent: Vec<Sent> = staged.iter().map(Sent::from).collect();
-        params["content"] = content;
-        params["attachments"] = json!(sent);
-        Ok(())
     }
 
     fn host(&self) -> MutexGuard<'_, HostSlot> {
@@ -453,6 +488,8 @@ impl AgentService {
             }
             host.generation += 1;
             host.conn = Some(conn);
+            // Until it says otherwise (`set_host_features`).
+            host.features.clear();
             host.detached_since = None;
             host.generation
         };
@@ -822,7 +859,8 @@ impl AgentService {
                 "{cwd} is not an absolute directory"
             )));
         }
-        let staged = self.resolve_attachments(attachments)?;
+        let attached = self.resolve_attachments(attachments)?;
+        let staged = &attached.staged;
         // Attachments alone are a prompt, with no text.
         let prompt = match prompt {
             None if !staged.is_empty() => Some(String::new()),
@@ -932,7 +970,7 @@ impl AgentService {
             let detail = prompt
                 .as_deref()
                 .and_then(|p| one_line(p, DETAIL_MAX))
-                .or_else(|| attachments_line(&staged));
+                .or_else(|| attachments_line(staged));
             if prompt.is_some() {
                 agent.apply(&Activity::Working { tool: None }, detail, false, now);
                 inner.live.entry(id.clone()).or_default().begin_turn(now);
@@ -957,7 +995,7 @@ impl AgentService {
 
         let mut params =
             json!({"session": session, "cwd": tree.path, "prompt": prompt, "resume": false});
-        self.add_attachments(&mut params, prompt.as_deref().unwrap_or(""), &staged)?;
+        attached.add_to(&mut params);
         start.add_to(&mut params);
         let started = Self::call_host(&conn, "agent.host.spawn", params).await;
         // The session may have ended already (Claude Code exited, or the
@@ -1118,7 +1156,8 @@ impl AgentService {
         text: String,
         attachments: &[String],
     ) -> Result<(), RpcError> {
-        let staged = self.resolve_attachments(attachments)?;
+        let attached = self.resolve_attachments(attachments)?;
+        let staged = &attached.staged;
         let notes = self.design_notes_block(id);
         if (notes.is_none() && staged.is_empty()) || !text.trim().is_empty() {
             check_prompt(&text)?;
@@ -1179,7 +1218,7 @@ impl AgentService {
             };
             let detail = one_line(&text, DETAIL_MAX)
                 .or_else(|| (!sent.is_empty()).then(|| format!("Design notes ({})", sent.len())))
-                .or_else(|| attachments_line(&staged));
+                .or_else(|| attachments_line(staged));
             // Queued before the host has it: Claude Code can report it
             // taken before the call returns.
             let shown = if text.trim().is_empty() && sent.is_empty() {
@@ -1208,10 +1247,10 @@ impl AgentService {
         // own, without the notes or snapshot added to it.
         let mut resume = json!({"session": session, "cwd": cwd, "prompt": prompt,
             "resume": true, "uuid": uuid, "text": text});
-        self.add_attachments(&mut resume, &prompt, &staged)?;
+        attached.add_to(&mut resume);
         let mut follow_up =
             json!({"session": session, "prompt": prompt, "uuid": uuid, "text": text});
-        self.add_attachments(&mut follow_up, &prompt, &staged)?;
+        attached.add_to(&mut follow_up);
         start.add_to(&mut resume);
         if let Some(launch) = &intake {
             launch.add_to(&mut resume);

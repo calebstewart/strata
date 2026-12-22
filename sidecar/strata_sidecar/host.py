@@ -71,6 +71,10 @@ from .wire import fit
 
 log = logging.getLogger(__name__)
 
+# What this host tells strata-core it can do (`agent.host.attach`):
+# `attachments`, `content` blocks on `agent.host.prompt` and `.spawn`.
+FEATURES = ("attachments",)
+
 
 @dataclass
 class Hosted:
@@ -314,7 +318,9 @@ class Host:
                 }
                 for h in self.sessions.values()
             ]
-            params: dict[str, Any] = {"sessions": sessions}
+            # `features`: what this host can do that an older one cannot, so
+            # strata-core never sends it what it would drop.
+            params: dict[str, Any] = {"sessions": sessions, "features": list(FEATURES)}
             if self._build is not None:
                 params["build"] = self._build
             try:
@@ -323,10 +329,11 @@ class Host:
                 # A strata-core older than the build handshake (a rollback)
                 # refuses the new fields; it has nothing to do with them.
                 if err.code != INVALID_PARAMS or not any(
-                    name in err.message for name in ("build", "tasks", "queued")
+                    name in err.message for name in ("build", "tasks", "queued", "features")
                 ):
                     raise
                 params.pop("build", None)
+                params.pop("features", None)
                 for s in sessions:
                     del s["tasks"]
                     del s["queued"]
@@ -363,7 +370,7 @@ class Host:
         resume = bool(params.get("resume", False))
         # Read before the session opens: an attachment that cannot be sent
         # starts nothing.
-        content = await asyncio.to_thread(attachments.content, params, self._staging)
+        content = await asyncio.to_thread(attachments.content, params, self._staging, prompt)
         model = _str(params, "model", optional=True)
         mode = _mode(params, "permissionMode", optional=True)
         snapshot = _intake(params)
@@ -412,7 +419,7 @@ class Host:
         prompt = _prompt(params)
         uuid = _str(params, "uuid", optional=True)
         assert prompt is not None
-        content = await asyncio.to_thread(attachments.content, params, self._staging)
+        content = await asyncio.to_thread(attachments.content, params, self._staging, prompt)
         await self._send(
             hosted, prompt, uuid, _text(params, prompt), content, attachments.sent(params)
         )

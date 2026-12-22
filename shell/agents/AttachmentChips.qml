@@ -23,6 +23,8 @@ Flow {
     property bool editable: false
     // Chips sit at the right end (the conversation's prompts).
     property bool alignRight: false
+    // No × for now (a send is on its way with them).
+    property bool locked: false
 
     signal remove(string id)
 
@@ -121,7 +123,7 @@ Flow {
                 Text {
                     id: close
 
-                    visible: root.editable && typeof chip.modelData.id === "string"
+                    visible: root.editable && !root.locked && typeof chip.modelData.id === "string"
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
                     text: "×"
