@@ -81,8 +81,9 @@ pub(super) struct Cached {
     page: IssuePage,
 }
 
-/// The cache's key: project, GitHub's order and the label.
-pub(super) type CacheKey = (i64, Order, Option<String>);
+/// The cache's key: project, its repository (`owner/name`, as `origin`
+/// names it now), GitHub's order and the label.
+pub(super) type CacheKey = (i64, String, Order, Option<String>);
 
 /// What has taken an issue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -422,6 +423,21 @@ pub fn card(repo: &Repo, issue: &Issue, branch: String) -> Card {
 
 // ---- The service ----
 
+/// `origin` names another repository than the one the list came from.
+fn moved(now: &Repo) -> RpcError {
+    RpcError::invalid_params(format!(
+        "this project's origin is {now} now, not the repository the issues were listed \
+         from: refresh the list"
+    ))
+}
+
+/// Whether `err` says the project has no GitHub origin: then no list, not
+/// even a cached one, is the project's.
+fn no_github(err: &RpcError) -> bool {
+    let reason = err.data.as_ref().and_then(|d| d["reason"].as_str());
+    matches!(reason, Some("no_origin" | "not_github"))
+}
+
 impl AgentService {
     /// `project`'s open sessions (not its intake), as taken is worked out
     /// from them.
@@ -470,7 +486,11 @@ impl AgentService {
         refresh: bool,
     ) -> Result<IssueList, RpcError> {
         let label = label.map(|l| l.trim().to_owned()).filter(|l| !l.is_empty());
-        let key: CacheKey = (project, sort.order(), label.clone());
+        // The repository first: one origin now names is never answered
+        // with another's list, and without a GitHub origin there is no
+        // list, cached or not.
+        let repo = self.github_repo(project).await?.to_string();
+        let key: CacheKey = (project, repo.clone(), sort.order(), label.clone());
         let now = now_ms();
         let cached = self.lock().issue_cache.get(&key).cloned();
         if let Some(c) = cached
@@ -482,22 +502,29 @@ impl AgentService {
         let order = sort.order();
         let fetched = self
             .with_github(project, move |client| {
-                let page = client.issues(order, label.as_deref(), LIST_LEN)?;
-                Ok((client.repo().to_string(), page))
+                // `origin` moved since it was read just now.
+                if client.repo().to_string() != repo {
+                    return Err(moved(client.repo()));
+                }
+                client.issues(order, label.as_deref(), LIST_LEN)
             })
             .await;
         match fetched {
-            Ok((repo, page)) => {
+            Ok(page) => {
                 let fresh = Cached {
                     fetched_at: now_ms(),
-                    repo,
+                    repo: key.1.clone(),
                     page,
                 };
                 self.lock().issue_cache.insert(key, fresh.clone());
                 Ok(listing(&fresh, sort, &self.open_sessions(project), None))
             }
             // GitHub could not be read, but there is a list from before.
-            Err(err) if err.code == codes::GITHUB_UNAVAILABLE && cached.is_some() => {
+            Err(err)
+                if err.code == codes::GITHUB_UNAVAILABLE
+                    && cached.is_some()
+                    && !no_github(&err) =>
+            {
                 let data = err.data.clone().unwrap_or(Value::Null);
                 let stale = Stale {
                     reason: data["reason"].as_str().unwrap_or("other").to_owned(),
@@ -518,9 +545,19 @@ impl AgentService {
 
     /// `project.issue.card`: the card for issue `number`, read afresh,
     /// with a branch not in use.
-    pub async fn issue_card(&self, project: i64, number: u64) -> Result<Card, RpcError> {
+    /// `repo`, if given, is the repository the issue was listed from: a
+    /// card from another (`origin` changed since) is refused.
+    pub async fn issue_card(
+        &self,
+        project: i64,
+        number: u64,
+        repo: Option<String>,
+    ) -> Result<Card, RpcError> {
         let (repo, issue) = self
             .with_github(project, move |client| {
+                if repo.is_some_and(|r| !r.eq_ignore_ascii_case(&client.repo().to_string())) {
+                    return Err(moved(client.repo()));
+                }
                 Ok((client.repo().clone(), client.issue(number)?))
             })
             .await?;
@@ -628,6 +665,9 @@ struct ListParams {
 struct CardParams {
     project: i64,
     issue: u64,
+    /// The repository (`owner/name`) the issue was listed from.
+    #[serde(default)]
+    repo: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -659,7 +699,7 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     let s = service.clone();
     registry.register("project.issue.card", move |p: CardParams| {
         let s = s.clone();
-        async move { s.issue_card(p.project, p.issue).await }
+        async move { s.issue_card(p.project, p.issue, p.repo).await }
     });
     // The user's alone, as project.intake.start is.
     let s = service;

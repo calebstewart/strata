@@ -7575,6 +7575,35 @@ async fn issues_are_listed_cached_and_started_by_the_user() {
         .unwrap_err();
     assert_eq!(err.data.unwrap()["reason"], "rate_limited");
     ISSUES_LIMITED.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    // origin moves: the list is the new repository's, never the cached
+    // one, and a card for an issue listed from the old one is refused.
+    run_git(
+        checkout,
+        &["remote", "set-url", "origin", "https://github.com/o/s.git"],
+    );
+    let list = registry
+        .call("project.issues", json!({"project": 1}))
+        .await
+        .unwrap();
+    assert_eq!(list["repo"], "o/s");
+    assert!(list["stale"].is_null());
+    let err = registry
+        .call(
+            "project.issue.card",
+            json!({"project": 1, "issue": 12, "repo": "o/r"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    assert!(err.message.contains("origin is o/s now"), "{}", err.message);
+    // No origin at all: no list, cached or not.
+    run_git(checkout, &["remote", "remove", "origin"]);
+    let err = registry
+        .call("project.issues", json!({"project": 1}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.data.unwrap()["reason"], "no_origin");
 }
 
 /// A `gh` that prints a token.

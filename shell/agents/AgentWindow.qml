@@ -742,10 +742,14 @@ FloatingWindow {
         if (issueLoading !== 0 || starting)
             return;
         issueLoading = n;
-        StrataState.call("project.issue.card", {
+        const params = {
             project: projectId,
             issue: n
-        }, (err, result) => {
+        };
+        // The card is for the repository the row was listed from.
+        if (issueList)
+            params.repo = issueList.repo;
+        StrataState.call("project.issue.card", params, (err, result) => {
             issueLoading = 0;
             if (err) {
                 status = err.message;

@@ -366,8 +366,16 @@ impl Client {
                 .take(3)
                 .map(|m| quote(&m))
                 .collect();
+            // A repository the token cannot see.
+            let hidden = errors
+                .iter()
+                .any(|e| matches!(e["type"].as_str(), Some("NOT_FOUND" | "FORBIDDEN")));
             return Err(unavailable(
-                Reason::Other,
+                if hidden {
+                    Reason::NoAccess
+                } else {
+                    Reason::Other
+                },
                 if said.is_empty() {
                     format!("GitHub did not give {what}")
                 } else {
@@ -599,7 +607,35 @@ impl Client {
             json!({"q": q, "n": first.clamp(1, 100)}),
             "the open issues",
         )?;
-        Ok(IssuePage::of(&self.repo, &data["search"]))
+        let page = IssuePage::of(&self.repo, &data["search"]);
+        if page.total == 0 {
+            // Search finds nothing, rather than failing, in a repository
+            // the token cannot see: make sure this one is there.
+            self.visible()?;
+        }
+        Ok(page)
+    }
+
+    /// The repository, if the token can see it and it has issues:
+    /// [`Reason::NoAccess`] if not.
+    fn visible(&self) -> Result<(), RpcError> {
+        let path = format!("/repos/{}/{}", self.repo.owner, self.repo.name);
+        match self.get(&path, &[], "the repository") {
+            Ok(repo) if repo["has_issues"] == false => Err(unavailable(
+                Reason::NoAccess,
+                format!("{} has issues turned off on GitHub", self.repo),
+            )),
+            Ok(_) => Ok(()),
+            Err(e) if e.code == codes::NOT_FOUND => Err(unavailable(
+                Reason::NoAccess,
+                format!(
+                    "GitHub does not show {} to strata's token: it does not exist, or it is \
+                     private and the token has no access to it",
+                    self.repo
+                ),
+            )),
+            Err(e) => Err(e),
+        }
     }
 
     /// Issue `number` as data, for a session's brief ([`super::issues`]).
@@ -1470,6 +1506,15 @@ impl AgentService {
         .await
     }
 
+    /// The GitHub repository `project`'s checkout's `origin` names now.
+    pub(super) async fn github_repo(&self, project: i64) -> Result<Repo, RpcError> {
+        let (checkout, _): (PathBuf, String) = self.project_repo(project).await?;
+        let git = self.git();
+        tokio::task::spawn_blocking(move || Repo::of_checkout(&git, &checkout))
+            .await
+            .map_err(|e| RpcError::internal(format!("cannot read GitHub: {e}")))?
+    }
+
     /// Runs `read` with a client for `project`'s GitHub repository, off
     /// the runtime.
     pub(super) async fn with_github<F, T>(&self, project: i64, read: F) -> Result<T, RpcError>
@@ -1816,6 +1861,20 @@ mod tests {
                 "data": null,
                 "errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}],
             })),
+            // Search finds nothing in a repository the token cannot see.
+            "/graphql"
+                if ["repo:o/hidden", "repo:o/off", "repo:o/empty"]
+                    .iter()
+                    .any(|r| target.contains(r)) =>
+            {
+                ok(json!({"data": {"search": {"issueCount": 0, "nodes": []}}}))
+            }
+            "/graphql" if target.contains("repo:o/gone") => ok(json!({
+                "data": null,
+                "errors": [{"type": "NOT_FOUND", "message": "Could not resolve to a Repository"}],
+            })),
+            "/repos/o/off" => ok(json!({"has_issues": false})),
+            "/repos/o/empty" => ok(json!({"has_issues": true})),
             "/graphql" => ok(json!({"data": {"search": {"issueCount": 61, "nodes": [
                 {"number": 257, "title": "Projects:\ndefault model", "createdAt": "2026-12-22T10:00:00Z",
                  "updatedAt": "2026-12-22T12:00:00Z",
@@ -1909,6 +1968,42 @@ mod tests {
         let err = c.issues(Order::Updated, Some("limited"), 50).unwrap_err();
         assert_eq!(err.code, codes::GITHUB_UNAVAILABLE);
         assert_eq!(err.data.as_ref().unwrap()["reason"], "rate_limited");
+    }
+
+    #[test]
+    fn an_empty_list_checks_the_repository_is_there() {
+        let (api, seen) = fake_github(route);
+        let named = |name: &str| Client {
+            repo: Repo {
+                owner: "o".into(),
+                name: name.into(),
+            },
+            ..client(&api)
+        };
+        let reason = |e: RpcError| e.data.unwrap()["reason"].as_str().unwrap().to_owned();
+        // Not there, or not to this token (404), or no issues: no access.
+        let err = named("hidden")
+            .issues(Order::Updated, None, 50)
+            .unwrap_err();
+        assert_eq!(err.code, codes::GITHUB_UNAVAILABLE);
+        assert!(
+            err.message.contains("does not show o/hidden"),
+            "{}",
+            err.message
+        );
+        assert_eq!(reason(err), "no_access");
+        let err = named("off").issues(Order::Updated, None, 50).unwrap_err();
+        assert!(err.message.contains("issues turned off"), "{}", err.message);
+        assert_eq!(reason(err), "no_access");
+        let err = named("gone").issues(Order::Updated, None, 50).unwrap_err();
+        assert_eq!(reason(err), "no_access");
+        // There, with no open issues: an empty list.
+        let page = named("empty").issues(Order::Updated, None, 50).unwrap();
+        assert_eq!(page.total, 0);
+        // A list with issues asks nothing more.
+        let before = seen.lock().unwrap().len();
+        client(&api).issues(Order::Updated, None, 50).unwrap();
+        assert_eq!(seen.lock().unwrap().len(), before + 1);
     }
 
     #[test]
