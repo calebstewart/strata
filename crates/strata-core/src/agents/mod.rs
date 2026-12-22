@@ -299,7 +299,8 @@ struct Inner {
     switching: HashMap<String, usize>,
     /// Whether the host runs the expected build ([`upgrade`]).
     upgrade: upgrade::Upgrade,
-    /// Hosted agents' open designs, by agent ([`design`]).
+    /// Hosted agents' shown designs, by agent ([`design`]); the other
+    /// design records are only in the store.
     designs: BTreeMap<String, design::Design>,
     /// Hosted agents' unsent review notes, by agent, oldest first
     /// ([`review_notes`]); an agent without any has no entry.
@@ -466,8 +467,16 @@ impl AgentService {
             }
             keep
         });
-        // Designs, like requests, outlive their agent only after a crash
-        // between two deletes.
+        // Design records outlive their agent only after a crash between two
+        // deletes; one handed off keeps its records, none shown.
+        match design::owners(&store.conn()) {
+            Ok(owners) => {
+                for owner in owners.iter().filter(|o| !agents.contains_key(*o)) {
+                    let _ = design::delete(&store.conn(), owner);
+                }
+            }
+            Err(err) => tracing::warn!("cannot list design owners: {err}"),
+        }
         let mut designs: BTreeMap<String, design::Design> = design::load(&store.conn())
             .unwrap_or_else(|err| {
                 tracing::warn!("cannot load agent designs: {err}");
@@ -479,7 +488,7 @@ impl AgentService {
         designs.retain(|id, _| {
             let keep = agents.get(id).is_some_and(|a| a.hosted);
             if !keep {
-                let _ = design::delete(&store.conn(), id);
+                let _ = design::hide_agent(&store.conn(), id);
             }
             keep
         });
@@ -1021,7 +1030,7 @@ impl AgentService {
             tracing::info!("forgot {id}; its worktree {} stays", w.path);
         }
         self.drop_requests_locked(inner, id);
-        self.close_design_locked(inner, id);
+        self.forget_designs_locked(inner, id);
         self.drop_review_notes_locked(inner, id);
         let info = self.info(inner, &agent);
         let _ = self.transitions.send(Transition {

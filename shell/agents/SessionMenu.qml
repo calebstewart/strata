@@ -68,7 +68,7 @@ Item {
             action: "design",
             label: "Open design…",
             keys: "",
-            about: "Show an .html file from its worktree in a design window, to pin notes on that go with your next prompt.",
+            about: "Show one of its designs again, or an .html file from its worktree, in a design window, to pin notes on that go with your next prompt.",
             enabled: hosted && !!agent.worktree
         },
         {

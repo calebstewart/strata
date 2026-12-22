@@ -179,6 +179,12 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The palette's design list rows, offscreen.
+          palette-designs = import ./nix/tests/palette-designs.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The agent window's status strip and task lines, offscreen.
           status-strip = import ./nix/tests/status-strip.nix {
             inherit pkgs;

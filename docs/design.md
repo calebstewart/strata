@@ -194,6 +194,7 @@ Everything an agent, a page or a tool wrote is untrusted: replies, tool input an
 ### Design mode
 
 - **The review loop is the prompt loop.** Notes pinned to an HTML design are appended to your next prompt as an escaped `<design-notes>` block. The agent's design tools never return the notes themselves.
+- **Designs are records, owned by their session.** One per file, kept until the session is forgotten or discarded, so moving on to a new file hides the old design instead of losing it, and the palette can list designs by title instead of asking for a path. Only one is shown per session, so the notes block always covers exactly the design on screen, and a hidden design's unsent notes are dropped. Every call is scoped to one session's records: a session can't open, forget or see another's design, and the agent is told to send the user to the other session rather than edit its file. The title is the page's, so it's cleaned, bounded and quoted like any page text.
 - **A separate viewer process** (`strata-design`) runs QtWebEngine, so Chromium stays out of the shell. It quits when the last design closes.
 - **The page can read no local file.** QtWebEngine has no setting between all files and none, and a page that can read files could send them out over WebSocket or WebRTC. Designs must therefore be one self-contained file. Remote loads are off until you allow them for that design.
 - **Nothing is shared or stored.** Each design gets its own off-the-record profile, which is thrown away when remote loads are allowed.
@@ -205,7 +206,7 @@ Everything an agent, a page or a tool wrote is untrusted: replies, tool input an
 
 - **The same loop as design mode.** Notes pinned to lines of an agent's diff are appended to your next prompt as an escaped `<review-notes>` block, after any `<design-notes>` block, and the conversation reads them back as cards.
 - **A note keeps what you saw.** It stores the file, the lines' kinds and numbers and their text, not just line numbers. An agent that keeps working before the note is sent can't make it point at a line you never commented on. In Changes, notes are placed by their text, nearest their old number, and one whose lines are gone is listed apart and still sent as written.
-- **Their own store, not design notes.** Design notes belong to an open design and go when it closes. Review notes belong to the agent and last until sent, so they have their own table, part and calls. Sent notes are deleted once the session takes their prompt, because the transcript keeps them; until then they are on their way, and come back if the prompt is withdrawn or the session ends without it.
+- **Their own store, not design notes.** Unsent design notes belong to the shown design and go when it is hidden. Review notes belong to the agent and last until sent, so they have their own table, part and calls. Sent notes are deleted once the session takes their prompt, because the transcript keeps them; until then they are on their way, and come back if the prompt is withdrawn or the session ends without it.
 
 ### Spend
 
