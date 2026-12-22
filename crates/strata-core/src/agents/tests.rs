@@ -7249,3 +7249,65 @@ async fn an_oversized_image_is_not_sent_until_the_user_chooses() {
     let marker = calls[0].1["content"][0]["text"].as_str().unwrap();
     assert!(marker.contains(big.to_str().unwrap()), "{marker}");
 }
+
+#[tokio::test]
+async fn a_screenshot_opens_the_agent_window_attached() {
+    let f = Fixture::new();
+    let service = f.service();
+    project(&f, &service, &[(3, "strata")]);
+    let stage_dir = with_attachments(&service);
+    let mut events = f.hub.events();
+
+    let shot = stage_dir.path().join("Screenshot 2026-12-22 14.02.33.png");
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.resize(64, 1);
+    std::fs::write(&shot, &png).unwrap();
+    let reply = service.attach_to_window(3, shot.to_str().unwrap()).unwrap();
+    assert_eq!(reply["project"], 3);
+    let attached = reply["attachments"].as_array().unwrap();
+    assert_eq!(attached.len(), 1);
+    assert_eq!(attached[0]["kind"], "image");
+    assert_eq!(attached[0]["name"], "Screenshot 2026-12-22 14.02.33.png");
+    assert_eq!(attached[0]["bytes"], 64);
+    // Staged: it outlives the screenshot's temporary file.
+    let id = attached[0]["id"].as_str().unwrap().to_owned();
+    std::fs::remove_file(&shot).unwrap();
+    assert!(service.attachments().unwrap().get(&id).is_some());
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.method, "agent.window.open");
+    assert_eq!(event.params, reply);
+
+    // Over the image cap (a 4K screen can be): it opens too, staged
+    // oversize, for its chip to ask whether to scale it down (#267).
+    let big = stage_dir.path().join("Screenshot big.png");
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.resize(attachment::MAX_IMAGE_BYTES as usize + 1, 0);
+    std::fs::write(&big, &png).unwrap();
+    let reply = service
+        .attach_to_window(3, big.to_str().unwrap())
+        .unwrap();
+    assert_eq!(reply["attachments"][0]["oversize"], true);
+    assert_eq!(events.try_recv().unwrap().params, reply);
+    let big_id = reply["attachments"][0]["id"].as_str().unwrap().to_owned();
+    service.attachments().unwrap().remove(&big_id).unwrap();
+
+    // Not an image: refused, and not left staged.
+    let text = stage_dir.path().join("notes.txt");
+    std::fs::write(&text, "hi").unwrap();
+    let err = service
+        .attach_to_window(3, text.to_str().unwrap())
+        .unwrap_err();
+    assert!(err.message.contains("not an image"), "{}", err.message);
+
+    // No such project: nothing stays staged either.
+    std::fs::write(&shot, b"\x89PNG\r\n\x1a\nmore").unwrap();
+    let err = service
+        .attach_to_window(9, shot.to_str().unwrap())
+        .unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+    let staged = std::fs::read_dir(stage_dir.path().join("attachments"))
+        .unwrap()
+        .count();
+    assert_eq!(staged, 2, "the one image's data and record");
+    assert!(events.try_recv().is_err());
+}

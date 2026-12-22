@@ -50,6 +50,11 @@ enum Command {
     /// Project intake: each project's orchestrator conversation.
     #[command(subcommand)]
     Intake(IntakeCommand),
+    /// Take a screenshot: a toast then offers Send to agent, Save and Copy.
+    Screenshot {
+        #[arg(value_enum)]
+        target: ScreenshotTarget,
+    },
     /// Keep awake: hold off the idle chain (lock, screens off, suspend).
     /// Without a subcommand, shows whether it is on.
     Awake {
@@ -100,6 +105,26 @@ enum ProjectCommand {
         /// The mode; without one, shows the current default.
         mode: Option<String>,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ScreenshotTarget {
+    /// An area, or a window, picked with the pointer.
+    Region,
+    /// The focused monitor.
+    Screen,
+    /// The focused window.
+    Window,
+}
+
+impl ScreenshotTarget {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Region => "region",
+            Self::Screen => "screen",
+            Self::Window => "window",
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -523,6 +548,13 @@ fn run(cli: Cli) -> Result<(), String> {
                     "scratch hidden".to_owned()
                 }
             });
+        }
+        Command::Screenshot { target } => {
+            call(
+                &mut client,
+                "screenshot.take",
+                json!({ "target": target.as_str() }),
+            )?;
         }
         Command::Scratch(ScratchCommand::Hide) => {
             call(&mut client, "scratch.hide", Value::Null)?;

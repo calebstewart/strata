@@ -34,6 +34,7 @@ mod notifications;
 mod palette;
 mod project;
 mod rpc;
+mod screenshot;
 mod spawn;
 mod state;
 mod store;
@@ -193,6 +194,33 @@ async fn run(config: Config) -> Result<(), String> {
         hypr.clone(),
     ));
 
+    // Screenshots: captured to a private temporary directory, then sent to
+    // an agent, saved or copied from their toast.
+    let screenshots = match screenshot::Screenshots::default_temp() {
+        Some(temp) => {
+            let programs = screenshot::Programs {
+                grimblast: config.screenshots.grimblast.clone(),
+                copy: config.screenshots.copy.clone(),
+                open: config.screenshots.open.clone(),
+                launcher: config.terminal.launcher.clone(),
+                hypr: hypr.locator().clone(),
+            };
+            let (service, outcomes) = screenshot::Screenshots::new(
+                temp,
+                screenshot::save_dir(config.screenshots.dir.as_deref()),
+                notifications.clone(),
+                Arc::new(programs),
+                Arc::new(ScreenshotAgents(agents.clone())),
+            );
+            tokio::spawn(service.clone().run(outcomes));
+            Some(service)
+        }
+        None => {
+            tracing::warn!("no XDG_RUNTIME_DIR: no screenshots");
+            None
+        }
+    };
+
     let projects = project::ProjectService::new(
         config,
         store,
@@ -265,6 +293,9 @@ async fn run(config: Config) -> Result<(), String> {
     palette::register(&mut registry, palette);
     notifications::rpc::register(&mut registry, notifications.clone());
     agents::rpc::register(&mut registry, agents);
+    if let Some(screenshots) = screenshots {
+        screenshot::register(&mut registry, screenshots);
+    }
     awake::rpc::register(&mut registry, awake.clone());
 
     let listener = rpc::server::bind(&socket)
@@ -289,6 +320,18 @@ async fn run(config: Config) -> Result<(), String> {
         _ = tokio::signal::ctrl_c() => tracing::info!("SIGINT, exiting"),
     }
     Ok(())
+}
+
+/// Send to agent, from a screenshot's toast.
+struct ScreenshotAgents(Arc<agents::AgentService>);
+
+impl screenshot::Agents for ScreenshotAgents {
+    fn send(&self, project: i64, path: &std::path::Path) -> Result<(), String> {
+        self.0
+            .attach_to_window(project, &path.to_string_lossy())
+            .map(|_| ())
+            .map_err(|e| e.message)
+    }
 }
 
 /// Serves `org.freedesktop.Notifications` on the session bus, if no other

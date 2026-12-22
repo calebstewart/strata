@@ -37,6 +37,7 @@ pub struct Config {
     pub design: DesignConfig,
     pub battery: BatteryConfig,
     pub scratch: ScratchConfig,
+    pub screenshots: ScreenshotsConfig,
 }
 
 impl Default for Config {
@@ -56,6 +57,7 @@ impl Default for Config {
             design: DesignConfig::default(),
             battery: BatteryConfig::default(),
             scratch: ScratchConfig::default(),
+            screenshots: ScreenshotsConfig::default(),
         }
     }
 }
@@ -116,6 +118,34 @@ pub enum CriticalAction {
     None,
     Suspend,
     Hibernate,
+}
+
+/// Screenshots (crate::screenshot).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenshotsConfig {
+    /// Where Save puts a screenshot, made if missing. `~/` is the home
+    /// directory; unset, `~/Pictures/Screenshots`.
+    pub dir: Option<String>,
+    /// The grimblast that captures.
+    pub grimblast: String,
+    /// The `wl-copy` (wl-clipboard) Copy puts a screenshot on the
+    /// clipboard with.
+    pub copy: String,
+    /// What opens a saved screenshot, or its folder when no file manager
+    /// answers `org.freedesktop.FileManager1`.
+    pub open: String,
+}
+
+impl Default for ScreenshotsConfig {
+    fn default() -> Self {
+        Self {
+            dir: None,
+            grimblast: "grimblast".into(),
+            copy: "wl-copy".into(),
+            open: "xdg-open".into(),
+        }
+    }
 }
 
 /// Design mode (agents::design).
@@ -251,6 +281,8 @@ mod tests {
         assert!(config.design.viewer.is_empty());
         assert_eq!(config.battery, BatteryConfig::default());
         assert_eq!(config.battery.critical_action, CriticalAction::None);
+        assert_eq!(config.screenshots, ScreenshotsConfig::default());
+        assert_eq!(config.screenshots.dir, None);
     }
 
     #[test]
@@ -263,11 +295,14 @@ mod tests {
                 "snapshotIntervalSecs": 5,
                 "agentHost": {"build": "/nix/store/abc-strata-sidecar-0.1.0"},
                 "design": {"viewer": ["/bin/strata-design"]},
-                "battery": {"low": 25, "critical": 7, "criticalAction": "hibernate"}
+                "battery": {"low": 25, "critical": 7, "criticalAction": "hibernate"},
+                "screenshots": {"dir": "/home/u/Shots", "grimblast": "/bin/grimblast", "copy": "/bin/wl-copy", "open": "/bin/xdg-open"}
             }"#,
         )
         .unwrap();
         assert_eq!(config.design.viewer, vec!["/bin/strata-design"]);
+        assert_eq!(config.screenshots.dir.as_deref(), Some("/home/u/Shots"));
+        assert_eq!(config.screenshots.copy, "/bin/wl-copy");
         assert_eq!(
             config.battery,
             BatteryConfig {

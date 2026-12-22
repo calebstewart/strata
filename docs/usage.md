@@ -48,7 +48,8 @@ strata ships a full keymap, so a host needs no Hyprland binds of its own. Each k
 | `Mod+Shift+Tab` | `move-to-previous-project` | Send the window to the previous project |
 | `Mod+Enter` | `terminal` | Terminal in the current project's directory |
 | `Mod+Backspace` | `lock` | Lock the session |
-| `Mod+Shift+R` / `Mod+Shift+P` | `screenshot-region` / `-screen` | Screenshot to the clipboard |
+| `Mod+Shift+R` | `screenshot-region` | [Screenshot](#screenshots) of an area, or of a window you click |
+| `Mod+Shift+P` / `Mod+Shift+W` | `screenshot-screen` / `-window` | [Screenshot](#screenshots) of the focused monitor / window |
 | Volume, mute, mic mute, brightness and media keys | `volume-up`, … | Also work on the lock screen; volume and brightness repeat while held |
 
 There are no numbered workspaces. Each project is its own workspace, reached through the palette or `Mod+Tab`.
@@ -132,6 +133,20 @@ strata notifications focus [<project>] [--on | --off]
 strata notifications end-sharing
 ```
 
+## Screenshots
+
+`Mod+Shift+R` picks an area with the pointer (the screen holds still while you pick; click a window to take just that window, `Esc` to cancel). `Mod+Shift+P` takes the focused monitor and `Mod+Shift+W` the focused window.
+
+The shot is not put on the clipboard. It goes to a temporary file under `$XDG_RUNTIME_DIR`, and a toast offers what to do with it:
+
+- **Send to agent** opens the current project's [agent window](agents.md#agent-window) with the image attached in the reply box, on the tab it shows (a new session if that tab cannot take a prompt). Only offered when the shot was taken in a project. An image over 3.75 MiB (a whole 4K or 5K screen can be) is refused, and a toast says so, still offering Save and Copy.
+- **Save** moves it to `~/Pictures/Screenshots` (the [`screenshots.dir`](configuration.md#general) option; made if missing) as `Screenshot 2026-12-22 14.02.33.png`. An existing file is never overwritten: a taken name gets ` (2)`. A second toast says where it went, with **Open** and **Show in folder**.
+- **Copy** puts it on the clipboard and deletes the temporary file, so nothing stays on disk.
+
+The buttons show when you hover the toast. A toast you ignore or dismiss leaves the file until you log out, and while the toast is in the [notification centre](#notifications) its buttons still work there. If something fails (Save cannot write, Copy finds no clipboard), a toast says why and offers the file again.
+
+`strata screenshot region | screen | window` does the same from a script.
+
 ## Projects
 
 A project is a git repository with its own Hyprland workspace, named after its directory.
@@ -199,6 +214,7 @@ Never start the lock screen's config with `quickshell -p` in your own session: i
 | `strata project …` | [Projects](#projects) |
 | `strata window list \| focus` | Windows and their projects |
 | `strata notifications …` | [Notifications](#notifications) |
+| `strata screenshot region \| screen \| window` | [Screenshots](#screenshots) |
 | `strata awake [on \| off \| for 2h]` | [Keep awake](#lock-and-idle); `strata awake check` exits 1 while it is on |
 | `strata agent …`, `strata intake start` | [Agents](agents.md#cli) |
 | `strata state [--watch] [--part <name>]` | The state the UI draws, as JSON |

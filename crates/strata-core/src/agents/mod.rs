@@ -800,6 +800,37 @@ impl AgentService {
         agent: Option<&str>,
         project: Option<i64>,
     ) -> Result<Value, RpcError> {
+        self.open_window_with(agent, project, &[])
+    }
+
+    /// Stages the image at `path` (a screenshot, #236) and opens
+    /// `project`'s agent window with it in the reply box: the
+    /// `agent.window.open` event then carries it as `attachments`. Blocking
+    /// (it reads the file). Refused, with the reason, for anything but an
+    /// image within the caps ([`attachment`]).
+    pub fn attach_to_window(&self, project: i64, path: &str) -> Result<Value, RpcError> {
+        let stage = self.attachments()?;
+        let staged = stage.add(path)?;
+        if staged.kind != attachment::Kind::Image {
+            let _ = stage.remove(&staged.id);
+            return Err(RpcError::invalid_params(format!(
+                "{} is not an image",
+                staged.name
+            )));
+        }
+        let opened = self.open_window_with(None, Some(project), std::slice::from_ref(&staged));
+        if opened.is_err() {
+            let _ = stage.remove(&staged.id);
+        }
+        opened
+    }
+
+    fn open_window_with(
+        &self,
+        agent: Option<&str>,
+        project: Option<i64>,
+        attachments: &[attachment::Staged],
+    ) -> Result<Value, RpcError> {
         let mut inner = self.lock();
         let (project, agent) = match (agent, project) {
             (Some(id), None) => {
@@ -827,7 +858,10 @@ impl AgentService {
             }
         };
         drop(inner);
-        let params = serde_json::json!({"project": project, "agent": agent});
+        let mut params = serde_json::json!({"project": project, "agent": agent});
+        if !attachments.is_empty() {
+            params["attachments"] = serde_json::json!(attachments);
+        }
         self.hub.emit("agent.window.open", params.clone());
         Ok(params)
     }

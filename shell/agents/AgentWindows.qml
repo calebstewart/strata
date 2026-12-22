@@ -42,6 +42,11 @@ Singleton {
     // Project id (as a string) -> the agent whose changes its window shows
     // instead of the conversation (diff review), or "".
     property var reviewing: ({})
+    // Project id (as a string) -> attachments (as agent.attachment.add
+    // returns them) on their way to its window's reply box: a screenshot's
+    // Send to agent (`attachments` on the agent.window.open event). The
+    // window takes them (takeSent) as it opens, or at once if it is open.
+    property var sent: ({})
 
     function project(id) {
         return StrataState.projects.find(p => p.id === id) ?? null;
@@ -63,6 +68,23 @@ Singleton {
     function isFocused(id) {
         const w = StrataState.hyprland?.activeWindow;
         return !!w && w.title === title(id);
+    }
+
+    function send(id, attachments) {
+        const key = String(id);
+        sent = Object.assign({}, sent, { [key]: (sent[key] ?? []).concat(attachments) });
+    }
+
+    // What was sent to project `id`'s window, now taken.
+    function takeSent(id) {
+        const key = String(id);
+        const list = sent[key] ?? [];
+        if (list.length > 0) {
+            const rest = Object.assign({}, sent);
+            delete rest[key];
+            sent = rest;
+        }
+        return list;
     }
 
     function select(id, agent) {
@@ -177,8 +199,12 @@ Singleton {
         target: StrataState
 
         function onEvent(method, params) {
-            if (method === "agent.window.open" && params)
+            if (method === "agent.window.open" && params) {
+                // Before opening, so a window made for it finds them.
+                if (Array.isArray(params.attachments) && params.attachments.length > 0)
+                    root.send(params.project, params.attachments);
                 root.open(params.project, params.agent ?? "");
+            }
         }
     }
 

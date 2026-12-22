@@ -50,7 +50,6 @@ let
   wpctl = lib.getExe' pkgs.wireplumber "wpctl";
   brightnessctl = lib.getExe pkgs.brightnessctl;
   playerctl = lib.getExe pkgs.playerctl;
-  grimblast = lib.getExe pkgs.grimblast;
   loginctl = "${pkgs.systemd}/bin/loginctl";
 
   # A terminal in the focused project's directory, or in $HOME when the
@@ -136,8 +135,11 @@ let
 
     # Session.
     lock = bind ({ key = "Backspace"; } // exec "${loginctl} lock-session");
-    screenshot-region = shifted ({ key = "R"; } // exec "${grimblast} --notify copy area");
-    screenshot-screen = shifted ({ key = "P"; } // exec "${grimblast} --notify copy output");
+    # Screenshots go to a temporary file; their toast offers Send to agent,
+    # Save and Copy (crates/strata-core/src/screenshot.rs).
+    screenshot-region = shifted ({ key = "R"; } // exec "${strata} screenshot region");
+    screenshot-screen = shifted ({ key = "P"; } // exec "${strata} screenshot screen");
+    screenshot-window = shifted ({ key = "W"; } // exec "${strata} screenshot window");
 
     volume-up = hardware { repeat = true; } (
       { key = "XF86AudioRaiseVolume"; } // exec "${wpctl} set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"
