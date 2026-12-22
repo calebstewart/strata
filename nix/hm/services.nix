@@ -110,6 +110,9 @@ let
           copy = lib.getExe' pkgs.wl-clipboard "wl-copy";
           open = lib.getExe' pkgs.xdg-utils "xdg-open";
         };
+        # The screen-share picker (crates/strata-core/src/share.rs): a
+        # region to share is drawn with slurp.
+        share.slurp = lib.getExe pkgs.slurp;
       }
       # The intake orchestrator's GitHub tools read with `gh auth token`'s
       # token when strata-core has no GITHUB_TOKEN; without this, `gh` on

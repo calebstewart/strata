@@ -176,6 +176,19 @@ The toast shows even in [focus mode](#notifications). Its buttons show when you 
 
 `strata screenshot region | screen | window` does the same from a script.
 
+## Sharing the screen
+
+When an app asks to share your screen (a call in Chromium, OBS), the [palette](#palette) opens as the picker, marked **SHARE**, instead of xdg-desktop-portal-hyprland's own dialog:
+
+- **Screens**: a whole monitor.
+- **Projects**: a project's whole workspace. The share follows you from window to window inside the project. Only listed when Hyprland can share a workspace.
+- **Windows**, under their project in its colour, the project you used last first; windows in no project are under **Other**. The app asking is marked "asking", and the window you used before it is selected.
+- **A region…**: the palette closes and you draw the area; `Esc` cancels the share.
+
+Type to filter (a project's name keeps all its windows), `Enter` to share, `Esc` or a click outside to cancel. The footer's **Let *app* share this again without asking** (`Tab`, or click it) gives the app a restore token: its next share of the same thing starts without asking. The app is named from the window focused when it asked, a guess; when there is none, it says "this app". To have it start on, set [`sharePicker.rememberByDefault`](configuration.md#sharing-the-screen).
+
+If strata is not running, the share is cancelled and a Hyprland notification says why. [Toasts are held](#notifications) while the share runs.
+
 ## Projects
 
 A project is a git repository with its own Hyprland workspace, named after its directory.
@@ -267,6 +280,7 @@ Never start the lock screen's config with `quickshell -p` in your own session: i
 | `strata window list \| focus \| move-monitor \| to-previous` | Windows and their projects |
 | `strata notifications …` | [Notifications](#notifications) |
 | `strata screenshot region \| screen \| window` | [Screenshots](#screenshots) |
+| `strata share-picker` | Run by the screen-share portal, not by hand: [Sharing the screen](#sharing-the-screen) |
 | `strata awake [on \| off \| for 2h]` | [Keep awake](#lock-and-idle); `strata awake check` exits 1 while it is on |
 | `strata agent …`, `strata intake start` | [Agents](agents.md#cli) |
 | `strata state [--watch] [--part <name>]` | The state the UI draws, as JSON |

@@ -98,7 +98,8 @@ let
   # with everything a string literal must escape (both quotes, a backslash,
   # a `$` and a newline), which must reach ShellConfig.qml as exactly this
   # command, no lock on idle, the lock screen's footer status off and its
-  # desktop fade on.
+  # desktop fade on, and the share picker remembering by default with an xdph
+  # setting of the user's own.
   quotedSuspend = "systemctl suspend && echo \"it's done\" \\ \${HOME}\n";
   altFiles =
     (hm.extendModules {
@@ -108,9 +109,19 @@ let
           programs.strata.idle.lockAfter = null;
           programs.strata.lock.systemStatus.enable = false;
           programs.strata.lock.desktopFade.enable = true;
+          programs.strata.sharePicker.rememberByDefault = true;
+          programs.strata.sharePicker.extraConfig = ''
+            screencopy {
+              max_fps = 30
+            }
+          '';
         }
       ];
     }).config.home-files;
+  # The share picker turned off: no xdph.conf at all.
+  noShareFiles =
+    (hm.extendModules { modules = [ { programs.strata.sharePicker.enable = false; } ]; })
+    .config.home-files;
   # The research browser is the build programs.chromium configures, flags
   # included, and plain Chromium without it. Compared by derivation path, so
   # nothing is built.
@@ -387,6 +398,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .clipboardHistory.maxEntries == 100
     and .clipboardHistory.maxTotalBytes == 67108864
     and (.clipboardHistory.excludeSources | index("chrome-extension://hdokiejnpimakedhajhdlcegeplioahd/") != null)
+    and (.share.slurp | endswith("/bin/slurp"))
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
 
   # The design viewer strata-core starts: the patched Quickshell (and only
@@ -474,6 +486,23 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "research browser lacks its own profile"; exit 1; }
   grep -q -- '--class=strata-research' "$units/strata-research.service" \
     || { echo "research browser lacks --class"; exit 1; }
+
+  # The screen-share picker (#289): xdph runs a wrapper that runs `strata
+  # share-picker`; "don't ask again" starts off unless asked for, and the
+  # user's own xdph settings follow strata's.
+  xdph=${files}/.config/hypr/xdph.conf
+  wrapper=$(sed -n 's/^ *custom_picker_binary = //p' "$xdph")
+  test -x "$wrapper" || { echo "xdph.conf has no picker:"; cat "$xdph"; exit 1; }
+  grep -qE '^exec /nix/store/[^ ]*/bin/strata share-picker "\$@"$' "$wrapper" \
+    || { echo "the share picker wrapper does not run strata share-picker:"; cat "$wrapper"; exit 1; }
+  grep -qx '  allow_token_by_default = false' "$xdph" \
+    || { echo "xdph.conf remembers by default:"; cat "$xdph"; exit 1; }
+  grep -qx '  allow_token_by_default = true' ${altFiles}/.config/hypr/xdph.conf \
+    || { echo "rememberByDefault does not reach xdph.conf"; cat ${altFiles}/.config/hypr/xdph.conf; exit 1; }
+  grep -qx '  max_fps = 30' ${altFiles}/.config/hypr/xdph.conf \
+    || { echo "extraConfig does not reach xdph.conf"; cat ${altFiles}/.config/hypr/xdph.conf; exit 1; }
+  test ! -e ${noShareFiles}/.config/hypr/xdph.conf \
+    || { echo "sharePicker.enable = false still writes xdph.conf"; exit 1; }
 
   grep -q '"scale":1.25' ${files}/.config/strata/theme.json \
     || { echo "theme.json lacks the scale"; cat ${files}/.config/strata/theme.json; exit 1; }

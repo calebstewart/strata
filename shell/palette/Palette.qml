@@ -34,6 +34,14 @@
 // project, never a path); closing it any other way cancels
 // (`screenshot.cancel`), and strata-core offers the toast again.
 //
+// Sharing the screen (#289) is a mode too: xdg-desktop-portal-hyprland runs
+// `strata share-picker`, and strata-core's `share.pick` event opens the
+// palette on what can be shared (share.js): screens, whole projects,
+// windows under their project, and a region. The palette says it is up
+// (`share.shown`); Enter answers `share.choose`, Tab flips "don't ask
+// again" (xdph's restore token), and closing any other way cancels the
+// share (`share.cancel`). `share.closed` closes it when the share went away.
+//
 // The clipboard history (#242) is a mode of its own: `palette clipboard`
 // over IPC (the Mod+V bind) or the "Clipboard history" action opens it on
 // strata-core's clips (`clipboard.list`), newest first, searched like
@@ -52,6 +60,7 @@ import "../overlay"
 import "send.js" as Send
 import "entries.js" as Entries
 import "clips.js" as Clips
+import "share.js" as Share
 
 PanelWindow {
     id: root
@@ -87,6 +96,11 @@ PanelWindow {
     // { shot, project, image }. While set, the list is the agents to send
     // it to, and closing without a choice cancels.
     property var sending: null
+    // The share being picked (`share.pick`): { id, offer, app }. While
+    // set, the list is what can be shared, and closing without a choice
+    // cancels the share. `shareRemember`: "don't ask again".
+    property var sharing: null
+    property bool shareRemember: false
     // The clipboard history mode: while set, the list is the clips and
     // Enter puts one back on the clipboard. `clipsFrom` is how it was
     // entered: "bind" (Esc closes) or "palette" (Esc goes back to the
@@ -190,7 +204,7 @@ PanelWindow {
     readonly property string toggleLabels: Entries.toggles(toggleState).map(e => e.label).join("\n")
 
     onToggleLabelsChanged: {
-        if (open && !sending && !spawning && !designing && !clipping)
+        if (open && !sending && !sharing && !spawning && !designing && !clipping)
             refresh(false);
     }
 
@@ -275,7 +289,7 @@ PanelWindow {
         // Windows are fetched fresh: they change far more often than
         // anything else the palette lists. Picking an agent or a clip
         // needs neither.
-        if (!sending && !clipping) {
+        if (!sending && !sharing && !clipping) {
             StrataState.call("window.list", {}, (err, list) => {
                 if (!err && open) {
                     windows = list;
@@ -301,6 +315,15 @@ PanelWindow {
             StrataState.call("screenshot.cancel", { shot: shot }, err => {
                 if (err)
                     console.warn("strata: cannot cancel the screenshot pick:", err.message);
+            });
+        }
+        // Closed without a choice: the share is cancelled.
+        if (sharing) {
+            const id = sharing.id;
+            sharing = null;
+            StrataState.call("share.cancel", { id: id }, err => {
+                if (err)
+                    console.warn("strata: cannot cancel the share:", err.message);
             });
         }
         open = false;
@@ -602,6 +625,10 @@ PanelWindow {
             refreshSend(resetSelection);
             return;
         }
+        if (sharing) {
+            refreshShare(resetSelection);
+            return;
+        }
         const all = clipping ? Clips.entries(clips, Date.now()) : entries();
         const seq = ++rankSeq;
         // A reset requested by an earlier, still pending request still stands.
@@ -680,7 +707,9 @@ PanelWindow {
             return;
         }
 
-        if (entry.clip) {
+        if (entry.share) {
+            chooseShare(entry.share);
+        } else if (entry.clip) {
             // Not recorded: an empty query keeps the clips newest first.
             StrataState.call("clipboard.copy", { id: entry.clip.id }, err => err ? fail("Cannot copy: " + err.message) : close());
         } else if (entry.clipboardMode) {
@@ -942,7 +971,7 @@ PanelWindow {
 
     function showClipboard(from) {
         // Mod+V over another mode leaves it the way closing would.
-        if (open && (sending || spawning || designing))
+        if (open && (sending || sharing || spawning || designing))
             close();
         clipping = true;
         clipsFrom = from;
@@ -1012,6 +1041,9 @@ PanelWindow {
     function beginSend(params) {
         if (!params || typeof params.shot !== "number")
             return;
+        // Over a share being picked: that share is cancelled.
+        if (open && sharing)
+            close();
         // A pick replacing another: strata-core has offered that one's toast
         // again already, so it is not cancelled here.
         sending = {
@@ -1094,6 +1126,72 @@ PanelWindow {
         current = kept >= 0 ? kept : Send.preselected(rows, sending.project, shown, query);
     }
 
+    // --- share the screen ---------------------------------------------------
+
+    function beginShare(params) {
+        if (!params || typeof params.id !== "number")
+            return;
+        // Over another mode: that one is left as closing leaves it (a
+        // screenshot pick's toast comes back).
+        if (open)
+            close();
+        const cls = params.requester?.class ?? "";
+        const app = cls ? (DesktopEntries.heuristicLookup(cls)?.name ?? "") : "";
+        sharing = { id: params.id, offer: params, app: app };
+        shareRemember = params.allowToken === true;
+        show();
+        // strata-core cancels the share if no shell says it is showing it.
+        StrataState.call("share.shown", { id: params.id }, err => {
+            if (err && sharing && sharing.id === params.id) {
+                console.warn("strata: the share went away:", err.message);
+                sharing = null;
+                close();
+            }
+        });
+    }
+
+    // The share went away (the app or xdph gave up): closed, no cancel.
+    function endShare(params) {
+        if (sharing && params && sharing.id === params.id) {
+            sharing = null;
+            close();
+        }
+    }
+
+    function chooseShare(target) {
+        const id = sharing.id;
+        const remember = shareRemember;
+        // Chosen: closing is no cancel. A region is drawn once it closes.
+        sharing = null;
+        close();
+        StrataState.call("share.choose", Object.assign({ id: id, remember: remember }, target), err => {
+            if (err)
+                console.warn("strata: share not chosen:", err.message);
+        });
+    }
+
+    function refreshShare(resetSelection) {
+        rankSeq++;
+        rankPending = false;
+        activateWhenRanked = false;
+        resetOnRank = false;
+        confirming = -1;
+        const selected = results[current] ? results[current].entry.key : null;
+        const rows = Share.rows(sharing.offer, StrataState.projects, monitors, query);
+        // Colours and icons are the palette's: a project's swatch, a
+        // window's app icon.
+        for (const r of rows) {
+            const p = r.entry.project;
+            if (p)
+                r.entry.swatch = typeof p.color === "number" ? Theme.projectColor(p.color) : Theme.subtle;
+            else if (r.entry.windowClass)
+                r.entry.icon = iconFor(DesktopEntries.heuristicLookup(r.entry.windowClass)?.icon);
+        }
+        results = rows;
+        const kept = resetSelection || !selected ? -1 : rows.findIndex(r => r.entry.key === selected);
+        current = kept >= 0 ? kept : Share.preselected(rows, query);
+    }
+
     // Agents come and go, and change state, while it is up.
     Connections {
         target: StrataState
@@ -1101,10 +1199,14 @@ PanelWindow {
         function onEvent(method, params) {
             if (method === "screenshot.pick")
                 root.beginSend(params);
+            else if (method === "share.pick")
+                root.beginShare(params);
+            else if (method === "share.closed")
+                root.endShare(params);
         }
 
         function onPartsChanged() {
-            if (root.open && root.sending)
+            if (root.open && (root.sending || root.sharing))
                 root.refresh(false);
         }
     }
@@ -1180,12 +1282,35 @@ PanelWindow {
                     asynchronous: true
                 }
 
+                // Sharing the screen: a "Share" chip, where the › would be.
+                Rectangle {
+                    id: shareChip
+
+                    visible: !!root.sharing
+                    anchors.left: parent.left
+                    anchors.leftMargin: Theme.spaceL
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: shareLabel.implicitWidth + 2 * Theme.spaceS
+                    height: shareLabel.implicitHeight + Theme.spaceXs
+                    radius: Theme.radiusChip
+                    color: Theme.accent
+
+                    Text {
+                        id: shareLabel
+
+                        anchors.centerIn: parent
+                        text: "SHARE"
+                        color: Theme.background
+                        font: Theme.eyebrow
+                    }
+                }
+
                 Text {
                     id: prompt
                     anchors.left: parent.left
-                    anchors.leftMargin: Theme.spaceL + (root.sending ? thumb.width + Theme.spaceS : 0)
+                    anchors.leftMargin: Theme.spaceL + (root.sending ? thumb.width + Theme.spaceS : root.sharing ? shareChip.width + Theme.spaceS : 0)
                     anchors.verticalCenter: parent.verticalCenter
-                    text: root.sending ? "" : "›"
+                    text: root.sending || root.sharing ? "" : "›"
                     color: Theme.accent
                     font: Theme.withFont(Theme.title, { weight: Font.Normal })
                 }
@@ -1219,9 +1344,9 @@ PanelWindow {
                     }
 
                     Text {
-                        visible: (!!root.sending || root.clipping) && input.text === ""
+                        visible: (!!root.sending || !!root.sharing || root.clipping) && input.text === ""
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.sending ? "Send screenshot to…" : "Search clipboard history…"
+                        text: root.sending ? "Send screenshot to…" : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : "Search clipboard history…"
                         color: Theme.text3
                         font: parent.font
                     }
@@ -1256,6 +1381,11 @@ PanelWindow {
                                 root.switchSpawnField();
                             else
                                 return;
+                        } else if (root.sharing && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
+                            root.shareRemember = !root.shareRemember;
+                        } else if (root.sharing && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                            // Shift+Enter is "bring here" elsewhere: here, Enter.
+                            root.activate(root.current);
                         } else if (event.key === Qt.Key_Escape) {
                             if (root.clipping && root.clipsFrom === "palette")
                                 root.endClipboard();
@@ -1534,9 +1664,9 @@ PanelWindow {
                     enabled: root.clipsEnabled,
                     loading: root.clipsLoading,
                     query: root.query
-                }) : root.query === "" ? "No agents or open projects" : "No matches"
+                }) : root.sharing ? (root.query === "" ? "Nothing to share" : "No matches") : root.query === "" ? "No agents or open projects" : "No matches"
 
-                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || root.clipping) && emptyText !== "")
+                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || !!root.sharing || root.clipping) && emptyText !== "")
                 width: parent.width
                 height: visible ? Theme.rowHeight - Theme.spaceXs : 0
                 leftPadding: Theme.spaceL + Theme.spaceXs
@@ -1705,6 +1835,70 @@ PanelWindow {
                             font: Theme.hint
                         }
                     }
+                }
+            }
+
+            // Sharing the screen: "don't ask again", and the keys.
+            Item {
+                visible: !!root.sharing
+                width: parent.width
+                height: visible ? Theme.rowHeight : 0
+
+                Rectangle {
+                    width: parent.width
+                    height: Theme.hairline
+                    color: Theme.surfaceHigh
+                }
+
+                Rectangle {
+                    id: rememberBox
+
+                    x: Theme.spaceL + Theme.spaceXs
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Theme.dotSize * 2
+                    height: width
+                    radius: Theme.radiusChip / 2
+                    color: root.shareRemember ? Theme.ok : "transparent"
+                    border.width: root.shareRemember ? 0 : Theme.hairline * 1.5
+                    border.color: Theme.subtle
+
+                    Text {
+                        anchors.centerIn: parent
+                        visible: root.shareRemember
+                        text: "✓"
+                        color: Theme.background
+                        font: Theme.hint
+                    }
+                }
+
+                Text {
+                    anchors.left: rememberBox.right
+                    anchors.leftMargin: Theme.spaceS
+                    anchors.right: shareKeys.left
+                    anchors.rightMargin: Theme.spaceM
+                    anchors.verticalCenter: parent.verticalCenter
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: Share.rememberLabel(root.sharing?.app ?? "")
+                    color: Theme.text2
+                    font: Theme.body
+                }
+
+                Text {
+                    id: shareKeys
+
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.spaceL + Theme.spaceXs
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: "Tab toggle  -  Enter share  -  Esc cancel"
+                    color: Theme.text3
+                    font: Theme.hint
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: root.shareRemember = !root.shareRemember
                 }
             }
 

@@ -113,6 +113,16 @@ Options under `programs.strata.clipboard`; see [what is never kept](usage.md#wha
 | `excludeClasses` | KeePassXC, 1Password, Bitwarden | Window classes (case-insensitive) whose copies are never kept |
 | `excludeSources` | the LastPass, Bitwarden and 1Password Chrome extensions | Prefixes of Chromium's `chromium/x-source-url`; a copy from a matching source is never kept. Find one with `wl-paste --type chromium/x-source-url` after copying from it |
 
+## Sharing the screen
+
+Options under `programs.strata.sharePicker`; see [sharing the screen](usage.md#sharing-the-screen). They are written to `~/.config/hypr/xdph.conf`, which xdg-desktop-portal-hyprland reads when it starts: a change applies from the next login, or `systemctl --user restart xdg-desktop-portal-hyprland`.
+
+| Option | Default | |
+|---|---|---|
+| `enable` | `true` | Pick what to share in strata's palette. Off: no `xdph.conf` is written, and xdph's own picker comes back |
+| `rememberByDefault` | `false` | "Let the app share this again without asking" starts on (xdph's `screencopy:allow_token_by_default`) |
+| `extraConfig` | `""` | More xdph settings, in its syntax, after strata's; a value set here wins. Put them here rather than writing `xdph.conf` yourself, which would collide |
+
 ## Agents
 
 Everything here defaults to on when `programs.claude-code.enable` is set.
