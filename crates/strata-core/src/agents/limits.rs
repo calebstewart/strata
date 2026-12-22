@@ -38,6 +38,10 @@ use crate::store::Store;
 /// prompt does not race the reset.
 pub const RESUME_DELAY_MS: i64 = 60 * 1000;
 
+/// How often a resume the host refuses is tried again (after 1, 2, 4 and
+/// 8 minutes); then the agent waits for the user to set it again.
+pub const MAX_RESUME_RETRIES: u32 = 4;
+
 /// What strata sends an agent it resumes after a limit.
 pub const RESUME_PROMPT: &str =
     "Continue where you left off. Your last turn was stopped by a usage limit.";

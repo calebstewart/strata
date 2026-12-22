@@ -273,6 +273,9 @@ struct Inner {
     /// refusing requests, until the turn's result. The window a limited
     /// turn waits for (`AgentService::mark_limited_locked`).
     turn_limits: HashMap<String, machine::Limit>,
+    /// Resumes at reset the host refused, by agent, since the last that
+    /// worked or was given up on (`AgentService::rearm_resume`).
+    resume_attempts: HashMap<String, u32>,
     suggestions: HashMap<String, (String, i64)>,
     /// Hosted agents' live status, by agent ([`live`]). Not stored.
     live: HashMap<String, live::Live>,
@@ -862,6 +865,7 @@ impl AgentService {
         inner.title_pending.remove(id);
         inner.suggestions.remove(id);
         inner.turn_limits.remove(id);
+        inner.resume_attempts.remove(id);
         inner.live.remove(id);
         inner.models.remove(id);
         if let Err(err) = store::delete(&self.store.conn(), id) {

@@ -39,9 +39,11 @@ pub enum Request {
     Resume(String),
 }
 
+/// Which limit: its window and reset.
+type LimitKey = (Option<String>, Option<i64>);
+
 struct Limited {
-    /// Which failure: the agent's `since`.
-    since: i64,
+    key: LimitKey,
     notification: Option<u32>,
 }
 
@@ -52,6 +54,10 @@ pub struct Bridge {
     threshold: Option<f64>,
     /// Limited agents, by id. `None` until the first sync.
     limited: Option<HashMap<String, Limited>>,
+    /// The last limit each agent was toasted for (or had at startup), kept
+    /// while it moves on, so the same limit is told once: a resume the
+    /// host refused fails the agent again on the same limit.
+    told: HashMap<String, LimitKey>,
     /// Windows warned about, by type and reset. `None` until the first.
     warned: Option<HashSet<(String, Option<i64>)>>,
     /// The open warning, by window type, to replace in place.
@@ -70,6 +76,7 @@ impl Bridge {
             sink,
             threshold: threshold.filter(|t| *t > 0.0),
             limited: None,
+            told: HashMap::new(),
             warned: None,
             warnings: HashMap::new(),
             spent_week: None,
@@ -112,8 +119,9 @@ impl Bridge {
             let Some(limit) = &agent.limit else {
                 continue;
             };
+            let key: LimitKey = (limit.kind.clone(), limit.resets_at);
             match known.remove(&agent.id) {
-                Some(entry) if entry.since == agent.since => {
+                Some(entry) if entry.key == key => {
                     next.insert(agent.id.clone(), entry);
                     continue;
                 }
@@ -123,8 +131,11 @@ impl Bridge {
                 }) => self.router.retire(old),
                 _ => {}
             }
-            // Already limited when strata-core started: not news.
-            let notification = if first {
+            // Already limited when strata-core started, or on the limit it
+            // was last told about: not news.
+            let news = !first && self.told.get(&agent.id) != Some(&key);
+            self.told.insert(agent.id.clone(), key.clone());
+            let notification = if !news {
                 None
             } else {
                 // The agent's own reset, else the one in force now.
@@ -166,14 +177,9 @@ impl Bridge {
                 }
                 self.notify(n)
             };
-            next.insert(
-                agent.id.clone(),
-                Limited {
-                    since: agent.since,
-                    notification,
-                },
-            );
+            next.insert(agent.id.clone(), Limited { key, notification });
         }
+        self.told.retain(|id, _| agents.iter().any(|a| &a.id == id));
         // Moved on, or gone: closed, and kept in the history.
         for entry in known.into_values() {
             if let Some(id) = entry.notification {
@@ -510,6 +516,13 @@ mod tests {
             Some(Request::Resume("a".into()))
         );
         assert!(f.open().is_empty());
+
+        // The same limit again after a moment without it (a resume the host
+        // refused): not news.
+        f.bridge.sync_agents(&[agent("a", 6, None)], None, 0);
+        f.bridge
+            .sync_agents(&[agent("a", 7, Some(("five_hour", 48 * MIN)))], None, 0);
+        assert_eq!(f.history().len(), 1);
 
         // Limited again later (a new failure): news again; moving on closes it.
         let again = agent("a", 9, Some(("seven_day", 3 * 24 * 60 * MIN)));

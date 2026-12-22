@@ -51,7 +51,7 @@ use super::adapter::util::one_line;
 use super::brief;
 use super::claude_code::DETAIL_MAX;
 use super::commands::Command;
-use super::limits::{self, RESUME_DELAY_MS, RESUME_PROMPT};
+use super::limits::{self, MAX_RESUME_RETRIES, RESUME_DELAY_MS, RESUME_PROMPT};
 use super::link;
 use super::live::{HostQueued, RunningTask};
 use super::machine::{Activity, Agent, AgentState, Limit};
@@ -403,6 +403,8 @@ impl AgentService {
     pub fn resume_at_reset(&self, id: &str, on: bool, now: i64) -> Result<Option<i64>, RpcError> {
         let binding = self.limits.binding(now);
         let mut inner = self.lock();
+        // Set (or cancelled) by hand: the retries start over.
+        inner.resume_attempts.remove(id);
         let agent = Self::hosted(&mut inner, id)?;
         if on {
             let Some(limit) = &agent.limit else {
@@ -410,10 +412,13 @@ impl AgentService {
                     "{id} was not stopped by a usage limit"
                 )));
             };
-            let Some(at) = limit
-                .resets_at
-                .or_else(|| binding.and_then(|l| l.resets_at))
-            else {
+            // Only a limit whose window is unknown waits for the one in
+            // force; a known window (a model's own weekly one) is not held
+            // by the 5-hour or weekly reset.
+            let fallback = binding
+                .filter(|_| limit.kind.is_none())
+                .and_then(|l| l.resets_at);
+            let Some(at) = limit.resets_at.or(fallback) else {
                 return Err(RpcError::invalid_params(format!(
                     "when {id}'s usage limit resets is unknown; prompt it once it has"
                 )));
@@ -456,31 +461,48 @@ impl AgentService {
             let service = self.clone();
             tokio::spawn(async move {
                 tracing::info!("resuming {id}: its usage limit has reset");
-                if let Err(err) = service.prompt(&id, RESUME_PROMPT.into()).await {
-                    tracing::warn!("cannot resume {id} after its usage limit: {}", err.message);
-                    service.rearm_resume(&id, limit, now_ms() + RESUME_DELAY_MS);
+                match service.prompt(&id, RESUME_PROMPT.into()).await {
+                    Ok(()) => {
+                        service.lock().resume_attempts.remove(&id);
+                    }
+                    Err(err) => {
+                        tracing::warn!("cannot resume {id} after its usage limit: {}", err.message);
+                        service.rearm_resume(&id, limit);
+                    }
                 }
             });
         }
     }
 
-    /// Tries a failed resume again at `at`. The prompt may have begun the
-    /// turn before the host refused it (which cleared the limit, and failed
-    /// the agent with the host's error): the agent waits on `limit` again,
-    /// as long as it is still hosted and failed.
-    fn rearm_resume(&self, id: &str, limit: Limit, at: i64) {
+    /// After a resume the host refused. The prompt may have begun the turn
+    /// before the refusal (which cleared the limit, and failed the agent
+    /// with the host's error): the agent waits on `limit` again, as long as
+    /// it is still hosted and failed. It is tried again after 1, 2, 4 and 8
+    /// minutes, then left for the user to resume (the button is back).
+    fn rearm_resume(&self, id: &str, limit: Limit) {
         let mut inner = self.lock();
+        let attempts = {
+            let n = inner.resume_attempts.entry(id.to_owned()).or_default();
+            *n += 1;
+            *n
+        };
         let Some(agent) = inner
             .agents
             .get_mut(id)
             .filter(|a| a.hosted && a.state == AgentState::Failed)
         else {
+            inner.resume_attempts.remove(id);
             return;
         };
         agent.detail = Some(limits::describe(&limit));
         agent.limit = Some(limit);
-        agent.resume_at = Some(at);
+        agent.resume_at = (attempts <= MAX_RESUME_RETRIES)
+            .then(|| now_ms() + (RESUME_DELAY_MS << (attempts - 1)));
         let agent = agent.clone();
+        if agent.resume_at.is_none() {
+            tracing::warn!("gave up resuming {id} after {MAX_RESUME_RETRIES} retries");
+            inner.resume_attempts.remove(id);
+        }
         self.save(&agent);
         self.publish(&mut inner);
     }
@@ -578,6 +600,10 @@ impl AgentService {
                         None => (Activity::Interrupted, None),
                     };
                     self.apply_locked(&mut inner, &id, &activity, detail, false, now);
+                    // A usage limit ended it, as a live result would say.
+                    if s.last_result.as_ref().is_some_and(sdk::limited_result) {
+                        self.mark_limited_locked(&mut inner, &id, now);
+                    }
                 }
                 Some(_) => {}
                 None => {
