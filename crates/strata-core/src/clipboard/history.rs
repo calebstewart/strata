@@ -9,8 +9,12 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Content {
     Text(String),
-    /// Copied files, as their URIs.
-    Files(Vec<String>),
+    /// Copied files, as their URIs. `gnome`: they were also offered as
+    /// `x-special/gnome-copied-files`, which GTK file managers paste from.
+    Files {
+        uris: Vec<String>,
+        gnome: bool,
+    },
     /// An image, kept in a file on tmpfs.
     Image {
         mime: String,

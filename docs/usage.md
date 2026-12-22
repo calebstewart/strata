@@ -150,8 +150,9 @@ strata notifications end-sharing
 - **Copies a password manager marks as secret** (`x-kde-passwordManagerHint`): KeePassXC, Firefox's own password manager, `wl-copy --sensitive`, and others that set it.
 - **Copies from password-manager browser extensions** in Chromium-based browsers: LastPass, Bitwarden and 1Password by default ([`clipboard.excludeSources`](configuration.md#clipboard-history)).
 - **Copies made while a password manager's window is focused**: KeePassXC, 1Password and Bitwarden by default ([`clipboard.excludeClasses`](configuration.md#clipboard-history)).
+- **Copies strata cannot check**: when a copy's source cannot be read, or Hyprland cannot say which window was focused, it is not kept.
 - **Clips over a size cap** (256 KiB of text, a 16 MiB image), skipped whole rather than cut short. The oldest clips fall off past 100, or past 64 MiB in all.
-- **The contents of copied files**: only their paths.
+- **The contents of copied files**: only their paths. Files go back the way they were copied, so they paste into the kind of file manager they came from.
 - **Rich text formatting**: a copy from a web page or document comes back as plain text.
 
 A secret strata cannot recognise is kept like any other copy: a password manager on none of the lists, a password manager's extension in Firefox, or a password copied out of a text file. `Shift+Delete` forgets it, and the next lock drops it. To find a browser extension's source, copy from it and run `wl-paste --type chromium/x-source-url`.

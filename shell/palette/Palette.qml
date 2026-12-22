@@ -942,6 +942,9 @@ PanelWindow {
         };
         spawning = null;
         designing = null;
+        // Over the clipboard history: the pick replaces it, keys and all.
+        clipping = false;
+        clips = [];
         status = "";
         if (open) {
             query = "";

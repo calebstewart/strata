@@ -187,11 +187,11 @@ strata-core keeps what is copied, in memory only, while the session is unlocked 
   - `"text"`: `lines`, `preview` (the first 8 lines, each cut at 400 characters with `…`) and `search` (the first 4 KiB). Never the whole text.
   - `"image"`: `mime`, `width` and `height` (`null` for a format strata-core doesn't decode) and `path`, the image's file under `$XDG_RUNTIME_DIR/strata/clipboard` (mode 0600).
   - `"files"`: `files`, `[{"name", "dir"}]` per copied URI, percent-decoded (`dir` ends with `/`; empty for a URI that isn't `file://`).
-- **`clipboard.copy`**: params `{"id": int}`. Puts the clip back on the clipboard with `wl-copy` (in its own scope, as a screenshot's Copy): text as `text/plain;charset=utf-8`, files as `text/uri-list`, an image as its type. The watch then moves it to the top. Returns `null`; -32602 for an unknown id.
+- **`clipboard.copy`**: params `{"id": int}`. Puts the clip back on the clipboard with `wl-copy` (in its own scope, as a screenshot's Copy): text as `text/plain;charset=utf-8`, an image as its type, and files as they were copied: `x-special/gnome-copied-files` (always as a copy, never a cut) when the copy offered it, else `text/uri-list`. The watch then moves it to the top. Returns `null`; -32602 for an unknown id.
 - **`clipboard.forget`**: params `{"id": int}`. Forgets the clip (its image file goes too), and empties the clipboard (`wl-copy --clear`) if it is the clip on it now. Returns `null`; -32602 for an unknown id.
 - **`clipboard.clear`**: no params. Forgets every clip and empties the clipboard. Returns `null`.
 
-A clip is kept when the clipboard changes (`wl-paste --watch`) unless the offer has `x-kde-passwordManagerHint`, its `chromium/x-source-url` starts with one of the daemon config's `clipboardHistory.excludeSources`, the focused window's class is one of `clipboardHistory.excludeClasses`, or it is over its cap. When logind's `LockedHint` goes true the history is dropped, and nothing is kept until it goes false.
+A clip is kept when the clipboard changes (`wl-paste --watch`) unless the offer has `x-kde-passwordManagerHint`, its `chromium/x-source-url` starts with one of the daemon config's `clipboardHistory.excludeSources`, the focused window's class is one of `clipboardHistory.excludeClasses`, or it is over its cap. The focused window is asked when wl-paste signals the change, before anything is read. A check that cannot be made is a reason not to keep it: a source URL that is offered but cannot be read, or no answer from Hyprland about the focus while `excludeClasses` is set. When logind's `LockedHint` goes true the history is dropped, and nothing is kept until it goes false.
 
 ### `palette.rank`
 

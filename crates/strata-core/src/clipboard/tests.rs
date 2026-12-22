@@ -13,6 +13,8 @@ struct FakeClipboard {
     /// the last one was read.
     then: Mutex<Option<(usize, Offer)>>,
     reads: Mutex<usize>,
+    /// Every read fails, as a wl-paste that times out does.
+    failing: Mutex<bool>,
 }
 
 impl FakeClipboard {
@@ -36,6 +38,12 @@ impl Clipboard for FakeClipboard {
     }
 
     fn read(&self, mime: &str, limit: u64) -> std::io::Result<Vec<u8>> {
+        if *self.failing.lock().unwrap() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the clipboard did not answer in time",
+            ));
+        }
         let bytes = self
             .offer
             .lock()
@@ -72,11 +80,22 @@ impl Copier for FakeCopier {
     }
 }
 
-#[derive(Default)]
-struct FakeFocus(Mutex<Option<String>>);
+struct FakeFocus(Mutex<Result<Option<String>, String>>);
+
+impl Default for FakeFocus {
+    fn default() -> Self {
+        Self(Mutex::new(Ok(None)))
+    }
+}
+
+impl FakeFocus {
+    fn set(&self, class: &str) {
+        *self.0.lock().unwrap() = Ok(Some(class.to_owned()));
+    }
+}
 
 impl Focus for FakeFocus {
-    fn class(&self) -> BoxFuture<'_, Option<String>> {
+    fn class(&self) -> BoxFuture<'_, Result<Option<String>, String>> {
         let class = self.0.lock().unwrap().clone();
         Box::pin(async move { class })
     }
@@ -172,7 +191,7 @@ async fn a_password_manager_hint_is_never_kept() {
 #[tokio::test]
 async fn lastpass_in_chromium_is_never_kept() {
     let r = rig(ClipboardHistoryConfig::default());
-    *r.focus.0.lock().unwrap() = Some("chromium-browser".into());
+    r.focus.set("chromium-browser");
     let url: &[u8] = b"chrome-extension://hdokiejnpimakedhajhdlcegeplioahd/offscreen.html";
     r.clipboard.set(&[
         ("text/plain", b"hunter2"),
@@ -194,10 +213,10 @@ async fn lastpass_in_chromium_is_never_kept() {
 #[tokio::test]
 async fn an_excluded_window_class_is_never_kept() {
     let r = rig(ClipboardHistoryConfig::default());
-    *r.focus.0.lock().unwrap() = Some("org.keepassxc.KeePassXC".into());
+    r.focus.set("org.keepassxc.KeePassXC");
     r.copy_text("hunter2").await;
     assert!(r.entries().is_empty());
-    *r.focus.0.lock().unwrap() = Some("Alacritty".into());
+    r.focus.set("Alacritty");
     r.copy_text("ls -la").await;
     assert_eq!(r.previews(), ["ls -la"]);
 }
@@ -242,14 +261,102 @@ async fn files_are_kept_as_their_uris() {
     assert_eq!(entries[0]["kind"], "files");
     assert_eq!(entries[0]["files"][0]["name"], "a b.md");
     assert_eq!(entries[0]["files"][0]["dir"], "/home/u/docs/");
+    // Copied as GTK file managers offer them: put back that way, as a
+    // copy (never a cut), for Thunar, Nemo and Caja to paste.
     let id = entries[0]["id"].as_u64().unwrap();
     r.history.copy(id).await.unwrap();
     let copied = r.copier.copied.lock().unwrap();
-    assert_eq!(copied[0].0, offer::URI_LIST);
+    assert_eq!(copied[0].0, offer::GNOME_FILES);
     assert_eq!(
         copied[0].1,
-        b"file:///home/u/docs/a%20b.md\r\nfile:///home/u/c.txt\r\n"
+        b"copy\nfile:///home/u/docs/a%20b.md\nfile:///home/u/c.txt"
     );
+}
+
+#[tokio::test]
+async fn files_without_the_gnome_type_go_back_as_a_uri_list() {
+    let r = rig(ClipboardHistoryConfig::default());
+    r.clipboard.set(&[
+        (offer::URI_LIST, b"file:///a\nfile:///b\n"),
+        (offer::TEXT, b"/a"),
+    ]);
+    r.history.on_change().await;
+    let id = r.entries()[0]["id"].as_u64().unwrap();
+    r.history.copy(id).await.unwrap();
+    assert_eq!(
+        r.copier.copied.lock().unwrap()[0],
+        (
+            offer::URI_LIST.to_owned(),
+            b"file:///a\r\nfile:///b\r\n".to_vec()
+        )
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_source_url_is_not_kept() {
+    let r = rig(ClipboardHistoryConfig::default());
+    // Offered, but wl-paste got nothing (it failed or timed out).
+    r.clipboard
+        .set(&[(offer::TEXT, b"hunter2"), (offer::SOURCE_URL, b"")]);
+    r.history.on_change().await;
+    assert!(r.entries().is_empty());
+    *r.clipboard.failing.lock().unwrap() = true;
+    r.clipboard
+        .set(&[(offer::TEXT, b"hunter2"), (offer::SOURCE_URL, b"x")]);
+    r.history.on_change().await;
+    assert!(r.entries().is_empty());
+}
+
+#[tokio::test]
+async fn an_unknown_focus_is_not_kept() {
+    let r = rig(ClipboardHistoryConfig::default());
+    *r.focus.0.lock().unwrap() = Err("Hyprland is not answering".into());
+    r.copy_text("hunter2").await;
+    assert!(r.entries().is_empty());
+    // With no classes to exclude, the focus does not matter.
+    let r = rig(ClipboardHistoryConfig {
+        exclude_classes: Vec::new(),
+        ..Default::default()
+    });
+    *r.focus.0.lock().unwrap() = Err("Hyprland is not answering".into());
+    r.copy_text("ls").await;
+    assert_eq!(r.previews(), ["ls"]);
+}
+
+#[tokio::test]
+async fn the_focus_when_the_change_came_is_the_one_checked() {
+    let r = rig(ClipboardHistoryConfig::default());
+    // Bitwarden hid itself after copying: Alacritty is focused by the time
+    // the clip is read, but Bitwarden was when the change came.
+    r.focus.set("Alacritty");
+    r.clipboard.set(&[(offer::TEXT, b"hunter2")]);
+    r.history.on_change_with(Ok(Some("Bitwarden".into()))).await;
+    assert!(r.entries().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_read_leaves_nothing_current() {
+    let r = rig(ClipboardHistoryConfig::default());
+    r.copy_text("old").await;
+    let old = r.entries()[0]["id"].as_u64().unwrap();
+    // A new copy that cannot be read: the old clip is no longer on the
+    // clipboard, so forgetting it must not empty the clipboard.
+    *r.clipboard.failing.lock().unwrap() = true;
+    r.clipboard.set(&[("image/png", b"png bytes")]);
+    r.history.on_change().await;
+    r.history.forget(old).await.unwrap();
+    assert_eq!(*r.copier.clears.lock().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_change_during_the_read_leaves_nothing_current() {
+    let r = rig(ClipboardHistoryConfig::default());
+    r.copy_text("old").await;
+    let old = r.entries()[0]["id"].as_u64().unwrap();
+    *r.clipboard.then.lock().unwrap() = Some((2, vec![(offer::TEXT.into(), b"newer".to_vec())]));
+    r.copy_text("middle").await;
+    r.history.forget(old).await.unwrap();
+    assert_eq!(*r.copier.clears.lock().unwrap(), 0);
 }
 
 /// A 2×1 PNG.
@@ -274,6 +381,9 @@ async fn images_live_in_private_files_until_forgotten() {
     assert_eq!(entries[0]["height"], 1);
     let path = PathBuf::from(entries[0]["path"].as_str().unwrap());
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    // Named for this run too: ids start again at 1 after a restart.
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(name, format!("{}-1.png", r.history.run_tag));
     let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
 

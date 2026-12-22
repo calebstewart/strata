@@ -12,6 +12,10 @@ pub const SOURCE_URL: &str = "chromium/x-source-url";
 /// Copied files, one URI a line.
 pub const URI_LIST: &str = "text/uri-list";
 
+/// Copied files as GTK file managers (Nautilus, Thunar, Nemo, Caja) offer
+/// and paste them: `copy` or `cut`, then one URI a line.
+pub const GNOME_FILES: &str = "x-special/gnome-copied-files";
+
 /// The type text is put back on the clipboard as. wl-copy also offers the
 /// usual aliases (`text/plain`, `UTF8_STRING`, ...) for it.
 pub const TEXT: &str = "text/plain;charset=utf-8";

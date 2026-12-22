@@ -81,10 +81,13 @@ pub trait Copier: Send + Sync {
     fn clear(&self) -> BoxFuture<'_, Result<(), String>>;
 }
 
-/// The focused window's class, when the clipboard changes.
+/// The focused window's class, when the clipboard changes: `Ok(None)` with
+/// no window focused, `Err` when it cannot be told.
 pub trait Focus: Send + Sync {
-    fn class(&self) -> BoxFuture<'_, Option<String>>;
+    fn class(&self) -> BoxFuture<'_, Result<Option<String>, String>>;
 }
+
+type FocusAnswer = Result<Option<String>, String>;
 
 struct State {
     history: History,
@@ -107,6 +110,12 @@ pub struct ClipboardHistory {
     /// Rings once per change; changes that come while one is read are
     /// taken together.
     changed: tokio::sync::Notify,
+    /// The focused window when the latest change was signalled: asked at
+    /// once, since a password manager may hide itself right after copying.
+    signalled_focus: Mutex<Option<FocusAnswer>>,
+    /// Part of every image's file name, different on every start: ids
+    /// start again at 1, and the shell's image cache outlives strata-core.
+    run_tag: String,
 }
 
 fn now_ms() -> i64 {
@@ -159,6 +168,16 @@ fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
         .ok()
 }
 
+/// A tag for this run's file names.
+fn run_tag() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let mixed = (nanos ^ (u64::from(std::process::id()) << 32)).wrapping_mul(0x2545_F491_4F6C_DD1D);
+    format!("{:08x}", (mixed >> 32) as u32)
+}
+
 /// Writes an image's file, readable by the user alone.
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = std::fs::OpenOptions::new()
@@ -193,6 +212,8 @@ impl ClipboardHistory {
                 generation: 0,
             }),
             changed: tokio::sync::Notify::new(),
+            signalled_focus: Mutex::new(None),
+            run_tag: run_tag(),
         }))
     }
 
@@ -214,7 +235,15 @@ impl ClipboardHistory {
         tokio::spawn(async move {
             loop {
                 this.changed.notified().await;
-                this.on_change().await;
+                let focus = this
+                    .signalled_focus
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
+                match focus {
+                    Some(focus) => this.on_change_with(focus).await,
+                    None => this.on_change().await,
+                }
             }
         });
         let mut backoff = Duration::from_secs(1);
@@ -247,6 +276,11 @@ impl ClipboardHistory {
         let stdout = child.stdout.take().ok_or("no output from wl-paste")?;
         let mut lines = tokio::io::BufReader::new(stdout).lines();
         while let Ok(Some(_)) = lines.next_line().await {
+            let focus = self.focus.class().await;
+            *self
+                .signalled_focus
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(focus);
             self.changed.notify_one();
         }
         let status = child.wait().await.map_err(|e| e.to_string())?;
@@ -266,6 +300,14 @@ impl ClipboardHistory {
 
     /// The clipboard changed: keep the new clip, unless it is never kept.
     pub async fn on_change(&self) {
+        let focus = self.focus.class().await;
+        self.on_change_with(focus).await;
+    }
+
+    /// As `on_change`, with the window that was focused when the change
+    /// came. A check that cannot be made (the focus, the source) drops the
+    /// clip: an excluded copy must never be kept by accident.
+    async fn on_change_with(&self, focus: FocusAnswer) {
         let generation = {
             let state = self.state();
             if state.locked {
@@ -273,10 +315,26 @@ impl ClipboardHistory {
             }
             state.generation
         };
+        if !self.config.exclude_classes.is_empty() {
+            match focus {
+                Ok(Some(class)) if offer::excluded_class(&class, &self.config.exclude_classes) => {
+                    tracing::debug!("clipboard: a copy from {class}, not kept");
+                    self.nothing_current();
+                    return;
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!("clipboard: no focused window to check ({err}); not kept");
+                    self.nothing_current();
+                    return;
+                }
+            }
+        }
         let types = match self.blocking(|c| c.types()).await {
             Ok(types) => types,
             Err(err) => {
                 tracing::warn!("cannot list the clipboard's types: {err}");
+                self.nothing_current();
                 return;
             }
         };
@@ -293,21 +351,22 @@ impl ClipboardHistory {
             }
         };
         if !self.config.exclude_sources.is_empty() && types.iter().any(|t| t == offer::SOURCE_URL) {
+            // Offered but unreadable or empty (wl-paste failed or timed
+            // out): the source is unknown, so it may be an excluded one.
             let url = self
                 .blocking(|c| c.read(offer::SOURCE_URL, SOURCE_URL_LIMIT))
                 .await
-                .map(|b| String::from_utf8_lossy(&b).into_owned())
-                .unwrap_or_default();
-            if offer::excluded_source(&url, &self.config.exclude_sources) {
-                tracing::debug!("clipboard: a copy from an excluded source, not kept");
-                self.nothing_current();
-                return;
-            }
-        }
-        if !self.config.exclude_classes.is_empty() {
-            if let Some(class) = self.focus.class().await {
-                if offer::excluded_class(&class, &self.config.exclude_classes) {
-                    tracing::debug!("clipboard: a copy from {class}, not kept");
+                .map(|b| String::from_utf8_lossy(&b).trim().to_owned());
+            match url {
+                Ok(url) if !url.is_empty() => {
+                    if offer::excluded_source(&url, &self.config.exclude_sources) {
+                        tracing::debug!("clipboard: a copy from an excluded source, not kept");
+                        self.nothing_current();
+                        return;
+                    }
+                }
+                _ => {
+                    tracing::warn!("clipboard: the copy's source could not be read; not kept");
                     self.nothing_current();
                     return;
                 }
@@ -323,6 +382,7 @@ impl ClipboardHistory {
             Ok(data) => data,
             Err(err) => {
                 tracing::warn!("cannot read the clipboard: {err}");
+                self.nothing_current();
                 return;
             }
         };
@@ -332,16 +392,29 @@ impl ClipboardHistory {
             return;
         }
         // The offer read may not be the one listed: a newer change rang
-        // already, and is read next.
+        // already, and is read next. Until then, nothing kept is on it.
         match self.blocking(|c| c.types()).await {
             Ok(again) if again == types => {}
-            _ => return,
+            _ => {
+                self.nothing_current();
+                return;
+            }
         }
-        self.keep(kind, mime, data, generation).await;
+        let gnome = types.iter().any(|t| t == offer::GNOME_FILES);
+        self.keep(kind, mime, data, gnome, generation).await;
     }
 
     /// Adds a clip that was read, or moves the same one to the top.
-    async fn keep(&self, kind: Kind, mime: String, mut data: Vec<u8>, generation: u64) {
+    /// `gnome`: the offer had `x-special/gnome-copied-files` too, so copied
+    /// files go back in that form.
+    async fn keep(
+        &self,
+        kind: Kind,
+        mime: String,
+        mut data: Vec<u8>,
+        gnome: bool,
+        generation: u64,
+    ) {
         // What the clip counts against the budget: the bytes read.
         let bytes = data.len() as u64;
         let (same, content) = match kind {
@@ -362,7 +435,10 @@ impl ClipboardHistory {
                     self.nothing_current();
                     return;
                 }
-                (Fingerprint::files(&uris), Some(Content::Files(uris)))
+                (
+                    Fingerprint::files(&uris),
+                    Some(Content::Files { uris, gnome }),
+                )
             }
             Kind::Image(_) => {
                 if data.is_empty() {
@@ -387,15 +463,18 @@ impl ClipboardHistory {
         let content = match content {
             Some(content) => content,
             None => {
-                let path = self
-                    .dir
-                    .join(format!("{id}.{}", offer::image_extension(&mime)));
+                let path = self.dir.join(format!(
+                    "{}-{id}.{}",
+                    self.run_tag,
+                    offer::image_extension(&mime)
+                ));
                 let (width, height) = dimensions(&data).unzip();
                 let written = path.clone();
                 let result =
                     tokio::task::spawn_blocking(move || write_private(&written, &data)).await;
                 if let Err(err) = result.map_err(std::io::Error::other).and_then(|r| r) {
                     tracing::warn!("cannot keep a copied image: {err}");
+                    self.nothing_current();
                     return;
                 }
                 Content::Image {
@@ -464,7 +543,14 @@ impl ClipboardHistory {
         let entry = entry.ok_or_else(|| RpcError::invalid_params("no such clip"))?;
         let (mime, data) = match entry.content {
             Content::Text(text) => (offer::TEXT.to_owned(), text.into_bytes()),
-            Content::Files(uris) => {
+            // wl-copy offers one type: the one the files were copied as.
+            // Always as a copy, never a cut, so pasting from the history
+            // never moves files.
+            Content::Files { uris, gnome: true } => {
+                let list = format!("copy\n{}", uris.join("\n"));
+                (offer::GNOME_FILES.to_owned(), list.into_bytes())
+            }
+            Content::Files { uris, gnome: false } => {
                 let mut list = uris.join("\r\n");
                 list.push_str("\r\n");
                 (offer::URI_LIST.to_owned(), list.into_bytes())
@@ -525,7 +611,7 @@ fn entry_json(entry: &Entry) -> Value {
             "preview": offer::preview(text),
             "search": offer::search_text(text),
         }),
-        Content::Files(uris) => json!({
+        Content::Files { uris, .. } => json!({
             "kind": "files",
             "files": uris.iter().map(|u| {
                 let (name, dir) = offer::file_parts(u);
@@ -637,15 +723,13 @@ impl Copier for WlCopy {
 pub struct HyprFocus(pub crate::hypr::Hypr);
 
 impl Focus for HyprFocus {
-    fn class(&self) -> BoxFuture<'_, Option<String>> {
+    fn class(&self) -> BoxFuture<'_, Result<Option<String>, String>> {
         Box::pin(async move {
-            match self.0.active_window().await {
-                Ok(window) => window.map(|w| w.class),
-                Err(err) => {
-                    tracing::debug!("no focused window for the clipboard: {err}");
-                    None
-                }
-            }
+            self.0
+                .active_window()
+                .await
+                .map(|window| window.map(|w| w.class))
+                .map_err(|e| e.to_string())
         })
     }
 }
