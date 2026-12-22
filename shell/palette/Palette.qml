@@ -33,6 +33,15 @@
 // sends the shot (`screenshot.send`, naming the shot's id and the agent or
 // project, never a path); closing it any other way cancels
 // (`screenshot.cancel`), and strata-core offers the toast again.
+//
+// The clipboard history (#242) is a mode of its own: `palette clipboard`
+// over IPC (the Mod+V bind) or the "Clipboard history" action opens it on
+// strata-core's clips (`clipboard.list`), newest first, searched like
+// everything else (clips.js). A preview of the selected clip sits under the
+// list, always the same height, so moving the selection never resizes the
+// box. Enter puts the clip back (`clipboard.copy`), Shift+Delete forgets it
+// (`clipboard.forget`). The list is fetched on opening and dropped on
+// closing; no clip is in the state stream.
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -42,6 +51,7 @@ import "../agents"
 import "../overlay"
 import "send.js" as Send
 import "entries.js" as Entries
+import "clips.js" as Clips
 
 PanelWindow {
     id: root
@@ -77,6 +87,16 @@ PanelWindow {
     // { shot, project, image }. While set, the list is the agents to send
     // it to, and closing without a choice cancels.
     property var sending: null
+    // The clipboard history mode: while set, the list is the clips and
+    // Enter puts one back on the clipboard. `clipsFrom` is how it was
+    // entered: "bind" (Esc closes) or "palette" (Esc goes back to the
+    // search).
+    property bool clipping: false
+    property string clipsFrom: "bind"
+    property var clips: []
+    property bool clipsLoading: false
+    property bool clipsEnabled: true
+    property bool clipsError: false
 
     // Bumped on every ranking request; an answer for an older one is stale.
     property int rankSeq: 0
@@ -167,7 +187,7 @@ PanelWindow {
     readonly property string toggleLabels: Entries.toggles(toggleState).map(e => e.label).join("\n")
 
     onToggleLabelsChanged: {
-        if (open && !sending && !spawning && !designing)
+        if (open && !sending && !spawning && !designing && !clipping)
             refresh(false);
     }
 
@@ -219,6 +239,11 @@ PanelWindow {
         function close(): void {
             root.close();
         }
+
+        // Mod+V: the clipboard history, or closed if it is what is open.
+        function clipboard(): void {
+            root.open && root.clipping ? root.close() : root.showClipboard("bind");
+        }
     }
 
     function show() {
@@ -245,8 +270,9 @@ PanelWindow {
         open = true;
         refresh(true);
         // Windows are fetched fresh: they change far more often than
-        // anything else the palette lists. Picking an agent needs neither.
-        if (!sending) {
+        // anything else the palette lists. Picking an agent or a clip
+        // needs neither.
+        if (!sending && !clipping) {
             StrataState.call("window.list", {}, (err, list) => {
                 if (!err && open) {
                     windows = list;
@@ -275,6 +301,8 @@ PanelWindow {
             });
         }
         open = false;
+        clipping = false;
+        clips = [];
         muteWait = null;
         muteTimeout.stop();
         rankSeq++;
@@ -435,6 +463,27 @@ PanelWindow {
                 awake: { on: true, minutes: 60 }
             });
         }
+        // The clipboard history (Mod+V), and forgetting all of it.
+        if (StrataState.connected) {
+            out.push({
+                kind: "action",
+                key: "clipboard-history",
+                glyph: "⎘",
+                label: "Clipboard history",
+                extra: "clipboard history paste copy clips",
+                hint: "clipboard.list",
+                clipboardMode: true
+            });
+            out.push({
+                kind: "action",
+                key: "clipboard-clear",
+                glyph: "⌫",
+                label: "Clear clipboard history",
+                extra: "clipboard history forget clear clips",
+                hint: "clipboard.clear",
+                clearClips: true
+            });
+        }
         // The overlay's toggles, labelled by what they will do.
         for (const e of Entries.toggles(toggleState))
             out.push(e);
@@ -482,7 +531,7 @@ PanelWindow {
             refreshSend(resetSelection);
             return;
         }
-        const all = entries();
+        const all = clipping ? Clips.entries(clips, Date.now()) : entries();
         const seq = ++rankSeq;
         // A reset requested by an earlier, still pending request still stands.
         resetOnRank = resetOnRank || resetSelection;
@@ -490,12 +539,14 @@ PanelWindow {
         const wasConfirming = confirming === current;
         const selected = results[current] ? results[current].entry : null;
         const head = [];
-        const path = pathQuery();
+        const path = clipping ? "" : pathQuery();
         if (path)
             head.push({ entry: { kind: "action", glyph: "+", key: "open-project", label: "Open project " + path, hint: "project.open", path: path }, positions: [] });
 
         const items = all.map(e => ({ kind: e.kind, key: e.key, label: e.label, extra: e.extra || "" }));
-        StrataState.call("palette.rank", { query: query, items: items, limit: 50 }, (err, ranked) => {
+        // Every clip can be listed (strata-core keeps 100 by default).
+        const limit = clipping ? 200 : 50;
+        StrataState.call("palette.rank", { query: query, items: items, limit: limit }, (err, ranked) => {
             if (seq !== rankSeq)
                 return;
             rankPending = false;
@@ -506,7 +557,7 @@ PanelWindow {
                 // Daemon down: plain substring filtering keeps the power
                 // actions reachable.
                 const q = query.toLowerCase();
-                list = all.filter(e => e.label.toLowerCase().includes(q)).slice(0, 50).map(e => ({ entry: e, positions: [] }));
+                list = all.filter(e => e.label.toLowerCase().includes(q)).slice(0, limit).map(e => ({ entry: e, positions: [] }));
             } else {
                 list = ranked.map(r => ({ entry: all[r.index], positions: r.positions }));
             }
@@ -554,7 +605,14 @@ PanelWindow {
             return;
         }
 
-        if (entry.power) {
+        if (entry.clip) {
+            // Not recorded: an empty query keeps the clips newest first.
+            StrataState.call("clipboard.copy", { id: entry.clip.id }, err => err ? fail("Cannot copy: " + err.message) : close());
+        } else if (entry.clipboardMode) {
+            showClipboard("palette");
+        } else if (entry.clearClips) {
+            StrataState.call("clipboard.clear", {}, err => err ? fail(err.message) : done(entry));
+        } else if (entry.power) {
             // Record first: after this the machine may be going away.
             done(entry);
             Quickshell.execDetached(entry.power.command);
@@ -801,6 +859,75 @@ PanelWindow {
         confirming = -1;
     }
 
+    // --- clipboard history -------------------------------------------------
+
+    function showClipboard(from) {
+        // Mod+V over another mode leaves it the way closing would.
+        if (open && (sending || spawning || designing))
+            close();
+        clipping = true;
+        clipsFrom = from;
+        clips = [];
+        clipsLoading = true;
+        clipsEnabled = true;
+        clipsError = false;
+        if (open) {
+            query = "";
+            input.text = "";
+            status = "";
+            confirming = -1;
+            refresh(true);
+            input.forceActiveFocus();
+        } else {
+            show();
+        }
+        StrataState.call("clipboard.list", {}, (err, result) => {
+            if (!open || !clipping)
+                return;
+            clipsLoading = false;
+            if (err) {
+                clipsError = true;
+                clips = [];
+            } else {
+                clipsEnabled = result.enabled !== false;
+                clips = result.entries ?? [];
+            }
+            refresh(false);
+        });
+    }
+
+    // Esc after the "Clipboard history" action: back to the search.
+    function endClipboard() {
+        clipping = false;
+        clips = [];
+        status = "";
+        query = "";
+        input.text = "";
+        refresh(true);
+    }
+
+    // Shift+Delete: the selected clip is forgotten (and the clipboard
+    // emptied, if it is still on it); the row after it is selected.
+    function forgetSelected() {
+        const item = results[current];
+        if (!item || !item.entry.clip || rankPending)
+            return;
+        const id = item.entry.clip.id;
+        StrataState.call("clipboard.forget", { id: id }, err => {
+            if (err) {
+                fail(err.message);
+                return;
+            }
+            if (!open || !clipping)
+                return;
+            const at = results.findIndex(r => r.entry.clip && r.entry.clip.id === id);
+            if (at >= 0)
+                current = at + 1 < results.length ? at + 1 : Math.max(at - 1, 0);
+            clips = clips.filter(c => c.id !== id);
+            refresh(false);
+        });
+    }
+
     // --- send a screenshot to an agent -------------------------------------
 
     function beginSend(params) {
@@ -815,6 +942,9 @@ PanelWindow {
         };
         spawning = null;
         designing = null;
+        // Over the clipboard history: the pick replaces it, keys and all.
+        clipping = false;
+        clips = [];
         status = "";
         if (open) {
             query = "";
@@ -1010,9 +1140,9 @@ PanelWindow {
                     }
 
                     Text {
-                        visible: !!root.sending && input.text === ""
+                        visible: (!!root.sending || root.clipping) && input.text === ""
                         anchors.verticalCenter: parent.verticalCenter
-                        text: "Send screenshot to…"
+                        text: root.sending ? "Send screenshot to…" : "Search clipboard history…"
                         color: Theme.text3
                         font: parent.font
                     }
@@ -1048,7 +1178,12 @@ PanelWindow {
                             else
                                 return;
                         } else if (event.key === Qt.Key_Escape) {
-                            root.close();
+                            if (root.clipping && root.clipsFrom === "palette")
+                                root.endClipboard();
+                            else
+                                root.close();
+                        } else if (root.clipping && event.key === Qt.Key_Delete && (event.modifiers & Qt.ShiftModifier)) {
+                            root.forgetSelected();
                         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             root.activate(root.current);
                         } else if (event.key === Qt.Key_Down || event.key === Qt.Key_Tab || (ctrl && (event.key === Qt.Key_N || event.key === Qt.Key_J))) {
@@ -1313,15 +1448,196 @@ PanelWindow {
             }
 
             Text {
-                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending))
+                readonly property string emptyText: root.clipping ? Clips.emptyText({
+                    error: root.clipsError,
+                    enabled: root.clipsEnabled,
+                    loading: root.clipsLoading,
+                    query: root.query
+                }) : root.query === "" ? "No agents or open projects" : "No matches"
+
+                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || root.clipping) && emptyText !== "")
                 width: parent.width
                 height: visible ? Theme.rowHeight - Theme.spaceXs : 0
                 leftPadding: Theme.spaceL + Theme.spaceXs
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
-                text: root.status !== "" ? root.status : root.query === "" ? "No agents or open projects" : "No matches"
+                text: root.status !== "" ? root.status : emptyText
                 color: root.status !== "" ? Theme.error : Theme.text3
                 font: Theme.body
+            }
+
+            // The clipboard history: the selected clip, always this tall
+            // (eight lines of text and a footer), whatever is selected.
+            Item {
+                visible: root.clipping
+                width: parent.width
+                height: visible ? previewBox.height + Theme.spaceXs : 0
+
+                FontMetrics {
+                    id: previewMetrics
+
+                    font: Theme.hint
+                }
+
+                Rectangle {
+                    id: previewBox
+
+                    readonly property var selected: root.clipping ? (root.results[root.current]?.entry.clip ?? null) : null
+                    readonly property string kind: selected ? selected.kind : ""
+                    readonly property var foot: selected ? Clips.footer(selected) : ({
+                            more: "",
+                            info: ""
+                        })
+
+                    x: Theme.spaceS
+                    width: parent.width - 2 * Theme.spaceS
+                    height: previewBody.height + previewFoot.height
+                    radius: Theme.radiusRow
+                    color: Theme.surface
+
+                    Item {
+                        id: previewBody
+
+                        width: parent.width
+                        height: previewMetrics.lineSpacing * Clips.previewLines + 2 * Theme.spaceS
+                        clip: true
+
+                        Text {
+                            id: previewText
+
+                            // Wrapped lines can run past the pane before
+                            // the eighth line does.
+                            readonly property bool cut: implicitHeight > height
+
+                            visible: previewBox.kind === "text"
+                            x: Theme.spaceM
+                            y: Theme.spaceS
+                            width: parent.width - 2 * Theme.spaceM
+                            height: parent.height - Theme.spaceS
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WrapAnywhere
+                            text: visible ? previewBox.selected.preview : ""
+                            color: Theme.text2
+                            font: Theme.hint
+                        }
+
+                        // Text that goes on fades out at the bottom.
+                        Rectangle {
+                            visible: previewText.visible && (previewText.cut || previewBox.foot.more !== "")
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            height: 2 * previewMetrics.lineSpacing
+                            gradient: Gradient {
+                                GradientStop {
+                                    position: 0
+                                    color: Qt.alpha(Theme.surface, 0)
+                                }
+                                GradientStop {
+                                    position: 1
+                                    color: Theme.surface
+                                }
+                            }
+                        }
+
+                        Image {
+                            visible: previewBox.kind === "image"
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceS
+                            source: visible ? "file://" + previewBox.selected.path : ""
+                            sourceSize.width: width
+                            sourceSize.height: height
+                            fillMode: Image.PreserveAspectFit
+                            asynchronous: true
+                        }
+
+                        Column {
+                            visible: previewBox.kind === "files"
+                            x: Theme.spaceM
+                            y: Theme.spaceS
+                            width: parent.width - 2 * Theme.spaceM
+
+                            Repeater {
+                                model: previewBox.kind === "files" ? previewBox.selected.files.slice(0, Clips.previewLines) : []
+
+                                delegate: Row {
+                                    required property var modelData
+
+                                    spacing: Theme.spaceS
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: "▤ " + parent.modelData.name
+                                        color: Theme.text2
+                                        font: Theme.hint
+                                    }
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: parent.modelData.dir
+                                        color: Theme.text3
+                                        font: Theme.hint
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            visible: !previewBox.selected
+                            anchors.centerIn: parent
+                            text: "Nothing to preview"
+                            color: Theme.text3
+                            font: Theme.label
+                        }
+                    }
+
+                    Item {
+                        id: previewFoot
+
+                        y: previewBody.height
+                        width: parent.width
+                        height: Theme.rowHeight - Theme.spaceS
+
+                        Rectangle {
+                            width: parent.width
+                            height: Theme.hairline
+                            color: Theme.surfaceHigh
+                        }
+
+                        Text {
+                            anchors.left: parent.left
+                            anchors.leftMargin: Theme.spaceM
+                            anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
+                            text: previewBox.foot.more !== "" ? previewBox.foot.more : previewText.visible && previewText.cut ? "▾ continues" : ""
+                            color: Theme.warn
+                            font: Theme.hint
+                        }
+
+                        Text {
+                            anchors.right: parent.right
+                            anchors.rightMargin: Theme.spaceM
+                            anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
+                            text: previewBox.foot.info
+                            color: Theme.text3
+                            font: Theme.hint
+                        }
+                    }
+                }
+            }
+
+            // The clipboard history: the keys.
+            Text {
+                visible: root.clipping
+                width: parent.width
+                height: visible ? Theme.rowHeight - Theme.spaceXs : 0
+                leftPadding: Theme.spaceL + Theme.spaceXs
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                text: (root.results.length > 0 ? "↑↓ choose  -  Enter copy  -  Shift+Del forget  -  " : "") + "Esc " + (root.clipsFrom === "palette" ? "back" : "close")
+                color: Theme.text3
+                font: Theme.hint
             }
         }
     }

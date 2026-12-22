@@ -157,6 +157,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The palette's clipboard history rows and preview footer,
+          # offscreen.
+          palette-clips = import ./nix/tests/palette-clips.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The agent window's status strip and task lines, offscreen.
           status-strip = import ./nix/tests/status-strip.nix {
             inherit pkgs;

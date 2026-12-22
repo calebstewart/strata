@@ -21,12 +21,15 @@
 //!   notifications to the comms space, counts for the lock screen.
 //! - `logind`: the session's lock state and logind inhibitors.
 //! - `awake`: keep awake, an idle inhibitor held on request.
+//! - `clipboard`: clipboard history for the palette, in memory, cleared on
+//!   lock.
 //!
 //! The wire protocol is documented in docs/protocol.md.
 
 mod agents;
 mod attention;
 mod awake;
+mod clipboard;
 mod config;
 mod hypr;
 mod logind;
@@ -65,6 +68,8 @@ fn main() {
                 Some(path) => config_path = Some(path.into()),
                 None => fail(USAGE),
             },
+            // wl-paste's watch command (crate::clipboard): not for people.
+            clipboard::SIGNAL_ARG => clipboard::signal_main(),
             "--help" | "-h" => {
                 println!("{USAGE}");
                 return;
@@ -226,6 +231,15 @@ async fn run(config: Config) -> Result<(), String> {
         }
     };
 
+    // Clipboard history (#242): started once the socket is ours, below.
+    let clipboard_setup = ClipboardSetup {
+        config: config.clipboard_history.clone(),
+        wl_paste: config.clipboard.clone(),
+        wl_copy: config.screenshots.copy.clone(),
+        launcher: config.terminal.launcher.clone(),
+        hypr: hypr.clone(),
+    };
+
     let projects = project::ProjectService::new(
         config,
         store,
@@ -308,12 +322,24 @@ async fn run(config: Config) -> Result<(), String> {
     let _guard = rpc::server::SocketGuard(socket.clone());
     tracing::info!("listening on {}", socket.display());
 
+    // Only once the socket is ours: starting empties the images' directory,
+    // which a second strata-core about to fail must leave to the first.
+    let clipboard_history = clipboard_setup.start();
+    if let Some(history) = &clipboard_history {
+        clipboard::register(&mut registry, history.clone());
+    }
+
     // Only after the socket is ours: a second strata-core that is about to
     // fail on it must not take the notification name first.
-    tokio::spawn(logind::watch(vec![
-        logind::notifications(notifications.clone()),
-        awake.lock_sink(),
-    ]));
+    tokio::spawn(logind::watch(
+        vec![
+            logind::notifications(notifications.clone()),
+            awake.lock_sink(),
+        ]
+        .into_iter()
+        .chain(clipboard_history.as_ref().map(|h| h.lock_sink()))
+        .collect(),
+    ));
     tokio::spawn(notifications.clone().follow_projects());
     tokio::spawn(start_notification_server(notifications, projects));
 
@@ -325,6 +351,67 @@ async fn run(config: Config) -> Result<(), String> {
         _ = tokio::signal::ctrl_c() => tracing::info!("SIGINT, exiting"),
     }
     Ok(())
+}
+
+/// What the clipboard history needs from the config, taken before the
+/// config moves to the project service.
+struct ClipboardSetup {
+    config: config::ClipboardHistoryConfig,
+    wl_paste: String,
+    wl_copy: String,
+    launcher: Vec<String>,
+    hypr: hypr::Hypr,
+}
+
+impl ClipboardSetup {
+    /// The history (its images' directory made and emptied) and, when it is
+    /// on, its watch.
+    fn start(self) -> Option<Arc<clipboard::ClipboardHistory>> {
+        let Some(dir) = clipboard::default_dir() else {
+            tracing::warn!("no XDG_RUNTIME_DIR: no clipboard history");
+            return None;
+        };
+        let enabled = self.config.enabled;
+        let history = clipboard::ClipboardHistory::new(
+            self.config,
+            dir.clone(),
+            Arc::new(agents::attachment::WlPaste {
+                program: self.wl_paste.clone(),
+            }),
+            Arc::new(clipboard::WlCopy {
+                program: self.wl_copy,
+                launcher: self.launcher,
+            }),
+            Arc::new(clipboard::HyprFocus(self.hypr)),
+        );
+        let history = match history {
+            Ok(history) => history,
+            Err(err) => {
+                tracing::warn!(
+                    "cannot prepare {}: {err}; no clipboard history",
+                    dir.display()
+                );
+                return None;
+            }
+        };
+        if enabled {
+            match std::env::current_exe() {
+                Ok(exe) => {
+                    let signal = vec![
+                        exe.to_string_lossy().into_owned(),
+                        clipboard::SIGNAL_ARG.to_owned(),
+                    ];
+                    tokio::spawn(history.clone().run(self.wl_paste, signal));
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        "cannot find strata-core's own path ({err}): no clipboard history"
+                    )
+                }
+            }
+        }
+        Some(history)
+    }
 }
 
 /// Send to agent and Send to…, from a screenshot's toast.

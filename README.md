@@ -46,6 +46,7 @@ Switch, then log in to Hyprland: strata starts with the graphical session. To tr
 |---|---|
 | hold `Mod` | Overlay |
 | `Mod+Space` | Palette |
+| `Mod+V` | Clipboard history |
 | `Mod+N` | Notification centre |
 | `Mod+A` / `Mod+Shift+A` | Agent inbox / agent window |
 | `Mod+Enter` | Terminal in the current project |
