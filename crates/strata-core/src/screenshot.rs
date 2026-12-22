@@ -10,7 +10,8 @@
 //!   attachment (`agents::attachment`, so its type and size caps hold) and
 //!   opens the focused project's agent window with it in the reply box. An
 //!   image over the cap is refused; the reason comes back in a toast that
-//!   still offers Save and Copy.
+//!   still offers Save and Copy. The temporary file stays: until a prompt
+//!   carries it, the staged copy can still go (its chip removed, pruned).
 //! - **Save**: copies it into `screenshots.dir` (made if missing) under a
 //!   name no file there has yet (never overwriting one), removes the
 //!   temporary file, and says where in a second toast with **Open** and
@@ -18,7 +19,10 @@
 //! - **Copy**: puts it on the clipboard (`wl-copy`) and removes the
 //!   temporary file, so nothing stays on disk.
 //!
-//! A toast left alone (or dismissed) leaves the file until logout. The path
+//! A toast left alone (or dismissed) leaves the file until logout. Each
+//! toast carries the project focused when it is shown, so focus mode lets
+//! it through like the project's own (`notifications::route`): it answers
+//! a key the user just pressed. The path
 //! of each shot is kept here, by notification id: an action names only its
 //! key, never a path, so nothing a client sends can point these actions at
 //! another file.
@@ -241,6 +245,7 @@ impl Screenshots {
             summary: summary.into(),
             body: body.into(),
             source: Source::System,
+            project: self.router.current_project(),
             actions,
             image: image::file_url(&path),
             app_icon: Some("camera-photo".into()),
@@ -268,6 +273,7 @@ impl Screenshots {
             summary: summary.into(),
             body: body.into(),
             source: Source::System,
+            project: self.router.current_project(),
             app_icon: Some("dialog-error".into()),
             ..Incoming::default()
         };
@@ -340,8 +346,10 @@ impl Screenshots {
                     .await
                     .unwrap_or_else(|e| Err(e.to_string()));
                 match sent {
-                    // The attachment is a copy of its own.
-                    Ok(()) => remove(&path),
+                    // The temporary file stays (until logout): the staged
+                    // copy is gone once the chip is removed or pruned, and
+                    // nothing has been sent yet.
+                    Ok(()) => tracing::info!("screenshot sent to project {target}"),
                     Err(err) => {
                         self.offer(path, project, "Screenshot not sent", &kept(&err), false)
                     }
@@ -368,6 +376,7 @@ impl Screenshots {
             summary: "Screenshot saved".into(),
             body: path.display().to_string(),
             source: Source::System,
+            project: self.router.current_project(),
             actions: vec![action("open", "Open"), action("folder", "Show in folder")],
             image: image::file_url(&path),
             app_icon: Some("camera-photo".into()),
@@ -560,6 +569,17 @@ impl Programs {
     }
 }
 
+/// Whether grimblast's exit 1 was a cancelled pick: it then says nothing
+/// itself, and slurp (on Esc) says "selection cancelled". Its errors exit
+/// 2, and say why.
+fn cancelled(stderr: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(stderr);
+    match text.lines().map(str::trim).rfind(|l| !l.is_empty()) {
+        None => true,
+        Some(line) => line.eq_ignore_ascii_case("selection cancelled"),
+    }
+}
+
 /// The last line a program printed on stderr, or its exit status.
 fn failure(program: &str, status: std::process::ExitStatus, stderr: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr);
@@ -598,11 +618,7 @@ impl Tools for Programs {
                 .map_err(|e| format!("Cannot run grimblast: {e}"))?;
             match out.status.code() {
                 Some(0) => Ok(Captured::Taken),
-                // grimblast exits 1, saying nothing, when the pick is
-                // cancelled; its errors exit 2 and say why.
-                Some(1) if out.stderr.iter().all(u8::is_ascii_whitespace) => {
-                    Ok(Captured::Cancelled)
-                }
+                Some(1) if cancelled(&out.stderr) => Ok(Captured::Cancelled),
                 _ => Err(failure("grimblast", out.status, &out.stderr)),
             }
         })

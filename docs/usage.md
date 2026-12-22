@@ -139,11 +139,11 @@ strata notifications end-sharing
 
 The shot is not put on the clipboard. It goes to a temporary file under `$XDG_RUNTIME_DIR`, and a toast offers what to do with it:
 
-- **Send to agent** opens the current project's [agent window](agents.md#agent-window) with the image attached in the reply box, on the tab it shows (a new session if that tab cannot take a prompt). Only offered when the shot was taken in a project. An image over 3.75 MiB (a whole 4K or 5K screen can be) is refused, and a toast says so, still offering Save and Copy.
+- **Send to agent** opens the current project's [agent window](agents.md#agent-window) with the image attached in the reply box, on the tab it shows (a new session if that tab cannot take a prompt). Only offered when the shot was taken in a project. An image over 3.75 MiB (a whole 4K or 5K screen can be) is refused, and a toast says so, still offering Save and Copy. The temporary file stays until you log out, in case the chip is removed before you send.
 - **Save** moves it to `~/Pictures/Screenshots` (the [`screenshots.dir`](configuration.md#general) option; made if missing) as `Screenshot 2026-12-22 14.02.33.png`. An existing file is never overwritten: a taken name gets ` (2)`. A second toast says where it went, with **Open** and **Show in folder**.
 - **Copy** puts it on the clipboard and deletes the temporary file, so nothing stays on disk.
 
-The buttons show when you hover the toast. A toast you ignore or dismiss leaves the file until you log out, and while the toast is in the [notification centre](#notifications) its buttons still work there. If something fails (Save cannot write, Copy finds no clipboard), a toast says why and offers the file again.
+The toast shows even in [focus mode](#notifications). Its buttons show when you hover it. A toast you ignore or dismiss leaves the file until you log out, and while the toast is in the [notification centre](#notifications) its buttons still work there. If something fails (Save cannot write, Copy finds no clipboard), a toast says why and offers the file again.
 
 `strata screenshot region | screen | window` does the same from a script.
 

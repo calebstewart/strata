@@ -343,7 +343,8 @@ async fn send_to_agent_goes_to_the_focused_project() {
     let n = f.take().await;
     f.invoke(&n, "agent").await;
     assert_eq!(*f.agents.sent.lock().unwrap(), vec![(1, PNG.to_vec())]);
-    assert!(f.temp_files().is_empty());
+    // Kept until logout: the staged copy alone could still be lost.
+    assert_eq!(f.temp_files().len(), 1);
 }
 
 #[tokio::test]
@@ -382,6 +383,27 @@ async fn an_ignored_toast_leaves_the_file() {
     settle().await;
     assert_eq!(f.temp_files().len(), 1);
     assert!(f.service.shots().is_empty());
+}
+
+#[tokio::test]
+async fn focus_mode_still_shows_the_toast() {
+    let f = Fixture::new();
+    f.focus_project(Some(1));
+    f.router.set_focus(Some("1"), Some(true)).unwrap();
+    let n = f.take().await;
+    assert_eq!(n["project"], "1");
+    let toasts = f.hub.snapshot().parts["notifications"]["toasts"].clone();
+    assert!(toasts.as_array().unwrap().contains(&n["id"]), "{toasts}");
+}
+
+#[test]
+fn an_escaped_pick_is_a_cancel_not_a_failure() {
+    assert!(cancelled(b""));
+    assert!(cancelled(b"  \n"));
+    assert!(cancelled(b"selection cancelled\n"));
+    assert!(!cancelled(
+        b"Error: HYPRLAND_INSTANCE_SIGNATURE not set! (is hyprland running?)\n"
+    ));
 }
 
 #[test]
