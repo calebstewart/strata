@@ -34,6 +34,8 @@ Rectangle {
     SignalSpy { id: clears; target: c; signalName: "clearNotes" }
     SignalSpy { id: unattaches; target: c; signalName: "removeAttachment" }
     SignalSpy { id: pastes; target: c; signalName: "pasteWanted" }
+    SignalSpy { id: picks; target: c; signalName: "pick" }
+    SignalSpy { id: pickDeletes; target: c; signalName: "pickDelete" }
 
     function find(item, test) {
         for (const child of item.children) {
@@ -113,6 +115,36 @@ Rectangle {
             keyClick(Qt.Key_Backtab, Qt.ControlModifier | Qt.ShiftModifier);
             compare(modes.count, 1);
             compare(cycles.count, before + 1);
+            c.text = "";
+        }
+
+        function test_up_down_and_delete_pick_from_a_list_while_the_box_is_empty() {
+            c.text = "";
+            c.forceActiveFocus();
+            picks.clear();
+            pickDeletes.clear();
+            // Without a list, the keys stay the editor's.
+            c.picking = false;
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Delete);
+            compare(picks.count, 0);
+            compare(pickDeletes.count, 0);
+            c.picking = true;
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Up);
+            compare(picks.count, 3);
+            compare(picks.signalArguments[0][0], 1);
+            compare(picks.signalArguments[2][0], -1);
+            keyClick(Qt.Key_Delete);
+            compare(pickDeletes.count, 1);
+            // Typing gives the keys back to the text.
+            c.text = "a prompt";
+            keyClick(Qt.Key_Up);
+            keyClick(Qt.Key_Delete);
+            compare(picks.count, 3);
+            compare(pickDeletes.count, 1);
+            c.picking = false;
             c.text = "";
         }
 

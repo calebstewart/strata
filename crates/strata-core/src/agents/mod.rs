@@ -34,6 +34,8 @@
 //!   starts from.
 //! - `idea`: parked ideas: intake conversations set aside to resume
 //!   later, and parking idle ones.
+//! - `reopen`: closed sessions: listing the hosted agents that were closed
+//!   with their worktree kept, and reopening one where it left off.
 //! - `rpc`: `agent.event` (what hooks call), `agent.list`, `agent.forget`,
 //!   `agent.spawn` and the other hosted-agent methods, and `agent.host.*`.
 //!
@@ -58,6 +60,7 @@ pub mod brief;
 pub mod claude_code;
 pub mod commands;
 pub mod design;
+pub mod github;
 pub mod host;
 pub mod idea;
 pub mod intake;
@@ -66,6 +69,7 @@ pub mod live;
 pub mod machine;
 pub mod messages;
 pub mod model;
+pub mod reopen;
 pub mod requests;
 pub mod review;
 pub mod rpc;
@@ -295,6 +299,9 @@ pub struct AgentService {
     host: Mutex<host::HostSlot>,
     /// The git to run (`git` on `PATH` unless [`AgentService::use_git`]).
     git: OnceLock<String>,
+    /// How the intake orchestrator's GitHub tools read GitHub (`gh` on
+    /// `PATH` for the token unless [`AgentService::use_github`]).
+    github: OnceLock<github::Github>,
     /// The Claude Code a hand-off runs in the terminal (`claude` on `PATH`
     /// unless [`AgentService::use_claude`]).
     claude: OnceLock<String>,
@@ -453,6 +460,7 @@ impl AgentService {
             // attach and say which of them still run.
             host: Mutex::new(host::HostSlot::detached(now_ms())),
             git: OnceLock::new(),
+            github: OnceLock::new(),
             claude: OnceLock::new(),
             terminals: OnceLock::new(),
             worktree_lock: tokio::sync::Mutex::new(()),
@@ -491,6 +499,16 @@ impl AgentService {
 
     fn git(&self) -> String {
         self.git.get().cloned().unwrap_or_else(|| "git".into())
+    }
+
+    /// Reads GitHub as `github` says (the `gh` for the token, the API)
+    /// instead of the defaults. Only the first call counts.
+    pub fn use_github(&self, github: github::Github) {
+        let _ = self.github.set(github);
+    }
+
+    fn github(&self) -> github::Github {
+        self.github.get().cloned().unwrap_or_default()
     }
 
     /// Agent state changes, for the attention router. Lagging receivers
@@ -814,7 +832,10 @@ impl AgentService {
         Ok(params)
     }
 
-    /// Drops an agent by hand (one whose end strata missed).
+    /// Drops an agent without stopping it or marking it closed by the user,
+    /// as the daemon's own paths (a session's end, a failed spawn) do. The
+    /// user's `agent.forget` is [`AgentService::forget_agent`].
+    #[cfg(test)]
     pub fn forget(&self, id: &str) -> Result<(), RpcError> {
         let mut inner = self.lock();
         if !self.forget_locked(&mut inner, id) {
@@ -839,7 +860,19 @@ impl AgentService {
         if let Err(err) = store::delete(&self.store.conn(), id) {
             tracing::warn!("cannot forget agent {id}: {err}");
         }
-        if let Some(w) = inner.worktrees.get(id) {
+        if let Some(w) = inner.worktrees.get_mut(id) {
+            // Kept for `agent.reopen` (`reopen`). Only a close by the user
+            // (`forget_agent`) makes it reopenable: forgotten any other way
+            // (handed off to a terminal, a failed spawn), it is not.
+            w.closed_at = Some(now_ms());
+            w.closed_with = worktree::Closed {
+                model: agent.model.clone(),
+                permission_mode: agent.permission_mode.clone(),
+                reopenable: Some(false),
+            };
+            if let Err(err) = worktree::save(&self.store.conn(), w) {
+                tracing::warn!("cannot save the worktree {}: {err}", w.path);
+            }
             tracing::info!("forgot {id}; its worktree {} stays", w.path);
         }
         self.drop_requests_locked(inner, id);

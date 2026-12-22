@@ -132,10 +132,20 @@ async fn run(config: Config) -> Result<(), String> {
     );
 
     let hypr = hypr::Hypr::new(hypr::Locator::Env, config.hyprland.dispatch_syntax);
-    let (signals_tx, signals_rx) = mpsc::channel(256);
-    tokio::spawn(hypr::events::run(hypr.locator().clone(), signals_tx));
+    let (hypr_tx, hypr_rx) = mpsc::channel(256);
+    tokio::spawn(hypr::events::run(hypr.locator().clone(), hypr_tx));
 
     let notifications = notifications::Notifications::new(store.clone(), hub.clone())?;
+    let battery = config.battery;
+    // Hyprland's events pass the screencast watch on their way to the
+    // project service: no toasts while the screen is shared.
+    let (signals_tx, signals_rx) = mpsc::channel(256);
+    tokio::spawn(attention::screencast::run(
+        hypr_rx,
+        signals_tx,
+        notifications.clone(),
+        hypr.locator().clone(),
+    ));
     let palette = palette::Palette::new(
         store.clone(),
         config.terminal.clone(),
@@ -148,6 +158,10 @@ async fn run(config: Config) -> Result<(), String> {
         "/proc",
     );
     agents.use_git(config.git.clone());
+    agents.use_github(agents::github::Github {
+        gh: config.gh.clone(),
+        ..Default::default()
+    });
     agents.use_claude(config.claude.clone());
     match agents::attachment::Stage::default_dir() {
         Some(dir) => agents.use_attachments(agents::attachment::Stage::new(
@@ -191,12 +205,24 @@ async fn run(config: Config) -> Result<(), String> {
     agents.use_terminals(Arc::new(HandOffTerminals(projects.clone())));
 
     // Agents that need the user go through the attention router; a click
-    // on one opens its project.
+    // on one opens its project, or shows the scratch terminal it runs in.
     let focus: attention::agents::FocusProject = {
         let projects = projects.clone();
-        Arc::new(move |project| {
+        Arc::new(move |project, pid| {
             let projects = projects.clone();
             Box::pin(async move {
+                if let Some(pid) = pid {
+                    match projects.reveal_scratch(pid).await {
+                        Ok(true) => return,
+                        Ok(false) => {}
+                        Err(err) => {
+                            tracing::warn!("cannot show the scratch of {pid}: {}", err.message)
+                        }
+                    }
+                }
+                let Some(project) = project else {
+                    return;
+                };
                 if let Err(err) = projects.open_key(&project).await {
                     tracing::warn!("cannot focus project {project}: {}", err.message);
                 }
@@ -218,6 +244,17 @@ async fn run(config: Config) -> Result<(), String> {
         hub.clone(),
         notifications.clone(),
     ));
+    // Low and critical battery warnings, from UPower.
+    {
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(attention::battery::follow_upower(tx));
+        tokio::spawn(attention::battery::run(
+            battery,
+            notifications.clone(),
+            rx,
+            Arc::new(|action| Box::pin(logind::sleep(action))),
+        ));
+    }
 
     let awake = awake::Awake::new(hub.clone(), Box::<logind::IdleInhibitor>::default());
 
@@ -271,7 +308,9 @@ async fn start_notification_server(
     let resolver: notifications::dbus::Resolver = Arc::new(move |pid| {
         let projects = projects.clone();
         Box::pin(async move {
-            let windows = projects.windows().await.ok()?;
+            // Scratch terminals included: a program run in one notifies as
+            // its project's.
+            let windows = projects.all_windows().await.ok()?;
             // Reading /proc is blocking file I/O: keep it off the executor.
             let chain = tokio::task::spawn_blocking(move || notifications::dbus::ancestry(pid))
                 .await

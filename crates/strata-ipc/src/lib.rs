@@ -156,6 +156,10 @@ pub mod codes {
     /// agent's branch: a checkout with uncommitted changes, a conflict, a
     /// detached checkout. Nothing was changed; the message says why.
     pub const GIT_REFUSED: i64 = -32005;
+    /// GitHub could not be read (the intake orchestrator's GitHub tools):
+    /// no github.com origin, no token or a refused one, the rate limit, no
+    /// network. The message says which, for the orchestrator to relay.
+    pub const GITHUB_UNAVAILABLE: i64 = -32006;
 }
 
 /// A project as the daemon reports it (`project.list`, the `projects` part

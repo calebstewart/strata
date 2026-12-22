@@ -74,7 +74,7 @@ With `programs.claude-code` enabled, `strata-sidecar.service` runs hosted agents
 
 - **Login and settings.** The sidecar uses your existing Claude Code login, or an API key if one is in the environment. Each session loads your user, project and local Claude Code settings (`CLAUDE.md`, permission rules, hooks), as it would in a terminal.
 - **Worktrees.** Each agent works in its own worktree, `<repo>-wt/<name>`, on a new branch `<name>`, never in your checkout. Spawning from `~/src/app` makes `~/src/app-wt/fix-login`.
-- **What outlives an agent.** Closing an agent keeps its worktree. Only Delete (or `strata agent discard`) removes the worktree and branch. `strata agent worktrees` lists the worktrees, including orphaned ones whose agent was closed.
+- **What outlives an agent.** Closing an agent keeps its worktree, and you can [reopen it](#reopening-a-closed-session) later. Only Delete (or `strata agent discard`) removes the worktree and branch. `strata agent worktrees` lists the worktrees, including orphaned ones whose agent was closed.
 - **Approval.** Nothing is allowed automatically: anything your Claude Code settings don't already allow waits for you.
 
 ### Starting one
@@ -101,13 +101,15 @@ Each of these opens the new session in the project's agent window. The branch na
 |---|---|
 | `Enter` / `Shift+Enter` | Send / new line |
 | `Esc` | Interrupt the turn |
+| `Ctrl+U` | Clear the reply box (`Ctrl+Z` brings it back) |
 | `Shift+Tab` | Cycle the mode: Default → Accept edits → Plan |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+1`…`9` | Switch tabs |
 | `Ctrl+N` | New agent |
 | `Ctrl+.` | Stop: end the turn and the Claude Code process; the next prompt resumes it |
-| `Ctrl+W` | Close: stop it and remove the tab; the worktree stays |
+| `Ctrl+W` | Close: stop it and remove the tab; the worktree stays, and **+ new** lists it to reopen |
 | `F2` | Rename |
 | `Ctrl+C` | Copy the selected text |
+| `Ctrl`+click | Open a web address in the conversation |
 | `Ctrl+V` | Paste: the clipboard's image as an attachment when it has no text, else its text |
 
 **The tab menu** (⋯, or right-click a tab) has Stop, Close, Rename…, Open design… and Delete…. Delete removes the worktree, the branch and the agent. Before it does, it lists what will be lost: uncommitted changes, new files and unmerged commits. Its default button is Cancel.
@@ -118,6 +120,7 @@ Each of these opens the new session in the project's agent window. The branch na
 - **Tool calls** fold to one line marked ✓, ✗ or …. Click one to see its input and output.
 - **Requests** appear inline, where the agent asked them.
 - **Copying.** Text can be selected and copied. A reply's copy button copies its markdown source, and each code block has its own copy button.
+- **Web addresses.** Ctrl+click opens a web address anywhere in the conversation, whether it's a link or written out as text in a reply, a prompt, a code block, a table or tool output. Only http and https addresses are found in text. A plain click only selects. While Ctrl is held, addresses are underlined in the accent colour and the pointer over one is a hand.
 
 **The reply box.**
 
@@ -138,6 +141,24 @@ Under the header, a strip shows what the selected session is doing:
 - **Model and mode** controls.
 - **Stop turn.** Shown while the session works or waits on you.
 - **Sub-agents and background tasks.** One line each, collapsed to a count when there are more than four.
+
+### Reopening a closed session
+
+The **+ new** tab lists the project's closed sessions under the form, most recently closed first. Each row shows the title, the branch, when it was closed and what's left of it:
+
+- **N unmerged commits**: commits your checkout's branch doesn't have;
+- **merged**: everything it committed is in your checkout's branch;
+- **uncommitted changes**: work left in its worktree;
+- **worktree missing**: the directory was removed, but the branch is still there;
+- **transcript only**: the directory and the branch are both gone.
+
+**Reopen** puts the session back as a tab, with its title, model and mode, and nothing starts until you reply. Your next prompt continues the same conversation in its worktree, as it would after a stop. If the worktree is missing, Reopen makes it again from the branch. A transcript-only session reopens so you can read the conversation, but it can't continue.
+
+**Discard…** asks first, as Delete does, then removes the worktree and branch. Once discarded, the session is gone from the list.
+
+A session handed off to a terminal isn't listed, since a hand-off is one way: resume it there with `claude --resume`. Neither is a session that failed to start. `strata agent worktrees` still lists both, and `strata agent discard` removes them.
+
+While the reply box is empty, `↑` `↓` choose a row, `Enter` reopens it and `Delete` discards it. The palette also offers "Reopen <session>", and the CLI has `strata agent closed [--project <p>]` and `strata agent reopen <id>`.
 
 ### Model and permission mode
 
@@ -237,6 +258,7 @@ The first tab of each agent window is the project's intake conversation: a place
 - **Park** keeps the conversation as an idea to resume later. A conversation idle for 4 hours is parked on its own. Parked ideas are listed on the blank tab with Resume and Drop.
 - **Close conversation** ends the conversation and archives it.
 - **Search the past.** Nothing from earlier conversations is loaded into a new one. Ask ("what did we say last week about the drawer?") and the orchestrator searches archived conversations, session briefs and ideas.
+- **GitHub issues and pull requests.** The orchestrator can search and read the issues and pull requests of the repository your checkout's `origin` points to: state, labels, comments, and for a pull request its reviews and checks. It checks them before proposing a session, so it doesn't duplicate work already filed, and cites them by number in the brief. Ask "what's up next in the issue queue?" and it goes through the open issues. It can only read: it can't open, comment on, label or close anything, and it never gets `gh` or a token itself. strata-core makes the requests with `GITHUB_TOKEN` (or `GH_TOKEN`) from its environment, else the token `gh auth login` stored (`gh auth token`). Without a token, without a github.com `origin`, offline or rate-limited, the orchestrator tells you so and goes on without GitHub.
 
 ### Design mode
 
@@ -276,6 +298,8 @@ strata agent answer <id> allow|always|deny [--reason …] | --text …
 strata agent rules [revoke <id>]
 strata agent merge | rebase | dismiss | discard <id>
 strata agent worktrees                # hosted worktrees, including orphaned ones
+strata agent closed [--project <p>]   # closed sessions, and what is left of each
+strata agent reopen <id>              # put a closed session back, in its agent window
 strata agent design <id> <path> | --close
 strata agent spend [--since YYYY-MM-DD]
 strata agent forget <id>

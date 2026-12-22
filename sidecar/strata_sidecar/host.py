@@ -57,6 +57,7 @@ way (`agent.host.intake`, `Host._intake`).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from dataclasses import dataclass, field
@@ -64,7 +65,7 @@ from functools import partial
 from typing import Any
 
 from . import attachments
-from .backend import BYPASS, MODES, Backend, Session
+from .backend import BYPASS, GITHUB_ACTIONS, MODES, Backend, Session
 from .commands import merge
 from .core import INTERNAL_ERROR, INVALID_PARAMS, NOT_FOUND, Connection, ConnectionClosed, RpcError
 from .wire import fit
@@ -705,7 +706,10 @@ class Host:
         `strata` MCP server's intake tools): `agent.host.intake`, and
         strata-core's answer. Raises as `_design` does."""
         params: dict[str, Any] = {**args, "session": session, "action": action}
-        async with self._report_lock:
+        # A GitHub read takes seconds and orders nothing: it goes beside the
+        # reports, not between them, so it holds none of them up.
+        ordered = self._report_lock if action not in GITHUB_ACTIONS else contextlib.nullcontext()
+        async with ordered:
             core = self._core
             if core is None or core.closed:
                 raise RuntimeError("strata-core is not connected; try again shortly")

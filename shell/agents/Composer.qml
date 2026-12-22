@@ -95,6 +95,13 @@ FocusScope {
     signal clearNotes
     // × on a queued reply: its uuid.
     signal cancelQueued(string uuid)
+    // `picking`: a list beside the box (the + new tab's closed sessions)
+    // takes Up/Down (`pick`, -1 or 1) and Delete (`pickDelete`) while the
+    // box is empty.
+    property bool picking: false
+    signal pick(int delta)
+    signal pickDelete
+
     // × on an attachment chip: its id.
     signal removeAttachment(string id)
     // Ctrl+V: the window attaches an image, or calls `pasteText`.
@@ -525,6 +532,10 @@ FocusScope {
                         root.complete();
                     } else if (root.popupOpen && event.key === Qt.Key_Escape) {
                         root.dismissedAt = "/" + root.typedCommand;
+                    } else if (root.picking && edit.text === "" && !ctrl && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
+                        root.pick(event.key === Qt.Key_Up ? -1 : 1);
+                    } else if (root.picking && edit.text === "" && event.key === Qt.Key_Delete) {
+                        root.pickDelete();
                     } else if (enter && ctrl && root.ctrlSubmits) {
                         root.ctrlSubmit();
                     } else if (enter && !shift) {
@@ -533,6 +544,10 @@ FocusScope {
                         root.pasteWanted();
                     } else if (ctrl && event.key === Qt.Key_Backspace && edit.text === "" && root.notes.length > 0) {
                         root.clearNotes();
+                    } else if (ctrl && event.key === Qt.Key_U && !edit.readOnly) {
+                        // Clears the whole draft, as Ctrl+U clears a
+                        // terminal's line; an edit, so Ctrl+Z brings it back.
+                        edit.remove(0, edit.length);
                     } else if (event.key === Qt.Key_Escape) {
                         root.stop();
                     } else if (!ctrl && shift && event.key === Qt.Key_Backtab) {

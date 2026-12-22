@@ -62,6 +62,10 @@ struct MarkReadParams {
     until: Option<i64>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoParams {}
+
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct FocusParams {
@@ -142,6 +146,15 @@ pub fn register(registry: &mut Registry, service: Arc<Notifications>) {
             let key = p.project.map(ProjectKey::into_string);
             let (project, enabled) = s.set_focus(key.as_deref(), p.enabled)?;
             Ok::<_, RpcError>(json!({ "project": project, "enabled": enabled }))
+        }
+    });
+
+    let s = service.clone();
+    registry.register("notifications.endSharing", move |_: NoParams| {
+        let s = s.clone();
+        async move {
+            let sharing = s.screencast(super::Screencast::AllEnded);
+            Ok::<_, RpcError>(json!({ "sharing": sharing }))
         }
     });
 

@@ -38,8 +38,9 @@
 //!   MCP server, and only for a session that is a project's current intake
 //!   conversation ([`AgentService::host_intake`]). None creates, starts
 //!   or removes anything: `refresh_snapshot`, `get_brief`,
-//!   `get_diff_stat` and `search_history` (#148, [`super::archive`])
-//!   read, `propose_session` only publishes a [`Proposal`] (the card),
+//!   `get_diff_stat`, `search_history` (#148, [`super::archive`]) and
+//!   `github_get` and `github_search` (the project's GitHub issues and
+//!   pull requests, [`super::github`]) read, `propose_session` only publishes a [`Proposal`] (the card),
 //!   cleaned, in the `intake` part (a second proposal replaces the
 //!   first), and `park_idea` (#147) parks the conversation as an idea
 //!   when its turn ends ([`super::idea`]).
@@ -66,6 +67,7 @@ use serde_json::{json, Value};
 use strata_ipc::{ProjectInfo, RpcError};
 
 use super::design::quote;
+use super::github;
 use super::host::Spawned;
 use super::host::{hosted_id, new_session_id, HOSTED_ADAPTER};
 use super::idea::{self, IdeaRecord};
@@ -1157,6 +1159,23 @@ impl AgentService {
                 let (hits, text) = self.search_history(project, search).await?;
                 Ok(json!({"hits": hits, "text": text}))
             }
+            "github_get" => {
+                let number = p
+                    .number
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| RpcError::invalid_params("github_get needs a number"))?;
+                self.read_github(project, move |c| c.item(number)).await
+            }
+            "github_search" => {
+                let search = github::Search::checked(
+                    p.query.as_deref(),
+                    p.state.as_deref(),
+                    p.kind.as_deref(),
+                    p.label.as_deref(),
+                    p.sort.as_deref(),
+                )?;
+                self.read_github(project, move |c| c.search(&search)).await
+            }
             "park_idea" => {
                 let title = p
                     .title
@@ -1400,7 +1419,7 @@ pub struct Started {
 pub struct HostIntakeParams {
     pub session: String,
     /// `refresh_snapshot`, `get_brief`, `get_diff_stat`, `search_history`,
-    /// `propose_session` or `park_idea`.
+    /// `github_get`, `github_search`, `propose_session` or `park_idea`.
     pub action: String,
     /// `get_brief`, `get_diff_stat`: an agent id or a branch.
     #[serde(default)]
@@ -1422,8 +1441,22 @@ pub struct HostIntakeParams {
     pub since: Option<String>,
     #[serde(default)]
     pub until: Option<String>,
+    /// `search_history`'s kind of record; `github_search`'s `issue` or
+    /// `pr`.
     #[serde(default)]
     pub kind: Option<String>,
+    /// `github_get`'s issue or pull request.
+    #[serde(default)]
+    pub number: Option<u64>,
+    /// `github_search`'s filters (with `query` and `kind`): `open`,
+    /// `closed` or `all`; one label; `updated`, `created`, `comments` or
+    /// `reactions`.
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub sort: Option<String>,
 }
 
 #[derive(Deserialize)]

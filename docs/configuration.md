@@ -64,6 +64,14 @@ The bind names are in [usage.md](usage.md#keys).
 | `spaces.research.autostart` | `true` | Start it at login |
 | `spaces.research.startOnToggle` | `true` | Start it when the key is pressed |
 
+## Scratch terminal
+
+| Option | Default | |
+|---|---|---|
+| `scratch.enable` / `.key` | `true` / `"grave"` | The [scratch terminal](usage.md#scratch-terminal) |
+| `scratch.class` | `"strata-scratch"` | Its window class, which the window rules match. Must differ from your other terminals' |
+| `scratch.args` | `-o window.opacity=0.78 -o window.padding.x=16 -o window.padding.y=12` | Further terminal arguments: the glass and padding, as Alacritty overrides |
+
 ## Terminals
 
 | Option | Default | |
@@ -86,6 +94,9 @@ The bind names are in [usage.md](usage.md#keys).
 | `idle.screenOffAfter` | `300` | Seconds before the screens turn off, or `null` |
 | `idle.suspendAfter` | `600` | Seconds before suspending, or `null` |
 | `idle.suspendCommand` | `"systemctl suspend"` | Also used by the palette's Suspend |
+| `battery.low` | `20` | Battery percentage for one low-battery notification, on battery only, once per discharge. `0`: off |
+| `battery.critical` | `10` | Battery percentage for a critical notification that stays until dismissed (or the battery charges). `0`: off |
+| `battery.criticalAction` | `"none"` | `"suspend"` or `"hibernate"` a minute after the critical notification, if still on battery. Never while charging |
 
 ## Agents
 

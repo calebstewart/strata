@@ -48,7 +48,9 @@ Singleton {
     }
 
     // The window's title. Unique per project (workspaces are), so the
-    // window can be found in Hyprland's list and its focus told apart.
+    // window can be found in Hyprland's list and its focus told apart, and
+    // strata-core can move it to its project's workspace as it maps
+    // (AGENT_WINDOW_TITLE_PREFIX in project/mod.rs).
     function title(id) {
         const p = project(id);
         return "Agents · " + (p ? p.workspace : id);
@@ -95,7 +97,10 @@ Singleton {
     }
 
     // Shows project `id`'s window on `agent` (unchanged when ""): opens the
-    // project first, so the window maps on its workspace.
+    // project first, so the window maps on its workspace. A project with no
+    // terminals gets none when the window is about to map there: it is the
+    // window the project was opened for. One already open (maybe moved
+    // elsewhere) is only focused, so the project opens as it would anyway.
     function open(id, agent) {
         if (!project(id)) {
             console.warn("strata: no project", id, "for the agent window");
@@ -103,7 +108,7 @@ Singleton {
         }
         if (agent)
             select(id, agent);
-        StrataState.call("project.open", { project: id }, err => {
+        StrataState.call("project.open", { project: id, terminal: isOpen(id) }, err => {
             if (err) {
                 console.warn("strata: cannot open project", id, err.message);
                 return;
@@ -111,8 +116,10 @@ Singleton {
             if (isOpen(id))
                 focus(id);
             else
-                // Mapped now, on the focused workspace: the project's. A new
-                // window takes focus from Hyprland on its own.
+                // Mapped now, on the focused workspace: the project's, or a
+                // special workspace (comms, research) shown over it, from
+                // which strata-core moves it to the project's, keeping its
+                // focus. A new window takes focus from Hyprland on its own.
                 projects = projects.concat([id]);
         });
     }

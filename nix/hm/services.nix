@@ -78,11 +78,22 @@ let
         # Activating a notification from one of these apps shows the comms space
         # on its window (crates/strata-core/src/attention/comms.rs).
         comms.classes = lib.optionals cfg.spaces.comms.enable cfg.spaces.comms.classes;
+        # Battery warnings and the critical action
+        # (crates/strata-core/src/attention/battery.rs).
+        battery = {
+          inherit (cfg.battery) low critical criticalAction;
+        };
         # Hosted agents' worktrees (crates/strata-core/src/agents/worktree.rs).
         git = lib.getExe config.programs.git.package;
         # A screenshot pasted into an agent's reply box
         # (crates/strata-core/src/agents/attachment.rs).
         clipboard = lib.getExe' pkgs.wl-clipboard "wl-paste";
+      }
+      # The intake orchestrator's GitHub tools read with `gh auth token`'s
+      # token when strata-core has no GITHUB_TOKEN; without this, `gh` on
+      # PATH (crates/strata-core/src/agents/github.rs).
+      // lib.optionalAttrs (config.programs.gh.enable or false) {
+        gh = lib.getExe config.programs.gh.package;
       }
       # A hand-off (agent.handOff) resumes the session in a terminal with the
       # Claude Code the agent host runs; without one, `claude` on PATH.
@@ -101,6 +112,11 @@ let
             "strata-sidecar.service"
           ];
         };
+      }
+      # The scratch terminal (hm/scratch.nix): its class, which the window
+      # rules match, and the glass it is started with.
+      // lib.optionalAttrs cfg.scratch.enable {
+        scratch = { inherit (cfg.scratch) class args; };
       }
       # Design mode's viewer (hm/design.nix), which strata-core starts
       # through `terminal.launcher` while a design is open.
