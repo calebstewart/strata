@@ -19,8 +19,9 @@
 //! - **The token** is `GH_TOKEN` or `GITHUB_TOKEN` in strata-core's
 //!   environment, else what `gh auth token` prints (`gh` as configured,
 //!   [`Github::gh`]), asked for each call so a new sign-in counts. It is
-//!   sent to GitHub's API only (ureq drops it on a redirect to another
-//!   host) and never put in a message or log.
+//!   sent to GitHub's API only (a redirect keeps it on the same host and
+//!   scheme, so a renamed repository still reads, and drops it for any
+//!   other) and never put in a message or log.
 //! - **Failures are messages**, for the orchestrator to relay: no GitHub
 //!   origin, no token, a refused token, the rate limit, no network, a
 //!   private repository the token cannot see. Each is a
@@ -56,6 +57,15 @@ pub const MAX_COMMENTS: usize = 12;
 const BODY_CHARS: usize = 2500;
 /// The most of one comment shown, in characters.
 const COMMENT_CHARS: usize = 800;
+/// The most `github_get`'s text takes, in characters: under the sidecar's
+/// cut (`MAX_GITHUB`, 16 KiB), so the block always closes. The newest
+/// comments that fit are kept.
+pub const MAX_TEXT: usize = 15_000;
+/// The most a body and a comment take once quoted, in characters: quoting
+/// makes text longer (`<` is six characters), so code-heavy text is cut
+/// shorter.
+const BODY_QUOTED: usize = 5_000;
+const COMMENT_QUOTED: usize = 1_600;
 /// Titles, names, labels and branches, in characters.
 const LINE_CHARS: usize = 160;
 /// The most words a search sends.
@@ -240,14 +250,7 @@ impl Client {
     /// A client for `repo`, with the token found now.
     pub fn new(github: &Github, repo: Repo) -> Result<Client, RpcError> {
         let token = Token::find(&github.gh)?;
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(TIMEOUT))
-            .http_status_as_error(false)
-            .https_only(github.api.starts_with("https://"))
-            .max_redirects(3)
-            .user_agent("strata")
-            .build()
-            .new_agent();
+        let agent = agent(&github.api);
         Ok(Client {
             api: github.api.trim_end_matches('/').to_owned(),
             repo,
@@ -300,17 +303,27 @@ impl Client {
             serde_json::from_str(&body)
                 .map_err(|_| unavailable("GitHub's answer was not the JSON expected"))
         };
+        let answer = serde_json::from_str::<Value>(&body).unwrap_or(Value::Null);
         let said = || {
-            serde_json::from_str::<Value>(&body)
-                .ok()
-                .and_then(|v| {
-                    v["message"]
-                        .as_str()
-                        .and_then(|m| title::clean_line(m, 200))
-                })
+            answer["message"]
+                .as_str()
+                .and_then(|m| title::clean_line(m, 200))
                 .map(|m| format!(": GitHub says {}", quote(&m)))
                 .unwrap_or_default()
         };
+        // A 422's detail is in `errors[]` ("Validation Failed" alone says
+        // nothing).
+        let errors: Vec<String> = answer["errors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                e["message"]
+                    .as_str()
+                    .and_then(|m| title::clean_line(m, 200))
+            })
+            .take(3)
+            .collect();
         match status {
             200 => value(),
             401 => Err(unavailable(
@@ -329,6 +342,23 @@ impl Client {
                 "GitHub has no {what} in {}, or strata's token cannot see it (a private \
                  repository the token has no access to)",
                 self.repo
+            ))),
+            // Search's answer for a repository that does not exist or that
+            // the token cannot see.
+            422 if errors.iter().any(|e| e.contains("cannot be searched")) => {
+                Err(unavailable(format!(
+                    "GitHub cannot search {}: it does not exist, or strata's token cannot \
+                     see it (a private repository the token has no access to)",
+                    self.repo
+                )))
+            }
+            422 if !errors.is_empty() => Err(RpcError::invalid_params(format!(
+                "GitHub could not run this search: GitHub says {}",
+                errors
+                    .iter()
+                    .map(|e| quote(e))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ))),
             422 => Err(RpcError::invalid_params(format!(
                 "GitHub could not run this search{}",
@@ -445,6 +475,23 @@ impl Client {
         let found = self.get("/search/issues", &query, "search")?;
         Ok(render_search(&self.repo, search, &found))
     }
+}
+
+/// The HTTP client for `api`: HTTPS only (but in tests), statuses as
+/// answers rather than errors, a few redirects.
+fn agent(api: &str) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(TIMEOUT))
+        .http_status_as_error(false)
+        .https_only(api.starts_with("https://"))
+        .max_redirects(3)
+        // A renamed or moved repository answers with a redirect on
+        // api.github.com: the token goes along there (so a private one
+        // still reads), and nowhere else.
+        .redirect_auth_headers(ureq::config::RedirectAuthHeaders::SameHost)
+        .user_agent("strata")
+        .build()
+        .new_agent()
 }
 
 /// A transport failure as the orchestrator is told it. ureq's errors carry
@@ -702,6 +749,20 @@ fn long(v: &Value, max: usize) -> String {
     quote(&cut)
 }
 
+/// [`long`], cut shorter until quoted it takes at most `budget`
+/// characters.
+fn long_within(v: &Value, max: usize, budget: usize) -> String {
+    let mut max = max;
+    loop {
+        let quoted = long(v, max);
+        let n = quoted.chars().count();
+        if n <= budget || max <= 16 {
+            return quoted;
+        }
+        max = (max * budget / n).min(max - 1);
+    }
+}
+
 /// A date of GitHub's (`2026-12-01T10:00:00Z`) as its day, in UTC.
 fn day(v: &Value) -> String {
     v.as_str()
@@ -821,27 +882,49 @@ fn render_item(
     }
     let body = &issue["body"];
     if body.as_str().is_some_and(|b| !b.trim().is_empty()) {
-        out.push_str(&format!("body: {}\n", long(body, BODY_CHARS)));
+        out.push_str(&format!(
+            "body: {}\n",
+            long_within(body, BODY_CHARS, BODY_QUOTED)
+        ));
     } else {
         out.push_str("body: none\n");
     }
+    const END: &str = "</strata-github>";
     if total > 0 {
-        let shown = if comments.len() < total {
-            format!(", the last {}", comments.len())
-        } else {
-            String::new()
+        let lines: Vec<String> = comments
+            .iter()
+            .map(|c| {
+                format!(
+                    "- {} on {}: {}\n",
+                    line(&c["user"]["login"]),
+                    day(&c["created_at"]),
+                    long_within(&c["body"], COMMENT_CHARS, COMMENT_QUOTED)
+                )
+            })
+            .collect();
+        // The newest that fit (with room for this header and the end).
+        let mut room = MAX_TEXT.saturating_sub(out.chars().count() + 60 + END.len());
+        let kept = lines
+            .iter()
+            .rev()
+            .take_while(|l| {
+                let n = l.chars().count();
+                let fits = n <= room;
+                room = room.saturating_sub(n);
+                fits
+            })
+            .count();
+        let shown = match kept {
+            0 => ", none shown: too long".to_owned(),
+            k if k < total => format!(", the last {k}"),
+            _ => String::new(),
         };
         out.push_str(&format!("comments ({total}{shown}, oldest first):\n"));
-        for c in comments {
-            out.push_str(&format!(
-                "- {} on {}: {}\n",
-                line(&c["user"]["login"]),
-                day(&c["created_at"]),
-                long(&c["body"], COMMENT_CHARS)
-            ));
+        for l in &lines[lines.len() - kept..] {
+            out.push_str(l);
         }
     }
-    out.push_str("</strata-github>");
+    out.push_str(END);
     out
 }
 
@@ -1231,11 +1314,7 @@ mod tests {
                 name: "r".into(),
             },
             token: Token("gho_test".into()),
-            agent: ureq::Agent::config_builder()
-                .http_status_as_error(false)
-                .timeout_global(Some(TIMEOUT))
-                .build()
-                .new_agent(),
+            agent: agent(api),
         }
     }
 
@@ -1280,6 +1359,30 @@ mod tests {
                 r#"{"message":"API rate limit exceeded"}"#.into(),
             ),
             "/repos/o/r/issues/10" => (401, "", r#"{"message":"Bad credentials"}"#.into()),
+            // A renamed repository: a redirect on the same host.
+            "/repos/o/r/issues/11" => (
+                301,
+                "location: /repositories/1/issues/11\r\n",
+                String::new(),
+            ),
+            "/repositories/1/issues/11" => ok(json!({
+                "number": 11, "title": "Moved", "state": "open", "user": {"login": "x"},
+                "comments": 0, "body": null,
+            })),
+            "/search/issues" if target.contains("hidden") => (
+                422,
+                "",
+                json!({"message": "Validation Failed", "errors": [{"message":
+                    "The listed users and repositories cannot be searched either because the \
+                     resources do not exist or you do not have permission to view them."}]})
+                .to_string(),
+            ),
+            "/search/issues" if target.contains("broken") => (
+                422,
+                "",
+                json!({"message": "Validation Failed", "errors": [{"message": "bad sort"}]})
+                    .to_string(),
+            ),
             "/search/issues" => ok(json!({
                 "total_count": 41, "incomplete_results": false, "items": [
                     {"number": 12, "title": "Drawer is slow", "state": "open",
@@ -1336,6 +1439,19 @@ mod tests {
         assert!(err.message.contains("401"), "{}", err.message);
         assert!(!err.message.contains("gho_test"));
 
+        // A renamed repository's redirect keeps the token (same host).
+        assert!(c.item(11).unwrap().contains("issue #11, open: \"Moved\""));
+        // A repository search cannot see is GitHub being unavailable, said
+        // plainly; another 422 is a bad search, with GitHub's detail.
+        let hidden = Search::checked(Some("hidden"), None, None, None, None).unwrap();
+        let err = c.search(&hidden).unwrap_err();
+        assert_eq!(err.code, codes::GITHUB_UNAVAILABLE);
+        assert!(err.message.contains("cannot search o/r"), "{}", err.message);
+        let broken = Search::checked(Some("broken"), None, None, None, None).unwrap();
+        let err = c.search(&broken).unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS);
+        assert!(err.message.contains("\"bad sort\""), "{}", err.message);
+
         let search = Search::checked(Some("drawer"), Some("all"), None, None, None).unwrap();
         let text = c.search(&search).unwrap();
         for want in [
@@ -1349,6 +1465,9 @@ mod tests {
         }
 
         let seen = seen.lock().unwrap();
+        assert!(seen
+            .iter()
+            .any(|(_, t, _)| t == "/repositories/1/issues/11"));
         assert!(
             seen.iter()
                 .all(|(method, _, auth)| method == "GET" && auth == "Bearer gho_test"),
@@ -1356,7 +1475,7 @@ mod tests {
         );
         let search = seen
             .iter()
-            .find(|(_, t, _)| t.starts_with("/search/issues"))
+            .find(|(_, t, _)| t.starts_with("/search/issues") && t.contains("drawer"))
             .unwrap();
         assert!(
             search.1.contains("q=repo%3Ao%2Fr+drawer")
@@ -1376,6 +1495,47 @@ mod tests {
             err.message.starts_with("cannot reach GitHub"),
             "{}",
             err.message
+        );
+    }
+
+    #[test]
+    fn long_threads_keep_their_newest_comments_and_close() {
+        let repo = Repo {
+            owner: "o".into(),
+            name: "r".into(),
+        };
+        // Code-heavy text: every `<` takes six characters quoted.
+        let heavy = "<a href=\"x\">".repeat(400);
+        let issue = json!({"number": 5, "title": "T", "state": "open", "comments": 40,
+                           "user": {"login": "u"}, "body": heavy});
+        let comments: Vec<Value> = (1..=MAX_COMMENTS)
+            .map(|i| {
+                json!({"user": {"login": format!("u{i}")}, "created_at": "2026-12-01T00:00:00Z",
+                            "body": heavy})
+            })
+            .collect();
+        let text = render_item(&repo, &issue, &comments, 40, None);
+        assert!(text.chars().count() <= MAX_TEXT, "{}", text.chars().count());
+        assert!(text.ends_with("</strata-github>"));
+        assert_eq!(text.matches("</strata-github>").count(), 1);
+        let last = format!("\"u{MAX_COMMENTS}\" on");
+        assert!(text.contains(&last), "the newest comment is kept");
+        assert!(!text.contains("\"u1\" on"), "the oldest is left out");
+        let kept = text.matches("\n- \"u").count();
+        assert!(kept >= 4, "{kept}");
+        assert!(
+            text.contains(&format!("comments (40, the last {kept}, oldest first)")),
+            "{text}"
+        );
+        // A short thread is all shown, whole.
+        let short = json!({"number": 5, "title": "T", "state": "open", "comments": 1,
+                           "user": {"login": "u"}, "body": "b"});
+        let one =
+            [json!({"user": {"login": "v"}, "created_at": "2026-12-01T00:00:00Z", "body": "<ok>"})];
+        let text = render_item(&repo, &short, &one, 1, None);
+        assert!(
+            text.contains("comments (1, oldest first):\n- \"v\" on 2026-12-01: \"\\u003cok>\"\n"),
+            "{text}"
         );
     }
 }
