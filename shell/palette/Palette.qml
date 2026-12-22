@@ -131,6 +131,10 @@ PanelWindow {
         activateWhenRanked = false;
         windows = [];
         targetScreen = FocusedScreen.screen;
+        // The scratch terminal holds the keyboard while it is up
+        // (`stay_focused`), and the palette is not meant to open over it.
+        if (StrataState.parts.scratch?.shown)
+            StrataState.call("scratch.hide", {});
         open = true;
         refresh(true);
         // Windows are fetched fresh: they change far more often than

@@ -12,12 +12,16 @@
 //!   terminal without a live window is started again; after a reboot that is
 //!   all of them.
 //!
+//! - Each project also has a scratch terminal, shown over its workspace on a
+//!   key and hidden again (see [`scratch`]).
+//!
 //! The service keeps a copy of Hyprland's window list, refreshed from
 //! `j/clients` after any window or workspace event (debounced) and every
 //! `snapshotIntervalSecs`. Diffing the list is simpler and more robust than
 //! interpreting each event.
 
 pub mod rpc;
+pub mod scratch;
 pub mod store;
 pub mod terminal;
 
@@ -89,6 +93,8 @@ struct Inner {
     launches: Vec<PendingLaunch>,
     /// Terminal row id -> when its window closed.
     removals: HashMap<i64, Instant>,
+    /// Scratch terminals started and not yet mapped.
+    scratch_launches: Vec<scratch::ScratchLaunch>,
     /// `windows` has been listed since Hyprland (re)connected: a window not
     /// in it is one that just mapped.
     listed: bool,
@@ -264,6 +270,7 @@ impl ProjectService {
         inner
             .launches
             .retain(|l| l.started.elapsed() < LAUNCH_TIMEOUT);
+        inner.scratch_launches.retain(|l| l.pending());
         if !inner.connected {
             return;
         }
@@ -409,6 +416,7 @@ impl ProjectService {
         }
         inner.windows = windows;
         inner.listed = true;
+        moves.extend(self.stray_scratches(inner).await?);
 
         // New terminals, then the live state of every live terminal.
         {
@@ -863,18 +871,23 @@ impl ProjectService {
         self.refresh(&mut inner).await?;
 
         let park = project.park_workspace();
-        let visible: Vec<String> = inner
+        let visible: Vec<(String, bool)> = inner
             .windows
             .iter()
             .filter(|(_, c)| c.workspace.key() == project.workspace)
-            .map(|(a, _)| a.clone())
+            .map(|(a, c)| (a.clone(), scratch::is_scratch(&self.config, c)))
             .collect();
-        for address in visible {
+        for (address, is_scratch) in visible {
+            // A scratch shown over the project goes back into hiding with
+            // the other scratches, not with the project's windows: reopening
+            // the project must not bring it back in front.
+            let workspace = if is_scratch {
+                scratch::SCRATCH_WORKSPACE.to_owned()
+            } else {
+                park.clone()
+            };
             self.hypr
-                .dispatch(&Dispatch::MoveWindowSilent {
-                    address,
-                    workspace: park.clone(),
-                })
+                .dispatch(&Dispatch::MoveWindowSilent { address, workspace })
                 .await?;
         }
         store::set_open(&self.store.conn(), project.id, false).map_err(db_err)?;
@@ -965,7 +978,7 @@ impl ProjectService {
     pub async fn windows(&self) -> Result<Vec<WindowInfo>, RpcError> {
         let projects = store::list(&self.store.conn()).map_err(db_err)?;
         let inner = self.inner.lock().await;
-        Ok(window_infos(&inner, &projects))
+        Ok(window_infos(&self.config, &inner, &projects))
     }
 
     /// Focuses a window, first opening its project if it is parked.
@@ -978,6 +991,10 @@ impl ProjectService {
                 .windows
                 .get(&address)
                 .ok_or_else(|| RpcError::not_found(format!("no window {address}")))?;
+            if scratch::is_scratch(&self.config, client) {
+                drop(inner);
+                return self.focus_scratch(&address).await;
+            }
             let projects = store::list(&self.store.conn()).map_err(db_err)?;
             projects
                 .into_iter()
@@ -996,7 +1013,7 @@ impl ProjectService {
         let conn = self.store.conn();
         let projects = store::list(&conn).map_err(db_err)?;
         let rows = store::terminals(&conn).map_err(db_err)?;
-        Ok(project_infos(inner, &projects, &rows))
+        Ok(project_infos(&self.config, inner, &projects, &rows))
     }
 
     /// Publishes only the `hyprland` part, from memory: no database or
@@ -1038,7 +1055,7 @@ impl ProjectService {
             }
         };
         drop(conn);
-        let infos = project_infos(inner, &projects, &rows);
+        let infos = project_infos(&self.config, inner, &projects, &rows);
         let active_project = projects
             .iter()
             .find(|p| p.workspace == inner.active_workspace)
@@ -1046,6 +1063,7 @@ impl ProjectService {
         self.set_hyprland_part(inner, active_project);
         self.hub
             .set("projects", serde_json::to_value(infos).unwrap_or_default());
+        self.hub.set("scratch", self.scratch_part(inner, &projects));
     }
 }
 
@@ -1055,7 +1073,12 @@ fn project_for_workspace<'a>(projects: &'a [ProjectRow], ws: &str) -> Option<&'a
         .find(|p| p.workspace == ws || p.park_workspace() == ws)
 }
 
-fn project_infos(inner: &Inner, projects: &[ProjectRow], rows: &[TerminalRow]) -> Vec<ProjectInfo> {
+fn project_infos(
+    config: &Config,
+    inner: &Inner,
+    projects: &[ProjectRow],
+    rows: &[TerminalRow],
+) -> Vec<ProjectInfo> {
     projects
         .iter()
         .map(|p| {
@@ -1072,7 +1095,7 @@ fn project_infos(inner: &Inner, projects: &[ProjectRow], rows: &[TerminalRow]) -
                     .values()
                     .filter(|c| {
                         let ws = c.workspace.key();
-                        ws == p.workspace || ws == park
+                        (ws == p.workspace || ws == park) && !scratch::is_scratch(config, c)
                     })
                     .count(),
                 terminals: rows
@@ -1087,10 +1110,13 @@ fn project_infos(inner: &Inner, projects: &[ProjectRow], rows: &[TerminalRow]) -
         .collect()
 }
 
-fn window_infos(inner: &Inner, projects: &[ProjectRow]) -> Vec<WindowInfo> {
+/// Every window but the scratch terminals, which are reached by their key
+/// (and by `window.focus`), not listed with the windows.
+fn window_infos(config: &Config, inner: &Inner, projects: &[ProjectRow]) -> Vec<WindowInfo> {
     inner
         .windows
         .iter()
+        .filter(|(_, c)| !scratch::is_scratch(config, c))
         .map(|(address, c)| WindowInfo {
             address: address.clone(),
             class: c.class.clone(),

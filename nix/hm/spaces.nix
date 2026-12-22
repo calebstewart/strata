@@ -101,6 +101,14 @@ let
   # workspace, so with two monitors it closes the space under focus only.
   escapeLua = ''
     function()
+      ${lib.optionalString cfg.scratch.enable ''
+        -- In the scratch terminal (hm/scratch.nix), even over a space,
+        -- Esc belongs to the terminal (vim, fzf, a shell's vi mode).
+        local w = hl.get_active_window()
+        if w ~= nil and w.class == "${cfg.scratch.class}" then
+          return { pass_event = true }
+        end
+      ''}
       local spaces = { ${
         lib.concatMapStringsSep ", " (name: ''["special:${name}"] = "${name}"'') enabledSpaces
       } }

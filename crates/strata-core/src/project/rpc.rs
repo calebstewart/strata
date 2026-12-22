@@ -1,4 +1,4 @@
-//! The `project.*` and `window.*` methods.
+//! The `project.*`, `window.*` and `scratch.*` methods.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -121,9 +121,21 @@ pub fn register(registry: &mut Registry, service: Arc<ProjectService>) {
         async move { s.windows().await }
     });
 
-    let s = service;
+    let s = service.clone();
     registry.register("window.focus", move |p: FocusParams| {
         let s = s.clone();
         async move { s.focus_window(&p.address).await }
+    });
+
+    let s = service.clone();
+    registry.register("scratch.toggle", move |_: NoParams| {
+        let s = s.clone();
+        async move { s.toggle_scratch().await }
+    });
+
+    let s = service;
+    registry.register("scratch.hide", move |_: NoParams| {
+        let s = s.clone();
+        async move { s.hide_scratch().await.map(|()| serde_json::Value::Null) }
     });
 }

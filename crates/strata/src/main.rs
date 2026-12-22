@@ -40,6 +40,10 @@ enum Command {
     /// Windows strata knows about.
     #[command(subcommand)]
     Window(WindowCommand),
+    /// The scratch terminal: a floating terminal per project, shown over
+    /// the workspace on a key.
+    #[command(subcommand)]
+    Scratch(ScratchCommand),
     /// Coding agents (Claude Code) and the hook they report through.
     #[command(subcommand)]
     Agent(AgentCommand),
@@ -96,6 +100,15 @@ enum ProjectCommand {
         /// The mode; without one, shows the current default.
         mode: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum ScratchCommand {
+    /// Show the focused project's scratch terminal (outside a project, the
+    /// shared one in $HOME), starting it if needed; or hide the shown one.
+    Toggle,
+    /// Hide the shown scratch terminal, if any.
+    Hide,
 }
 
 #[derive(Subcommand)]
@@ -486,6 +499,19 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Window(WindowCommand::Focus { address }) => {
             call(&mut client, "window.focus", json!({ "address": address }))?;
+        }
+        Command::Scratch(ScratchCommand::Toggle) => {
+            let reply = call(&mut client, "scratch.toggle", Value::Null)?;
+            print_or(json_out, &reply, || {
+                if reply["shown"] == json!(true) {
+                    "scratch shown".to_owned()
+                } else {
+                    "scratch hidden".to_owned()
+                }
+            });
+        }
+        Command::Scratch(ScratchCommand::Hide) => {
+            call(&mut client, "scratch.hide", Value::Null)?;
         }
         Command::Notifications(NotificationsCommand::List { limit }) => {
             let reply = call(&mut client, "notifications.list", json!({ "limit": limit }))?;

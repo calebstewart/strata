@@ -32,6 +32,7 @@ strata ships a full keymap, so a host needs no Hyprland binds of its own. Each k
 | `Mod+N` | `notifications` | [Notification centre](#notifications) |
 | `Mod+F` | `focus-mode` | Focus mode for the current project |
 | `Mod+C` / `Mod+R` | `comms` / `research` | Toggle the [comms / research space](#comms-and-research) |
+| ``Mod+` `` | `scratch` | Show or hide the [scratch terminal](#scratch-terminal) |
 | `Mod+A` | `inbox` | [Agent inbox](agents.md#inbox) |
 | `Mod+Shift+A` | `agent-window` | The project's [agent window](agents.md#agent-window): open, focus or close it |
 | `Mod+H` / `Mod+L` | `focus-left` / `focus-right` | Focus the column to the left / right |
@@ -151,6 +152,18 @@ Two spaces that belong to no project slide over the current one:
 - **Research** (`Mod+R`) is Chromium with its own profile, kept across reboots. If the browser was closed, the key starts it again.
 
 While a space is shown, `Esc` closes it and returns you to where you were. Everywhere else `Esc` reaches the app as usual. This needs `configType = "lua"`.
+
+## Scratch terminal
+
+``Mod+` `` drops a terminal over the current project, the way the palette opens: a glass box near the top of the screen over a dimmed desktop. Press it again, or click anywhere outside the box, to hide it.
+
+- **One per project.** The first press starts it in the project's root. Hiding it does not close it: the shell, its history and anything running in it are still there next time.
+- **Outside a project**, or over comms or research, the key opens one scratch shared by all of them, in `$HOME`.
+- **`Esc` goes to the terminal** (vim, fzf, a shell's vi mode), even over a space. `exit` closes it, and the next press starts a fresh one.
+- While it is up it keeps the keyboard, so moving the pointer off it changes nothing. Switching project or workspace hides it, and so does opening the palette.
+- It is the same Alacritty as your other terminals, with your config, plus the glass from `scratch.args`. It is not one of the project's terminals: it is not restored after a reboot, and `strata window list` does not show it. An agent started in it still reports as usual, and jumping to that agent shows the scratch.
+
+`strata scratch toggle` and `strata scratch hide` do the same from a script.
 
 ## Lock and idle
 

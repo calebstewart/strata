@@ -32,6 +32,7 @@ pub struct Config {
     pub claude: String,
     pub agent_host: AgentHostConfig,
     pub design: DesignConfig,
+    pub scratch: ScratchConfig,
 }
 
 impl Default for Config {
@@ -48,6 +49,7 @@ impl Default for Config {
             claude: "claude".into(),
             agent_host: AgentHostConfig::default(),
             design: DesignConfig::default(),
+            scratch: ScratchConfig::default(),
         }
     }
 }
@@ -86,6 +88,31 @@ pub struct DesignConfig {
     /// is open and no viewer is attached. Empty (the default): never
     /// started.
     pub viewer: Vec<String>,
+}
+
+/// The scratch terminal (project::scratch): a floating terminal per project,
+/// shown and hidden over the workspace like the palette.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScratchConfig {
+    /// The window class (Wayland app_id) scratch terminals get with
+    /// `--class`. The Hyprland rules that float and style them match it, so
+    /// it must differ from `terminal.class`: a scratch is never one of the
+    /// project's saved terminals.
+    pub class: String,
+    /// Further arguments for the terminal, after strata's own (`--class`,
+    /// `-T`, `--working-directory`): the home-manager module passes the
+    /// glass opacity and padding as Alacritty `-o` overrides.
+    pub args: Vec<String>,
+}
+
+impl Default for ScratchConfig {
+    fn default() -> Self {
+        Self {
+            class: "strata-scratch".into(),
+            args: Vec::new(),
+        }
+    }
 }
 
 /// The comms space (`programs.strata.spaces.comms`): activating a notification

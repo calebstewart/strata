@@ -111,11 +111,19 @@ No params. Returns every mapped Hyprland window:
 {"address": "0x5c2e12c94360", "class": "Alacritty", "title": "~/src/strata", "workspace": "strata", "pid": 33558, "project": 1}
 ```
 
-`project` is the id of the project whose workspace (visible or hidden) holds the window, or `null`.
+`project` is the id of the project whose workspace (visible or hidden) holds the window, or `null`. [Scratch terminals](#scratchtoggle) are left out.
 
 ### `window.focus`
 
-Params: `{"address": "0x..."}`. Focuses the window. If it belongs to a closed project, the project is opened first. Returns `null`.
+Params: `{"address": "0x..."}`. Focuses the window. If it belongs to a closed project, the project is opened first. A scratch terminal is shown (its project opened first, any other shown scratch hidden) rather than focused in hiding, so an agent in one can be jumped to. Returns `null`.
+
+### `scratch.toggle`
+
+No params. The scratch terminal ([usage.md](usage.md#scratch-terminal)): a terminal window of the class `scratch.class` (`strata-scratch`), one per project plus one shared by everything outside a project, hidden on `special:strata-scratch`. If a scratch is shown, hides it. Otherwise shows the one for where the user is: the focused project's, or the shared one when the focused workspace is no project's or a special workspace (comms, research) is shown over it. Showing moves it to the focused workspace (or that special workspace) and focuses it; one that does not exist yet is started (`terminal.launcher`, `terminal.command`, `--class`, `-T strata-scratch:<workspace>`, `--working-directory` the project root or `$HOME`, then `scratch.args`), and a second toggle before it maps starts no other. Returns `{"shown": bool, "project": int | null, "started": bool}`. A shown scratch is hidden again as soon as its workspace is no longer in front (a workspace or project switch, a special workspace opening over it or closing under it, its project closing). Nothing is saved: after a reboot the first toggle starts a fresh one. `strata scratch toggle` calls it.
+
+### `scratch.hide`
+
+No params. Hides the shown scratch terminal, if any (the shell's click outside it, and the palette opening). Returns `null`.
 
 ### Notifications
 
@@ -430,7 +438,15 @@ After `state.subscribe`, the daemon sends:
 
 `activeWorkspace` is the workspace's name as Hyprland reports it (`"2"`, `"strata"`, `"special:comms"`). `activeWindow` and `activeProject` are `null` when nothing is focused or the workspace is not a project's. While `connected` is false the other fields are stale.
 
-**`projects`**: `[Project]`, as `project.list` returns it.
+**`projects`**: `[Project]`, as `project.list` returns it. A project's `windows` does not count its scratch terminal.
+
+**`scratch`**: the shown [scratch terminal](#scratchtoggle), or `{"shown": false}`.
+
+```json
+{"shown": true, "address": "0x...", "project": 1, "workspace": "strata", "box": {"x": 288, "y": 97, "width": 1344, "height": 594}}
+```
+
+`project` is `null` for the shared one. `box` is the window's position and size in Hyprland's layout coordinates; the shell cuts it out of its click-outside layer.
 
 **`awake`**: keep awake (`awake.set`).
 

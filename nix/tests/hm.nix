@@ -274,6 +274,13 @@ let
         ''["class"] = "^strata-design$"''
         ''["no_initial_focus"] = true''
         ''["tile"] = true''
+        # The scratch terminal (scratch.nix): its key, a floating box that
+        # keeps focus, the palette's dim, and Esc passed to it over a space.
+        ''hl.bind("ALT + grave", (hl.dsp.exec_cmd("/nix/store/''
+        ''["class"] = "^strata-scratch$"''
+        ''["stay_focused"] = true''
+        ''["dim_around"] = 0.45''
+        ''if w ~= nil and w.class == "strata-scratch" then''
         # The keymap (keymap.nix).
         ''hl.bind("ALT + H", (hl.dsp.focus({ direction = "l" })))''
         ''hl.bind("ALT + SHIFT + H", (hl.dsp.layout("swapcol l")))''
@@ -307,6 +314,12 @@ let
         # The design viewer tiles and never takes focus as it maps.
         "windowrule=tile on, match:class ^strata-design$"
         "windowrule=no_initial_focus on, match:class ^strata-design$"
+        # The scratch terminal (scratch.nix).
+        "bind=ALT, grave, exec, /nix/store/"
+        "windowrule=float on, match:class ^strata-scratch$"
+        "windowrule=size monitor_w*0.7 monitor_h*0.55, match:class ^strata-scratch$"
+        "windowrule=stay_focused on, match:class ^strata-scratch$"
+        "dim_around=0.45"
         # The keymap (keymap.nix).
         "bind=ALT, H, movefocus, l"
         "bind=ALT SHIFT, H, layoutmsg, swapcol l"
@@ -355,6 +368,8 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and (.agentHost.restart | .[0] | endswith("/bin/systemctl"))
     and (.agentHost.restart[1:] == ["--user", "restart", "strata-sidecar.service"])
     and (.design.viewer | length == 1 and (.[0] | endswith("/bin/strata-design")))
+    and .scratch.class == "strata-scratch"
+    and .scratch.args == ["-o", "window.opacity=0.78", "-o", "window.padding.x=16", "-o", "window.padding.y=12"]
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
 
   # The design viewer strata-core starts: the patched Quickshell (and only

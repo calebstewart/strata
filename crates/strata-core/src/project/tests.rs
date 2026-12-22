@@ -884,3 +884,200 @@ async fn a_project_has_a_default_mode_but_never_bypass() {
     let cleared = service.set_default_mode(&key, None).await.unwrap();
     assert_eq!(cleared.default_permission_mode, None);
 }
+
+/// A scratch terminal window (#258), as strata starts it: its own class and
+/// the title naming whose it is (`key`: a project's workspace, or "").
+fn add_scratch(f: &Fixture, address: &str, key: &str, workspace: &str) {
+    f.hypr.state.lock().unwrap().clients.push(json!({
+        "address": address, "mapped": true, "class": "strata-scratch", "pid": 4242,
+        "title": "~/src", "initialTitle": format!("strata-scratch:{key}"),
+        "at": [100, 50], "size": [800, 400],
+        "workspace": {"address": workspace, "id": -1, "name": workspace},
+    }));
+}
+
+#[tokio::test]
+async fn a_scratch_starts_in_the_project_and_toggles_in_and_out_of_hiding() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let project = service.open_path(&f.repo_path()).await.unwrap().project;
+    let ws = project.workspace.clone();
+    f.spawner.take();
+
+    // The first toggle starts it at the project's root, with its class and
+    // title; a second one before it maps starts nothing more.
+    let result = service.toggle_scratch().await.unwrap();
+    assert_eq!(
+        result,
+        scratch::ToggleResult {
+            shown: true,
+            project: Some(project.id),
+            started: true
+        }
+    );
+    assert!(service.toggle_scratch().await.unwrap().shown);
+    let launches = f.spawner.take();
+    assert_eq!(launches.len(), 1);
+    let (argv, cwd) = &launches[0];
+    assert_eq!(cwd, &f.repo_path());
+    let root = f.repo_path().to_string_lossy().into_owned();
+    assert_eq!(
+        argv[3..],
+        [
+            "alacritty",
+            "--class",
+            "strata-scratch",
+            "-T",
+            &format!("strata-scratch:{ws}"),
+            "--working-directory",
+            &root,
+        ]
+    );
+
+    // It maps on the workspace and is published with its box; it is not
+    // one of the project's terminals, windows, or listed windows.
+    add_scratch(&f, "0x5c", &ws, &ws);
+    service.refresh_logged().await;
+    let part = f.hub.snapshot().parts["scratch"].clone();
+    assert_eq!(part["shown"], json!(true));
+    assert_eq!(part["project"], json!(project.id));
+    assert_eq!(
+        part["box"],
+        json!({"x": 100, "y": 50, "width": 800, "height": 400})
+    );
+    assert!(service
+        .windows()
+        .await
+        .unwrap()
+        .iter()
+        .all(|w| w.address != "0x5c"));
+    assert!(store::terminals(&service.store.conn())
+        .unwrap()
+        .iter()
+        .all(|r| r.window_address.as_deref() != Some("0x5c")));
+    let info = service.list().await.unwrap();
+    assert_eq!(info.iter().find(|p| p.id == project.id).unwrap().windows, 0);
+
+    // Toggling hides it; toggling again brings it back and focuses it.
+    assert!(!service.toggle_scratch().await.unwrap().shown);
+    assert_eq!(
+        f.hypr.workspace_of("0x5c").as_deref(),
+        Some(scratch::SCRATCH_WORKSPACE)
+    );
+    assert_eq!(f.hub.snapshot().parts["scratch"], json!({"shown": false}));
+    let result = service.toggle_scratch().await.unwrap();
+    assert!(result.shown && !result.started);
+    assert_eq!(f.hypr.workspace_of("0x5c").as_deref(), Some(ws.as_str()));
+    assert_eq!(
+        f.hypr.state.lock().unwrap().active_window.as_deref(),
+        Some("0x5c")
+    );
+    assert!(f.spawner.take().is_empty());
+
+    // Switching workspace hides it.
+    f.hypr.state.lock().unwrap().active_workspace = "1".into();
+    service.refresh_logged().await;
+    assert_eq!(
+        f.hypr.workspace_of("0x5c").as_deref(),
+        Some(scratch::SCRATCH_WORKSPACE)
+    );
+
+    // `scratch.hide` with nothing shown does nothing.
+    let before = f.hypr.dispatches().len();
+    service.hide_scratch().await.unwrap();
+    assert_eq!(f.hypr.dispatches().len(), before);
+}
+
+#[tokio::test]
+async fn outside_a_project_and_over_a_space_the_shared_scratch_shows() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let project = service.open_path(&f.repo_path()).await.unwrap().project;
+    f.spawner.take();
+
+    // Over comms, even with a project behind it: the shared one, in $HOME.
+    f.hypr.state.lock().unwrap().special = "special:comms".into();
+    let result = service.toggle_scratch().await.unwrap();
+    assert_eq!(result.project, None);
+    let launches = f.spawner.take();
+    assert!(launches[0].0.contains(&"strata-scratch:".to_owned()));
+    let home = std::env::var("HOME").unwrap();
+    assert_eq!(launches[0].1, PathBuf::from(&home));
+
+    // Once it exists it is shown over the space, and stays while it is.
+    add_scratch(&f, "0x5d", "", scratch::SCRATCH_WORKSPACE);
+    service.refresh_logged().await;
+    service.toggle_scratch().await.unwrap();
+    assert_eq!(
+        f.hypr.workspace_of("0x5d").as_deref(),
+        Some("special:comms")
+    );
+    service.refresh_logged().await;
+    assert_eq!(
+        f.hypr.workspace_of("0x5d").as_deref(),
+        Some("special:comms")
+    );
+
+    // Closing comms hides it.
+    f.hypr.state.lock().unwrap().special = String::new();
+    service.refresh_logged().await;
+    assert_eq!(
+        f.hypr.workspace_of("0x5d").as_deref(),
+        Some(scratch::SCRATCH_WORKSPACE)
+    );
+
+    // The project's own scratch, shown, hides when comms opens over it.
+    add_scratch(&f, "0x5e", &project.workspace, &project.workspace);
+    service.refresh_logged().await;
+    assert_eq!(
+        f.hypr.workspace_of("0x5e").as_deref(),
+        Some(project.workspace.as_str())
+    );
+    f.hypr.state.lock().unwrap().special = "special:comms".into();
+    service.refresh_logged().await;
+    assert_eq!(
+        f.hypr.workspace_of("0x5e").as_deref(),
+        Some(scratch::SCRATCH_WORKSPACE)
+    );
+}
+
+#[tokio::test]
+async fn closing_a_project_hides_its_scratch_and_focusing_one_shows_it() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let project = service.open_path(&f.repo_path()).await.unwrap().project;
+    let ws = project.workspace.clone();
+    f.appear("0xa1", 1010, &ws, &f.repo_path(), 0);
+    add_scratch(&f, "0x5c", &ws, &ws);
+    service.refresh_logged().await;
+
+    // The terminal is parked with the project; the scratch is hidden with
+    // the scratches, so reopening the project does not bring it back.
+    service.close(Some(&ws)).await.unwrap();
+    assert_eq!(
+        f.hypr.workspace_of("0xa1"),
+        Some(format!("special:strata-hidden-{ws}"))
+    );
+    assert_eq!(
+        f.hypr.workspace_of("0x5c").as_deref(),
+        Some(scratch::SCRATCH_WORKSPACE)
+    );
+    f.hypr.state.lock().unwrap().active_workspace = "1".into();
+    service.open_key(&ws).await.unwrap();
+    assert_eq!(
+        f.hypr.workspace_of("0x5c").as_deref(),
+        Some(scratch::SCRATCH_WORKSPACE)
+    );
+
+    // `window.focus` on it (an agent in it wants attention) opens its
+    // project and shows it there.
+    service.close(Some(&ws)).await.unwrap();
+    f.hypr.state.lock().unwrap().active_workspace = "1".into();
+    service.focus_window("0x5c").await.unwrap();
+    assert_eq!(f.hypr.active_workspace(), ws);
+    assert_eq!(f.hypr.workspace_of("0x5c").as_deref(), Some(ws.as_str()));
+    assert_eq!(
+        f.hypr.state.lock().unwrap().active_window.as_deref(),
+        Some("0x5c")
+    );
+}
