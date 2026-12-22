@@ -1526,6 +1526,71 @@ async fn spawn_in(service: &AgentService, cwd: &str) -> host::Spawned {
 }
 
 #[tokio::test]
+async fn remote_control_is_per_hosted_agent_and_off_until_set_up() {
+    let f = Fixture::new();
+    let service = f.service();
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (_host, _, _) = attach(&service, vec![]);
+    let a = spawn_in(&service, &dirs[0]).await;
+    let part = || f.hub.snapshot().parts["agentRemote"].clone();
+    let remote = |id: &str| {
+        f.hub.snapshot().parts["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == id)
+            .unwrap()["remote"]
+            .clone()
+    };
+    assert_eq!(part()["enabled"], false);
+    assert_eq!(remote(&a.agent), false);
+
+    // Not set up: nothing can be switched on, and the bridge is refused.
+    let err = service.set_remote(&a.agent, true).unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    let err = service.remote_status(remote::Status::Connected, None);
+    assert_eq!(err.unwrap_err().code, codes::INVALID_PARAMS);
+    // Off always works.
+    assert!(!service.set_remote(&a.agent, false).unwrap().remote);
+
+    service.use_remote();
+    assert_eq!(part()["enabled"], true);
+    assert_eq!(part()["status"], "off");
+    assert!(service.set_remote(&a.agent, true).unwrap().remote);
+    assert_eq!(remote(&a.agent), true);
+    let err = service.set_remote("claude-code:nope", true).unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+
+    // The bridge's word, one line of it.
+    service
+        .remote_status(remote::Status::Error, Some("401: bad token\nmore"))
+        .unwrap();
+    assert_eq!(part()["status"], "error");
+    assert_eq!(part()["detail"], "401: bad token");
+    assert!(part()["since"].as_i64().unwrap() > 0);
+    service
+        .remote_status(remote::Status::Connected, Some("  "))
+        .unwrap();
+    assert_eq!(part()["status"], "connected");
+    assert_eq!(part()["detail"], Value::Null);
+
+    assert!(!service.set_remote(&a.agent, false).unwrap().remote);
+    assert_eq!(remote(&a.agent), false);
+}
+
+#[tokio::test]
+async fn remote_control_refuses_terminal_agents() {
+    let f = Fixture::new();
+    let service = f.service();
+    service.use_remote();
+    service
+        .ingest("claude-code", &hook("UserPromptSubmit", json!({})), None, 1)
+        .unwrap();
+    let err = service.set_remote("claude-code:s1", true).unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+}
+
+#[tokio::test]
 async fn a_request_with_characters_that_draw_as_nothing_says_so() {
     let f = Fixture::new();
     let service = f.service();

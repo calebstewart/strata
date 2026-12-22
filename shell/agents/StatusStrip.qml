@@ -13,6 +13,11 @@
 // While the session has a design open, a "◧ design open" chip comes first;
 // a click on it focuses the design window (#130).
 //
+// Once remote control is set up (the agentRemote part's `enabled`), a
+// Remote chip switches it for this session (agent.remote): its permission
+// requests and questions then also go to the phone (#260). It shows the
+// bridge's trouble when there is any.
+//
 // It reads the agent's `live` field (docs/protocol.md): the tool it runs,
 // the turn's start and end, tokens and estimated cost, and its tasks. A
 // task that ended stays until the next turn begins. More than MAX_LINES
@@ -294,6 +299,55 @@ Column {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: strip.designClicked()
+                }
+            }
+
+            // Remote: on or off for this session, and how the bridge is.
+            Rectangle {
+                id: remoteChip
+
+                readonly property var bridge: StrataState.parts.agentRemote ?? null
+                readonly property bool on: !!strip.agent && strip.agent.remote === true
+                readonly property bool trouble: on && !!bridge && bridge.status !== "connected"
+                property bool switching: false
+
+                visible: !!bridge && bridge.enabled === true && !!strip.agent && strip.agent.hosted === true && !strip.handedOff
+                anchors.verticalCenter: parent.verticalCenter
+                width: remoteLabel.implicitWidth + 2 * Theme.spaceS
+                height: remoteLabel.implicitHeight + Theme.spaceXs
+                radius: Theme.radiusChip
+                color: remoteArea.containsMouse ? Qt.alpha(remoteLabel.color, 0.12) : "transparent"
+                border.width: Theme.hairline
+                border.color: Qt.alpha(remoteLabel.color, on ? 0.6 : 0.35)
+
+                Text {
+                    id: remoteLabel
+
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: !remoteChip.on ? "Remote off" : !remoteChip.trouble ? "Remote" : remoteChip.bridge.status === "error" ? "Remote · error" : "Remote · " + (remoteChip.bridge.status === "connecting" ? "connecting" : "bridge off")
+                    color: !remoteChip.on ? Theme.text3 : remoteChip.trouble ? Theme.warn : Theme.accent
+                    font: Theme.hint
+                }
+
+                MouseArea {
+                    id: remoteArea
+
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    enabled: !remoteChip.switching
+                    onClicked: {
+                        remoteChip.switching = true;
+                        StrataState.call("agent.remote", {
+                            id: strip.agent.id,
+                            on: !remoteChip.on
+                        }, err => {
+                            remoteChip.switching = false;
+                            if (err)
+                                console.warn("agent.remote:", err.message ?? err);
+                        });
+                    }
                 }
             }
 

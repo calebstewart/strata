@@ -88,6 +88,21 @@ struct SpawnParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RemoteParams {
+    id: String,
+    on: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoteStatusParams {
+    status: super::remote::Status,
+    #[serde(default)]
+    detail: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ModelParams {
     id: String,
     /// An alias or a full model id; `default` for Claude Code's default.
@@ -261,6 +276,19 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     registry.register("agent.model", move |p: ModelParams| {
         let s = s.clone();
         async move { s.set_model(&p.id, &p.model).await }
+    });
+    let s = service.clone();
+    registry.register("agent.remote", move |p: RemoteParams| {
+        let s = s.clone();
+        async move { s.set_remote(&p.id, p.on) }
+    });
+    let s = service.clone();
+    registry.register("agent.remote.status", move |p: RemoteStatusParams| {
+        let s = s.clone();
+        async move {
+            s.remote_status(p.status, p.detail.as_deref())
+                .map(|()| serde_json::json!({}))
+        }
     });
     let s = service.clone();
     registry.register("agent.mode", move |p: ModeParams| {

@@ -216,6 +216,7 @@ mod tests {
             permission_mode: mode.map(String::from),
             start_mode: start.map(String::from),
             intake: false,
+            remote: false,
         }
     }
 

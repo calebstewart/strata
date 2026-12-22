@@ -65,6 +65,7 @@ pub mod live;
 pub mod machine;
 pub mod messages;
 pub mod model;
+pub mod remote;
 pub mod requests;
 pub mod review;
 pub mod rpc;
@@ -180,6 +181,9 @@ pub struct AgentInfo {
     /// project's main checkout with read-only tools, and has no worktree.
     /// Left out of the inbox and the overlay's agent list.
     pub intake: bool,
+    /// A hosted agent's permission requests and questions also go to the
+    /// phone ([`remote`]). Always `false` for agents in terminals.
+    pub remote: bool,
 }
 
 /// A change to one agent, for the attention router (#5), which subscribes
@@ -280,6 +284,9 @@ struct Inner {
     /// A park waiting on the orchestrator's turn, by project: the turn's
     /// end sends what its `park_idea` gave, if anything ([`idea`]).
     park_waiters: HashMap<i64, tokio::sync::oneshot::Sender<Option<(String, String)>>>,
+    /// Remote control: whether it is set up, and what the bridge last said
+    /// ([`remote`]).
+    remote: remote::RemoteSlot,
 }
 
 pub struct AgentService {
@@ -997,6 +1004,7 @@ impl AgentService {
             permission_mode: agent.permission_mode.clone().filter(|_| agent.hosted),
             start_mode: agent.start_mode.clone().filter(|_| agent.hosted),
             intake: agent.intake.is_some(),
+            remote: agent.remote && agent.hosted,
         }
     }
 
@@ -1021,6 +1029,10 @@ impl AgentService {
         );
         self.publish_designs(inner);
         self.publish_intakes(inner);
+        self.hub.set(
+            "agentRemote",
+            serde_json::to_value(&inner.remote).unwrap_or_default(),
+        );
         let host = self.host_info(inner);
         self.hub
             .set("agentHost", serde_json::to_value(host).unwrap_or_default());

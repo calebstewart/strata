@@ -6,7 +6,7 @@ use super::machine::{Agent, AgentState};
 
 const COLUMNS: &str = "id, adapter, session, cwd, state, detail, pid, pid_start, \
                        started_at, since, updated_at, seen_at, ended_at, hosted, handed_off_at, title, \
-                       model, permission_mode, intake";
+                       model, permission_mode, intake, remote";
 
 fn agent(row: &Row) -> rusqlite::Result<Option<Agent>> {
     let state: String = row.get(4)?;
@@ -39,6 +39,7 @@ fn agent(row: &Row) -> rusqlite::Result<Option<Agent>> {
         start_mode: permission_mode.clone(),
         permission_mode,
         intake: row.get(18)?,
+        remote: row.get(19)?,
         loaded: false,
     }))
 }
@@ -61,7 +62,7 @@ pub fn save(conn: &Connection, a: &Agent) -> rusqlite::Result<()> {
     conn.execute(
         &format!(
             "INSERT OR REPLACE INTO agents ({COLUMNS})
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)"
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
         ),
         params![
             a.id,
@@ -82,7 +83,8 @@ pub fn save(conn: &Connection, a: &Agent) -> rusqlite::Result<()> {
             a.title,
             a.model,
             a.permission_mode,
-            a.intake
+            a.intake,
+            a.remote
         ],
     )?;
     Ok(())
@@ -113,6 +115,7 @@ mod tests {
         a.model = Some("opus[1m]".into());
         a.permission_mode = Some("plan".into());
         a.intake = Some(3);
+        a.remote = true;
         save(&conn, &a).unwrap();
         save(&conn, &a).unwrap();
         // The start mode is not stored: a loaded agent starts in the mode

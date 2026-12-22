@@ -28,6 +28,7 @@ pub struct Config {
     pub claude: String,
     pub agent_host: AgentHostConfig,
     pub design: DesignConfig,
+    pub remote: RemoteConfig,
 }
 
 impl Default for Config {
@@ -43,6 +44,7 @@ impl Default for Config {
             claude: "claude".into(),
             agent_host: AgentHostConfig::default(),
             design: DesignConfig::default(),
+            remote: RemoteConfig::default(),
         }
     }
 }
@@ -70,6 +72,15 @@ impl Default for AgentHostConfig {
                 .to_vec(),
         }
     }
+}
+
+/// Remote control (agents::remote): approving requests from a phone.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteConfig {
+    /// The bridge (`strata-remote`) is set up: hosted agents can be
+    /// switched to remote control. Off by default.
+    pub enable: bool,
 }
 
 /// Design mode (agents::design).
@@ -178,6 +189,7 @@ mod tests {
         assert_eq!(config.terminal.class, "Alacritty");
         assert_eq!(config.agent_host.build, None);
         assert!(config.design.viewer.is_empty());
+        assert!(!config.remote.enable);
     }
 
     #[test]
@@ -189,11 +201,13 @@ mod tests {
                 "terminal": {"command": ["/bin/alacritty"], "restoreCommands": ["nvim"]},
                 "snapshotIntervalSecs": 5,
                 "agentHost": {"build": "/nix/store/abc-strata-sidecar-0.1.0"},
-                "design": {"viewer": ["/bin/strata-design"]}
+                "design": {"viewer": ["/bin/strata-design"]},
+                "remote": {"enable": true}
             }"#,
         )
         .unwrap();
         assert_eq!(config.design.viewer, vec!["/bin/strata-design"]);
+        assert!(config.remote.enable);
         assert_eq!(config.layout, Layout::Zones);
         assert_eq!(config.hyprland.dispatch_syntax, DispatchSyntax::Hyprlang);
         assert_eq!(config.terminal.restore_commands, vec!["nvim"]);
