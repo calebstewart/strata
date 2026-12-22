@@ -73,7 +73,10 @@ Item {
     }
     // The chips: the most used labels, less the ubiquitous ones, without
     // their prefix when they all share one (`area: agents` as `agents`).
-    readonly property var chips: chipLabels.filter(l => !(chipTotal >= 5 && l.count / chipTotal > 0.8))
+    // Only labels strata-core can filter by (at most 50 characters, no
+    // quotes, backslashes or control characters): a chip that always fails
+    // is no chip.
+    readonly property var chips: chipLabels.filter(l => !(chipTotal >= 5 && l.count / chipTotal > 0.8) && filterable(l.name))
     readonly property string chipPrefix: {
         if (chips.length < 2)
             return "";
@@ -101,6 +104,10 @@ Item {
             return null;
         };
         return find(body);
+    }
+
+    function filterable(name) {
+        return name.length > 0 && name.length <= 50 && !/["\\\u0000-\u001f\u007f]/.test(name);
     }
 
     function chipName(name) {

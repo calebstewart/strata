@@ -144,6 +144,11 @@ FloatingWindow {
     property int issueRequest: 0
     property string issueSort: "updated"
     property string issueLabel: ""
+    // The order and label the shown list was read with: a fetch for
+    // another that fails goes back to these, keeping the list (and its
+    // "all" chip) in view.
+    property string issueListSort: "updated"
+    property string issueListLabel: ""
     // The label chips, from the last list fetched without a label.
     property var issueChips: []
     property int issueChipTotal: 0
@@ -614,6 +619,14 @@ FloatingWindow {
             issueNow = Date.now();
             if (err) {
                 const reason = err.code === -32601 ? "old_core" : (err.data && err.data.reason) || "other";
+                // Another order or label failed: the list shown stays, as
+                // it was read, and the status line says why.
+                if (issueList && (issueSort !== issueListSort || issueLabel !== issueListLabel)) {
+                    status = issueFailure(err, reason);
+                    issueSort = issueListSort;
+                    issueLabel = issueListLabel;
+                    return;
+                }
                 issueList = null;
                 issueError = {
                     reason: reason,
@@ -630,11 +643,25 @@ FloatingWindow {
             issueError = null;
             issueErrorHidden = false;
             issueList = result;
+            issueListSort = params.sort;
+            issueListLabel = params.label ?? "";
             if (issueLabel === "") {
                 issueChips = labelsOf(result.issues ?? []);
                 issueChipTotal = (result.issues ?? []).length;
             }
         });
+    }
+
+    // Why another order or label could not be read, in a line.
+    function issueFailure(err, reason) {
+        if (err.code === -32602)
+            return "GitHub can't list issues by that label.";
+        return ({
+                rate_limited: "GitHub's rate limit is used up; showing the list from before.",
+                unreachable: "Can't reach GitHub; showing the list from before.",
+                no_token: "strata has no GitHub token; sign in with gh auth login.",
+                refused: "GitHub refused strata's token; sign in again with gh auth login."
+            })[reason] ?? err.message;
     }
 
     function openIssueSortMenu(chip) {

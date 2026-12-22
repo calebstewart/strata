@@ -626,6 +626,13 @@ Rectangle {
             verify(t.indexOf("enhancement") < 0, t);
             verify(t.indexOf("area: overlay") >= 0, t);
             compare(all(issues, "labelChip", []).map(c => c.text), ["agents", "overlay"]);
+            // A label strata-core cannot filter by gets no chip.
+            issues.chipLabels = issues.chipLabels.concat([
+                { name: "area: say \"hi\"", color: "", count: 1 },
+                { name: "area: back\\slash", color: "", count: 1 },
+                { name: "area: " + "x".repeat(50), color: "", count: 1 }
+            ]);
+            compare(all(issues, "labelChip", []).map(c => c.text), ["agents", "overlay"]);
             // Fewer listed than open: the rest are on GitHub.
             verify(t.indexOf("and 4 more on GitHub ↗") >= 0, t);
             // Plain text, and a label colour that is not one is not used.
