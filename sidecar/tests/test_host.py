@@ -645,6 +645,17 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RpcError):
             await session.intake_tool("propose_session", proposal)
         await self.core.next()
+        # A GitHub read does not wait behind the reports: it orders nothing
+        # and takes seconds.
+        github = {"repo": "o/r", "text": "<strata-github repo=\"o/r\" number=12>...</strata-github>"}
+        self.core.results["agent.host.intake"] = github
+        async with self.host._report_lock:
+            answer = await asyncio.wait_for(session.intake_tool("github_get", {"number": 12}), 5)
+        self.assertEqual(answer, github)
+        self.assertEqual(
+            await self.core.next(),
+            ("agent.host.intake", {"number": 12, "session": "s1", "action": "github_get"}),
+        )
         # Any other session has its design tool, and no snapshot or intake
         # tools.
         await self.spawn(session="s2")

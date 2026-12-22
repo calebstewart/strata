@@ -57,6 +57,7 @@ pub mod brief;
 pub mod claude_code;
 pub mod commands;
 pub mod design;
+pub mod github;
 pub mod host;
 pub mod idea;
 pub mod intake;
@@ -294,6 +295,9 @@ pub struct AgentService {
     host: Mutex<host::HostSlot>,
     /// The git to run (`git` on `PATH` unless [`AgentService::use_git`]).
     git: OnceLock<String>,
+    /// How the intake orchestrator's GitHub tools read GitHub (`gh` on
+    /// `PATH` for the token unless [`AgentService::use_github`]).
+    github: OnceLock<github::Github>,
     /// The Claude Code a hand-off runs in the terminal (`claude` on `PATH`
     /// unless [`AgentService::use_claude`]).
     claude: OnceLock<String>,
@@ -449,6 +453,7 @@ impl AgentService {
             // attach and say which of them still run.
             host: Mutex::new(host::HostSlot::detached(now_ms())),
             git: OnceLock::new(),
+            github: OnceLock::new(),
             claude: OnceLock::new(),
             terminals: OnceLock::new(),
             worktree_lock: tokio::sync::Mutex::new(()),
@@ -473,6 +478,16 @@ impl AgentService {
 
     fn git(&self) -> String {
         self.git.get().cloned().unwrap_or_else(|| "git".into())
+    }
+
+    /// Reads GitHub as `github` says (the `gh` for the token, the API)
+    /// instead of the defaults. Only the first call counts.
+    pub fn use_github(&self, github: github::Github) {
+        let _ = self.github.set(github);
+    }
+
+    fn github(&self) -> github::Github {
+        self.github.get().cloned().unwrap_or_default()
     }
 
     /// Agent state changes, for the attention router. Lagging receivers

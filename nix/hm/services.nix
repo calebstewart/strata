@@ -81,6 +81,12 @@ let
         # Hosted agents' worktrees (crates/strata-core/src/agents/worktree.rs).
         git = lib.getExe config.programs.git.package;
       }
+      # The intake orchestrator's GitHub tools read with `gh auth token`'s
+      # token when strata-core has no GITHUB_TOKEN; without this, `gh` on
+      # PATH (crates/strata-core/src/agents/github.rs).
+      // lib.optionalAttrs (config.programs.gh.enable or false) {
+        gh = lib.getExe config.programs.gh.package;
+      }
       # A hand-off (agent.handOff) resumes the session in a terminal with the
       # Claude Code the agent host runs; without one, `claude` on PATH.
       // lib.optionalAttrs (cfg.agents.host.claude != null) { inherit (cfg.agents.host) claude; }
