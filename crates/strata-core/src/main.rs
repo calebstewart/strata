@@ -132,10 +132,19 @@ async fn run(config: Config) -> Result<(), String> {
     );
 
     let hypr = hypr::Hypr::new(hypr::Locator::Env, config.hyprland.dispatch_syntax);
-    let (signals_tx, signals_rx) = mpsc::channel(256);
-    tokio::spawn(hypr::events::run(hypr.locator().clone(), signals_tx));
+    let (hypr_tx, hypr_rx) = mpsc::channel(256);
+    tokio::spawn(hypr::events::run(hypr.locator().clone(), hypr_tx));
 
     let notifications = notifications::Notifications::new(store.clone(), hub.clone())?;
+    // Hyprland's events pass the screencast watch on their way to the
+    // project service: no toasts while the screen is shared.
+    let (signals_tx, signals_rx) = mpsc::channel(256);
+    tokio::spawn(attention::screencast::run(
+        hypr_rx,
+        signals_tx,
+        notifications.clone(),
+        hypr.locator().clone(),
+    ));
     let palette = palette::Palette::new(
         store.clone(),
         config.terminal.clone(),

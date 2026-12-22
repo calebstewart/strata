@@ -136,6 +136,9 @@ enum NotificationsCommand {
         #[arg(long)]
         off: bool,
     },
+    /// Count every screen share as ended, so toasts show again. For when a
+    /// share ended without Hyprland saying so (the capturing app died).
+    EndSharing,
 }
 
 #[derive(Subcommand)]
@@ -596,6 +599,10 @@ fn run(cli: Cli) -> Result<(), String> {
                 };
                 format!("focus mode {state} for project {}", reply["project"])
             });
+        }
+        Command::Notifications(NotificationsCommand::EndSharing) => {
+            let reply = call(&mut client, "notifications.endSharing", json!({}))?;
+            print_or(json_out, &reply, || "toasts show again".to_owned());
         }
         Command::Agent(AgentCommand::Forget { id }) => {
             call(&mut client, "agent.forget", json!({ "id": id }))?;
@@ -1399,6 +1406,7 @@ mod tests {
         assert!(
             Cli::try_parse_from(["strata", "notifications", "focus", "--on", "--off"]).is_err()
         );
+        assert!(Cli::try_parse_from(["strata", "notifications", "end-sharing"]).is_ok());
         assert!(Cli::try_parse_from(["strata", "agent", "answer", "3", "always"]).is_ok());
         assert!(
             Cli::try_parse_from(["strata", "agent", "answer", "3", "deny", "--reason", "no"])
