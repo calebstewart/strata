@@ -633,8 +633,16 @@ impl ProjectService {
         changed
     }
 
-    /// Opens (or focuses) the project containing `path`.
+    /// Opens (or focuses) the project containing `path`. (`project.open`
+    /// goes through `open_path_with`.)
+    #[cfg(test)]
     pub async fn open_path(&self, path: &Path) -> Result<OpenResult, RpcError> {
+        self.open_path_with(path, true).await
+    }
+
+    /// The same; without `fresh`, a project with no terminals is not given
+    /// one (see `open`).
+    pub async fn open_path_with(&self, path: &Path, fresh: bool) -> Result<OpenResult, RpcError> {
         let root = project_root(path)?;
         // Fail before creating the project if Hyprland is not there.
         self.hypr.active_workspace().await?;
@@ -644,12 +652,18 @@ impl ProjectService {
             .unwrap_or_else(|| "root".into());
         let project =
             store::upsert(&self.store.conn(), &root.to_string_lossy(), &name).map_err(db_err)?;
-        self.open(project, None).await
+        self.open(project, None, fresh).await
     }
 
     pub async fn open_key(&self, key: &str) -> Result<OpenResult, RpcError> {
+        self.open_key_with(key, true).await
+    }
+
+    /// The same; without `fresh`, a project with no terminals is not given
+    /// one (see `open`).
+    pub async fn open_key_with(&self, key: &str, fresh: bool) -> Result<OpenResult, RpcError> {
         let project = self.resolve(Some(key)).await?;
-        self.open(project, None).await
+        self.open(project, None, fresh).await
     }
 
     /// Opens a terminal in `cwd` running `command` (kept open in a shell
@@ -671,7 +685,7 @@ impl ProjectService {
             None => None,
         };
         match row {
-            Some(project) => self.open(project, Some(launch)).await.map(|_| ()),
+            Some(project) => self.open(project, Some(launch), true).await.map(|_| ()),
             None => self
                 .spawner
                 .spawn(&launch.argv, &launch.cwd)
@@ -682,11 +696,13 @@ impl ProjectService {
 
     /// Opens (shows and focuses) `project`, restoring its terminals, and
     /// starts `extra` on its workspace too. A project with no terminals gets
-    /// a fresh one at its root unless `extra` is its first.
+    /// a fresh one at its root unless `extra` is its first, or `fresh` is
+    /// false: the agent window opens its project so, to be its only window.
     async fn open(
         &self,
         project: ProjectRow,
         extra: Option<Launch>,
+        fresh: bool,
     ) -> Result<OpenResult, RpcError> {
         // The path checks behind each restored command are blocking file
         // I/O, so they are done before the lock is taken, on the blocking
@@ -746,7 +762,7 @@ impl ProjectService {
         // second one.)
         let launching =
             extra.is_some() || inner.launches.iter().any(|l| l.project_id == project.id);
-        if rows.is_empty() && !on_workspace && parked.is_empty() && !launching {
+        if fresh && rows.is_empty() && !on_workspace && parked.is_empty() && !launching {
             // A new project starts with one terminal at its root.
             self.launch(&mut inner, &project, None, &prepared.fresh)?;
             launched += 1;
@@ -968,7 +984,7 @@ impl ProjectService {
                 .find(|p| client.workspace.key() == p.park_workspace())
         };
         if let Some(project) = parked_project {
-            self.open(project, None).await?;
+            self.open(project, None, true).await?;
         }
         self.hypr
             .dispatch(&Dispatch::FocusWindow { address })

@@ -291,6 +291,45 @@ async fn closed_terminals_are_forgotten_unless_hyprland_goes_away() {
 }
 
 #[tokio::test]
+async fn the_agent_window_opens_an_empty_project_without_a_terminal() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let ws = service
+        .open_path(&f.repo_path())
+        .await
+        .unwrap()
+        .project
+        .workspace;
+    f.appear("0xa1", 1010, &ws, &f.repo_path(), 0);
+    service.refresh_logged().await;
+    f.spawner.take();
+
+    // The user closes the project's last terminal and it is forgotten: the
+    // workspace is empty and nothing is saved.
+    f.hypr.remove_client("0xa1");
+    service.refresh_logged().await;
+    for at in service.inner.lock().await.removals.values_mut() {
+        *at = Instant::now().checked_sub(REMOVAL_GRACE * 2).unwrap();
+    }
+    service.housekeeping().await;
+    assert!(store::terminals(&service.store.conn()).unwrap().is_empty());
+
+    // The agent window opens the project (`"terminal": false`): no terminal
+    // beside it.
+    let opened = service.open_key_with(&ws, false).await.unwrap();
+    assert_eq!(opened.launched, 0);
+    assert!(f.spawner.take().is_empty());
+    assert_eq!(f.hypr.active_workspace(), ws);
+
+    // Opening it any other way still starts one at its root.
+    let opened = service.open_key(&ws).await.unwrap();
+    assert_eq!(opened.launched, 1);
+    let launches = f.spawner.take();
+    assert_eq!(launches.len(), 1);
+    assert_eq!(launches[0].1, f.repo_path());
+}
+
+#[tokio::test]
 async fn events_drive_refreshes_and_state() {
     let f = Fixture::new().await;
     let service = f.service();
