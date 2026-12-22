@@ -507,6 +507,10 @@ Column {
                 inert: true
             };
         });
+        // The projects start on a line of their own (ListPanel is two to a
+        // line), so a limit never reads as a project's header.
+        if (rows.length % 2 === 1 && (spend?.projects ?? []).length > 0)
+            rows.push({ key: "gap", spacer: true });
         for (const share of (spend?.projects ?? []))
             rows.push({
                 key: "project:" + share.project,
