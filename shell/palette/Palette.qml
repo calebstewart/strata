@@ -1,4 +1,5 @@
-// The palette: one search over projects, windows, desktop apps and actions.
+// The palette: one search over projects, windows, desktop apps, agent
+// sessions and actions.
 //
 // A layer-shell panel that exists all the time but is only mapped while
 // open. Open it with
@@ -19,6 +20,13 @@
 // apps go through strata-core (palette.rank / palette.record / app.launch)
 // so this file holds no scoring rules and starts no apps itself.
 //
+// Every agent has a "Go to" entry (entries.js), and each of the overlay's
+// toggles (focus mode, Wi-Fi, Bluetooth, muting the output and the mic) an
+// entry saying what it will do. The toggles read and switch the same things
+// the overlay's tiles do, through a SystemInfo of the palette's own, tracked
+// only while the palette is open; all but focus mode work without
+// strata-core.
+//
 // A screenshot toast's Send to… opens it as a picker (the `screenshot.pick`
 // event): hosted agents grouped by project, filtered here as you type, with
 // the session the focused project's agent window shows preselected. Enter
@@ -31,7 +39,9 @@ import Quickshell.Wayland
 import QtQuick
 import ".."
 import "../agents"
+import "../overlay"
 import "send.js" as Send
+import "entries.js" as Entries
 
 PanelWindow {
     id: root
@@ -80,6 +90,86 @@ PanelWindow {
     property bool focusSeen: false
 
     readonly property int maxRows: 9
+
+    // Wi-Fi, Bluetooth and the audio devices, for the toggles. PipeWire
+    // reports a device's mute only once tracked, so the mute entries come a
+    // moment after the palette opens.
+    SystemInfo {
+        id: system
+
+        active: root.open
+        // The overlay's copy scans for its Wi-Fi list; this one must not
+        // bind the same device property.
+        scanner: false
+    }
+
+    // A mute toggle sent and not yet reported back: { entry, what, muted }.
+    // The palette stays open until PipeWire reports the new value, since
+    // closing stops tracking the device the write went to.
+    property var muteWait: null
+
+    function settleMute() {
+        if (!muteWait)
+            return;
+        const now = muteWait.what === "mic" ? system.micMuted : system.muted;
+        if (now !== muteWait.muted)
+            return;
+        const entry = muteWait.entry;
+        muteWait = null;
+        muteTimeout.stop();
+        done(entry);
+    }
+
+    Connections {
+        target: system
+
+        function onMutedChanged() {
+            root.settleMute();
+        }
+
+        function onMicMutedChanged() {
+            root.settleMute();
+        }
+    }
+
+    Timer {
+        id: muteTimeout
+
+        interval: 2000
+        onTriggered: {
+            const what = root.muteWait?.what === "mic" ? "mic" : "output";
+            root.muteWait = null;
+            root.fail("PipeWire did not change the " + what + "'s mute.");
+        }
+    }
+
+    // What the toggles know, as entries.js takes it.
+    readonly property var toggleState: {
+        const notes = StrataState.connected ? (StrataState.parts.notifications ?? null) : null;
+        const project = StrataState.hyprland?.activeProject ?? null;
+        const bt = system.bluetooth;
+        return {
+            focus: notes && typeof project === "number" ? {
+                project: project,
+                name: projectName(project) || String(project),
+                on: (notes.focus ?? []).indexOf(String(project)) >= 0
+            } : null,
+            wifi: { present: system.hasNetworkManager && system.hasWifi, enabled: system.wifiEnabled, pending: system.wifiPending },
+            bluetooth: { present: bt.present, enabled: bt.enabled, pending: bt.pending ?? "", blocked: bt.power === "blocked" },
+            output: { present: system.hasVolume, muted: system.muted },
+            mic: { present: system.hasMic, muted: system.micMuted }
+        };
+    }
+
+    // A toggle that changes (or arrives) while the list is up is ranked in,
+    // keeping the selection. By label: `toggleState` is new on every change
+    // of the state parts, which is far more often than a toggle's.
+    readonly property string toggleLabels: Entries.toggles(toggleState).map(e => e.label).join("\n")
+
+    onToggleLabelsChanged: {
+        if (open && !sending && !spawning && !designing)
+            refresh(false);
+    }
 
     // 0 closed .. 1 open: the dim and the box fade (and the box grows a
     // little) as it moves, and the surface is hidden only once it reaches 0.
@@ -185,6 +275,8 @@ PanelWindow {
             });
         }
         open = false;
+        muteWait = null;
+        muteTimeout.stop();
         rankSeq++;
         rankPending = false;
         activateWhenRanked = false;
@@ -236,6 +328,12 @@ PanelWindow {
                 hint: projectName(w.project) || w.class,
                 window: w
             });
+        }
+        // Every agent's session, those waiting first, coloured by state as
+        // the overlay's Agents box colours them.
+        for (const e of Entries.sessions(StrataState.parts.agents)) {
+            e.swatch = stateColour(e.agent);
+            out.push(e);
         }
         // A new agent in each project, the active one first. Home has no
         // agents (no repository to make worktrees of), so none of these.
@@ -337,6 +435,9 @@ PanelWindow {
                 awake: { on: true, minutes: 60 }
             });
         }
+        // The overlay's toggles, labelled by what they will do.
+        for (const e of Entries.toggles(toggleState))
+            out.push(e);
         for (const a of Actions.power) {
             out.push({
                 kind: "action",
@@ -478,6 +579,19 @@ PanelWindow {
             });
         } else if (entry.design) {
             beginDesign(entry.design);
+        } else if (entry.goTo) {
+            // As the overlay's Agents box: a hosted agent's tab in its
+            // project's agent window (opening the project on the way),
+            // otherwise its project.
+            const to = entry.goTo;
+            if (to.agent) {
+                AgentWindows.open(to.project, to.agent);
+                done(entry);
+            } else {
+                StrataState.call("project.open", { project: String(to.project) }, err => err ? fail(err.message) : done(entry));
+            }
+        } else if (entry.toggle) {
+            runToggle(entry);
         } else if (entry.awake) {
             StrataState.call("awake.set", entry.awake, err => err ? fail(err.message) : done(entry));
         } else if (entry.reopen) {
@@ -505,6 +619,34 @@ PanelWindow {
         } else if (entry.path) {
             StrataState.call("project.open", { path: entry.path }, err => err ? fail(err.message) : close());
         }
+    }
+
+    function runToggle(entry) {
+        const t = entry.toggle;
+        switch (t.what) {
+        case "focus":
+            StrataState.call("notifications.focus", { project: String(t.project), enabled: t.on }, err => err ? fail(err.message) : done(entry));
+            return;
+        case "wifi":
+            system.setWifiEnabled(t.on);
+            break;
+        case "bluetooth":
+            system.bluetooth.setEnabled(t.on);
+            break;
+        case "output":
+        case "mic":
+            if (muteWait)
+                return;
+            muteWait = { entry: entry, what: t.what, muted: t.muted };
+            muteTimeout.restart();
+            if (t.what === "mic")
+                system.setMicMuted(t.muted);
+            else
+                system.setMuted(t.muted);
+            settleMute();
+            return;
+        }
+        done(entry);
     }
 
     // --- new agent -------------------------------------------------------

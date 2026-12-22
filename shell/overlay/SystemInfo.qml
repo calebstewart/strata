@@ -143,12 +143,17 @@ Scope {
     // Look for networks while the Wi-Fi list is open (SystemTiles), so it
     // is current. NetworkManager rate-limits the scans.
     property bool wifiScanning: false
+    // Whether this instance drives the scanner at all. The palette's copy
+    // (it only toggles the radio) sets it false: two Bindings on the same
+    // device property would overwrite each other, and the overlay's list
+    // could stop scanning.
+    property bool scanner: true
 
     Binding {
         target: root.wifiDevice
         property: "scannerEnabled"
         value: root.wifiScanning
-        when: root.wifiDevice !== null && root.wifiEnabled
+        when: root.scanner && root.wifiDevice !== null && root.wifiEnabled
     }
 
     // Every network the Wi-Fi device sees, for the tile's list, as plain
