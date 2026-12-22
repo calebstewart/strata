@@ -350,7 +350,7 @@ FloatingWindow {
     // The session the design path is asked for.
     property string designFor: ""
     // A menu, confirm or rename has the keyboard: the session keys wait.
-    readonly property bool modal: menu.open || deleteConfirm.open || renaming !== "" || modelMenu.open || modeMenu.open || bypassConfirm.open || designMenu.open || issueMenu.open
+    readonly property bool modal: menu.open || hostPop.open || deleteConfirm.open || renaming !== "" || modelMenu.open || modeMenu.open || bypassConfirm.open || designMenu.open || issueMenu.open
 
     onSelectedIdChanged: {
         if (draftFor !== "") {
@@ -1554,7 +1554,9 @@ FloatingWindow {
             }
         }
 
-        // Tabs: the project, each session with its state dot, + new.
+        // Tabs: the project, each session with its state dot; then, pinned
+        // at the right, + new and the agent host's chip (HostChip) while
+        // the host is out of date.
         Rectangle {
             id: tabBar
 
@@ -1562,14 +1564,75 @@ FloatingWindow {
             height: Theme.controlHeight + Theme.spaceS
             color: Theme.surface
 
+            // The tabs scroll; "+ new" and the host chip (pinned) do not.
+            // While they overflow, both cut edges can fade (`fade` wide):
+            // the left once scrolled, the right always, with as much room
+            // after the last tab so it can scroll clear of it.
             Flickable {
-                anchors.fill: parent
+                id: tabFlick
+
+                readonly property real fade: Theme.spaceXxl
+                readonly property bool overflowing: tabs.implicitWidth > width
+
+                // Scrolls the selected tab fully into view.
+                function reveal() {
+                    let item = win.intakeShown ? projectTab : null;
+                    for (let i = 0; !item && i < tabs.children.length; i++) {
+                        const c = tabs.children[i];
+                        if (c.key !== undefined && c.key === win.selectedId)
+                            item = c;
+                    }
+                    if (!overflowing) {
+                        scrollTo.stop();
+                        contentX = 0;
+                        return;
+                    }
+                    if (!item)
+                        return;
+                    const left = Math.max(0, item.x - fade);
+                    const right = item.x + item.width + fade - width;
+                    const to = contentX > left ? left : contentX < right ? right : contentX;
+                    scrollTo.to = Math.max(0, Math.min(to, contentWidth - width));
+                    scrollTo.restart();
+                }
+
+                anchors.left: parent.left
                 anchors.leftMargin: Theme.spaceM
-                anchors.rightMargin: Theme.spaceM
-                contentWidth: tabs.implicitWidth
+                anchors.right: pinned.left
+                anchors.rightMargin: Theme.spaceXs
+                height: parent.height
+                contentWidth: tabs.implicitWidth + (overflowing ? fade : 0)
                 flickableDirection: Flickable.HorizontalFlick
                 boundsBehavior: Flickable.StopAtBounds
                 clip: true
+
+                onWidthChanged: Qt.callLater(reveal)
+                Component.onCompleted: Qt.callLater(reveal)
+
+                Connections {
+                    target: win
+
+                    function onSelectedIdChanged() {
+                        Qt.callLater(tabFlick.reveal);
+                    }
+                }
+
+                Connections {
+                    target: tabs
+
+                    function onImplicitWidthChanged() {
+                        Qt.callLater(tabFlick.reveal);
+                    }
+                }
+
+                NumberAnimation {
+                    id: scrollTo
+
+                    target: tabFlick
+                    property: "contentX"
+                    duration: Theme.motionFast
+                    easing.type: Easing.OutCubic
+                }
 
                 Row {
                     id: tabs
@@ -1634,35 +1697,95 @@ FloatingWindow {
                             }
                         }
                     }
+                }
+            }
 
-                    Rectangle {
-                        id: newTab
+            Rectangle {
+                visible: tabFlick.overflowing && tabFlick.contentX > 0
+                anchors.left: tabFlick.left
+                width: tabFlick.fade
+                height: parent.height
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
 
-                        readonly property bool on: win.selectedId === "new"
-
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: newLabel.implicitWidth + 2 * Theme.spaceM
-                        height: newLabel.implicitHeight + 2 * Theme.spaceXs
-                        radius: Theme.radiusRow
-                        color: on ? Theme.surfaceHigh : "transparent"
-                        border.width: Theme.hairline
-                        border.color: Theme.muted
-
-                        Text {
-                            id: newLabel
-
-                            anchors.centerIn: parent
-                            textFormat: Text.PlainText
-                            text: "+ new"
-                            color: newTab.on ? Theme.foreground : Theme.text3
-                            font: Theme.label
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: win.selectTab("new")
-                        }
+                    GradientStop {
+                        position: 0
+                        color: Theme.surface
                     }
+                    GradientStop {
+                        position: 1
+                        color: Qt.alpha(Theme.surface, 0)
+                    }
+                }
+            }
+
+            Rectangle {
+                visible: tabFlick.overflowing
+                anchors.right: tabFlick.right
+                width: tabFlick.fade
+                height: parent.height
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+
+                    GradientStop {
+                        position: 0
+                        color: Qt.alpha(Theme.surface, 0)
+                    }
+                    GradientStop {
+                        position: 1
+                        color: Theme.surface
+                    }
+                }
+            }
+
+            Row {
+                id: pinned
+
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.spaceM
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Theme.spaceS
+
+                Rectangle {
+                    id: newTab
+
+                    readonly property bool on: win.selectedId === "new"
+
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: newLabel.implicitWidth + 2 * Theme.spaceM
+                    height: newLabel.implicitHeight + 2 * Theme.spaceXs
+                    radius: Theme.radiusRow
+                    color: on ? Theme.surfaceHigh : "transparent"
+                    border.width: Theme.hairline
+                    border.color: Theme.muted
+
+                    Text {
+                        id: newLabel
+
+                        anchors.centerIn: parent
+                        textFormat: Text.PlainText
+                        text: "+ new"
+                        color: newTab.on ? Theme.foreground : Theme.text3
+                        font: Theme.label
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: win.selectTab("new")
+                    }
+                }
+
+                // The agent host runs another build than strata-core
+                // (agents/upgrade.rs). Folds when the tabs do not fit
+                // beside its full label.
+                HostChip {
+                    id: hostChip
+
+                    anchors.verticalCenter: parent.verticalCenter
+                    compact: tabs.implicitWidth + Theme.spaceXs + newTab.width + pinned.spacing + fullWidth > tabBar.width - 2 * Theme.spaceM
+                    active: hostPop.open
+                    onClicked: hostPop.toggle(hostChip)
+                    onHoveredChanged: hostPop.peek(hostChip, hovered && iconOnly)
                 }
             }
 
@@ -1674,31 +1797,11 @@ FloatingWindow {
             }
         }
 
-        // The agent host runs an older build than strata-core and restarts
-        // when its agents are idle (agents/upgrade.rs).
-        Text {
-            id: hostNotice
-
-            visible: text !== ""
-            anchors.top: tabBar.bottom
-            width: parent.width
-            height: visible ? implicitHeight : 0
-            leftPadding: Theme.spaceL + Theme.spaceXs
-            rightPadding: Theme.spaceL + Theme.spaceXs
-            topPadding: Theme.spaceXs
-            bottomPadding: Theme.spaceXs
-            wrapMode: Text.Wrap
-            textFormat: Text.PlainText
-            text: StrataState.parts.agentHost?.notice ?? ""
-            color: Theme.warn
-            font: Theme.label
-        }
-
         // The session: its name and worktree, and Conversation | Changes.
         Item {
             id: header
 
-            anchors.top: hostNotice.bottom
+            anchors.top: tabBar.bottom
             width: parent.width
             height: Theme.controlHeight + Theme.spaceS
 
@@ -2269,6 +2372,12 @@ FloatingWindow {
             onClearNotes: StrataState.call("design.note.clear", {
                     agent: win.agent.id
                 }, err => win.report(err))
+        }
+
+        HostPopover {
+            id: hostPop
+
+            onClosed: (win.reviewing ? review : reply).forceActiveFocus()
         }
 
         SessionMenu {

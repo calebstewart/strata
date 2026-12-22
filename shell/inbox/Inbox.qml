@@ -148,6 +148,7 @@ PanelWindow {
     }
 
     function close() {
+        hostPop.close();
         open = false;
     }
 
@@ -536,7 +537,9 @@ PanelWindow {
         const key = event.key;
         if (key !== Qt.Key_X)
             confirmDiscard = "";
-        if (key === Qt.Key_Escape) {
+        if (key === Qt.Key_Escape && hostPop.open) {
+            hostPop.close();
+        } else if (key === Qt.Key_Escape) {
             close();
         } else if (key === Qt.Key_Down || (!mods && key === Qt.Key_J) || (ctrl && key === Qt.Key_N)) {
             move(1);
@@ -672,27 +675,24 @@ PanelWindow {
                     color: Theme.text3
                     font: Theme.hint
                 }
+
+                // The agent host runs another build than strata-core
+                // (agents/upgrade.rs). A click shows what to do about it.
+                HostChip {
+                    id: hostChip
+
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.spaceL
+                    anchors.verticalCenter: parent.verticalCenter
+                    active: hostPop.open
+                    onClicked: hostPop.toggle(hostChip)
+                }
             }
 
             Rectangle {
                 width: parent.width
                 height: Theme.hairline
                 color: Theme.surfaceHigh
-            }
-
-            // The agent host runs an older build than strata-core and
-            // restarts when its agents are idle (agents/upgrade.rs).
-            Text {
-                visible: text !== ""
-                width: parent.width
-                leftPadding: Theme.spaceL
-                rightPadding: Theme.spaceL
-                topPadding: Theme.spaceS
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-                text: StrataState.parts.agentHost?.notice ?? ""
-                color: Theme.warn
-                font: Theme.label
             }
 
             ListView {
@@ -755,6 +755,12 @@ PanelWindow {
                 color: Theme.text3
                 font: Theme.hint
             }
+        }
+
+        HostPopover {
+            id: hostPop
+
+            keyboard: false
         }
     }
 }

@@ -673,7 +673,7 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 **`agentHost`**: the agent host, and whether it runs the build strata-core expects ([agents.md](agents.md#restarts)). Always present while the daemon runs.
 
 ```json
-{"attached": true, "build": null, "expected": "/nix/store/…-strata-sidecar-0.1.0", "stale": true, "notice": "Agent host is out of date: restarts when agents are idle"}
+{"attached": true, "build": null, "expected": "/nix/store/…-strata-sidecar-0.1.0", "stale": true, "gaveUp": false, "notice": "Agent host is out of date: restarts when agents are idle"}
 ```
 
 | Field | Meaning |
@@ -682,6 +682,7 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 | `build` | The build the host (attached, or the last one) reported: its store path, or `null`. |
 | `expected` | The build strata-core was configured with (`agentHost.build`), or `null`: then no host is stale. |
 | `stale` | The host reported another build than `expected`, or none. |
+| `gaveUp` | It is `stale`, and restarting it did not help (or the restart command failed): strata does not try again until strata-core restarts, so the agent window and the inbox show it as needing the user. |
 | `notice` | What the agent window and the inbox show, or `null`: "Agent host is out of date: restarts when agents are idle" while it waits to restart, and another line once restarting it did not help. Plain text. |
 
 **`agentRequests`**: `[Request]`, what hosted agents wait on: permission requests and questions not yet answered, oldest first ([agents.md](agents.md#permission-requests)). Always present while the daemon runs. A request leaves the part as soon as it is answered, from anywhere.

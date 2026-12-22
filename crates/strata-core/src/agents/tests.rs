@@ -3941,7 +3941,7 @@ async fn without_an_expected_build_no_host_is_stale() {
     let service = f.service();
     assert_eq!(
         host_part(&f),
-        json!({"attached": false, "build": null, "expected": null, "stale": false, "notice": null})
+        json!({"attached": false, "build": null, "expected": null, "stale": false, "gaveUp": false, "notice": null})
     );
     attach_build(&service, None);
     assert_eq!(host_part(&f)["attached"], true);
@@ -3957,7 +3957,7 @@ async fn a_host_on_the_expected_build_is_left_alone() {
     attach_build(&service, Some(BUILD));
     assert_eq!(
         host_part(&f),
-        json!({"attached": true, "build": BUILD, "expected": BUILD, "stale": false, "notice": null})
+        json!({"attached": true, "build": BUILD, "expected": BUILD, "stale": false, "gaveUp": false, "notice": null})
     );
     assert!(!service.restart_host_if_idle().await);
     assert_eq!(restarter.count(), 0);
@@ -3971,6 +3971,7 @@ async fn a_stale_host_restarts_once_its_agents_are_idle() {
     let (host, generation) = attach_build(&service, Some(OLD));
     assert_eq!(host_part(&f)["stale"], true);
     assert_eq!(host_part(&f)["notice"], upgrade::NOTICE_STALE);
+    assert_eq!(host_part(&f)["gaveUp"], false);
 
     // Mid-turn: it waits.
     let (_dir, repo) = scratch_repo();
@@ -4023,6 +4024,7 @@ async fn a_host_still_stale_after_a_restart_is_not_restarted_again() {
     let (_, generation) = attach_build(&service, Some("/nix/store/old-strata-sidecar-0.1.0"));
     assert_eq!(host_part(&f)["stale"], true);
     assert_eq!(host_part(&f)["notice"], upgrade::NOTICE_GAVE_UP);
+    assert_eq!(host_part(&f)["gaveUp"], true);
     assert!(!service.restart_host_if_idle().await);
     // Nor after it goes and comes back again.
     service.host_detach(generation, now_ms());
@@ -4039,6 +4041,7 @@ async fn a_restart_that_fails_is_not_tried_again() {
     attach_build(&service, None);
     assert!(service.restart_host_if_idle().await);
     assert_eq!(host_part(&f)["notice"], upgrade::NOTICE_GAVE_UP);
+    assert_eq!(host_part(&f)["gaveUp"], true);
     assert!(!service.restart_host_if_idle().await);
     assert_eq!(restarter.count(), 1);
     // The gate is open again: the old host still runs the agents.

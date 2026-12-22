@@ -184,6 +184,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The agent host's chip: quiet while stale, red once a restart
+          # failed, folding, and its popover, offscreen.
+          host-chip = import ./nix/tests/host-chip.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # Code blocks coloured by syntax, and copied exactly, offscreen.
           syntax = import ./nix/tests/syntax.nix {
             inherit pkgs;

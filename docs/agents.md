@@ -287,7 +287,8 @@ On a subscription, the figure measures usage; it isn't a bill.
 
 - **strata-core restarts.** Hosted agents keep running.
 - **The agent host restarts.** Turns in flight fail, and the next prompt resumes them.
-- **After an update.** The window and inbox may say "Agent host is out of date: restarts when agents are idle". strata restarts the host once no agent is busy, and never cuts a turn short.
+- **After an update.** A small "host restarts when idle" chip may show at the right of the agent window's tab bar and in the inbox's header (just a turning dot when the tabs are full; hover it for the notice). strata restarts the host once no agent is busy, and never cuts a turn short.
+- **If that restart does not help.** The chip turns red, "host update failed", and strata does not try again until strata-core restarts. Click it for the command whose log says why (`journalctl --user -u strata-sidecar`), with Copy.
 
 ## CLI
 
