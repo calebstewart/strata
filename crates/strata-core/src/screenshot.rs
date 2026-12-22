@@ -14,6 +14,12 @@
 //!   image staged at all) comes back in a toast that still offers Save and
 //!   Copy. The temporary file stays: until a prompt
 //!   carries it, the staged copy can still go (its chip removed, pruned).
+//! - **Send to…** (always): picks the agent. The toast closes and the shot
+//!   waits here, under the same notification id, while the shell's picker
+//!   (a palette mode) is up: the `screenshot.pick` event tells it which
+//!   shot and which project was focused. It answers with `screenshot.send`
+//!   (a hosted agent, or a project's window) or `screenshot.cancel`, which
+//!   offers the toast again. A second pick cancels the first.
 //! - **Save**: copies it into `screenshots.dir` (made if missing) under a
 //!   name no file there has yet (never overwriting one), removes the
 //!   temporary file, and says where in a second toast with **Open** and
@@ -26,8 +32,8 @@
 //! it through like the project's own (`notifications::route`): it answers
 //! a key the user just pressed. The path
 //! of each shot is kept here, by notification id: an action names only its
-//! key, never a path, so nothing a client sends can point these actions at
-//! another file.
+//! key, and the picker only the id, never a path, so nothing a client sends
+//! can point these actions at another file.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -47,6 +53,7 @@ use tokio::sync::mpsc;
 
 use crate::notifications::{image, Action, Incoming, Notifications, Outcome, Sink, Source};
 use crate::rpc::Registry;
+use crate::state::StateHub;
 
 /// The `app` of every screenshot notification.
 const APP: &str = "Screenshots";
@@ -54,6 +61,8 @@ const APP: &str = "Screenshots";
 const COPY_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the file manager may take to answer `ShowItems`.
 const SHOW_TIMEOUT: Duration = Duration::from_secs(5);
+/// The body of a shot's first toast.
+const TAKEN_BODY: &str = "Not saved: it is kept until you log out.";
 /// The most names tried for one file (`Screenshot … (2).png`, …).
 const NAME_TRIES: u32 = 100;
 
@@ -103,12 +112,21 @@ pub trait Tools: Send + Sync {
     fn show_in_folder<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, Result<(), String>>;
 }
 
+/// Which agent window a shot goes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SendTo {
+    /// A project's window, on whatever tab it shows.
+    Project(i64),
+    /// A hosted agent's session, in its project's window.
+    Agent(String),
+}
+
 /// Where Send to agent goes: the agent service in the daemon.
 pub trait Agents: Send + Sync {
-    /// Stages the image at `path` and opens `project`'s agent window with
-    /// it attached. Blocking (it reads the file). The error says why, for
-    /// the user (an image too big to stage at all, say).
-    fn send(&self, project: i64, path: &Path) -> Result<(), String>;
+    /// Stages the image at `path` and opens the agent window `to` names
+    /// with it attached. Blocking (it reads the file). The error says why,
+    /// for the user (an image too big to stage at all, say).
+    fn send(&self, to: &SendTo, path: &Path) -> Result<(), String>;
 }
 
 /// What a notification of ours is about.
@@ -117,6 +135,12 @@ enum Shot {
     /// A capture in the temporary directory, waiting for the user. The
     /// project focused when it was taken.
     Taken {
+        path: PathBuf,
+        project: Option<String>,
+    },
+    /// Its toast's Send to… was chosen: it waits for the picker's choice
+    /// (`screenshot.send`) or its cancel. Its notification is closed.
+    Picking {
         path: PathBuf,
         project: Option<String>,
     },
@@ -130,6 +154,8 @@ pub struct Screenshots {
     /// `screenshots.dir`.
     save_dir: PathBuf,
     router: Arc<Notifications>,
+    /// For the `screenshot.pick` event.
+    hub: Arc<StateHub>,
     tools: Arc<dyn Tools>,
     agents: Arc<dyn Agents>,
     sink: Sink,
@@ -145,6 +171,7 @@ impl Screenshots {
         temp: PathBuf,
         save_dir: PathBuf,
         router: Arc<Notifications>,
+        hub: Arc<StateHub>,
         tools: Arc<dyn Tools>,
         agents: Arc<dyn Agents>,
     ) -> (Arc<Self>, mpsc::UnboundedReceiver<(u32, Outcome)>) {
@@ -153,6 +180,7 @@ impl Screenshots {
             temp,
             save_dir,
             router,
+            hub,
             tools,
             agents,
             sink,
@@ -204,13 +232,7 @@ impl Screenshots {
         match self.tools.capture(target, &path).await {
             Ok(Captured::Taken) if is_capture(&path) => {
                 tracing::info!("screenshot {}", path.display());
-                self.offer(
-                    path,
-                    project,
-                    "Screenshot taken",
-                    "Not saved: it is kept until you log out.",
-                    true,
-                );
+                self.offer(path, project, "Screenshot taken", TAKEN_BODY, true);
             }
             Ok(Captured::Taken) => {
                 let _ = std::fs::remove_file(&path);
@@ -226,8 +248,8 @@ impl Screenshots {
         }
     }
 
-    /// A toast for the capture at `path`, with Save and Copy, and Send to
-    /// agent when `agent` and a project was focused.
+    /// A toast for the capture at `path`, with Send to…, Save and Copy,
+    /// and Send to agent first when `agent` and a project was focused.
     fn offer(
         &self,
         path: PathBuf,
@@ -240,6 +262,7 @@ impl Screenshots {
         if agent && project.is_some() {
             actions.push(action("agent", "Send to agent"));
         }
+        actions.push(action("pick", "Send to…"));
         actions.push(action("save", "Save"));
         actions.push(action("copy", "Copy"));
         let n = Incoming {
@@ -295,18 +318,22 @@ impl Screenshots {
                         continue;
                     };
                     let this = self.clone();
-                    tokio::spawn(async move { this.act(shot, &key).await });
+                    tokio::spawn(async move { this.act(id, shot, &key).await });
                 }
-                // Dismissed, or pushed out: the file stays until logout.
+                // Dismissed, or pushed out: the file stays until logout. A
+                // shot being picked for is closed already, and stays.
                 Outcome::Closed(_) => {
-                    self.shots().remove(&id);
+                    let mut shots = self.shots();
+                    if !matches!(shots.get(&id), Some(Shot::Picking { .. })) {
+                        shots.remove(&id);
+                    }
                 }
                 Outcome::Replied(_) => {}
             }
         }
     }
 
-    async fn act(self: Arc<Self>, shot: Shot, key: &str) {
+    async fn act(self: Arc<Self>, id: u32, shot: Shot, key: &str) {
         match (shot, key) {
             (Shot::Taken { path, project }, "copy") => match self.tools.copy(&path).await {
                 Ok(()) => remove(&path),
@@ -342,21 +369,9 @@ impl Screenshots {
                     self.offer(path, project, "Screenshot not sent", &kept(err), false);
                     return;
                 };
-                let agents = self.agents.clone();
-                let src = path.clone();
-                let sent = tokio::task::spawn_blocking(move || agents.send(target, &src))
-                    .await
-                    .unwrap_or_else(|e| Err(e.to_string()));
-                match sent {
-                    // The temporary file stays (until logout): the staged
-                    // copy is gone once the chip is removed or pruned, and
-                    // nothing has been sent yet.
-                    Ok(()) => tracing::info!("screenshot sent to project {target}"),
-                    Err(err) => {
-                        self.offer(path, project, "Screenshot not sent", &kept(&err), false)
-                    }
-                }
+                let _ = self.deliver(path, project, SendTo::Project(target)).await;
             }
+            (Shot::Taken { path, project }, "pick") => self.pick(id, path, project),
             (Shot::Saved { path }, "open") => {
                 if let Err(err) = self.tools.open(&path) {
                     self.fail("Cannot open the screenshot", &err);
@@ -369,6 +384,102 @@ impl Screenshots {
             }
             (_, key) => tracing::warn!("screenshot toast: no action {key}"),
         }
+    }
+
+    /// Stages the shot for `to` and opens its window; a refusal comes back
+    /// in a toast that still offers the file (and is returned).
+    async fn deliver(
+        &self,
+        path: PathBuf,
+        project: Option<String>,
+        to: SendTo,
+    ) -> Result<(), String> {
+        let agents = self.agents.clone();
+        let src = path.clone();
+        let target = to.clone();
+        let sent = tokio::task::spawn_blocking(move || agents.send(&target, &src))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        match sent {
+            // The temporary file stays (until logout): the staged copy is
+            // gone once the chip is removed or pruned, and nothing has been
+            // sent yet.
+            Ok(()) => {
+                tracing::info!("screenshot sent to {to:?}");
+                Ok(())
+            }
+            Err(err) => {
+                self.offer(path, project, "Screenshot not sent", &kept(&err), false);
+                Err(err)
+            }
+        }
+    }
+
+    /// Send to…: the shot waits under `id` (its toast is closed) for the
+    /// picker, which `screenshot.pick` opens. One waiting already is
+    /// offered again: the picker now shows this one.
+    fn pick(&self, id: u32, path: PathBuf, project: Option<String>) {
+        let focused = self.router.current_project().or_else(|| project.clone());
+        let image = image::file_url(&path);
+        let earlier: Vec<(PathBuf, Option<String>)> = {
+            let mut shots = self.shots();
+            let waiting: Vec<u32> = shots
+                .iter()
+                .filter(|(_, s)| matches!(s, Shot::Picking { .. }))
+                .map(|(id, _)| *id)
+                .collect();
+            let earlier = waiting
+                .into_iter()
+                .filter_map(|id| match shots.remove(&id) {
+                    Some(Shot::Picking { path, project }) => Some((path, project)),
+                    _ => None,
+                })
+                .collect();
+            shots.insert(id, Shot::Picking { path, project });
+            earlier
+        };
+        for (path, project) in earlier {
+            self.offer_again(path, project);
+        }
+        let focused = focused.and_then(|p| p.parse::<i64>().ok());
+        self.hub.emit(
+            "screenshot.pick",
+            json!({"shot": id, "project": focused, "image": image}),
+        );
+    }
+
+    /// The shot waiting under `id` for a pick, taken out.
+    fn picked(&self, id: u32) -> Result<(PathBuf, Option<String>), RpcError> {
+        let mut shots = self.shots();
+        match shots.get(&id) {
+            Some(Shot::Picking { .. }) => match shots.remove(&id) {
+                Some(Shot::Picking { path, project }) => Ok((path, project)),
+                _ => unreachable!("checked above"),
+            },
+            _ => Err(RpcError::not_found(format!(
+                "no screenshot {id} waits for an agent to be picked"
+            ))),
+        }
+    }
+
+    /// `screenshot.send`: the picker chose where shot `id` goes.
+    pub async fn send(&self, id: u32, to: SendTo) -> Result<(), RpcError> {
+        let (path, project) = self.picked(id)?;
+        self.deliver(path, project, to)
+            .await
+            .map_err(RpcError::invalid_params)
+    }
+
+    /// `screenshot.cancel`: the picker closed without a choice; the toast
+    /// is offered again.
+    pub fn cancel(&self, id: u32) -> Result<(), RpcError> {
+        let (path, project) = self.picked(id)?;
+        self.offer_again(path, project);
+        Ok(())
+    }
+
+    fn offer_again(&self, path: PathBuf, project: Option<String>) {
+        self.offer(path, project, "Screenshot taken", TAKEN_BODY, true);
     }
 
     /// The toast after Save: where it went, with Open and Show in folder.
@@ -699,12 +810,51 @@ struct TakeParams {
     target: Target,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SendParams {
+    shot: u32,
+    agent: Option<String>,
+    project: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CancelParams {
+    shot: u32,
+}
+
 pub fn register(registry: &mut Registry, service: Arc<Screenshots>) {
+    let s = service.clone();
     registry.register("screenshot.take", move |p: TakeParams| {
-        let s = service.clone();
+        let s = s.clone();
         async move {
             s.take(p.target)?;
             Ok::<Value, RpcError>(json!({}))
+        }
+    });
+    let s = service.clone();
+    registry.register("screenshot.send", move |p: SendParams| {
+        let s = s.clone();
+        async move {
+            let to = match (p.agent, p.project) {
+                (Some(agent), None) => SendTo::Agent(agent),
+                (None, Some(project)) => SendTo::Project(project),
+                _ => {
+                    return Err(RpcError::invalid_params(
+                        "give exactly one of agent and project",
+                    ))
+                }
+            };
+            s.send(p.shot, to).await?;
+            Ok::<Value, RpcError>(Value::Null)
+        }
+    });
+    registry.register("screenshot.cancel", move |p: CancelParams| {
+        let s = service.clone();
+        async move {
+            s.cancel(p.shot)?;
+            Ok::<Value, RpcError>(Value::Null)
         }
     });
 }

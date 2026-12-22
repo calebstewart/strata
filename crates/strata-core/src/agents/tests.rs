@@ -7262,7 +7262,9 @@ async fn a_screenshot_opens_the_agent_window_attached() {
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     png.resize(64, 1);
     std::fs::write(&shot, &png).unwrap();
-    let reply = service.attach_to_window(3, shot.to_str().unwrap()).unwrap();
+    let reply = service
+        .attach_to_window(None, Some(3), shot.to_str().unwrap())
+        .unwrap();
     assert_eq!(reply["project"], 3);
     let attached = reply["attachments"].as_array().unwrap();
     assert_eq!(attached.len(), 1);
@@ -7283,7 +7285,9 @@ async fn a_screenshot_opens_the_agent_window_attached() {
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     png.resize(attachment::MAX_IMAGE_BYTES as usize + 1, 0);
     std::fs::write(&big, &png).unwrap();
-    let reply = service.attach_to_window(3, big.to_str().unwrap()).unwrap();
+    let reply = service
+        .attach_to_window(None, Some(3), big.to_str().unwrap())
+        .unwrap();
     assert_eq!(reply["attachments"][0]["oversize"], true);
     assert_eq!(events.try_recv().unwrap().params, reply);
     let big_id = reply["attachments"][0]["id"].as_str().unwrap().to_owned();
@@ -7293,14 +7297,14 @@ async fn a_screenshot_opens_the_agent_window_attached() {
     let text = stage_dir.path().join("notes.txt");
     std::fs::write(&text, "hi").unwrap();
     let err = service
-        .attach_to_window(3, text.to_str().unwrap())
+        .attach_to_window(None, Some(3), text.to_str().unwrap())
         .unwrap_err();
     assert!(err.message.contains("not an image"), "{}", err.message);
 
     // No such project: nothing stays staged either.
     std::fs::write(&shot, b"\x89PNG\r\n\x1a\nmore").unwrap();
     let err = service
-        .attach_to_window(9, shot.to_str().unwrap())
+        .attach_to_window(None, Some(9), shot.to_str().unwrap())
         .unwrap_err();
     assert_eq!(err.code, codes::NOT_FOUND);
     let staged = std::fs::read_dir(stage_dir.path().join("attachments"))
@@ -7308,4 +7312,52 @@ async fn a_screenshot_opens_the_agent_window_attached() {
         .count();
     assert_eq!(staged, 2, "the one image's data and record");
     assert!(events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_screenshot_can_go_to_one_hosted_agent() {
+    let f = Fixture::new();
+    let service = f.service();
+    let dirs = project(&f, &service, &[(3, "strata")]);
+    let stage_dir = with_attachments(&service);
+    let _host = attach(&service, vec![]);
+    let hosted = spawn_in(&service, &dirs[0]).await;
+    // One in a terminal, in the same project.
+    service
+        .ingest(
+            "claude-code",
+            &hook("UserPromptSubmit", json!({"prompt": "go", "cwd": dirs[0]})),
+            None,
+            1,
+        )
+        .unwrap();
+    let mut events = f.hub.events();
+
+    let shot = stage_dir.path().join("Screenshot 2026-12-22 14.02.33.png");
+    std::fs::write(&shot, b"\x89PNG\r\n\x1a\nmore").unwrap();
+    let reply = service
+        .attach_to_window(Some(&hosted.agent), None, shot.to_str().unwrap())
+        .unwrap();
+    assert_eq!(reply["project"], 3);
+    assert_eq!(reply["agent"], hosted.agent.as_str());
+    assert_eq!(reply["attachments"][0]["kind"], "image");
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.method, "agent.window.open");
+    assert_eq!(event.params, reply);
+
+    // Not a terminal agent's (its reply box is not strata's), nor one
+    // strata does not know; neither leaves anything staged or announced.
+    let err = service
+        .attach_to_window(Some("claude-code:s1"), None, shot.to_str().unwrap())
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    let err = service
+        .attach_to_window(Some("claude-code:nope"), None, shot.to_str().unwrap())
+        .unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+    assert!(events.try_recv().is_err());
+    let staged = std::fs::read_dir(stage_dir.path().join("attachments"))
+        .unwrap()
+        .count();
+    assert_eq!(staged, 2, "the one image's data and record");
 }

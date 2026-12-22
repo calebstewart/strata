@@ -803,12 +803,33 @@ impl AgentService {
         self.open_window_with(agent, project, &[])
     }
 
-    /// Stages the image at `path` (a screenshot, #236) and opens
-    /// `project`'s agent window with it in the reply box: the
+    /// Stages the image at `path` (a screenshot, #236) and opens an agent
+    /// window with it in the reply box: `agent`'s, on its session, or
+    /// `project`'s (exactly one of them, as `agent.window.open` takes). The
     /// `agent.window.open` event then carries it as `attachments`. Blocking
     /// (it reads the file). Refused, with the reason, for anything but an
-    /// image within the caps ([`attachment`]).
-    pub fn attach_to_window(&self, project: i64, path: &str) -> Result<Value, RpcError> {
+    /// image within the caps ([`attachment`]), and for an agent whose reply
+    /// box is not strata's (one in a terminal) or that has no tab of its
+    /// own (a project's intake conversation).
+    pub fn attach_to_window(
+        &self,
+        agent: Option<&str>,
+        project: Option<i64>,
+        path: &str,
+    ) -> Result<Value, RpcError> {
+        if let Some(id) = agent {
+            let mut inner = self.lock();
+            let Some(a) = inner.agents.get(id).cloned() else {
+                return Err(RpcError::not_found(format!("no agent {id}")));
+            };
+            let info = self.info(&mut inner, &a);
+            if !info.hosted || info.intake {
+                return Err(RpcError::invalid_params(format!(
+                    "{} cannot take an image in strata",
+                    info.title
+                )));
+            }
+        }
         let stage = self.attachments()?;
         let staged = stage.add(path)?;
         if staged.kind != attachment::Kind::Image {
@@ -818,7 +839,7 @@ impl AgentService {
                 staged.name
             )));
         }
-        let opened = self.open_window_with(None, Some(project), std::slice::from_ref(&staged));
+        let opened = self.open_window_with(agent, project, std::slice::from_ref(&staged));
         if opened.is_err() {
             let _ = stage.remove(&staged.id);
         }

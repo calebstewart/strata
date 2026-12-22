@@ -65,18 +65,18 @@ impl Tools for Fake {
 #[derive(Default)]
 struct FakeAgents {
     refuse: StdMutex<Option<String>>,
-    sent: StdMutex<Vec<(i64, Vec<u8>)>>,
+    sent: StdMutex<Vec<(SendTo, Vec<u8>)>>,
 }
 
 impl Agents for FakeAgents {
-    fn send(&self, project: i64, path: &Path) -> Result<(), String> {
+    fn send(&self, to: &SendTo, path: &Path) -> Result<(), String> {
         if let Some(err) = self.refuse.lock().unwrap().clone() {
             return Err(err);
         }
         self.sent
             .lock()
             .unwrap()
-            .push((project, std::fs::read(path).unwrap()));
+            .push((to.clone(), std::fs::read(path).unwrap()));
         Ok(())
     }
 }
@@ -109,6 +109,7 @@ impl Fixture {
             temp.clone(),
             saves.clone(),
             router.clone(),
+            hub.clone(),
             tools.clone(),
             agents.clone(),
         );
@@ -187,13 +188,13 @@ async fn settle() {
 }
 
 #[tokio::test]
-async fn a_capture_goes_to_a_private_temp_file_with_three_actions() {
+async fn a_capture_goes_to_a_private_temp_file_with_four_actions() {
     let f = Fixture::new();
     f.focus_project(Some(1));
     let n = f.take().await;
     assert_eq!(n["summary"], "Screenshot taken");
     assert_eq!(n["app"], "Screenshots");
-    assert_eq!(Fixture::action_keys(&n), ["agent", "save", "copy"]);
+    assert_eq!(Fixture::action_keys(&n), ["agent", "pick", "save", "copy"]);
     let files = f.temp_files();
     assert_eq!(files.len(), 1);
     let name = files[0].file_name().unwrap().to_string_lossy().into_owned();
@@ -207,10 +208,10 @@ async fn a_capture_goes_to_a_private_temp_file_with_three_actions() {
 }
 
 #[tokio::test]
-async fn no_send_to_agent_outside_a_project() {
+async fn no_send_to_agent_outside_a_project_but_send_to() {
     let f = Fixture::new();
     let n = f.take().await;
-    assert_eq!(Fixture::action_keys(&n), ["save", "copy"]);
+    assert_eq!(Fixture::action_keys(&n), ["pick", "save", "copy"]);
 }
 
 #[tokio::test]
@@ -270,7 +271,7 @@ async fn a_failed_copy_keeps_the_file_and_offers_again() {
         again["body"],
         "wl-copy: no seat. It is kept until you log out."
     );
-    assert_eq!(Fixture::action_keys(&again), ["save", "copy"]);
+    assert_eq!(Fixture::action_keys(&again), ["pick", "save", "copy"]);
     assert_eq!(f.temp_files().len(), 1);
     // The offer still works.
     *f.tools.copy_fails.lock().unwrap() = None;
@@ -342,7 +343,10 @@ async fn send_to_agent_goes_to_the_focused_project() {
     f.focus_project(Some(1));
     let n = f.take().await;
     f.invoke(&n, "agent").await;
-    assert_eq!(*f.agents.sent.lock().unwrap(), vec![(1, PNG.to_vec())]);
+    assert_eq!(
+        *f.agents.sent.lock().unwrap(),
+        vec![(SendTo::Project(1), PNG.to_vec())]
+    );
     // Kept until logout: the staged copy alone could still be lost.
     assert_eq!(f.temp_files().len(), 1);
 }
@@ -354,7 +358,7 @@ async fn send_to_agent_falls_back_to_the_project_it_was_taken_in() {
     let n = f.take().await;
     f.focus_project(None);
     f.invoke(&n, "agent").await;
-    assert_eq!(f.agents.sent.lock().unwrap()[0].0, 1);
+    assert_eq!(f.agents.sent.lock().unwrap()[0].0, SendTo::Project(1));
 }
 
 #[tokio::test]
@@ -371,8 +375,190 @@ async fn a_refused_send_says_why_and_still_offers_save_and_copy() {
         again["body"],
         "Screenshot x.png is 6.1 MiB: images over 3.7 MiB are not sent. It is kept until you log out."
     );
-    assert_eq!(Fixture::action_keys(&again), ["save", "copy"]);
+    assert_eq!(Fixture::action_keys(&again), ["pick", "save", "copy"]);
     assert_eq!(f.temp_files().len(), 1);
+}
+
+/// The `screenshot.pick` events announced so far.
+fn picks(events: &mut tokio::sync::broadcast::Receiver<crate::state::Event>) -> Vec<Value> {
+    let mut found = Vec::new();
+    while let Ok(e) = events.try_recv() {
+        if e.method == "screenshot.pick" {
+            found.push(e.params);
+        }
+    }
+    found
+}
+
+fn id_of(n: &Value) -> u32 {
+    n["id"].as_u64().unwrap() as u32
+}
+
+#[tokio::test]
+async fn send_to_waits_for_the_picker_then_sends_to_the_agent_chosen() {
+    let f = Fixture::new();
+    f.focus_project(Some(1));
+    let mut events = f.hub.events();
+    let n = f.take().await;
+    f.invoke(&n, "pick").await;
+    // The toast is closed; the shot waits under its id.
+    assert!(f.history().is_empty());
+    assert_eq!(
+        picks(&mut events),
+        vec![json!({"shot": n["id"], "project": 1, "image": n["image"]})]
+    );
+    f.service
+        .send(id_of(&n), SendTo::Agent("claude-code:a".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        *f.agents.sent.lock().unwrap(),
+        vec![(SendTo::Agent("claude-code:a".into()), PNG.to_vec())]
+    );
+    // Used: neither a second send nor a cancel finds it.
+    let err = f
+        .service
+        .send(id_of(&n), SendTo::Project(1))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, strata_ipc::codes::NOT_FOUND);
+    assert!(f.service.cancel(id_of(&n)).is_err());
+    assert!(f.history().is_empty());
+    assert_eq!(f.temp_files().len(), 1);
+}
+
+#[tokio::test]
+async fn send_to_is_offered_outside_a_project_and_can_name_one() {
+    let f = Fixture::new();
+    let mut events = f.hub.events();
+    let n = f.take().await;
+    f.invoke(&n, "pick").await;
+    assert_eq!(
+        picks(&mut events),
+        vec![json!({"shot": n["id"], "project": null, "image": n["image"]})]
+    );
+    f.service.send(id_of(&n), SendTo::Project(1)).await.unwrap();
+    assert_eq!(f.agents.sent.lock().unwrap()[0].0, SendTo::Project(1));
+}
+
+#[tokio::test]
+async fn only_a_shot_waiting_for_a_pick_can_be_sent_or_cancelled() {
+    let f = Fixture::new();
+    let n = f.take().await;
+    // Its toast is up, but Send to… was not chosen.
+    let err = f
+        .service
+        .send(id_of(&n), SendTo::Project(1))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, strata_ipc::codes::NOT_FOUND);
+    assert!(f.service.cancel(id_of(&n)).is_err());
+    assert!(f.service.cancel(999).is_err());
+    assert!(f.agents.sent.lock().unwrap().is_empty());
+    assert_eq!(f.history().len(), 1, "the toast is untouched");
+}
+
+#[tokio::test]
+async fn a_cancelled_pick_offers_the_same_file_again() {
+    let f = Fixture::new();
+    f.focus_project(Some(1));
+    let n = f.take().await;
+    f.invoke(&n, "pick").await;
+    f.service.cancel(id_of(&n)).unwrap();
+    let again = f.newest();
+    assert_ne!(again["id"], n["id"]);
+    assert_eq!(again["summary"], "Screenshot taken");
+    assert_eq!(again["image"], n["image"]);
+    assert_eq!(
+        Fixture::action_keys(&again),
+        ["agent", "pick", "save", "copy"]
+    );
+    assert_eq!(f.temp_files().len(), 1);
+    // And it still works.
+    f.invoke(&again, "copy").await;
+    assert!(f.temp_files().is_empty());
+}
+
+#[tokio::test]
+async fn a_refused_pick_says_why_and_offers_the_file_again() {
+    let f = Fixture::new();
+    *f.agents.refuse.lock().unwrap() = Some("no agent claude-code:gone".into());
+    let n = f.take().await;
+    f.invoke(&n, "pick").await;
+    let err = f
+        .service
+        .send(id_of(&n), SendTo::Agent("claude-code:gone".into()))
+        .await
+        .unwrap_err();
+    assert_eq!(err.message, "no agent claude-code:gone");
+    let again = f.newest();
+    assert_eq!(again["summary"], "Screenshot not sent");
+    assert_eq!(
+        again["body"],
+        "no agent claude-code:gone. It is kept until you log out."
+    );
+    assert_eq!(Fixture::action_keys(&again), ["pick", "save", "copy"]);
+}
+
+#[tokio::test]
+async fn a_second_pick_offers_the_first_shot_again() {
+    let f = Fixture::new();
+    let mut events = f.hub.events();
+    let first = f.take().await;
+    f.invoke(&first, "pick").await;
+    let second = f.take().await;
+    f.invoke(&second, "pick").await;
+    assert_eq!(picks(&mut events).len(), 2);
+    // The first is back in a toast; the picker has the second.
+    let back = f.newest();
+    assert_eq!(back["summary"], "Screenshot taken");
+    assert_eq!(back["image"], first["image"]);
+    assert!(f.service.cancel(id_of(&first)).is_err());
+    f.service
+        .send(id_of(&second), SendTo::Project(1))
+        .await
+        .unwrap();
+    assert_eq!(f.agents.sent.lock().unwrap().len(), 1);
+    assert_eq!(f.temp_files().len(), 2);
+}
+
+#[tokio::test]
+async fn the_rpc_takes_exactly_one_target_and_never_a_path() {
+    let f = Fixture::new();
+    let mut registry = Registry::new();
+    register(&mut registry, f.service.clone());
+    let n = f.take().await;
+    f.invoke(&n, "pick").await;
+    let shot = n["id"].clone();
+    for params in [
+        json!({"shot": shot}),
+        json!({"shot": shot, "agent": "claude-code:a", "project": 1}),
+        json!({"shot": shot, "project": 1, "path": "/etc/passwd"}),
+    ] {
+        let err = registry
+            .call("screenshot.send", params.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, strata_ipc::codes::INVALID_PARAMS, "{params}");
+    }
+    assert!(f.agents.sent.lock().unwrap().is_empty());
+    let reply = registry
+        .call(
+            "screenshot.send",
+            json!({"shot": shot, "agent": "claude-code:a"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply, Value::Null);
+    assert_eq!(f.agents.sent.lock().unwrap().len(), 1);
+
+    let n = f.take().await;
+    f.invoke(&n, "pick").await;
+    registry
+        .call("screenshot.cancel", json!({"shot": n["id"]}))
+        .await
+        .unwrap();
+    assert_eq!(f.newest()["summary"], "Screenshot taken");
 }
 
 #[tokio::test]

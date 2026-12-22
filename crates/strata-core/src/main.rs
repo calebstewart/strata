@@ -209,6 +209,7 @@ async fn run(config: Config) -> Result<(), String> {
                 temp,
                 screenshot::save_dir(config.screenshots.dir.as_deref()),
                 notifications.clone(),
+                hub.clone(),
                 Arc::new(programs),
                 Arc::new(ScreenshotAgents(agents.clone())),
             );
@@ -322,13 +323,17 @@ async fn run(config: Config) -> Result<(), String> {
     Ok(())
 }
 
-/// Send to agent, from a screenshot's toast.
+/// Send to agent and Send to…, from a screenshot's toast.
 struct ScreenshotAgents(Arc<agents::AgentService>);
 
 impl screenshot::Agents for ScreenshotAgents {
-    fn send(&self, project: i64, path: &std::path::Path) -> Result<(), String> {
+    fn send(&self, to: &screenshot::SendTo, path: &std::path::Path) -> Result<(), String> {
+        let (agent, project) = match to {
+            screenshot::SendTo::Agent(id) => (Some(id.as_str()), None),
+            screenshot::SendTo::Project(id) => (None, Some(*id)),
+        };
         self.0
-            .attach_to_window(project, &path.to_string_lossy())
+            .attach_to_window(agent, project, &path.to_string_lossy())
             .map(|_| ())
             .map_err(|e| e.message)
     }

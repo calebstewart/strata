@@ -18,11 +18,20 @@
 // Quickshell's own desktop entry index; ranking, frecency and launching
 // apps go through strata-core (palette.rank / palette.record / app.launch)
 // so this file holds no scoring rules and starts no apps itself.
+//
+// A screenshot toast's Send to… opens it as a picker (the `screenshot.pick`
+// event): hosted agents grouped by project, filtered here as you type, with
+// the session the focused project's agent window shows preselected. Enter
+// sends the shot (`screenshot.send`, naming the shot's id and the agent or
+// project, never a path); closing it any other way cancels
+// (`screenshot.cancel`), and strata-core offers the toast again.
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import QtQuick
 import ".."
+import "../agents"
+import "send.js" as Send
 
 PanelWindow {
     id: root
@@ -54,6 +63,10 @@ PanelWindow {
     // holds the design's path in its worktree (agent.design.open).
     property var designing: null
     property bool designBusy: false
+    // The screenshot an agent is being picked for (`screenshot.pick`):
+    // { shot, project, image }. While set, the list is the agents to send
+    // it to, and closing without a choice cancels.
+    property var sending: null
 
     // Bumped on every ranking request; an answer for an older one is stale.
     property int rankSeq: 0
@@ -142,24 +155,35 @@ PanelWindow {
         open = true;
         refresh(true);
         // Windows are fetched fresh: they change far more often than
-        // anything else the palette lists.
-        StrataState.call("window.list", {}, (err, list) => {
-            if (!err && open) {
-                windows = list;
-                refresh(false);
-            }
-        });
-        // So are closed sessions: asking for them runs git.
-        StrataState.call("agent.closed.list", {}, (err, result) => {
-            if (!err && open) {
-                closedSessions = result.sessions ?? [];
-                refresh(false);
-            }
-        });
+        // anything else the palette lists. Picking an agent needs neither.
+        if (!sending) {
+            StrataState.call("window.list", {}, (err, list) => {
+                if (!err && open) {
+                    windows = list;
+                    refresh(false);
+                }
+            });
+            // So are closed sessions: asking for them runs git.
+            StrataState.call("agent.closed.list", {}, (err, result) => {
+                if (!err && open) {
+                    closedSessions = result.sessions ?? [];
+                    refresh(false);
+                }
+            });
+        }
         input.forceActiveFocus();
     }
 
     function close() {
+        // Closed without a choice: the screenshot's toast comes back.
+        if (sending) {
+            const shot = sending.shot;
+            sending = null;
+            StrataState.call("screenshot.cancel", { shot: shot }, err => {
+                if (err)
+                    console.warn("strata: cannot cancel the screenshot pick:", err.message);
+            });
+        }
         open = false;
         rankSeq++;
         rankPending = false;
@@ -351,6 +375,10 @@ PanelWindow {
     // refresh for new data (windows arriving) keeps the selected entry, found
     // again by kind and key.
     function refresh(resetSelection) {
+        if (sending) {
+            refreshSend(resetSelection);
+            return;
+        }
         const all = entries();
         const seq = ++rankSeq;
         // A reset requested by an earlier, still pending request still stands.
@@ -414,6 +442,8 @@ PanelWindow {
         if (!item)
             return;
         const entry = item.entry;
+        if (entry.header)
+            return;
 
         // Reboot, power off and log out take a second Enter on the same row.
         if (entry.confirm && confirming !== index) {
@@ -464,6 +494,8 @@ PanelWindow {
         } else if (entry.handOff) {
             // The palette closes when it is done: the terminal takes focus.
             StrataState.call("agent.handOff", { id: entry.handOff.id }, err => err ? fail(err.message) : close());
+        } else if (entry.sendTo) {
+            sendShot(entry.sendTo);
         } else if (entry.window) {
             StrataState.call("window.focus", { address: entry.window.address }, err => err ? fail(err.message) : done(entry));
         } else if (entry.project) {
@@ -617,11 +649,111 @@ PanelWindow {
         });
     }
 
+    // Group headers (picking an agent) are passed over.
     function move(delta) {
         if (results.length === 0)
             return;
-        current = (current + delta + results.length) % results.length;
+        current = Send.step(results, current, delta);
         confirming = -1;
+    }
+
+    // --- send a screenshot to an agent -------------------------------------
+
+    function beginSend(params) {
+        if (!params || typeof params.shot !== "number")
+            return;
+        // A pick replacing another: strata-core has offered that one's toast
+        // again already, so it is not cancelled here.
+        sending = {
+            shot: params.shot,
+            project: typeof params.project === "number" ? params.project : null,
+            image: params.image ?? ""
+        };
+        spawning = null;
+        designing = null;
+        status = "";
+        if (open) {
+            query = "";
+            input.text = "";
+            refresh(true);
+            input.forceActiveFocus();
+        } else {
+            show();
+        }
+    }
+
+    function sendShot(to) {
+        const shot = sending.shot;
+        // Chosen: closing is no cancel.
+        sending = null;
+        close();
+        // A refusal comes back as a toast from strata-core, with the file.
+        StrataState.call("screenshot.send", Object.assign({ shot: shot }, to), err => {
+            if (err)
+                console.warn("strata: screenshot not sent:", err.message);
+        });
+    }
+
+    // As the overlay's Agents box colours them.
+    function stateColour(a) {
+        if (Send.waiting(a))
+            return Theme.attention;
+        switch (a.state) {
+        case "running":
+            return Theme.accent;
+        case "done":
+            return Theme.ok;
+        case "failed":
+            return Theme.error;
+        default:
+            return Theme.muted;
+        }
+    }
+
+    // The agent each open window of a project shows, by project id.
+    function shownSessions() {
+        const out = {};
+        for (const id of AgentWindows.projects)
+            out[String(id)] = AgentWindows.selected[String(id)];
+        return out;
+    }
+
+    function refreshSend(resetSelection) {
+        rankSeq++;
+        rankPending = false;
+        activateWhenRanked = false;
+        resetOnRank = false;
+        confirming = -1;
+        const selected = results[current] ? results[current].entry.key : null;
+        const shown = shownSessions();
+        const rows = Send.rows(StrataState.parts.agents, StrataState.projects, sending.project, shown, query);
+        // Colours are the palette's: a header's project swatch, an agent's
+        // state dot.
+        for (const r of rows) {
+            const p = r.entry.project;
+            if (p)
+                r.entry.swatch = typeof p.color === "number" ? Theme.projectColor(p.color) : Theme.subtle;
+            else if (r.entry.agent)
+                r.entry.swatch = stateColour(r.entry.agent);
+        }
+        results = rows;
+        const kept = resetSelection || !selected ? -1 : rows.findIndex(r => r.entry.key === selected);
+        current = kept >= 0 ? kept : Send.preselected(rows, sending.project, shown, query);
+    }
+
+    // Agents come and go, and change state, while it is up.
+    Connections {
+        target: StrataState
+
+        function onEvent(method, params) {
+            if (method === "screenshot.pick")
+                root.beginSend(params);
+        }
+
+        function onPartsChanged() {
+            if (root.open && root.sending)
+                root.refresh(false);
+        }
     }
 
     // --- view ------------------------------------------------------------
@@ -679,12 +811,28 @@ PanelWindow {
                 width: parent.width
                 height: Theme.controlHeight + Theme.spaceS
 
-                Text {
-                    id: prompt
+                // Picking an agent: the screenshot, where the › would be.
+                Image {
+                    id: thumb
+
+                    visible: !!root.sending
                     anchors.left: parent.left
                     anchors.leftMargin: Theme.spaceL
                     anchors.verticalCenter: parent.verticalCenter
-                    text: "›"
+                    width: 2 * Theme.spaceXl
+                    height: Theme.spaceXl + Theme.spaceS
+                    source: root.sending ? root.sending.image : ""
+                    sourceSize.width: 2 * width
+                    fillMode: Image.PreserveAspectFit
+                    asynchronous: true
+                }
+
+                Text {
+                    id: prompt
+                    anchors.left: parent.left
+                    anchors.leftMargin: Theme.spaceL + (root.sending ? thumb.width + Theme.spaceS : 0)
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.sending ? "" : "›"
                     color: Theme.accent
                     font: Theme.withFont(Theme.title, { weight: Font.Normal })
                 }
@@ -715,6 +863,14 @@ PanelWindow {
                         // not act on the rows of the new one.
                         root.activateWhenRanked = false;
                         root.refresh(true);
+                    }
+
+                    Text {
+                        visible: !!root.sending && input.text === ""
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "Send screenshot to…"
+                        color: Theme.text3
+                        font: parent.font
                     }
 
                     onActiveFocusChanged: {
@@ -796,6 +952,8 @@ PanelWindow {
 
                     readonly property bool selected: index === root.current
                     readonly property bool confirming: index === root.confirming
+                    // A project's name over its agents (picking an agent).
+                    readonly property bool header: !!modelData.entry.header
 
                     width: list.width
                     height: Theme.rowHeight
@@ -805,7 +963,30 @@ PanelWindow {
                         anchors.leftMargin: Theme.spaceS
                         anchors.rightMargin: Theme.spaceS
                         radius: Theme.radiusRow
-                        color: row.confirming ? Theme.error : row.selected ? Theme.surfaceHigh : "transparent"
+                        color: row.confirming ? Theme.error : row.selected && !row.header ? Theme.surfaceHigh : "transparent"
+                    }
+
+                    Row {
+                        visible: row.header
+                        x: Theme.spaceL + Theme.spaceXs
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: Theme.spaceS
+                        spacing: Theme.spaceS
+
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Theme.dotSize
+                            height: Theme.dotSize
+                            radius: Theme.radiusPill
+                            color: row.modelData.entry.swatch ?? "transparent"
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            text: row.header ? row.modelData.entry.label : ""
+                            color: Theme.text3
+                            font: Theme.eyebrow
+                        }
                     }
 
                     // The entry's icon: the app's for apps and windows, the
@@ -815,6 +996,7 @@ PanelWindow {
 
                         readonly property var entry: row.modelData.entry
 
+                        visible: !row.header
                         x: Theme.spaceL + Theme.spaceXs
                         anchors.verticalCenter: parent.verticalCenter
                         width: Theme.spaceXl
@@ -857,6 +1039,7 @@ PanelWindow {
                     Text {
                         id: kind
 
+                        visible: !row.header
                         x: icon.x + icon.width + Theme.spaceM
                         width: 2 * Theme.spaceXxl + Theme.spaceS
                         anchors.verticalCenter: parent.verticalCenter
@@ -868,6 +1051,7 @@ PanelWindow {
                     Text {
                         id: hint
 
+                        visible: !row.header
                         anchors.right: parent.right
                         anchors.rightMargin: Theme.spaceL + Theme.spaceXs
                         anchors.verticalCenter: parent.verticalCenter
@@ -881,6 +1065,7 @@ PanelWindow {
                     }
 
                     Text {
+                        visible: !row.header
                         anchors.left: kind.right
                         anchors.leftMargin: Theme.spaceM
                         anchors.right: hint.left
@@ -896,6 +1081,7 @@ PanelWindow {
                     MouseArea {
                         anchors.fill: parent
                         hoverEnabled: true
+                        enabled: !row.header
                         onEntered: {
                             root.current = row.index;
                             root.confirming = -1;
@@ -969,14 +1155,27 @@ PanelWindow {
                 }
             }
 
+            // Picking an agent: the keys.
             Text {
-                visible: root.status !== "" || (root.results.length === 0 && root.query !== "")
+                visible: !!root.sending && root.results.length > 0
                 width: parent.width
                 height: visible ? Theme.rowHeight - Theme.spaceXs : 0
                 leftPadding: Theme.spaceL + Theme.spaceXs
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
-                text: root.status !== "" ? root.status : "No matches"
+                text: "↑↓ choose  -  Enter send  -  Esc cancel (the toast comes back)"
+                color: Theme.text3
+                font: Theme.hint
+            }
+
+            Text {
+                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending))
+                width: parent.width
+                height: visible ? Theme.rowHeight - Theme.spaceXs : 0
+                leftPadding: Theme.spaceL + Theme.spaceXs
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                text: root.status !== "" ? root.status : root.query === "" ? "No agents or open projects" : "No matches"
                 color: root.status !== "" ? Theme.error : Theme.text3
                 font: Theme.body
             }
