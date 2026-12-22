@@ -295,15 +295,33 @@ enum AgentCommand {
     /// (usually under .strata/design/), shown in the design window, where
     /// notes pinned to it go to the agent with your next prompt. Opening
     /// the same file again reloads it as a new revision; another file
-    /// replaces it. --close closes it, dropping unsent notes.
+    /// hides the shown one, which strata keeps (its unsent notes go).
+    /// --list lists designs, newest opened first; --id shows one of the
+    /// agent's again; --forget deletes one (the file stays); --close hides
+    /// the shown one, dropping unsent notes.
+    #[command(group(
+        clap::ArgGroup::new("what")
+            .required(true)
+            .args(["path", "design", "forget", "close", "list"])
+    ))]
     Design {
-        id: String,
+        /// The agent; with --list, only its designs (all agents' without).
+        #[arg(required_unless_present = "list")]
+        id: Option<String>,
         /// The .html file, relative to the agent's worktree (or absolute,
         /// inside it).
-        #[arg(required_unless_present = "close", conflicts_with = "close")]
         path: Option<String>,
+        /// Show the agent's design with this id (from --list) again.
+        #[arg(long = "id", value_name = "DESIGN")]
+        design: Option<i64>,
+        /// Forget the agent's design with this id: its record and notes
+        /// go, the file stays.
+        #[arg(long, value_name = "DESIGN")]
+        forget: Option<i64>,
         #[arg(long)]
         close: bool,
+        #[arg(long)]
+        list: bool,
     },
     /// Open an agent's session in its project's agent window (the shell
     /// switches to the project and selects the agent's tab).
@@ -867,25 +885,50 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Agent(AgentCommand::Dismiss { id }) => {
             call(&mut client, "agent.dismiss", json!({ "id": id }))?;
         }
-        Command::Agent(AgentCommand::Design { id, path, close }) => match path {
-            Some(path) if !close => {
-                let reply = call(
-                    &mut client,
-                    "agent.design.open",
-                    json!({ "agent": id, "path": path }),
-                )?;
-                print_or(json_out, &reply, || {
-                    format!(
-                        "{id} shows {} (rev {})",
-                        clean(reply["path"].as_str().unwrap_or("?")),
-                        reply["rev"]
-                    )
-                });
+        Command::Agent(AgentCommand::Design {
+            id,
+            path,
+            design,
+            forget,
+            close,
+            list,
+        }) => {
+            if list {
+                let params = match &id {
+                    Some(id) => json!({ "agent": id }),
+                    None => json!({}),
+                };
+                let reply = call(&mut client, "agent.design.list", params)?;
+                print_or(json_out, &reply, || design_lines(&reply, now_ms()));
+            } else {
+                // The group makes one of them given; all but --list need
+                // the agent.
+                let id = id.unwrap_or_default();
+                if close {
+                    call(&mut client, "agent.design.close", json!({ "agent": id }))?;
+                } else if let Some(design) = forget {
+                    call(
+                        &mut client,
+                        "agent.design.forget",
+                        json!({ "agent": id, "design": design }),
+                    )?;
+                } else {
+                    let params = match (path, design) {
+                        (Some(path), _) => json!({ "agent": id, "path": path }),
+                        (None, design) => json!({ "agent": id, "design": design }),
+                    };
+                    let reply = call(&mut client, "agent.design.open", params)?;
+                    print_or(json_out, &reply, || {
+                        format!(
+                            "{id} shows {} (design {}, rev {})",
+                            clean(reply["path"].as_str().unwrap_or("?")),
+                            reply["design"],
+                            reply["rev"]
+                        )
+                    });
+                }
             }
-            _ => {
-                call(&mut client, "agent.design.close", json!({ "agent": id }))?;
-            }
-        },
+        }
         Command::Agent(AgentCommand::Show { id }) => {
             call(&mut client, "agent.window.open", json!({ "agent": id }))?;
         }
@@ -1302,6 +1345,38 @@ fn age(then: i64, now_ms: i64) -> String {
     }
 }
 
+/// `agent.design.list`'s reply, one design a line, newest opened first:
+/// `  12  2m  Tracked designs  ●  Design mode: tracked designs  (claude-code:…)`.
+/// A shown design is marked `●`, one whose file is gone `gone`.
+fn design_lines(reply: &Value, now_ms: i64) -> String {
+    let rows = reply.as_array().map(Vec::as_slice).unwrap_or_default();
+    if rows.is_empty() {
+        return "no designs".into();
+    }
+    rows.iter()
+        .map(|d| {
+            let text = |k: &str| clean(d[k].as_str().unwrap_or("-"));
+            let mark = if d["missing"] == true {
+                "gone"
+            } else if d["shown"] == true {
+                "●"
+            } else {
+                ""
+            };
+            format!(
+                "{:>4}  {:>3}  {:<32} {:<4}  {}  ({})",
+                d["id"].as_i64().unwrap_or(0),
+                age(d["lastOpenedAt"].as_i64().unwrap_or(now_ms), now_ms),
+                text("title"),
+                mark,
+                text("session"),
+                text("agent"),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// `agent.closed.list`'s reply, one session a line:
 /// `  2h  strata  fix-login  Fix the login  [2 unmerged]  (claude-code:…)`.
 fn closed_lines(reply: &Value, now_ms: i64) -> String {
@@ -1578,6 +1653,22 @@ mod tests {
             Cli::try_parse_from(["strata", "agent", "design", "--close", "c:s1", "a.html"])
                 .is_err()
         );
+        for ok in [
+            &["strata", "agent", "design", "--list"][..],
+            &["strata", "agent", "design", "--list", "c:s1"],
+            &["strata", "agent", "design", "c:s1", "--id", "4"],
+            &["strata", "agent", "design", "c:s1", "--forget", "4"],
+        ] {
+            assert!(Cli::try_parse_from(ok).is_ok(), "{ok:?}");
+        }
+        for bad in [
+            &["strata", "agent", "design", "--id", "4"][..],
+            &["strata", "agent", "design", "c:s1", "a.html", "--id", "4"],
+            &["strata", "agent", "design", "c:s1", "--list", "--close"],
+            &["strata", "agent", "design", "c:s1", "--id", "x"],
+        ] {
+            assert!(Cli::try_parse_from(bad).is_err(), "{bad:?}");
+        }
         let cli = Cli::try_parse_from(["strata", "agent", "rename", "claude-code:s1", "Fix", "it"])
             .unwrap();
         assert!(matches!(

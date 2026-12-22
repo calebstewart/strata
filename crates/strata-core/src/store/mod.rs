@@ -164,13 +164,18 @@ pub const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 29,
-        name: "agent_remote",
-        sql: include_str!("migrations/0029_agent_remote.sql"),
+        name: "tracked_designs",
+        sql: include_str!("migrations/0029_tracked_designs.sql"),
     },
     Migration {
         version: 30,
+        name: "agent_remote",
+        sql: include_str!("migrations/0030_agent_remote.sql"),
+    },
+    Migration {
+        version: 31,
         name: "remote_settings",
-        sql: include_str!("migrations/0030_remote_settings.sql"),
+        sql: include_str!("migrations/0031_remote_settings.sql"),
     },
 ];
 
@@ -215,7 +220,7 @@ impl Store {
     }
 }
 
-fn migrate(conn: &mut Connection, migrations: &[Migration]) -> rusqlite::Result<()> {
+pub(crate) fn migrate(conn: &mut Connection, migrations: &[Migration]) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
              version    INTEGER PRIMARY KEY,

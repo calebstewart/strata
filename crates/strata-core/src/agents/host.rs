@@ -1309,11 +1309,14 @@ impl AgentService {
     }
 
     /// Forgets the record of `id`'s worktree (not the worktree itself).
+    /// Drops the record of `id`'s worktree, and with it the agent's
+    /// designs: it can no longer be reopened.
     fn drop_worktree(&self, id: &str) {
         self.lock().worktrees.remove(id);
         if let Err(err) = worktree::delete(&self.store.conn(), id) {
             tracing::warn!("cannot delete the worktree of {id}: {err}");
         }
+        self.delete_designs(id);
     }
 
     async fn remove_worktree(&self, tree: &Worktree) -> Result<(), RpcError> {

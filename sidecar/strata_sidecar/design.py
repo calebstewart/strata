@@ -122,12 +122,19 @@ do not call it again to hurry them. Once they open it, their notes come \
 as usual.
 - To revise, edit the same file and call `{OPEN}` with it again: that makes \
 a new revision, the user's view reloads, and their unsent notes stay. Do not \
-write a new file each round; opening another file replaces the design and \
-drops its unsent notes.
+write a new file each round; opening another file hides the current design \
+(strata keeps it, and the user can open it again from strata's palette) \
+and drops its unsent notes. Give each page a `<title>`: strata lists \
+designs by it.
+- A design belongs to this session. You can open, revise and close only \
+your own designs, the files you made in this working directory. If the \
+user asks you to work on a design another session made, say that it \
+belongs to that session and ask them to take it up there (or to copy the \
+file over themselves); do not go looking for that file or edit it.
 - The notes arrive in the prompt as a block after the user's text (the text \
 may be empty):
 
-  <design-notes file=".strata/design/settings.html" rev="3">
+  <design-notes design="12" title="Settings" file=".strata/design/settings.html" rev="3">
   1. element  button  "#notif .actions > button:nth-of-type(2)"
      text: "Save changes"   box: 612,402 118×32 (page px)
      note: Should be secondary until something changes
@@ -136,7 +143,8 @@ may be empty):
      note: Too wordy. Just "Choose how we notify you."
   </design-notes>
 
-  `rev` is the revision the notes were made on. Each numbered note is pinned \
+  `design` and `title` name the design (one of yours), `rev` the revision \
+the notes were made on. Each numbered note is pinned \
 to an element (its tag, CSS selector, text and box in page pixels) or to a \
 text selection (the quote, the text just before and after it, and the \
 element it is `in:`, with `to "<selector>"` when it ends in another). \
@@ -170,7 +178,7 @@ def opened(design: Any) -> str:
             "fine: they will see the latest)."
             + (f"\n{json.dumps({'path': path, 'pending': True})}" if isinstance(path, str) else "")
         )
-    shown = {k: design[k] for k in ("path", "file", "rev", "remote") if k in design}
+    shown = {k: design[k] for k in ("design", "path", "file", "rev", "remote") if k in design}
     notes = design.get("notes")
     if isinstance(notes, list):
         shown["unsentNotes"] = len(notes)
@@ -197,7 +205,8 @@ def server(design: Design) -> McpSdkServerConfig:
         "design_open",
         "Show the user an HTML design beside this session, or reload it after "
         "an edit. The file must be a .html file inside the working directory, "
-        "by convention .strata/design/<name>.html. The user's notes on it come "
+        "by convention .strata/design/<name>.html; only this session's own designs. "
+        "The user's notes on it come "
         "with their next prompt, in a <design-notes> block. If the user is busy "
         "elsewhere, strata asks them to open it instead, and this returns at once.",
         {
@@ -223,7 +232,8 @@ def server(design: Design) -> McpSdkServerConfig:
 
     @tool(
         "design_close",
-        "Close the design shown beside this session. Its unsent notes are dropped.",
+        "Close the design shown beside this session. Its unsent notes are dropped; "
+        "strata keeps the design, so the user can open it again.",
         {"type": "object", "properties": {}},
     )
     async def design_close(args: dict[str, Any]) -> dict[str, Any]:

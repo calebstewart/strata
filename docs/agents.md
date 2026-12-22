@@ -292,11 +292,13 @@ The first tab of each agent window is the project's intake conversation: a place
 
 A hosted agent can show an HTML design beside its agent window. You pin notes to the design, and they go to the agent with your next prompt.
 
-- **Opening a design.** The agent writes `.strata/design/<name>.html` in its worktree and opens it itself. You can open one with "Open design…" in the tab menu, the palette, or `strata agent design <id> <path>`. `--close` closes it.
+- **Opening a design.** The agent writes `.strata/design/<name>.html` in its worktree and opens it itself. Each session shows one design at a time.
+- **Finding a design again.** strata keeps every design a session has opened, named by the page's `<title>` (or its file name), until the session is discarded. Closing a session keeps its designs for when you reopen it. "Open design…" in the palette lists them all, most recently opened first. Search by title, session, project or path, and press Enter to show one again beside its session. "Open design…" in a tab's menu lists that session's designs, and also takes the path of another file. A design whose file is gone (deleted, or reset away) stays in the list as "file gone" and can't be opened. **Shift+Del** in the palette list forgets the selected design; the file is left alone. From the CLI: `strata agent design --list [<id>]`, `strata agent design <id> --id <design>`, `--forget <design>`, or `<id> <path>` for a file.
+- **Designs belong to their session.** An agent can only open and revise its own designs. Ask it about another session's design and it tells you to take it up in that session; strata refuses another session's design by name.
 - **When the agent asks first.** An agent's design opens straight away only when you have its session in focus (its agent window is the active window and shows it) and no other agent's design is open, or when it is a revision of the design it already has open (another file in its place asks, since it would drop your notes). Otherwise strata asks: a "Wants to show a design" card in the conversation with **Open** and **Dismiss**, a row in the inbox (`y` opens, `n` dismisses), and a toast with the same buttons. The agent is told it is waiting on you and carries on. Asking again for the same file keeps the one request, and asking for another file replaces it. The request goes when the session ends, when the agent is forgotten, or when you open its design another way. Designs you open yourself never ask.
 - **Pinning notes.** In **Annotate** mode, click an element or select text to pin a note. **Explore** mode passes clicks to the page.
 - **Sending notes.** Unsent notes show above the reply box. Enter sends them with your reply, or on their own when the box is empty. Ctrl+Backspace in an empty box clears them.
-- **Revisions.** The agent edits the same file and reopens it, which reloads the view and keeps your unsent notes.
+- **Revisions.** The agent edits the same file and reopens it, which reloads the view and keeps your unsent notes. When it opens a different file, the design you had is hidden, not lost, and its unsent notes are dropped. Closing a design's window hides it too. The notes the agent receives name the design (its id and title).
 - **What a design can load.** It can't read any local file. Remote loads are blocked until you press **Allow** in its header.
 - **Git.** `.strata/` is excluded from git in every agent worktree.
 
@@ -378,7 +380,8 @@ strata agent merge | rebase | dismiss | discard <id>
 strata agent worktrees                # hosted worktrees, including orphaned ones
 strata agent closed [--project <p>]   # closed sessions, and what is left of each
 strata agent reopen <id>              # put a closed session back, in its agent window
-strata agent design <id> <path> | --close
+strata agent design <id> <path> | --id <design> | --forget <design> | --close
+strata agent design --list [<id>]     # designs, most recently opened first
 strata agent spend [--since YYYY-MM-DD]
 strata agent forget <id>
 strata intake start <project>

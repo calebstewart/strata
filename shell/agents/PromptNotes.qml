@@ -3,7 +3,7 @@
 // block (the `prompt` item's `designNotes`), so they show as cards, live and
 // after a restart, instead of the block.
 //
-//   ◧ 2 notes on settings.html · rev 2
+//   ◧ 2 notes on Settings · rev 2
 //   ┃ 1  “Save changes”  #notif .actions > button
 //   ┃ Should be secondary until something changes
 //   ┃ 2  “how we reach you when a deploy fails”
@@ -20,8 +20,9 @@ import ".."
 Column {
     id: root
 
-    // The prompt's `designNotes`: {file, rev, notes: [{kind, target,
-    // excerpt?, note}]}.
+    // The prompt's `designNotes`: {design?, title?, file, rev, notes:
+    // [{kind, target, excerpt?, note}]}. A block sent before designs were
+    // tracked has no title: its file's name shows instead.
     property var sent: null
 
     signal escaped
@@ -51,7 +52,7 @@ Column {
         elide: Text.ElideRight
         maximumLineCount: 1
         textFormat: Text.PlainText
-        text: "◧ " + root.notes.length + (root.notes.length === 1 ? " note on " : " notes on ") + root.fileName(root.sent?.file) + (root.sent?.rev !== undefined ? " · rev " + root.sent.rev : "")
+        text: "◧ " + root.notes.length + (root.notes.length === 1 ? " note on " : " notes on ") + (root.sent?.title || root.fileName(root.sent?.file)) + (root.sent?.rev !== undefined ? " · rev " + root.sent.rev : "")
         color: Theme.attention
         font: Theme.hint
     }

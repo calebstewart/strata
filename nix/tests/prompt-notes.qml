@@ -43,6 +43,21 @@ Rectangle {
             })
     }
 
+    // A block from a tracked design names it: its title is the header.
+    PromptNotes {
+        id: titled
+
+        y: 750
+        width: 500
+        sent: ({
+                design: 12,
+                title: "Settings <b>page</b>",
+                file: ".strata/design/settings.html",
+                rev: 3,
+                notes: [{ kind: "text", target: "q", note: "n" }]
+            })
+    }
+
     PromptNotes {
         id: none
 
@@ -64,6 +79,11 @@ Rectangle {
     TestCase {
         name: "PromptNotes"
         when: windowShown
+
+        function test_a_tracked_design_is_named_by_its_title() {
+            compare(all(titled, "notesHead", [])[0].text, "◧ 1 note on Settings <b>page</b> · rev 3");
+            compare(all(titled, "notesHead", [])[0].textFormat, Text.PlainText);
+        }
 
         function test_each_note_is_a_card() {
             compare(all(notes, "notesHead", [])[0].text, "◧ 2 notes on settings.html · rev 2");

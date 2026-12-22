@@ -4863,10 +4863,13 @@ async fn a_design_and_its_notes_go_to_the_agent_with_the_next_prompt() {
     service.prompt(&id, "Tidy it up".into()).await.unwrap();
     let calls = host.calls();
     let prompt = calls[0].1["prompt"].as_str().unwrap();
+    // The block names the design: its record and its title (the file's
+    // name, as the page has no <title>).
     assert!(
-        prompt.starts_with(
-            "Tidy it up\n\n<design-notes file=\".strata/design/settings.html\" rev=\"2\">\n1. element  button  \"#notif button\"\n"
-        ),
+        prompt.starts_with(&format!(
+            "Tidy it up\n\n<design-notes design=\"{}\" title=\"settings\" file=\".strata/design/settings.html\" rev=\"2\">\n1. element  button  \"#notif button\"\n",
+            info.design
+        )),
         "{prompt}"
     );
     assert!(
@@ -4905,7 +4908,7 @@ async fn a_design_and_its_notes_go_to_the_agent_with_the_next_prompt() {
     assert_eq!(designs_part(&f)[&id]["notes"][0]["note"], "Later");
     *host.fail.lock().unwrap() = None;
 
-    // Clearing drops them; closing drops the design.
+    // Clearing drops them; closing hides the design, its record kept.
     service.clear_notes(&id).unwrap();
     assert_eq!(designs_part(&f)[&id]["notes"], json!([]));
     service.close_design(&id).unwrap();
@@ -4916,6 +4919,9 @@ async fn a_design_and_its_notes_go_to_the_agent_with_the_next_prompt() {
         codes::NOT_FOUND
     );
     assert!(f.service().lock().designs.is_empty());
+    let listed = service.list_designs(Some(&id)).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!((listed[0].id, listed[0].shown), (info.design, false));
 }
 
 #[tokio::test]
@@ -4947,12 +4953,44 @@ async fn opening_another_file_replaces_the_design_and_bad_paths_are_refused() {
     assert_eq!(designs_part(&f)[&id]["rev"], 1);
     assert_eq!(designs_part(&f)[&id]["notes"].as_array().unwrap().len(), 1);
 
+    let first = designs_part(&f)[&id]["design"].as_i64().unwrap();
+    std::fs::write(
+        tree.join(".strata/design/other.html"),
+        "<title>Other &amp; more</title>",
+    )
+    .unwrap();
     let other = service
         .open_design(&id, ".strata/design/other.html")
         .await
         .unwrap();
     assert_eq!((other.rev, other.notes.len()), (1, 0));
+    assert_eq!(other.design_title, "Other & more");
+    assert_ne!(other.design, first);
     assert_eq!(designs_part(&f)[&id]["path"], ".strata/design/other.html");
+
+    // The first is kept, hidden, without its unsent note; showing it again
+    // is its next revision.
+    let listed = service.list_designs(Some(&id)).await.unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|d| (d.id, d.title.as_str(), d.shown))
+            .collect::<Vec<_>>(),
+        [
+            (other.design, "Other & more", true),
+            (first, "settings", false)
+        ]
+    );
+    // The store showing a design that memory does not (a hide that failed)
+    // does not block showing another.
+    service.lock().designs.remove(&id);
+    let back = service.open_design_record(&id, first).await.unwrap();
+    assert_eq!((back.design, back.rev, back.notes.len()), (first, 2, 0));
+    let again = service
+        .open_design(&id, ".strata/design/other.html")
+        .await
+        .unwrap();
+    assert_eq!((again.design, again.rev), (other.design, 2));
 
     // Only hosted agents with a worktree have designs.
     service
@@ -5026,18 +5064,35 @@ async fn a_design_stays_through_a_stop_and_goes_with_its_agent() {
         .unwrap()
         .contains("<design-notes"));
 
-    // Forgotten: it closes.
+    let records = |id: &str| {
+        design::records(&service.store.conn(), Some(id))
+            .unwrap()
+            .into_iter()
+            .map(|r| r.shown)
+            .collect::<Vec<_>>()
+    };
+
+    // Closed (forgotten, its worktree kept to reopen it): its designs stay,
+    // none shown, through a restart too; discarding it then deletes them.
     open(service.clone(), id.clone()).await;
     service.forget_agent(&id).await.unwrap();
     assert_eq!(designs_part(&f), json!({}));
+    assert_eq!(records(&id), [false]);
+    let restarted = f.service();
+    assert_eq!(records(&id), [false]);
+    drop(restarted);
+    service.discard(&id).await.unwrap();
+    assert!(records(&id).is_empty());
 
-    // Discarded: it closes.
+    // Discarded: its designs go.
     let (id, _, _, _b) = agent_with_design(&f, &service).await;
     open(service.clone(), id.clone()).await;
     service.discard(&id).await.unwrap();
     assert_eq!(designs_part(&f), json!({}));
+    assert!(records(&id).is_empty());
 
-    // Handed off: it closes, unless the hand-off is undone.
+    // Handed off: it closes, unless the hand-off is undone; its record
+    // stays, hidden, through a restart too.
     let (id, _, _, _c) = agent_with_design(&f, &service).await;
     open(service.clone(), id.clone()).await;
     *opened.fail.lock().unwrap() = Some(RpcError::internal("no Hyprland"));
@@ -5047,6 +5102,115 @@ async fn a_design_stays_through_a_stop_and_goes_with_its_agent() {
     service.hand_off(&id).await.unwrap();
     assert_eq!(designs_part(&f), json!({}));
     assert!(f.service().lock().designs.is_empty());
+    assert_eq!(records(&id), [false]);
+    // Not hosted: not listed, as it cannot be shown.
+    assert!(service.list_designs(None).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_session_acts_only_on_its_own_designs() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    attach(&service, vec![]);
+    let (a, session_a, tree_a, _da) = agent_with_design(&f, &service).await;
+    let (b, _, _, _db) = agent_with_design(&f, &service).await;
+    let mine = service
+        .open_design(&a, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    let theirs = service
+        .open_design(&b, ".strata/design/settings.html")
+        .await
+        .unwrap();
+
+    // By id: another session's design is refused, through every method.
+    for (method, params) in [
+        (
+            "agent.design.open",
+            json!({"agent": a, "design": theirs.design}),
+        ),
+        (
+            "agent.design.forget",
+            json!({"agent": a, "design": theirs.design}),
+        ),
+    ] {
+        let err = registry.call(method, params).await.unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS, "{method}");
+        assert!(
+            err.message.contains("belongs to the session"),
+            "{}",
+            err.message
+        );
+    }
+    let err = registry
+        .call("agent.design.open", json!({"agent": a, "design": 9999}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+    for bad in [
+        json!({"agent": a}),
+        json!({"agent": a, "design": mine.design, "path": "x.html"}),
+    ] {
+        let err = registry.call("agent.design.open", bad).await.unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS);
+    }
+    assert_eq!(designs_part(&f)[&b]["design"], theirs.design);
+
+    // Listed: both sessions', newest first, each with its session.
+    let all: Value = registry.call("agent.design.list", json!({})).await.unwrap();
+    let rows = all.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["id"], theirs.design);
+    assert_eq!(rows[0]["agent"], b);
+    assert_eq!(rows[0]["shown"], true);
+    assert_eq!(rows[0]["missing"], false);
+    assert!(rows[0]["session"].is_string());
+    let only: Value = registry
+        .call("agent.design.list", json!({"agent": a}))
+        .await
+        .unwrap();
+    assert_eq!(only.as_array().unwrap().len(), 1);
+
+    // A file gone from the worktree: listed as missing, refused to open.
+    service.close_design(&a).unwrap();
+    std::fs::remove_file(tree_a.join(".strata/design/settings.html")).unwrap();
+    let listed = service.list_designs(Some(&a)).await.unwrap();
+    assert!(listed[0].missing);
+    let err = service
+        .open_design_record(&a, mine.design)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    assert!(err.message.contains("is gone"), "{}", err.message);
+
+    // Forgotten by the user: the record goes, the other session's stays.
+    registry
+        .call(
+            "agent.design.forget",
+            json!({"agent": a, "design": mine.design}),
+        )
+        .await
+        .unwrap();
+    assert!(service.list_designs(Some(&a)).await.unwrap().is_empty());
+    assert_eq!(service.list_designs(None).await.unwrap().len(), 1);
+    // Forgetting the shown one hides it.
+    service.forget_design(&b, theirs.design).unwrap();
+    assert_eq!(designs_part(&f), json!({}));
+
+    // The host's open goes by path in the session's own worktree only.
+    service.window_focus(&a, true, 1);
+    std::fs::write(tree_a.join(".strata/design/settings.html"), "<p>").unwrap();
+    let theirs_file = PathBuf::from(theirs.file.clone());
+    let err = registry
+        .call(
+            "agent.host.design",
+            json!({"session": session_a, "action": "open", "path": theirs_file.to_str().unwrap()}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
 }
 
 #[tokio::test]

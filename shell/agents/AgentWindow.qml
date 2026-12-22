@@ -87,8 +87,9 @@
 // notes show above the reply box, which joins them. Enter sends them with
 // the reply, or alone from an empty box (strata-core adds them to the
 // prompt: docs/protocol.md, "Design mode"); × removes one, Ctrl+Backspace in
-// an empty box clears them. The tab menu's "Open design…" opens a file from
-// the worktree as its design.
+// an empty box clears them. The tab menu's "Open design…" lists the
+// session's own designs (`agent.design.list`), newest opened first, to show
+// one again, and takes the path of another file from the worktree.
 //
 // Attachments (#235): Ctrl+V with an image on the clipboard (and no text)
 // attaches it; files dropped on the window are attached too. Each shows as
@@ -1344,22 +1345,48 @@ FloatingWindow {
 
     // ---- Design mode ----
 
-    // Asks for the path of a design to open for `a`, under the header.
+    // The session's designs to show again, newest opened first, and the
+    // path of another file, under the header. A design's value is
+    // `designPrefix` and its id; anything else is a typed path.
+    readonly property string designPrefix: "\u0000design:"
+
     function openDesignMenu(a) {
         if (a.id !== selectedId)
             AgentWindows.select(projectId, a.id);
         designFor = a.id;
         const open = (StrataState.parts.designs ?? {})[a.id];
-        designMenu.otherText = open ? open.path : ".strata/design/";
-        designMenu.heading = "Open a design for " + (a.title || a.name) + ": an .html file in its worktree.";
-        designMenu.show(header.mapToItem(designMenu, Theme.spaceL, header.height));
+        StrataState.call("agent.design.list", { agent: a.id }, (err, list) => {
+            if (designFor !== a.id)
+                return;
+            const now = Date.now();
+            designMenu.items = (err ? [] : (list ?? [])).map(d => ({
+                value: designPrefix + d.id,
+                label: d.title || d.path,
+                about: (d.missing ? "File gone · " : d.shown ? "Shown · " : "") + d.path + " · " + designAge(d.lastOpenedAt, now),
+                warn: !!d.missing
+            }));
+            designMenu.current = open ? designPrefix + open.design : "";
+            designMenu.otherText = ".strata/design/";
+            designMenu.heading = "Open a design for " + (a.title || a.name) + ": one of its own, or an .html file in its worktree.";
+            designMenu.show(header.mapToItem(designMenu, Theme.spaceL, header.height));
+        });
     }
 
-    function openDesign(id, path) {
-        StrataState.call("agent.design.open", {
+    // "8 min", "2 h": how long ago a design was opened.
+    function designAge(at, now) {
+        const secs = Math.max(0, Math.floor((now - at) / 1000));
+        return secs < 60 ? "just now" : secs < 3600 ? Math.floor(secs / 60) + " min" : secs < 86400 ? Math.floor(secs / 3600) + " h" : Math.floor(secs / 86400) + " d";
+    }
+
+    function openDesign(id, value) {
+        const params = value.startsWith(designPrefix) ? {
             agent: id,
-            path: path
-        }, err => report(err));
+            design: Number(value.slice(designPrefix.length))
+        } : {
+            agent: id,
+            path: value
+        };
+        StrataState.call("agent.design.open", params, err => report(err));
     }
 
     function startRename(a) {

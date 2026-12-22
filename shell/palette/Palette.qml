@@ -50,6 +50,14 @@
 // box. Enter puts the clip back (`clipboard.copy`), Shift+Delete forgets it
 // (`clipboard.forget`). The list is fetched on opening and dropped on
 // closing; no clip is in the state stream.
+//
+// The design list (tracked designs) is another: the "Open design…" action
+// lists every hosted session's designs (`agent.design.list`), newest
+// opened first, searched by title, session, project and path
+// (designs.js). Enter shows one again beside its session
+// (`agent.design.open` with its id); a design whose file is gone is
+// refused, and Shift+Delete forgets the selected one
+// (`agent.design.forget`; the file stays). Esc goes back to the search.
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -60,6 +68,7 @@ import "../overlay"
 import "send.js" as Send
 import "entries.js" as Entries
 import "clips.js" as Clips
+import "designs.js" as Designs
 import "share.js" as Share
 
 PanelWindow {
@@ -88,10 +97,12 @@ PanelWindow {
     property string spawnName: ""
     property bool spawnNameEdited: false
     property bool spawnBusy: false
-    // The hosted agent a design is being opened for: while set, the input
-    // holds the design's path in its worktree (agent.design.open).
-    property var designing: null
-    property bool designBusy: false
+    // The design list mode: while set, the list is the hosted sessions'
+    // designs (agent.design.list) and Enter shows one again.
+    property bool listingDesigns: false
+    property var designs: []
+    property bool designsLoading: false
+    property bool designsError: false
     // The screenshot an agent is being picked for (`screenshot.pick`):
     // { shot, project, image }. While set, the list is the agents to send
     // it to, and closing without a choice cancels.
@@ -204,7 +215,7 @@ PanelWindow {
     readonly property string toggleLabels: Entries.toggles(toggleState).map(e => e.label).join("\n")
 
     onToggleLabelsChanged: {
-        if (open && !sending && !sharing && !spawning && !designing && !clipping)
+        if (open && !sending && !sharing && !spawning && !listingDesigns && !clipping)
             refresh(false);
     }
 
@@ -273,8 +284,6 @@ PanelWindow {
         status = "";
         spawning = null;
         spawnBusy = false;
-        designing = null;
-        designBusy = false;
         focusSeen = false;
         activateWhenRanked = false;
         windows = [];
@@ -289,7 +298,7 @@ PanelWindow {
         // Windows are fetched fresh: they change far more often than
         // anything else the palette lists. Picking an agent or a clip
         // needs neither.
-        if (!sending && !sharing && !clipping) {
+        if (!sending && !sharing && !clipping && !listingDesigns) {
             StrataState.call("window.list", {}, (err, list) => {
                 if (!err && open) {
                     windows = list;
@@ -329,6 +338,8 @@ PanelWindow {
         open = false;
         clipping = false;
         clips = [];
+        listingDesigns = false;
+        designs = [];
         muteWait = null;
         muteTimeout.stop();
         rankSeq++;
@@ -484,17 +495,16 @@ PanelWindow {
                 reopen: c
             });
         }
-        // A hosted agent with a worktree can be shown a design
-        // (agent.design.open); the path is typed next.
-        for (const a of (StrataState.parts.agents ?? []).filter(a => a.hosted && a.worktree)) {
+        // The hosted sessions' designs, listed next (agent.design.list).
+        if (StrataState.connected && (StrataState.parts.agents ?? []).some(a => a.hosted && a.worktree)) {
             out.push({
                 kind: "action",
-                key: "design:" + a.id,
+                key: "design-list",
                 glyph: "◧",
-                label: "Open design for " + (a.title || a.name) + "…",
-                extra: [a.name, a.projectName, "design mockup html notes"].filter(s => s).join(" "),
-                hint: "agent.design.open",
-                design: a
+                label: "Open design…",
+                extra: "design mockup html notes designs",
+                hint: "agent.design.list",
+                designList: true
             });
         }
         // Keep awake (awake.set), while strata-core is there to hold it:
@@ -654,7 +664,7 @@ PanelWindow {
             refreshShare(resetSelection);
             return;
         }
-        const all = clipping ? Clips.entries(clips, Date.now()) : entries();
+        const all = clipping ? Clips.entries(clips, Date.now()) : listingDesigns ? designEntries() : entries();
         const seq = ++rankSeq;
         // A reset requested by an earlier, still pending request still stands.
         resetOnRank = resetOnRank || resetSelection;
@@ -662,13 +672,13 @@ PanelWindow {
         const wasConfirming = confirming === current;
         const selected = results[current] ? results[current].entry : null;
         const head = [];
-        const path = clipping ? "" : pathQuery();
+        const path = clipping || listingDesigns ? "" : pathQuery();
         if (path)
             head.push({ entry: { kind: "action", glyph: "+", key: "open-project", label: "Open project " + path, hint: "project.open", path: path }, positions: [] });
 
         const items = all.map(e => ({ kind: e.kind, key: e.key, label: e.label, extra: e.extra || "" }));
         // Every clip can be listed (strata-core keeps 100 by default).
-        const limit = clipping ? 200 : 50;
+        const limit = clipping || listingDesigns ? 200 : 50;
         StrataState.call("palette.rank", { query: query, items: items, limit: limit }, (err, ranked) => {
             if (seq !== rankSeq)
                 return;
@@ -764,8 +774,10 @@ PanelWindow {
                 }
                 StrataState.call("agent.window.open", { agent: result.agent }, openErr => openErr ? fail(openErr.message) : done(entry));
             });
-        } else if (entry.design) {
-            beginDesign(entry.design);
+        } else if (entry.designList) {
+            showDesigns();
+        } else if (entry.designRecord) {
+            openDesignRecord(entry.designRecord);
         } else if (entry.goTo) {
             // As the overlay's Agents box: a hosted agent's tab in its
             // project's agent window (opening the project on the way),
@@ -945,47 +957,87 @@ PanelWindow {
         });
     }
 
-    // --- open a design ---------------------------------------------------
+    // --- the design list --------------------------------------------------
 
-    function beginDesign(agent) {
-        designing = agent;
-        designBusy = false;
-        status = "";
-        const open = (StrataState.parts.designs ?? {})[agent.id];
-        input.text = open ? open.path : ".strata/design/";
-        input.cursorPosition = input.text.length;
+    // The rows: designs.js's, with their project's colour.
+    function designEntries() {
+        const list = Designs.entries(designs, StrataState.projects, Date.now());
+        for (const e of list) {
+            const p = e.project;
+            e.swatch = p && typeof p.color === "number" ? Theme.projectColor(p.color) : Theme.subtle;
+        }
+        return list;
     }
 
-    function endDesign() {
-        designing = null;
+    // "Open design…": the list replaces the search until Esc.
+    function showDesigns() {
+        listingDesigns = true;
+        designs = [];
+        designsLoading = true;
+        designsError = false;
+        query = "";
+        input.text = "";
+        status = "";
+        confirming = -1;
+        refresh(true);
+        input.forceActiveFocus();
+        StrataState.call("agent.design.list", {}, (err, list) => {
+            if (!open || !listingDesigns)
+                return;
+            designsLoading = false;
+            designsError = !!err;
+            designs = err ? [] : (list ?? []);
+            refresh(false);
+        });
+    }
+
+    // Esc: back to the search.
+    function endDesigns() {
+        listingDesigns = false;
+        designs = [];
         status = "";
         query = "";
         input.text = "";
         refresh(true);
     }
 
-    function submitDesign() {
-        const path = input.text.trim();
-        if (designBusy)
-            return;
-        if (!path) {
-            status = "Type the design's path in the worktree first.";
+    // Enter: the design shown beside its session again. As the user's own
+    // choice it opens straight away; a refusal stays on the status line.
+    function openDesignRecord(d) {
+        const refusal = Designs.refusal(d);
+        if (refusal) {
+            fail(refusal);
             return;
         }
-        designBusy = true;
-        status = "";
         StrataState.call("agent.design.open", {
-            agent: designing.id,
-            path: path
+            agent: d.agent,
+            design: d.id
+        }, err => err ? fail(err.message) : close());
+    }
+
+    // Shift+Delete: the selected design is forgotten (its file stays); the
+    // row after it is selected.
+    function forgetDesign() {
+        const item = results[current];
+        if (!item || !item.entry.designRecord || rankPending)
+            return;
+        const d = item.entry.designRecord;
+        StrataState.call("agent.design.forget", {
+            agent: d.agent,
+            design: d.id
         }, err => {
-            designBusy = false;
-            if (!open || !designing)
+            if (err) {
+                fail(err.message);
                 return;
-            // Kept open with the path intact, so a refused one can be fixed.
-            if (err)
-                status = err.message;
-            else
-                done({ kind: "action", key: "design:" + designing.id });
+            }
+            if (!open || !listingDesigns)
+                return;
+            const at = results.findIndex(r => r.entry.designRecord && r.entry.designRecord.id === d.id);
+            if (at >= 0)
+                current = at + 1 < results.length ? at + 1 : Math.max(at - 1, 0);
+            status = "";
+            designs = designs.filter(x => x.id !== d.id);
+            refresh(false);
         });
     }
 
@@ -1001,7 +1053,7 @@ PanelWindow {
 
     function showClipboard(from) {
         // Mod+V over another mode leaves it the way closing would.
-        if (open && (sending || sharing || spawning || designing))
+        if (open && (sending || sharing || spawning || listingDesigns))
             close();
         clipping = true;
         clipsFrom = from;
@@ -1082,7 +1134,8 @@ PanelWindow {
             image: params.image ?? ""
         };
         spawning = null;
-        designing = null;
+        listingDesigns = false;
+        designs = [];
         // Over the clipboard history: the pick replaces it, keys and all.
         clipping = false;
         clips = [];
@@ -1361,9 +1414,8 @@ PanelWindow {
                     focus: true
 
                     onTextChanged: {
-                        // Writing an agent's prompt or a design's path:
-                        // nothing to search.
-                        if (root.spawning || root.designing)
+                        // Writing an agent's prompt: nothing to search.
+                        if (root.spawning)
                             return;
                         root.query = text;
                         root.status = "";
@@ -1374,9 +1426,9 @@ PanelWindow {
                     }
 
                     Text {
-                        visible: (!!root.sending || !!root.sharing || root.clipping) && input.text === ""
+                        visible: (!!root.sending || !!root.sharing || root.clipping || root.listingDesigns) && input.text === ""
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.sending ? "Send screenshot to…" : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : "Search clipboard history…"
+                        text: root.sending ? "Send screenshot to…" : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : "Search clipboard history…"
                         color: Theme.text3
                         font: parent.font
                     }
@@ -1395,13 +1447,6 @@ PanelWindow {
                         // spawn field like any typing.
                         if (ctrl && event.key === Qt.Key_U) {
                             input.remove(0, input.length);
-                        } else if (root.designing) {
-                            if (event.key === Qt.Key_Escape)
-                                root.endDesign();
-                            else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
-                                root.submitDesign();
-                            else
-                                return;
                         } else if (root.spawning) {
                             if (event.key === Qt.Key_Escape)
                                 root.endSpawn();
@@ -1419,11 +1464,15 @@ PanelWindow {
                         } else if (event.key === Qt.Key_Escape) {
                             if (root.clipping && root.clipsFrom === "palette")
                                 root.endClipboard();
+                            else if (root.listingDesigns)
+                                root.endDesigns();
                             else
                                 root.close();
                         } else if (root.clipping && event.key === Qt.Key_Delete && (event.modifiers & Qt.ShiftModifier)) {
                             root.forgetSelected();
-                        } else if (!root.clipping && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
+                        } else if (root.listingDesigns && event.key === Qt.Key_Delete && (event.modifiers & Qt.ShiftModifier)) {
+                            root.forgetDesign();
+                        } else if (!root.clipping && !root.listingDesigns && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
                             root.bringHere(root.current);
                         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             root.activate(root.current);
@@ -1452,9 +1501,9 @@ PanelWindow {
             ListView {
                 id: list
 
-                visible: !root.spawning && !root.designing
+                visible: !root.spawning
                 width: parent.width
-                height: root.spawning || root.designing ? 0 : Math.min(count, root.maxRows) * Theme.rowHeight + (count > 0 ? 2 * Theme.spaceXs : 0)
+                height: root.spawning ? 0 : Math.min(count, root.maxRows) * Theme.rowHeight + (count > 0 ? 2 * Theme.spaceXs : 0)
                 topMargin: Theme.spaceXs
                 bottomMargin: Theme.spaceXs
                 clip: true
@@ -1643,38 +1692,6 @@ PanelWindow {
                 }
             }
 
-            // Opening a design: for which agent, and where the path is.
-            Item {
-                visible: root.designing !== null
-                width: parent.width
-                height: visible ? 2 * Theme.rowHeight : 0
-
-                Text {
-                    x: Theme.spaceL + Theme.spaceXs
-                    width: parent.width - 2 * x
-                    height: Theme.rowHeight
-                    verticalAlignment: Text.AlignVCenter
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                    text: root.designing ? "Open a design for " + (root.designing.title || root.designing.name) + (root.designBusy ? " - opening..." : "") : ""
-                    color: Theme.text2
-                    font: Theme.body
-                }
-
-                Text {
-                    y: Theme.rowHeight
-                    x: Theme.spaceL + Theme.spaceXs
-                    width: parent.width - 2 * x
-                    height: Theme.rowHeight
-                    verticalAlignment: Text.AlignVCenter
-                    elide: Text.ElideMiddle
-                    textFormat: Text.PlainText
-                    text: root.designing ? "An .html file in " + root.designing.worktree + "  -  Enter open  -  Esc back" : ""
-                    color: Theme.text3
-                    font: Theme.hint
-                }
-            }
-
             // Picking an agent: the keys.
             Text {
                 visible: !!root.sending && root.results.length > 0
@@ -1694,9 +1711,13 @@ PanelWindow {
                     enabled: root.clipsEnabled,
                     loading: root.clipsLoading,
                     query: root.query
+                }) : root.listingDesigns ? Designs.emptyText({
+                    error: root.designsError,
+                    loading: root.designsLoading,
+                    query: root.query
                 }) : root.sharing ? (root.query === "" ? "Nothing to share" : "No matches") : root.query === "" ? "No agents or open projects" : "No matches"
 
-                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || !!root.sharing || root.clipping) && emptyText !== "")
+                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || !!root.sharing || root.clipping || root.listingDesigns) && emptyText !== "")
                 width: parent.width
                 height: visible ? Theme.rowHeight - Theme.spaceXs : 0
                 leftPadding: Theme.spaceL + Theme.spaceXs
@@ -1941,6 +1962,19 @@ PanelWindow {
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
                 text: (root.results.length > 0 ? "↑↓ choose  -  Enter copy  -  Shift+Del forget  -  " : "") + "Esc " + (root.clipsFrom === "palette" ? "back" : "close")
+                color: Theme.text3
+                font: Theme.hint
+            }
+
+            // The design list: the keys.
+            Text {
+                visible: root.listingDesigns
+                width: parent.width
+                height: visible ? Theme.rowHeight - Theme.spaceXs : 0
+                leftPadding: Theme.spaceL + Theme.spaceXs
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                text: (root.results.length > 0 ? "↑↓ choose  -  Enter open  -  Shift+Del forget  -  " : "") + "Esc back"
                 color: Theme.text3
                 font: Theme.hint
             }
