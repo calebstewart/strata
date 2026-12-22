@@ -32,6 +32,14 @@ Rectangle {
     SignalSpy { id: cycles; target: c; signalName: "cycle" }
     SignalSpy { id: removes; target: c; signalName: "removeNote" }
     SignalSpy { id: clears; target: c; signalName: "clearNotes" }
+    SignalSpy { id: reviewRemoves; target: c; signalName: "removeReviewNote" }
+    SignalSpy { id: reviewClears; target: c; signalName: "clearReviewNotes" }
+    SignalSpy { id: unattaches; target: c; signalName: "removeAttachment" }
+    SignalSpy { id: pastes; target: c; signalName: "pasteWanted" }
+    SignalSpy { id: fits; target: c; signalName: "fitAttachment" }
+    SignalSpy { id: scales; target: c; signalName: "scaleWanted" }
+    SignalSpy { id: picks; target: c; signalName: "pick" }
+    SignalSpy { id: pickDeletes; target: c; signalName: "pickDelete" }
 
     function find(item, test) {
         for (const child of item.children) {
@@ -111,6 +119,36 @@ Rectangle {
             keyClick(Qt.Key_Backtab, Qt.ControlModifier | Qt.ShiftModifier);
             compare(modes.count, 1);
             compare(cycles.count, before + 1);
+            c.text = "";
+        }
+
+        function test_up_down_and_delete_pick_from_a_list_while_the_box_is_empty() {
+            c.text = "";
+            c.forceActiveFocus();
+            picks.clear();
+            pickDeletes.clear();
+            // Without a list, the keys stay the editor's.
+            c.picking = false;
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Delete);
+            compare(picks.count, 0);
+            compare(pickDeletes.count, 0);
+            c.picking = true;
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Up);
+            compare(picks.count, 3);
+            compare(picks.signalArguments[0][0], 1);
+            compare(picks.signalArguments[2][0], -1);
+            keyClick(Qt.Key_Delete);
+            compare(pickDeletes.count, 1);
+            // Typing gives the keys back to the text.
+            c.text = "a prompt";
+            keyClick(Qt.Key_Up);
+            keyClick(Qt.Key_Delete);
+            compare(picks.count, 3);
+            compare(pickDeletes.count, 1);
+            c.picking = false;
             c.text = "";
         }
 
@@ -239,6 +277,177 @@ Rectangle {
             c.notes = [];
             tryVerify(() => !bar.visible);
             compare(c.implicitHeight, plain);
+        }
+
+        function test_review_notes_show_in_their_own_group() {
+            c.text = "";
+            const bar = find(c, x => x instanceof NotesBar);
+            c.notes = [
+                {id: 12, kind: "text", note: "Too wordy.", quote: "how we reach you", prefix: "", suffix: "", start: ["p", 0], end: ["p", 3], createdAt: 1, sentAt: null}
+            ];
+            c.notesPath = ".strata/design/settings.html";
+            c.reviewNotes = [
+                {id: 31, path: "shell/lock/Fade.qml", lines: [{kind: "added", new: 19, text: "    duration: <b>450</b>"}], more: 0, new: [19, 20], removed: null, note: "Use the theme", location: "lines 19–20", createdAt: 2},
+                {id: 32, path: "src/x.rs", lines: [{kind: "removed", old: 7, text: "gone"}], more: 0, new: null, removed: [7, 7], note: "Why?", location: "old line 7, removed", createdAt: 3}
+            ];
+            c.reviewBranch = "strata/fix";
+            const review = find(bar, x => x.objectName === "reviewNotes");
+            const list = find(review, x => x instanceof ListView);
+            tryVerify(() => bar.visible && list.count === 2 && list.itemAtIndex(1));
+            compare(texts(review, []), [
+                "◧ 2 review notes on strata/fix", "clear",
+                "1", "Fade.qml:19–20", "“duration: <b>450</b>”", "Use the theme", "×",
+                "2", "x.rs:−7", "“gone”", "Why?", "×"
+            ]);
+            // The first group's clear names the key, for both.
+            compare(texts(find(bar, x => x.objectName === "designNotes"), [])[1], "clear · Ctrl+Backspace both");
+            const xs = [];
+            (function collect(item) {
+                for (const child of item.children) {
+                    if (child instanceof Text && child.visible && child.text === "×")
+                        xs.push(child);
+                    collect(child);
+                }
+            })(review);
+            mouseClick(xs[0]);
+            compare(reviewRemoves.signalArguments[0][0], 31);
+            const clear = (function first(item) {
+                for (const child of item.children) {
+                    if (child instanceof Text && child.visible && child.text === "clear")
+                        return child;
+                    const found = first(child);
+                    if (found)
+                        return found;
+                }
+                return null;
+            })(review);
+            mouseClick(clear);
+            compare(reviewClears.count, 1);
+            // Review notes alone: the bar shows, Ctrl+Backspace clears.
+            c.notes = [];
+            clears.clear();
+            c.forceActiveFocus();
+            keyClick(Qt.Key_Backspace, Qt.ControlModifier);
+            compare(clears.count, 1);
+            c.reviewNotes = [];
+            tryVerify(() => !bar.visible);
+        }
+
+        function test_attachments_show_as_chips_above_the_box() {
+            c.text = "";
+            c.forceActiveFocus();
+            const plain = c.implicitHeight;
+            c.attachments = [
+                {id: "a1", name: "Pasted image.png", kind: "image", bytes: 1900000, preview: ""},
+                {id: "a2", name: "build.log", kind: "text", bytes: 20480},
+                {id: "a3", name: "spec.pdf", kind: "file", bytes: 2200000}
+            ];
+            const chips = find(c, x => x.attachments !== undefined && x.editable === true);
+            // Laid out a frame later, pushing the box down.
+            tryVerify(() => chips.visible && chips.height > 0 && c.implicitHeight > plain + chips.height);
+            const shown = texts(chips, []);
+            verify(shown.includes("Pasted image.png"), shown);
+            verify(shown.includes("1.8 MiB"), shown);
+            verify(shown.includes("20 KiB · contents"), shown);
+            verify(shown.includes("2.1 MiB · path"), shown);
+
+            // × removes that one.
+            const xs = [];
+            (function collect(item) {
+                for (const child of item.children) {
+                    if (child instanceof Text && child.visible && child.text === "×")
+                        xs.push(child);
+                    collect(child);
+                }
+            })(chips);
+            compare(xs.length, 3);
+            mouseClick(xs[1]);
+            compare(unattaches.count, 1);
+            compare(unattaches.signalArguments[0][0], "a2");
+
+            // While a send is on its way, nothing comes off.
+            c.readOnly = true;
+            tryVerify(() => {
+                const shown = [];
+                (function collect(item) {
+                    for (const child of item.children) {
+                        if (child instanceof Text && child.visible && child.text === "×")
+                            shown.push(child);
+                        collect(child);
+                    }
+                })(chips);
+                return shown.length === 0;
+            });
+            c.readOnly = false;
+
+            // A late text paste goes where the caret was at Ctrl+V.
+            c.text = "ab";
+            const edit = layers()[2];
+            edit.cursorPosition = 1;
+            const at = c.caret();
+            compare(at, 1);
+            edit.cursorPosition = 2;
+            c.pasteText(at);
+            compare(edit.cursorPosition, 1);
+            c.text = "";
+
+            // Ctrl+V asks the window; nothing is pasted meanwhile.
+            pastes.clear();
+            keyClick(Qt.Key_V, Qt.ControlModifier);
+            compare(pastes.count, 1);
+            compare(c.text, "");
+            // Not while nothing can be typed.
+            c.readOnly = true;
+            keyClick(Qt.Key_V, Qt.ControlModifier);
+            compare(pastes.count, 1);
+            c.readOnly = false;
+
+            c.attachments = [];
+            tryVerify(() => !chips.visible);
+            compare(c.implicitHeight, plain);
+        }
+
+        // #267: an image over the cap asks what to do with it on its chip.
+        function test_an_oversized_image_asks_on_its_chip() {
+            c.text = "";
+            c.forceActiveFocus();
+            c.attachments = [
+                {id: "big", name: "Screenshot.png", kind: "image", bytes: 6500000, preview: "/nonexistent", oversize: true, pixels: {width: 5120, height: 2880}}
+            ];
+            const chips = find(c, x => x.attachments !== undefined && x.editable === true);
+            tryVerify(() => chips.visible && chips.height > 0);
+            let shown = texts(chips, []);
+            verify(shown.includes("6.2 MiB · too big"), shown);
+            verify(shown.includes("Scale down"), shown);
+            verify(shown.includes("Send as path"), shown);
+            // No thumbnail: the whole image would be decoded to draw it.
+            verify(!find(chips, x => x instanceof Image && x.visible), "a thumbnail");
+
+            fits.clear();
+            mouseClick(find(chips, x => x.objectName === "fit-path" && x.visible));
+            compare(fits.count, 1);
+            compare(fits.signalArguments[0][0], "big");
+            compare(fits.signalArguments[0][1], "path");
+            mouseClick(find(chips, x => x.objectName === "fit-scaled" && x.visible));
+            compare(fits.signalArguments[1][1], "scaled");
+
+            // Ctrl+Shift+S asks the window to scale them all.
+            scales.clear();
+            keyClick(Qt.Key_S, Qt.ControlModifier | Qt.ShiftModifier);
+            compare(scales.count, 1);
+
+            // While it is scaled: no choices.
+            c.attachments = [Object.assign({}, c.attachments[0], {fitting: true})];
+            tryVerify(() => texts(chips, []).includes("6.2 MiB · scaling…"));
+            shown = texts(chips, []);
+            verify(!shown.includes("Scale down"), shown);
+
+            // Scaled: an image again, saying so.
+            c.attachments = [{id: "big", name: "Screenshot.png", kind: "image", bytes: 1153434, preview: "", pixels: {width: 1568, height: 882}, scaledFrom: {width: 5120, height: 2880}}];
+            tryVerify(() => texts(chips, []).includes("1.1 MiB · scaled to 1568×882"));
+
+            c.attachments = [];
+            tryVerify(() => !chips.visible);
         }
 
         function test_a_suggestion_is_taken_with_tab_or_right_and_never_sent() {

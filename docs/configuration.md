@@ -25,6 +25,7 @@ programs.strata = {
 | `ui.scale` | `1.0` | Scale of strata's own UI, on top of the monitor scale |
 | `systemd.autostart` | `true` | Start `strata.target` with the graphical session; off to start it by hand |
 | `hyprland.enable` | Hyprland's `enable` | Write strata's gaps, borders, layout, colours and binds into home-manager's Hyprland config |
+| `screenshots.dir` | `~/Pictures/Screenshots` | Where a [screenshot](usage.md#screenshots)'s Save puts it; made if missing, never overwriting a file |
 
 ## Look
 
@@ -64,6 +65,14 @@ The bind names are in [usage.md](usage.md#keys).
 | `spaces.research.autostart` | `true` | Start it at login |
 | `spaces.research.startOnToggle` | `true` | Start it when the key is pressed |
 
+## Scratch terminal
+
+| Option | Default | |
+|---|---|---|
+| `scratch.enable` / `.key` | `true` / `"grave"` | The [scratch terminal](usage.md#scratch-terminal) |
+| `scratch.class` | `"strata-scratch"` | Its window class, which the window rules match. Must differ from your other terminals' |
+| `scratch.args` | `-o window.opacity=0.78 -o window.padding.x=16 -o window.padding.y=12` | Further terminal arguments: the glass and padding, as Alacritty overrides |
+
 ## Terminals
 
 | Option | Default | |
@@ -86,10 +95,37 @@ The bind names are in [usage.md](usage.md#keys).
 | `idle.screenOffAfter` | `300` | Seconds before the screens turn off, or `null` |
 | `idle.suspendAfter` | `600` | Seconds before suspending, or `null` |
 | `idle.suspendCommand` | `"systemctl suspend"` | Also used by the palette's Suspend |
+| `battery.low` | `20` | Battery percentage for one low-battery notification, on battery only, once per discharge. `0`: off |
+| `battery.critical` | `10` | Battery percentage for a critical notification that stays until dismissed (or the battery charges). `0`: off |
+| `battery.criticalAction` | `"none"` | `"suspend"` or `"hibernate"` a minute after the critical notification, if still on battery. Never while charging |
+
+## Clipboard history
+
+Options under `programs.strata.clipboard`; see [what is never kept](usage.md#what-is-never-kept).
+
+| Option | Default | |
+|---|---|---|
+| `history` | `true` | Keep a history of copies for `Mod+V`. Off: the clipboard is not watched, and the `clipboard` bind is dropped |
+| `maxEntries` | `100` | The most clips kept; the oldest falls off |
+| `maxTextBytes` | `262144` (256 KiB) | The largest text or file list kept; larger ones are skipped whole |
+| `maxImageBytes` | `16777216` (16 MiB) | The largest image kept |
+| `maxTotalBytes` | `67108864` (64 MiB) | All clips together, held in memory; the oldest fall off past it |
+| `excludeClasses` | KeePassXC, 1Password, Bitwarden | Window classes (case-insensitive) whose copies are never kept |
+| `excludeSources` | the LastPass, Bitwarden and 1Password Chrome extensions | Prefixes of Chromium's `chromium/x-source-url`; a copy from a matching source is never kept. Find one with `wl-paste --type chromium/x-source-url` after copying from it |
+
+## Sharing the screen
+
+Options under `programs.strata.sharePicker`; see [sharing the screen](usage.md#sharing-the-screen). They are written to `~/.config/hypr/xdph.conf`, which xdg-desktop-portal-hyprland reads when it starts: a change applies from the next login, or `systemctl --user restart xdg-desktop-portal-hyprland`.
+
+| Option | Default | |
+|---|---|---|
+| `enable` | `true` | Pick what to share in strata's palette. Off: no `xdph.conf` is written, and xdph's own picker comes back |
+| `rememberByDefault` | `false` | "Let the app share this again without asking" starts on (xdph's `screencopy:allow_token_by_default`) |
+| `extraConfig` | `""` | More xdph settings, in its syntax, after strata's; a value set here wins. Put them here rather than writing `xdph.conf` yourself, which would collide |
 
 ## Agents
 
-Everything here defaults to on when `programs.claude-code.enable` is set.
+Everything here but `agents.spend.weeklyAlertUsd` defaults to on when `programs.claude-code.enable` is set.
 
 | Option | Default | |
 |---|---|---|
@@ -99,6 +135,7 @@ Everything here defaults to on when `programs.claude-code.enable` is set.
 | `agents.host.enable` | `programs.claude-code.enable` | `strata-sidecar.service`, which runs [hosted agents](agents.md#hosted-agents) |
 | `agents.host.claude` | `programs.claude-code.package`'s `claude` | The `claude` the host runs and a hand-off resumes. `null` lets the Agent SDK find one on `PATH` |
 | `agents.design.enable` | `agents.host.enable` | The [design mode](agents.md#design-mode) viewer |
+| `agents.spend.weeklyAlertUsd` | `null` | A notification when the week's estimated [spend](agents.md#spend) passes this many US dollars. `null` turns it off |
 | `agents.remote.enable` | `false` | `strata-remote.service`, the bridge for [remote access](agents.md#remote-access). Set it up from strata: the token goes in the login keyring, not in Nix |
 
 Enabling `programs.claude-code` gives `~/.claude/settings.json` to home-manager. By default the file becomes a read-only link, so settings Claude Code writes itself (`/config`, `/model`) no longer stick. `programs.claude-code.mutableSettings = true` merges the declared settings into a writable file instead. Without the home-manager module, see [agents.md](agents.md#terminal-agents) for the hook snippet.

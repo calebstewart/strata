@@ -31,19 +31,26 @@ Design = Callable[[str, str | None], Awaitable[Any]]
 
 # An intake session's tools reach strata-core (project intake):
 # `intake_tool(action, args)`, `action` one of `refresh_snapshot`,
-# `get_brief`, `get_diff_stat`, `propose_session` or `park_idea` with its
-# arguments.
+# `get_brief`, `get_diff_stat`, `search_history`, `github_search`,
+# `github_get`, `propose_session` or `park_idea` with its arguments.
 # Returns strata-core's answer; raises `core.RpcError` when it refuses.
 IntakeTool = Callable[[str, dict[str, Any]], Awaitable[Any]]
+# The intake actions that only read GitHub: they order nothing, so the host
+# sends them beside its reports rather than between them (`Host._intake`).
+GITHUB_ACTIONS = frozenset({"github_search", "github_get"})
 
 
 class Session(Protocol):
     """One open Claude Code session."""
 
-    async def send(self, prompt: str, uuid: str | None = None) -> None:
+    async def send(
+        self, prompt: str, uuid: str | None = None, content: list[dict[str, Any]] | None = None
+    ) -> None:
         """Sends a prompt. Returns once it is sent, not when the turn ends.
         With `uuid`, Claude Code reports what becomes of it under that id
-        (`command_lifecycle` messages), and `cancel` can withdraw it."""
+        (`command_lifecycle` messages), and `cancel` can withdraw it. With
+        `content` (the SDK's blocks: text and images, `attachments`), those
+        are sent rather than `prompt`."""
 
     async def cancel(self, uuid: str) -> bool:
         """Withdraws the prompt sent with `uuid` if the session has not

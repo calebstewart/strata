@@ -98,7 +98,8 @@ let
   # with everything a string literal must escape (both quotes, a backslash,
   # a `$` and a newline), which must reach ShellConfig.qml as exactly this
   # command, no lock on idle, the lock screen's footer status off and its
-  # desktop fade on.
+  # desktop fade on, and the share picker remembering by default with an xdph
+  # setting of the user's own.
   quotedSuspend = "systemctl suspend && echo \"it's done\" \\ \${HOME}\n";
   altFiles =
     (hm.extendModules {
@@ -108,12 +109,22 @@ let
           programs.strata.idle.lockAfter = null;
           programs.strata.lock.systemStatus.enable = false;
           programs.strata.lock.desktopFade.enable = true;
+          programs.strata.sharePicker.rememberByDefault = true;
+          programs.strata.sharePicker.extraConfig = ''
+            screencopy {
+              max_fps = 30
+            }
+          '';
         }
       ];
     }).config.home-files;
   # Remote access on: its bridge's unit, and strata-core told it is there.
   remoteFiles =
     (hm.extendModules { modules = [ { programs.strata.agents.remote.enable = true; } ]; })
+    .config.home-files;
+  # The share picker turned off: no xdph.conf at all.
+  noShareFiles =
+    (hm.extendModules { modules = [ { programs.strata.sharePicker.enable = false; } ]; })
     .config.home-files;
   # The research browser is the build programs.chromium configures, flags
   # included, and plain Chromium without it. Compared by derivation path, so
@@ -227,6 +238,13 @@ let
     else
       "^bind=ALT, Space, exec, .*/bin/quickshell ipc ";
 
+  # The clipboard history's (Mod+V), the same way.
+  clipboardBind =
+    if isLua then
+      ''hl\.bind\("ALT \+ V", \(hl\.dsp\.exec_cmd\(".*/bin/quickshell ipc ''
+    else
+      "^bind=ALT, V, exec, .*/bin/quickshell ipc ";
+
   # The agent window's, the same way.
   agentWindowBind =
     if isLua then
@@ -261,7 +279,7 @@ let
         "hl.layer_rule({"
         ''["blur"] = true,''
         ''["ignore_alpha"] = 0.6,''
-        ''["namespace"] = "^strata-(overlay|palette|toasts|peek|inbox|notifications)$"''
+        ''["namespace"] = "^strata-(overlay|palette|toasts|peek|inbox|notifications|osd)$"''
         ''["active_border"] = "rgba(89b4faff)"''
         ''["allow_session_lock_restore"] = true''
         ''hl.bind("ALT + T", (hl.dsp.exec_cmd("true")))''
@@ -278,11 +296,21 @@ let
         ''["class"] = "^strata-design$"''
         ''["no_initial_focus"] = true''
         ''["tile"] = true''
+        # The scratch terminal (scratch.nix): its key, a floating box that
+        # keeps focus, the palette's dim, and Esc passed to it over a space.
+        ''hl.bind("ALT + grave", (hl.dsp.exec_cmd("/nix/store/''
+        ''["class"] = "^strata-scratch$"''
+        ''["stay_focused"] = true''
+        ''["dim_around"] = 0.45''
+        ''if w ~= nil and w.class == "strata-scratch" then''
         # The keymap (keymap.nix).
         ''hl.bind("ALT + H", (hl.dsp.focus({ direction = "l" })))''
         ''hl.bind("ALT + SHIFT + H", (hl.dsp.layout("swapcol l")))''
         ''hl.bind("ALT + SHIFT + J", (hl.dsp.window.move({ direction = "d" })))''
-        ''hl.bind("ALT + Tab", (hl.dsp.focus({ workspace = "previous" })))''
+        ''hl.bind("ALT + Tab", (hl.dsp.exec_cmd("/nix/store/''
+        ''/bin/strata project previous")))''
+        ''hl.bind("ALT + O", (hl.dsp.exec_cmd("/nix/store/''
+        ''/bin/strata project move")))''
         ''hl.bind("ALT + Q", (hl.dsp.window.close()))''
         ''hl.bind("ALT + Return", (hl.dsp.exec_cmd("/nix/store/''
         ''hl.bind("XF86AudioRaiseVolume", (hl.dsp.exec_cmd("''
@@ -295,8 +323,8 @@ let
         # Blur behind the glass layer surfaces (not the lock screen), at the
         # theme's strength.
         "size=14"
-        "layerrule=blur on, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|notifications)$"
-        "layerrule=ignore_alpha 0.6, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|notifications)$"
+        "layerrule=blur on, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|notifications|osd)$"
+        "layerrule=ignore_alpha 0.6, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|notifications|osd)$"
         "col.active_border=rgba(89b4faff)"
         "allow_session_lock_restore=true"
         "bind=ALT, T, exec, true"
@@ -311,11 +339,20 @@ let
         # The design viewer tiles and never takes focus as it maps.
         "windowrule=tile on, match:class ^strata-design$"
         "windowrule=no_initial_focus on, match:class ^strata-design$"
+        # The scratch terminal (scratch.nix).
+        "bind=ALT, grave, exec, /nix/store/"
+        "windowrule=float on, match:class ^strata-scratch$"
+        "windowrule=size monitor_w*0.7 monitor_h*0.55, match:class ^strata-scratch$"
+        "windowrule=stay_focused on, match:class ^strata-scratch$"
+        "dim_around=0.45"
         # The keymap (keymap.nix).
         "bind=ALT, H, movefocus, l"
         "bind=ALT SHIFT, H, layoutmsg, swapcol l"
         "bind=ALT SHIFT, J, movewindow, d"
-        "bind=ALT, Tab, workspace, previous"
+        "bind=ALT, Tab, exec, /nix/store/"
+        "/bin/strata project previous"
+        "bind=ALT SHIFT, O, exec, /nix/store/"
+        "/bin/strata window move-monitor"
         "bind=ALT, Q, killactive,"
         "bind=ALT, Return, exec, /nix/store/"
         "bindle=, XF86AudioRaiseVolume, exec, "
@@ -359,6 +396,13 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and (.agentHost.restart | .[0] | endswith("/bin/systemctl"))
     and (.agentHost.restart[1:] == ["--user", "restart", "strata-sidecar.service"])
     and (.design.viewer | length == 1 and (.[0] | endswith("/bin/strata-design")))
+    and .scratch.class == "strata-scratch"
+    and .scratch.args == ["-o", "window.opacity=0.78", "-o", "window.padding.x=16", "-o", "window.padding.y=12"]
+    and .clipboardHistory.enabled == true
+    and .clipboardHistory.maxEntries == 100
+    and .clipboardHistory.maxTotalBytes == 67108864
+    and (.clipboardHistory.excludeSources | index("chrome-extension://hdokiejnpimakedhajhdlcegeplioahd/") != null)
+    and (.share.slurp | endswith("/bin/slurp"))
     and (has("remote") | not)
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
 
@@ -462,6 +506,23 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "research browser lacks its own profile"; exit 1; }
   grep -q -- '--class=strata-research' "$units/strata-research.service" \
     || { echo "research browser lacks --class"; exit 1; }
+
+  # The screen-share picker (#289): xdph runs a wrapper that runs `strata
+  # share-picker`; "don't ask again" starts off unless asked for, and the
+  # user's own xdph settings follow strata's.
+  xdph=${files}/.config/hypr/xdph.conf
+  wrapper=$(sed -n 's/^ *custom_picker_binary = //p' "$xdph")
+  test -x "$wrapper" || { echo "xdph.conf has no picker:"; cat "$xdph"; exit 1; }
+  grep -qE '^exec /nix/store/[^ ]*/bin/strata share-picker "\$@"$' "$wrapper" \
+    || { echo "the share picker wrapper does not run strata share-picker:"; cat "$wrapper"; exit 1; }
+  grep -qx '  allow_token_by_default = false' "$xdph" \
+    || { echo "xdph.conf remembers by default:"; cat "$xdph"; exit 1; }
+  grep -qx '  allow_token_by_default = true' ${altFiles}/.config/hypr/xdph.conf \
+    || { echo "rememberByDefault does not reach xdph.conf"; cat ${altFiles}/.config/hypr/xdph.conf; exit 1; }
+  grep -qx '  max_fps = 30' ${altFiles}/.config/hypr/xdph.conf \
+    || { echo "extraConfig does not reach xdph.conf"; cat ${altFiles}/.config/hypr/xdph.conf; exit 1; }
+  test ! -e ${noShareFiles}/.config/hypr/xdph.conf \
+    || { echo "sharePicker.enable = false still writes xdph.conf"; exit 1; }
 
   grep -q '"scale":1.25' ${files}/.config/strata/theme.json \
     || { echo "theme.json lacks the scale"; cat ${files}/.config/strata/theme.json; exit 1; }
@@ -625,6 +686,10 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "no palette bind on ALT+Space"; exit 1; }
   grep -qF -- "ipc -p $shell call palette toggle" "$hypr" \
     || { echo "the palette bind does not target the running shell config"; exit 1; }
+  grep -qE -- ${pkgs.lib.escapeShellArg clipboardBind} "$hypr" \
+    || { echo "no clipboard history bind on ALT+V"; exit 1; }
+  grep -qF -- "ipc -p $shell call palette clipboard" "$hypr" \
+    || { echo "the clipboard history bind does not target the running shell config"; exit 1; }
   grep -qE -- ${pkgs.lib.escapeShellArg agentWindowBind} "$hypr" \
     || { echo "no agent window bind on ALT+SHIFT+A"; exit 1; }
   grep -qF -- "ipc -p $shell call agents toggle" "$hypr" \

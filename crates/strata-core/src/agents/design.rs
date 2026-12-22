@@ -31,7 +31,7 @@ use std::sync::{Arc, MutexGuard};
 
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use strata_ipc::RpcError;
 
 use super::host::hosted_id;
@@ -363,20 +363,20 @@ pub(super) fn quote(s: &str) -> String {
     out
 }
 
-/// Every `<`, backslashes, `/design-notes` (in any case) in `text` with
-/// one backslash more (`add`) or one fewer: how a note's closing tag is
-/// defused and put back. Each sequence keeps its `<` and only gains or
-/// loses a backslash after it, so adding one and then taking it away gives
-/// back any text, even one that already had `<\/design-notes` in it.
-fn shift_escapes(text: &str, add: bool) -> String {
-    const TAG: &str = "/design-notes";
+/// Every `<`, backslashes, `/<tag>` (in any case; `tag` is lower case) in
+/// `text` with one backslash more (`add`) or one fewer: how a note's
+/// closing tag is defused and put back. Each sequence keeps its `<` and
+/// only gains or loses a backslash after it, so adding one and then taking
+/// it away gives back any text, even one that already had
+/// `<\/design-notes` in it.
+fn shift_escapes(text: &str, tag: &str, add: bool) -> String {
     let lower = text.to_ascii_lowercase();
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     let mut from = 0;
-    while let Some(i) = lower[from..].find(TAG) {
+    while let Some(i) = lower[from..].find(tag) {
         let slash = from + i;
-        from = slash + TAG.len();
+        from = slash + tag.len();
         let lead = lower[..slash].trim_end_matches('\\');
         if !lead.ends_with('<') || (!add && lead.len() == slash) {
             continue;
@@ -401,7 +401,12 @@ fn shift_escapes(text: &str, add: bool) -> String {
 /// `<\/design-notes`, and a backslash added to one already written so, so
 /// it reads back as it was: [`unnote`]).
 fn note_text(note: &str) -> String {
-    shift_escapes(note, true)
+    tagged_note_text(note, "/design-notes")
+}
+
+/// [`note_text`] for a block closed by `</name>` (`tag` is `/name`).
+pub(super) fn tagged_note_text(note: &str, tag: &str) -> String {
+    shift_escapes(note, tag, true)
         .lines()
         .collect::<Vec<_>>()
         .join("\n         ")
@@ -511,7 +516,7 @@ pub struct SentNote {
 
 /// The value of a double-quoted string at the start of `s`, as [`quote`]
 /// writes one, and what follows it.
-fn unquote(s: &str) -> Option<(String, &str)> {
+pub(super) fn unquote(s: &str) -> Option<(String, &str)> {
     let mut chars = s.strip_prefix('"')?.char_indices();
     let body = &s[1..];
     let mut out = String::new();
@@ -542,7 +547,7 @@ fn unquote(s: &str) -> Option<(String, &str)> {
 }
 
 /// [`unquote`] for a string that is all of `s`.
-fn unquote_all(s: &str) -> Option<String> {
+pub(super) fn unquote_all(s: &str) -> Option<String> {
     unquote(s).and_then(|(value, rest)| rest.is_empty().then_some(value))
 }
 
@@ -550,12 +555,17 @@ fn unquote_all(s: &str) -> Option<String> {
 /// continuation `lines`, with the backslash it added to each closing tag
 /// taken away.
 fn unnote(first: &str, rest: &[&str]) -> String {
+    tagged_unnote(first, rest, "/design-notes")
+}
+
+/// [`unnote`] for a block closed by `</name>` (`tag` is `/name`).
+pub(super) fn tagged_unnote(first: &str, rest: &[&str], tag: &str) -> String {
     let mut text = first.to_owned();
     for line in rest {
         text.push('\n');
         text.push_str(line);
     }
-    shift_escapes(&text, false)
+    shift_escapes(&text, tag, false)
 }
 
 /// A whole block, as [`block`] writes it, from its opening tag to its
@@ -667,32 +677,48 @@ fn page_path(path: &str) -> String {
 /// which outlives the agent. Not worth it for a block nobody types by
 /// accident.
 pub fn split_block(text: &str) -> Option<(String, SentNotes)> {
-    const OPEN: &str = "<design-notes file=";
-    const CLOSE: &str = "\n</design-notes>";
+    split_tagged(
+        text,
+        "<design-notes file=",
+        "\n</design-notes>",
+        parse_block,
+    )
+}
+
+/// The first block in `text` that starts with `open` at the start of a
+/// line, ends with `close` (a line break and the closing tag) on a line of
+/// its own, and that `parse` reads whole; and the text around it, joined
+/// with a blank line. What [`split_block`] does for any block.
+pub(super) fn split_tagged<T>(
+    text: &str,
+    open: &str,
+    close: &str,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Option<(String, T)> {
     let mut from = 0;
     // The first closing tag at or after the last opening one tried: still
     // the first after the next while it lies past it, so a prompt of many
     // opening lines is not searched to its end for each.
-    let mut close: Option<usize> = None;
-    while let Some(i) = text[from..].find(OPEN) {
+    let mut found: Option<usize> = None;
+    while let Some(i) = text[from..].find(open) {
         let start = from + i;
-        from = start + OPEN.len();
+        from = start + open.len();
         if start > 0 && !text[..start].ends_with('\n') {
             continue;
         }
-        let c = match close {
+        let c = match found {
             Some(c) if c >= start => c,
-            _ => match text[start..].find(CLOSE) {
+            _ => match text[start..].find(close) {
                 Some(j) => start + j,
                 None => break,
             },
         };
-        close = Some(c);
-        let end = c + CLOSE.len();
+        found = Some(c);
+        let end = c + close.len();
         if end < text.len() && !text[end..].starts_with('\n') {
             continue;
         }
-        let Some(notes) = parse_block(&text[start..end]) else {
+        let Some(parsed) = parse(&text[start..end]) else {
             continue;
         };
         let before = text[..start].trim_end();
@@ -702,7 +728,7 @@ pub fn split_block(text: &str) -> Option<(String, SentNotes)> {
             (true, false) => after.to_owned(),
             (false, false) => format!("{before}\n\n{after}"),
         };
-        return Some((rest, notes));
+        return Some((rest, parsed));
     }
     None
 }
@@ -800,6 +826,14 @@ fn mark_sent(conn: &Connection, ids: &[i64], at: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// The session the user has in focus, and the shell connection that said
+/// so (`agent.window.focus`).
+#[derive(Debug, Clone)]
+pub(super) struct Focus {
+    pub agent: String,
+    pub peer: usize,
+}
+
 // ---- The service ----
 
 impl AgentService {
@@ -824,10 +858,18 @@ impl AgentService {
     /// worktree's exclude file has `.strata/` (worktrees made before design
     /// mode get it here).
     pub async fn open_design(&self, id: &str, path: &str) -> Result<DesignInfo, RpcError> {
+        let rel = self.resolve_design(id, path).await?;
+        self.open_resolved_design(id, rel)
+    }
+
+    /// `path` checked as a design of `id` (see [`resolve`]), relative to
+    /// its worktree; and the worktree's exclude file made to have
+    /// `.strata/`.
+    pub(super) async fn resolve_design(&self, id: &str, path: &str) -> Result<String, RpcError> {
         let tree = Self::design_worktree(&mut self.lock(), id)?;
         let git = self.git();
         let given = path.to_owned();
-        let rel = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let rel = resolve(&tree, &given)?;
             if let Err(err) = worktree::exclude_strata(&git, &tree) {
                 tracing::warn!("cannot exclude .strata/ in {}: {err}", tree.display());
@@ -835,13 +877,31 @@ impl AgentService {
             Ok::<_, RpcError>(rel)
         })
         .await
-        .map_err(|e| RpcError::internal(format!("agent.design.open failed: {e}")))??;
+        .map_err(|e| RpcError::internal(format!("agent.design.open failed: {e}")))?
+    }
 
+    /// Opens the checked `rel` as `id`'s design. A design request the
+    /// agent made is settled by it: the design is open, however it came
+    /// to be.
+    fn open_resolved_design(&self, id: &str, rel: String) -> Result<DesignInfo, RpcError> {
         let now = now_ms();
-        let info = {
-            let mut inner = self.lock();
+        let info = self.open_resolved_locked(&mut self.lock(), id, rel, now)?;
+        self.ensure_viewer(now);
+        Ok(info)
+    }
+
+    /// [`Self::open_resolved_design`] under the lock; the caller then makes
+    /// sure of the viewer ([`Self::ensure_viewer`]).
+    pub(super) fn open_resolved_locked(
+        &self,
+        inner: &mut Inner,
+        id: &str,
+        rel: String,
+        now: i64,
+    ) -> Result<DesignInfo, RpcError> {
+        {
             // Forgotten or handed off meanwhile.
-            Self::design_worktree(&mut inner, id)?;
+            Self::design_worktree(inner, id)?;
             let conn = self.store.conn();
             let design = match inner.designs.remove(id) {
                 Some(mut same) if same.path == rel => {
@@ -870,12 +930,11 @@ impl AgentService {
                 design.rev
             );
             inner.designs.insert(id.to_owned(), design);
-            self.publish(&mut inner);
-            self.design_info(&mut inner, id)
-                .ok_or_else(|| RpcError::internal("the design vanished"))?
-        };
-        self.ensure_viewer(now);
-        Ok(info)
+            self.drop_design_request_locked(inner, id, "opened");
+            self.publish(inner);
+            self.design_info(inner, id)
+                .ok_or_else(|| RpcError::internal("the design vanished"))
+        }
     }
 
     /// `agent.design.close`: closes the agent's design, dropping its unsent
@@ -903,8 +962,53 @@ impl AgentService {
         true
     }
 
+    /// Whether the agent `id` may show `rel` without asking: it is a
+    /// revision of the design it has open, or the agent is the session the
+    /// user has in focus and no other agent's design is open. Another file
+    /// in place of its open design asks, as it would drop the notes.
+    fn opens_unasked(inner: &Inner, id: &str, rel: &str) -> bool {
+        if inner.designs.get(id).is_some_and(|d| d.path == rel) {
+            return true;
+        }
+        let focused = inner.focused.as_ref().is_some_and(|f| f.agent == id);
+        focused && inner.designs.keys().all(|k| k == id)
+    }
+
+    /// `agent.window.focus`: the shell (connection `peer`) says which
+    /// session the user has in focus (its agent window is the active window
+    /// and shows it), or that one no longer is. An unfocus for another
+    /// agent than the focused one changes nothing, so two windows' reports
+    /// cannot cross. Returns whether `peer`'s close is not watched yet: the
+    /// caller watches it and then calls [`Self::focus_peer_closed`].
+    pub fn window_focus(&self, agent: &str, focused: bool, peer: usize) -> bool {
+        let mut inner = self.lock();
+        if focused {
+            inner.focused = Some(Focus {
+                agent: agent.to_owned(),
+                peer,
+            });
+        } else if inner.focused.as_ref().is_some_and(|f| f.agent == agent) {
+            inner.focused = None;
+        }
+        inner.focus_peers.insert(peer)
+    }
+
+    /// The shell connection `peer` closed: the focus it reported is gone
+    /// with it (a shell that restarts reports again).
+    pub fn focus_peer_closed(&self, peer: usize) {
+        let mut inner = self.lock();
+        inner.focus_peers.remove(&peer);
+        if inner.focused.as_ref().is_some_and(|f| f.peer == peer) {
+            inner.focused = None;
+        }
+    }
+
     /// `agent.host.design`: the agent itself opens or closes its design
     /// (the sidecar's `mcp__strata__design_open`), with the same checks.
+    /// It opens straight away only as [`Self::opens_unasked`] allows;
+    /// otherwise the user is asked (a design request) and this returns
+    /// `{"pending": true, "path", "request"}` at once, the agent not kept
+    /// waiting. Nothing is opened until the user accepts.
     pub async fn host_design(
         &self,
         session: &str,
@@ -917,8 +1021,18 @@ impl AgentService {
         }
         match (action, path) {
             ("open", Some(path)) => {
-                let info = self.open_design(&id, path).await?;
-                Ok(serde_json::to_value(info).unwrap_or_default())
+                let rel = self.resolve_design(&id, path).await?;
+                let mut inner = self.lock();
+                Self::design_worktree(&mut inner, &id)?;
+                if Self::opens_unasked(&inner, &id, &rel) {
+                    let now = now_ms();
+                    let info = self.open_resolved_locked(&mut inner, &id, rel, now)?;
+                    drop(inner);
+                    self.ensure_viewer(now);
+                    return Ok(serde_json::to_value(info).unwrap_or_default());
+                }
+                let request = self.ask_design_locked(&mut inner, &id, session, &rel, now_ms())?;
+                Ok(json!({"pending": true, "path": rel, "request": request}))
             }
             ("open", None) => Err(invalid("open needs a path")),
             ("close", _) => self.close_design(&id).map(|()| Value::Null),
@@ -1190,7 +1304,36 @@ struct RemoveParams {
 #[serde(deny_unknown_fields)]
 struct NoParams {}
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FocusParams {
+    agent: String,
+    focused: bool,
+}
+
 pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
+    // The focus a shell reports lasts as long as its connection: one that
+    // goes away (a crash, a restart) leaves no session in focus.
+    let s = service.clone();
+    registry.register_peer("agent.window.focus", move |p: FocusParams, peer| {
+        let s = s.clone();
+        async move {
+            if peer.is_closed() {
+                return Err(invalid(
+                    "agent.window.focus needs a connection to stay open",
+                ));
+            }
+            let key = Arc::as_ptr(&peer) as usize;
+            if s.window_focus(&p.agent, p.focused, key) {
+                tokio::spawn(async move {
+                    peer.closed().await;
+                    s.focus_peer_closed(key);
+                });
+            }
+            Ok::<_, RpcError>(Value::Null)
+        }
+    });
+
     let s = service.clone();
     registry.register("agent.design.open", move |p: OpenParams| {
         let s = s.clone();

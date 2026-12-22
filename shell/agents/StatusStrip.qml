@@ -19,6 +19,12 @@
 // While remote access is not configured, the chip opens its setup instead
 // (RemoteSetup.qml). It shows the bridge's trouble when there is any.
 //
+// A turn a usage limit stopped (#241) reads "Limited", with when the limit
+// resets and a Resume at button; set, it reads "Resumes 14:31" with Cancel.
+//
+//   ● Limited       5-hour limit · resets 14:30                [Resume at 14:31]
+//   ● Resumes 14:31 5-hour limit · in 47m                      [Cancel]
+//
 // It reads the agent's `live` field (docs/protocol.md): the tool it runs,
 // the turn's start and end, tokens and estimated cost, and its tasks. A
 // task that ended stays until the next turn begins. More than MAX_LINES
@@ -44,6 +50,8 @@ Column {
     // and a click on it asks the window to focus the design's window.
     property bool designOpen: false
     signal designClicked
+    // Resume at reset was asked for (`on`), or cancelled.
+    signal resumeAtReset(bool on)
 
     // Task lines shown before they collapse to a count.
     readonly property int maxLines: 4
@@ -65,6 +73,12 @@ Column {
     readonly property var held: live ? (live.held ?? []) : []
     readonly property bool waiting: !!agent && !handedOff && (agent.state === "needs_permission" || agent.state === "waiting_input" || held.length > 0)
     readonly property bool busy: working || waiting
+    // The usage limit its last turn ran into, while it is failed on it, and
+    // when strata will prompt it to go on.
+    readonly property var limit: !!agent && agent.state === "failed" ? (agent.limit ?? null) : null
+    readonly property var resumeAt: limit && typeof agent.resumeAt === "number" ? agent.resumeAt : null
+    // A hosted agent can be resumed when the reset time is known.
+    readonly property bool canResume: !!limit && !handedOff && typeof limit.resetsAt === "number"
 
     // The clock the elapsed times count from, ticking while anything runs.
     property real now: Date.now()
@@ -72,7 +86,7 @@ Column {
     Timer {
         interval: 1000
         repeat: true
-        running: strip.visible && (strip.busy || strip.runningTasks > 0)
+        running: strip.visible && (strip.busy || strip.runningTasks > 0 || strip.resumeAt !== null)
         triggeredOnStart: true
         onTriggered: strip.now = Date.now()
     }
@@ -86,8 +100,10 @@ Column {
     function stateLabel() {
         if (!agent)
             return "";
-        if (handedOff)
+        if (handedOff && !limit)
             return "Handed off";
+        if (limit)
+            return resumeAt !== null ? "Resumes " + timeOf(resumeAt) : "Limited";
         if (held.length > 0 && agent.state !== "needs_permission" && agent.state !== "waiting_input")
             return "Waiting on you";
         return ({
@@ -101,6 +117,8 @@ Column {
     }
 
     function stateColor() {
+        if (limit)
+            return resumeAt !== null ? Theme.warn : Theme.error;
         if (!agent || handedOff)
             return Theme.text3;
         if (held.length > 0)
@@ -120,6 +138,8 @@ Column {
     function detail() {
         if (!agent)
             return "";
+        if (limit)
+            return limitText();
         if (handedOff)
             return "continues in a terminal";
         if (held.length > 0 && agent.state !== "needs_permission" && agent.state !== "waiting_input")
@@ -127,6 +147,30 @@ Column {
         if (working)
             return live && live.tool ? live.tool : "";
         return agent.detail ?? "";
+    }
+
+    // 14:30 today, Mon 09:00 on another day.
+    function timeOf(ms) {
+        const at = new Date(ms);
+        const sameDay = at.toDateString() === new Date(now).toDateString();
+        return (sameDay ? "" : Qt.formatDate(at, Theme.weekdayFormat) + " ") + Qt.formatTime(at, Theme.clockFormat);
+    }
+
+    // "5-hour limit · resets 14:30", or "· in 47m" while a resume waits.
+    function limitText() {
+        const name = ({
+                five_hour: "5-hour limit",
+                seven_day: "Weekly limit",
+                seven_day_opus: "Weekly Opus limit",
+                seven_day_sonnet: "Weekly Sonnet limit"
+            })[limit.type] ?? "Usage limit";
+        if (resumeAt !== null) {
+            const m = Math.max(1, Math.ceil((resumeAt - now) / 60000));
+            return name + " · in " + (m < 60 ? m + "m" : Math.floor(m / 60) + "h " + (m % 60) + "m");
+        }
+        if (typeof limit.resetsAt === "number")
+            return name + " · resets " + timeOf(limit.resetsAt);
+        return name + " · reset time unknown";
     }
 
     // 1m 42s, 12s, 1h 3m.
@@ -378,6 +422,15 @@ Column {
                 anchors.verticalCenter: parent.verticalCenter
                 label: "Stop turn · Esc"
                 onClicked: strip.stop()
+            }
+
+            // Resume at reset, or cancel it. strata-core prompts the agent
+            // a minute after the limit resets.
+            ChatButton {
+                visible: strip.canResume
+                anchors.verticalCenter: parent.verticalCenter
+                label: strip.resumeAt !== null ? "Cancel" : "Resume at " + strip.timeOf((strip.limit?.resetsAt ?? 0) + 60000)
+                onClicked: strip.resumeAtReset(strip.resumeAt === null)
             }
         }
 

@@ -1,0 +1,112 @@
+// The volume and brightness pill (#251): a glass pill with a glyph, a bar and
+// the percent, or, for the mic-mute key, a glyph and a word. Muted keeps the
+// level but greys the bar and reads "Muted", like the overlay's volume tile.
+// The bar eases to each new level, so a held key reads as motion.
+//
+// Plain values in, so the tests draw it offscreen (nix/tests/osd.qml); Osd.qml
+// reads them from PipeWire and the backlight.
+import QtQuick
+import ".."
+import "../overlay"
+
+GlassPanel {
+    id: pill
+
+    // "volume", "brightness" or "mic".
+    property string kind: "volume"
+    // 0..100 (volume can go past 100 when set elsewhere); -1 when unknown,
+    // which for the mic means its mute state is unknown too.
+    property int percent: -1
+    property bool muted: false
+
+    readonly property bool hasLevel: percent >= 0
+    // The mic-mute key has no level to show, only on or muted.
+    readonly property bool wordOnly: kind === "mic"
+    readonly property bool dimmed: muted || !hasLevel
+
+    implicitWidth: wordOnly ? 2 * Theme.spaceL + glyph.width + row.spacing + value.implicitWidth : Theme.osdWidth
+    implicitHeight: Theme.controlHeight
+    radius: height / 2
+
+    Row {
+        id: row
+
+        anchors {
+            left: parent.left
+            right: parent.right
+            leftMargin: pill.wordOnly ? Theme.spaceL : Theme.spaceM + Theme.spaceXs / 2
+            rightMargin: Theme.spaceL
+            verticalCenter: parent.verticalCenter
+        }
+        spacing: Theme.spaceM
+
+        Glyph {
+            id: glyph
+
+            objectName: "glyph"
+            anchors.verticalCenter: parent.verticalCenter
+            width: Theme.iconSize * 1.25
+            height: width
+            name: pill.kind === "brightness" ? "sun" : pill.kind === "mic" ? (pill.muted ? "mic-off" : "mic") : pill.muted ? "mute" : "volume"
+            color: pill.dimmed ? Theme.text3 : Theme.foreground
+        }
+
+        Rectangle {
+            id: track
+
+            objectName: "track"
+            visible: !pill.wordOnly
+            anchors.verticalCenter: parent.verticalCenter
+            width: pill.wordOnly ? 0 : row.width - glyph.width - value.width - 2 * row.spacing
+            height: Theme.spaceXs + Theme.spaceXs / 2
+            radius: height / 2
+            color: Qt.alpha(Theme.muted, 0.9)
+
+            Rectangle {
+                id: fill
+
+                objectName: "fill"
+                anchors {
+                    left: parent.left
+                    top: parent.top
+                    bottom: parent.bottom
+                }
+                width: parent.width * Math.min(1, Math.max(0, pill.percent) / 100)
+                radius: parent.radius
+                color: pill.muted ? Qt.alpha(Theme.text3, 0.55) : Theme.accent
+
+                Behavior on width {
+                    NumberAnimation {
+                        duration: Theme.motionFast
+                        easing.type: Theme.motionEasing
+                    }
+                }
+            }
+        }
+
+        Text {
+            id: value
+
+            objectName: "value"
+            anchors.verticalCenter: parent.verticalCenter
+            // Wide enough for "100%" and "Muted" alike, so the bar never
+            // changes length under a held key.
+            width: pill.wordOnly ? implicitWidth : Math.max(implicitWidth, metrics.advanceWidth)
+            horizontalAlignment: pill.wordOnly ? Text.AlignLeft : Text.AlignRight
+            textFormat: Text.PlainText
+            text: pill.wordOnly ? (!pill.hasLevel ? "Mic --" : pill.muted ? "Mic muted" : "Mic on") : !pill.hasLevel ? "--" : pill.muted ? "Muted" : pill.percent + "%"
+            color: pill.dimmed ? Theme.text3 : Theme.foreground
+            font: Theme.withFont(Theme.label, {
+                weight: pill.dimmed ? Font.Normal : Font.DemiBold,
+                features: { "tnum": 1 }
+            })
+
+            TextMetrics {
+                id: metrics
+
+                font: value.font
+                text: "Muted"
+            }
+        }
+    }
+}

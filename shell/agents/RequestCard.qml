@@ -17,6 +17,10 @@
 // cannot be seen whole anywhere, so it offers neither Allow nor Always
 // allow, and says why.
 //
+// A design request (the agent wants to show a design while the user is
+// busy elsewhere) offers Open and Dismiss: Open shows the design, which is
+// only a file in the agent's worktree.
+//
 // Everything the agent wrote is plain text, never markup.
 import QtQuick
 import ".."
@@ -46,6 +50,7 @@ Rectangle {
     property var choices: []
 
     readonly property bool isQuestion: request.kind === "question"
+    readonly property bool isDesign: request.kind === "design"
     readonly property var questions: request.questions ?? []
     // What Allow would allow is on screen in full.
     readonly property bool hidesText: request.hiddenChars === true || (full !== null && full.hiddenChars === true)
@@ -137,7 +142,10 @@ Rectangle {
             denied: "denied",
             answered: "answered",
             withdrawn: "withdrawn",
-            dropped: "dropped"
+            dropped: "dropped",
+            opened: "opened",
+            dismissed: "dismissed",
+            replaced: "replaced"
         })[outcome] ?? "answered"
 
     // Answered: one line.
@@ -148,7 +156,7 @@ Rectangle {
         width: parent.width
         elide: Text.ElideRight
         textFormat: Text.PlainText
-        text: (card.isQuestion ? "Question: " : "Permission: ") + (card.request.summary ?? card.request.tool) + " · " + card.outcomeText + (card.via === "phone" ? " from the phone" : "")
+        text: (card.isDesign ? "" : card.isQuestion ? "Question: " : "Permission: ") + (card.request.summary ?? card.request.tool) + " · " + card.outcomeText + (card.via === "phone" ? " from the phone" : "")
         color: Theme.text3
         font: Theme.hint
     }
@@ -166,7 +174,7 @@ Rectangle {
             width: parent.width
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            text: (card.isQuestion ? "Question" : "Permission: " + card.request.tool) + (card.request.subagent ? " (from a helper agent)" : "")
+            text: card.isDesign ? "Wants to show a design" : (card.isQuestion ? "Question" : "Permission: " + card.request.tool) + (card.request.subagent ? " (from a helper agent)" : "")
             color: Theme.attention
             font: Theme.withFont(Theme.label, { weight: Font.DemiBold })
         }
@@ -306,7 +314,7 @@ Rectangle {
 
             ChatButton {
                 visible: !card.isQuestion
-                label: "Allow"
+                label: card.isDesign ? "Open" : "Allow"
                 primary: true
                 available: card.seenInFull && !card.answering
                 onClicked: card.answer({ decision: "allow" })
@@ -325,12 +333,12 @@ Rectangle {
                 onClicked: card.sendChoices()
             }
             ChatButton {
-                label: card.isQuestion ? "Dismiss" : "Deny"
+                label: card.isQuestion || card.isDesign ? "Dismiss" : "Deny"
                 available: !card.answering
                 onClicked: card.answer({ decision: "deny" })
             }
             ChatButton {
-                visible: !card.isQuestion
+                visible: !card.isQuestion && !card.isDesign
                 label: "Deny and say why…"
                 available: !card.answering
                 onClicked: {

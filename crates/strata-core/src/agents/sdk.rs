@@ -25,6 +25,77 @@ pub struct SdkObservation {
     pub subagent: bool,
 }
 
+/// One usage limit window, as a `rate_limit_event` reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RateLimit {
+    /// `five_hour`, `seven_day`, `seven_day_opus`, `seven_day_sonnet`,
+    /// `overage`.
+    pub kind: String,
+    /// `allowed`, `allowed_warning` or `rejected`.
+    pub status: String,
+    /// 0 to 1, when the event says.
+    pub utilization: Option<f64>,
+    /// Unix milliseconds (the SDK sends seconds).
+    pub resets_at: Option<i64>,
+}
+
+/// The window a `rate_limit_event` reports, if `message` is one. The
+/// state machine ignores these ([`interpret`]); the limits are the
+/// account's, not the agent's (`super::limits`).
+pub fn rate_limit(message: &Value) -> Option<RateLimit> {
+    if str_field(message, "type")? != "rate_limit_event" {
+        return None;
+    }
+    let info = message.get("rate_limit_info")?;
+    let kind = str_field(info, "rate_limit_type")?;
+    let status = str_field(info, "status")?;
+    Some(RateLimit {
+        kind: kind.to_owned(),
+        status: status.to_owned(),
+        utilization: info
+            .get("utilization")
+            .and_then(Value::as_f64)
+            .map(|u| u.clamp(0.0, 1.0)),
+        resets_at: info
+            .get("resets_at")
+            .and_then(Value::as_f64)
+            .filter(|s| *s > 0.0)
+            .map(|s| (s * 1000.0) as i64),
+    })
+}
+
+/// A failed `result` that says a usage limit ended the turn: an HTTP 429,
+/// or Claude Code's message about the limit.
+pub fn limited_result(message: &Value) -> bool {
+    if str_field(message, "type") != Some("result")
+        || message.get("is_error").and_then(Value::as_bool) != Some(true)
+    {
+        return false;
+    }
+    if message.get("api_error_status").and_then(Value::as_i64) == Some(429) {
+        return true;
+    }
+    let errors = message
+        .get("errors")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    str_field(message, "result")
+        .into_iter()
+        .chain(errors)
+        .any(says_limited)
+}
+
+/// Text from Claude Code about a usage limit ("Claude AI usage limit
+/// reached", "You've hit your limit", `rate_limit`).
+pub fn says_limited(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    ["usage limit", "hit your limit", "rate_limit", "rate limit"]
+        .iter()
+        .any(|s| text.contains(s))
+}
+
 /// Maps one message. `None`: it says nothing about the agent's state
 /// (partial stream events, rate limit notices, system messages other than
 /// `init`, a message of a type this build does not know).
@@ -241,6 +312,58 @@ mod tests {
             ),
             Some((Activity::Failed, Some("error_max_budget_usd".into())))
         );
+    }
+
+    #[test]
+    fn rate_limits() {
+        let event = fixtures()
+            .into_iter()
+            .find(|m| m["type"] == "rate_limit_event")
+            .unwrap();
+        assert_eq!(
+            rate_limit(&event),
+            Some(RateLimit {
+                kind: "five_hour".into(),
+                status: "allowed".into(),
+                utilization: Some(0.2),
+                resets_at: Some(1_797_650_000_000),
+            })
+        );
+        assert_eq!(
+            rate_limit(&json!({"type": "rate_limit_event", "rate_limit_info":
+                {"status": "rejected", "rate_limit_type": "seven_day", "resets_at": null}})),
+            Some(RateLimit {
+                kind: "seven_day".into(),
+                status: "rejected".into(),
+                utilization: None,
+                resets_at: None,
+            })
+        );
+        assert_eq!(rate_limit(&json!({"type": "result"})), None);
+        assert_eq!(
+            rate_limit(&json!({"type": "rate_limit_event", "rate_limit_info": {}})),
+            None
+        );
+
+        let failed = |extra: Value| {
+            let mut m = json!({"type": "result", "subtype": "success", "is_error": true});
+            m.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            m
+        };
+        assert!(limited_result(&failed(json!({"api_error_status": 429}))));
+        assert!(limited_result(&failed(
+            json!({"result": "Claude AI usage limit reached|1797650000"})
+        )));
+        assert!(limited_result(&failed(
+            json!({"errors": ["You've hit your limit · resets 3pm"]})
+        )));
+        assert!(!limited_result(&failed(json!({"api_error_status": 500}))));
+        assert!(!limited_result(
+            &json!({"type": "result", "is_error": false,
+            "result": "I checked the usage limit code."})
+        ));
     }
 
     #[test]

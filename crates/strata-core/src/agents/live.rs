@@ -57,6 +57,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::adapter::util::str_field;
+use super::attachment::Sent;
 use super::claude_code::summarize_tool;
 use super::messages::text::cut_text;
 use super::spend::prices;
@@ -115,7 +116,15 @@ pub struct Live {
     /// The responses counted this turn: (output tokens, cost) by id.
     #[serde(skip)]
     counted: HashMap<String, (u64, f64)>,
+    /// Prompts that left the queue without the session taking them
+    /// (withdrawn, cancelled, or the session ended first), by uuid, until
+    /// the review notes they carried are put back ([`Self::was_untaken`]).
+    #[serde(skip)]
+    untaken: Vec<String>,
 }
+
+/// Untaken prompts remembered, at most.
+const MAX_UNTAKEN: usize = 64;
 
 /// A message from another session that the session holds rather than
 /// gives to Claude.
@@ -231,6 +240,10 @@ pub struct Queued {
     /// It was sent while a turn ran, so it waits behind it. One sent to an
     /// idle agent is taken at once: clients need not show it as waiting.
     pub mid_turn: bool,
+    /// What was attached to it ([`super::attachment`]): names, kinds and
+    /// sizes, and the staged ids that give it back to the reply box.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Sent>,
     /// What to give back if it is never sent: the user's whole text (what
     /// the host kept, after a restart of strata-core). Not shown.
     #[serde(skip)]
@@ -266,6 +279,10 @@ pub struct HostQueued {
     /// `prompt` is cut short.
     #[serde(default)]
     pub truncated: bool,
+    /// What strata-core said was attached to it (`attachments` on
+    /// `agent.host.prompt`).
+    #[serde(default)]
+    pub attachments: Vec<Sent>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -426,7 +443,12 @@ impl Live {
         for q in std::mem::take(&mut self.queued) {
             if q.in_flight {
                 self.queued.push(q);
-            } else if q.seen && !q.taken && !q.whole.trim().is_empty() {
+                continue;
+            }
+            if !q.taken {
+                self.note_untaken(&q.uuid);
+            }
+            if q.seen && !q.taken && (!q.whole.trim().is_empty() || !q.attachments.is_empty()) {
                 self.unsent.push(q);
             }
         }
@@ -483,7 +505,7 @@ impl Live {
 
     /// A prompt sent with `uuid`: queued until the session reports it done.
     /// `text` is what to show of it, `whole` what to give back if it is
-    /// never sent (the user's text; empty for design notes alone, which
+    /// never sent (the user's text; empty for notes alone, which
     /// are not given back), `mid_turn` whether a turn ran when it was sent.
     pub fn queue(&mut self, uuid: &str, text: &str, whole: &str, mid_turn: bool, now: i64) {
         let (text, truncated) = cut_text(text, MAX_QUEUED_TEXT);
@@ -497,6 +519,7 @@ impl Live {
             mid_turn,
             whole: whole.to_owned(),
             whole_truncated: false,
+            attachments: Vec::new(),
             seen: false,
             in_flight: true,
         });
@@ -520,12 +543,54 @@ impl Live {
 
     /// The unsent prompts, for a client to put back in its reply box: they
     /// are no longer kept.
+    /// Notes what was attached to the queued prompt `uuid`.
+    pub fn attach(&mut self, uuid: &str, attachments: Vec<Sent>) {
+        if let Some(q) = self.queued.iter_mut().find(|q| q.uuid == uuid) {
+            q.attachments = attachments;
+        }
+    }
+
     pub fn take_unsent(&mut self) -> Vec<Queued> {
         std::mem::take(&mut self.unsent)
     }
 
-    /// The prompt `uuid` is gone: withdrawn, or never sent. Returns
-    /// whether it was there.
+    /// The user withdrew the prompt `uuid` before the session took it.
+    /// Returns whether it was there.
+    pub fn withdraw(&mut self, uuid: &str) -> bool {
+        let gone = self.unqueue(uuid);
+        if gone {
+            self.note_untaken(uuid);
+        }
+        gone
+    }
+
+    fn note_untaken(&mut self, uuid: &str) {
+        self.untaken.push(uuid.to_owned());
+        let skip = self.untaken.len().saturating_sub(MAX_UNTAKEN);
+        self.untaken.drain(..skip);
+    }
+
+    /// Whether the prompt `uuid` left the queue untaken; it is forgotten
+    /// once asked.
+    pub fn was_untaken(&mut self, uuid: &str) -> bool {
+        let before = self.untaken.len();
+        self.untaken.retain(|u| u != uuid);
+        self.untaken.len() != before
+    }
+
+    /// Whether the session has taken the prompt `uuid`: it says so, or the
+    /// prompt has left the queue (done, or never reported by an older
+    /// host). Whether one left untaken is [`Self::was_untaken`], which the
+    /// caller asks first.
+    pub fn taken(&self, uuid: &str) -> bool {
+        self.queued
+            .iter()
+            .find(|q| q.uuid == uuid)
+            .is_none_or(|q| q.taken)
+    }
+
+    /// The prompt `uuid` is gone: done, or never sent. Returns whether it
+    /// was there.
     pub fn unqueue(&mut self, uuid: &str) -> bool {
         let before = self.queued.len();
         self.queued.retain(|q| q.uuid != uuid);
@@ -542,8 +607,10 @@ impl Live {
             let mut q = match self.queued.iter().find(|q| q.uuid == r.uuid) {
                 Some(known) => known.clone(),
                 None => {
-                    let shown = if r.prompt.trim().is_empty() {
-                        "Design notes"
+                    let shown = if r.prompt.trim().is_empty() && !r.attachments.is_empty() {
+                        ""
+                    } else if r.prompt.trim().is_empty() {
+                        "Notes"
                     } else {
                         &r.prompt
                     };
@@ -558,6 +625,7 @@ impl Live {
                         mid_turn: true,
                         whole: r.prompt.clone(),
                         whole_truncated: r.truncated,
+                        attachments: r.attachments.clone(),
                         seen: true,
                         in_flight: false,
                     }
@@ -587,8 +655,14 @@ impl Live {
                     q.seen = true;
                 }
             }
-            Some("completed") | Some("cancelled") => {
+            Some("completed") => {
                 self.unqueue(uuid);
+            }
+            Some("cancelled") => {
+                let taken = self.queued.iter().any(|q| q.uuid == uuid && q.taken);
+                if self.unqueue(uuid) && !taken {
+                    self.note_untaken(uuid);
+                }
             }
             _ => {}
         }
@@ -1135,7 +1209,7 @@ mod tests {
             ],
             7,
         );
-        assert_eq!(live.queued[1].text, "Design notes");
+        assert_eq!(live.queued[1].text, "Notes");
         live.end_session(8);
         let taken = live.take_unsent();
         assert_eq!(taken.len(), 1);
@@ -1156,6 +1230,7 @@ mod tests {
                 sent_at: Some(1),
                 taken: true,
                 truncated: false,
+                attachments: Vec::new(),
             },
             HostQueued {
                 uuid: "u3".into(),
@@ -1163,6 +1238,7 @@ mod tests {
                 sent_at: Some(99),
                 taken: false,
                 truncated: false,
+                attachments: Vec::new(),
             },
             HostQueued::default(),
         ];

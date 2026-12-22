@@ -393,6 +393,105 @@ fn design_notes_show_apart_from_the_prompt() {
     assert!(raw[0].get("designNotes").is_none());
 }
 
+#[test]
+fn review_notes_show_apart_from_the_prompt() {
+    let review = "<review-notes branch=\"strata/fix\" base=\"a1b2c3d\">\n1. \"src/lib.rs\"  line 19 (old 19)\n   - \"let d = 200;\"\n   + \"let d = 450;\"\n   note: Use the theme\n</review-notes>";
+    let design = "<design-notes file=\"a.html\" rev=\"1\">\n1. element  button  \"#b\"\n   text: \"Save\"   box: 1,2 3×4 (page px)\n   note: Smaller\n</design-notes>";
+    let text = format!("Two things\n\n{design}\n\n{review}");
+    let items =
+        item(json!({"type": "user", "uuid": "r1", "message": {"role": "user", "content": text}}));
+    assert_eq!(items[0]["kind"], "prompt");
+    assert_eq!(items[0]["text"], "Two things");
+    assert_eq!(items[0]["designNotes"]["notes"][0]["note"], "Smaller");
+    assert_eq!(
+        items[0]["reviewNotes"],
+        json!({"branch": "strata/fix", "base": "a1b2c3d", "notes": [{
+            "path": "src/lib.rs", "location": "line 19 (old 19)",
+            "lines": [{"kind": "removed", "text": "let d = 200;"}, {"kind": "added", "text": "let d = 450;"}],
+            "more": 0, "note": "Use the theme"
+        }]})
+    );
+    // Notes alone: the text is empty.
+    let alone =
+        item(json!({"type": "user", "uuid": "r2", "message": {"role": "user", "content": review}}));
+    assert_eq!(alone[0]["text"], "");
+    assert_eq!(alone[0]["reviewNotes"]["notes"][0]["note"], "Use the theme");
+    // A block that does not read back is shown as it is.
+    let broken = review.replace("   note: ", "   remark: ");
+    let raw =
+        item(json!({"type": "user", "uuid": "r3", "message": {"role": "user", "content": broken}}));
+    assert_eq!(raw[0]["text"], broken);
+    assert!(raw[0].get("reviewNotes").is_none());
+}
+
+#[test]
+fn what_strata_added_shows_apart_from_the_prompt() {
+    use crate::agents::idea::{IDLE_PARK_PROMPT, PARK_PROMPT};
+    let prompt = |uuid: &str, text: &str| {
+        let items = item(
+            json!({"type": "user", "uuid": uuid, "message": {"role": "user", "content": text}}),
+        );
+        assert_eq!(items.len(), 1, "{text}");
+        assert_eq!(items[0]["kind"], "prompt");
+        items[0].clone()
+    };
+    // A resumed idea's snapshot after the user's text: the text alone.
+    let resumed = prompt(
+        "s1",
+        "yes, the date\n\n[strata] This conversation was parked and has been resumed. strata's state for the project as it is now:\n<strata-snapshot>x</strata-snapshot>",
+    );
+    assert_eq!(resumed["text"], "yes, the date");
+    assert_eq!(resumed["strata"], "resumed");
+    // strata's own prompts: no text, only what they were.
+    let parked = prompt("s2", PARK_PROMPT);
+    assert_eq!(parked["text"], "");
+    assert_eq!(parked["strata"], "parked");
+    assert_eq!(prompt("s3", IDLE_PARK_PROMPT)["strata"], "idle");
+    // `[strata]` in the user's words is theirs: typed at the start, or a
+    // pasted park prompt after their text.
+    let typed = prompt("s4", "[strata] what does this tag mean?");
+    assert_eq!(typed["text"], "[strata] what does this tag mean?");
+    assert!(typed.get("strata").is_none());
+    let pasted = format!("see this:\n\n{PARK_PROMPT}");
+    assert_eq!(prompt("s7", &pasted)["text"], pasted);
+    // A snapshot the user pasted, then the real one: cut at the last.
+    let twice = prompt(
+        "s8",
+        "old one:\n\n[strata] This conversation was parked and has been resumed. a\n\nnew\n\n[strata] This conversation was parked and has been resumed. b",
+    );
+    assert_eq!(
+        twice["text"],
+        "old one:\n\n[strata] This conversation was parked and has been resumed. a\n\nnew"
+    );
+    assert_eq!(twice["strata"], "resumed");
+    // A slash command or shell command sent first after a resume: the
+    // snapshot is in its arguments.
+    let command = prompt(
+        "s9",
+        "<command-name>/compact</command-name>\n<command-args>keep the plan\n\n[strata] This conversation was parked and has been resumed. x</command-args>",
+    );
+    assert_eq!(command["text"], "/compact keep the plan");
+    assert_eq!(command["strata"], "resumed");
+    let shell = prompt(
+        "s10",
+        "<bash-input>ls\n\n[strata] This conversation was parked and has been resumed. x</bash-input>",
+    );
+    assert_eq!(shell["text"], "!ls");
+    assert_eq!(shell["strata"], "resumed");
+    // Design notes, then the snapshot: both split off.
+    let both = prompt(
+        "s5",
+        "Tidy it up\n\n<design-notes file=\"a.html\" rev=\"1\">\n1. element  button  \"#b\"\n   text: \"Save\"   box: 1,2 3×4 (page px)\n   note: Smaller\n</design-notes>\n\n[strata] This conversation was parked and has been resumed. x\n<strata-snapshot>y</strata-snapshot>",
+    );
+    assert_eq!(both["text"], "Tidy it up");
+    assert_eq!(both["strata"], "resumed");
+    assert_eq!(both["designNotes"]["notes"][0]["note"], "Smaller");
+    // `[strata]` in the user's own words, not after a blank line: left be.
+    let mention = prompt("s6", "what does [strata] mean in the archive?");
+    assert_eq!(mention["text"], "what does [strata] mean in the archive?");
+    assert!(mention.get("strata").is_none());
+}
+
 /// The items of several transcript lines, read in order with one `Calls`,
 /// as a stream reads them.
 fn conversation(entries: &[Value]) -> Vec<Value> {
@@ -478,4 +577,84 @@ fn messages_between_sessions() {
         "◦ Overlay tiles is idle now · started a turn"
     );
     assert_eq!(items[8]["status"], "idle");
+}
+
+#[test]
+fn a_prompt_shows_its_attachments_as_chips_never_their_data() {
+    let data = "iVBORw0KGgo".repeat(100);
+    let sent = item(
+        json!({"type": "user", "uuid": "u1", "timestamp": "2026-12-20T17:45:13.747Z",
+        "message": {"role": "user", "content": [
+            {"type": "text", "text": "Why is the header cut off?"},
+            {"type": "text", "text": "<attachment name=\"Shot &lt;1&gt;.png\" type=\"image/png\" bytes=\"1843211\"/>"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}},
+            {"type": "text", "text": "<attachment name=\"build.log\" path=\"/tmp/build.log\" bytes=\"20\">\nerror\n</attachment>"},
+            {"type": "text", "text": "<attachment name=\"dump.bin\" path=\"/tmp/dump.bin\" bytes=\"88\"/>"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "AAAA"}}
+        ]}}),
+    );
+    assert_eq!(
+        sent,
+        [
+            json!({"id": "u1:0", "at": 1_797_788_713_747i64, "kind": "prompt",
+            "text": "Why is the header cut off?", "truncated": false, "uuid": "u1",
+            "attachments": [
+                {"name": "Shot <1>.png", "kind": "image", "bytes": 1_843_211},
+                {"name": "build.log", "kind": "text", "bytes": 20},
+                {"name": "dump.bin", "kind": "file", "bytes": 88},
+                {"name": "image · JPEG", "kind": "image", "bytes": 3}
+            ]})
+        ]
+    );
+    assert!(!sent[0].to_string().contains("iVBOR"));
+
+    // Attachments alone: a prompt with no text.
+    let alone = item(json!({"type": "user", "uuid": "u2",
+    "message": {"role": "user", "content": [
+        {"type": "text", "text": "<attachment name=\"a.png\" type=\"image/png\" bytes=\"3\"/>"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}
+    ]}}));
+    assert_eq!(alone.len(), 1);
+    assert_eq!(alone[0]["kind"], "prompt");
+    assert_eq!(alone[0]["text"], "");
+    assert_eq!(alone[0]["uuid"], "u2");
+    assert_eq!(alone[0]["attachments"][0]["name"], "a.png");
+
+    // Taken mid-turn: the queued command's blocks.
+    let taken = item(json!({"type": "attachment", "uuid": "at1",
+    "attachment": {"type": "queued_command", "commandMode": "prompt", "source_uuid": "s1",
+        "prompt": [
+            {"type": "text", "text": "and this one"},
+            {"type": "text", "text": "<attachment name=\"b.png\" type=\"image/png\" bytes=\"3\"/>"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}
+        ]}}));
+    assert_eq!(taken[0]["text"], "and this one");
+    assert_eq!(taken[0]["uuid"], "s1");
+    assert_eq!(
+        taken[0]["attachments"],
+        json!([{"name": "b.png", "kind": "image", "bytes": 3}])
+    );
+
+    // A tool's image is not yours: still "[image]" in its result.
+    let result = item(json!({"type": "user", "uuid": "u3",
+    "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}]}
+    ]}}));
+    assert_eq!(result[0]["kind"], "toolResult");
+    assert_eq!(result[0]["output"], "[image]");
+    assert!(result[0].get("attachments").is_none());
+}
+
+#[test]
+fn a_prompt_lists_at_most_32_attachments() {
+    let image = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}});
+    let mut content = vec![json!({"type": "text", "text": "many"})];
+    content.extend(std::iter::repeat_n(image, 40));
+    let items = item(
+        json!({"type": "user", "uuid": "u1", "message": {"role": "user", "content": content}}),
+    );
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["text"], "many");
+    assert_eq!(items[0]["attachments"].as_array().map(Vec::len), Some(32));
 }

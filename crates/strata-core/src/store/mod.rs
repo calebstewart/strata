@@ -139,13 +139,38 @@ pub const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 24,
-        name: "agent_remote",
-        sql: include_str!("migrations/0024_agent_remote.sql"),
+        name: "closed_sessions",
+        sql: include_str!("migrations/0024_closed_sessions.sql"),
     },
     Migration {
         version: 25,
+        name: "session_issue",
+        sql: include_str!("migrations/0025_session_issue.sql"),
+    },
+    Migration {
+        version: 26,
+        name: "project_monitor",
+        sql: include_str!("migrations/0026_project_monitor.sql"),
+    },
+    Migration {
+        version: 27,
+        name: "review_notes",
+        sql: include_str!("migrations/0027_review_notes.sql"),
+    },
+    Migration {
+        version: 28,
+        name: "usage_limits",
+        sql: include_str!("migrations/0028_usage_limits.sql"),
+    },
+    Migration {
+        version: 29,
+        name: "agent_remote",
+        sql: include_str!("migrations/0029_agent_remote.sql"),
+    },
+    Migration {
+        version: 30,
         name: "remote_settings",
-        sql: include_str!("migrations/0025_remote_settings.sql"),
+        sql: include_str!("migrations/0030_remote_settings.sql"),
     },
 ];
 

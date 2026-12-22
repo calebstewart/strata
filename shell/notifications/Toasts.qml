@@ -277,7 +277,13 @@ PanelWindow {
                 visible: shown
                 toast: JSON.parse(json)
                 replying: root.replyingId === toast.id
-                onStartReply: root.replyingId = toast.id
+                onStartReply: {
+                    root.replyingId = toast.id;
+                    // Replying takes the keyboard, which the scratch
+                    // terminal holds while it is up (`stay_focused`).
+                    if (StrataState.parts.scratch?.shown)
+                        StrataState.call("scratch.hide", {});
+                }
                 onEndReply: root.endReply()
                 // Dismissed, or unknown to the daemon (a lost `closed` event).
                 onStale: root.remove(toast.id)

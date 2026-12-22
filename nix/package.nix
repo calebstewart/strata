@@ -3,6 +3,7 @@
   rustPlatform,
   pkg-config,
   sqlite,
+  aws-lc,
   dbus,
   git,
 }:
@@ -24,8 +25,14 @@ rustPlatform.buildRustPackage {
 
   # strata-core links the system sqlite (rusqlite without "bundled"), so
   # the database library comes from nixpkgs like everything else.
+  # rustls' crypto (aws-lc-sys, for the intake orchestrator's GitHub
+  # reads) links nixpkgs' AWS-LC too: the cargo hook sets
+  # AWS_LC_SYS_USE_SYSTEM, so nothing is built from its vendored source.
   nativeBuildInputs = [ pkg-config ];
-  buildInputs = [ sqlite ];
+  buildInputs = [
+    sqlite
+    aws-lc
+  ];
 
   # The notification server tests run against a private dbus-daemon (and
   # skip themselves without one); the worktree tests against scratch git

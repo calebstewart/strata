@@ -37,7 +37,7 @@ use serde::Serialize;
 use strata_ipc::RpcError;
 
 use super::design::quote;
-use super::intake::Outcome;
+use super::intake::{self, Outcome};
 use super::messages::transcript::{self, Locator};
 use super::title::{self, MAX_TITLE_CHARS};
 use super::{brief, idea, now_ms, AgentService};
@@ -63,9 +63,35 @@ impl Outcome {
     }
 }
 
-/// What strata itself prompts with starts so: a request to park, a resumed
-/// idea's snapshot (after the user's text, `\n\n` before it).
-const STRATA_PROMPT: &str = "[strata] ";
+/// The first sentence of a prompt strata sends, which tells it from the
+/// user's words: the rest may be reworded.
+fn first_sentence(prompt: &'static str) -> &'static str {
+    prompt.find('.').map_or(prompt, |end| &prompt[..=end])
+}
+
+/// A prompt as the user wrote it, and which of strata's prompts was added
+/// to it, if any: `parked` or `idle` (a request to park, sent alone: the
+/// user's part is empty), or `resumed` (a resumed idea's snapshot, which
+/// the host puts last, after `\n\n`). Only strata's own texts are told
+/// apart, by their first sentence, so `[strata]` in the user's words (a
+/// pasted excerpt, a question) is left as it is.
+pub fn split_strata(text: &str) -> (&str, Option<&'static str>) {
+    let resumed = first_sentence(intake::RESUMED);
+    let start = text.trim_start();
+    for (prompt, kind) in [
+        (idea::PARK_PROMPT, "parked"),
+        (idea::IDLE_PARK_PROMPT, "idle"),
+        (intake::RESUMED, "resumed"),
+    ] {
+        if start.starts_with(first_sentence(prompt)) {
+            return ("", Some(kind));
+        }
+    }
+    match text.rfind(&format!("\n\n{resumed}")) {
+        Some(cut) => (&text[..cut], Some("resumed")),
+        None => (text, None),
+    }
+}
 
 /// A conversation's turns ([`transcript::turns`]) as the archive keeps
 /// them: each prompt's lines after `> `, each reply as it is, separated by
@@ -76,13 +102,7 @@ pub fn archive_text(turns: &[(bool, String)]) -> (Option<String>, String) {
     let mut parts = Vec::new();
     for (prompt, text) in turns {
         let text = if *prompt {
-            if text.trim_start().starts_with(STRATA_PROMPT) {
-                continue;
-            }
-            match text.find(&format!("\n\n{STRATA_PROMPT}")) {
-                Some(cut) => &text[..cut],
-                None => text.as_str(),
-            }
+            split_strata(text).0
         } else {
             text.as_str()
         };
@@ -570,7 +590,7 @@ mod tests {
         let (title, text) = archive_text(&turns(&[
             (true, "  \n the drawer and\nfocus mode \u{202E}x"),
             (false, "Sure.\n\nTwo things."),
-            (true, "[strata] The user is parking this conversation."),
+            (true, idea::PARK_PROMPT),
             (false, "Parked."),
             (
                 true,

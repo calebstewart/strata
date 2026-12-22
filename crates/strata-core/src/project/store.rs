@@ -1,6 +1,7 @@
 //! Queries on the `projects` and `project_terminals` tables
 //! (`store/migrations/0001_projects.sql`, `0005_project_colours.sql`,
-//! `0023_project_default_mode.sql`).
+//! `0023_project_default_mode.sql`, `0026_project_monitor.sql`), and
+//! `monitors_seen` (`0026_project_monitor.sql`).
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
@@ -19,12 +20,41 @@ pub struct ProjectRow {
     /// picked for them (#175); never `bypassPermissions`. `None`: Claude
     /// Code's settings decide.
     pub default_permission_mode: Option<String>,
+    /// The monitor it belongs to (#240), by its key (see
+    /// `project::monitors`); kept while that monitor is unplugged.
+    pub monitor: Option<String>,
+}
+
+/// The Home project's workspace, as stored. Home owns every numbered
+/// workspace (see [`ProjectRow::owns`]); this one is only where it opens
+/// when none has been used yet. No other project can have it: [`slug`]
+/// never makes an all-digit name.
+pub const HOME_WORKSPACE: &str = "1";
+
+/// A numbered workspace (`1`, `2`, …): Hyprland's own, which every monitor
+/// starts on. Named workspaces (projects') and special ones are not.
+pub fn is_numbered(workspace: &str) -> bool {
+    workspace.parse::<u32>().is_ok_and(|n| n > 0)
 }
 
 impl ProjectRow {
     /// The special workspace a closed project's windows are parked on.
     pub fn park_workspace(&self) -> String {
         format!("special:strata-hidden-{}", self.workspace)
+    }
+
+    /// The Home project: the home directory, on every numbered workspace.
+    pub fn is_home(&self) -> bool {
+        self.workspace == HOME_WORKSPACE
+    }
+
+    /// Whether `workspace` is this project's own (visible) workspace.
+    pub fn owns(&self, workspace: &str) -> bool {
+        if self.is_home() {
+            is_numbered(workspace)
+        } else {
+            self.workspace == workspace
+        }
     }
 }
 
@@ -39,7 +69,7 @@ pub struct TerminalRow {
 }
 
 const PROJECT_COLUMNS: &str =
-    "id, path, name, workspace, is_open, last_opened_at, color, default_permission_mode";
+    "id, path, name, workspace, is_open, last_opened_at, color, default_permission_mode, monitor";
 const TERMINAL_COLUMNS: &str = "id, project_id, window_address, cwd, command, position";
 
 fn project(row: &Row) -> rusqlite::Result<ProjectRow> {
@@ -52,6 +82,7 @@ fn project(row: &Row) -> rusqlite::Result<ProjectRow> {
         last_opened_at: row.get(5)?,
         color: row.get::<_, Option<u32>>(6)?,
         default_permission_mode: row.get(7)?,
+        monitor: row.get(8)?,
     })
 }
 
@@ -172,6 +203,58 @@ fn find_by_path(conn: &Connection, path: &str) -> rusqlite::Result<Option<Projec
     .optional()
 }
 
+/// The Home project at `path`, made if missing. A Home project whose
+/// directory changed follows it; a project that already has `path` (opened
+/// by hand before Home existed) becomes Home, keeping its terminals. Home
+/// is never open and holds no colour: whether it shows is worked out from
+/// its windows. Also returns the workspace such a project had, whose
+/// windows now belong on a numbered one.
+pub fn ensure_home(
+    conn: &Connection,
+    path: &str,
+) -> rusqlite::Result<(ProjectRow, Option<String>)> {
+    let by_path = find_by_path(conn, path)?;
+    let home = conn
+        .query_row(
+            &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE workspace = ?1"),
+            [HOME_WORKSPACE],
+            project,
+        )
+        .optional()?;
+    let id = match (home, by_path) {
+        (Some(home), Some(other)) if home.id != other.id => {
+            // Both exist: the one at `path` is the real thing now, and the
+            // old Home (a home directory since moved) goes.
+            conn.execute("DELETE FROM projects WHERE id = ?1", [home.id])?;
+            other.id
+        }
+        (Some(home), _) => {
+            conn.execute(
+                "UPDATE projects SET path = ?2 WHERE id = ?1",
+                params![home.id, path],
+            )?;
+            home.id
+        }
+        (None, Some(other)) => other.id,
+        (None, None) => {
+            conn.execute(
+                "INSERT INTO projects (path, name, workspace, created_at) VALUES (?1, 'Home', ?2, ?3)",
+                params![path, HOME_WORKSPACE, now()],
+            )?;
+            conn.last_insert_rowid()
+        }
+    };
+    let adopted = get(conn, id)?
+        .map(|r| r.workspace)
+        .filter(|ws| ws != HOME_WORKSPACE);
+    conn.execute(
+        "UPDATE projects SET name = 'Home', workspace = ?2, is_open = 0, color = NULL WHERE id = ?1",
+        params![id, HOME_WORKSPACE],
+    )?;
+    let home = get(conn, id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+    Ok((home, adopted))
+}
+
 /// Opens or closes a project. An open project holds a colour: it keeps the
 /// one it has, or takes the lowest free one (chosen inside the UPDATE, so
 /// nothing can claim the same index in between; the unique index would
@@ -191,6 +274,35 @@ pub fn set_open(conn: &Connection, id: i64, open: bool) -> rusqlite::Result<()> 
             [id],
         )?;
     }
+    Ok(())
+}
+
+/// Sets the monitor a project belongs to.
+pub fn set_monitor(conn: &Connection, id: i64, monitor: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE projects SET monitor = ?2 WHERE id = ?1",
+        params![id, monitor],
+    )?;
+    Ok(())
+}
+
+/// When the monitor known as `key` was last attached, if ever.
+pub fn monitor_seen(conn: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT last_seen FROM monitors_seen WHERE key = ?1",
+        [key],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+/// Records that the monitor known as `key` was attached at `at`.
+pub fn set_monitor_seen(conn: &Connection, key: &str, at: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO monitors_seen (key, last_seen) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET last_seen = excluded.last_seen",
+        params![key, at],
+    )?;
     Ok(())
 }
 
@@ -299,6 +411,62 @@ mod tests {
     use crate::store::Store;
 
     #[test]
+    fn home_is_made_once_and_follows_its_directory() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let (home, adopted) = ensure_home(&conn, "/home/a").unwrap();
+        assert!(home.is_home());
+        assert_eq!((home.name.as_str(), home.workspace.as_str()), ("Home", "1"));
+        assert_eq!(adopted, None);
+        assert_eq!(ensure_home(&conn, "/home/a").unwrap(), (home.clone(), None));
+
+        // The home directory moved: the same row follows it.
+        let (moved, _) = ensure_home(&conn, "/home/b").unwrap();
+        assert_eq!(moved.id, home.id);
+        assert_eq!(moved.path, "/home/b");
+        assert_eq!(list(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_project_opened_at_home_becomes_home() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let p = upsert(&conn, "/home/a", "a").unwrap();
+        set_open(&conn, p.id, true).unwrap();
+        let (home, adopted) = ensure_home(&conn, "/home/a").unwrap();
+        assert_eq!(home.id, p.id);
+        // Its windows are on its old workspace, to be moved.
+        assert_eq!(adopted.as_deref(), Some("a"));
+        assert!(home.is_home());
+        // Never open, no colour.
+        assert!(!home.is_open);
+        assert_eq!(home.color, None);
+
+        // An old Home elsewhere gives way to the project at the new path.
+        let q = upsert(&conn, "/home/c", "c").unwrap();
+        let (home, adopted) = ensure_home(&conn, "/home/c").unwrap();
+        assert_eq!(adopted.as_deref(), Some("c"));
+        assert_eq!(home.id, q.id);
+        assert_eq!(list(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn home_owns_numbered_workspaces_only() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let (home, _) = ensure_home(&conn, "/home/a").unwrap();
+        let p = upsert(&conn, "/src/x", "x").unwrap();
+        for ws in ["1", "2", "42"] {
+            assert!(home.owns(ws), "{ws}");
+            assert!(!p.owns(ws), "{ws}");
+        }
+        for ws in ["0", "x", "special:comms", "p-2026", "-3"] {
+            assert!(!home.owns(ws), "{ws}");
+        }
+        assert!(p.owns("x"));
+    }
+
+    #[test]
     fn slugs() {
         assert_eq!(slug("strata"), "strata");
         assert_eq!(slug("My Repo.rs"), "my-repo-rs");
@@ -317,14 +485,16 @@ mod tests {
         assert_eq!(find(&conn, "strata-2").unwrap(), Some(b));
     }
 
-    /// Adds the column a later migration gives `projects` (0023), which the
-    /// queries read, to a database migrated only part of the way.
+    /// Adds the columns later migrations give `projects` (0023, 0026),
+    /// which the queries read, to a database migrated only part of the way.
     fn later_project_columns(conn: &Connection) {
-        let m = crate::store::MIGRATIONS
-            .iter()
-            .find(|m| m.version == 23)
-            .unwrap();
-        conn.execute_batch(m.sql).unwrap();
+        for version in [23, 26] {
+            let m = crate::store::MIGRATIONS
+                .iter()
+                .find(|m| m.version == version)
+                .unwrap();
+            conn.execute_batch(m.sql).unwrap();
+        }
     }
 
     fn colour_of(conn: &Connection, path: &str) -> Option<u32> {

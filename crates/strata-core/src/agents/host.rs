@@ -48,12 +48,14 @@ use serde_json::{json, Value};
 use strata_ipc::{codes, RpcError};
 
 use super::adapter::util::one_line;
+use super::attachment::{Sent, Staged};
 use super::brief;
 use super::claude_code::DETAIL_MAX;
 use super::commands::Command;
+use super::limits::{self, MAX_RESUME_RETRIES, RESUME_DELAY_MS, RESUME_PROMPT};
 use super::link;
 use super::live::{HostQueued, RunningTask};
-use super::machine::{Activity, Agent, AgentState};
+use super::machine::{Activity, Agent, AgentState, Limit};
 use super::model::Start;
 use super::requests::{Delivery, HostRequest};
 use super::worktree::{self, Worktree};
@@ -127,6 +129,8 @@ pub(super) struct HostSlot {
     generation: u64,
     /// When the last host went away (or the daemon started without one).
     detached_since: Option<i64>,
+    /// What the attached host says it can do (`ATTACHMENTS_FEATURE`).
+    features: Vec<String>,
 }
 
 impl HostSlot {
@@ -135,6 +139,7 @@ impl HostSlot {
             conn: None,
             generation: 0,
             detached_since: Some(now),
+            features: Vec::new(),
         }
     }
 }
@@ -201,6 +206,24 @@ pub(super) enum ClaimKind {
     Mode,
     /// A title asked of the host (`title`).
     Title,
+}
+
+/// Review notes on their way with a prompt that has not reached the host
+/// yet: put back to wait again if it never does (an error, or the call
+/// failing), unless disarmed once the host has it.
+struct OnTheWay<'a> {
+    service: &'a AgentService,
+    id: &'a str,
+    uuid: &'a str,
+    armed: bool,
+}
+
+impl Drop for OnTheWay<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.service.restore_review_notes(self.id, self.uuid);
+        }
+    }
 }
 
 /// A prompt on its way to the host, a permission-mode switch or hand-off
@@ -297,7 +320,76 @@ fn check_prompt(prompt: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
+/// A prompt's detail line when it is only attachments: "Attachments (2)".
+/// What the host says it can do when it attaches: send attachments
+/// (`content` on `agent.host.prompt` and `.spawn`).
+pub const ATTACHMENTS_FEATURE: &str = "attachments";
+
+/// A prompt's attachments, resolved: what they are, and their content
+/// blocks for the host.
+#[derive(Default)]
+struct Attached {
+    staged: Vec<Staged>,
+    blocks: Value,
+}
+
+impl Attached {
+    /// Adds them to the host's `params`: `content`, the blocks it sends
+    /// after `prompt` (the text, which stays where it was), and
+    /// `attachments`, what the host keeps of them for its queue.
+    fn add_to(&self, params: &mut Value) {
+        if self.staged.is_empty() {
+            return;
+        }
+        let sent: Vec<Sent> = self.staged.iter().map(Sent::from).collect();
+        params["content"] = self.blocks.clone();
+        params["attachments"] = json!(sent);
+    }
+}
+
+fn attachments_line(staged: &[Staged]) -> Option<String> {
+    match staged.len() {
+        0 => None,
+        1 => Some(format!("Attached {}", staged[0].name)),
+        n => Some(format!("Attachments ({n})")),
+    }
+}
+
 impl AgentService {
+    /// The staged attachments `ids` names, checked ([`super::attachment`]).
+    /// The staged attachments `ids` names, checked, and their content
+    /// blocks for the host ([`super::attachment`]). Done before anything
+    /// changes, so a prompt they fail leaves nothing behind. Refused while
+    /// the attached host is one that cannot send them (it would send the
+    /// text alone): it is restarted on the new build once no agent is busy.
+    fn resolve_attachments(&self, ids: &[String]) -> Result<Attached, RpcError> {
+        if ids.is_empty() {
+            return Ok(Attached::default());
+        }
+        {
+            let host = self.host();
+            if host.conn.is_some() && !host.features.iter().any(|f| f == ATTACHMENTS_FEATURE) {
+                return Err(RpcError::invalid_params(
+                    "the agent host is an older build that cannot send attachments; \
+                     it is restarted once no agent is busy: send them again then",
+                ));
+            }
+        }
+        let stage = self.attachments()?;
+        let staged = stage.resolve(ids)?;
+        let blocks = stage.blocks(&staged);
+        Ok(Attached { staged, blocks })
+    }
+
+    /// The features the attached host `generation` says it has
+    /// (`agent.host.attach`'s `features`).
+    pub fn set_host_features(&self, generation: u64, features: Vec<String>) {
+        let mut host = self.host();
+        if host.generation == generation {
+            host.features = features;
+        }
+    }
+
     fn host(&self) -> MutexGuard<'_, HostSlot> {
         self.host.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -370,6 +462,142 @@ impl AgentService {
         from
     }
 
+    /// The failed agent `id`'s turn ran into a usage limit: it is given the
+    /// window its session reported refusing the turn, else the one in force
+    /// for every model, which says when it may go on.
+    fn mark_limited_locked(&self, inner: &mut Inner, id: &str, now: i64) {
+        let reported = inner.turn_limits.get(id).cloned();
+        let Some(agent) = inner
+            .agents
+            .get_mut(id)
+            .filter(|a| a.state == AgentState::Failed)
+        else {
+            return;
+        };
+        let limit = reported
+            .or_else(|| self.limits.binding(now))
+            .unwrap_or(Limit {
+                kind: None,
+                resets_at: None,
+            });
+        agent.detail = Some(limits::describe(&limit));
+        agent.limit = Some(limit);
+        agent.updated_at = now;
+        let agent = agent.clone();
+        self.save(&agent);
+        self.publish(inner);
+    }
+
+    /// `agent.resumeAtReset`: prompts the hosted agent `id` to go on
+    /// [`RESUME_DELAY_MS`] after the usage limit that stopped it resets
+    /// (`on`), or no longer (`!on`). Returns when it will, if it will.
+    pub fn resume_at_reset(&self, id: &str, on: bool, now: i64) -> Result<Option<i64>, RpcError> {
+        let binding = self.limits.binding(now);
+        let mut inner = self.lock();
+        // Set (or cancelled) by hand: the retries start over.
+        inner.resume_attempts.remove(id);
+        let agent = Self::hosted(&mut inner, id)?;
+        if on {
+            let Some(limit) = &agent.limit else {
+                return Err(RpcError::invalid_params(format!(
+                    "{id} was not stopped by a usage limit"
+                )));
+            };
+            // Only a limit whose window is unknown waits for the one in
+            // force; a known window (a model's own weekly one) is not held
+            // by the 5-hour or weekly reset.
+            let fallback = binding
+                .filter(|_| limit.kind.is_none())
+                .and_then(|l| l.resets_at);
+            let Some(at) = limit.resets_at.or(fallback) else {
+                return Err(RpcError::invalid_params(format!(
+                    "when {id}'s usage limit resets is unknown; prompt it once it has"
+                )));
+            };
+            agent.resume_at = Some(at.max(now) + RESUME_DELAY_MS);
+        } else {
+            agent.resume_at = None;
+        }
+        let agent = agent.clone();
+        self.save(&agent);
+        self.publish(&mut inner);
+        Ok(agent.resume_at)
+    }
+
+    /// Prompts the hosted agents whose resume at reset is due (from the
+    /// sweep). One the prompt cannot reach (the host is away, or refused
+    /// it) is tried again a little later.
+    pub(super) fn resume_due(self: Arc<Self>, now: i64) {
+        let due: Vec<(String, Limit)> = {
+            let mut inner = self.lock();
+            let due: Vec<(String, Limit)> = inner
+                .agents
+                .values()
+                .filter(|a| a.hosted && a.resume_at.is_some_and(|at| at <= now))
+                .filter_map(|a| Some((a.id.clone(), a.limit.clone()?)))
+                .collect();
+            for (id, _) in &due {
+                if let Some(agent) = inner.agents.get_mut(id) {
+                    agent.resume_at = None;
+                    let agent = agent.clone();
+                    self.save(&agent);
+                }
+            }
+            if !due.is_empty() {
+                self.publish(&mut inner);
+            }
+            due
+        };
+        for (id, limit) in due {
+            let service = self.clone();
+            tokio::spawn(async move {
+                tracing::info!("resuming {id}: its usage limit has reset");
+                match service.prompt(&id, RESUME_PROMPT.into()).await {
+                    Ok(()) => {
+                        service.lock().resume_attempts.remove(&id);
+                    }
+                    Err(err) => {
+                        tracing::warn!("cannot resume {id} after its usage limit: {}", err.message);
+                        service.rearm_resume(&id, limit);
+                    }
+                }
+            });
+        }
+    }
+
+    /// After a resume the host refused. The prompt may have begun the turn
+    /// before the refusal (which cleared the limit, and failed the agent
+    /// with the host's error): the agent waits on `limit` again, as long as
+    /// it is still hosted and failed. It is tried again after 1, 2, 4 and 8
+    /// minutes, then left for the user to resume (the button is back).
+    fn rearm_resume(&self, id: &str, limit: Limit) {
+        let mut inner = self.lock();
+        let attempts = {
+            let n = inner.resume_attempts.entry(id.to_owned()).or_default();
+            *n += 1;
+            *n
+        };
+        let Some(agent) = inner
+            .agents
+            .get_mut(id)
+            .filter(|a| a.hosted && a.state == AgentState::Failed)
+        else {
+            inner.resume_attempts.remove(id);
+            return;
+        };
+        agent.detail = Some(limits::describe(&limit));
+        agent.limit = Some(limit);
+        agent.resume_at = (attempts <= MAX_RESUME_RETRIES)
+            .then(|| now_ms() + (RESUME_DELAY_MS << (attempts - 1)));
+        let agent = agent.clone();
+        if agent.resume_at.is_none() {
+            tracing::warn!("gave up resuming {id} after {MAX_RESUME_RETRIES} retries");
+            inner.resume_attempts.remove(id);
+        }
+        self.save(&agent);
+        self.publish(&mut inner);
+    }
+
     pub(super) fn save(&self, agent: &Agent) {
         if let Err(err) = store::save(&self.store.conn(), agent) {
             tracing::warn!("cannot save agent {}: {err}", agent.id);
@@ -415,6 +643,8 @@ impl AgentService {
             }
             host.generation += 1;
             host.conn = Some(conn);
+            // Until it says otherwise (`set_host_features`).
+            host.features.clear();
             host.detached_since = None;
             host.generation
         };
@@ -463,6 +693,10 @@ impl AgentService {
                         None => (Activity::Interrupted, None),
                     };
                     self.apply_locked(&mut inner, &id, &activity, detail, false, now);
+                    // A usage limit ended it, as a live result would say.
+                    if s.last_result.as_ref().is_some_and(sdk::limited_result) {
+                        self.mark_limited_locked(&mut inner, &id, now);
+                    }
                 }
                 Some(_) => {}
                 None => {
@@ -613,6 +847,29 @@ impl AgentService {
                 );
             }
         }
+        // The account's usage limits, and a turn one of them ended.
+        let report = sdk::rate_limit(message);
+        let limits_changed = report.is_some();
+        if let Some(report) = report {
+            // The window this session's turn was refused by is the one it
+            // waits for, whatever else is in force.
+            if report.status == "rejected" {
+                inner.turn_limits.insert(
+                    id.clone(),
+                    Limit {
+                        kind: Some(report.kind.clone()),
+                        resets_at: report.resets_at,
+                    },
+                );
+            }
+            self.limits.observe(report, now);
+        }
+        if sdk::limited_result(message) {
+            self.mark_limited_locked(&mut inner, &id, now);
+        }
+        if message.get("type").and_then(Value::as_str) == Some("result") {
+            inner.turn_limits.remove(&id);
+        }
         // After the state: a message that begins a turn begins it first.
         let hold = super::live::HoldFrame::read(message);
         // Who sent it, as its hold said: a later frame may not.
@@ -681,6 +938,9 @@ impl AgentService {
         if spent {
             self.publish_spend(now_ms());
         }
+        if limits_changed {
+            self.publish_limits(now);
+        }
         Ok(EventResult {
             agent: Some(id),
             state,
@@ -737,7 +997,7 @@ impl AgentService {
         prompt: Option<String>,
         name: Option<String>,
     ) -> Result<Spawned, RpcError> {
-        self.spawn_with(cwd, prompt, name, None, Start::default())
+        self.spawn_with(cwd, prompt, name, None, Start::default(), &[])
             .await
     }
 
@@ -750,6 +1010,8 @@ impl AgentService {
     /// session starts with ([`super::model`]); without a mode of its own, it
     /// starts in its project's default mode, if the project has one
     /// (`project.defaultMode`). The prompt is kept as its brief ([`brief`]).
+    /// `attachments` are staged attachments' ids ([`super::attachment`]),
+    /// sent with the first prompt; with them, its text may be empty.
     pub async fn spawn_with(
         &self,
         cwd: String,
@@ -757,13 +1019,16 @@ impl AgentService {
         name: Option<String>,
         title: Option<String>,
         start: Start,
+        attachments: &[String],
     ) -> Result<Spawned, RpcError> {
-        self.spawn_from(cwd, prompt, name, title, start, None).await
+        self.spawn_from(cwd, prompt, name, title, start, None, attachments)
+            .await
     }
 
     /// [`spawn_with`](Self::spawn_with), for a session started from the
     /// intake conversation `intake` (its agent id), which its brief
     /// records.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn spawn_from(
         &self,
         cwd: String,
@@ -772,14 +1037,24 @@ impl AgentService {
         title: Option<String>,
         mut start: Start,
         intake: Option<String>,
+        attachments: &[String],
     ) -> Result<Spawned, RpcError> {
         if !cwd.starts_with('/') || !std::path::Path::new(&cwd).is_dir() {
             return Err(RpcError::invalid_params(format!(
                 "{cwd} is not an absolute directory"
             )));
         }
+        let attached = self.resolve_attachments(attachments)?;
+        let staged = &attached.staged;
+        // Attachments alone are a prompt, with no text.
+        let prompt = match prompt {
+            None if !staged.is_empty() => Some(String::new()),
+            p => p,
+        };
         if let Some(prompt) = &prompt {
-            check_prompt(prompt)?;
+            if staged.is_empty() || !prompt.trim().is_empty() {
+                check_prompt(prompt)?;
+            }
         }
         if let Some(name) = &name {
             worktree::check_name(name)?;
@@ -856,6 +1131,8 @@ impl AgentService {
             base: origin.base,
             created_at: now,
             reviewed_at: None,
+            closed_at: None,
+            closed_with: Default::default(),
         };
         {
             let mut inner = self.lock();
@@ -877,7 +1154,10 @@ impl AgentService {
             agent.permission_mode = start.mode.clone();
             agent.start_mode = start.mode.clone();
             agent.title = title.clone();
-            let detail = prompt.as_deref().and_then(|p| one_line(p, DETAIL_MAX));
+            let detail = prompt
+                .as_deref()
+                .and_then(|p| one_line(p, DETAIL_MAX))
+                .or_else(|| attachments_line(staged));
             if prompt.is_some() {
                 agent.apply(&Activity::Working { tool: None }, detail, false, now);
                 inner.live.entry(id.clone()).or_default().begin_turn(now);
@@ -902,6 +1182,7 @@ impl AgentService {
 
         let mut params =
             json!({"session": session, "cwd": tree.path, "prompt": prompt, "resume": false});
+        attached.add_to(&mut params);
         start.add_to(&mut params);
         let started = Self::call_host(&conn, "agent.host.spawn", params).await;
         // The session may have ended already (Claude Code exited, or the
@@ -1047,18 +1328,78 @@ impl AgentService {
     /// Sends a hosted agent a prompt: a follow-up, or the first one after
     /// its session was stopped (which resumes it). The unsent notes of its
     /// open design go with it, as a `<design-notes>` block after the text
-    /// ([`super::design`]), and are marked sent once the host has it; with
-    /// notes, the text may be empty.
+    /// ([`super::design`]), and its unsent review notes as a
+    /// `<review-notes>` block after that ([`super::review_notes`]); both
+    /// are marked sent once the host has it. With notes, the text may be
+    /// empty.
     pub async fn prompt(&self, id: &str, text: String) -> Result<(), RpcError> {
+        self.prompt_with(id, text, &[]).await
+    }
+
+    /// [`prompt`](Self::prompt) with staged attachments
+    /// ([`super::attachment`]): each goes after the text (and notes); with
+    /// them, the text may be empty.
+    pub async fn prompt_with(
+        &self,
+        id: &str,
+        text: String,
+        attachments: &[String],
+    ) -> Result<(), RpcError> {
+        let attached = self.resolve_attachments(attachments)?;
+        let staged = &attached.staged;
+        // Claude Code reports what becomes of the prompt under this id
+        // (`command_lifecycle`) and keeps it in the transcript.
+        let uuid = new_session_id()?;
         let notes = self.design_notes_block(id);
-        if notes.is_none() || !text.trim().is_empty() {
+        // Review notes are on their way from here: they come back if the
+        // prompt does not reach the host.
+        let reviewed = self.take_review_notes_block(id, &uuid);
+        let mut on_the_way = OnTheWay {
+            service: self,
+            id,
+            uuid: &uuid,
+            armed: reviewed.is_some(),
+        };
+        if (notes.is_none() && reviewed.is_none() && staged.is_empty()) || !text.trim().is_empty() {
             check_prompt(&text)?;
         }
-        let (mut prompt, sent) = match notes {
-            Some((block, ids)) if text.trim().is_empty() => (block, ids),
-            Some((block, ids)) => (format!("{}\n\n{block}", text.trim_end()), ids),
-            None => (text.clone(), Vec::new()),
+        // The user's text, then each block, a blank line between.
+        let mut prompt = text.trim_end().to_owned();
+        let mut add = |block: &str| {
+            if !prompt.is_empty() {
+                prompt.push_str("\n\n");
+            }
+            prompt.push_str(block);
         };
+        let sent = match notes {
+            Some((block, ids)) => {
+                add(&block);
+                ids
+            }
+            None => Vec::new(),
+        };
+        let reviewed_sent = match reviewed {
+            Some((block, ids)) => {
+                add(&block);
+                ids
+            }
+            None => Vec::new(),
+        };
+        if sent.is_empty() && reviewed_sent.is_empty() {
+            prompt = text.clone();
+        }
+        // What stands for notes sent without text, in the queue and the
+        // agent's detail line.
+        let notes_line = match (sent.len(), reviewed_sent.len()) {
+            (0, 0) => None,
+            (d, 0) => Some(format!("Design notes ({d})")),
+            (0, r) => Some(format!("Review notes ({r})")),
+            (d, r) => Some(format!("Notes ({})", d + r)),
+        };
+        // A session reopened as transcript only has nowhere to work.
+        if let Some(err) = self.worktree_gone(id) {
+            return Err(err);
+        }
         let conn = self.connection()?;
         // An intake conversation's session starts (or resumes) with its
         // snapshot and read-only tools.
@@ -1067,9 +1408,6 @@ impl AgentService {
         if let Some(append) = intake.as_ref().and_then(|l| l.append.as_deref()) {
             prompt = format!("{}\n\n{append}", prompt.trim_end());
         }
-        // Claude Code reports what becomes of the prompt under this id
-        // (`command_lifecycle`) and keeps it in the transcript.
-        let uuid = new_session_id()?;
         let _claim;
         let (session, cwd, loaded, start) = {
             let mut inner = self.lock();
@@ -1109,21 +1447,18 @@ impl AgentService {
                 kind: ClaimKind::Prompt,
             };
             let detail = one_line(&text, DETAIL_MAX)
-                .or_else(|| Some(format!("Design notes ({})", sent.len())));
+                .or_else(|| notes_line.clone())
+                .or_else(|| attachments_line(staged));
             // Queued before the host has it: Claude Code can report it
             // taken before the call returns.
-            let shown = if text.trim().is_empty() {
-                format!("Design notes ({})", sent.len())
-            } else {
-                text.clone()
+            let shown = match &notes_line {
+                Some(line) if text.trim().is_empty() => line.clone(),
+                _ if text.trim().is_empty() => String::new(),
+                _ => text.clone(),
             };
-            inner.live.entry(id.to_owned()).or_default().queue(
-                &uuid,
-                &shown,
-                &text,
-                mid_turn,
-                now_ms(),
-            );
+            let live = inner.live.entry(id.to_owned()).or_default();
+            live.queue(&uuid, &shown, &text, mid_turn, now_ms());
+            live.attach(&uuid, staged.iter().map(Sent::from).collect());
             self.apply_locked(
                 &mut inner,
                 id,
@@ -1140,18 +1475,16 @@ impl AgentService {
         // own, without the notes or snapshot added to it.
         let mut resume = json!({"session": session, "cwd": cwd, "prompt": prompt,
             "resume": true, "uuid": uuid, "text": text});
+        attached.add_to(&mut resume);
+        let mut follow_up =
+            json!({"session": session, "prompt": prompt, "uuid": uuid, "text": text});
+        attached.add_to(&mut follow_up);
         start.add_to(&mut resume);
         if let Some(launch) = &intake {
             launch.add_to(&mut resume);
         }
         let result = if loaded {
-            match Self::call_host(
-                &conn,
-                "agent.host.prompt",
-                json!({"session": session, "prompt": prompt, "uuid": uuid, "text": text}),
-            )
-            .await
-            {
+            match Self::call_host(&conn, "agent.host.prompt", follow_up).await {
                 // The session closed meanwhile: start it again.
                 Err(err) if err.code == codes::NOT_FOUND => {
                     Self::call_host(&conn, "agent.host.spawn", resume).await
@@ -1175,6 +1508,10 @@ impl AgentService {
                 if !sent.is_empty() {
                     self.mark_notes_sent(id, &sent, now_ms());
                 }
+                if !reviewed_sent.is_empty() {
+                    on_the_way.armed = false;
+                    self.handed_review_notes(id, &uuid);
+                }
                 if intake.is_some() {
                     self.note_intake_prompt(id, &text, now_ms());
                 }
@@ -1193,9 +1530,11 @@ impl AgentService {
     }
 
     /// Takes back the prompts the agent's session ended without taking
-    /// (`agent.prompt.unsent`): `{"prompts": [{"uuid", "text", "truncated"}]}`,
-    /// oldest first, each the whole text the user wrote (`truncated` when
-    /// only its start was kept). They are no longer kept: whoever asks
+    /// (`agent.prompt.unsent`): `{"prompts": [{"uuid", "text", "truncated",
+    /// "attachments", "lost"}]}`, oldest first, each the whole text the
+    /// user wrote (`truncated` when only its start was kept), the
+    /// attachments still staged (as `agent.attachment.add` returns them),
+    /// and the names of those that are not. They are no longer kept: whoever asks
     /// puts them back in a reply box.
     pub fn take_unsent(&self, id: &str) -> Result<Value, RpcError> {
         let mut inner = self.lock();
@@ -1208,9 +1547,28 @@ impl AgentService {
         if !unsent.is_empty() {
             self.publish(&mut inner);
         }
+        drop(inner);
+        // Its attachments go back to the reply box while still staged; the
+        // others are named, as lost.
+        let stage = self.attachments.get();
         let prompts: Vec<Value> = unsent
             .iter()
-            .map(|q| json!({"uuid": q.uuid, "text": q.whole, "truncated": q.whole_truncated}))
+            .map(|q| {
+                let (kept, lost): (Vec<_>, Vec<_>) = q
+                    .attachments
+                    .iter()
+                    .map(|a| {
+                        (
+                            a,
+                            a.id.as_deref().zip(stage).and_then(|(id, st)| st.get(id)),
+                        )
+                    })
+                    .partition(|(_, staged)| staged.is_some());
+                let kept: Vec<Staged> = kept.into_iter().filter_map(|(_, s)| s).collect();
+                let lost: Vec<&str> = lost.into_iter().map(|(a, _)| a.name.as_str()).collect();
+                json!({"uuid": q.uuid, "text": q.whole, "truncated": q.whole_truncated,
+                    "attachments": kept, "lost": lost})
+            })
             .collect();
         Ok(json!({ "prompts": prompts }))
     }
@@ -1242,7 +1600,7 @@ impl AgentService {
             if inner
                 .live
                 .get_mut(id)
-                .is_some_and(|live| live.unqueue(uuid))
+                .is_some_and(|live| live.withdraw(uuid))
             {
                 self.publish(&mut inner);
             }
@@ -1447,6 +1805,8 @@ impl AgentService {
             agent.hosted = false;
             agent.loaded = false;
             agent.handed_off_at = Some(now);
+            // strata cannot prompt it in a terminal: no resume at reset.
+            agent.resume_at = None;
             agent.seen_at = now;
             let agent = agent.clone();
             self.save(&agent);
@@ -1485,8 +1845,10 @@ impl AgentService {
                 None => false,
             };
             if !undone {
-                // Handed off all the same: its design goes with the hosting.
+                // Handed off all the same: its design and review notes go
+                // with the hosting.
                 self.close_design_locked(&mut inner, id);
+                self.drop_review_notes_locked(&mut inner, id);
                 self.publish(&mut inner);
             }
             let outcome = if undone {
@@ -1500,10 +1862,12 @@ impl AgentService {
             ));
         }
         // Notes go to the agent with a prompt, which a terminal agent
-        // never gets from strata: its design closes.
+        // never gets from strata: its design closes, and its review notes
+        // go.
         {
             let mut inner = self.lock();
-            if self.close_design_locked(&mut inner, id) {
+            let design = self.close_design_locked(&mut inner, id);
+            if self.drop_review_notes_locked(&mut inner, id) || design {
                 self.publish(&mut inner);
             }
         }
@@ -1535,18 +1899,35 @@ impl AgentService {
 
     /// `agent.forget`: a hosted agent's session is stopped first (if the
     /// host is there to do it), so nothing keeps running unseen.
+    ///
+    /// A hosted session the user closes this way, with its worktree kept,
+    /// can be reopened (`agent.reopen`); one handed off to a terminal
+    /// cannot: its `claude --resume` may still run there.
     pub async fn forget_agent(&self, id: &str) -> Result<(), RpcError> {
-        let loaded = self
-            .lock()
-            .agents
-            .get(id)
-            .is_some_and(|a| a.hosted && a.loaded);
+        let (loaded, reopenable) = self.lock().agents.get(id).map_or((false, false), |a| {
+            (
+                a.hosted && a.loaded,
+                a.hosted && a.handed_off_at.is_none() && a.intake.is_none(),
+            )
+        });
         if loaded {
             if let Err(err) = self.stop(id).await {
                 tracing::warn!("cannot stop {id} before forgetting it: {}", err.message);
             }
         }
-        self.forget(id)
+        let mut inner = self.lock();
+        if !self.forget_locked(&mut inner, id) {
+            return Err(RpcError::not_found(format!("no agent {id}")));
+        }
+        if reopenable {
+            if let Some(w) = inner.worktrees.get_mut(id) {
+                w.closed_with.reopenable = Some(true);
+                if let Err(err) = worktree::save(&self.store.conn(), w) {
+                    tracing::warn!("cannot save the worktree {}: {err}", w.path);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Stops sessions the host runs that strata does not know.

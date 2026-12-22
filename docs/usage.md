@@ -29,9 +29,11 @@ strata ships a full keymap, so a host needs no Hyprland binds of its own. Each k
 |---|---|---|
 | hold `Mod` | `overlay` | [Overlay](#status-line-and-overlay) |
 | `Mod+Space` | `palette` | [Palette](#palette) |
+| `Mod+V` | `clipboard` | [Clipboard history](#clipboard-history) |
 | `Mod+N` | `notifications` | [Notification centre](#notifications) |
 | `Mod+F` | `focus-mode` | Focus mode for the current project |
 | `Mod+C` / `Mod+R` | `comms` / `research` | Toggle the [comms / research space](#comms-and-research) |
+| ``Mod+` `` | `scratch` | Show or hide the [scratch terminal](#scratch-terminal) |
 | `Mod+A` | `inbox` | [Agent inbox](agents.md#inbox) |
 | `Mod+Shift+A` | `agent-window` | The project's [agent window](agents.md#agent-window): open, focus or close it |
 | `Mod+H` / `Mod+L` | `focus-left` / `focus-right` | Focus the column to the left / right |
@@ -43,20 +45,23 @@ strata ships a full keymap, so a host needs no Hyprland binds of its own. Each k
 | `Mod+Q` | `close-window` | Close the window |
 | `Mod+Shift+F` | `fullscreen` | Fullscreen |
 | `Mod+Shift+Space` | `toggle-floating` | Float or tile the window |
-| `Mod+Tab` | `previous-project` | Back to the previous project |
-| `Mod+Shift+Tab` | `move-to-previous-project` | Send the window to the previous project |
+| `Mod+Tab` | `previous-project` | Back to the project this monitor showed before |
+| `Mod+Shift+Tab` | `move-to-previous-project` | Send the window to that project, and follow it |
+| `Mod+O` | `move-project-to-monitor` | Move the project to the [other monitor](#two-monitors) |
+| `Mod+Shift+O` | `move-window-to-monitor` | Send the window to the project on the other monitor |
 | `Mod+Enter` | `terminal` | Terminal in the current project's directory |
 | `Mod+Backspace` | `lock` | Lock the session |
-| `Mod+Shift+R` / `Mod+Shift+P` | `screenshot-region` / `-screen` | Screenshot to the clipboard |
-| Volume, mute, mic mute, brightness and media keys | `volume-up`, … | Also work on the lock screen; volume and brightness repeat while held |
+| `Mod+Shift+R` | `screenshot-region` | [Screenshot](#screenshots) of an area, or of a window you click |
+| `Mod+Shift+P` / `Mod+Shift+W` | `screenshot-screen` / `-window` | [Screenshot](#screenshots) of the focused monitor / window |
+| Volume, mute, mic mute, brightness and media keys | `volume-up`, … | Also work on the lock screen; volume and brightness repeat while held. Volume, mute, mic mute and brightness show the new level for a moment in a small pill at the bottom of the focused monitor (not while locked, nor while the overlay is up) |
 
-There are no numbered workspaces. Each project is its own workspace, reached through the palette or `Mod+Tab`.
+Each project is its own workspace, reached through the palette or `Mod+Tab`. Hyprland's numbered workspaces, where every monitor starts, all belong to the [Home project](#home).
 
 ## Status line and overlay
 
 The status line is the 3px line along the top of each monitor:
 
-- **Projects**: each open project has its own colour, bright for the current one and dim for the rest.
+- **Projects**: each open project has its own colour, bright for the one this monitor shows and dim for the rest.
 - **Cyan**: unread notifications.
 - **Pulsing mauve**: an agent needs you.
 - **Grey**: the battery level.
@@ -68,11 +73,12 @@ The status line is the 3px line along the top of each monitor:
 - **The clock and date.**
 - **Volume.** Drag or scroll the slider (5% a step) and click the icon to mute. Moving a muted slider unmutes it. With two or more outputs, a chevron at the right end opens a list for choosing the output.
 - **Mic.** A slider like volume for the default input, shown when there is one. The icon mutes it, the same as the mic-mute key, and with two or more inputs the chevron opens a list for choosing the input.
-- **Brightness.** A slider like volume, shown only when there is a backlight.
+- **Brightness.** A slider like volume, shown only when there is a backlight. It names the display it dims, such as "Built-in display · eDP-1".
 - **Wi-Fi.** The round button turns the radio on or off. Click the rest of the tile to list saved networks and join one. On a wired connection the tile shows that instead.
 - **Bluetooth.** Shown only when there is an adapter. The button turns the adapter on or off, and the tile lists paired devices to connect or disconnect.
 - **Keep awake.** The button holds off the [idle chain](#lock-and-idle) until you turn it off. The tile lists 30 minutes, 1, 2 and 4 hours, and counts down the one running. While off, it says what idling does next ("locks after 3 min idle").
-- **Spend · week.** What agents have spent since Monday, as an estimate. `strata agent spend` breaks it down.
+- **Spend · week.** What agents have spent since Monday, as an estimate. Once a hosted agent has run, the tile also shows the 5-hour and weekly [usage limits](agents.md#usage-limits) with their reset times. Click it for each project's share. `strata agent spend` breaks it down.
+- **Now playing.** A card under the tiles while a media player (anything speaking MPRIS) is playing or paused: album art, the title and artist, and previous, play/pause and next. A paused player stays until you click its ×, and comes back when it plays again. With several players, dots show how many, and a dot or a sideways scroll switches between them. Click the art or title to bring the player forward.
 - **Agents.** One chip per agent. Clicking a chip opens its project, and for a hosted agent, its session.
 - **Notifications.** A summary: how many there are, from which apps, and the newest. Click it to open the notification centre, or click an app's icon to open the centre at that app.
 
@@ -91,9 +97,14 @@ If your own Hyprland config binds `Mod` with a mouse button (`bindm = SUPER, mou
 
 - projects, windows, desktop apps and system actions;
 - keep awake: "Keep awake", "Keep awake for 1 hour", or "Stop keeping awake" while it is on;
-- agent actions: "New agent in …", "Project intake in …", "Open design for …" and "Hand off … to a terminal".
+- agent sessions: "Go to …" for every agent, its state beside it, those waiting for you first. A hosted agent opens its project and its tab in the agent window; an agent in a terminal opens its project;
+- agent actions: "New agent in …", "Project intake in …", "Open design for …" and "Hand off … to a terminal";
+- "Clipboard history" (the same as `Mod+V`; `Esc` comes back to the search) and "Clear clipboard history";
+- the overlay's toggles, each named for what it will do: "Turn focus mode on for …" (the focused project), "Turn Wi-Fi off", "Turn Bluetooth on", "Mute output", "Unmute mic". A toggle is absent while there is nothing to switch (no adapter, no device), while it is already switching, and, for Bluetooth, while rfkill blocks it. All but focus mode work with strata-core down.
 
-Results are ranked by fuzzy match and by what you pick often and recently. Type an absolute path (`/…` or `~/…`) to open it as a project. Reboot, power off and log out ask for a second `Enter`; lock and suspend run at once. `Esc` or a click outside closes the palette.
+With [two monitors](#two-monitors), a project on the other monitor reads "on DP-2" (its monitor's name): choosing it focuses it there. `Shift+Enter` on a project brings it to the monitor you are on instead. "Move project to other monitor" and "Move window to other monitor" do what `Mod+O` and `Mod+Shift+O` do.
+
+Results are ranked by fuzzy match and by what you pick often and recently. Type an absolute path (`/…` or `~/…`) to open it as a project. Reboot, power off and log out ask for a second `Enter`; lock and suspend run at once. `↓` `↑` or `Ctrl+N` `Ctrl+P` move through the results. `Ctrl+U` clears the input, also while typing an agent's prompt or name or a design's path. `Esc` or a click outside closes the palette.
 
 ## Notifications
 
@@ -119,11 +130,64 @@ While the drawer is open, new notifications appear in it instead of as toasts. W
 
 **Focus mode** (`Mod+F`, or the chip in the drawer's header) is per project. Normal notifications go straight to the history. Critical ones, and the project's own agents, still interrupt.
 
+**While you share your screen** (any screencast, a whole monitor or one window), no toast appears, not even a critical or agent one, and a toast already up goes away. Notifications still reach the centre unread and light the status line as usual. Toasts come back when the last share stops. If they stay away after a share ended (the app sharing crashed and Hyprland never said it stopped), `strata notifications end-sharing` brings them back. A share already running when strata-core starts is not noticed.
+
+**Battery warnings** come from strata itself, on battery only: one notification at 20% and a critical one at 10%, which stays until you dismiss it or plug in. Each warns at most once per discharge. strata can also suspend or hibernate a minute after the critical warning if you are still on battery (off by default). The thresholds and the action are [options](configuration.md#lock-and-idle).
+
 ```sh
 strata notifications list [--limit 20]
 strata notifications clear [--app <name>]
 strata notifications focus [<project>] [--on | --off]
+strata notifications end-sharing
 ```
+
+## Clipboard history
+
+`Mod+V` opens the palette on what you have copied since the screen was last unlocked, newest first: text, images and copied files. Type to search them (the first 4 KiB of a text is searched). Under the list, a preview of the selected clip: up to eight lines of text, fading out with "▾ 23 more lines" when there is more, the image itself, or the files with their folders. Copying something that is already there moves it to the top.
+
+`Enter` puts the clip back on the clipboard and closes. `Shift+Delete` forgets the selected clip; if it is still on the clipboard, the clipboard is emptied too. "Clear clipboard history" in the palette forgets them all and empties the clipboard. `Esc` closes, or comes back to the search when you came from the palette.
+
+### What is never kept
+
+- **Anything on disk.** The history is in memory, and images are on tmpfs under `$XDG_RUNTIME_DIR`. A restart of strata-core or logging out loses it.
+- **Anything across a lock.** Locking the screen drops the whole history, and nothing is kept while the screen is locked.
+- **Copies a password manager marks as secret** (`x-kde-passwordManagerHint`): KeePassXC, Firefox's own password manager, `wl-copy --sensitive`, and others that set it.
+- **Copies from password-manager browser extensions** in Chromium-based browsers: LastPass, Bitwarden and 1Password by default ([`clipboard.excludeSources`](configuration.md#clipboard-history)).
+- **Copies made while a password manager's window is focused**: KeePassXC, 1Password and Bitwarden by default ([`clipboard.excludeClasses`](configuration.md#clipboard-history)).
+- **Copies strata cannot check**: when a copy's source cannot be read, or Hyprland cannot say which window was focused, it is not kept.
+- **Clips over a size cap** (256 KiB of text, a 16 MiB image), skipped whole rather than cut short. The oldest clips fall off past 100, or past 64 MiB in all.
+- **The contents of copied files**: only their paths. Files go back the way they were copied, so they paste into the kind of file manager they came from.
+- **Rich text formatting**: a copy from a web page or document comes back as plain text.
+
+A secret strata cannot recognise is kept like any other copy: a password manager on none of the lists, a password manager's extension in Firefox, or a password copied out of a text file. `Shift+Delete` forgets it, and the next lock drops it. To find a browser extension's source, copy from it and run `wl-paste --type chromium/x-source-url`.
+
+## Screenshots
+
+`Mod+Shift+R` picks an area with the pointer (the screen holds still while you pick; click a window to take just that window, `Esc` to cancel). `Mod+Shift+P` takes the focused monitor and `Mod+Shift+W` the focused window.
+
+The shot is not put on the clipboard. It goes to a temporary file under `$XDG_RUNTIME_DIR`, and a toast offers what to do with it:
+
+- **Send to agent** opens the current project's [agent window](agents.md#agent-window) with the image attached in the reply box, on the tab it shows (a new session if that tab cannot take a prompt). Only offered when the shot was taken in a project. An image over 3.75 MiB (a whole 4K or 5K screen can be) waits on its chip with **Scale down** and **Send as path**, as a dropped one does. If it cannot be attached at all, a toast says why, still offering Save and Copy. The temporary file stays until you log out, in case the chip is removed before you send.
+- **Send to…** picks the agent, and shows even when no project is focused. The toast closes and the [palette](#palette) opens as a picker: the shot's thumbnail, then the agents strata runs, grouped by project. The focused project comes first, then the active one, then the rest that are open or have agents. Each project has an **Agent window** row (its window, on the tab it shows, as Send to agent does) and a row per agent, those waiting for you first. The session the focused project's agent window shows is selected (marked "shown"); with that window closed, the project's Agent window row is. Type to filter by agent or project name, `↑`/`↓` to choose, and `Enter` to open that agent's window with the image in its reply box. `Esc` (or a click outside) cancels and the toast comes back. Agents in a terminal are not listed: their reply box is not strata's.
+- **Save** moves it to `~/Pictures/Screenshots` (the [`screenshots.dir`](configuration.md#general) option; made if missing) as `Screenshot 2026-12-22 14.02.33.png`. An existing file is never overwritten: a taken name gets ` (2)`. A second toast says where it went, with **Open** and **Show in folder**.
+- **Copy** puts it on the clipboard and deletes the temporary file, so nothing stays on disk. The [clipboard history](#clipboard-history) keeps a copy in memory until the next lock.
+
+The toast shows even in [focus mode](#notifications). Its buttons show when you hover it. A toast you ignore or dismiss leaves the file until you log out, and while the toast is in the [notification centre](#notifications) its buttons still work there. If something fails (Save cannot write, Copy finds no clipboard, the agent you picked has gone), a toast says why and offers the file again.
+
+`strata screenshot region | screen | window` does the same from a script.
+
+## Sharing the screen
+
+When an app asks to share your screen (a call in Chromium, OBS), the [palette](#palette) opens as the picker, marked **SHARE**, instead of xdg-desktop-portal-hyprland's own dialog:
+
+- **Screens**: a whole monitor.
+- **Projects**: a project's whole workspace. The share follows you from window to window inside the project. Only listed when Hyprland can share a workspace, and never for Home, which spans every numbered workspace.
+- **Windows**, under their project in its colour, the project you used last first; windows in no project are under **Other**. The app asking is marked "asking", and the window you used before it is selected.
+- **A region…**: the palette closes and you draw the area; `Esc` cancels the share.
+
+Type to filter (a project's name keeps all its windows), `Enter` to share, `Esc` or a click outside to cancel. The footer's **Let *app* share this again without asking** (`Tab`, or click it) gives the app a restore token: its next share of the same thing starts without asking. The app is named from the window focused when it asked, a guess; when there is none, it says "this app". To have it start on, set [`sharePicker.rememberByDefault`](configuration.md#sharing-the-screen).
+
+If strata is not running, the share is cancelled and a Hyprland notification says why. [Toasts are held](#notifications) while the share runs.
 
 ## Projects
 
@@ -133,6 +197,8 @@ A project is a git repository with its own Hyprland workspace, named after its d
 strata project open [<dir or name>]   # create or switch to it (default: the current directory)
 strata project list
 strata project close [<project>]      # hide its windows (default: the focused project)
+strata project previous               # back to the project this monitor showed before
+strata project move [<project>] [--monitor DP-2]  # to another monitor (default: the next one)
 strata project mode <project> [<mode>]  # default permission mode for new agents, see agents.md
 ```
 
@@ -140,16 +206,49 @@ strata project mode <project> [<mode>]  # default permission mode for new agents
 - **Terminals** on a project's workspace are remembered with their working directory and started again after a reboot. Programs in `terminal.restoreCommands` (`nvim`, `less`, `htop`, …) are restarted with the files they had open. Scrollback and other running programs are not kept.
 - **Colours** are given in order and freed when a project closes, so a project can get a different colour next time. Cyan, mauve and the battery colours are never used for projects.
 
-`strata window list` shows every window and its project, and `strata window focus <address>` jumps to one.
+`strata window list` shows every window and its project, and `strata window focus <address>` jumps to one. `strata window move-monitor [--monitor DP-2]` sends the focused window to the project on another monitor, and `strata window to-previous` to the previous project.
+
+### Two monitors
+
+Each monitor shows its own project.
+
+- **Switching** (the palette, `Mod+Tab`, a click on the status line) changes the monitor you are on and leaves the other alone. `Mod+Tab` goes back through this monitor's own projects.
+- **A project on the other monitor** is focused there, not pulled across. To bring it over, `Shift+Enter` on it in the palette.
+- **Moving.** `Mod+O` sends the project to the other monitor and follows it; the monitor it left goes back to its previous project. `Mod+Shift+O` sends just the window, and focus stays.
+- **A project keeps its monitor**, by make, model and serial, so a different port or dock does not matter (a monitor without a real serial is also known by its port). When a monitor is unplugged its projects join the remaining one, and when it comes back within a week they go back to it, even if you used them in the meantime. A project you close and open again while its monitor is away belongs where you opened it.
+- **Home** is on every monitor: each has its own numbered workspace. When a monitor is unplugged, the windows on its Home join the remaining monitor's Home, and stay there.
+- **The status line** on each monitor lights that monitor's project.
+
+### Home
+
+Home is your home directory, and it is every numbered workspace (`1`, `2`, …). Each monitor starts on one after login, so you are always in a project.
+
+- **In the status line** Home has a grey slot, last, while it has windows or you are on it. An empty Home you are not on takes no space.
+- **Opening** Home from the palette (or `strata project open ~`) goes to the numbered workspace you used last on this monitor that still has windows. It starts no terminal of its own.
+- **It is never closed.** Closing your last other project takes you to Home.
+- **Terminals** on numbered workspaces are remembered as Home's and started again at the next login.
+- **It has no agents.** There is no repository to make worktrees of. `Mod+Shift+A` there opens the [inbox](agents.md#inbox) instead, and an agent session under `~` that is in no other project stays in none.
 
 ## Comms and research
 
-Two spaces that belong to no project slide over the current one:
+Two spaces that belong to no project slide over the current one, on the focused monitor:
 
 - **Comms** (`Mod+C`) holds Signal and Discord clients side by side. The classes are set by `spaces.comms.classes`. Apps in `spaces.comms.apps` start at login.
 - **Research** (`Mod+R`) is Chromium with its own profile, kept across reboots. If the browser was closed, the key starts it again.
 
 While a space is shown, `Esc` closes it and returns you to where you were. Everywhere else `Esc` reaches the app as usual. This needs `configType = "lua"`.
+
+## Scratch terminal
+
+``Mod+` `` drops a terminal over the current project, the way the palette opens: a glass box near the top of the screen over a dimmed desktop. Press it again, or click anywhere outside the box, to hide it.
+
+- **One per project.** The first press starts it in the project's root. Hiding it does not close it: the shell, its history and anything running in it are still there next time.
+- **Outside a project**, or over comms or research, the key opens one scratch shared by all of them, in `$HOME`.
+- **`Esc` goes to the terminal** (vim, fzf, a shell's vi mode), even over a space. `exit` closes it, and the next press starts a fresh one.
+- While it is up it keeps the keyboard, so moving the pointer off it changes nothing. Switching project or workspace hides it, and so does opening the palette.
+- It is the same Alacritty as your other terminals, with your config, plus the glass from `scratch.args`. It is not one of the project's terminals: it is not restored after a reboot, and `strata window list` does not show it. An agent started in it still reports as usual, and jumping to it (its notification, or the inbox) shows the scratch. Notifications from programs in it belong to its project.
+
+`strata scratch toggle` and `strata scratch hide` do the same from a script.
 
 ## Lock and idle
 
@@ -178,8 +277,10 @@ Never start the lock screen's config with `quickshell -p` in your own session: i
 |---|---|
 | `strata ping` | Check that strata-core is running |
 | `strata project …` | [Projects](#projects) |
-| `strata window list \| focus` | Windows and their projects |
+| `strata window list \| focus \| move-monitor \| to-previous` | Windows and their projects |
 | `strata notifications …` | [Notifications](#notifications) |
+| `strata screenshot region \| screen \| window` | [Screenshots](#screenshots) |
+| `strata share-picker` | Run by the screen-share portal, not by hand: [Sharing the screen](#sharing-the-screen) |
 | `strata awake [on \| off \| for 2h]` | [Keep awake](#lock-and-idle); `strata awake check` exits 1 while it is on |
 | `strata agent …`, `strata intake start` | [Agents](agents.md#cli) |
 | `strata state [--watch] [--part <name>]` | The state the UI draws, as JSON |

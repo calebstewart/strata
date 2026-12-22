@@ -74,11 +74,13 @@ mod tests {
             workspace: format!("p{id}"),
             open: true,
             active: false,
+            monitor: None,
             windows: 0,
             terminals: 0,
             last_opened_at: None,
             color: None,
             default_permission_mode: None,
+            home: false,
         }
     }
 

@@ -197,8 +197,8 @@ rec {
     };
 
     # Component sizes more than one surface shares: a list row, a text field
-    # or control, a status dot, the toast column, the palette box. And the
-    # overlay's system tiles: a tile, a wide slider tile, the round icon on
+    # or control, a status dot, the toast column, the palette box, the volume
+    # and brightness pill. And the overlay's system tiles: a tile, a wide slider tile, the round icon on
     # one, an icon glyph, and the track along a slider tile's bottom edge.
     size = {
       row = 40;
@@ -206,6 +206,8 @@ rec {
       dot = 8;
       toast = 360;
       palette = 760;
+      # The volume and brightness pill (shell/osd).
+      osd = 248;
       tile = 88;
       slider = 56;
       tileIcon = 28;
@@ -240,10 +242,12 @@ rec {
       dwell = 150;
     };
 
-    # Qt date/time formats: `23:04` and `Friday, 18 December`.
+    # Qt date/time formats: `23:04`, `Friday, 18 December`, and `Fri` (a
+    # time later this week, as `Fri 09:00`).
     formats = {
       clock = "HH:mm";
       date = "dddd, d MMMM";
+      weekday = "ddd";
     };
   };
 
@@ -421,6 +425,8 @@ rec {
           // The toast column and the palette box.
           readonly property real toastWidth: ${num t.size.toast} * scale
           readonly property real paletteWidth: ${num t.size.palette} * scale
+          // The volume and brightness pill.
+          readonly property real osdWidth: ${num t.size.osd} * scale
           // The overlay's system tiles: a tile and a wide slider tile, the
           // round icon on one (a button when filled), an icon glyph, and the
           // track along a slider tile's bottom edge.
@@ -455,6 +461,7 @@ rec {
           // The one clock and date format: `23:04`, `Friday, 18 December`.
           readonly property string clockFormat: ${str t.formats.clock}
           readonly property string dateFormat: ${str t.formats.date}
+          readonly property string weekdayFormat: ${str t.formats.weekday}
       }
     '';
 

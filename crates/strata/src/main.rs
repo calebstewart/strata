@@ -17,6 +17,7 @@ const BYPASS_WARNING: &str = "bypassPermissions lets Claude Code run every tool 
      commands and edits included, in the agent's worktree; add --yes to confirm";
 
 mod hook;
+mod share_picker;
 
 #[derive(Parser)]
 #[command(name = "strata", version, about = "Control the strata desktop")]
@@ -40,12 +41,29 @@ enum Command {
     /// Windows strata knows about.
     #[command(subcommand)]
     Window(WindowCommand),
+    /// The scratch terminal: a floating terminal per project, shown over
+    /// the workspace on a key.
+    #[command(subcommand)]
+    Scratch(ScratchCommand),
     /// Coding agents (Claude Code) and the hook they report through.
     #[command(subcommand)]
     Agent(AgentCommand),
     /// Project intake: each project's orchestrator conversation.
     #[command(subcommand)]
     Intake(IntakeCommand),
+    /// Take a screenshot: a toast then offers Send to agent, Save and Copy.
+    Screenshot {
+        #[arg(value_enum)]
+        target: ScreenshotTarget,
+    },
+    /// The screen-share picker xdg-desktop-portal-hyprland runs: offers
+    /// its screens, projects, windows and a region in the palette and
+    /// prints the choice for it. Not for running by hand.
+    SharePicker {
+        /// "Don't ask again" starts on (xdph's allow_token_by_default).
+        #[arg(long)]
+        allow_token: bool,
+    },
     /// Keep awake: hold off the idle chain (lock, screens off, suspend).
     /// Without a subcommand, shows whether it is on.
     Awake {
@@ -85,6 +103,18 @@ enum ProjectCommand {
     List,
     /// Hide a project's windows. Defaults to the focused project.
     Close { project: Option<String> },
+    /// Back to the project the focused monitor showed before (Mod+Tab).
+    Previous,
+    /// Move a project to another monitor and show it there. Defaults to the
+    /// focused project, and to the monitor after the one it is on. It
+    /// belongs to that monitor from then on.
+    Move {
+        /// A project's name, id or path.
+        project: Option<String>,
+        /// A monitor's name, as `hyprctl monitors` prints it (`DP-2`).
+        #[arg(long)]
+        monitor: Option<String>,
+    },
     /// Show or set the permission mode new hosted sessions in a project
     /// start in when none is picked for them: default (ask), acceptEdits,
     /// plan, auto or dontAsk (see `strata agent mode`), or none to leave it
@@ -96,6 +126,35 @@ enum ProjectCommand {
         /// The mode; without one, shows the current default.
         mode: Option<String>,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ScreenshotTarget {
+    /// An area, or a window, picked with the pointer.
+    Region,
+    /// The focused monitor.
+    Screen,
+    /// The focused window.
+    Window,
+}
+
+impl ScreenshotTarget {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Region => "region",
+            Self::Screen => "screen",
+            Self::Window => "window",
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum ScratchCommand {
+    /// Show the focused project's scratch terminal (outside a project, the
+    /// shared one in $HOME), starting it if needed; or hide the shown one.
+    Toggle,
+    /// Hide the shown scratch terminal, if any.
+    Hide,
 }
 
 #[derive(Subcommand)]
@@ -123,6 +182,9 @@ enum NotificationsCommand {
         #[arg(long)]
         off: bool,
     },
+    /// Count every screen share as ended, so toasts show again. For when a
+    /// share ended without Hyprland saying so (the capturing app died).
+    EndSharing,
 }
 
 #[derive(Subcommand)]
@@ -170,9 +232,20 @@ enum AgentCommand {
     /// List the worktrees strata made for hosted agents, and which belong
     /// to no agent any more.
     Worktrees,
+    /// List closed sessions: hosted agents closed with their worktree kept,
+    /// most recently closed first, with what is left of each.
+    Closed {
+        /// Only this project's (its name, id or path).
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Reopen a closed session, from `strata agent closed`, and show it in
+    /// its agent window. Its next prompt continues the conversation in its
+    /// worktree.
+    Reopen { id: String },
     /// Throw away a hosted agent's work: stop it, remove its worktree and
     /// its branch, and forget it. Also takes a forgotten agent's id, from
-    /// `strata agent worktrees`.
+    /// `strata agent worktrees` or `strata agent closed`.
     Discard { id: String },
     /// Merge a finished hosted agent's branch into the branch the
     /// project's checkout is on, and close its review. Refused, with
@@ -323,6 +396,21 @@ enum WindowCommand {
     List,
     /// Focus a window by address, showing its project if hidden.
     Focus { address: String },
+    /// Send a window to the project shown on another monitor; focus stays.
+    /// Defaults to the focused window and the monitor after its own.
+    MoveMonitor {
+        #[arg(long)]
+        address: Option<String>,
+        /// A monitor's name (`DP-2`).
+        #[arg(long)]
+        monitor: Option<String>,
+    },
+    /// Send a window (the focused one by default) to the project the
+    /// focused monitor showed before, and follow it (Mod+Shift+Tab).
+    ToPrevious {
+        #[arg(long)]
+        address: Option<String>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -346,6 +434,10 @@ fn main() -> ExitCode {
     if let Command::Agent(AgentCommand::Hook { adapter }) = &cli.command {
         hook::run(adapter);
         return ExitCode::SUCCESS;
+    }
+    // The share picker answers xdph on stdout, and cancels on any error.
+    if let Command::SharePicker { allow_token } = &cli.command {
+        return share_picker::run(*allow_token);
     }
     // So must the idle check: any error means "not awake".
     if let Command::Awake {
@@ -441,6 +533,29 @@ fn run(cli: Cli) -> Result<(), String> {
                 format!("closed {}", clean(reply["name"].as_str().unwrap_or("?")))
             });
         }
+        Command::Project(ProjectCommand::Previous) => {
+            let reply = call(&mut client, "project.previous", Value::Null)?;
+            print_or(json_out, &reply, || {
+                match reply["project"]["name"].as_str() {
+                    Some(name) => format!("back to {}", clean(name)),
+                    None => "no previous project on this monitor".into(),
+                }
+            });
+        }
+        Command::Project(ProjectCommand::Move { project, monitor }) => {
+            let reply = call(
+                &mut client,
+                "project.moveToMonitor",
+                json!({ "project": project, "monitor": monitor }),
+            )?;
+            print_or(json_out, &reply, || {
+                let name = clean(reply["name"].as_str().unwrap_or("?"));
+                match reply["monitor"].as_str() {
+                    Some(m) => format!("{name} is on {}", clean(m)),
+                    None => format!("{name} is on no monitor"),
+                }
+            });
+        }
         Command::Project(ProjectCommand::Mode { project, mode }) => {
             let reply = match mode {
                 Some(mode) => {
@@ -494,6 +609,55 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Window(WindowCommand::Focus { address }) => {
             call(&mut client, "window.focus", json!({ "address": address }))?;
+        }
+        Command::Window(WindowCommand::MoveMonitor { address, monitor }) => {
+            let reply = call(
+                &mut client,
+                "window.moveToMonitor",
+                json!({ "address": address, "monitor": monitor }),
+            )?;
+            print_or(json_out, &reply, || {
+                if reply["moved"] == json!(true) {
+                    "moved".into()
+                } else {
+                    "no other monitor".into()
+                }
+            });
+        }
+        Command::Window(WindowCommand::ToPrevious { address }) => {
+            let reply = call(
+                &mut client,
+                "window.toPrevious",
+                json!({ "address": address }),
+            )?;
+            print_or(json_out, &reply, || {
+                if reply["moved"] == json!(true) {
+                    "moved".into()
+                } else {
+                    "no previous project on this monitor".into()
+                }
+            });
+        }
+        Command::Scratch(ScratchCommand::Toggle) => {
+            let reply = call(&mut client, "scratch.toggle", Value::Null)?;
+            print_or(json_out, &reply, || {
+                if reply["shown"] == json!(true) {
+                    "scratch shown".to_owned()
+                } else {
+                    "scratch hidden".to_owned()
+                }
+            });
+        }
+        Command::SharePicker { .. } => unreachable!("handled in main"),
+        Command::Screenshot { target } => {
+            call(
+                &mut client,
+                "screenshot.take",
+                json!({ "target": target.as_str() }),
+            )?;
+        }
+        Command::Scratch(ScratchCommand::Hide) => {
+            call(&mut client, "scratch.hide", Value::Null)?;
         }
         Command::Notifications(NotificationsCommand::List { limit }) => {
             let reply = call(&mut client, "notifications.list", json!({ "limit": limit }))?;
@@ -568,6 +732,10 @@ fn run(cli: Cli) -> Result<(), String> {
                 format!("focus mode {state} for project {}", reply["project"])
             });
         }
+        Command::Notifications(NotificationsCommand::EndSharing) => {
+            let reply = call(&mut client, "notifications.endSharing", json!({}))?;
+            print_or(json_out, &reply, || "toasts show again".to_owned());
+        }
         Command::Agent(AgentCommand::Forget { id }) => {
             call(&mut client, "agent.forget", json!({ "id": id }))?;
         }
@@ -632,6 +800,34 @@ fn run(cli: Cli) -> Result<(), String> {
                     format!("{id}'s requests also go to your phone")
                 } else {
                     format!("remote control is off for {id}")
+                }
+            });
+        }
+        Command::Agent(AgentCommand::Closed { project }) => {
+            let params = match project {
+                Some(target) => {
+                    let projects = call(&mut client, "project.list", Value::Null)?;
+                    json!({ "project": project_id(&projects, &target)? })
+                }
+                None => json!({}),
+            };
+            let reply = call(&mut client, "agent.closed.list", params)?;
+            print_or(json_out, &reply, || closed_lines(&reply, now_ms()));
+        }
+        Command::Agent(AgentCommand::Reopen { id }) => {
+            let reply = call(&mut client, "agent.reopen", json!({ "id": id }))?;
+            // A session in no project has no agent window to show it in.
+            if reply["project"].is_i64() {
+                call(&mut client, "agent.window.open", json!({ "agent": id }))?;
+            }
+            print_or(json_out, &reply, || {
+                let tree = clean(reply["worktree"].as_str().unwrap_or("?"));
+                if reply["transcriptOnly"] == true {
+                    format!("reopened {id}: its worktree and branch are gone, so only its conversation is back")
+                } else if reply["restored"] == true {
+                    format!("reopened {id} in {tree}, made again from its branch")
+                } else {
+                    format!("reopened {id} in {tree}")
                 }
             });
         }
@@ -1106,6 +1302,52 @@ fn age(then: i64, now_ms: i64) -> String {
     }
 }
 
+/// `agent.closed.list`'s reply, one session a line:
+/// `  2h  strata  fix-login  Fix the login  [2 unmerged]  (claude-code:…)`.
+fn closed_lines(reply: &Value, now_ms: i64) -> String {
+    let rows = reply["sessions"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if rows.is_empty() {
+        return "no closed sessions".into();
+    }
+    let mut lines: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            let text = |k: &str| clean(r[k].as_str().unwrap_or("-"));
+            let when = r["closedAt"]
+                .as_i64()
+                .map(|t| age(t, now_ms))
+                .unwrap_or_else(|| "?".into());
+            let left = match (r["left"].as_str(), r["unmerged"].as_u64()) {
+                (Some("transcriptOnly"), _) => "transcript only".to_owned(),
+                (Some("branch"), _) => "worktree missing".to_owned(),
+                (_, Some(0)) if r["commits"].as_u64().unwrap_or(0) > 0 => "merged".to_owned(),
+                (_, Some(n)) if n > 0 => format!("{n} unmerged"),
+                _ => "no commits".to_owned(),
+            };
+            let uncommitted = if r["uncommitted"] == true {
+                ", uncommitted"
+            } else {
+                ""
+            };
+            format!(
+                "{when:>4}  {:<16} {:<24} {}  [{left}{uncommitted}]  ({})",
+                text("projectName"),
+                text("branch"),
+                text("title"),
+                text("agent")
+            )
+        })
+        .collect();
+    let total = reply["total"].as_u64().unwrap_or(0) as usize;
+    if total > rows.len() {
+        lines.push(format!("… and {} more", total - rows.len()));
+    }
+    lines.join("\n")
+}
+
 /// One waiting request: `12   3m  strata  feature  Bash: cargo test`.
 fn request_line(r: &Value, now_ms: i64) -> String {
     let text = |k: &str| clean(r[k].as_str().unwrap_or("-"));
@@ -1310,6 +1552,7 @@ mod tests {
         assert!(
             Cli::try_parse_from(["strata", "notifications", "focus", "--on", "--off"]).is_err()
         );
+        assert!(Cli::try_parse_from(["strata", "notifications", "end-sharing"]).is_ok());
         assert!(Cli::try_parse_from(["strata", "agent", "answer", "3", "always"]).is_ok());
         assert!(
             Cli::try_parse_from(["strata", "agent", "answer", "3", "deny", "--reason", "no"])
@@ -1384,6 +1627,39 @@ mod tests {
                 if prompt == ["fix", "it"] && title.as_deref() == Some("Fix: it")
         ));
         assert!(Cli::try_parse_from(["strata", "agent", "spawn"]).is_err());
+    }
+
+    #[test]
+    fn closed_lines_say_what_is_left() {
+        let row = |left: &str, commits: Value, unmerged: Value, uncommitted: bool| {
+            json!({"agent": "claude-code:s1", "projectName": "strata", "branch": "fix",
+                   "title": "Fix\u{1b}[31m it", "closedAt": 0, "left": left,
+                   "commits": commits, "unmerged": unmerged, "uncommitted": uncommitted})
+        };
+        let reply = json!({"total": 6, "sessions": [
+            row("worktree", json!(2), json!(2), true),
+            row("worktree", json!(2), json!(0), false),
+            row("worktree", json!(0), json!(0), false),
+            row("branch", json!(1), json!(1), false),
+            row("transcriptOnly", Value::Null, Value::Null, false),
+        ]});
+        let text = closed_lines(&reply, 2 * 3600 * 1000);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[0],
+            "  2h  strata           fix                      Fix [31m it  [2 unmerged, uncommitted]  (claude-code:s1)"
+        );
+        assert!(lines[1].contains("[merged]"), "{text}");
+        assert!(lines[2].contains("[no commits]"), "{text}");
+        assert!(lines[3].contains("[worktree missing]"), "{text}");
+        assert!(lines[4].contains("[transcript only]"), "{text}");
+        assert_eq!(lines[5], "… and 1 more");
+        assert_eq!(
+            closed_lines(&json!({"total": 0, "sessions": []}), 0),
+            "no closed sessions"
+        );
+        assert!(Cli::try_parse_from(["strata", "agent", "reopen", "claude-code:s1"]).is_ok());
+        assert!(Cli::try_parse_from(["strata", "agent", "closed", "--project", "x"]).is_ok());
     }
 
     #[test]

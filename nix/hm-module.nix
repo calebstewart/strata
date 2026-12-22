@@ -25,6 +25,8 @@
 #   hm/idle.nix      the idle chain through hypridle (declares its own
 #                    options)
 #   hm/alacritty.nix  Alacritty's colours from the palette
+#   hm/share.nix     the screen-share picker: xdph's xdph.conf (declares its
+#                    own options)
 #
 # A feature that needs a key binding contributes it through
 # `programs.strata.binds.<name>`, not by writing Hyprland's `bind` itself.
@@ -42,6 +44,7 @@
     ./hm/services.nix
     ./hm/hyprland.nix
     ./hm/spaces.nix
+    ./hm/scratch.nix
     ./hm/lock.nix
     ./hm/notifications.nix
     ./hm/palette.nix
@@ -53,5 +56,6 @@
     ./hm/keymap.nix
     ./hm/idle.nix
     ./hm/alacritty.nix
+    ./hm/share.nix
   ];
 }

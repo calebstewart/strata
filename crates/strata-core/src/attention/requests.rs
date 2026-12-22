@@ -15,6 +15,9 @@
 //!   only. Open takes the user to the agent window, which shows the input in
 //!   full.
 //! - A question has no buttons: clicking the toast opens the conversation.
+//! - A design request (the agent wants to show a design) toasts with
+//!   **Open** and **Dismiss**: Open shows the design, which is only a file
+//!   in the agent's worktree.
 //! - Several requests from one agent fold into one toast ("flaky-test: 3
 //!   requests"). It shows the oldest, and Allow and Deny answer that one;
 //!   the toast then moves on to the next.
@@ -102,10 +105,13 @@ fn incoming(requests: &[&RequestInfo], replaces: Option<u32>) -> (Incoming, Opti
     let first = requests[0];
     let name = &first.agent_name;
     let question = first.kind == "question";
+    let design = first.kind == "design";
     let summary = if requests.len() > 1 {
         format!("{name}: {} requests", requests.len())
     } else if question {
         format!("{name} has a question")
+    } else if design {
+        format!("{name} wants to show a design")
     } else if first.tool == "Bash" {
         format!("{name} wants to run Bash")
     } else {
@@ -125,6 +131,20 @@ fn incoming(requests: &[&RequestInfo], replaces: Option<u32>) -> (Incoming, Opti
     let body;
     if question {
         body = cut(&clean_input(&first.summary), FIT_CHARS);
+    } else if design {
+        body = cut(
+            &clean_input(first.target.as_deref().unwrap_or(&first.summary)),
+            FIT_CHARS,
+        );
+        allowable = Some(first.id);
+        actions.push(Action {
+            key: format!("allow:{}", first.id),
+            label: "Open".into(),
+        });
+        actions.push(Action {
+            key: format!("deny:{}", first.id),
+            label: "Dismiss".into(),
+        });
     } else {
         let shown = clean_input(first.target.as_deref().unwrap_or(&first.summary));
         match withheld(first) {
@@ -518,6 +538,36 @@ mod tests {
 
         f.bridge.sync(&[bash(3, "date")]);
         assert_eq!(f.toasts()[0]["summary"], "flaky-test wants to run Bash");
+    }
+
+    #[tokio::test]
+    async fn a_design_request_toasts_with_open_and_dismiss() {
+        let mut f = Fixture::new();
+        let mut d = request(5, "a", "mcp__strata__design_open", json!({}));
+        d.kind = "design";
+        d.summary = "Open design settings.html".into();
+        d.target = Some(".strata/design/settings.html".into());
+        d.can_always_allow = false;
+        f.bridge.sync(&[d]);
+        let t = f.toasts().remove(0);
+        assert_eq!(t["summary"], "flaky-test wants to show a design");
+        assert_eq!(t["body"], ".strata/design/settings.html");
+        assert_eq!(keys(&t), ["default", "allow:5", "deny:5"]);
+        let labels: Vec<&str> = t["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(labels[1..], ["Open", "Dismiss"]);
+        let id = t["id"].as_u64().unwrap() as u32;
+        assert_eq!(
+            f.click(id, "allow:5"),
+            [Effect::Answer {
+                request: 5,
+                decision: Decision::Allow
+            }]
+        );
     }
 
     #[tokio::test]

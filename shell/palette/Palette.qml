@@ -1,4 +1,5 @@
-// The palette: one search over projects, windows, desktop apps and actions.
+// The palette: one search over projects, windows, desktop apps, agent
+// sessions and actions.
 //
 // A layer-shell panel that exists all the time but is only mapped while
 // open. Open it with
@@ -18,12 +19,48 @@
 // Quickshell's own desktop entry index; ranking, frecency and launching
 // apps go through strata-core (palette.rank / palette.record / app.launch)
 // so this file holds no scoring rules and starts no apps itself.
+//
+// Every agent has a "Go to" entry (entries.js), and each of the overlay's
+// toggles (focus mode, Wi-Fi, Bluetooth, muting the output and the mic) an
+// entry saying what it will do. The toggles read and switch the same things
+// the overlay's tiles do, through a SystemInfo of the palette's own, tracked
+// only while the palette is open; all but focus mode work without
+// strata-core.
+//
+// A screenshot toast's Send to… opens it as a picker (the `screenshot.pick`
+// event): hosted agents grouped by project, filtered here as you type, with
+// the session the focused project's agent window shows preselected. Enter
+// sends the shot (`screenshot.send`, naming the shot's id and the agent or
+// project, never a path); closing it any other way cancels
+// (`screenshot.cancel`), and strata-core offers the toast again.
+//
+// Sharing the screen (#289) is a mode too: xdg-desktop-portal-hyprland runs
+// `strata share-picker`, and strata-core's `share.pick` event opens the
+// palette on what can be shared (share.js): screens, whole projects,
+// windows under their project, and a region. The palette says it is up
+// (`share.shown`); Enter answers `share.choose`, Tab flips "don't ask
+// again" (xdph's restore token), and closing any other way cancels the
+// share (`share.cancel`). `share.closed` closes it when the share went away.
+//
+// The clipboard history (#242) is a mode of its own: `palette clipboard`
+// over IPC (the Mod+V bind) or the "Clipboard history" action opens it on
+// strata-core's clips (`clipboard.list`), newest first, searched like
+// everything else (clips.js). A preview of the selected clip sits under the
+// list, always the same height, so moving the selection never resizes the
+// box. Enter puts the clip back (`clipboard.copy`), Shift+Delete forgets it
+// (`clipboard.forget`). The list is fetched on opening and dropped on
+// closing; no clip is in the state stream.
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import QtQuick
 import ".."
 import "../agents"
+import "../overlay"
+import "send.js" as Send
+import "entries.js" as Entries
+import "clips.js" as Clips
+import "share.js" as Share
 
 PanelWindow {
     id: root
@@ -40,6 +77,9 @@ PanelWindow {
     property int confirming: -1
     property string status: ""
     property var windows: []
+    // Closed sessions (agent.closed.list), fetched when the palette opens:
+    // each can be reopened.
+    property var closedSessions: []
     // The project a new agent is being written for: while set, the input
     // holds that agent's prompt (or its name, after Tab) instead of a search.
     property var spawning: null
@@ -52,6 +92,25 @@ PanelWindow {
     // holds the design's path in its worktree (agent.design.open).
     property var designing: null
     property bool designBusy: false
+    // The screenshot an agent is being picked for (`screenshot.pick`):
+    // { shot, project, image }. While set, the list is the agents to send
+    // it to, and closing without a choice cancels.
+    property var sending: null
+    // The share being picked (`share.pick`): { id, offer, app }. While
+    // set, the list is what can be shared, and closing without a choice
+    // cancels the share. `shareRemember`: "don't ask again".
+    property var sharing: null
+    property bool shareRemember: false
+    // The clipboard history mode: while set, the list is the clips and
+    // Enter puts one back on the clipboard. `clipsFrom` is how it was
+    // entered: "bind" (Esc closes) or "palette" (Esc goes back to the
+    // search).
+    property bool clipping: false
+    property string clipsFrom: "bind"
+    property var clips: []
+    property bool clipsLoading: false
+    property bool clipsEnabled: true
+    property bool clipsError: false
 
     // Bumped on every ranking request; an answer for an older one is stale.
     property int rankSeq: 0
@@ -59,12 +118,95 @@ PanelWindow {
     // waits for it rather than acting on stale rows.
     property bool rankPending: false
     property bool activateWhenRanked: false
+    // The waiting Enter was Shift+Enter (bring the project here). Read only
+    // while activateWhenRanked is set.
+    property bool bringWhenRanked: false
     property bool resetOnRank: false
     // True once the surface has had keyboard focus, so a focus-lost close is
     // not triggered by the focus not having arrived yet.
     property bool focusSeen: false
 
     readonly property int maxRows: 9
+
+    // Wi-Fi, Bluetooth and the audio devices, for the toggles. PipeWire
+    // reports a device's mute only once tracked, so the mute entries come a
+    // moment after the palette opens.
+    SystemInfo {
+        id: system
+
+        active: root.open
+        // The overlay's copy scans for its Wi-Fi list; this one must not
+        // bind the same device property.
+        scanner: false
+    }
+
+    // A mute toggle sent and not yet reported back: { entry, what, muted }.
+    // The palette stays open until PipeWire reports the new value, since
+    // closing stops tracking the device the write went to.
+    property var muteWait: null
+
+    function settleMute() {
+        if (!muteWait)
+            return;
+        const now = muteWait.what === "mic" ? system.micMuted : system.muted;
+        if (now !== muteWait.muted)
+            return;
+        const entry = muteWait.entry;
+        muteWait = null;
+        muteTimeout.stop();
+        done(entry);
+    }
+
+    Connections {
+        target: system
+
+        function onMutedChanged() {
+            root.settleMute();
+        }
+
+        function onMicMutedChanged() {
+            root.settleMute();
+        }
+    }
+
+    Timer {
+        id: muteTimeout
+
+        interval: 2000
+        onTriggered: {
+            const what = root.muteWait?.what === "mic" ? "mic" : "output";
+            root.muteWait = null;
+            root.fail("PipeWire did not change the " + what + "'s mute.");
+        }
+    }
+
+    // What the toggles know, as entries.js takes it.
+    readonly property var toggleState: {
+        const notes = StrataState.connected ? (StrataState.parts.notifications ?? null) : null;
+        const project = StrataState.hyprland?.activeProject ?? null;
+        const bt = system.bluetooth;
+        return {
+            focus: notes && typeof project === "number" ? {
+                project: project,
+                name: projectName(project) || String(project),
+                on: (notes.focus ?? []).indexOf(String(project)) >= 0
+            } : null,
+            wifi: { present: system.hasNetworkManager && system.hasWifi, enabled: system.wifiEnabled, pending: system.wifiPending },
+            bluetooth: { present: bt.present, enabled: bt.enabled, pending: bt.pending ?? "", blocked: bt.power === "blocked" },
+            output: { present: system.hasVolume, muted: system.muted },
+            mic: { present: system.hasMic, muted: system.micMuted }
+        };
+    }
+
+    // A toggle that changes (or arrives) while the list is up is ranked in,
+    // keeping the selection. By label: `toggleState` is new on every change
+    // of the state parts, which is far more often than a toggle's.
+    readonly property string toggleLabels: Entries.toggles(toggleState).map(e => e.label).join("\n")
+
+    onToggleLabelsChanged: {
+        if (open && !sending && !sharing && !spawning && !designing && !clipping)
+            refresh(false);
+    }
 
     // 0 closed .. 1 open: the dim and the box fade (and the box grows a
     // little) as it moves, and the surface is hidden only once it reaches 0.
@@ -114,6 +256,11 @@ PanelWindow {
         function close(): void {
             root.close();
         }
+
+        // Mod+V: the clipboard history, or closed if it is what is open.
+        function clipboard(): void {
+            root.open && root.clipping ? root.close() : root.showClipboard("bind");
+        }
     }
 
     function show() {
@@ -131,22 +278,59 @@ PanelWindow {
         focusSeen = false;
         activateWhenRanked = false;
         windows = [];
+        closedSessions = [];
         targetScreen = FocusedScreen.screen;
+        // The scratch terminal holds the keyboard while it is up
+        // (`stay_focused`): hide it first.
+        if (StrataState.parts.scratch?.shown)
+            StrataState.call("scratch.hide", {});
         open = true;
         refresh(true);
         // Windows are fetched fresh: they change far more often than
-        // anything else the palette lists.
-        StrataState.call("window.list", {}, (err, list) => {
-            if (!err && open) {
-                windows = list;
-                refresh(false);
-            }
-        });
+        // anything else the palette lists. Picking an agent or a clip
+        // needs neither.
+        if (!sending && !sharing && !clipping) {
+            StrataState.call("window.list", {}, (err, list) => {
+                if (!err && open) {
+                    windows = list;
+                    refresh(false);
+                }
+            });
+            // So are closed sessions: asking for them runs git.
+            StrataState.call("agent.closed.list", {}, (err, result) => {
+                if (!err && open) {
+                    closedSessions = result.sessions ?? [];
+                    refresh(false);
+                }
+            });
+        }
         input.forceActiveFocus();
     }
 
     function close() {
+        // Closed without a choice: the screenshot's toast comes back.
+        if (sending) {
+            const shot = sending.shot;
+            sending = null;
+            StrataState.call("screenshot.cancel", { shot: shot }, err => {
+                if (err)
+                    console.warn("strata: cannot cancel the screenshot pick:", err.message);
+            });
+        }
+        // Closed without a choice: the share is cancelled.
+        if (sharing) {
+            const id = sharing.id;
+            sharing = null;
+            StrataState.call("share.cancel", { id: id }, err => {
+                if (err)
+                    console.warn("strata: cannot cancel the share:", err.message);
+            });
+        }
         open = false;
+        clipping = false;
+        clips = [];
+        muteWait = null;
+        muteTimeout.stop();
         rankSeq++;
         rankPending = false;
         activateWhenRanked = false;
@@ -154,6 +338,45 @@ PanelWindow {
     }
 
     // --- entries ---------------------------------------------------------
+
+    // The monitors (#240), in Hyprland's id order, and the one after the
+    // focused one: where "the other monitor" is.
+    readonly property var monitors: StrataState.hyprland?.monitors ?? []
+    readonly property bool multiMonitor: monitors.length > 1
+    readonly property var focusedMonitor: monitors.find(m => m.focused) ?? null
+    readonly property var nextMonitor: {
+        if (!multiMonitor)
+            return null;
+        const i = Math.max(0, monitors.findIndex(m => m.focused));
+        return monitors[(i + 1) % monitors.length];
+    }
+
+    // Whether Shift+Enter on `entry` brings its project to the focused
+    // monitor: a project other than Home, not already shown there.
+    function canBringHere(entry) {
+        const p = entry?.project;
+        return !!p && multiMonitor && !p.home && p.monitor !== focusedMonitor?.name;
+    }
+
+    // Shift+Enter: the selected project moves to the focused monitor and is
+    // shown there (a closed one opens there); anything else is plain Enter.
+    function bringHere(index) {
+        // As Enter: the rows are for an older query until ranking answers.
+        if (rankPending) {
+            activateWhenRanked = true;
+            bringWhenRanked = true;
+            return;
+        }
+        const entry = results[index]?.entry;
+        if (!canBringHere(entry)) {
+            activate(index);
+            return;
+        }
+        StrataState.call("project.moveToMonitor", {
+            project: String(entry.project.id),
+            monitor: focusedMonitor.name
+        }, err => err ? fail(err.message) : done(entry));
+    }
 
     function projectName(id) {
         for (const p of StrataState.projects)
@@ -183,7 +406,10 @@ PanelWindow {
                 key: p.path,
                 label: p.name,
                 extra: p.path,
-                hint: p.active ? "active" : p.open ? "open" : "closed",
+                // Home is never closed: it is "home" until focused. A
+                // project on another monitor says which: choosing it
+                // focuses it there.
+                hint: p.active ? "active" : p.monitor ? "on " + p.monitor : p.home ? "home" : p.open ? "open" : "closed",
                 project: p
             });
         }
@@ -198,8 +424,15 @@ PanelWindow {
                 window: w
             });
         }
-        // A new agent in each project, the active one first.
-        const byActive = StrataState.projects.slice().sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0));
+        // Every agent's session, those waiting first, coloured by state as
+        // the overlay's Agents box colours them.
+        for (const e of Entries.sessions(StrataState.parts.agents)) {
+            e.swatch = stateColour(e.agent);
+            out.push(e);
+        }
+        // A new agent in each project, the active one first. Home has no
+        // agents (no repository to make worktrees of), so none of these.
+        const byActive = StrataState.projects.filter(p => !p.home).sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0));
         for (const p of byActive) {
             out.push({
                 kind: "action",
@@ -235,6 +468,20 @@ PanelWindow {
                 extra: [a.name, a.projectName, a.detail, "claude resume agent"].filter(s => s).join(" "),
                 hint: "agent.handOff",
                 handOff: a
+            });
+        }
+        // A closed session (Ctrl+W kept its worktree) can be reopened
+        // (agent.reopen), in its project's agent window. Titles come from
+        // briefs, which agents wrote: plain text.
+        for (const c of closedSessions) {
+            out.push({
+                kind: "action",
+                key: "reopen:" + c.agent,
+                glyph: "↺",
+                label: "Reopen " + c.title + (c.left === "transcriptOnly" ? " (transcript only)" : ""),
+                extra: [c.branch, c.projectName, "closed session resume restore history"].filter(s => s).join(" "),
+                hint: "agent.reopen",
+                reopen: c
             });
         }
         // A hosted agent with a worktree can be shown a design
@@ -283,6 +530,57 @@ PanelWindow {
                 awake: { on: true, minutes: 60 }
             });
         }
+        // With more than one monitor: the focused project, or window, to the
+        // next one (Mod+O, Mod+Shift+O).
+        const here = StrataState.hyprland?.activeProject;
+        const herePrj = StrataState.projects.find(p => p.id === here);
+        if (nextMonitor && herePrj && !herePrj.home) {
+            out.push({
+                kind: "action",
+                key: "move-project-to-monitor",
+                glyph: "⇥",
+                label: "Move project to other monitor",
+                extra: "monitor screen display move send project",
+                hint: herePrj.name + " → " + nextMonitor.name,
+                moveProject: true
+            });
+        }
+        const win = StrataState.hyprland?.activeWindow;
+        if (nextMonitor && win) {
+            out.push({
+                kind: "action",
+                key: "move-window-to-monitor",
+                glyph: "⇥",
+                label: "Move window to other monitor",
+                extra: "monitor screen display move send window",
+                hint: (win.class || win.title) + " → " + nextMonitor.name,
+                moveWindow: true
+            });
+        }
+        // The clipboard history (Mod+V), and forgetting all of it.
+        if (StrataState.connected) {
+            out.push({
+                kind: "action",
+                key: "clipboard-history",
+                glyph: "⎘",
+                label: "Clipboard history",
+                extra: "clipboard history paste copy clips",
+                hint: "clipboard.list",
+                clipboardMode: true
+            });
+            out.push({
+                kind: "action",
+                key: "clipboard-clear",
+                glyph: "⌫",
+                label: "Clear clipboard history",
+                extra: "clipboard history forget clear clips",
+                hint: "clipboard.clear",
+                clearClips: true
+            });
+        }
+        // The overlay's toggles, labelled by what they will do.
+        for (const e of Entries.toggles(toggleState))
+            out.push(e);
         // Remote access (#260), once its bridge is installed: set it up or
         // change it, and forget it.
         const remote = StrataState.connected ? (StrataState.parts.agentRemote ?? null) : null;
@@ -348,7 +646,15 @@ PanelWindow {
     // refresh for new data (windows arriving) keeps the selected entry, found
     // again by kind and key.
     function refresh(resetSelection) {
-        const all = entries();
+        if (sending) {
+            refreshSend(resetSelection);
+            return;
+        }
+        if (sharing) {
+            refreshShare(resetSelection);
+            return;
+        }
+        const all = clipping ? Clips.entries(clips, Date.now()) : entries();
         const seq = ++rankSeq;
         // A reset requested by an earlier, still pending request still stands.
         resetOnRank = resetOnRank || resetSelection;
@@ -356,12 +662,14 @@ PanelWindow {
         const wasConfirming = confirming === current;
         const selected = results[current] ? results[current].entry : null;
         const head = [];
-        const path = pathQuery();
+        const path = clipping ? "" : pathQuery();
         if (path)
             head.push({ entry: { kind: "action", glyph: "+", key: "open-project", label: "Open project " + path, hint: "project.open", path: path }, positions: [] });
 
         const items = all.map(e => ({ kind: e.kind, key: e.key, label: e.label, extra: e.extra || "" }));
-        StrataState.call("palette.rank", { query: query, items: items, limit: 50 }, (err, ranked) => {
+        // Every clip can be listed (strata-core keeps 100 by default).
+        const limit = clipping ? 200 : 50;
+        StrataState.call("palette.rank", { query: query, items: items, limit: limit }, (err, ranked) => {
             if (seq !== rankSeq)
                 return;
             rankPending = false;
@@ -372,7 +680,7 @@ PanelWindow {
                 // Daemon down: plain substring filtering keeps the power
                 // actions reachable.
                 const q = query.toLowerCase();
-                list = all.filter(e => e.label.toLowerCase().includes(q)).slice(0, 50).map(e => ({ entry: e, positions: [] }));
+                list = all.filter(e => e.label.toLowerCase().includes(q)).slice(0, limit).map(e => ({ entry: e, positions: [] }));
             } else {
                 list = ranked.map(r => ({ entry: all[r.index], positions: r.positions }));
             }
@@ -384,7 +692,10 @@ PanelWindow {
             current = Math.max(at, 0);
             if (activateWhenRanked) {
                 activateWhenRanked = false;
-                activate(current);
+                if (bringWhenRanked)
+                    bringHere(current);
+                else
+                    activate(current);
             }
         });
     }
@@ -405,12 +716,15 @@ PanelWindow {
     function activate(index) {
         if (rankPending) {
             activateWhenRanked = true;
+            bringWhenRanked = false;
             return;
         }
         const item = results[index];
         if (!item)
             return;
         const entry = item.entry;
+        if (entry.header)
+            return;
 
         // Reboot, power off and log out take a second Enter on the same row.
         if (entry.confirm && confirming !== index) {
@@ -418,7 +732,16 @@ PanelWindow {
             return;
         }
 
-        if (entry.power) {
+        if (entry.share) {
+            chooseShare(entry.share);
+        } else if (entry.clip) {
+            // Not recorded: an empty query keeps the clips newest first.
+            StrataState.call("clipboard.copy", { id: entry.clip.id }, err => err ? fail("Cannot copy: " + err.message) : close());
+        } else if (entry.clipboardMode) {
+            showClipboard("palette");
+        } else if (entry.clearClips) {
+            StrataState.call("clipboard.clear", {}, err => err ? fail(err.message) : done(entry));
+        } else if (entry.power) {
             // Record first: after this the machine may be going away.
             done(entry);
             Quickshell.execDetached(entry.power.command);
@@ -443,8 +766,38 @@ PanelWindow {
             });
         } else if (entry.design) {
             beginDesign(entry.design);
+        } else if (entry.goTo) {
+            // As the overlay's Agents box: a hosted agent's tab in its
+            // project's agent window (opening the project on the way),
+            // otherwise its project.
+            const to = entry.goTo;
+            if (to.agent) {
+                AgentWindows.open(to.project, to.agent);
+                done(entry);
+            } else {
+                StrataState.call("project.open", { project: String(to.project) }, err => err ? fail(err.message) : done(entry));
+            }
+        } else if (entry.moveProject) {
+            StrataState.call("project.moveToMonitor", {}, err => err ? fail(err.message) : done(entry));
+        } else if (entry.moveWindow) {
+            StrataState.call("window.moveToMonitor", {}, err => err ? fail(err.message) : done(entry));
+        } else if (entry.toggle) {
+            runToggle(entry);
         } else if (entry.awake) {
             StrataState.call("awake.set", entry.awake, err => err ? fail(err.message) : done(entry));
+        } else if (entry.reopen) {
+            const id = entry.reopen.agent;
+            StrataState.call("agent.reopen", { id: id }, (err, result) => {
+                if (err) {
+                    fail(err.message);
+                    return;
+                }
+                if (typeof result.project !== "number") {
+                    done(entry);
+                    return;
+                }
+                StrataState.call("agent.window.open", { agent: id }, openErr => openErr ? fail(openErr.message) : done(entry));
+            });
         } else if (entry.remote === "setup") {
             done(entry);
             RemoteAccess.setup("");
@@ -453,6 +806,8 @@ PanelWindow {
         } else if (entry.handOff) {
             // The palette closes when it is done: the terminal takes focus.
             StrataState.call("agent.handOff", { id: entry.handOff.id }, err => err ? fail(err.message) : close());
+        } else if (entry.sendTo) {
+            sendShot(entry.sendTo);
         } else if (entry.window) {
             StrataState.call("window.focus", { address: entry.window.address }, err => err ? fail(err.message) : done(entry));
         } else if (entry.project) {
@@ -460,6 +815,34 @@ PanelWindow {
         } else if (entry.path) {
             StrataState.call("project.open", { path: entry.path }, err => err ? fail(err.message) : close());
         }
+    }
+
+    function runToggle(entry) {
+        const t = entry.toggle;
+        switch (t.what) {
+        case "focus":
+            StrataState.call("notifications.focus", { project: String(t.project), enabled: t.on }, err => err ? fail(err.message) : done(entry));
+            return;
+        case "wifi":
+            system.setWifiEnabled(t.on);
+            break;
+        case "bluetooth":
+            system.bluetooth.setEnabled(t.on);
+            break;
+        case "output":
+        case "mic":
+            if (muteWait)
+                return;
+            muteWait = { entry: entry, what: t.what, muted: t.muted };
+            muteTimeout.restart();
+            if (t.what === "mic")
+                system.setMicMuted(t.muted);
+            else
+                system.setMuted(t.muted);
+            settleMute();
+            return;
+        }
+        done(entry);
     }
 
     // --- new agent -------------------------------------------------------
@@ -606,11 +989,256 @@ PanelWindow {
         });
     }
 
+    // Group headers (picking an agent) are passed over.
     function move(delta) {
         if (results.length === 0)
             return;
-        current = (current + delta + results.length) % results.length;
+        current = Send.step(results, current, delta);
         confirming = -1;
+    }
+
+    // --- clipboard history -------------------------------------------------
+
+    function showClipboard(from) {
+        // Mod+V over another mode leaves it the way closing would.
+        if (open && (sending || sharing || spawning || designing))
+            close();
+        clipping = true;
+        clipsFrom = from;
+        clips = [];
+        clipsLoading = true;
+        clipsEnabled = true;
+        clipsError = false;
+        if (open) {
+            query = "";
+            input.text = "";
+            status = "";
+            confirming = -1;
+            refresh(true);
+            input.forceActiveFocus();
+        } else {
+            show();
+        }
+        StrataState.call("clipboard.list", {}, (err, result) => {
+            if (!open || !clipping)
+                return;
+            clipsLoading = false;
+            if (err) {
+                clipsError = true;
+                clips = [];
+            } else {
+                clipsEnabled = result.enabled !== false;
+                clips = result.entries ?? [];
+            }
+            refresh(false);
+        });
+    }
+
+    // Esc after the "Clipboard history" action: back to the search.
+    function endClipboard() {
+        clipping = false;
+        clips = [];
+        status = "";
+        query = "";
+        input.text = "";
+        refresh(true);
+    }
+
+    // Shift+Delete: the selected clip is forgotten (and the clipboard
+    // emptied, if it is still on it); the row after it is selected.
+    function forgetSelected() {
+        const item = results[current];
+        if (!item || !item.entry.clip || rankPending)
+            return;
+        const id = item.entry.clip.id;
+        StrataState.call("clipboard.forget", { id: id }, err => {
+            if (err) {
+                fail(err.message);
+                return;
+            }
+            if (!open || !clipping)
+                return;
+            const at = results.findIndex(r => r.entry.clip && r.entry.clip.id === id);
+            if (at >= 0)
+                current = at + 1 < results.length ? at + 1 : Math.max(at - 1, 0);
+            clips = clips.filter(c => c.id !== id);
+            refresh(false);
+        });
+    }
+
+    // --- send a screenshot to an agent -------------------------------------
+
+    function beginSend(params) {
+        if (!params || typeof params.shot !== "number")
+            return;
+        // Over a share being picked: that share is cancelled.
+        if (open && sharing)
+            close();
+        // A pick replacing another: strata-core has offered that one's toast
+        // again already, so it is not cancelled here.
+        sending = {
+            shot: params.shot,
+            project: typeof params.project === "number" ? params.project : null,
+            image: params.image ?? ""
+        };
+        spawning = null;
+        designing = null;
+        // Over the clipboard history: the pick replaces it, keys and all.
+        clipping = false;
+        clips = [];
+        status = "";
+        if (open) {
+            query = "";
+            input.text = "";
+            refresh(true);
+            input.forceActiveFocus();
+        } else {
+            show();
+        }
+    }
+
+    function sendShot(to) {
+        const shot = sending.shot;
+        // Chosen: closing is no cancel.
+        sending = null;
+        close();
+        // A refusal comes back as a toast from strata-core, with the file.
+        StrataState.call("screenshot.send", Object.assign({ shot: shot }, to), err => {
+            if (err)
+                console.warn("strata: screenshot not sent:", err.message);
+        });
+    }
+
+    // As the overlay's Agents box colours them.
+    function stateColour(a) {
+        if (Send.waiting(a))
+            return Theme.attention;
+        switch (a.state) {
+        case "running":
+            return Theme.accent;
+        case "done":
+            return Theme.ok;
+        case "failed":
+            return Theme.error;
+        default:
+            return Theme.muted;
+        }
+    }
+
+    // The agent each open window of a project shows, by project id.
+    function shownSessions() {
+        const out = {};
+        for (const id of AgentWindows.projects)
+            out[String(id)] = AgentWindows.selected[String(id)];
+        return out;
+    }
+
+    function refreshSend(resetSelection) {
+        rankSeq++;
+        rankPending = false;
+        activateWhenRanked = false;
+        resetOnRank = false;
+        confirming = -1;
+        const selected = results[current] ? results[current].entry.key : null;
+        const shown = shownSessions();
+        const rows = Send.rows(StrataState.parts.agents, StrataState.projects, sending.project, shown, query);
+        // Colours are the palette's: a header's project swatch, an agent's
+        // state dot.
+        for (const r of rows) {
+            const p = r.entry.project;
+            if (p)
+                r.entry.swatch = typeof p.color === "number" ? Theme.projectColor(p.color) : Theme.subtle;
+            else if (r.entry.agent)
+                r.entry.swatch = stateColour(r.entry.agent);
+        }
+        results = rows;
+        const kept = resetSelection || !selected ? -1 : rows.findIndex(r => r.entry.key === selected);
+        current = kept >= 0 ? kept : Send.preselected(rows, sending.project, shown, query);
+    }
+
+    // --- share the screen ---------------------------------------------------
+
+    function beginShare(params) {
+        if (!params || typeof params.id !== "number")
+            return;
+        // Over another mode: that one is left as closing leaves it (a
+        // screenshot pick's toast comes back).
+        if (open)
+            close();
+        const cls = params.requester?.class ?? "";
+        const app = cls ? (DesktopEntries.heuristicLookup(cls)?.name ?? "") : "";
+        sharing = { id: params.id, offer: params, app: app };
+        shareRemember = params.allowToken === true;
+        show();
+        // strata-core cancels the share if no shell says it is showing it.
+        StrataState.call("share.shown", { id: params.id }, err => {
+            if (err && sharing && sharing.id === params.id) {
+                console.warn("strata: the share went away:", err.message);
+                sharing = null;
+                close();
+            }
+        });
+    }
+
+    // The share went away (the app or xdph gave up): closed, no cancel.
+    function endShare(params) {
+        if (sharing && params && sharing.id === params.id) {
+            sharing = null;
+            close();
+        }
+    }
+
+    function chooseShare(target) {
+        const id = sharing.id;
+        const remember = shareRemember;
+        // Chosen: closing is no cancel. A region is drawn once it closes.
+        sharing = null;
+        close();
+        StrataState.call("share.choose", Object.assign({ id: id, remember: remember }, target), err => {
+            if (err)
+                console.warn("strata: share not chosen:", err.message);
+        });
+    }
+
+    function refreshShare(resetSelection) {
+        rankSeq++;
+        rankPending = false;
+        activateWhenRanked = false;
+        resetOnRank = false;
+        confirming = -1;
+        const selected = results[current] ? results[current].entry.key : null;
+        const rows = Share.rows(sharing.offer, StrataState.projects, monitors, query);
+        // Colours and icons are the palette's: a project's swatch, a
+        // window's app icon.
+        for (const r of rows) {
+            const p = r.entry.project;
+            if (p)
+                r.entry.swatch = typeof p.color === "number" ? Theme.projectColor(p.color) : Theme.subtle;
+            else if (r.entry.windowClass)
+                r.entry.icon = iconFor(DesktopEntries.heuristicLookup(r.entry.windowClass)?.icon);
+        }
+        results = rows;
+        const kept = resetSelection || !selected ? -1 : rows.findIndex(r => r.entry.key === selected);
+        current = kept >= 0 ? kept : Share.preselected(rows, query);
+    }
+
+    // Agents come and go, and change state, while it is up.
+    Connections {
+        target: StrataState
+
+        function onEvent(method, params) {
+            if (method === "screenshot.pick")
+                root.beginSend(params);
+            else if (method === "share.pick")
+                root.beginShare(params);
+            else if (method === "share.closed")
+                root.endShare(params);
+        }
+
+        function onPartsChanged() {
+            if (root.open && (root.sending || root.sharing))
+                root.refresh(false);
+        }
     }
 
     // --- view ------------------------------------------------------------
@@ -668,12 +1296,51 @@ PanelWindow {
                 width: parent.width
                 height: Theme.controlHeight + Theme.spaceS
 
-                Text {
-                    id: prompt
+                // Picking an agent: the screenshot, where the › would be.
+                Image {
+                    id: thumb
+
+                    visible: !!root.sending
                     anchors.left: parent.left
                     anchors.leftMargin: Theme.spaceL
                     anchors.verticalCenter: parent.verticalCenter
-                    text: "›"
+                    width: 2 * Theme.spaceXl
+                    height: Theme.spaceXl + Theme.spaceS
+                    source: root.sending ? root.sending.image : ""
+                    sourceSize.width: 2 * width
+                    fillMode: Image.PreserveAspectFit
+                    asynchronous: true
+                }
+
+                // Sharing the screen: a "Share" chip, where the › would be.
+                Rectangle {
+                    id: shareChip
+
+                    visible: !!root.sharing
+                    anchors.left: parent.left
+                    anchors.leftMargin: Theme.spaceL
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: shareLabel.implicitWidth + 2 * Theme.spaceS
+                    height: shareLabel.implicitHeight + Theme.spaceXs
+                    radius: Theme.radiusChip
+                    color: Theme.accent
+
+                    Text {
+                        id: shareLabel
+
+                        anchors.centerIn: parent
+                        text: "SHARE"
+                        color: Theme.background
+                        font: Theme.eyebrow
+                    }
+                }
+
+                Text {
+                    id: prompt
+                    anchors.left: parent.left
+                    anchors.leftMargin: Theme.spaceL + (root.sending ? thumb.width + Theme.spaceS : root.sharing ? shareChip.width + Theme.spaceS : 0)
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.sending || root.sharing ? "" : "›"
                     color: Theme.accent
                     font: Theme.withFont(Theme.title, { weight: Font.Normal })
                 }
@@ -706,6 +1373,14 @@ PanelWindow {
                         root.refresh(true);
                     }
 
+                    Text {
+                        visible: (!!root.sending || !!root.sharing || root.clipping) && input.text === ""
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: root.sending ? "Send screenshot to…" : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : "Search clipboard history…"
+                        color: Theme.text3
+                        font: parent.font
+                    }
+
                     onActiveFocusChanged: {
                         if (activeFocus)
                             root.focusSeen = true;
@@ -715,7 +1390,12 @@ PanelWindow {
 
                     Keys.onPressed: event => {
                         const ctrl = event.modifiers & Qt.ControlModifier;
-                        if (root.designing) {
+                        // Ctrl+U clears the line, as in a terminal, in every
+                        // mode; the text change refilters or is stored as the
+                        // spawn field like any typing.
+                        if (ctrl && event.key === Qt.Key_U) {
+                            input.remove(0, input.length);
+                        } else if (root.designing) {
                             if (event.key === Qt.Key_Escape)
                                 root.endDesign();
                             else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
@@ -731,8 +1411,20 @@ PanelWindow {
                                 root.switchSpawnField();
                             else
                                 return;
+                        } else if (root.sharing && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
+                            root.shareRemember = !root.shareRemember;
+                        } else if (root.sharing && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                            // Shift+Enter is "bring here" elsewhere: here, Enter.
+                            root.activate(root.current);
                         } else if (event.key === Qt.Key_Escape) {
-                            root.close();
+                            if (root.clipping && root.clipsFrom === "palette")
+                                root.endClipboard();
+                            else
+                                root.close();
+                        } else if (root.clipping && event.key === Qt.Key_Delete && (event.modifiers & Qt.ShiftModifier)) {
+                            root.forgetSelected();
+                        } else if (!root.clipping && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
+                            root.bringHere(root.current);
                         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             root.activate(root.current);
                         } else if (event.key === Qt.Key_Down || event.key === Qt.Key_Tab || (ctrl && (event.key === Qt.Key_N || event.key === Qt.Key_J))) {
@@ -780,6 +1472,8 @@ PanelWindow {
 
                     readonly property bool selected: index === root.current
                     readonly property bool confirming: index === root.confirming
+                    // A project's name over its agents (picking an agent).
+                    readonly property bool header: !!modelData.entry.header
 
                     width: list.width
                     height: Theme.rowHeight
@@ -789,7 +1483,30 @@ PanelWindow {
                         anchors.leftMargin: Theme.spaceS
                         anchors.rightMargin: Theme.spaceS
                         radius: Theme.radiusRow
-                        color: row.confirming ? Theme.error : row.selected ? Theme.surfaceHigh : "transparent"
+                        color: row.confirming ? Theme.error : row.selected && !row.header ? Theme.surfaceHigh : "transparent"
+                    }
+
+                    Row {
+                        visible: row.header
+                        x: Theme.spaceL + Theme.spaceXs
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: Theme.spaceS
+                        spacing: Theme.spaceS
+
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Theme.dotSize
+                            height: Theme.dotSize
+                            radius: Theme.radiusPill
+                            color: row.modelData.entry.swatch ?? "transparent"
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            text: row.header ? row.modelData.entry.label : ""
+                            color: Theme.text3
+                            font: Theme.eyebrow
+                        }
                     }
 
                     // The entry's icon: the app's for apps and windows, the
@@ -799,6 +1516,7 @@ PanelWindow {
 
                         readonly property var entry: row.modelData.entry
 
+                        visible: !row.header
                         x: Theme.spaceL + Theme.spaceXs
                         anchors.verticalCenter: parent.verticalCenter
                         width: Theme.spaceXl
@@ -841,6 +1559,7 @@ PanelWindow {
                     Text {
                         id: kind
 
+                        visible: !row.header
                         x: icon.x + icon.width + Theme.spaceM
                         width: 2 * Theme.spaceXxl + Theme.spaceS
                         anchors.verticalCenter: parent.verticalCenter
@@ -852,6 +1571,7 @@ PanelWindow {
                     Text {
                         id: hint
 
+                        visible: !row.header
                         anchors.right: parent.right
                         anchors.rightMargin: Theme.spaceL + Theme.spaceXs
                         anchors.verticalCenter: parent.verticalCenter
@@ -859,12 +1579,13 @@ PanelWindow {
                         elide: Text.ElideRight
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
-                        text: row.confirming ? "Enter again to confirm" : (row.modelData.entry.hint || "")
+                        text: row.confirming ? "Enter again to confirm" : row.selected && root.canBringHere(row.modelData.entry) ? row.modelData.entry.hint + "  -  Shift+Enter here" : (row.modelData.entry.hint || "")
                         color: row.confirming ? Theme.background : Theme.text3
                         font: Theme.hint
                     }
 
                     Text {
+                        visible: !row.header
                         anchors.left: kind.right
                         anchors.leftMargin: Theme.spaceM
                         anchors.right: hint.left
@@ -880,6 +1601,7 @@ PanelWindow {
                     MouseArea {
                         anchors.fill: parent
                         hoverEnabled: true
+                        enabled: !row.header
                         onEntered: {
                             root.current = row.index;
                             root.confirming = -1;
@@ -953,16 +1675,274 @@ PanelWindow {
                 }
             }
 
+            // Picking an agent: the keys.
             Text {
-                visible: root.status !== "" || (root.results.length === 0 && root.query !== "")
+                visible: !!root.sending && root.results.length > 0
                 width: parent.width
                 height: visible ? Theme.rowHeight - Theme.spaceXs : 0
                 leftPadding: Theme.spaceL + Theme.spaceXs
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
-                text: root.status !== "" ? root.status : "No matches"
+                text: "↑↓ choose  -  Enter send  -  Esc cancel (the toast comes back)"
+                color: Theme.text3
+                font: Theme.hint
+            }
+
+            Text {
+                readonly property string emptyText: root.clipping ? Clips.emptyText({
+                    error: root.clipsError,
+                    enabled: root.clipsEnabled,
+                    loading: root.clipsLoading,
+                    query: root.query
+                }) : root.sharing ? (root.query === "" ? "Nothing to share" : "No matches") : root.query === "" ? "No agents or open projects" : "No matches"
+
+                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || !!root.sharing || root.clipping) && emptyText !== "")
+                width: parent.width
+                height: visible ? Theme.rowHeight - Theme.spaceXs : 0
+                leftPadding: Theme.spaceL + Theme.spaceXs
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                text: root.status !== "" ? root.status : emptyText
                 color: root.status !== "" ? Theme.error : Theme.text3
                 font: Theme.body
+            }
+
+            // The clipboard history: the selected clip, always this tall
+            // (eight lines of text and a footer), whatever is selected.
+            Item {
+                visible: root.clipping
+                width: parent.width
+                height: visible ? previewBox.height + Theme.spaceXs : 0
+
+                FontMetrics {
+                    id: previewMetrics
+
+                    font: Theme.hint
+                }
+
+                Rectangle {
+                    id: previewBox
+
+                    readonly property var selected: root.clipping ? (root.results[root.current]?.entry.clip ?? null) : null
+                    readonly property string kind: selected ? selected.kind : ""
+                    readonly property var foot: selected ? Clips.footer(selected) : ({
+                            more: "",
+                            info: ""
+                        })
+
+                    x: Theme.spaceS
+                    width: parent.width - 2 * Theme.spaceS
+                    height: previewBody.height + previewFoot.height
+                    radius: Theme.radiusRow
+                    color: Theme.surface
+
+                    Item {
+                        id: previewBody
+
+                        width: parent.width
+                        height: previewMetrics.lineSpacing * Clips.previewLines + 2 * Theme.spaceS
+                        clip: true
+
+                        Text {
+                            id: previewText
+
+                            // Wrapped lines can run past the pane before
+                            // the eighth line does.
+                            readonly property bool cut: implicitHeight > height
+
+                            visible: previewBox.kind === "text"
+                            x: Theme.spaceM
+                            y: Theme.spaceS
+                            width: parent.width - 2 * Theme.spaceM
+                            height: parent.height - Theme.spaceS
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WrapAnywhere
+                            text: visible ? previewBox.selected.preview : ""
+                            color: Theme.text2
+                            font: Theme.hint
+                        }
+
+                        // Text that goes on fades out at the bottom.
+                        Rectangle {
+                            visible: previewText.visible && (previewText.cut || previewBox.foot.more !== "")
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            height: 2 * previewMetrics.lineSpacing
+                            gradient: Gradient {
+                                GradientStop {
+                                    position: 0
+                                    color: Qt.alpha(Theme.surface, 0)
+                                }
+                                GradientStop {
+                                    position: 1
+                                    color: Theme.surface
+                                }
+                            }
+                        }
+
+                        Image {
+                            visible: previewBox.kind === "image"
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceS
+                            source: visible ? "file://" + previewBox.selected.path : ""
+                            sourceSize.width: width
+                            sourceSize.height: height
+                            fillMode: Image.PreserveAspectFit
+                            asynchronous: true
+                        }
+
+                        Column {
+                            visible: previewBox.kind === "files"
+                            x: Theme.spaceM
+                            y: Theme.spaceS
+                            width: parent.width - 2 * Theme.spaceM
+
+                            Repeater {
+                                model: previewBox.kind === "files" ? previewBox.selected.files.slice(0, Clips.previewLines) : []
+
+                                delegate: Row {
+                                    required property var modelData
+
+                                    spacing: Theme.spaceS
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: "▤ " + parent.modelData.name
+                                        color: Theme.text2
+                                        font: Theme.hint
+                                    }
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: parent.modelData.dir
+                                        color: Theme.text3
+                                        font: Theme.hint
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            visible: !previewBox.selected
+                            anchors.centerIn: parent
+                            text: "Nothing to preview"
+                            color: Theme.text3
+                            font: Theme.label
+                        }
+                    }
+
+                    Item {
+                        id: previewFoot
+
+                        y: previewBody.height
+                        width: parent.width
+                        height: Theme.rowHeight - Theme.spaceS
+
+                        Rectangle {
+                            width: parent.width
+                            height: Theme.hairline
+                            color: Theme.surfaceHigh
+                        }
+
+                        Text {
+                            anchors.left: parent.left
+                            anchors.leftMargin: Theme.spaceM
+                            anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
+                            text: previewBox.foot.more !== "" ? previewBox.foot.more : previewText.visible && previewText.cut ? "▾ continues" : ""
+                            color: Theme.warn
+                            font: Theme.hint
+                        }
+
+                        Text {
+                            anchors.right: parent.right
+                            anchors.rightMargin: Theme.spaceM
+                            anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
+                            text: previewBox.foot.info
+                            color: Theme.text3
+                            font: Theme.hint
+                        }
+                    }
+                }
+            }
+
+            // Sharing the screen: "don't ask again", and the keys.
+            Item {
+                visible: !!root.sharing
+                width: parent.width
+                height: visible ? Theme.rowHeight : 0
+
+                Rectangle {
+                    width: parent.width
+                    height: Theme.hairline
+                    color: Theme.surfaceHigh
+                }
+
+                Rectangle {
+                    id: rememberBox
+
+                    x: Theme.spaceL + Theme.spaceXs
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Theme.dotSize * 2
+                    height: width
+                    radius: Theme.radiusChip / 2
+                    color: root.shareRemember ? Theme.ok : "transparent"
+                    border.width: root.shareRemember ? 0 : Theme.hairline * 1.5
+                    border.color: Theme.subtle
+
+                    Text {
+                        anchors.centerIn: parent
+                        visible: root.shareRemember
+                        text: "✓"
+                        color: Theme.background
+                        font: Theme.hint
+                    }
+                }
+
+                Text {
+                    anchors.left: rememberBox.right
+                    anchors.leftMargin: Theme.spaceS
+                    anchors.right: shareKeys.left
+                    anchors.rightMargin: Theme.spaceM
+                    anchors.verticalCenter: parent.verticalCenter
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: Share.rememberLabel(root.sharing?.app ?? "")
+                    color: Theme.text2
+                    font: Theme.body
+                }
+
+                Text {
+                    id: shareKeys
+
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.spaceL + Theme.spaceXs
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: "Tab toggle  -  Enter share  -  Esc cancel"
+                    color: Theme.text3
+                    font: Theme.hint
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: root.shareRemember = !root.shareRemember
+                }
+            }
+
+            // The clipboard history: the keys.
+            Text {
+                visible: root.clipping
+                width: parent.width
+                height: visible ? Theme.rowHeight - Theme.spaceXs : 0
+                leftPadding: Theme.spaceL + Theme.spaceXs
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                text: (root.results.length > 0 ? "↑↓ choose  -  Enter copy  -  Shift+Del forget  -  " : "") + "Esc " + (root.clipsFrom === "palette" ? "back" : "close")
+                color: Theme.text3
+                font: Theme.hint
             }
         }
     }

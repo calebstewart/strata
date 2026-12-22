@@ -114,9 +114,19 @@ pub struct Client {
     pub pid: i64,
     #[serde(default)]
     pub at: [i32; 2],
+    #[serde(default)]
+    pub size: [i32; 2],
     #[serde(default = "yes")]
     pub mapped: bool,
     pub workspace: WorkspaceRef,
+    /// 0 for the focused window, 1 for the one before, and so on; -1 for
+    /// one never focused.
+    #[serde(default = "never_focused", rename = "focusHistoryID")]
+    pub focus_history: i64,
+}
+
+fn never_focused() -> i64 {
+    -1
 }
 
 /// A monitor as `j/monitors` reports it (the fields strata uses).
@@ -124,11 +134,50 @@ pub struct Client {
 #[serde(rename_all = "camelCase")]
 pub struct Monitor {
     #[serde(default)]
+    pub id: i64,
+    /// The connector (`DP-3`), which changes with the port or dock.
+    #[serde(default)]
     pub name: String,
     #[serde(default)]
+    pub make: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub serial: String,
+    #[serde(default)]
     pub focused: bool,
+    /// The (regular) workspace it shows.
+    pub active_workspace: Option<WorkspaceRef>,
     /// The special workspace shown on it; `name` is empty when none is.
     pub special_workspace: Option<WorkspaceRef>,
+}
+
+impl Monitor {
+    /// What identifies the screen itself, whatever it is plugged into:
+    /// make, model and serial, as Hyprland's `monitoraddedv2` event and its
+    /// `desc:` selector put them. Empty when the EDID has none of them.
+    pub fn description(&self) -> String {
+        [&self.make, &self.model, &self.serial]
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace(',', "")
+    }
+
+    pub fn active_workspace(&self) -> &str {
+        self.active_workspace.as_ref().map_or("", |w| w.key())
+    }
+}
+
+/// A workspace as `j/workspaces` reports it: which monitor it is on.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Workspace {
+    #[serde(flatten)]
+    pub workspace: WorkspaceRef,
+    #[serde(default)]
+    pub monitor: String,
 }
 
 fn yes() -> bool {
@@ -155,9 +204,11 @@ impl WorkspaceRef {
 }
 
 /// The selector for a named workspace (`name:strata`). Special workspace
-/// names (`special:x`) are already selectors.
+/// names (`special:x`) are already selectors, and a numbered workspace
+/// (Home's) is selected by its id: `name:1` would be another, named
+/// workspace if workspace 1 did not exist yet.
 pub fn workspace_selector(name: &str) -> String {
-    if name.starts_with("special:") {
+    if name.starts_with("special:") || name.parse::<u32>().is_ok_and(|n| n > 0) {
         name.to_owned()
     } else {
         format!("name:{name}")
@@ -190,6 +241,16 @@ pub enum Dispatch {
     /// monitor.
     ToggleSpecial {
         name: String,
+    },
+    /// Focuses a monitor (by name), and with it the workspace it shows.
+    FocusMonitor {
+        monitor: String,
+    },
+    /// Moves a workspace, and its windows, to a monitor. If it was shown and
+    /// focused it stays so there, and the monitor it left shows another.
+    MoveWorkspaceToMonitor {
+        workspace: String,
+        monitor: String,
     },
 }
 
@@ -224,6 +285,23 @@ impl Dispatch {
             }
             (DispatchSyntax::Hyprlang, Self::ToggleSpecial { name }) => {
                 format!("togglespecialworkspace {name}")
+            }
+            (DispatchSyntax::Lua, Self::FocusMonitor { monitor }) => {
+                format!("hl.dsp.focus({{ monitor = {} }})", lua_str(monitor))
+            }
+            (DispatchSyntax::Hyprlang, Self::FocusMonitor { monitor }) => {
+                format!("focusmonitor {monitor}")
+            }
+            (DispatchSyntax::Lua, Self::MoveWorkspaceToMonitor { workspace, monitor }) => format!(
+                "hl.dsp.workspace.move({{ workspace = {}, monitor = {} }})",
+                lua_str(&workspace_selector(workspace)),
+                lua_str(monitor)
+            ),
+            (DispatchSyntax::Hyprlang, Self::MoveWorkspaceToMonitor { workspace, monitor }) => {
+                format!(
+                    "moveworkspacetomonitor {} {monitor}",
+                    workspace_selector(workspace)
+                )
             }
         }
     }
@@ -311,9 +389,14 @@ impl Hypr {
             .map_err(|e| HyprError::Failed(format!("unexpected activewindow reply: {e}")))
     }
 
-    /// The monitors, with the special workspace each shows.
+    /// The monitors, with the workspace and special workspace each shows.
     pub async fn monitors(&self) -> Result<Vec<Monitor>, HyprError> {
         self.json("monitors").await
+    }
+
+    /// The workspaces that exist, special ones included, with their monitor.
+    pub async fn workspaces(&self) -> Result<Vec<Workspace>, HyprError> {
+        self.json("workspaces").await
     }
 
     pub async fn dispatch(&self, dispatch: &Dispatch) -> Result<(), HyprError> {
@@ -361,6 +444,66 @@ mod tests {
             park.render(DispatchSyntax::Hyprlang),
             "movetoworkspacesilent name:strata,address:0xabc"
         );
+    }
+
+    #[test]
+    fn numbered_workspaces_are_selected_by_id() {
+        let focus = Dispatch::FocusWorkspace {
+            workspace: "2".into(),
+        };
+        assert_eq!(
+            focus.render(DispatchSyntax::Lua),
+            r#"hl.dsp.focus({ workspace = "2" })"#
+        );
+        assert_eq!(focus.render(DispatchSyntax::Hyprlang), "workspace 2");
+        // Not a positive number: a name like any other.
+        assert_eq!(workspace_selector("0"), "name:0");
+        assert_eq!(workspace_selector("p-2026"), "name:p-2026");
+    }
+
+    #[test]
+    fn monitor_dispatchers() {
+        let focus = Dispatch::FocusMonitor {
+            monitor: "DP-2".into(),
+        };
+        assert_eq!(
+            focus.render(DispatchSyntax::Lua),
+            r#"hl.dsp.focus({ monitor = "DP-2" })"#
+        );
+        assert_eq!(focus.render(DispatchSyntax::Hyprlang), "focusmonitor DP-2");
+        let mv = Dispatch::MoveWorkspaceToMonitor {
+            workspace: "strata".into(),
+            monitor: "DP-2".into(),
+        };
+        assert_eq!(
+            mv.render(DispatchSyntax::Lua),
+            r#"hl.dsp.workspace.move({ workspace = "name:strata", monitor = "DP-2" })"#
+        );
+        assert_eq!(
+            mv.render(DispatchSyntax::Hyprlang),
+            "moveworkspacetomonitor name:strata DP-2"
+        );
+    }
+
+    #[test]
+    fn parses_hyprland_057_monitors() {
+        // Trimmed from `hyprctl -j monitors` on Hyprland 0.57.2.
+        let json = r#"[{
+            "id": 1, "name": "DP-2", "description": "Dell Inc. DELL U2723QE 8XK2 (DP-2)",
+            "make": "Dell Inc.", "model": "DELL U2723QE", "serial": "8XK2",
+            "activeWorkspace": {"address": "strata", "type": "named", "name": "strata"},
+            "specialWorkspace": {"address": "", "type": "special", "name": ""},
+            "focused": false
+        }]"#;
+        let monitors: Vec<Monitor> = serde_json::from_str(json).unwrap();
+        assert_eq!(monitors[0].description(), "Dell Inc. DELL U2723QE 8XK2");
+        assert_eq!(monitors[0].active_workspace(), "strata");
+        let ws: Vec<Workspace> = serde_json::from_str(
+            r#"[{"address": "2", "id": 2, "name": "2", "monitor": "eDP-1", "monitorID": 0}]"#,
+        )
+        .unwrap();
+        assert_eq!(ws[0].workspace.key(), "2");
+        assert_eq!(ws[0].monitor, "eDP-1");
     }
 
     #[test]

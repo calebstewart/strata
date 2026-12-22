@@ -171,7 +171,7 @@ Item {
                 wrapMode: !row.selected || !row.request ? Text.NoWrap : parent.boxed ? Text.WrapAnywhere : Text.Wrap
                 maximumLineCount: row.selected && row.request ? 12 : 1
                 elide: Text.ElideRight
-                color: row.group === "failed" ? Theme.error : parent.boxed ? Theme.foreground : Theme.text2
+                color: row.group === "failed" ? (row.agent && row.agent.limit && typeof row.agent.resumeAt === "number" ? Theme.warn : Theme.error) : parent.boxed ? Theme.foreground : Theme.text2
                 font: Theme.hint
                 text: {
                     if (row.request)
@@ -184,7 +184,7 @@ Item {
                     const held = a.live?.held ?? [];
                     if (held.length > 0)
                         return "Message from " + (held[0].from ?? "another session") + " is held" + (held.length > 1 ? " (+" + (held.length - 1) + " more)" : "");
-                    const line = a.detail || String(a.state ?? "").replace("_", " ");
+                    const line = row.group === "failed" && a.limit ? row.inbox.limitLine(a) : a.detail || String(a.state ?? "").replace("_", " ");
                     if (row.group === "failed")
                         return line + (row.expanded ? "  (hide ‹)" : "  (last " + row.inbox.tailLines + " lines ›)");
                     return line;
@@ -291,10 +291,16 @@ Item {
                 label: "always"
                 available: row.allowable
             }
+            // The agent wants to show a design.
+            KeyHint {
+                visible: !!row.request && row.request.kind === "design"
+                key: "y"
+                label: "open design"
+            }
             KeyHint {
                 visible: !!row.request
                 key: "n"
-                label: row.request && row.request.kind === "question" ? "dismiss" : "deny"
+                label: row.request && (row.request.kind === "question" || row.request.kind === "design") ? "dismiss" : "deny"
             }
 
             // An agent holding a message from another session.
@@ -309,6 +315,13 @@ Item {
                 visible: row.group === "failed" && !!row.agent
                 key: "space"
                 label: row.expanded ? "hide output" : "last " + row.inbox.tailLines + " lines"
+            }
+
+            // A failed agent a usage limit stopped (#241).
+            KeyHint {
+                visible: row.inbox.resumable(row.modelData)
+                key: "r"
+                label: row.agent && typeof row.agent.resumeAt === "number" ? "don't resume" : "resume at reset"
             }
 
             // A done agent: diff review.

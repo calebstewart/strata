@@ -24,14 +24,24 @@
 // Up/Down choose, Tab or Enter complete, Esc dismisses. The window supplies
 // the list (agent.commands), fetched afresh whenever a /command is begun.
 //
-// Design notes (#130): while the session's design has unsent notes, they
-// show in a bar (NotesBar) that the box joins from below. Enter sends them
-// with the text, or alone from an empty box (`sendsEmpty`, the window's
-// call); Ctrl+Backspace in an empty box clears them (`clearNotes`).
+// Design and review notes (#130, #239): while the session's design has
+// unsent notes, or lines of its diff do, they show in a bar (NotesBar) that
+// the box joins from below. Enter sends them with the text, or alone from
+// an empty box (`sendsEmpty`, the window's call); Ctrl+Backspace in an
+// empty box clears them all (`clearNotes`).
 //
 // Queued replies: what was sent while the agent was mid-turn and has not
 // reached the conversation yet shows above all that (QueuedPrompts), each
 // with × to withdraw it (`cancelQueued`) until the agent takes it.
+//
+// Attachments (#235): what goes with the next prompt shows as chips
+// (AttachmentChips) between the queued replies and the box, each with × to
+// remove it (`removeAttachment`). Ctrl+V asks the window first
+// (`pasteWanted`), which attaches the clipboard's image if it has one and
+// otherwise pastes its text (`pasteText`). Dropped files are the window's.
+// An image over the cap (#267) offers Scale down and Send as path on its
+// chip (`fitAttachment`); Ctrl+Shift+S scales down every one waiting
+// (`scaleWanted`).
 import QtQuick
 import ".."
 
@@ -62,8 +72,14 @@ FocusScope {
     // The design's unsent notes, and its file (relative to the worktree).
     property var notes: []
     property string notesPath: ""
+    // The session's unsent review notes, and its branch.
+    property var reviewNotes: []
+    property string reviewBranch: ""
+    readonly property bool hasNotes: notes.length > 0 || reviewNotes.length > 0
     // Replies waiting for the agent (QueuedPrompts' `prompts`).
     property var queued: []
+    // What goes with the next prompt (AttachmentChips' `attachments`).
+    property var attachments: []
     // Enter sends from an empty box (there are notes to send).
     property bool sendsEmpty: false
     // More keys for the hint line, after its own: [{key, label}].
@@ -82,11 +98,46 @@ FocusScope {
     signal commandsWanted
     // The suggestion was taken into the box.
     signal suggestionTaken
-    // × on a note (its id), and clear all or Ctrl+Backspace.
+    // × on a design note (its id), and clear on its group.
     signal removeNote(int id)
+    signal clearDesignNotes
+    // × on a review note (its id), and clear on its group.
+    signal removeReviewNote(int id)
+    signal clearReviewNotes
+    // Ctrl+Backspace in an empty box: every note, of both kinds.
     signal clearNotes
     // × on a queued reply: its uuid.
     signal cancelQueued(string uuid)
+    // `picking`: a list beside the box (the + new tab's closed sessions)
+    // takes Up/Down (`pick`, -1 or 1) and Delete (`pickDelete`) while the
+    // box is empty.
+    property bool picking: false
+    signal pick(int delta)
+    signal pickDelete
+
+    // × on an attachment chip: its id.
+    signal removeAttachment(string id)
+    // Ctrl+V: the window attaches an image, or calls `pasteText`.
+    signal pasteWanted
+    // An oversized image's choice on its chip: "scaled" or "path".
+    signal fitAttachment(string id, string how)
+    // Ctrl+Shift+S: scale down every oversized image.
+    signal scaleWanted
+
+    // Where the caret is, for `pasteText`.
+    function caret() {
+        return edit.cursorPosition;
+    }
+
+    // Pastes the clipboard's text as Ctrl+V would: at the caret, or at `at`
+    // (where it was when Ctrl+V was pressed) if it has moved since.
+    function pasteText(at) {
+        if (root.readOnly)
+            return;
+        if (at !== undefined && at >= 0 && at <= edit.length && at !== edit.cursorPosition)
+            edit.cursorPosition = at;
+        edit.paste();
+    }
 
     function focusInput() {
         root.forceActiveFocus();
@@ -328,28 +379,50 @@ FocusScope {
         onCancel: uuid => root.cancelQueued(uuid)
     }
 
+    AttachmentChips {
+        id: attachmentChips
+
+        visible: root.attachments.length > 0
+        x: box.x
+        y: queuedPrompts.visible ? queuedPrompts.y + queuedPrompts.height + Theme.spaceS : Theme.spaceM
+        width: box.width
+        attachments: root.attachments
+        editable: true
+        // Nothing comes off while a send is on its way.
+        locked: root.readOnly
+        onRemove: id => root.removeAttachment(id)
+        onFit: (id, how) => root.fitAttachment(id, how)
+    }
+
+    // Where the notes bar, or else the box, starts.
+    readonly property real belowAbove: attachmentChips.visible ? attachmentChips.y + attachmentChips.height + Theme.spaceS : queuedPrompts.visible ? queuedPrompts.y + queuedPrompts.height + Theme.spaceS : Theme.spaceM
+
     // The design's notes, which the box joins: its top border is drawn
     // over the bar's bottom one.
     NotesBar {
         id: notesBar
 
-        visible: root.notes.length > 0
+        visible: root.hasNotes
         x: box.x
-        y: queuedPrompts.visible ? queuedPrompts.y + queuedPrompts.height + Theme.spaceS : Theme.spaceM
+        y: root.belowAbove
         width: box.width
         height: visible ? implicitHeight : 0
         notes: root.notes
         path: root.notesPath
+        reviewNotes: root.reviewNotes
+        branch: root.reviewBranch
         clearKey: edit.text === "" && !root.readOnly
         onRemove: id => root.removeNote(id)
-        onClear: root.clearNotes()
+        onClear: root.clearDesignNotes()
+        onRemoveReview: id => root.removeReviewNote(id)
+        onClearReview: root.clearReviewNotes()
     }
 
     Rectangle {
         id: box
 
         x: Theme.spaceL + Theme.spaceXs
-        y: notesBar.visible ? notesBar.y + notesBar.height - Theme.hairline : queuedPrompts.visible ? queuedPrompts.y + queuedPrompts.height + Theme.spaceS : Theme.spaceM
+        y: notesBar.visible ? notesBar.y + notesBar.height - Theme.hairline : root.belowAbove
         width: parent.width - 2 * x
         height: Math.max(button.height + 2 * Theme.spaceS, Math.min(edit.contentHeight, metrics.lineSpacing * 8) + 2 * Theme.spaceM)
         radius: Theme.radiusRow
@@ -481,12 +554,24 @@ FocusScope {
                         root.complete();
                     } else if (root.popupOpen && event.key === Qt.Key_Escape) {
                         root.dismissedAt = "/" + root.typedCommand;
+                    } else if (root.picking && edit.text === "" && !ctrl && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
+                        root.pick(event.key === Qt.Key_Up ? -1 : 1);
+                    } else if (root.picking && edit.text === "" && event.key === Qt.Key_Delete) {
+                        root.pickDelete();
                     } else if (enter && ctrl && root.ctrlSubmits) {
                         root.ctrlSubmit();
                     } else if (enter && !shift) {
                         root.submit();
-                    } else if (ctrl && event.key === Qt.Key_Backspace && edit.text === "" && root.notes.length > 0) {
+                    } else if (ctrl && !shift && event.key === Qt.Key_V && !root.readOnly) {
+                        root.pasteWanted();
+                    } else if (ctrl && shift && event.key === Qt.Key_S && !root.readOnly) {
+                        root.scaleWanted();
+                    } else if (ctrl && event.key === Qt.Key_Backspace && edit.text === "" && root.hasNotes) {
                         root.clearNotes();
+                    } else if (ctrl && event.key === Qt.Key_U && !edit.readOnly) {
+                        // Clears the whole draft, as Ctrl+U clears a
+                        // terminal's line; an edit, so Ctrl+Z brings it back.
+                        edit.remove(0, edit.length);
                     } else if (event.key === Qt.Key_Escape) {
                         root.stop();
                     } else if (!ctrl && shift && event.key === Qt.Key_Backtab) {

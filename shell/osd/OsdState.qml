@@ -1,0 +1,55 @@
+// When the volume and brightness pill is up (#251). Osd.qml feeds it the
+// `show` IPC call the hardware key binds make after changing the level
+// (nix/hm/keymap.nix), and whether the overlay is open. It is plain QtQuick so
+// the tests can drive it offscreen (nix/tests/osd.qml).
+//
+// Each call shows the pill for `hold` ms from that call, so a held key (the
+// binds repeat) keeps it up and it goes `hold` after the last one. Another
+// kind swaps the content in place. While the overlay is open nothing shows:
+// its tiles already show the level, and the pill would sit over the shade.
+import QtQuick
+
+QtObject {
+    id: state
+
+    // What the pill shows: "volume", "brightness" or "mic"; empty before the
+    // first call.
+    property string kind: ""
+    property bool shown: false
+    // The overlay is open: hide, and ignore calls until it closes.
+    property bool suppressed: false
+    property int hold: 1200
+
+    // Just before `shown` turns true, so the host can pick the screen.
+    signal showing
+
+    // A key changed `k`'s level. False for an unknown kind.
+    function show(k) {
+        if (k !== "volume" && k !== "brightness" && k !== "mic")
+            return false;
+        if (suppressed)
+            return true;
+        kind = k;
+        if (!shown) {
+            showing();
+            shown = true;
+        }
+        holdTimer.restart();
+        return true;
+    }
+
+    function hide() {
+        holdTimer.stop();
+        shown = false;
+    }
+
+    onSuppressedChanged: {
+        if (suppressed)
+            hide();
+    }
+
+    readonly property Timer holdTimer: Timer {
+        interval: state.hold
+        onTriggered: state.shown = false
+    }
+}

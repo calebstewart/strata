@@ -114,6 +114,19 @@ in
     };
   };
 
+  options.programs.strata.agents.spend = {
+    weeklyAlertUsd = lib.mkOption {
+      type = lib.types.nullOr lib.types.number;
+      default = null;
+      example = 50;
+      description = ''
+        A notification when what agents spent this week (the overlay's
+        Spend tile, an estimate from API list prices) passes this many US
+        dollars, once a week. `null`: none.
+      '';
+    };
+  };
+
   options.programs.strata.agents.host = {
     enable = lib.mkOption {
       type = lib.types.bool;

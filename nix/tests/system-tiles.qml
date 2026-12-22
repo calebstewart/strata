@@ -1,10 +1,13 @@
 // The overlay's system tiles (shell/overlay/SystemTiles.qml); run by
 // nix/tests/system-tiles.nix. `sys` stands in for SystemInfo and `host` for
-// the overlay, and `daemon` for strata-core (keep awake); nothing reads real
-// hardware or services.
+// the overlay, and `daemon` for strata-core (keep awake), and `mediaStub`
+// for MediaInfo (the now-playing card); nothing reads real hardware or
+// services.
 import QtQuick
 import QtTest
+import "../overlay/backlight.js" as Backlight
 import "../overlay"
+import "../overlay/MediaSelection.js" as Selection
 import ".."
 
 Rectangle {
@@ -36,6 +39,7 @@ Rectangle {
         property string sinkName: "Speakers"
         property bool hasBacklight: true
         property string backlightName: "intel_backlight"
+        property string backlightLabel: "Built-in display · eDP-1"
         property int brightnessPercent: 40
         property var sinks: twoSinks
         property bool pipewireReady: true
@@ -48,6 +52,7 @@ Rectangle {
         property var sources: twoSources
         property bool listingAudio: false
         property var bluetooth: bt
+        property var media: mediaStub
 
         // What the tiles asked for, in order.
         property var calls: []
@@ -139,6 +144,61 @@ Rectangle {
         { id: 58, name: "WH-1000XM4", kind: "Bluetooth", bluetooth: true, webcam: false, isDefault: false }
     ]
 
+    // MediaInfo, as the now-playing card sees it: the players on the card,
+    // in order, and what the card asked of them.
+    QtObject {
+        id: mediaStub
+
+        property var players: []
+        property var calls: []
+
+        function previous(name) {
+            calls.push(["previous", name]);
+        }
+        function next(name) {
+            calls.push(["next", name]);
+        }
+        function toggle(name) {
+            calls.push(["toggle", name]);
+        }
+        function raise(name) {
+            calls.push(["raise", name]);
+        }
+        function dismiss(name) {
+            calls.push(["dismiss", name]);
+        }
+    }
+
+    // A player as MediaInfo lists it: Spotify playing, unless `fields` say
+    // otherwise.
+    function mediaPlayer(fields) {
+        return Object.assign({
+            name: "org.mpris.MediaPlayer2.spotify",
+            identity: "Spotify",
+            playing: true,
+            stopped: false,
+            title: "Midnight City",
+            artist: "M83",
+            album: "Hurry Up, We're Dreaming",
+            artUrl: "",
+            canPrevious: true,
+            canNext: true,
+            canToggle: true,
+            canRaise: true
+        }, fields);
+    }
+
+    readonly property var firefox: mediaPlayer({
+        name: "org.mpris.MediaPlayer2.firefox.instance_1_84",
+        identity: "Firefox",
+        playing: false,
+        title: "Lo-fi beats",
+        artist: "Chillhop Music",
+        album: "",
+        canPrevious: false,
+        canNext: false
+    })
+
     // strata-core, as keep awake sees it: awake.set calls, recorded.
     QtObject {
         id: daemon
@@ -158,6 +218,9 @@ Rectangle {
 
         function pin() {
             calls.push("pin");
+        }
+        function close() {
+            calls.push("close");
         }
         function interact() {
             calls.push("interact");
@@ -184,6 +247,18 @@ Rectangle {
         ]
     }
 
+    // A tile on its own, for what every tile does.
+    Tile {
+        id: bareTile
+
+        x: 700
+        y: 400
+        width: 200
+        glyph: "coin"
+        eyebrow: "Bare"
+        value: "1"
+    }
+
     // A list on its own, with a row in every state.
     ListPanel {
         id: panel
@@ -198,7 +273,8 @@ Rectangle {
             { key: "b", glyph: "wifi", name: "Home-2.4", meta: "saved", hoverMeta: "connect" },
             { key: "c", glyph: "wifi", name: "Café Lumen", meta: "connecting…", pending: true },
             { key: "d", glyph: "wifi", name: "NETGEAR-71", meta: "not saved", dim: true },
-            { key: "e", glyph: "wifi", name: "Office", meta: "saved", error: "wrong password" }
+            { key: "e", glyph: "wifi", name: "Office", meta: "saved", error: "wrong password" },
+            { key: "f", swatch: "#89b4fa", name: "strata", meta: "$30.00", metaColor: "#f9e2af", inert: true }
         ]
         onActivated: row => activations.push(row.key)
     }
@@ -261,7 +337,7 @@ Rectangle {
     }
 
     function spendTile() {
-        return tiles().find(t => t.eyebrow === "Spend · week");
+        return tiles().find(t => t.glyph === "coin");
     }
 
     function bluetoothTile() {
@@ -320,6 +396,7 @@ Rectangle {
             panel.activations = [];
             mouseMove(block, block.width / 2, block.height + 50);
             block.spend = null;
+            block.limits = null;
             block.awake = null;
             block.idle = { managed: true, lockAfter: 180, screenOffAfter: 300, suspendAfter: 600 };
             daemon.calls = [];
@@ -497,7 +574,7 @@ Rectangle {
 
         function test_brightness_is_a_label_and_absent_without_a_backlight() {
             const b = brightnessTile();
-            compare(texts(b, []), ["Brightness", " · intel_backlight", "40%"]);
+            compare(texts(b, []), ["Brightness", " · Built-in display · eDP-1", "40%"]);
             compare(b.iconKind, "label");
             sys.hasBacklight = false;
             verify(!b.visible);
@@ -543,8 +620,75 @@ Rectangle {
             verify(bars[0].width > bars[1].width && bars[1].width > bars[2].width);
         }
 
-        function test_a_chevron_only_when_asked() {
+        // The limits part, with the 5-hour window `fiveHour` and a weekly one.
+        function limitsPart(fiveHour) {
+            const now = block.now.getTime();
+            return {
+                windows: [Object.assign({ type: "five_hour", status: "allowed", utilization: 0.3, resetsAt: now + 48 * 60000, seenAt: now - 4 * 60000, stale: false }, fiveHour), { type: "seven_day", status: "allowed", utilization: 0.41, resetsAt: now + 3 * 24 * 3600000, seenAt: now - 4 * 60000, stale: false }],
+                limited: null
+            };
+        }
+
+        function test_usage_limits_take_the_spend_tile() {
+            block.spend = { costUsd: 41.2, estimate: true, projects: [{ project: 1, projectName: "strata", costUsd: 30 }, { project: null, projectName: null, costUsd: 11.2 }] };
+            block.limits = limitsPart({ status: "allowed_warning", utilization: 0.86 });
             const t = spendTile();
+            const weekday = Qt.formatDate(new Date(block.now.getTime() + 3 * 24 * 3600000), Theme.weekdayFormat);
+            compare(texts(t, []), ["Spend", "$41", "est.", "5h", "48m", "wk", weekday]);
+            compare(t.meters.length, 2);
+            compare(t.meters[0].level, 0.86);
+            compare(t.meters[0].color, Theme.warn);
+            compare(t.meters[1].color, null);
+            // 80% used is amber too, whatever the status.
+            block.limits = limitsPart({ utilization: 0.8 });
+            compare(spendTile().meters[0].color, Theme.warn);
+            // A limit in force: full, red, and its reset as a clock time.
+            block.limits = limitsPart({ status: "rejected", utilization: 1, resetsAt: block.now.getTime() + 30 * 60000 });
+            compare(spendTile().meters[0].color, Theme.error);
+            compare(spendTile().meters[0].level, 1);
+            compare(spendTile().meters[0].text, Qt.formatTime(new Date(block.now.getTime() + 30 * 60000), Theme.clockFormat));
+            // Past its reset, a window reads so.
+            block.limits = limitsPart({ stale: true, utilization: 0 });
+            compare(spendTile().meters[0].text, "reset");
+
+            // The tile opens the windows in full and the projects' shares.
+            block.limits = limitsPart({ status: "allowed_warning", utilization: 0.86 });
+            mouseClick(t, t.width / 2, t.height - Theme.spaceS);
+            compare(block.openList, "spend");
+            const rows = block.list.rows;
+            compare(rows.map(r => r.name), ["5-hour window", "Weekly window", "strata", "outside projects"]);
+            compare(rows[0].meta, "86% · resets " + Qt.formatTime(new Date(block.now.getTime() + 48 * 60000), Theme.clockFormat));
+            compare(rows[0].metaColor, Theme.warn);
+            compare(rows[2].meta, "$30.00");
+            compare(rows[2].swatch, Theme.projectColor(0));
+            verify(rows.every(r => r.inert));
+            compare(block.list.title, "Spend since Monday · $41.20 est. · limits as of 4m ago");
+            block.closeList();
+
+            // One window: the projects still start a line of their own,
+            // after an empty cell, so the window never sits beside one.
+            block.limits = { windows: [limitsPart({}).windows[1]], limited: null };
+            block.toggleList("spend");
+            compare(block.list.rows.map(r => r.key), ["limit:seven_day", "gap", "project:1", "project:null"]);
+            const listed = find(block, ListPanel, [])[0];
+            const rowOf = name => find(listed, Text, []).find(x => x.text === name).parent;
+            const y = name => rowOf(name).mapToItem(listed, 0, 0).y;
+            // The grid lays out on the next polish.
+            tryVerify(() => y("strata") > y("Weekly window"), 1000, "the first project is on the window's line");
+            compare(y("outside projects"), y("strata"));
+            compare(rowOf("strata").x, rowOf("Weekly window").x);
+            const gap = find(listed, Rectangle, []).find(r => r.modelData && r.modelData.key === "gap");
+            compare(gap.opacity, 0);
+            verify(!gap.clickable);
+            block.closeList();
+
+            // No limits known: the tile as before.
+            block.limits = null;
+            compare(texts(spendTile(), []), ["Spend · week", "$41.20", "est."]);
+            compare(spendTile().shownShares.length, 2);
+        }
+
+        function test_a_chevron_only_when_asked() {
             const chevrons = () => find(block, Glyph, []).filter(g => g.name === "chevron" && g.visible);
             // Volume's needs two outputs, the mic's two inputs, Wi-Fi's the
             // radio on.
@@ -552,11 +696,12 @@ Rectangle {
             sys.sources = [twoSources[0]];
             sys.wifiEnabled = false;
             compare(chevrons().length, 0);
-            t.chevron = true;
+            // Spend's needs something to list.
+            block.spend = { costUsd: 1, estimate: true, projects: [{ project: 1, projectName: "strata", costUsd: 1 }] };
             compare(chevrons().length, 1);
             sys.sinks = twoSinks;
             compare(chevrons().length, 2);
-            t.chevron = false;
+            block.spend = null;
         }
 
         function test_drag_sets_the_volume_as_it_moves() {
@@ -947,7 +1092,7 @@ Rectangle {
         }
 
         function test_a_clickable_tile_and_its_button() {
-            const t = spendTile();
+            const t = bareTile;
             let clicks = 0;
             let iconClicks = 0;
             const onClick = () => clicks++;
@@ -979,7 +1124,7 @@ Rectangle {
         }
 
         function test_list_rows_in_every_state() {
-            compare(rowsOf(panel), ["Home-5G", "Home-2.4", "Café Lumen", "NETGEAR-71", "Office"]);
+            compare(rowsOf(panel), ["Home-5G", "Home-2.4", "Café Lumen", "NETGEAR-71", "Office", "strata"]);
             verify(texts(panel, []).includes("Esc or click outside to close"));
             verify(texts(panel, []).includes("Wi-Fi · 4 networks"));
             const row = name => find(panel, Text, []).find(t => t.text === name).parent;
@@ -992,7 +1137,9 @@ Rectangle {
             compare(metaOf("Office"), "wrong password");
             verify(find(row("Office"), Text, []).some(t => t.text === "wrong password" && t.color === Theme.error));
             // Dim and pending rows take no click; the rest do.
-            for (const n of ["Home-5G", "Home-2.4", "Café Lumen", "NETGEAR-71", "Office"])
+            // An inert row's meta takes its own colour.
+            verify(find(row("strata"), Text, []).some(t => t.text === "$30.00" && Qt.colorEqual(t.color, "#f9e2af")));
+            for (const n of ["Home-5G", "Home-2.4", "Café Lumen", "NETGEAR-71", "Office", "strata"])
                 mouseClick(row(n));
             compare(panel.activations, ["a", "b", "e"]);
             verify(!row("NETGEAR-71").hovered);
@@ -1602,6 +1749,34 @@ Rectangle {
     }
 
     TestCase {
+        name: "BacklightLabel"
+
+        function test_a_connector_names_the_display() {
+            compare(Backlight.labelFor("intel_backlight", "raw", "card1-eDP-1"), "Built-in display · eDP-1");
+            compare(Backlight.labelFor("amdgpu_bl1", "raw", "card0-eDP-2"), "Built-in display · eDP-2");
+            compare(Backlight.labelFor("acpi_video0", "firmware", "card0-LVDS-1"), "Built-in display · LVDS-1");
+            compare(Backlight.labelFor("panel", "raw", "card0-DSI-1"), "Built-in display · DSI-1");
+            // A connector that isn't a panel's is not called built in.
+            compare(Backlight.labelFor("ddc", "raw", "card0-DP-3"), "Display · DP-3");
+        }
+
+        function test_without_a_connector_known_backlights_are_built_in() {
+            // The link points at a PCI device, or isn't there.
+            compare(Backlight.labelFor("intel_backlight", "raw", "0000:00:02.0"), "Built-in display");
+            compare(Backlight.labelFor("intel_backlight", "", ""), "Built-in display");
+            compare(Backlight.labelFor("amdgpu_bl0", "raw", "device"), "Built-in display");
+            compare(Backlight.labelFor("nvidia_0", "raw", ""), "Built-in display");
+            compare(Backlight.labelFor("acpi_video0", "", ""), "Built-in display");
+            compare(Backlight.labelFor("dell_backlight", "firmware", ""), "Built-in display");
+        }
+
+        function test_an_unknown_backlight_shows_its_name() {
+            compare(Backlight.labelFor("ddcci7", "raw", "7-0037"), "ddcci7");
+            compare(Backlight.labelFor("", "", ""), "");
+        }
+    }
+
+    TestCase {
         name: "BacklightWriter"
 
         function init() {
@@ -1642,6 +1817,326 @@ Rectangle {
             writer.request(0.5);
             compare(writer.writes, []);
             writer.device = "intel_backlight";
+        }
+    }
+    // The now-playing card, the block's last row (MediaCard), and the
+    // order MediaInfo puts players in (MediaSelection).
+    TestCase {
+        name: "MediaCard"
+        when: windowShown
+
+        readonly property real baseHeight: Theme.sliderHeight + Theme.spaceS + Theme.tileHeight
+
+        function card() {
+            return find(block, MediaCard, [])[0];
+        }
+
+        // Every descendant of `item` with `objectName` `name`.
+        function named(item, name, out) {
+            for (const child of item.children) {
+                if (child.objectName === name)
+                    out.push(child);
+                named(child, name, out);
+            }
+            return out;
+        }
+
+        function part(name) {
+            return named(card(), name, [])[0];
+        }
+
+        function visibleDots() {
+            return named(card(), "dot", []).filter(d => d.visible && d.parent.visible);
+        }
+
+        // Put `players` on the card and wait for the block to lay it out.
+        function showPlayers(players) {
+            mediaStub.players = players;
+            tryCompare(block, "height", baseHeight + Theme.spaceS + Theme.tileHeight);
+        }
+
+        function init() {
+            block.shown = false;
+            mediaStub.players = [];
+            mediaStub.calls = [];
+            host.calls = [];
+            block.reset();
+            tryCompare(block, "height", baseHeight);
+        }
+
+        function cleanup() {
+            block.shown = false;
+            mediaStub.players = [];
+            block.reset();
+        }
+
+        function test_order() {
+            const p = (name, playing, extra) => Object.assign({ name: name, playing: playing, stopped: false }, extra);
+            const players = [p("a", false), p("b", true), p("c", true), p("d", false), p("org.mpris.MediaPlayer2.playerctld", true), p("e", false, { stopped: true }), p("f", false), p("g", true)];
+            const lastPlayed = { a: 50, b: 10, c: 30, d: 20, f: 60, g: 40 };
+            // Playing first, then paused; each most recent first. playerctld
+            // and the stopped player are left out.
+            compare(Selection.order(players, lastPlayed, {}), ["g", "c", "b", "f", "a", "d"]);
+            // A dismissed paused player is left out; a dismissed one that
+            // plays again is back.
+            compare(Selection.order(players, lastPlayed, { f: true, c: true }), ["g", "c", "b", "a", "d"]);
+            // Never stamped: oldest.
+            compare(Selection.order([p("x", true), p("y", true)], { y: 1 }, {}), ["y", "x"]);
+            verify(Selection.isProxy("org.mpris.MediaPlayer2.playerctld"));
+            verify(!Selection.isProxy("org.mpris.MediaPlayer2.spotify"));
+        }
+
+        function test_neighbour() {
+            compare(Selection.neighbour(["a", "b", "c"], ["a", "c"], "b"), "c");
+            compare(Selection.neighbour(["a", "b", "c"], ["a", "b"], "c"), "b");
+            compare(Selection.neighbour(["a", "b"], ["z"], "b"), "z");
+            compare(Selection.neighbour(["a"], [], "a"), "");
+        }
+
+        function test_text_and_art_helpers() {
+            compare(Selection.title(mediaPlayer({})), "Midnight City");
+            compare(Selection.title(mediaPlayer({ title: "" })), "Spotify");
+            compare(Selection.detail(mediaPlayer({})), "M83 · Hurry Up, We're Dreaming");
+            compare(Selection.detail(mediaPlayer({ artist: "" })), "Hurry Up, We're Dreaming");
+            compare(Selection.detail(mediaPlayer({ artist: "", album: "" })), "");
+            verify(Selection.loadableArt("file:///tmp/firefox-mpris/1.png"));
+            verify(Selection.loadableArt("https://i.scdn.co/image/ab67"));
+            verify(!Selection.loadableArt(""));
+            verify(!Selection.loadableArt("data:image/png;base64,AAAA"));
+        }
+
+        function test_absent_without_players() {
+            verify(!card().visible);
+            compare(block.height, baseHeight);
+        }
+
+        function test_shown_full_size_while_closed() {
+            // Closed, the card snaps: it drops already full size.
+            mediaStub.players = [mediaPlayer({})];
+            verify(card().visible);
+            compare(card().height, Theme.tileHeight);
+            tryCompare(block, "height", baseHeight + Theme.spaceS + Theme.tileHeight);
+            const shown = texts(card(), []);
+            verify(shown.includes("Spotify"), shown);
+            verify(shown.includes("Midnight City"), shown);
+            verify(shown.includes("M83 · Hurry Up, We're Dreaming"), shown);
+            compare(part("playPause").glyph, "pause");
+            verify(!part("dismiss").visible);
+            compare(visibleDots().length, 0);
+        }
+
+        function test_grows_and_shrinks_while_open() {
+            block.shown = true;
+            mediaStub.players = [mediaPlayer({})];
+            // Grows (the gap above it with it) rather than appearing.
+            verify(card().reveal < 1);
+            tryVerify(() => block.height > baseHeight && block.height < baseHeight + Theme.spaceS + Theme.tileHeight);
+            tryCompare(block, "height", baseHeight + Theme.spaceS + Theme.tileHeight);
+            mediaStub.players = [];
+            // Still there while it shrinks, showing what it showed.
+            verify(card().visible);
+            compare(part("title").text, "Midnight City");
+            tryCompare(card(), "visible", false);
+            compare(block.height, baseHeight);
+        }
+
+        function test_paused() {
+            showPlayers([mediaPlayer({ playing: false })]);
+            compare(part("eyebrow").text, "Spotify · Paused");
+            compare(part("playPause").glyph, "play");
+            compare(part("playPause").kind, "neutral");
+            verify(part("dismiss").visible);
+            mouseClick(part("dismiss"));
+            compare(mediaStub.calls, [["dismiss", "org.mpris.MediaPlayer2.spotify"]]);
+        }
+
+        function test_buttons_call_the_player() {
+            showPlayers([mediaPlayer({})]);
+            mouseClick(part("previous"));
+            mouseClick(part("playPause"));
+            mouseClick(part("next"));
+            const name = "org.mpris.MediaPlayer2.spotify";
+            compare(mediaStub.calls, [["previous", name], ["toggle", name], ["next", name]]);
+            // Held through a release of the key, as the tiles are.
+            compare(host.calls.filter(c => c === "pressed").length, 3);
+            compare(host.calls.filter(c => c === "released").length, 3);
+        }
+
+        function test_buttons_follow_what_the_player_can_do() {
+            showPlayers([mediaPlayer({ canPrevious: false, canNext: false, canToggle: false, canRaise: false })]);
+            for (const n of ["previous", "playPause", "next"]) {
+                verify(part(n).visible, n);
+                verify(!part(n).enabled, n);
+            }
+            mouseClick(part("previous"));
+            mouseClick(part("playPause"));
+            mouseClick(part("next"));
+            mouseClick(part("title"));
+            compare(mediaStub.calls, []);
+            compare(host.calls, []);
+        }
+
+        function test_raise() {
+            showPlayers([mediaPlayer({})]);
+            mouseClick(part("title"));
+            compare(mediaStub.calls, [["raise", "org.mpris.MediaPlayer2.spotify"]]);
+            verify(host.calls.includes("close"));
+            mediaStub.calls = [];
+            mouseClick(part("art"));
+            compare(mediaStub.calls, [["raise", "org.mpris.MediaPlayer2.spotify"]]);
+        }
+
+        function test_long_text_elides() {
+            mediaStub.players = [mediaPlayer({
+                    title: "Symphony No. 9 in D minor, Op. 125 \"Choral\": IV. Presto – Allegro assai – Allegro molto assai – Andante maestoso",
+                    artist: "Berliner Philharmoniker, Herbert von Karajan, Gundula Janowitz, Hilde Rössel-Majdan, Waldemar Kmentt, Walter Berry"
+                })];
+            const title = part("title");
+            const detail = part("detail");
+            verify(title.truncated);
+            verify(detail.truncated);
+            // The controls keep their place, right of the text.
+            verify(title.mapToItem(card(), title.width, 0).x <= part("previous").mapToItem(card(), 0, 0).x);
+        }
+
+        function test_art_placeholder() {
+            mediaStub.players = [mediaPlayer({ artUrl: "" })];
+            const art = part("art");
+            verify(!art.showArt);
+            tryCompare(part("placeholder"), "opacity", 1);
+            // A file that is not there: still the placeholder.
+            ignoreWarning(new RegExp("Cannot open: file:///nonexistent/cover.png"));
+            mediaStub.players = [mediaPlayer({ artUrl: "file:///nonexistent/cover.png" })];
+            wait(50);
+            verify(!art.showArt);
+        }
+
+        function test_art_loads_and_stays_across_tracks() {
+            // A real image: the glyph canvas, saved.
+            const path = Qt.resolvedUrl("cover.png").toString().replace("file://", "");
+            grabImage(canvasHost).save(path);
+            mediaStub.players = [mediaPlayer({ artUrl: "file://" + path })];
+            const art = part("art");
+            tryCompare(art, "showArt", true);
+            tryCompare(part("placeholder"), "opacity", 0);
+            // The next track's art fails to load: the placeholder, not the
+            // old art.
+            ignoreWarning(new RegExp("Cannot open: file:///nonexistent/next.png"));
+            mediaStub.players = [mediaPlayer({ title: "Wait", artUrl: "file:///nonexistent/next.png" })];
+            tryCompare(art, "showArt", false);
+            // And back: loaded again.
+            mediaStub.players = [mediaPlayer({ artUrl: "file://" + path })];
+            tryCompare(art, "showArt", true);
+        }
+
+        function test_art_with_escapes_in_its_url() {
+            // A player sends the path percent-escaped; Image reads it back
+            // decoded.
+            const path = Qt.resolvedUrl("Sigur Rós cover.png").toString().replace("file://", "");
+            grabImage(canvasHost).save(decodeURIComponent(path));
+            mediaStub.players = [mediaPlayer({ artUrl: "file://" + encodeURI(decodeURIComponent(path)) })];
+            tryCompare(part("art"), "showArt", true);
+        }
+
+        function test_art_reloads_for_a_new_track_at_the_same_path() {
+            const path = Qt.resolvedUrl("same.png").toString().replace("file://", "");
+            grabImage(canvasHost).save(path);
+            mediaStub.players = [mediaPlayer({ artUrl: "file://" + path })];
+            const art = part("art");
+            tryCompare(art, "showArt", true);
+            const front = art.front;
+            // The next track, its cover written over the same file.
+            mediaStub.players = [mediaPlayer({ title: "Wait", artUrl: "file://" + path })];
+            tryCompare(art, "front", 1 - front);
+            verify(art.showArt);
+        }
+
+        function test_another_players_art_starts_from_the_placeholder() {
+            const path = Qt.resolvedUrl("spotify.png").toString().replace("file://", "");
+            grabImage(canvasHost).save(path);
+            mediaStub.players = [mediaPlayer({ artUrl: "file://" + path }), Object.assign({}, firefox, { artUrl: "https://example.invalid/cover.png" })];
+            const art = part("art");
+            tryCompare(art, "showArt", true);
+            // At once, not when Firefox's art fails or arrives.
+            card().switchTo(1);
+            compare(part("title").text, "Lo-fi beats");
+            verify(!art.showArt);
+            // A new track of the same player keeps its art meanwhile.
+            card().switchTo(0);
+            tryCompare(art, "showArt", true);
+            mediaStub.players = [mediaPlayer({ title: "Wait", artUrl: "file://" + path + "?next" }), firefox];
+            verify(art.showArt);
+        }
+
+        function test_switch_by_dot() {
+            block.shown = true;
+            showPlayers([mediaPlayer({}), firefox]);
+            compare(visibleDots().length, 2);
+            compare(card().index, 0);
+            compare(part("title").text, "Midnight City");
+            mouseClick(visibleDots()[1]);
+            compare(card().index, 1);
+            tryCompare(part("title"), "text", "Lo-fi beats");
+            compare(part("eyebrow").text, "Firefox · Paused");
+            // Firefox's tab can't skip.
+            verify(!part("previous").enabled);
+            verify(!part("next").enabled);
+            mouseClick(visibleDots()[0]);
+            tryCompare(part("title"), "text", "Midnight City");
+        }
+
+        function test_switch_by_horizontal_scroll() {
+            block.shown = true;
+            showPlayers([mediaPlayer({}), firefox]);
+            const c = card();
+            // Vertical scroll does nothing.
+            mouseWheel(c, c.width / 2, Theme.tileHeight / 2, 0, -120);
+            compare(c.index, 0);
+            // A touchpad's small deltas add up to a notch.
+            mouseWheel(c, c.width / 2, Theme.tileHeight / 2, -60, 0);
+            compare(c.index, 0);
+            mouseWheel(c, c.width / 2, Theme.tileHeight / 2, -60, 0);
+            compare(c.index, 1);
+            tryCompare(part("title"), "text", "Lo-fi beats");
+            // No wrap past the end.
+            mouseWheel(c, c.width / 2, Theme.tileHeight / 2, -120, 0);
+            compare(c.index, 1);
+            mouseWheel(c, c.width / 2, Theme.tileHeight / 2, 120, 0);
+            compare(c.index, 0);
+            tryCompare(part("title"), "text", "Midnight City");
+        }
+
+        function test_holds_the_shown_player_while_open() {
+            block.shown = true;
+            const spotify = mediaPlayer({});
+            showPlayers([spotify, firefox]);
+            mouseClick(visibleDots()[1]);
+            tryCompare(part("title"), "text", "Lo-fi beats");
+            // Firefox starts playing and moves first; another player starts:
+            // the card stays on Firefox.
+            const vlc = mediaPlayer({ name: "org.mpris.MediaPlayer2.vlc", identity: "VLC", title: "Clip" });
+            mediaStub.players = [vlc, Object.assign({}, firefox, { playing: true }), spotify];
+            compare(card().viewName, firefox.name);
+            compare(card().index, 1);
+            compare(visibleDots().length, 3);
+            // Firefox goes (dismissed or quit): its neighbour after it.
+            mediaStub.players = [vlc, spotify];
+            tryCompare(part("title"), "text", "Midnight City");
+            // The shade slides away: next time, the first player.
+            block.shown = false;
+            block.reset();
+            compare(part("title").text, "Clip");
+        }
+
+        function test_follows_the_first_while_closed() {
+            mediaStub.players = [mediaPlayer({}), firefox];
+            compare(part("title").text, "Midnight City");
+            mediaStub.players = [firefox, mediaPlayer({})];
+            compare(part("title").text, "Lo-fi beats");
+            // Opening holds what it shows.
+            block.shown = true;
+            mediaStub.players = [mediaPlayer({}), firefox];
+            compare(part("title").text, "Lo-fi beats");
         }
     }
 }

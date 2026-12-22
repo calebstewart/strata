@@ -1,4 +1,5 @@
-# The palette's key binding (#8).
+# The palette's key bindings: the palette (#8) and its clipboard history
+# mode (#242).
 #
 # The palette itself lives in the shell (shell/palette); a bind only has to
 # ask the running shell to toggle it, which `quickshell ipc` does. IPC rather
@@ -16,7 +17,10 @@ let
 
   # strata-shell.service's own config path (services.nix): `quickshell ipc`
   # finds the running instance by it, so it must be the very same path.
-  toggle = "${lib.getExe' cfg.quickshellPackage "quickshell"} ipc -p ${strataShellConfig} call palette toggle";
+  ipc = "${lib.getExe' cfg.quickshellPackage "quickshell"} ipc -p ${strataShellConfig} call palette";
+  toggle = "${ipc} toggle";
+  # The palette's clipboard history mode (#242).
+  clipboard = "${ipc} clipboard";
 in
 {
   config = lib.mkIf cfg.enable {
@@ -25,6 +29,11 @@ in
       key = lib.mkDefault "Space";
       lua = lib.mkDefault ''hl.dsp.exec_cmd("${toggle}")'';
       hyprlang = lib.mkDefault "exec, ${toggle}";
+    };
+    programs.strata.binds.clipboard = lib.mkIf cfg.clipboard.history {
+      key = lib.mkDefault "V";
+      lua = lib.mkDefault ''hl.dsp.exec_cmd("${clipboard}")'';
+      hyprlang = lib.mkDefault "exec, ${clipboard}";
     };
   };
 }

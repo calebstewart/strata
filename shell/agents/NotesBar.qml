@@ -1,18 +1,24 @@
-// The unsent design notes of the selected session (#130), above the reply
-// box, which joins it (https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase3/design-mode.png):
+// The unsent notes of the selected session, above the reply box, which
+// joins it (https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase3/design-mode.png): its design's notes
+// (#130), then the notes pinned to lines of its diff in Changes (#239),
+// each group under its own header.
 //
 //   ◧ 2 notes on settings.html                    clear all · Ctrl+Backspace
 //   (1) button.primary "Save changes"  Should be secondary until…          ×
 //   (2) "how we reach you when a deploy fails"  Too wordy. Just…            ×
+//   ◧ 1 review note on strata/fix-lock                                  clear
+//   (1) Fade.qml:19–20  "visible: opacity > 0"  Hide it once faded…       ×
 //
 // Each row: the note's number (as the design window's pins and the
-// <design-notes> block count them: the unsent notes, oldest first), what it
-// is pinned to (an element's selector and its text, or the quoted text), and
-// the note. × removes one (design.note.remove), "clear all" every one
-// (design.note.clear); the window makes the calls.
+// <design-notes> block count them, or the Changes view's cards and the
+// <review-notes> block: the unsent notes, oldest first), what it is pinned
+// to (an element's selector and its text, the quoted text, or a file's
+// line and its text), and the note. × removes one (design.note.remove,
+// review.note.remove), "clear" a group (design.note.clear,
+// review.note.clear); the window makes the calls.
 //
-// Everything here but the numbers comes from the page or the user, through
-// strata-core: plain text only, one line each, never markup.
+// Everything here but the numbers comes from the page, the diff or the
+// user, through strata-core: plain text only, one line each, never markup.
 import QtQuick
 import ".."
 
@@ -23,28 +29,44 @@ Rectangle {
     property var notes: []
     // The design's file, relative to the worktree.
     property string path: ""
+    // The session's unsent review notes (the `reviewNotes` part), and its
+    // branch.
+    property var reviewNotes: []
+    property string branch: ""
     // Ctrl+Backspace would clear them now (the reply box is empty).
     property bool clearKey: false
 
     // × on a note: its id.
     signal remove(int id)
+    signal removeReview(int id)
+    // "clear" on a group.
     signal clear
+    signal clearReview
 
-    // Rows shown before the list scrolls.
+    // Rows shown before a group's list scrolls.
     readonly property int maxRows: 4
     readonly property real lineHeight: Theme.rowHeight * 0.7
+    readonly property bool both: notes.length > 0 && reviewNotes.length > 0
 
     function fileName(p) {
         const parts = (p ?? "").split("/").filter(s => s);
         return parts.length > 0 ? parts[parts.length - 1] : "";
     }
 
-    // What a note is pinned to: [lead, rest] (the selector, then the
-    // element's text quoted; or the quoted text).
+    // What a design note is pinned to: [lead, rest] (the selector, then
+    // the element's text quoted; or the quoted text).
     function anchor(n) {
         if (n.kind === "text")
             return ["", "“" + (n.quote ?? "") + "”"];
         return [n.selector ?? n.tag ?? "", n.excerpt ? "“" + n.excerpt + "”" : ""];
+    }
+
+    // What a review note is pinned to: [file:line, its first line quoted].
+    function reviewAnchor(n) {
+        const span = r => r[0] === r[1] ? String(r[0]) : r[0] + "–" + r[1];
+        const where = n.new ? span(n.new) : n.removed ? "−" + span(n.removed) : "";
+        const first = (n.lines ?? []).length > 0 ? n.lines[0].text.trim() : "";
+        return [fileName(n.path) + (where ? ":" + where : ""), first ? "“" + first + "”" : ""];
     }
 
     // One line of a note: its first line.
@@ -52,6 +74,10 @@ Rectangle {
         const text = s ?? "";
         const at = text.indexOf("\n");
         return at < 0 ? text : text.slice(0, at) + " …";
+    }
+
+    function plural(n, one, many) {
+        return n + " " + (n === 1 ? one : many);
     }
 
     implicitHeight: column.implicitHeight + 2 * Theme.spaceS
@@ -63,12 +89,20 @@ Rectangle {
     border.width: Theme.hairline
     border.color: Qt.alpha(Theme.attention, 0.45)
 
-    Column {
-        id: column
+    // One group: its header (with "clear") and its rows.
+    component Group: Column {
+        id: group
 
-        x: Theme.spaceM
-        y: Theme.spaceS
-        width: parent.width - 2 * x
+        property var model: []
+        property string title: ""
+        // The first group's "clear" names Ctrl+Backspace.
+        property bool first: false
+        property var anchorOf: n => ["", ""]
+
+        signal removed(int id)
+        signal cleared
+
+        visible: model.length > 0
         spacing: Theme.spaceXs
 
         Item {
@@ -83,7 +117,7 @@ Rectangle {
                 anchors.rightMargin: Theme.spaceM
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
-                text: "◧ " + bar.notes.length + (bar.notes.length === 1 ? " note on " : " notes on ") + bar.fileName(bar.path)
+                text: group.title
                 color: Theme.attention
                 font: Theme.hint
             }
@@ -93,7 +127,7 @@ Rectangle {
 
                 anchors.right: parent.right
                 textFormat: Text.PlainText
-                text: "clear all" + (bar.clearKey ? " · Ctrl+Backspace" : "")
+                text: (bar.both ? "clear" : "clear all") + (bar.clearKey && group.first ? (bar.both ? " · Ctrl+Backspace both" : " · Ctrl+Backspace") : "")
                 color: clearArea.containsMouse ? Theme.foreground : Theme.text3
                 font: Theme.hint
 
@@ -103,7 +137,7 @@ Rectangle {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.clear()
+                    onClicked: group.cleared()
                 }
             }
         }
@@ -111,24 +145,25 @@ Rectangle {
         ListView {
             id: list
 
-            width: parent.width
+            width: group.width
             height: Math.min(count, bar.maxRows) * bar.lineHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             interactive: count > bar.maxRows
-            model: bar.notes
+            model: group.model
 
             delegate: Item {
                 id: row
 
                 required property var modelData
                 required property int index
-                readonly property var pinned: bar.anchor(modelData)
+                readonly property var pinned: group.anchorOf(modelData)
 
                 width: list.width
                 height: bar.lineHeight
 
-                // The number, as the design window's pin shows it.
+                // The number, as the design window's pin (or the Changes
+                // view's card) shows it.
                 Rectangle {
                     id: pin
 
@@ -156,7 +191,7 @@ Rectangle {
                     anchors.left: pin.right
                     anchors.leftMargin: Theme.spaceS
                     anchors.verticalCenter: parent.verticalCenter
-                    width: visible ? Math.min(implicitWidth, row.width * 0.3) : 0
+                    width: text !== "" ? Math.min(implicitWidth, row.width * 0.3) : 0
                     elide: Text.ElideRight
                     maximumLineCount: 1
                     textFormat: Text.PlainText
@@ -172,7 +207,7 @@ Rectangle {
                     anchors.left: lead.visible ? lead.right : pin.right
                     anchors.leftMargin: Theme.spaceS
                     anchors.verticalCenter: parent.verticalCenter
-                    width: visible ? Math.min(implicitWidth, row.width * 0.35) : 0
+                    width: text !== "" ? Math.min(implicitWidth, row.width * 0.35) : 0
                     elide: Text.ElideRight
                     maximumLineCount: 1
                     textFormat: Text.PlainText
@@ -212,10 +247,41 @@ Rectangle {
                         anchors.margins: -Theme.spaceXs
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: bar.remove(row.modelData.id)
+                        onClicked: group.removed(row.modelData.id)
                     }
                 }
             }
+        }
+    }
+
+    Column {
+        id: column
+
+        x: Theme.spaceM
+        y: Theme.spaceS
+        width: parent.width - 2 * x
+        spacing: Theme.spaceS
+
+        Group {
+            objectName: "designNotes"
+            width: column.width
+            model: bar.notes
+            first: true
+            title: "◧ " + bar.plural(bar.notes.length, "note", "notes") + " on " + bar.fileName(bar.path)
+            anchorOf: n => bar.anchor(n)
+            onRemoved: id => bar.remove(id)
+            onCleared: bar.clear()
+        }
+
+        Group {
+            objectName: "reviewNotes"
+            width: column.width
+            model: bar.reviewNotes
+            first: bar.notes.length === 0
+            title: "◧ " + bar.plural(bar.reviewNotes.length, "review note", "review notes") + (bar.branch ? " on " + bar.branch : "")
+            anchorOf: n => bar.reviewAnchor(n)
+            onRemoved: id => bar.removeReview(id)
+            onCleared: bar.clearReview()
         }
     }
 }

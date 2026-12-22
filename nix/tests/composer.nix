@@ -1,7 +1,8 @@
 # The agent window's reply box (shell/agents/Composer.qml) under
 # qmltestrunner, offscreen: no window opens, and no Quickshell runs. It
 # checks that the highlighted copy of the text lines up with the editor
-# character for character, and the slash-command popup's keys.
+# character for character, the slash-command popup's keys, and the
+# attachment chips and Ctrl+V.
 #
 # Composer uses QtQuick alone, besides the Theme; the generated Theme is a
 # Quickshell Singleton, so the test gets the same file as a plain QtObject.
@@ -33,7 +34,7 @@ pkgs.runCommand "strata-composer-test"
     sed -e 's/^import Quickshell$//' -e 's/^Singleton {/QtObject {/' \
       ${shell}/share/strata/shell/Theme.qml > t/Theme.qml
     echo 'singleton Theme 1.0 Theme.qml' > t/qmldir
-    cp ${shell}/share/strata/shell/agents/{Composer,NotesBar,QueuedPrompts}.qml t/agents/
+    cp ${shell}/share/strata/shell/agents/{Composer,NotesBar,QueuedPrompts,AttachmentChips}.qml t/agents/
     cp ${./composer.qml} t/tests/tst_composer.qml
     qmltestrunner -input t/tests
     touch $out
