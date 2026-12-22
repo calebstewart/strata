@@ -2,15 +2,16 @@
 // focused screen after a volume, mute, mic-mute or brightness key.
 //
 // The key binds ask for it (nix/hm/keymap.nix): each runs its wpctl or
-// brightnessctl command, then `quickshell ipc call osd show <kind>`. So it
+// brightnessctl command, then `quickshell ipc call osd show <kind>`, or
+// `osd brightness <percent>` with the level brightnessctl reported. So it
 // shows exactly when a key is pressed, not when the overlay's slider moves or
 // an app changes the volume, and it works for brightness, which sends no
 // change events. A host's own bind can make the same call.
 //
-// The levels are read here, not passed in: volume and the mic live from
-// PipeWire's default sink and source (tracked always, so the first show is
-// already right, and the bar follows if wpctl's change lands after the call),
-// brightness from sysfs once per call, after brightnessctl has written it.
+// Volume and the mic are read here, live from PipeWire's default sink and
+// source (tracked always, so the first show is already right, and the bar
+// follows if wpctl's change lands after the call). Brightness is passed in:
+// the device brightnessctl changed may not be the first in sysfs.
 //
 // The surface floats over windows, bottom centre, and never takes the
 // keyboard or the pointer. It is not shown on the lock screen, whose
@@ -38,7 +39,7 @@ Scope {
     readonly property var node: state.kind === "mic" ? source : state.kind === "volume" ? sink : null
     readonly property bool nodeReady: node !== null && node.ready && node.audio !== null
 
-    // Brightness in percent, -1 until read.
+    // Brightness in percent, as the brightness key reported it.
     property int brightnessPercent: -1
     // The screen the pill is (or was last) shown on.
     property var screen: null
@@ -53,45 +54,22 @@ Scope {
     IpcHandler {
         target: "osd"
 
-        // kind: "volume", "brightness" or "mic".
-        // Brightness shows once its level is read, so it never flashes "--"
-        // first, and not at all without a backlight.
+        // kind: "volume" or "mic", after a wpctl command. Nothing shows
+        // without the device: the key did nothing.
         function show(kind: string): void {
-            if (kind === "brightness")
-                backlight.read();
-            else
-                state.show(kind);
-        }
-    }
-
-    Process {
-        id: backlight
-
-        // A read already running is stale by the time it ends: read again.
-        property bool again: false
-
-        function read() {
-            if (running)
-                again = true;
-            else
-                running = true;
+            if ((kind === "volume" && root.sink === null) || (kind === "mic" && root.source === null))
+                return;
+            state.show(kind);
         }
 
-        command: ["sh", "-c", "for d in /sys/class/backlight/*; do [ -r \"$d/brightness\" ] && echo \"$(cat \"$d/brightness\") $(cat \"$d/max_brightness\")\" && exit 0; done; exit 1"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                const [cur, max] = text.trim().split(" ").map(Number);
-                if (!(max > 0))
-                    return;
-                root.brightnessPercent = Math.round(100 * cur / max);
-                state.show("brightness");
-            }
-        }
-        onExited: {
-            if (again) {
-                again = false;
-                running = true;
-            }
+        // The backlight's new level, from the brightnessctl command that set
+        // it (`brightnessctl -m`), so it is the device that changed even on a
+        // machine with more than one backlight.
+        function brightness(percent: int): void {
+            if (percent < 0)
+                return;
+            root.brightnessPercent = percent;
+            state.show("brightness");
         }
     }
 
@@ -123,6 +101,8 @@ Scope {
             id: pill
 
             kind: state.kind || "volume"
+            // -1 (unknown) until PipeWire has the device's state: the mic
+            // then reads "Mic --" rather than guess.
             percent: state.kind === "brightness" ? root.brightnessPercent : root.nodeReady ? Math.round(root.node.audio.volume * 100) : -1
             muted: root.nodeReady && root.node.audio.muted
 

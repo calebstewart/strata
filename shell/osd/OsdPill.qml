@@ -14,7 +14,8 @@ GlassPanel {
 
     // "volume", "brightness" or "mic".
     property string kind: "volume"
-    // 0..100 (volume can go past 100 when set elsewhere); -1 when unknown.
+    // 0..100 (volume can go past 100 when set elsewhere); -1 when unknown,
+    // which for the mic means its mute state is unknown too.
     property int percent: -1
     property bool muted: false
 
@@ -93,7 +94,7 @@ GlassPanel {
             width: pill.wordOnly ? implicitWidth : Math.max(implicitWidth, metrics.advanceWidth)
             horizontalAlignment: pill.wordOnly ? Text.AlignLeft : Text.AlignRight
             textFormat: Text.PlainText
-            text: pill.wordOnly ? (pill.muted ? "Mic muted" : "Mic on") : !pill.hasLevel ? "--" : pill.muted ? "Muted" : pill.percent + "%"
+            text: pill.wordOnly ? (!pill.hasLevel ? "Mic --" : pill.muted ? "Mic muted" : "Mic on") : !pill.hasLevel ? "--" : pill.muted ? "Muted" : pill.percent + "%"
             color: pill.dimmed ? Theme.text3 : Theme.foreground
             font: Theme.withFont(Theme.label, {
                 weight: pill.dimmed ? Font.Normal : Font.DemiBold,

@@ -171,5 +171,13 @@ Rectangle {
             compare(find("value").text, "Mic muted");
             verify(pill.width < Theme.osdWidth);
         }
+
+        function test_mic_unknown_does_not_guess() {
+            pill.kind = "mic";
+            pill.percent = -1;
+            pill.muted = false;
+            compare(find("value").text, "Mic --");
+            compare(find("value").color, Theme.text3);
+        }
     }
 }

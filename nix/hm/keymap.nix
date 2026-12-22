@@ -55,16 +55,28 @@ let
   quickshell = lib.getExe' cfg.quickshellPackage "quickshell";
 
   # A hardware key's command, then the volume and brightness pill for `kind`
-  # (volume, mic or brightness; shell/osd): after the command, so the shell
-  # reads the new level. `quickshell ipc` finds the running shell by
-  # strata-shell.service's own config path (services.nix); with no shell
-  # running the key still works, it just shows nothing.
+  # (volume or mic; shell/osd): after the command, so the shell reads the new
+  # level. `quickshell ipc` finds the running shell by strata-shell.service's
+  # own config path (services.nix); with no shell running the key still
+  # works, it just shows nothing.
+  osdCall = "${quickshell} ipc -p ${strataShellConfig} call osd";
   withOsd =
     kind: command:
     "${pkgs.writeShellScript "strata-key-${kind}" ''
       "$@"
-      ${quickshell} ipc -p ${strataShellConfig} call osd show ${kind} >/dev/null 2>&1 || true
+      ${osdCall} show ${kind} >/dev/null 2>&1 || true
     ''} ${command}";
+  # brightnessctl's own report of the level it set (`-m`: device, class,
+  # current, percent, max), so the pill shows the device that changed, not
+  # whichever backlight sysfs lists first.
+  brightnessWithOsd =
+    step:
+    "${pkgs.writeShellScript "strata-key-brightness" ''
+      out=$(${brightnessctl} -m set "$1") || exit
+      IFS=, read -r _ _ _ percent _ <<<"$out"
+      percent=''${percent%\%}
+      [ -n "$percent" ] && ${osdCall} brightness "$percent" >/dev/null 2>&1 || true
+    ''} ${step}";
 
   # A terminal in the focused project's directory, or in $HOME when the
   # workspace is no project's. In its own scope like the terminals strata-core
@@ -92,8 +104,8 @@ let
       // attrs
     );
   # Hardware keys: no modifier, work on the lock screen. The volume, mute and
-  # brightness keys also show the level briefly (withOsd), but not on the
-  # lock screen.
+  # brightness keys also show the level briefly (withOsd, brightnessWithOsd),
+  # but not on the lock screen.
   hardware =
     {
       repeat ? false,
@@ -182,10 +194,10 @@ let
       // exec (withOsd "mic" "${wpctl} set-mute @DEFAULT_AUDIO_SOURCE@ toggle")
     );
     brightness-up = hardware { repeat = true; } (
-      { key = "XF86MonBrightnessUp"; } // exec (withOsd "brightness" "${brightnessctl} set 5%+")
+      { key = "XF86MonBrightnessUp"; } // exec (brightnessWithOsd "5%+")
     );
     brightness-down = hardware { repeat = true; } (
-      { key = "XF86MonBrightnessDown"; } // exec (withOsd "brightness" "${brightnessctl} set 5%-")
+      { key = "XF86MonBrightnessDown"; } // exec (brightnessWithOsd "5%-")
     );
     media-play = hardware { } ({ key = "XF86AudioPlay"; } // exec "${playerctl} play-pause");
     media-pause = hardware { } ({ key = "XF86AudioPause"; } // exec "${playerctl} play-pause");
