@@ -539,6 +539,9 @@ impl share::Desktop for ShareDesktop {
                 .await
                 .unwrap_or_default()
                 .into_iter()
+                // Home spans every numbered workspace: sharing one of them
+                // would not follow it.
+                .filter(|p| !p.home)
                 .map(|p| (p.id, p.workspace))
                 .collect();
             let focused = match self.hypr.active_window().await {

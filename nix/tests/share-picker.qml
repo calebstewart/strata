@@ -76,8 +76,34 @@ TestCase {
     }
 
     function test_preselects_the_window_before_the_asking_app() {
+        // Slack (in no project, listed last) was focused just before it.
         const rows = Share.rows(offer, projects, monitors, "");
-        compare(rows[Share.preselected(rows, "")].entry.key, "window:13");
+        compare(rows[Share.preselected(rows, "")].entry.key, "window:11");
+    }
+
+    function test_preselects_by_focus_order_across_groups() {
+        // The window used before the asking app is in another project
+        // than the asking app's, listed after it, and an older window of
+        // the asking app's project is listed first.
+        const reordered = Object.assign({}, offer, {
+            windows: [
+                { handle: 10, class: "chromium", title: "Meet", project: 2, requester: true },
+                { handle: 12, class: "zed", title: "Palette.qml", project: 1, requester: false },
+                { handle: 13, class: "Alacritty", title: "cargo test", project: 2, requester: false }
+            ]
+        });
+        const rows = Share.rows(reordered, projects, monitors, "");
+        compare(rows[Share.preselected(rows, "")].entry.key, "window:12");
+        // Likewise for a window in no project, listed under Other, last.
+        const other = Object.assign({}, offer, {
+            windows: [
+                { handle: 10, class: "chromium", title: "Meet", project: 2, requester: true },
+                { handle: 11, class: "Slack", title: "Slack", project: null, requester: false },
+                { handle: 13, class: "Alacritty", title: "cargo test", project: 2, requester: false }
+            ]
+        });
+        const rows2 = Share.rows(other, projects, monitors, "");
+        compare(rows2[Share.preselected(rows2, "")].entry.key, "window:11");
     }
 
     function test_a_query_drops_headers_and_names_the_project() {

@@ -90,6 +90,8 @@ function rows(offer, projects, monitors, query) {
         const whole = q !== "" && g.id !== null && name.toLowerCase().includes(q);
         const list = g.windows.map(w => row({
             kind: "window",
+            // Its place in strata-core's focus order, for preselection.
+            order: windows.indexOf(w),
             key: "window:" + w.handle,
             label: w.title || w.class || "Window",
             hint: w.requester ? "asking" : (q !== "" && g.id !== null ? name : ""),
@@ -118,7 +120,12 @@ function rows(offer, projects, monitors, query) {
 // Share); otherwise the first row that is not a header. 0 for no rows.
 function preselected(list, query) {
     if ((query ?? "").trim() === "") {
-        const at = list.findIndex(r => r.entry.kind === "window" && !r.entry.requester);
+        // By focus order, not by where its project's group is listed.
+        let at = -1;
+        list.forEach((r, i) => {
+            if (r.entry.kind === "window" && !r.entry.requester && (at < 0 || r.entry.order < list[at].entry.order))
+                at = i;
+        });
         if (at >= 0)
             return at;
     }

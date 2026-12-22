@@ -181,7 +181,7 @@ The toast shows even in [focus mode](#notifications). Its buttons show when you 
 When an app asks to share your screen (a call in Chromium, OBS), the [palette](#palette) opens as the picker, marked **SHARE**, instead of xdg-desktop-portal-hyprland's own dialog:
 
 - **Screens**: a whole monitor.
-- **Projects**: a project's whole workspace. The share follows you from window to window inside the project. Only listed when Hyprland can share a workspace.
+- **Projects**: a project's whole workspace. The share follows you from window to window inside the project. Only listed when Hyprland can share a workspace, and never for Home, which spans every numbered workspace.
 - **Windows**, under their project in its colour, the project you used last first; windows in no project are under **Other**. The app asking is marked "asking", and the window you used before it is selected.
 - **A region…**: the palette closes and you draw the area; `Esc` cancels the share.
 

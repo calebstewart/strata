@@ -270,7 +270,8 @@ pub struct Context {
     /// Window addresses (`0x...`), most recently focused first, with the
     /// project each is in.
     pub windows: Vec<(String, Option<i64>)>,
-    /// Each project's id and workspace name.
+    /// Each project's id and workspace name: the projects that can be
+    /// shared whole. Not Home, which spans every numbered workspace.
     pub projects: Vec<(i64, String)>,
     /// The focused window when the share was asked for: most likely the
     /// app asking. Its class and address.
