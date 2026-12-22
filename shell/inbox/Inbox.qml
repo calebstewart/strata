@@ -334,7 +334,9 @@ PanelWindow {
             let text = null;
             switch (item.kind) {
             case "prompt":
-                text = "› " + (item.text ?? "");
+                // A prompt strata sent alone (`strata`, no text) has no
+                // line: the tool call it asked for follows.
+                text = item.text ? "› " + item.text : null;
                 break;
             case "reply":
                 text = item.text;

@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 
+use super::super::archive::split_strata;
 use super::super::attachment::{self, Sent};
 use super::super::claude_code::describe_tool;
 use super::super::design::split_block;
@@ -148,14 +149,17 @@ fn prompt(text: &str) -> Option<Body> {
         return Some(Body::Interrupted {});
     }
     // A slash command: `/compact keep the tests`.
+    // A resumed idea's snapshot goes after its arguments.
     if let Some(name) = between(t, "<command-name>", "</command-name>") {
         let args = between(t, "<command-args>", "</command-args>").unwrap_or("");
+        let (args, strata) = split_strata(args);
         let (text, truncated) =
             cut_text(format!("{} {}", name.trim(), args.trim()).trim(), TEXT_MAX);
         return Some(Body::Prompt {
             text,
             truncated,
             design_notes: None,
+            strata,
             uuid: None,
             attachments: Vec::new(),
         });
@@ -169,17 +173,22 @@ fn prompt(text: &str) -> Option<Body> {
     }
     // A shell command run with `!`.
     if let Some(command) = between(t, "<bash-input>", "</bash-input>") {
-        let (text, truncated) = cut_text(&format!("!{command}"), TEXT_MAX);
+        let (command, strata) = split_strata(command);
+        let (text, truncated) = cut_text(&format!("!{}", command.trim_end()), TEXT_MAX);
         return Some(Body::Prompt {
             text,
             truncated,
             design_notes: None,
+            strata,
             uuid: None,
             attachments: Vec::new(),
         });
     }
-    // Design notes strata added (`agents/design.rs`), split off to show as
-    // cards; a block that does not read back stays in the text.
+    // What strata added (a resumed idea's snapshot, a request to park),
+    // shown as a line, not text; then design notes strata added
+    // (`agents/design.rs`), split off to show as cards; a block that does
+    // not read back stays in the text.
+    let (text, strata) = split_strata(text);
     let (text, design_notes) = match split_block(text) {
         Some((rest, notes)) => (rest, Some(notes)),
         None => (text.to_owned(), None),
@@ -189,6 +198,7 @@ fn prompt(text: &str) -> Option<Body> {
         text,
         truncated,
         design_notes,
+        strata,
         uuid: None,
         attachments: Vec::new(),
     })
@@ -258,6 +268,7 @@ fn attach_to_prompt(items: &mut Vec<Item>, found: Vec<Sent>, id: String, at: i64
             text: String::new(),
             truncated: false,
             design_notes: None,
+            strata: None,
             uuid: None,
             attachments: found,
         },
@@ -659,6 +670,7 @@ fn queued_command(entry: &Value, calls: &Calls) -> Option<Body> {
                     text: String::new(),
                     truncated: false,
                     design_notes: None,
+                    strata: None,
                     uuid: None,
                     attachments: Vec::new(),
                 },

@@ -519,7 +519,7 @@ pub(super) struct Launch {
 
 /// What goes before the snapshot appended to a resumed idea's first new
 /// prompt.
-const RESUMED: &str = "[strata] This conversation was parked and has been resumed. \
+pub(crate) const RESUMED: &str = "[strata] This conversation was parked and has been resumed. \
      strata's state for the project as it is now (the snapshot in your system prompt \
      is from the same moment):";
 
