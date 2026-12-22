@@ -323,12 +323,12 @@ impl Discord {
         Ok(())
     }
 
-    /// Posts a card. Returns the message and its attachments' ids.
+    /// Posts a card. Returns the message and its fingerprint.
     pub async fn post(
         &self,
         channel: Id<ChannelMarker>,
         card: &Card,
-    ) -> Result<(Id<MessageMarker>, Vec<u64>), String> {
+    ) -> Result<(Id<MessageMarker>, String), String> {
         let files: Vec<Attachment> = card
             .file
             .iter()
@@ -347,9 +347,13 @@ impl Discord {
             .model()
             .await
             .map_err(http_err)?;
+        // The fingerprint of the message as Discord keeps it, so a click
+        // (which carries the message as Discord sends it) compares like with
+        // like, whatever Discord normalises.
+        let attachments: Vec<u64> = message.attachments.iter().map(|a| a.id.get()).collect();
         Ok((
             message.id,
-            message.attachments.iter().map(|a| a.id.get()).collect(),
+            crate::card::fingerprint(&message.components, &attachments),
         ))
     }
 

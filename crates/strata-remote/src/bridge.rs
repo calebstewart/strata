@@ -414,8 +414,7 @@ impl Bridge {
             };
             let card = self.card_for(&r).await;
             match discord.post(channel, &card).await {
-                Ok((message, attachments)) => {
-                    let fingerprint = card::fingerprint(&card.components, &attachments);
+                Ok((message, fingerprint)) => {
                     self.cards.insert(
                         id,
                         Card {
@@ -615,10 +614,18 @@ impl Bridge {
                 let card = self.cards.remove(&id)?;
                 let line = card::settled(&card.request, &outcome, now_ms());
                 if card.had_file {
-                    // Deleted and posted again, without the file.
-                    let _ = discord
-                        .settle(card.channel, card.message, true, &line)
-                        .await;
+                    // Deleted and posted again, without the file: after the
+                    // reply, which Discord wants within 3 seconds.
+                    if let Some(discord) = self.discord.clone() {
+                        tokio::spawn(async move {
+                            if let Err(err) = discord
+                                .settle(card.channel, card.message, true, &line)
+                                .await
+                            {
+                                tracing::warn!("cannot settle request {id}'s card: {err}");
+                            }
+                        });
+                    }
                     Some(discord::deferred_update())
                 } else {
                     Some(discord::update(line))
