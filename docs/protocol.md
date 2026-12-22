@@ -123,7 +123,11 @@ No params. The scratch terminal ([usage.md](usage.md#scratch-terminal)): a termi
 
 ### `scratch.hide`
 
-No params. Hides the shown scratch terminal, if any (the shell's click outside it, and the palette opening). Returns `null`.
+No params. Hides the shown scratch terminal, if any (the shell's click outside it, and the palette, inbox, notification centre or a toast reply opening). Returns `null`.
+
+### `scratch.reveal`
+
+Params: `{"pid": int}`. Shows the scratch terminal `pid` runs in (the scratch's terminal is an ancestor within 8 generations), opening its project first, as `window.focus` on it does. Returns `{"shown": bool}`: `false`, with nothing changed, when the process is in no scratch. The inbox's "go to project" calls it with a terminal agent's pid, and an agent notification's `default` action does the same in strata-core, so jumping to an agent in a hidden scratch shows it. A notification from a process in a scratch (`notify-send` after a build) belongs to the scratch's project.
 
 ### Notifications
 

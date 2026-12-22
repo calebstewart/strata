@@ -6,12 +6,17 @@
 // part: whether one is shown and its box, in layout coordinates.
 //
 // While one is shown this transparent panel covers its screen, above the
-// windows and the status line, with the scratch's box cut out of its input
-// region: clicks on the scratch reach it, clicks anywhere else land here
-// and hide it, like a click outside the palette. It never takes the
-// keyboard, so every key still goes to the terminal. (A layer surface
-// cannot sit between one window and the windows behind it, hence a layer
-// above everything with a hole in it.)
+// windows, with the scratch's box cut out of its input region: clicks on
+// the scratch reach it, clicks anywhere else land here and hide it, like a
+// click outside the palette. It never takes the keyboard, so every key
+// still goes to the terminal. (A layer surface cannot sit between one
+// window and the windows behind it, hence a layer above them all with a
+// hole in it.)
+//
+// On the Top layer, not Overlay: the palette, the inbox, the notification
+// drawer and the toasts are Overlay surfaces and stay above it, so their
+// clicks reach them. Each of those that takes the keyboard hides the
+// scratch as it opens (`stay_focused` would hold the keyboard otherwise).
 import Quickshell
 import Quickshell.Wayland
 import QtQuick
@@ -38,7 +43,7 @@ PanelWindow {
     visible: shown && boxScreen !== null
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore
-    WlrLayershell.layer: WlrLayer.Overlay
+    WlrLayershell.layer: WlrLayer.Top
     WlrLayershell.namespace: "strata-scratch-catch"
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 

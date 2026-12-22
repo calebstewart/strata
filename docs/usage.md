@@ -161,7 +161,7 @@ While a space is shown, `Esc` closes it and returns you to where you were. Every
 - **Outside a project**, or over comms or research, the key opens one scratch shared by all of them, in `$HOME`.
 - **`Esc` goes to the terminal** (vim, fzf, a shell's vi mode), even over a space. `exit` closes it, and the next press starts a fresh one.
 - While it is up it keeps the keyboard, so moving the pointer off it changes nothing. Switching project or workspace hides it, and so does opening the palette.
-- It is the same Alacritty as your other terminals, with your config, plus the glass from `scratch.args`. It is not one of the project's terminals: it is not restored after a reboot, and `strata window list` does not show it. An agent started in it still reports as usual, and jumping to that agent shows the scratch.
+- It is the same Alacritty as your other terminals, with your config, plus the glass from `scratch.args`. It is not one of the project's terminals: it is not restored after a reboot, and `strata window list` does not show it. An agent started in it still reports as usual, and jumping to it (its notification, or the inbox) shows the scratch. Notifications from programs in it belong to its project.
 
 `strata scratch toggle` and `strata scratch hide` do the same from a script.
 

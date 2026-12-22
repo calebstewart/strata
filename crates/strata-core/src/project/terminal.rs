@@ -102,8 +102,13 @@ impl ProcFs {
     /// Whether `pid` is `ancestor` or a descendant within a few generations.
     /// A launcher (`systemd-run --scope`) may exec or fork the terminal, so
     /// the window's pid is not always the pid strata spawned.
-    pub fn descends_from(&self, mut pid: i64, ancestor: i64) -> bool {
-        for _ in 0..4 {
+    pub fn descends_from(&self, pid: i64, ancestor: i64) -> bool {
+        self.descends_within(pid, ancestor, 4)
+    }
+
+    /// The same, within `generations`.
+    pub fn descends_within(&self, mut pid: i64, ancestor: i64, generations: usize) -> bool {
+        for _ in 0..generations {
             if pid == ancestor {
                 return true;
             }

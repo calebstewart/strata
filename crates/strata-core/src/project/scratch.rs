@@ -35,6 +35,10 @@ pub const SCRATCH_WORKSPACE: &str = "special:strata-scratch";
 /// The title a scratch maps with, before its project's workspace.
 pub const TITLE_PREFIX: &str = "strata-scratch:";
 
+/// How far up from a process `scratch.reveal` looks for a scratch's
+/// terminal.
+const REVEAL_GENERATIONS: usize = 8;
+
 /// A scratch started and not yet mapped, so a second toggle meanwhile does
 /// not start another.
 pub(super) struct ScratchLaunch {
@@ -220,6 +224,40 @@ impl ProjectService {
         Ok(())
     }
 
+    /// `scratch.reveal`: shows the scratch terminal `pid` runs in (an
+    /// agent's process, when the user jumps to it), opening its project.
+    /// Returns false when `pid` is in no scratch.
+    pub async fn reveal_scratch(&self, pid: i64) -> Result<bool, RpcError> {
+        let scratches: Vec<(String, i64)> = {
+            let mut inner = self.inner.lock().await;
+            self.refresh(&mut inner).await?;
+            inner
+                .windows
+                .iter()
+                .filter(|(_, c)| is_scratch(&self.config, c) && c.pid > 1)
+                .map(|(a, c)| (a.clone(), c.pid))
+                .collect()
+        };
+        // An agent is the terminal's grandchild or further down (terminal,
+        // shell, maybe a wrapper or two): /proc reads, off the executor.
+        let proc = self.proc.clone();
+        let found = tokio::task::spawn_blocking(move || {
+            scratches
+                .into_iter()
+                .find(|(_, terminal)| proc.descends_within(pid, *terminal, REVEAL_GENERATIONS))
+                .map(|(address, _)| address)
+        })
+        .await
+        .map_err(|e| RpcError::internal(format!("cannot read processes: {e}")))?;
+        match found {
+            Some(address) => {
+                self.focus_scratch(&address).await?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
     /// The project of the scratch that is shown, if one is: `Some(None)` for
     /// the shared one.
     fn shown_scratch(&self, inner: &Inner, projects: &[ProjectRow]) -> Option<Option<i64>> {
@@ -324,9 +362,17 @@ impl ProjectService {
             Some(special) => special,
             None => inner.active_workspace.clone(),
         };
+        // A project's scratch belongs on its project's workspace: one that
+        // mapped after the user switched away (a slow launcher) is hidden,
+        // not left in front of another project.
+        let config = &self.config;
         Ok(shown
             .into_iter()
-            .filter(|(_, c)| c.workspace.key() != front)
+            .filter(|(_, c)| {
+                let ws = c.workspace.key();
+                let key = scratch_key(config, c).unwrap_or("");
+                ws != front || (!key.is_empty() && ws != key)
+            })
             .map(|(address, _)| Dispatch::MoveWindowSilent {
                 address: address.clone(),
                 workspace: SCRATCH_WORKSPACE.to_owned(),

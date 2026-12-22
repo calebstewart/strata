@@ -416,7 +416,12 @@ impl ProjectService {
         }
         inner.windows = windows;
         inner.listed = true;
-        moves.extend(self.stray_scratches(inner).await?);
+        // Logged, not returned: an error here must not stop the terminal
+        // rows below from being saved.
+        match self.stray_scratches(inner).await {
+            Ok(dispatches) => moves.extend(dispatches),
+            Err(err) => tracing::debug!("cannot check the scratch terminal: {}", err.message),
+        }
 
         // New terminals, then the live state of every live terminal.
         {
@@ -978,7 +983,15 @@ impl ProjectService {
     pub async fn windows(&self) -> Result<Vec<WindowInfo>, RpcError> {
         let projects = store::list(&self.store.conn()).map_err(db_err)?;
         let inner = self.inner.lock().await;
-        Ok(window_infos(&self.config, &inner, &projects))
+        Ok(window_infos(&self.config, &inner, &projects, false))
+    }
+
+    /// Every window, scratch terminals included (each with its own
+    /// project): for matching a process to its project.
+    pub async fn all_windows(&self) -> Result<Vec<WindowInfo>, RpcError> {
+        let projects = store::list(&self.store.conn()).map_err(db_err)?;
+        let inner = self.inner.lock().await;
+        Ok(window_infos(&self.config, &inner, &projects, true))
     }
 
     /// Focuses a window, first opening its project if it is parked.
@@ -1110,20 +1123,34 @@ fn project_infos(
         .collect()
 }
 
-/// Every window but the scratch terminals, which are reached by their key
-/// (and by `window.focus`), not listed with the windows.
-fn window_infos(config: &Config, inner: &Inner, projects: &[ProjectRow]) -> Vec<WindowInfo> {
+/// The windows; the scratch terminals only with `scratch` (the public list
+/// leaves them out: they are reached by their key). A scratch's project is
+/// the one it belongs to, wherever it is shown or hidden.
+fn window_infos(
+    config: &Config,
+    inner: &Inner,
+    projects: &[ProjectRow],
+    scratch: bool,
+) -> Vec<WindowInfo> {
     inner
         .windows
         .iter()
-        .filter(|(_, c)| !scratch::is_scratch(config, c))
-        .map(|(address, c)| WindowInfo {
-            address: address.clone(),
-            class: c.class.clone(),
-            title: c.title.clone(),
-            workspace: c.workspace.key().to_owned(),
-            pid: c.pid,
-            project: project_for_workspace(projects, c.workspace.key()).map(|p| p.id),
+        .filter_map(|(address, c)| {
+            let project = match scratch::scratch_key(config, c) {
+                Some(_) if !scratch => return None,
+                Some(key) => projects
+                    .iter()
+                    .find(|p| !key.is_empty() && p.workspace == key),
+                None => project_for_workspace(projects, c.workspace.key()),
+            };
+            Some(WindowInfo {
+                address: address.clone(),
+                class: c.class.clone(),
+                title: c.title.clone(),
+                workspace: c.workspace.key().to_owned(),
+                pid: c.pid,
+                project: project.map(|p| p.id),
+            })
         })
         .collect()
 }

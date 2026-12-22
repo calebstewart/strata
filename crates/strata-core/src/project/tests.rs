@@ -1081,3 +1081,73 @@ async fn closing_a_project_hides_its_scratch_and_focusing_one_shows_it() {
         Some("0x5c")
     );
 }
+
+#[tokio::test]
+async fn a_scratch_that_maps_after_a_switch_does_not_stay_on_another_project() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let project = service.open_path(&f.repo_path()).await.unwrap().project;
+    service.toggle_scratch().await.unwrap();
+
+    // The user switched away before it mapped: it maps on workspace 1,
+    // which is in front, but it is the project's, so it hides.
+    f.hypr.state.lock().unwrap().active_workspace = "1".into();
+    add_scratch(&f, "0x5c", &project.workspace, "1");
+    service.refresh_logged().await;
+    assert_eq!(
+        f.hypr.workspace_of("0x5c").as_deref(),
+        Some(scratch::SCRATCH_WORKSPACE)
+    );
+
+    // The shared one may be in front anywhere.
+    add_scratch(&f, "0x5d", "", "1");
+    service.refresh_logged().await;
+    assert_eq!(f.hypr.workspace_of("0x5d").as_deref(), Some("1"));
+}
+
+#[tokio::test]
+async fn an_agent_in_a_hidden_scratch_is_revealed_and_notifies_as_its_project() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let project = service.open_path(&f.repo_path()).await.unwrap().project;
+    let ws = project.workspace.clone();
+    // The scratch's Alacritty (4242), its shell (4243) and an agent in it.
+    fake_terminal_proc(
+        f.proc_root.path(),
+        4242,
+        4243,
+        &f.repo_path(),
+        Some((4300, &["claude"])),
+    );
+    add_scratch(&f, "0x5c", &ws, scratch::SCRATCH_WORKSPACE);
+    f.hypr.state.lock().unwrap().active_workspace = "1".into();
+    service.refresh_logged().await;
+
+    // The public list leaves it out; the full one has it, as its project's,
+    // although it is hidden.
+    assert!(service
+        .windows()
+        .await
+        .unwrap()
+        .iter()
+        .all(|w| w.address != "0x5c"));
+    let all = service.all_windows().await.unwrap();
+    let scratch = all.iter().find(|w| w.address == "0x5c").unwrap();
+    assert_eq!(scratch.project, Some(project.id));
+
+    // A process in no scratch reveals nothing.
+    assert!(!service.reveal_scratch(9999).await.unwrap());
+    assert_eq!(
+        f.hypr.workspace_of("0x5c").as_deref(),
+        Some(scratch::SCRATCH_WORKSPACE)
+    );
+
+    // The agent's pid brings its project to front and the scratch over it.
+    assert!(service.reveal_scratch(4300).await.unwrap());
+    assert_eq!(f.hypr.active_workspace(), ws);
+    assert_eq!(f.hypr.workspace_of("0x5c").as_deref(), Some(ws.as_str()));
+    assert_eq!(
+        f.hypr.state.lock().unwrap().active_window.as_deref(),
+        Some("0x5c")
+    );
+}
