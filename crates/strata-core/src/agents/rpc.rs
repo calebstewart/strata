@@ -108,6 +108,10 @@ struct RemoteStatusParams {
     link: Option<String>,
 }
 
+/// A connection that reported the bridge's status, and its token
+/// (`AgentService::remote_reporter`).
+type Reporter = (std::sync::Weak<crate::rpc::peer::Peer>, u64);
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RemoteConfigureParams {
@@ -335,13 +339,39 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
         async move { s.set_remote(&p.id, p.on) }
     });
     let s = service.clone();
-    registry.register("agent.remote.status", move |p: RemoteStatusParams| {
-        let s = s.clone();
-        async move {
-            s.remote_status(p.status, p.detail.as_deref(), p.link.as_deref())
-                .map(|()| serde_json::json!({}))
-        }
-    });
+    // The connection that reports is the bridge's: when it closes, the
+    // bridge is gone and the status turns off.
+    let reporters: Arc<std::sync::Mutex<Vec<Reporter>>> = Arc::default();
+    registry.register_peer(
+        "agent.remote.status",
+        move |p: RemoteStatusParams, peer: Arc<crate::rpc::peer::Peer>| {
+            let s = s.clone();
+            let reporters = reporters.clone();
+            async move {
+                let known = {
+                    let mut list = reporters.lock().unwrap();
+                    list.retain(|(w, _)| w.strong_count() > 0);
+                    list.iter()
+                        .find(|(w, _)| w.upgrade().is_some_and(|p| Arc::ptr_eq(&p, &peer)))
+                        .map(|(_, token)| *token)
+                };
+                s.remote_status(p.status, p.detail.as_deref(), p.link.as_deref())?;
+                if known.is_none() {
+                    let token = s.remote_reporter();
+                    reporters
+                        .lock()
+                        .unwrap()
+                        .push((Arc::downgrade(&peer), token));
+                    let watch = s.clone();
+                    tokio::spawn(async move {
+                        peer.closed().await;
+                        watch.remote_bridge_gone(token);
+                    });
+                }
+                Ok::<_, RpcError>(serde_json::json!({}))
+            }
+        },
+    );
     let s = service.clone();
     registry.register("agent.remote.configure", move |p: RemoteConfigureParams| {
         let s = s.clone();

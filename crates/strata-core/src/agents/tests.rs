@@ -1680,6 +1680,30 @@ async fn remote_control_is_per_hosted_agent_and_off_until_set_up() {
 }
 
 #[tokio::test]
+async fn the_status_turns_off_when_the_bridge_that_reported_goes() {
+    let f = Fixture::new();
+    let service = f.service();
+    service.use_remote(Arc::new(FakeTokens::default()));
+    let part = || f.hub.snapshot().parts["agentRemote"].clone();
+    service
+        .remote_status(remote::Status::Connected, Some("bot in server"), None)
+        .unwrap();
+    let old = service.remote_reporter();
+    // A bridge restarted: the new connection reports, then the old one
+    // closes. That changes nothing.
+    let new = service.remote_reporter();
+    service.remote_bridge_gone(old);
+    assert_eq!(part()["status"], "connected");
+    // The one that reported last closes: the bridge is gone.
+    service.remote_bridge_gone(new);
+    assert_eq!(part()["status"], "off");
+    assert_eq!(
+        part()["detail"],
+        "The bridge stopped (strata-remote.service)."
+    );
+}
+
+#[tokio::test]
 async fn remote_settings_survive_a_restart() {
     let f = Fixture::new();
     let service = f.service();

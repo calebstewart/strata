@@ -67,6 +67,11 @@ pub struct RemoteSlot {
     /// How the last requests ended, newest last: the phone bridge says so on
     /// a card whose request is gone.
     pub closed: std::collections::VecDeque<Closed>,
+    /// Which bridge connection reported last, bumped for each new one: a
+    /// connection that closes turns the status off only if it is still
+    /// the one that reported.
+    #[serde(skip)]
+    pub reporter: u64,
 }
 
 /// How a request ended, as its conversation's `requestClosed` says.
@@ -390,6 +395,29 @@ impl AgentService {
             self.publish(&mut inner);
         }
         Ok(RemoteSet { remote: on })
+    }
+
+    /// A new connection reports the bridge's status: its token, for
+    /// [`AgentService::remote_bridge_gone`] when it closes.
+    pub fn remote_reporter(&self) -> u64 {
+        let mut inner = self.lock();
+        inner.remote.reporter += 1;
+        inner.remote.reporter
+    }
+
+    /// The connection `reporter` closed: unless another has reported since,
+    /// the bridge is gone, and the status says so.
+    pub fn remote_bridge_gone(&self, reporter: u64) {
+        let mut inner = self.lock();
+        if inner.remote.reporter != reporter || inner.remote.status == Status::Off {
+            return;
+        }
+        let slot = &mut inner.remote;
+        slot.status = Status::Off;
+        slot.detail = Some("The bridge stopped (strata-remote.service).".into());
+        slot.link = None;
+        slot.since = now_ms();
+        self.publish(&mut inner);
     }
 
     /// `agent.remote.status`: the bridge says how it is doing.
