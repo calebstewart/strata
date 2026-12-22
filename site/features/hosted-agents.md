@@ -31,6 +31,8 @@ You can also answer a request on its [toast](notifications.md), in the agent win
 
 **Changes**, beside **Conversation** in the agent window, shows the agent's commits, uncommitted changes and new files. Merge brings the branch into your checkout's branch, and rebase moves it onto that branch. Neither ever forces: if a checkout is dirty, the agent is busy or the result would conflict, they refuse and change nothing.
 
+To ask for changes first, pin a note to a line or a range of lines in Changes. Notes wait above the reply box and go with your next prompt, naming the file, the lines and their text.
+
 Agents you run with `claude` in a terminal show up in the status line and overlay too, through Claude Code's hooks. strata never answers their prompts for them.
 
 ## In the documentation
@@ -39,5 +41,5 @@ Agents you run with `claude` in a terminal show up in the status line and overla
 - [Project intake](../../docs/agents.md#project-intake): the orchestrator, proposals, parking and search.
 - [Agent window](../../docs/agents.md#agent-window) and [Inbox](../../docs/agents.md#inbox): every key.
 - [Permission requests](../../docs/agents.md#permission-requests): Always allow, and where you can answer.
-- [Diff review](../../docs/agents.md#diff-review): merge, rebase, dismiss and discard.
+- [Diff review](../../docs/agents.md#diff-review): notes on lines, merge, rebase, dismiss and discard.
 - [Design: Hosted agents](../../docs/design.md#hosted-agents): why it works this way.

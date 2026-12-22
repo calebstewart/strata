@@ -131,8 +131,16 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
-          # The design notes a sent prompt carried, as cards, offscreen.
+          # The design and review notes a sent prompt carried, as cards,
+          # offscreen.
           prompt-notes = import ./nix/tests/prompt-notes.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
+          # Review notes on diff lines in Changes: placing, the line
+          # cursor, the editor and its calls, offscreen.
+          review-notes = import ./nix/tests/review-notes.nix {
             inherit pkgs;
             shell = (mkPackages pkgs).strata-shell;
           };

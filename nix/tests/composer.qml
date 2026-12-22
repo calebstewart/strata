@@ -32,6 +32,8 @@ Rectangle {
     SignalSpy { id: cycles; target: c; signalName: "cycle" }
     SignalSpy { id: removes; target: c; signalName: "removeNote" }
     SignalSpy { id: clears; target: c; signalName: "clearNotes" }
+    SignalSpy { id: reviewRemoves; target: c; signalName: "removeReviewNote" }
+    SignalSpy { id: reviewClears; target: c; signalName: "clearReviewNotes" }
     SignalSpy { id: unattaches; target: c; signalName: "removeAttachment" }
     SignalSpy { id: pastes; target: c; signalName: "pasteWanted" }
     SignalSpy { id: fits; target: c; signalName: "fitAttachment" }
@@ -275,6 +277,60 @@ Rectangle {
             c.notes = [];
             tryVerify(() => !bar.visible);
             compare(c.implicitHeight, plain);
+        }
+
+        function test_review_notes_show_in_their_own_group() {
+            c.text = "";
+            const bar = find(c, x => x instanceof NotesBar);
+            c.notes = [
+                {id: 12, kind: "text", note: "Too wordy.", quote: "how we reach you", prefix: "", suffix: "", start: ["p", 0], end: ["p", 3], createdAt: 1, sentAt: null}
+            ];
+            c.notesPath = ".strata/design/settings.html";
+            c.reviewNotes = [
+                {id: 31, path: "shell/lock/Fade.qml", lines: [{kind: "added", new: 19, text: "    duration: <b>450</b>"}], more: 0, new: [19, 20], removed: null, note: "Use the theme", location: "lines 19–20", createdAt: 2},
+                {id: 32, path: "src/x.rs", lines: [{kind: "removed", old: 7, text: "gone"}], more: 0, new: null, removed: [7, 7], note: "Why?", location: "old line 7, removed", createdAt: 3}
+            ];
+            c.reviewBranch = "strata/fix";
+            const review = find(bar, x => x.objectName === "reviewNotes");
+            const list = find(review, x => x instanceof ListView);
+            tryVerify(() => bar.visible && list.count === 2 && list.itemAtIndex(1));
+            compare(texts(review, []), [
+                "◧ 2 review notes on strata/fix", "clear",
+                "1", "Fade.qml:19–20", "“duration: <b>450</b>”", "Use the theme", "×",
+                "2", "x.rs:−7", "“gone”", "Why?", "×"
+            ]);
+            // The first group's clear names the key, for both.
+            compare(texts(find(bar, x => x.objectName === "designNotes"), [])[1], "clear · Ctrl+Backspace both");
+            const xs = [];
+            (function collect(item) {
+                for (const child of item.children) {
+                    if (child instanceof Text && child.visible && child.text === "×")
+                        xs.push(child);
+                    collect(child);
+                }
+            })(review);
+            mouseClick(xs[0]);
+            compare(reviewRemoves.signalArguments[0][0], 31);
+            const clear = (function first(item) {
+                for (const child of item.children) {
+                    if (child instanceof Text && child.visible && child.text === "clear")
+                        return child;
+                    const found = first(child);
+                    if (found)
+                        return found;
+                }
+                return null;
+            })(review);
+            mouseClick(clear);
+            compare(reviewClears.count, 1);
+            // Review notes alone: the bar shows, Ctrl+Backspace clears.
+            c.notes = [];
+            clears.clear();
+            c.forceActiveFocus();
+            keyClick(Qt.Key_Backspace, Qt.ControlModifier);
+            compare(clears.count, 1);
+            c.reviewNotes = [];
+            tryVerify(() => !bar.visible);
         }
 
         function test_attachments_show_as_chips_above_the_box() {

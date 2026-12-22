@@ -394,6 +394,37 @@ fn design_notes_show_apart_from_the_prompt() {
 }
 
 #[test]
+fn review_notes_show_apart_from_the_prompt() {
+    let review = "<review-notes branch=\"strata/fix\" base=\"a1b2c3d\">\n1. \"src/lib.rs\"  line 19 (old 19)\n   - \"let d = 200;\"\n   + \"let d = 450;\"\n   note: Use the theme\n</review-notes>";
+    let design = "<design-notes file=\"a.html\" rev=\"1\">\n1. element  button  \"#b\"\n   text: \"Save\"   box: 1,2 3×4 (page px)\n   note: Smaller\n</design-notes>";
+    let text = format!("Two things\n\n{design}\n\n{review}");
+    let items =
+        item(json!({"type": "user", "uuid": "r1", "message": {"role": "user", "content": text}}));
+    assert_eq!(items[0]["kind"], "prompt");
+    assert_eq!(items[0]["text"], "Two things");
+    assert_eq!(items[0]["designNotes"]["notes"][0]["note"], "Smaller");
+    assert_eq!(
+        items[0]["reviewNotes"],
+        json!({"branch": "strata/fix", "base": "a1b2c3d", "notes": [{
+            "path": "src/lib.rs", "location": "line 19 (old 19)",
+            "lines": [{"kind": "removed", "text": "let d = 200;"}, {"kind": "added", "text": "let d = 450;"}],
+            "more": 0, "note": "Use the theme"
+        }]})
+    );
+    // Notes alone: the text is empty.
+    let alone =
+        item(json!({"type": "user", "uuid": "r2", "message": {"role": "user", "content": review}}));
+    assert_eq!(alone[0]["text"], "");
+    assert_eq!(alone[0]["reviewNotes"]["notes"][0]["note"], "Use the theme");
+    // A block that does not read back is shown as it is.
+    let broken = review.replace("   note: ", "   remark: ");
+    let raw =
+        item(json!({"type": "user", "uuid": "r3", "message": {"role": "user", "content": broken}}));
+    assert_eq!(raw[0]["text"], broken);
+    assert!(raw[0].get("reviewNotes").is_none());
+}
+
+#[test]
 fn what_strata_added_shows_apart_from_the_prompt() {
     use crate::agents::idea::{IDLE_PARK_PROMPT, PARK_PROMPT};
     let prompt = |uuid: &str, text: &str| {

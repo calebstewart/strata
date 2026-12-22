@@ -73,6 +73,7 @@ pub mod model;
 pub mod reopen;
 pub mod requests;
 pub mod review;
+pub mod review_notes;
 pub mod rpc;
 pub mod sdk;
 pub mod spend;
@@ -277,6 +278,9 @@ struct Inner {
     upgrade: upgrade::Upgrade,
     /// Hosted agents' open designs, by agent ([`design`]).
     designs: BTreeMap<String, design::Design>,
+    /// Hosted agents' unsent review notes, by agent, oldest first
+    /// ([`review_notes`]); an agent without any has no entry.
+    review_notes: BTreeMap<String, Vec<review_notes::ReviewNote>>,
     /// The session the user has in focus, as the shell last said
     /// (`agent.window.focus`): an agent window is the active window and
     /// shows it. Not stored.
@@ -453,6 +457,17 @@ impl AgentService {
             }
             keep
         });
+        let mut review_notes = review_notes::load(&store.conn()).unwrap_or_else(|err| {
+            tracing::warn!("cannot load review notes: {err}");
+            BTreeMap::new()
+        });
+        review_notes.retain(|id, _| {
+            let keep = agents.get(id).is_some_and(|a| a.hosted);
+            if !keep {
+                let _ = review_notes::delete_agent(&store.conn(), id);
+            }
+            keep
+        });
         // A viewer from before a restart may still be running: it is given
         // time to attach again before another is started.
         let waiting_since = (!designs.is_empty()).then(now_ms);
@@ -469,6 +484,7 @@ impl AgentService {
                 worktrees,
                 requests,
                 designs,
+                review_notes,
                 intakes,
                 ideas,
                 ..Inner::default()
@@ -956,6 +972,7 @@ impl AgentService {
         }
         self.drop_requests_locked(inner, id);
         self.close_design_locked(inner, id);
+        self.drop_review_notes_locked(inner, id);
         let info = self.info(inner, &agent);
         let _ = self.transitions.send(Transition {
             agent: info,
@@ -1150,6 +1167,7 @@ impl AgentService {
             serde_json::to_value(requests).unwrap_or_default(),
         );
         self.publish_designs(inner);
+        self.publish_review_notes(inner);
         self.publish_intakes(inner);
         let host = self.host_info(inner);
         self.hub
