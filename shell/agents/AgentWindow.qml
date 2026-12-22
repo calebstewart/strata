@@ -252,6 +252,30 @@ FloatingWindow {
     // The session's open design (the `designs` part), and its unsent notes.
     readonly property var design: agent && agent.hosted ? (StrataState.parts.designs ?? {})[agent.id] ?? null : null
     readonly property var notes: design ? design.notes ?? [] : []
+    // The session the user has in focus: this window is Hyprland's active
+    // one and shows it. strata-core is told (agent.window.focus), since an
+    // agent shows a design without asking only while the user is with it
+    // (docs/agents.md, "Design mode").
+    readonly property string focusedAgent: AgentWindows.isFocused(projectId) && agent && agent.hosted ? agent.id : ""
+    // What strata-core was last told this window has in focus, or "".
+    property string reportedFocus: ""
+    onFocusedAgentChanged: reportFocus(false)
+
+    // Tells strata-core about a change of focus; `again` repeats it (it
+    // restarted, and lost it).
+    function reportFocus(again) {
+        const was = reportedFocus;
+        const now = focusedAgent;
+        if (was === now && !again)
+            return;
+        // An unfocus clears only the agent it names, so the order of two
+        // windows' reports does not matter.
+        if (was !== "" && was !== now)
+            StrataState.call("agent.window.focus", { agent: was, focused: false });
+        if (now !== "")
+            StrataState.call("agent.window.focus", { agent: now, focused: true });
+        reportedFocus = now;
+    }
     // Enter sends the notes from an empty box: a prompt, not an answer.
     readonly property bool notesAlone: notes.length > 0 && !question && selectedId !== "new"
     // Attachments go without text (not with an answer, which is text).
@@ -366,6 +390,11 @@ FloatingWindow {
         takeSent();
         if (reviewing)
             review.forceActiveFocus();
+        reportFocus(false);
+    }
+    Component.onDestruction: {
+        if (reportedFocus !== "")
+            StrataState.call("agent.window.focus", { agent: reportedFocus, focused: false });
     }
 
     // Attachments sent to this window from outside (a screenshot's Send to
@@ -410,6 +439,7 @@ FloatingWindow {
         function onResynced() {
             if (!win.intakePart || !win.intakePart.snapshot)
                 win.openIntake();
+            win.reportFocus(true);
         }
     }
 

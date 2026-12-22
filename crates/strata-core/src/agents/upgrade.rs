@@ -266,7 +266,8 @@ impl AgentService {
         {
             return Some(format!("{} is {}", a.id, a.state.as_str()));
         }
-        if let Some(r) = inner.requests.values().next() {
+        // A design request waits on the user, not the host.
+        if let Some(r) = inner.requests.values().find(|r| !r.is_design()) {
             return Some(format!("{} has a request open", r.agent));
         }
         for (id, live) in &inner.live {

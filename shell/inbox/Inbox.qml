@@ -18,6 +18,7 @@
 //
 //   ↑ ↓ (j k)   move
 //   y a n       allow, always allow, deny the selected permission request
+//   y n         open, dismiss the design the selected agent wants to show
 //   1-9         pick an option of the selected question (one question,
 //               one choice); n dismisses it
 //   Enter       open its session in its project's agent window
@@ -318,6 +319,8 @@ PanelWindow {
     function requestText(r) {
         if (r.kind === "question")
             return "Question: " + (r.summary ?? "");
+        if (r.kind === "design")
+            return "Design: " + (r.target ?? "");
         return (r.tool ?? "") + ": " + (r.target ?? pretty(r.input));
     }
 
@@ -551,6 +554,9 @@ PanelWindow {
             goToProject(row);
         } else if (key === Qt.Key_Y && heldOf(row)) {
             deliver(row);
+        } else if (key === Qt.Key_Y && row.kind === "request" && row.request.kind === "design") {
+            // Shows a file in the agent's worktree: nothing to read first.
+            answer(row, { decision: "allow" });
         } else if (key === Qt.Key_Y && canAllow(row)) {
             answer(row, { decision: "allow" });
         } else if (key === Qt.Key_A && canAllow(row) && row.request.canAlwaysAllow === true) {

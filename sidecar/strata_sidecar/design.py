@@ -10,7 +10,11 @@ comes back to the agent as a tool error it can fix (a path outside the
 worktree, not `.html`, missing).
 
 Both tools are allowed outright (`TOOLS` in `allowed_tools`): they only
-show the user a file in the agent's own worktree, so they never ask.
+show the user a file in the agent's own worktree, so they never ask a
+permission. strata-core may still hold a design back: unless the user has
+this session in focus and no other design is open (or it is a revision of
+this session's open design), it asks the user to open it and answers at once
+with `{"pending": true, ...}`. The tool says so, and does not wait.
 """
 
 from __future__ import annotations
@@ -112,6 +116,10 @@ URLs or inline SVG.
 - Open it with the `{OPEN}` tool (`path` relative to the working \
 directory). Close it with `{CLOSE}` when it is no longer needed. Use these \
 tools, not lavish-axi or a browser, to show designs.
+- If the user is busy elsewhere, strata asks them before showing the \
+design, and `{OPEN}` says so instead of opening it. Carry on meanwhile; \
+do not call it again to hurry them. Once they open it, their notes come \
+as usual.
 - To revise, edit the same file and call `{OPEN}` with it again: that makes \
 a new revision, the user's view reloads, and their unsent notes stay. Do not \
 write a new file each round; opening another file replaces the design and \
@@ -148,9 +156,20 @@ def _text(text: str, error: bool = False) -> dict[str, Any]:
 def opened(design: Any) -> str:
     """What `design_open` tells the agent: the design as strata-core
     answered it, without its notes. Those carry text from the page and
-    reach the agent only in a prompt's `<design-notes>` block, escaped."""
+    reach the agent only in a prompt's `<design-notes>` block, escaped.
+    A design strata-core held back to ask the user first is not open yet."""
     if not isinstance(design, dict):
         return "The design is open."
+    if design.get("pending") is True:
+        path = design.get("path")
+        return (
+            "The user is busy elsewhere, so strata asked them to open the design "
+            "rather than showing it now. It opens when they accept; their notes "
+            "on it come with a later prompt. Carry on meanwhile, and do not open "
+            "it again to hurry them (editing the file and opening it again is "
+            "fine: they will see the latest)."
+            + (f"\n{json.dumps({'path': path, 'pending': True})}" if isinstance(path, str) else "")
+        )
     shown = {k: design[k] for k in ("path", "file", "rev", "remote") if k in design}
     notes = design.get("notes")
     if isinstance(notes, list):
@@ -179,7 +198,8 @@ def server(design: Design) -> McpSdkServerConfig:
         "Show the user an HTML design beside this session, or reload it after "
         "an edit. The file must be a .html file inside the working directory, "
         "by convention .strata/design/<name>.html. The user's notes on it come "
-        "with their next prompt, in a <design-notes> block.",
+        "with their next prompt, in a <design-notes> block. If the user is busy "
+        "elsewhere, strata asks them to open it instead, and this returns at once.",
         {
             "type": "object",
             "properties": {
