@@ -99,6 +99,16 @@ struct RemoteStatusParams {
     status: super::remote::Status,
     #[serde(default)]
     detail: Option<String>,
+    #[serde(default)]
+    link: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoteConfigureParams {
+    #[serde(default)]
+    token: Option<String>,
+    settings: super::remote::Settings,
 }
 
 #[derive(Deserialize)]
@@ -286,9 +296,23 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     registry.register("agent.remote.status", move |p: RemoteStatusParams| {
         let s = s.clone();
         async move {
-            s.remote_status(p.status, p.detail.as_deref())
+            s.remote_status(p.status, p.detail.as_deref(), p.link.as_deref())
                 .map(|()| serde_json::json!({}))
         }
+    });
+    let s = service.clone();
+    registry.register("agent.remote.configure", move |p: RemoteConfigureParams| {
+        let s = s.clone();
+        async move {
+            s.configure_remote(p.token.as_deref(), p.settings)
+                .await
+                .map(|()| serde_json::json!({}))
+        }
+    });
+    let s = service.clone();
+    registry.register("agent.remote.forget", move |_: NoParams| {
+        let s = s.clone();
+        async move { s.forget_remote().await.map(|()| serde_json::json!({})) }
     });
     let s = service.clone();
     registry.register("agent.mode", move |p: ModeParams| {

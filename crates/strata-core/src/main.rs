@@ -150,7 +150,7 @@ async fn run(config: Config) -> Result<(), String> {
     agents.use_git(config.git.clone());
     agents.use_claude(config.claude.clone());
     if config.remote.enable {
-        agents.use_remote();
+        agents.use_remote(Arc::new(agents::remote::Keyring));
     }
     if let Some(build) = &config.agent_host.build {
         agents.use_host_build(

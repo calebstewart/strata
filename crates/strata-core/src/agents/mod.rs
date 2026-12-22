@@ -326,6 +326,9 @@ pub struct AgentService {
     viewer: Mutex<design::ViewerSlot>,
     /// How the design viewer is started; unset, it never is.
     viewer_launcher: OnceLock<design::ViewerLauncher>,
+    /// Where remote access keeps the bot's token; unset until the bridge
+    /// is installed ([`remote`]).
+    remote_tokens: OnceLock<Arc<dyn remote::TokenStore>>,
 }
 
 pub fn now_ms() -> i64 {
@@ -464,6 +467,7 @@ impl AgentService {
             upgrade_pending: std::sync::atomic::AtomicBool::new(false),
             viewer: Mutex::new(design::ViewerSlot::new(waiting_since)),
             viewer_launcher: OnceLock::new(),
+            remote_tokens: OnceLock::new(),
         });
         // The part exists from the start, so the shell can tell "no agents"
         // from "agents feature not running".
