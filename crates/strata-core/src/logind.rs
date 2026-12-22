@@ -22,6 +22,10 @@ trait Manager {
     fn get_session(&self, session_id: &str) -> zbus::Result<OwnedObjectPath>;
 
     fn inhibit(&self, what: &str, who: &str, why: &str, mode: &str) -> zbus::Result<OwnedFd>;
+
+    fn suspend(&self, interactive: bool) -> zbus::Result<()>;
+
+    fn hibernate(&self, interactive: bool) -> zbus::Result<()>;
 }
 
 #[zbus::proxy(
@@ -109,4 +113,23 @@ impl crate::awake::Inhibitor for IdleInhibitor {
 /// The notification router as a lock sink.
 pub fn notifications(router: Arc<crate::notifications::Notifications>) -> LockSink {
     Box::new(move |locked| router.set_locked(locked))
+}
+
+/// Suspends or hibernates the machine (the battery's critical action).
+/// Failures are logged: there is no one to tell.
+pub async fn sleep(action: crate::config::CriticalAction) {
+    use crate::config::CriticalAction;
+    let result = async {
+        let connection = zbus::Connection::system().await?;
+        let manager = ManagerProxy::new(&connection).await?;
+        match action {
+            CriticalAction::None => Ok(()),
+            CriticalAction::Suspend => manager.suspend(false).await,
+            CriticalAction::Hibernate => manager.hibernate(false).await,
+        }
+    }
+    .await;
+    if let Err(err) = result {
+        tracing::warn!("cannot {action:?} on a critical battery: {err}");
+    }
 }

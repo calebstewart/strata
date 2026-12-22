@@ -122,6 +122,8 @@ While the drawer is open, new notifications appear in it instead of as toasts. W
 
 **While you share your screen** (any screencast, a whole monitor or one window), no toast appears, not even a critical or agent one, and a toast already up goes away. Notifications still reach the centre unread and light the status line as usual. Toasts come back when the last share stops.
 
+**Battery warnings** come from strata itself, on battery only: one notification at 20% and a critical one at 10%, which stays until you dismiss it or plug in. Each warns at most once per discharge. strata can also suspend or hibernate a minute after the critical warning if you are still on battery (off by default). The thresholds and the action are [options](configuration.md#lock-and-idle).
+
 ```sh
 strata notifications list [--limit 20]
 strata notifications clear [--app <name>]
