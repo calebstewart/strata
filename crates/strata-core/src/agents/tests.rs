@@ -4767,6 +4767,11 @@ async fn the_agent_opens_and_closes_its_design_through_the_host() {
     rpc::register(&mut registry, service.clone());
     attach(&service, vec![]);
     let (id, session, _, _dir) = agent_with_design(&f, &service).await;
+    // The user has the session in focus: it opens without asking.
+    registry
+        .call("agent.window.focus", json!({"agent": id, "focused": true}))
+        .await
+        .unwrap();
 
     let reply = registry
         .call(
@@ -4860,6 +4865,143 @@ async fn the_agent_opens_and_closes_its_design_through_the_host() {
         .await
         .unwrap_err();
     assert_eq!(err.code, codes::INVALID_PARAMS);
+}
+
+fn design_answer(id: &Value, decision: &str) -> requests::AnswerParams {
+    serde_json::from_value(json!({"id": id, "decision": decision})).unwrap()
+}
+
+#[tokio::test]
+async fn the_agent_asks_to_open_a_design_unless_the_user_is_with_it() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (_, generation, _) = attach(&service, vec![]);
+    let (id, session, tree, _a) = agent_with_design(&f, &service).await;
+    std::fs::write(tree.join(".strata/design/other.html"), "<p>2</p>").unwrap();
+    let open = |path: &'static str| {
+        let service = service.clone();
+        let session = session.clone();
+        async move {
+            service
+                .host_design(&session, "open", Some(path))
+                .await
+                .unwrap()
+        }
+    };
+
+    // Not in focus, nothing open: the user is asked, and the agent is not
+    // kept waiting or marked as needing permission.
+    let reply = open(".strata/design/settings.html").await;
+    assert_eq!(reply["pending"], true);
+    assert_eq!(reply["path"], ".strata/design/settings.html");
+    assert_eq!(designs_part(&f), json!({}));
+    let asked = requests_part(&f);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["kind"], "design");
+    assert_eq!(asked[0]["agent"], id);
+    assert_eq!(asked[0]["target"], ".strata/design/settings.html");
+    assert_eq!(asked[0]["summary"], "Open design settings.html");
+    assert_eq!(asked[0]["canAlwaysAllow"], false);
+    assert_ne!(state_of(&service, &id).0, "needs_permission");
+    // A bad path is still refused at once.
+    let err = service
+        .host_design(&session, "open", Some("../x.html"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+
+    // The same file again: the same request. Another: it takes its place.
+    let again = open(".strata/design/settings.html").await;
+    assert_eq!(again["request"], reply["request"]);
+    assert_eq!(requests_part(&f).len(), 1);
+    let other = open(".strata/design/other.html").await;
+    assert_ne!(other["request"], reply["request"]);
+    let asked = requests_part(&f);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["target"], ".strata/design/other.html");
+
+    // Neither the host attaching again nor an interrupt touches it: the
+    // host does not wait on it.
+    let running: HostedSession =
+        serde_json::from_value(json!({"session": session, "busy": false})).unwrap();
+    service.host_detach(generation, now_ms());
+    let (host, _, _) = attach(&service, vec![running]);
+    let _ = service.interrupt(&id).await;
+    assert_eq!(requests_part(&f).len(), 1);
+    assert!(host
+        .calls()
+        .iter()
+        .all(|(method, _)| method != "agent.host.answer"));
+
+    // Open: the design opens, and the request goes.
+    let answered = service
+        .answer_request(design_answer(&other["request"], "allow"))
+        .await
+        .unwrap();
+    assert!(answered.answered);
+    assert_eq!(designs_part(&f)[&id]["path"], ".strata/design/other.html");
+    assert_eq!(designs_part(&f)[&id]["rev"], 1);
+    assert!(requests_part(&f).is_empty());
+
+    // Its own design open: a revision opens without asking.
+    let revised = open(".strata/design/other.html").await;
+    assert_eq!(revised["rev"], 2);
+    assert!(requests_part(&f).is_empty());
+
+    // Another agent, in focus, while this one's design is open: asked.
+    let (other_id, other_session, _, _b) = agent_with_design(&f, &service).await;
+    service.window_focus(&other_id, true);
+    let reply = service
+        .host_design(&other_session, "open", Some(".strata/design/settings.html"))
+        .await
+        .unwrap();
+    assert_eq!(reply["pending"], true);
+    // Dismissed: it goes, and nothing opens.
+    let dismissed = service
+        .answer_request(design_answer(&reply["request"], "deny"))
+        .await
+        .unwrap();
+    assert!(dismissed.answered);
+    assert!(requests_part(&f).is_empty());
+    assert!(designs_part(&f).get(&other_id).is_none());
+    // Neither is "always allow" nor an answer with text taken.
+    let reply = service
+        .host_design(&other_session, "open", Some(".strata/design/settings.html"))
+        .await
+        .unwrap();
+    for bad in [
+        json!({"id": reply["request"], "decision": "allowAlways"}),
+        json!({"id": reply["request"], "text": "yes"}),
+    ] {
+        let p: requests::AnswerParams = serde_json::from_value(bad).unwrap();
+        assert_eq!(
+            service.answer_request(p).await.unwrap_err().code,
+            codes::INVALID_PARAMS
+        );
+    }
+    // Opened another way (the user, from the shell): the request goes.
+    service
+        .open_design(&other_id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    assert!(requests_part(&f).is_empty());
+
+    // In focus, with no design open anywhere: it opens without asking.
+    service.close_design(&id).unwrap();
+    service.close_design(&other_id).unwrap();
+    service.window_focus(&id, true);
+    // Another window losing focus does not unfocus this one.
+    service.window_focus(&other_id, false);
+    let reply = open(".strata/design/settings.html").await;
+    assert_eq!(reply["rev"], 1);
+    assert!(reply.get("pending").is_none());
+
+    // Unfocused: asked again; and a forgotten agent's request goes.
+    service.close_design(&id).unwrap();
+    service.window_focus(&id, false);
+    assert_eq!(open(".strata/design/settings.html").await["pending"], true);
+    service.forget_agent(&id).await.unwrap();
+    assert!(requests_part(&f).is_empty());
 }
 
 /// The lines of the exclude file git reads for `tree`.

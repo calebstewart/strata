@@ -40,6 +40,13 @@ use super::{now_ms, AgentService, Inner};
 
 /// The tool whose permission request is really a question for the user.
 pub const QUESTION_TOOL: &str = "AskUserQuestion";
+/// A design request's tool: the agent's `design_open`, when strata asks the
+/// user before showing the design (`design`).
+pub const DESIGN_TOOL: &str = "mcp__strata__design_open";
+/// A design request's `toolUseId`. It names no tool call (the agent is not
+/// kept waiting), and the host may not use it: an agent has one design
+/// request at most.
+pub const DESIGN_REQUEST_ID: &str = "strata-design-open";
 /// At most this many requests wait at once, and this many per agent: the
 /// host is a client of the socket like any other, and the part is
 /// republished with every change.
@@ -185,6 +192,25 @@ impl Request {
         self.tool == QUESTION_TOOL
     }
 
+    /// The agent asked to show a design. Strata made this request, not the
+    /// host: nothing waits on its answer, and none is delivered.
+    pub fn is_design(&self) -> bool {
+        self.tool == DESIGN_TOOL && self.tool_use_id == DESIGN_REQUEST_ID
+    }
+
+    /// The design file a design request is for.
+    pub fn design_path(&self) -> Option<&str> {
+        self.is_design()
+            .then(|| self.input.get("path").and_then(Value::as_str))
+            .flatten()
+    }
+
+    /// The host waits on it (a permission or a question, not yet
+    /// answered).
+    pub fn waits(&self) -> bool {
+        self.answer.is_none() && !self.is_design()
+    }
+
     pub fn key(&self) -> ToolKey {
         tool_key(&self.tool, Some(&self.input), Some(&self.tool_use_id))
     }
@@ -199,6 +225,9 @@ impl Request {
     }
 
     pub fn summary(&self) -> String {
+        if let Some(path) = self.design_path() {
+            return format!("Open design {}", file_name(path));
+        }
         if self.is_question() {
             if let Some(q) = super::claude_code::ask_user_question(&self.input) {
                 return q;
@@ -219,6 +248,9 @@ impl Request {
 
     /// What the call acts on: the command, file path, URL or search.
     fn target(&self) -> Option<String> {
+        if self.is_design() {
+            return self.design_path().map(str::to_owned);
+        }
         let field = |f: &str| self.input.get(f).and_then(Value::as_str);
         match self.tool.as_str() {
             "Bash" => field("command"),
@@ -259,7 +291,10 @@ pub struct RequestInfo {
     /// The tool call's id: `agent.messages.full` takes it, for the input
     /// in full.
     pub tool_use_id: String,
-    /// `permission` or `question`.
+    /// `permission`, `question`, or `design`: the agent asked to show a
+    /// design (its path is `target`, relative to its worktree). A design
+    /// request is answered with `allow` (open it) or `deny` (dismiss it);
+    /// the agent does not wait on it.
     pub kind: &'static str,
     pub tool: String,
     pub input: Value,
@@ -310,6 +345,11 @@ pub struct Delivery {
     answer: HostAnswer,
 }
 
+/// The last part of a path.
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 fn too_long(what: &str, value: &str, max: usize) -> Result<(), RpcError> {
     if value.len() > max {
         return Err(RpcError::invalid_params(format!(
@@ -337,6 +377,11 @@ fn check_request(r: &HostRequest) -> Result<(), RpcError> {
         return Err(RpcError::invalid_params("toolUseId is empty"));
     }
     too_long("toolUseId", &r.tool_use_id, MAX_TOOL_USE_ID_LEN)?;
+    if r.tool_use_id == DESIGN_REQUEST_ID {
+        return Err(RpcError::invalid_params(format!(
+            "toolUseId {DESIGN_REQUEST_ID} is strata's own"
+        )));
+    }
     if !r.input.is_object() {
         return Err(RpcError::invalid_params("input must be an object"));
     }
@@ -458,6 +503,7 @@ impl AgentService {
         let info = self.info(inner, &agent);
         let questions = r.questions().into_iter().cloned().collect();
         let question = r.is_question();
+        let design = r.is_design();
         Some(RequestInfo {
             id: r.id,
             agent: r.agent.clone(),
@@ -465,7 +511,13 @@ impl AgentService {
             session: r.session.clone(),
             tool_use_id: r.tool_use_id.clone(),
             truncated: r.truncated,
-            kind: if question { "question" } else { "permission" },
+            kind: if design {
+                "design"
+            } else if question {
+                "question"
+            } else {
+                "permission"
+            },
             summary: r.summary(),
             target: r.target(),
             tool: r.tool,
@@ -477,7 +529,7 @@ impl AgentService {
             questions,
             subagent: r.subagent,
             asked_at: r.asked_at,
-            can_always_allow: info.project_id.is_some() && !question,
+            can_always_allow: info.project_id.is_some() && !question && !design,
             project: info.project,
             project_id: info.project_id,
             project_name: info.project_name,
@@ -496,7 +548,7 @@ impl AgentService {
         let next = inner
             .requests
             .values()
-            .filter(|r| r.agent == agent && r.answer.is_none())
+            .filter(|r| r.agent == agent && r.waits())
             .max_by_key(|r| r.id)
             .cloned();
         match next {
@@ -706,7 +758,7 @@ impl AgentService {
         let stale: Vec<i64> = inner
             .requests
             .values()
-            .filter(|r| r.agent == agent)
+            .filter(|r| r.agent == agent && !r.is_design())
             .filter(|r| !waiting.iter().any(|w| w.tool_use_id == r.tool_use_id))
             .map(|r| r.id)
             .collect();
@@ -792,14 +844,18 @@ impl AgentService {
     /// false`.
     pub async fn answer_request(&self, p: AnswerParams) -> Result<Answered, RpcError> {
         let now = now_ms();
+        let design = self
+            .lock()
+            .requests
+            .get(&p.id)
+            .filter(|r| r.is_design())
+            .cloned();
+        if let Some(request) = design {
+            return self.answer_design_request(&request, &p).await;
+        }
         let deliveries = {
             let mut inner = self.lock();
-            let Some(request) = inner
-                .requests
-                .get(&p.id)
-                .filter(|r| r.answer.is_none())
-                .cloned()
-            else {
+            let Some(request) = inner.requests.get(&p.id).filter(|r| r.waits()).cloned() else {
                 return Ok(Answered { answered: false });
             };
             let answer = host_answer(&request, &p)?;
@@ -819,7 +875,7 @@ impl AgentService {
                 let others: Vec<Request> = inner
                     .requests
                     .values()
-                    .filter(|r| r.id != request.id && r.answer.is_none() && r.tool == request.tool)
+                    .filter(|r| r.id != request.id && r.waits() && r.tool == request.tool)
                     .cloned()
                     .collect();
                 for other in others {
@@ -865,7 +921,7 @@ impl AgentService {
             let ids: Vec<i64> = inner
                 .requests
                 .values()
-                .filter(|r| r.agent == agent && r.answer.is_none())
+                .filter(|r| r.agent == agent && r.waits())
                 .map(|r| r.id)
                 .collect();
             let mut deliveries = Vec::new();
@@ -889,6 +945,121 @@ impl AgentService {
             deliveries
         };
         self.deliver(deliveries).await;
+    }
+
+    // ---- Design requests ----
+
+    /// The design request of `agent`, if it has one.
+    fn design_request(inner: &Inner, agent: &str) -> Option<i64> {
+        inner
+            .requests
+            .values()
+            .find(|r| r.agent == agent && r.is_design())
+            .map(|r| r.id)
+    }
+
+    /// Asks the user to open `path` (checked, relative to the worktree) as
+    /// `agent`'s design. An agent has one design request at most: asking
+    /// for the same file again keeps the one there is, another file
+    /// replaces it. Returns the request's id. Publishes.
+    pub(super) fn ask_design_locked(
+        &self,
+        inner: &mut Inner,
+        agent: &str,
+        session: &str,
+        path: &str,
+        now: i64,
+    ) -> Result<i64, RpcError> {
+        if let Some(id) = Self::design_request(inner, agent) {
+            if inner.requests.get(&id).and_then(Request::design_path) == Some(path) {
+                return Ok(id);
+            }
+            self.drop_design_request_locked(inner, agent, "replaced");
+        }
+        let per_agent = inner.requests.values().filter(|x| x.agent == agent).count();
+        if inner.requests.len() >= MAX_REQUESTS || per_agent >= MAX_REQUESTS_PER_AGENT {
+            return Err(RpcError::invalid_params("too many requests are waiting"));
+        }
+        let mut request = Request {
+            id: 0,
+            agent: agent.to_owned(),
+            session: session.to_owned(),
+            tool_use_id: DESIGN_REQUEST_ID.to_owned(),
+            tool: DESIGN_TOOL.to_owned(),
+            input: json!({ "path": path }),
+            title: None,
+            description: None,
+            blocked_path: None,
+            decision_reason: None,
+            subagent: false,
+            asked_at: now,
+            truncated: false,
+            answer: None,
+        };
+        request.id = store::insert(&self.store.conn(), &request)
+            .map_err(|e| RpcError::internal(format!("cannot store the request: {e}")))?;
+        let id = request.id;
+        if let Some(info) = self.request_info(inner, request.clone()) {
+            self.messages
+                .push(agent, super::messages::Item::request(info, now));
+        }
+        inner.requests.insert(id, request);
+        tracing::info!("{agent} asks to open the design {path} (request {id})");
+        self.publish(inner);
+        Ok(id)
+    }
+
+    /// Drops `agent`'s design request, if it has one, closing it in the
+    /// conversation with `outcome`. Does not publish.
+    pub(super) fn drop_design_request_locked(
+        &self,
+        inner: &mut Inner,
+        agent: &str,
+        outcome: &'static str,
+    ) -> bool {
+        let Some(id) = Self::design_request(inner, agent) else {
+            return false;
+        };
+        self.closed(inner, id, outcome);
+        inner.requests.remove(&id);
+        self.delete_request_row(id);
+        true
+    }
+
+    /// Answers a design request: `allow` opens the design (and so drops
+    /// the request), `deny` dismisses it.
+    async fn answer_design_request(
+        &self,
+        request: &Request,
+        p: &AnswerParams,
+    ) -> Result<Answered, RpcError> {
+        if p.text.is_some() || p.answers.is_some() || p.reason.is_some() {
+            return Err(RpcError::invalid_params(
+                "a design request is answered with allow (open it) or deny",
+            ));
+        }
+        match p.decision {
+            Some(Decision::Allow) => {
+                let path = request.design_path().unwrap_or_default().to_owned();
+                // Opening drops the request; a design gone meanwhile leaves
+                // it, to be dismissed.
+                self.open_design(&request.agent, &path).await?;
+                Ok(Answered { answered: true })
+            }
+            Some(Decision::Deny) => {
+                let mut inner = self.lock();
+                if !inner.requests.contains_key(&request.id) {
+                    return Ok(Answered { answered: false });
+                }
+                self.drop_design_request_locked(&mut inner, &request.agent, "dismissed");
+                tracing::info!("{}: the design request was dismissed", request.agent);
+                self.publish(&mut inner);
+                Ok(Answered { answered: true })
+            }
+            _ => Err(RpcError::invalid_params(
+                "a design request is answered with allow (open it) or deny",
+            )),
+        }
     }
 
     // ---- Rules ----

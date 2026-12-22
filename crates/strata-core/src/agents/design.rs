@@ -31,7 +31,7 @@ use std::sync::{Arc, MutexGuard};
 
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use strata_ipc::RpcError;
 
 use super::host::hosted_id;
@@ -824,10 +824,18 @@ impl AgentService {
     /// worktree's exclude file has `.strata/` (worktrees made before design
     /// mode get it here).
     pub async fn open_design(&self, id: &str, path: &str) -> Result<DesignInfo, RpcError> {
+        let rel = self.resolve_design(id, path).await?;
+        self.open_resolved_design(id, rel)
+    }
+
+    /// `path` checked as a design of `id` (see [`resolve`]), relative to
+    /// its worktree; and the worktree's exclude file made to have
+    /// `.strata/`.
+    async fn resolve_design(&self, id: &str, path: &str) -> Result<String, RpcError> {
         let tree = Self::design_worktree(&mut self.lock(), id)?;
         let git = self.git();
         let given = path.to_owned();
-        let rel = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let rel = resolve(&tree, &given)?;
             if let Err(err) = worktree::exclude_strata(&git, &tree) {
                 tracing::warn!("cannot exclude .strata/ in {}: {err}", tree.display());
@@ -835,8 +843,13 @@ impl AgentService {
             Ok::<_, RpcError>(rel)
         })
         .await
-        .map_err(|e| RpcError::internal(format!("agent.design.open failed: {e}")))??;
+        .map_err(|e| RpcError::internal(format!("agent.design.open failed: {e}")))?
+    }
 
+    /// Opens the checked `rel` as `id`'s design. A design request the
+    /// agent made is settled by it: the design is open, however it came
+    /// to be.
+    fn open_resolved_design(&self, id: &str, rel: String) -> Result<DesignInfo, RpcError> {
         let now = now_ms();
         let info = {
             let mut inner = self.lock();
@@ -870,6 +883,7 @@ impl AgentService {
                 design.rev
             );
             inner.designs.insert(id.to_owned(), design);
+            self.drop_design_request_locked(&mut inner, id, "opened");
             self.publish(&mut inner);
             self.design_info(&mut inner, id)
                 .ok_or_else(|| RpcError::internal("the design vanished"))?
@@ -903,8 +917,36 @@ impl AgentService {
         true
     }
 
+    /// Whether the agent `id` may show a design without asking: it has one
+    /// open already (a revision, or another file in its place), or it is
+    /// the session the user has in focus and no other agent's design is
+    /// open.
+    fn opens_unasked(inner: &Inner, id: &str) -> bool {
+        if inner.designs.contains_key(id) {
+            return true;
+        }
+        inner.focused.as_deref() == Some(id) && inner.designs.is_empty()
+    }
+
+    /// `agent.window.focus`: the shell says which session the user has in
+    /// focus (its agent window is the active window and shows it), or that
+    /// one no longer is. An unfocus for another agent than the focused one
+    /// changes nothing, so two windows' reports cannot cross.
+    pub fn window_focus(&self, agent: &str, focused: bool) {
+        let mut inner = self.lock();
+        if focused {
+            inner.focused = Some(agent.to_owned());
+        } else if inner.focused.as_deref() == Some(agent) {
+            inner.focused = None;
+        }
+    }
+
     /// `agent.host.design`: the agent itself opens or closes its design
     /// (the sidecar's `mcp__strata__design_open`), with the same checks.
+    /// It opens straight away only as [`Self::opens_unasked`] allows;
+    /// otherwise the user is asked (a design request) and this returns
+    /// `{"pending": true, "path", "request"}` at once, the agent not kept
+    /// waiting. Nothing is opened until the user accepts.
     pub async fn host_design(
         &self,
         session: &str,
@@ -917,8 +959,16 @@ impl AgentService {
         }
         match (action, path) {
             ("open", Some(path)) => {
-                let info = self.open_design(&id, path).await?;
-                Ok(serde_json::to_value(info).unwrap_or_default())
+                let rel = self.resolve_design(&id, path).await?;
+                let mut inner = self.lock();
+                Self::design_worktree(&mut inner, &id)?;
+                if Self::opens_unasked(&inner, &id) {
+                    drop(inner);
+                    let info = self.open_resolved_design(&id, rel)?;
+                    return Ok(serde_json::to_value(info).unwrap_or_default());
+                }
+                let request = self.ask_design_locked(&mut inner, &id, session, &rel, now_ms())?;
+                Ok(json!({"pending": true, "path": rel, "request": request}))
             }
             ("open", None) => Err(invalid("open needs a path")),
             ("close", _) => self.close_design(&id).map(|()| Value::Null),
@@ -1190,7 +1240,23 @@ struct RemoveParams {
 #[serde(deny_unknown_fields)]
 struct NoParams {}
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FocusParams {
+    agent: String,
+    focused: bool,
+}
+
 pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
+    let s = service.clone();
+    registry.register("agent.window.focus", move |p: FocusParams| {
+        let s = s.clone();
+        async move {
+            s.window_focus(&p.agent, p.focused);
+            Ok::<_, RpcError>(Value::Null)
+        }
+    });
+
     let s = service.clone();
     registry.register("agent.design.open", move |p: OpenParams| {
         let s = s.clone();

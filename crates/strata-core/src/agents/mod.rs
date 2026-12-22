@@ -277,6 +277,10 @@ struct Inner {
     upgrade: upgrade::Upgrade,
     /// Hosted agents' open designs, by agent ([`design`]).
     designs: BTreeMap<String, design::Design>,
+    /// The session the user has in focus, as the shell last said
+    /// (`agent.window.focus`): an agent window is the active window and
+    /// shows it. Not stored.
+    focused: Option<String>,
     /// Each project's current intake conversation, by project ([`intake`]).
     intakes: BTreeMap<i64, intake::Intake>,
     /// Projects whose intake is starting a session (`project.intake.start`),
