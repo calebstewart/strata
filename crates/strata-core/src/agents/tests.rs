@@ -7634,6 +7634,7 @@ async fn home_claims_no_agents_and_has_no_agent_window() {
         workspace: "1".into(),
         open: false,
         active: true,
+        monitor: None,
         windows: 0,
         terminals: 0,
         last_opened_at: None,

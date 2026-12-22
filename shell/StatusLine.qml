@@ -2,8 +2,9 @@
 //
 // One track, read left to right as colour only:
 //   - projectColor: where you are, one slot per open project in its own
-//     colour (Theme.projectColor), the focused one bright, the rest dimmed
-//     to projectDimOpacity;
+//     colour (Theme.projectColor), the one this screen shows bright, the
+//     rest dimmed to projectDimOpacity (with two monitors, each line lights
+//     its own monitor's project);
 //   - notify: unread notifications;
 //   - attention (pulsing): an agent is blocked on you (needs permission or
 //     input);
@@ -107,7 +108,7 @@ PanelWindow {
             readonly property bool hot: area.containsMouse || root.peek.hotProject === String(modelData.id)
 
             color: hot ? Theme.hovered(StatusSegments.projectColor(modelData)) : StatusSegments.projectColor(modelData)
-            opacity: modelData.active || hot ? 1 : Theme.projectDimOpacity
+            opacity: StatusSegments.shownOn(modelData, root.modelData.name) || hot ? 1 : Theme.projectDimOpacity
 
             Behavior on color {
                 ColorAnimation {

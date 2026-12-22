@@ -177,6 +177,11 @@ pub struct ProjectInfo {
     pub open: bool,
     /// Its workspace is the focused one.
     pub active: bool,
+    /// The monitor (connector name) showing it, the focused one first if
+    /// several do (Home can be on every monitor). `None` (JSON `null`) when
+    /// no monitor shows it; absent from an older daemon.
+    #[serde(default)]
+    pub monitor: Option<String>,
     /// Live windows on the project's workspace or parked for it.
     pub windows: usize,
     /// Saved terminals, live or waiting to be restored.
@@ -374,6 +379,7 @@ mod tests {
             workspace: "strata".into(),
             open: true,
             active: false,
+            monitor: None,
             windows: 2,
             terminals: 1,
             last_opened_at: Some(5),
