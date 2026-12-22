@@ -44,6 +44,8 @@ class FakeSession:
         self.prompts: list[str] = []
         # The uuid each prompt was sent with (None without one).
         self.uuids: list[str | None] = []
+        # The content blocks each was sent with (None for text alone).
+        self.contents: list[list[dict[str, Any]] | None] = []
         # What `cancel` answers, and the uuids it was asked to cancel.
         self.cancels = True
         self.cancelled: list[str] = []
@@ -67,11 +69,14 @@ class FakeSession:
         self.error = error
         self._queue.put_nowait(None)
 
-    async def send(self, prompt: str, uuid: str | None = None) -> None:
+    async def send(
+        self, prompt: str, uuid: str | None = None, content: list[dict[str, Any]] | None = None
+    ) -> None:
         if self.closed:
             raise RuntimeError("closed")
         self.prompts.append(prompt)
         self.uuids.append(uuid)
+        self.contents.append(content)
 
     async def cancel(self, uuid: str) -> bool:
         self.cancelled.append(uuid)

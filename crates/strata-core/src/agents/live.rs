@@ -57,6 +57,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::adapter::util::str_field;
+use super::attachment::Sent;
 use super::claude_code::summarize_tool;
 use super::messages::text::cut_text;
 use super::spend::prices;
@@ -231,6 +232,10 @@ pub struct Queued {
     /// It was sent while a turn ran, so it waits behind it. One sent to an
     /// idle agent is taken at once: clients need not show it as waiting.
     pub mid_turn: bool,
+    /// What was attached to it ([`super::attachment`]): names, kinds and
+    /// sizes, and the staged ids that give it back to the reply box.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Sent>,
     /// What to give back if it is never sent: the user's whole text (what
     /// the host kept, after a restart of strata-core). Not shown.
     #[serde(skip)]
@@ -266,6 +271,10 @@ pub struct HostQueued {
     /// `prompt` is cut short.
     #[serde(default)]
     pub truncated: bool,
+    /// What strata-core said was attached to it (`attachments` on
+    /// `agent.host.prompt`).
+    #[serde(default)]
+    pub attachments: Vec<Sent>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -426,7 +435,10 @@ impl Live {
         for q in std::mem::take(&mut self.queued) {
             if q.in_flight {
                 self.queued.push(q);
-            } else if q.seen && !q.taken && !q.whole.trim().is_empty() {
+            } else if q.seen
+                && !q.taken
+                && (!q.whole.trim().is_empty() || !q.attachments.is_empty())
+            {
                 self.unsent.push(q);
             }
         }
@@ -497,6 +509,7 @@ impl Live {
             mid_turn,
             whole: whole.to_owned(),
             whole_truncated: false,
+            attachments: Vec::new(),
             seen: false,
             in_flight: true,
         });
@@ -520,6 +533,13 @@ impl Live {
 
     /// The unsent prompts, for a client to put back in its reply box: they
     /// are no longer kept.
+    /// Notes what was attached to the queued prompt `uuid`.
+    pub fn attach(&mut self, uuid: &str, attachments: Vec<Sent>) {
+        if let Some(q) = self.queued.iter_mut().find(|q| q.uuid == uuid) {
+            q.attachments = attachments;
+        }
+    }
+
     pub fn take_unsent(&mut self) -> Vec<Queued> {
         std::mem::take(&mut self.unsent)
     }
@@ -542,7 +562,9 @@ impl Live {
             let mut q = match self.queued.iter().find(|q| q.uuid == r.uuid) {
                 Some(known) => known.clone(),
                 None => {
-                    let shown = if r.prompt.trim().is_empty() {
+                    let shown = if r.prompt.trim().is_empty() && !r.attachments.is_empty() {
+                        ""
+                    } else if r.prompt.trim().is_empty() {
                         "Design notes"
                     } else {
                         &r.prompt
@@ -558,6 +580,7 @@ impl Live {
                         mid_turn: true,
                         whole: r.prompt.clone(),
                         whole_truncated: r.truncated,
+                        attachments: r.attachments.clone(),
                         seen: true,
                         in_flight: false,
                     }
@@ -1156,6 +1179,7 @@ mod tests {
                 sent_at: Some(1),
                 taken: true,
                 truncated: false,
+                attachments: Vec::new(),
             },
             HostQueued {
                 uuid: "u3".into(),
@@ -1163,6 +1187,7 @@ mod tests {
                 sent_at: Some(99),
                 taken: false,
                 truncated: false,
+                attachments: Vec::new(),
             },
             HostQueued::default(),
         ];

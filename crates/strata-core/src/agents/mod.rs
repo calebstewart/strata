@@ -34,6 +34,8 @@
 //!   starts from.
 //! - `idea`: parked ideas: intake conversations set aside to resume
 //!   later, and parking idle ones.
+//! - `reopen`: closed sessions: listing the hosted agents that were closed
+//!   with their worktree kept, and reopening one where it left off.
 //! - `rpc`: `agent.event` (what hooks call), `agent.list`, `agent.forget`,
 //!   `agent.spawn` and the other hosted-agent methods, and `agent.host.*`.
 //!
@@ -53,10 +55,12 @@
 
 pub mod adapter;
 pub mod archive;
+pub mod attachment;
 pub mod brief;
 pub mod claude_code;
 pub mod commands;
 pub mod design;
+pub mod github;
 pub mod host;
 pub mod idea;
 pub mod intake;
@@ -65,6 +69,7 @@ pub mod live;
 pub mod machine;
 pub mod messages;
 pub mod model;
+pub mod reopen;
 pub mod requests;
 pub mod review;
 pub mod rpc;
@@ -298,6 +303,9 @@ pub struct AgentService {
     host: Mutex<host::HostSlot>,
     /// The git to run (`git` on `PATH` unless [`AgentService::use_git`]).
     git: OnceLock<String>,
+    /// How the intake orchestrator's GitHub tools read GitHub (`gh` on
+    /// `PATH` for the token unless [`AgentService::use_github`]).
+    github: OnceLock<github::Github>,
     /// The Claude Code a hand-off runs in the terminal (`claude` on `PATH`
     /// unless [`AgentService::use_claude`]).
     claude: OnceLock<String>,
@@ -323,6 +331,9 @@ pub struct AgentService {
     viewer: Mutex<design::ViewerSlot>,
     /// How the design viewer is started; unset, it never is.
     viewer_launcher: OnceLock<design::ViewerLauncher>,
+    /// Where attachments are staged, and the clipboard they are pasted
+    /// from ([`attachment`]); unset, nothing can be attached.
+    attachments: OnceLock<attachment::Stage>,
 }
 
 pub fn now_ms() -> i64 {
@@ -453,6 +464,7 @@ impl AgentService {
             // attach and say which of them still run.
             host: Mutex::new(host::HostSlot::detached(now_ms())),
             git: OnceLock::new(),
+            github: OnceLock::new(),
             claude: OnceLock::new(),
             terminals: OnceLock::new(),
             worktree_lock: tokio::sync::Mutex::new(()),
@@ -461,6 +473,7 @@ impl AgentService {
             upgrade_pending: std::sync::atomic::AtomicBool::new(false),
             viewer: Mutex::new(design::ViewerSlot::new(waiting_since)),
             viewer_launcher: OnceLock::new(),
+            attachments: OnceLock::new(),
         });
         // The part exists from the start, so the shell can tell "no agents"
         // from "agents feature not running".
@@ -475,8 +488,31 @@ impl AgentService {
         let _ = self.git.set(program);
     }
 
+    /// Stages attachments with `stage` ([`attachment`]). Only the first
+    /// call counts.
+    pub fn use_attachments(&self, stage: attachment::Stage) {
+        stage.prune(std::time::SystemTime::now());
+        let _ = self.attachments.set(stage);
+    }
+
+    pub(super) fn attachments(&self) -> Result<&attachment::Stage, RpcError> {
+        self.attachments.get().ok_or_else(|| {
+            RpcError::internal("attachments are not available: no runtime directory")
+        })
+    }
+
     fn git(&self) -> String {
         self.git.get().cloned().unwrap_or_else(|| "git".into())
+    }
+
+    /// Reads GitHub as `github` says (the `gh` for the token, the API)
+    /// instead of the defaults. Only the first call counts.
+    pub fn use_github(&self, github: github::Github) {
+        let _ = self.github.set(github);
+    }
+
+    fn github(&self) -> github::Github {
+        self.github.get().cloned().unwrap_or_default()
     }
 
     /// Agent state changes, for the attention router. Lagging receivers
@@ -771,6 +807,58 @@ impl AgentService {
         agent: Option<&str>,
         project: Option<i64>,
     ) -> Result<Value, RpcError> {
+        self.open_window_with(agent, project, &[])
+    }
+
+    /// Stages the image at `path` (a screenshot, #236) and opens an agent
+    /// window with it in the reply box: `agent`'s, on its session, or
+    /// `project`'s (exactly one of them, as `agent.window.open` takes). The
+    /// `agent.window.open` event then carries it as `attachments`. Blocking
+    /// (it reads the file). Refused, with the reason, for anything but an
+    /// image within the caps ([`attachment`]), and for an agent whose reply
+    /// box is not strata's (one in a terminal) or that has no tab of its
+    /// own (a project's intake conversation).
+    pub fn attach_to_window(
+        &self,
+        agent: Option<&str>,
+        project: Option<i64>,
+        path: &str,
+    ) -> Result<Value, RpcError> {
+        if let Some(id) = agent {
+            let mut inner = self.lock();
+            let Some(a) = inner.agents.get(id).cloned() else {
+                return Err(RpcError::not_found(format!("no agent {id}")));
+            };
+            let info = self.info(&mut inner, &a);
+            if !info.hosted || info.intake {
+                return Err(RpcError::invalid_params(format!(
+                    "{} cannot take an image in strata",
+                    info.title
+                )));
+            }
+        }
+        let stage = self.attachments()?;
+        let staged = stage.add(path)?;
+        if staged.kind != attachment::Kind::Image {
+            let _ = stage.remove(&staged.id);
+            return Err(RpcError::invalid_params(format!(
+                "{} is not an image",
+                staged.name
+            )));
+        }
+        let opened = self.open_window_with(agent, project, std::slice::from_ref(&staged));
+        if opened.is_err() {
+            let _ = stage.remove(&staged.id);
+        }
+        opened
+    }
+
+    fn open_window_with(
+        &self,
+        agent: Option<&str>,
+        project: Option<i64>,
+        attachments: &[attachment::Staged],
+    ) -> Result<Value, RpcError> {
         let mut inner = self.lock();
         let (project, agent) = match (agent, project) {
             (Some(id), None) => {
@@ -801,12 +889,18 @@ impl AgentService {
             }
         };
         drop(inner);
-        let params = serde_json::json!({"project": project, "agent": agent});
+        let mut params = serde_json::json!({"project": project, "agent": agent});
+        if !attachments.is_empty() {
+            params["attachments"] = serde_json::json!(attachments);
+        }
         self.hub.emit("agent.window.open", params.clone());
         Ok(params)
     }
 
-    /// Drops an agent by hand (one whose end strata missed).
+    /// Drops an agent without stopping it or marking it closed by the user,
+    /// as the daemon's own paths (a session's end, a failed spawn) do. The
+    /// user's `agent.forget` is [`AgentService::forget_agent`].
+    #[cfg(test)]
     pub fn forget(&self, id: &str) -> Result<(), RpcError> {
         let mut inner = self.lock();
         if !self.forget_locked(&mut inner, id) {
@@ -831,7 +925,19 @@ impl AgentService {
         if let Err(err) = store::delete(&self.store.conn(), id) {
             tracing::warn!("cannot forget agent {id}: {err}");
         }
-        if let Some(w) = inner.worktrees.get(id) {
+        if let Some(w) = inner.worktrees.get_mut(id) {
+            // Kept for `agent.reopen` (`reopen`). Only a close by the user
+            // (`forget_agent`) makes it reopenable: forgotten any other way
+            // (handed off to a terminal, a failed spawn), it is not.
+            w.closed_at = Some(now_ms());
+            w.closed_with = worktree::Closed {
+                model: agent.model.clone(),
+                permission_mode: agent.permission_mode.clone(),
+                reopenable: Some(false),
+            };
+            if let Err(err) = worktree::save(&self.store.conn(), w) {
+                tracing::warn!("cannot save the worktree {}: {err}", w.path);
+            }
             tracing::info!("forgot {id}; its worktree {} stays", w.path);
         }
         self.drop_requests_locked(inner, id);

@@ -143,6 +143,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The palette's agent picker for a screenshot's Send to…: what
+          # it lists, in what order, and what it preselects, offscreen.
+          send-picker = import ./nix/tests/send-picker.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The agent window's status strip and task lines, offscreen.
           status-strip = import ./nix/tests/status-strip.nix {
             inherit pkgs;
@@ -156,8 +163,22 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # Closed sessions on the + new tab (#234): what is left of each,
+          # titles as plain text, and Reopen and Discard…, offscreen.
+          closed-sessions = import ./nix/tests/closed-sessions.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # Code blocks coloured by syntax, and copied exactly, offscreen.
           syntax = import ./nix/tests/syntax.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
+          # Web addresses found in text, marked while Ctrl is held, and
+          # found under a point, offscreen.
+          links = import ./nix/tests/links.nix {
             inherit pkgs;
             shell = (mkPackages pkgs).strata-shell;
           };

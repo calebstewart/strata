@@ -112,7 +112,7 @@ caption = "\"New agent in strata\": the input holds the prompt, and the footer s
 source = "overlay.md"
 title = "System overlay"
 key = "hold Mod"
-summary = "Hold Mod and a shade pulls down: the clock, volume, brightness, Wi-Fi, Bluetooth, agent spend, agents and notifications."
+summary = "Hold Mod and a shade pulls down: the clock, volume, brightness, Wi-Fi, Bluetooth, agent spend, what is playing, agents and notifications."
 
 [[feature.figure]]
 after = "System overlay"

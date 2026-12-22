@@ -56,6 +56,7 @@ The shell reads and drives PipeWire, NetworkManager, BlueZ and UPower directly t
 - **Project colours are assigned in order** from hues no signal uses (blue, peach, green, flamingo, lavender, then lighter and darker variants of them). A project's colour is freed when it closes. Cyan (unread), mauve (agent needs you) and the battery colours are reserved, so a project never looks like an alert.
 - **Keys are named binds.** Every key is a `programs.strata.binds.<name>` entry at `mkDefault`, so a host can rebind or drop any one without forking the keymap. The module writes both of home-manager's Hyprland formats. Hyprland 0.57 reads only Lua, so features that need a callback (the space-closing Escape) are Lua-only.
 - **Comms and research are special workspaces** that slide over the current project. Escape closing them is one global bind whose Lua callback passes the key to the app when no space is shown. A submap would disable every other bind.
+- **The scratch terminal is part of a project, not a third space.** It is a floating Alacritty of its own class, styled by window rules to read like the palette, and hidden on a special workspace nothing shows. Embedding a terminal emulator in a Quickshell panel was considered and rejected (#258): no maintained Qt6 terminal item is packaged, and owning an emulator means owning its keys, selection, IME, fonts and drift from the user's Alacritty forever. Click-outside is a transparent shell layer with the window's box cut out of its input, since a layer cannot sit between one window and the ones behind it. It holds focus (`stay_focused`) while up, so `follow_mouse` cannot hide it by accident.
 
 ## Overlay
 
@@ -71,10 +72,13 @@ The shell reads and drives PipeWire, NetworkManager, BlueZ and UPower directly t
 - **An open list pins the shade.** Reading a list isn't a glance, so the shade stays after `Mod` is released and takes the keyboard. That's the only time it does. Escape, a click outside, or a workspace or focus change closes it, and the safety timeout is off while pinned.
 - **Brightness is written through logind** (`Session.SetBrightness`). It is unprivileged for the active session and needs no package or udev rule. The writes are rate-limited (the last value wins, one call in flight). Rejected: brightnessctl, because it needs the video group or a udev rule on some setups. (The hardware brightness keys still use brightnessctl.)
 - **Spend is an estimate**, labelled "est.". See [Spend](#spend).
+- **Now playing is one card, the block's last row.** It is there while an MPRIS player plays or is paused and not dismissed, and grows and shrinks with the shade's motion. Last, so it moves only the boxes below it, and an open list stays under its tile. It has a connected tile's tint while playing. Considered: under the clock, which is too narrow for a title, and a blurred-art background, which would be the only surface not drawn from the palette.
+  - **Paused players stay until dismissed** (×), so a pause from the card can be resumed from it, now or the next time the shade opens. Stopped players and playerctld (which re-exports the active player) are never shown. **Known cost:** a browser tab paused long ago keeps a card until dismissed or closed.
+  - **Several players share the card**, playing ones first, each most recently played first; dots and a sideways scroll switch. While the shade is open the card holds the player you're looking at, and a new player only adds a dot. Rejected: a card per player, which pushes the boxes down by a row for each paused tab.
 
 ## Notifications and attention
 
-`strata-core` is the `org.freedesktop.Notifications` server. App notifications, agent events and system events go through one **attention router**, which weighs urgency, per-project focus mode and the lock state, and stores the history in sqlite (at most 500 notifications).
+`strata-core` is the `org.freedesktop.Notifications` server. App notifications, agent events and system events go through one **attention router**, which weighs urgency, per-project focus mode, the lock state and screen sharing, and stores the history in sqlite (at most 500 notifications).
 
 | Input | Result |
 |---|---|
@@ -82,6 +86,7 @@ The shell reads and drives PipeWire, NetworkManager, BlueZ and UPower directly t
 | Normal | Toast for a few seconds, then the cyan segment until read |
 | Critical | Toast stays until dismissed |
 | Agent needs you | Toast, then the mauve pulse until answered |
+| Screen shared, or screen locked | History only, unread (low urgency: read) |
 
 - **Toasts never push the layout.** They are glass cards top-right, at most three at a time.
 - **Bodies take a sanitised subset** (`b`, `i`, `u`, and http, https and mailto links), cleaned in strata-core.
@@ -89,6 +94,8 @@ The shell reads and drives PipeWire, NetworkManager, BlueZ and UPower directly t
 - **A notification leaves the history once dealt with**: dismissed, acted on (unless resident), replied to, or closed by its sender. What timed out stays.
 - **While the centre is open, toasts are not shown.** New notifications appear in it live. Nothing is lost, because a critical or agent toast still up when the centre closes shows again.
 - **Focus mode is per project.** Normal toasts go to the history. Critical alerts and the focused project's agents still interrupt, and agents in other projects only light the status line.
+- **Nothing toasts while the screen is shared.** While a Hyprland screencast runs, every notification goes to the history unread, critical and agent ones too, and a toast already up is hidden. Nothing is replayed when sharing stops: the status line and the centre already hold it. Overlapping shares count as one until the last stops. It is a rule of its own beside the lock and focus mode, so they combine.
+- **Battery warnings are system notifications through the router.** One at the low threshold and a sticky critical one, each at most once per discharge and never while charging, so they obey the lock, sharing and focus mode like the rest. The optional suspend or hibernate waits a minute after the critical warning and re-checks that the machine is still on battery. The status line keeps its own battery colours, read by the shell from UPower.
 
 ## Lock and idle
 
@@ -144,9 +151,11 @@ Everything an agent, a page or a tool wrote is untrusted: replies, tool input an
 
 - Control characters, terminal escapes, and bidirectional and invisible formatting characters are removed, so text never displays in an order other than its own.
 - Every field has a size bound. A cut is marked `truncated`, and the full text is fetched on demand.
-- Text is drawn as plain text. The only markup is what strata-core itself writes: a fixed subset, with links limited to http, https and mailto. Links show their target, open only on a click, and the scheme is checked again in the shell.
+- Text is drawn as plain text. The only markup is what strata-core itself writes: a fixed subset, with links limited to http, https and mailto. Links show their target, open only on Ctrl+click, and the scheme is checked again in the shell. The shell also opens an http or https address written out as text, again only on Ctrl+click, and the address it opens is the text shown.
 - Images are never loaded. They're shown as their description and address.
 - Agent-written values shown to another agent (snapshots, search hits, design notes) are quoted with JSON escapes inside a tagged block, so they can't close the block or pass for the user's words.
+
+**The user's own attachments are different** (screenshots and files sent with a prompt, #235). They are bytes the user chose, going *to* the agent, not text that came from it. strata-core stages them in a private directory under `$XDG_RUNTIME_DIR` and checks them there: an image's type from its first bytes, and size caps on every attachment and prompt. The agent host reads only files in that directory. The one image strata ever draws is the reply box's thumbnail of a staged attachment, before it is sent. Once sent, an attachment shows as a chip with its name, kind and size, read from the prompt's `<attachment>` marker in the transcript. That chip is plain text, since a file can be called anything, and a user could type a marker themselves. Images in a transcript, including ones a tool returned, are never drawn. A screenshot sent from its toast is staged the same way: strata-core took it itself and keeps its path by notification id, so a toast action names only a key and can never point at another file.
 
 ### Project intake
 

@@ -7,6 +7,10 @@ repository.workspace = true
 
 [dependencies]
 futures-util = { version = "0.3", default-features = false }
+# An attached image over the API's cap is scaled down when the user asks
+# (agents/attachment.rs, #267): decoding and encoding of the four formats
+# the API takes, nothing else (no rayon, no other codecs).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # Agent replies are markdown: parsed here and sent as a safe subset
 # (agents/messages/markdown.rs). No HTML writer, no command-line tool.
 pulldown-cmark = { version = "0.13", default-features = false }
@@ -26,6 +30,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # The notification server and the lock-state watch. Same features as
 # strata-lock, so both share one build of zbus.
 zbus = { version = "5", default-features = false, features = ["tokio"] }
+# The intake orchestrator's GitHub tools (agents/github.rs): GETs to
+# GitHub's REST API, over rustls (aws-lc, nixpkgs' in the package) with
+# webpki's roots. No cookies, no compression.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 tempfile = "3"

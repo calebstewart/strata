@@ -410,6 +410,59 @@ in
       };
     };
 
+    battery = {
+      low = lib.mkOption {
+        type = lib.types.ints.between 0 100;
+        default = 20;
+        description = ''
+          Battery percentage at which strata-core sends one notification
+          while on battery. Never while charging, and at most once per
+          discharge. 0 turns it off. The status line's battery segment
+          keeps its own colours (warn below 20%, error below 10%).
+        '';
+      };
+
+      critical = lib.mkOption {
+        type = lib.types.ints.between 0 100;
+        default = 10;
+        description = ''
+          Battery percentage at which strata-core sends a critical
+          notification, which stays until dismissed (it replaces the low
+          one). Never while charging, at most once per discharge, and
+          withdrawn when the battery charges again. 0 turns it off.
+        '';
+      };
+
+      criticalAction = lib.mkOption {
+        type = lib.types.enum [
+          "none"
+          "suspend"
+          "hibernate"
+        ];
+        default = "none";
+        description = ''
+          What strata-core does a minute after the critical notification if
+          the machine is still on battery, at or below `critical`: nothing,
+          suspend or hibernate (through logind). Plugging in meanwhile calls
+          it off; it never runs while charging. Hibernate needs swap and a
+          resume device set up on the host.
+        '';
+      };
+    };
+
+    screenshots.dir = lib.mkOption {
+      type = lib.types.str;
+      default = "${config.home.homeDirectory}/Pictures/Screenshots";
+      defaultText = lib.literalExpression ''"''${config.home.homeDirectory}/Pictures/Screenshots"'';
+      example = "~/Screenshots";
+      description = ''
+        Where a screenshot toast's Save puts the file. Made if missing; a
+        leading `~/` is the home directory. Save never overwrites a file
+        there: a taken name gets a number. Until saved, a screenshot is a
+        temporary file under `$XDG_RUNTIME_DIR`, gone at logout.
+      '';
+    };
+
     binds = lib.mkOption {
       type = lib.types.attrsOf bindType;
       default = { };

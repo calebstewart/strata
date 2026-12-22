@@ -1,6 +1,7 @@
 // The overlay's control block beside the clock (#196): volume, the mic and
 // brightness as wide sliders over a row of Wi-Fi (or the network), Bluetooth,
-// keep awake and spend. Each row divides its width among the tiles in it, so
+// keep awake and spend, and below them, while media plays or is paused, the
+// now-playing card (MediaCard). Each row divides its width among the tiles in it, so
 // a tile that is absent (no backlight, no input device, no Bluetooth adapter)
 // leaves the others the room. A tile whose service is merely down (no
 // PipeWire, no NetworkManager, no strata-core) stays, as "--".
@@ -38,9 +39,12 @@ Column {
             screenOffAfter: 300,
             suspendAfter: 600
         })
-    // The overlay (Overlay.qml: pin, interact, pointerPressed,
+    // The overlay (Overlay.qml: pin, close, interact, pointerPressed,
     // pointerReleased), or null.
     property var host: null
+    // The shade is on screen (open, or sliding away): the now-playing card
+    // animates and holds the player it shows.
+    property bool shown: false
 
     // The list that is open below the rows: "output", "input", "wifi",
     // "bluetooth", "awake", or "" for none.
@@ -66,6 +70,13 @@ Column {
 
     function closeList() {
         openList = "";
+    }
+
+    // The shade has slid away: no list is open the next time, and the
+    // now-playing card starts on the first player.
+    function reset() {
+        closeList();
+        mediaCard.reset();
     }
 
     // The open list's footer title and rows (ListPanel), and what a click on
@@ -501,7 +512,7 @@ Column {
             width: sliders.cellWidth
             glyph: "sun"
             eyebrow: "Brightness"
-            detail: block.system.backlightName
+            detail: block.system.backlightLabel
             host: block.host
             // The panel never goes fully black from here.
             minimum: 0.01
@@ -613,5 +624,18 @@ Column {
         title: block.list.title
         rows: block.list.rows
         onActivated: row => block.activate(block.openList, row)
+    }
+
+    // Last, so a list stays under the tile that opened it and the card
+    // coming or going moves nothing above it.
+    MediaCard {
+        id: mediaCard
+
+        width: block.width
+        gap: block.spacing
+        players: block.system.media?.players ?? []
+        media: block.system.media ?? null
+        host: block.host
+        animate: block.shown
     }
 }

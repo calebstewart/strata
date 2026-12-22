@@ -8,7 +8,8 @@ Canvas {
     id: glyph
 
     // wifi, wifi-off, wired, bt, bt-off, volume, mute, mic, mic-off, webcam,
-    // headphones, mouse, sun, coin, chevron, check, lock, cup, moon, clock.
+    // headphones, mouse, sun, coin, chevron, check, lock, cup, moon, clock,
+    // play, pause, prev, next, note, close.
     // Anything else draws nothing.
     property string name
     property color color: Theme.text2
@@ -45,7 +46,14 @@ Canvas {
             // Keep awake: a cup with steam; and idling again.
             "cup": [{ d: "M4.5 9.5h11v4.5a5 5 0 0 1 -5 5h-1a5 5 0 0 1 -5 -5zM15.5 11h1.5a2.5 2.5 0 0 1 0 5h-1.5M8 3.5v2.5M12 3.5v2.5" }],
             "moon": [{ d: "M20 14.5A8.5 8.5 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z" }],
-            "clock": [{ d: "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0 -17zM12 7.5V12l3 2" }]
+            "clock": [{ d: "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0 -17zM12 7.5V12l3 2" }],
+            // The now-playing card: its controls, art placeholder and dismiss.
+            "play": [{ d: "M8.5 5.5v13l10-6.5z", fill: true }],
+            "pause": [{ d: "M7.5 6h2.5v12h-2.5zM14 6h2.5v12h-2.5z", fill: true }],
+            "prev": [{ d: "M18 6.5v11l-8-5.5z", fill: true }, { d: "M6.5 6v12" }],
+            "next": [{ d: "M6 6.5v11l8-5.5z", fill: true }, { d: "M17.5 6v12" }],
+            "note": [{ d: "M9 17.5V5.5l11-2v12" }, { d: "M9 17.5a3 3 0 1 1 -6 0a3 3 0 1 1 6 0zM20 15.5a3 3 0 1 1 -6 0a3 3 0 1 1 6 0z", fill: true }],
+            "close": [{ d: "M6 6l12 12M18 6L6 18", width: 3 }]
         };
     }
 

@@ -148,6 +148,30 @@ fn routing_rules() {
     assert_eq!(route(&here, &locked), history(true));
     assert_eq!(route(&low, &locked), history(false));
 
+    // Sharing hides every toast, critical and agent ones included, and
+    // composes with focus mode and the lock.
+    let shared = Context {
+        sharing: true,
+        ..free
+    };
+    for ctx in [
+        shared,
+        Context {
+            focus_mode: true,
+            ..shared
+        },
+        Context {
+            locked: true,
+            ..shared
+        },
+    ] {
+        assert_eq!(route(&normal, &ctx), history(true));
+        assert_eq!(route(&critical, &ctx), history(true));
+        assert_eq!(route(&here, &ctx), history(true));
+        assert_eq!(route(&elsewhere, &ctx), history(true));
+        assert_eq!(route(&low, &ctx), history(false));
+    }
+
     let mut timed = normal.clone();
     timed.timeout = Timeout::Ms(10_000);
     assert_eq!(route(&timed, &free), toast(Some(10_000)));
@@ -396,6 +420,91 @@ async fn locking_hides_toasts_and_suppresses_new_ones() {
 
     f.router.set_locked(false);
     f.notify(app("after", Urgency::Normal));
+    assert_eq!(f.event().unwrap().0, "notifications.toast");
+}
+
+#[tokio::test]
+async fn sharing_hides_toasts_and_sends_new_ones_to_the_history() {
+    let mut f = Fixture::new();
+    let critical = f.notify(app("before", Urgency::Critical));
+    let agent = f.notify(Incoming::agent(None, None, "needs you", ""));
+    let mut volume = app("volume", Urgency::Normal);
+    volume.transient = true;
+    let transient = f.notify(volume);
+    while f.event().is_some() {}
+
+    assert!(f.router.screencast(Screencast::Started));
+    let mut closed: Vec<u32> = std::iter::from_fn(|| f.event())
+        .map(|(method, params)| {
+            assert_eq!(method, "notifications.closed");
+            params["id"].as_u64().unwrap() as u32
+        })
+        .collect();
+    closed.sort();
+    assert_eq!(closed, vec![critical, agent, transient]);
+    assert_eq!(f.part()["toasts"], json!([]));
+    assert_eq!(f.part()["sharing"], json!(true));
+    // Hidden, still open and unread; the transient one was only a toast.
+    assert!(f.router.is_open(critical) && f.router.is_open(agent));
+    assert!(!f.router.is_open(transient));
+    assert_eq!(f.part()["unread"], json!(2));
+
+    // Nothing toasts while shared, and everything reaches the history.
+    f.notify(app("during", Urgency::Critical));
+    f.notify(app("during", Urgency::Normal));
+    f.notify(Incoming::agent(None, None, "during", ""));
+    assert!(f.event().is_none());
+    assert_eq!(f.part()["unread"], json!(5));
+
+    // A second share on top changes nothing, and the screen stays shared
+    // until both have stopped.
+    assert!(f.router.screencast(Screencast::Started));
+    assert!(f.event().is_none());
+    assert!(f.router.screencast(Screencast::Stopped));
+    f.notify(app("still", Urgency::Critical));
+    assert!(f.event().is_none());
+
+    assert!(!f.router.screencast(Screencast::Stopped));
+    assert_eq!(f.part()["sharing"], json!(false));
+    // Nothing is replayed, and new toasts show again.
+    assert!(f.event().is_none());
+    f.notify(app("after", Urgency::Normal));
+    assert_eq!(f.event().unwrap().0, "notifications.toast");
+}
+
+#[tokio::test]
+async fn ending_every_share_recovers_from_a_lost_stop() {
+    let mut f = Fixture::new();
+    f.router.screencast(Screencast::Started);
+    f.router.screencast(Screencast::Started);
+    // One stop never came.
+    f.router.screencast(Screencast::Stopped);
+    assert_eq!(f.part()["sharing"], json!(true));
+    assert!(!f.router.screencast(Screencast::AllEnded));
+    assert_eq!(f.part()["sharing"], json!(false));
+    f.notify(app("x", Urgency::Normal));
+    assert_eq!(f.event().unwrap().0, "notifications.toast");
+    // A stray stop afterwards does not go below zero.
+    assert!(!f.router.screencast(Screencast::Stopped));
+    assert!(f.router.screencast(Screencast::Started));
+}
+
+#[tokio::test]
+async fn sharing_and_the_lock_are_separate_rules() {
+    let mut f = Fixture::new();
+    f.router.screencast(Screencast::Started);
+    f.router.set_locked(true);
+    f.router.set_locked(false);
+    // Unlocking does not undo sharing.
+    f.notify(app("x", Urgency::Critical));
+    assert!(f.event().is_none());
+    // Nor stopping sharing the lock.
+    f.router.set_locked(true);
+    f.router.screencast(Screencast::Stopped);
+    f.notify(app("y", Urgency::Critical));
+    assert!(f.event().is_none());
+    f.router.set_locked(false);
+    f.notify(app("z", Urgency::Critical));
     assert_eq!(f.event().unwrap().0, "notifications.toast");
 }
 

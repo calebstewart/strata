@@ -53,6 +53,7 @@ use strata_ipc::RpcError;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::AbortHandle;
 
+use super::attachment::Sent;
 use super::design::SentNotes;
 use super::live::Held;
 use super::requests::RequestInfo;
@@ -109,12 +110,24 @@ pub enum Body {
     /// (no longer in `text`), when it had one. `uuid` is the one it was
     /// sent with, where the transcript has it: the `uuid` of a queued
     /// prompt (`AgentInfo.live.queued`) once the session has taken it.
+    /// `attachments`: what it carried, read from its `<attachment>`
+    /// markers and image blocks, shown as chips and never drawn.
+    /// `strata`: what strata added to it, no longer in `text`
+    /// ([`archive::split_strata`](super::archive::split_strata)), when it
+    /// added anything: `resumed`, `parked` or `idle`. A prompt strata sent
+    /// on its own has empty `text`.
     Prompt {
         text: String,
         truncated: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         design_notes: Option<SentNotes>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        strata: Option<&'static str>,
         uuid: Option<String>,
+        /// What was attached to it ([`super::attachment`]): name, kind and
+        /// size only. An image's data never leaves the transcript.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Sent>,
     },
     /// The agent's text, and the same as markdown made safe to draw
     /// ([`markdown`]).

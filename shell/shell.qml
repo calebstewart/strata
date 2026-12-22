@@ -1,6 +1,7 @@
 // strata's Quickshell entry point: the 3px status line on every screen,
 // the hold-Alt overlay, the palette, notification toasts and the
-// notification centre, the agent windows and the agent inbox.
+// notification centre, the agent windows, the agent inbox, and the scratch
+// terminal's click-outside layer.
 import Quickshell
 import QtQuick
 import "palette"
@@ -8,6 +9,7 @@ import "overlay"
 import "notifications"
 import "agents"
 import "inbox"
+import "scratch"
 
 ShellRoot {
     // QML singletons are created on first use. Touch StrataState here so the
@@ -35,6 +37,10 @@ ShellRoot {
             inbox.show();
         }
     }
+
+    // Click-outside for the scratch terminal (#258), mapped while one is
+    // shown.
+    ScratchCatcher {}
 
     Variants {
         model: Quickshell.screens
