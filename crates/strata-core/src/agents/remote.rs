@@ -64,6 +64,39 @@ pub struct RemoteSlot {
     /// The session is locked (logind's `LockedHint`): nobody is at the
     /// desk, so the bridge posts requests at once. `false` without logind.
     pub locked: bool,
+    /// How the last requests ended, newest last: the phone bridge says so on
+    /// a card whose request is gone.
+    pub closed: std::collections::VecDeque<Closed>,
+}
+
+/// How a request ended, as its conversation's `requestClosed` says.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Closed {
+    pub request_id: i64,
+    pub outcome: &'static str,
+    pub via: Option<&'static str>,
+}
+
+/// How many outcomes `closed` keeps.
+pub const MAX_CLOSED: usize = 32;
+
+impl RemoteSlot {
+    pub fn note_closed(
+        &mut self,
+        request_id: i64,
+        outcome: &'static str,
+        via: Option<&'static str>,
+    ) {
+        if self.closed.len() == MAX_CLOSED {
+            self.closed.pop_front();
+        }
+        self.closed.push_back(Closed {
+            request_id,
+            outcome,
+            via,
+        });
+    }
 }
 
 /// What remote control does, besides the token. Not secret.

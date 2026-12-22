@@ -1731,6 +1731,26 @@ async fn an_answer_from_the_phone_says_so_and_never_always_allows() {
         |via| serde_json::to_value(messages::Item::request_closed(id, "allowed", via, 1)).unwrap();
     assert_eq!(closed(Some("phone"))["via"], "phone");
     assert!(closed(None).get("via").is_none());
+
+    // How it ended is in `agentRemote.closed`, for the bridge's card; a
+    // stopped turn's requests end as `stopped`.
+    let outcomes = || f.hub.snapshot().parts["agentRemote"]["closed"].clone();
+    assert_eq!(
+        outcomes(),
+        json!([{"requestId": id, "outcome": "allowed", "via": "phone"}])
+    );
+    let next = service
+        .host_request(&a.session, &bash("toolu_2", "cargo build"), 6)
+        .unwrap()
+        .id
+        .unwrap();
+    service
+        .deny_all(&a.agent, "The user interrupted the turn.")
+        .await;
+    assert_eq!(
+        outcomes()[1],
+        json!({"requestId": next, "outcome": "stopped", "via": null})
+    );
 }
 
 #[tokio::test]

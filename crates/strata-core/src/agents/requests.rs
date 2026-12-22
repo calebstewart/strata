@@ -606,11 +606,12 @@ impl AgentService {
 
     /// Tells the agent's conversation that request `id` left the part, if
     /// it was still waiting there.
-    fn closed(&self, inner: &Inner, id: i64, outcome: &'static str, via: Option<Via>) {
+    fn closed(&self, inner: &mut Inner, id: i64, outcome: &'static str, via: Option<Via>) {
         if let Some(r) = inner.requests.get(&id).filter(|r| r.answer.is_none()) {
             let via = via.map(Via::as_str);
             let item = super::messages::Item::request_closed(id, outcome, via, now_ms());
             self.messages.push(&r.agent, item);
+            inner.remote.note_closed(id, outcome, via);
         }
     }
 
@@ -764,7 +765,7 @@ impl AgentService {
             .find(|r| r.session == session && r.tool_use_id == tool_use_id)
             .map(|r| (r.id, r.key()));
         if let Some((rid, key)) = found {
-            self.closed(&inner, rid, "withdrawn", None);
+            self.closed(&mut inner, rid, "withdrawn", None);
             inner.requests.remove(&rid);
             self.delete_request_row(rid);
             self.settle_locked(&mut inner, &id, Some(key), now);
@@ -928,7 +929,7 @@ impl AgentService {
                     ("allow", false) => "allowed",
                     _ => "denied",
                 };
-                self.closed(&inner, r.id, outcome, p.via);
+                self.closed(&mut inner, r.id, outcome, p.via);
                 if let Some(stored) = inner.requests.get_mut(&r.id) {
                     stored.answer = Some(answer.clone());
                 }
@@ -960,7 +961,7 @@ impl AgentService {
             let mut deliveries = Vec::new();
             for id in ids {
                 let answer = HostAnswer::deny(message.to_owned(), true);
-                self.closed(&inner, id, "denied", None);
+                self.closed(&mut inner, id, "stopped", None);
                 if let Some(r) = inner.requests.get_mut(&id) {
                     r.answer = Some(answer.clone());
                     deliveries.push(Delivery {

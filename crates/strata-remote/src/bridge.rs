@@ -37,6 +37,31 @@ pub struct Remote {
     pub generation: i64,
     pub settings: Settings,
     pub locked: bool,
+    /// How the last requests ended (strata-core's `requestClosed`
+    /// outcomes), newest last.
+    pub closed: Vec<Closed>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Closed {
+    pub request_id: i64,
+    pub outcome: String,
+}
+
+/// The settled line for a request that went while its card was up, from
+/// how it ended. `None`: not known (it ended before strata-core said, or
+/// too long ago).
+pub fn ended(outcome: &str) -> Option<&'static str> {
+    Some(match outcome {
+        "allowed" => "allowed at the desk",
+        "denied" => "denied at the desk",
+        "answered" => "answered at the desk",
+        "withdrawn" => "withdrawn: the agent stopped waiting",
+        "stopped" => "stopped with the turn",
+        "dropped" => "session ended",
+        _ => return None,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -421,15 +446,25 @@ impl Bridge {
                 // The phone answered it, and its line is up.
                 continue;
             }
-            let outcome = if self
+            let said = self
                 .world
-                .agent(&card.request.agent)
-                .is_some_and(|a| !a.ended)
-            {
-                "answered at the desk"
-            } else {
-                "session ended"
-            };
+                .remote
+                .closed
+                .iter()
+                .rev()
+                .find(|c| c.request_id == id)
+                .and_then(|c| ended(&c.outcome));
+            let outcome = said.unwrap_or_else(|| {
+                if self
+                    .world
+                    .agent(&card.request.agent)
+                    .is_some_and(|a| !a.ended)
+                {
+                    "no longer waiting"
+                } else {
+                    "session ended"
+                }
+            });
             let line = card::settled(&card.request, outcome, now_ms());
             if let Err(err) = discord
                 .settle(card.channel, card.message, card.had_file, &line)
@@ -867,6 +902,23 @@ mod tests {
         assert_eq!(a.keep, [("a".to_owned(), id(1)), ("b".to_owned(), id(5))]);
         // Another session's, a stray, and a second one for the same session.
         assert_eq!(a.delete, [id(2), id(3), id(4)]);
+    }
+
+    #[test]
+    fn how_a_request_ended_reads_on_its_card() {
+        let mut w = world(false);
+        w.apply(Update::Part(
+            "agentRemote".into(),
+            json!({"configured": true, "closed": [
+                {"requestId": 1, "outcome": "stopped", "via": null},
+                {"requestId": 2, "outcome": "allowed", "via": "phone"}
+            ]}),
+        ));
+        assert_eq!(w.remote.closed[0].outcome, "stopped");
+        assert_eq!(ended("stopped"), Some("stopped with the turn"));
+        assert_eq!(ended("denied"), Some("denied at the desk"));
+        assert_eq!(ended("dropped"), Some("session ended"));
+        assert_eq!(ended("opened"), None);
     }
 
     #[test]

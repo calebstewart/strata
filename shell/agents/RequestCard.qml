@@ -143,6 +143,7 @@ Rectangle {
             answered: "answered",
             withdrawn: "withdrawn",
             dropped: "dropped",
+            stopped: "stopped with the turn",
             opened: "opened",
             dismissed: "dismissed",
             replaced: "replaced"

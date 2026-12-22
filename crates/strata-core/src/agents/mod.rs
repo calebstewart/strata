@@ -1228,6 +1228,12 @@ impl AgentService {
             .set("agents", serde_json::to_value(infos).unwrap_or_default());
         // Unchanged values are not re-sent, so this costs a comparison when
         // only agents changed.
+        // Before the requests: a client that sees a request go (the phone
+        // bridge) finds how it ended in `agentRemote.closed` already.
+        self.hub.set(
+            "agentRemote",
+            serde_json::to_value(&inner.remote).unwrap_or_default(),
+        );
         let requests = self.request_infos(inner);
         self.hub.set(
             "agentRequests",
@@ -1236,10 +1242,6 @@ impl AgentService {
         self.publish_designs(inner);
         self.publish_review_notes(inner);
         self.publish_intakes(inner);
-        self.hub.set(
-            "agentRemote",
-            serde_json::to_value(&inner.remote).unwrap_or_default(),
-        );
         let host = self.host_info(inner);
         self.hub
             .set("agentHost", serde_json::to_value(host).unwrap_or_default());
