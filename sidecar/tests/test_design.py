@@ -92,6 +92,16 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(error)
         self.assertEqual(self.core.calls[-1], ("close", None))
 
+    async def test_a_design_held_back_for_the_user_is_not_open_yet(self) -> None:
+        self.core.answer = {"pending": True, "path": ".strata/design/a.html", "request": 7}
+        text, error = await self.call("design_open", {"path": ".strata/design/a.html"})
+        # Not an error: the agent carries on, and is told it is not open.
+        self.assertFalse(error)
+        self.assertEqual(self.core.calls, [("open", ".strata/design/a.html")])
+        self.assertIn("asked them to open the design", text)
+        self.assertNotIn("The design is open", text)
+        self.assertEqual(json.loads(text.splitlines()[-1]), {"path": ".strata/design/a.html", "pending": True})
+
     async def test_a_refusal_is_a_tool_error_the_agent_can_fix(self) -> None:
         self.core.error = RpcError(INVALID_PARAMS, "path must be a .html file inside the worktree")
         text, error = await self.call("design_open", {"path": "notes.txt"})
@@ -125,6 +135,7 @@ class GuidanceTest(unittest.TestCase):
             '<design-notes file=".strata/design/settings.html" rev="3">',
             "\\u003c",
             "edit the same file",
+            "strata asks them before showing",
         ]:
             self.assertIn(needed, guidance)
         # The viewer loads no file beside the design (docs/agents.md).

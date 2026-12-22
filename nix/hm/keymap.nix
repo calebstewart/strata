@@ -15,6 +15,7 @@
   lib,
   config,
   pkgs,
+  strataShellConfig,
   ...
 }:
 let
@@ -50,8 +51,32 @@ let
   wpctl = lib.getExe' pkgs.wireplumber "wpctl";
   brightnessctl = lib.getExe pkgs.brightnessctl;
   playerctl = lib.getExe pkgs.playerctl;
-  grimblast = lib.getExe pkgs.grimblast;
   loginctl = "${pkgs.systemd}/bin/loginctl";
+  quickshell = lib.getExe' cfg.quickshellPackage "quickshell";
+
+  # A hardware key's command, then the volume and brightness pill for `kind`
+  # (volume or mic; shell/osd): after the command, so the shell reads the new
+  # level. `quickshell ipc` finds the running shell by strata-shell.service's
+  # own config path (services.nix); with no shell running the key still
+  # works, it just shows nothing.
+  osdCall = "${quickshell} ipc -p ${strataShellConfig} call osd";
+  withOsd =
+    kind: command:
+    "${pkgs.writeShellScript "strata-key-${kind}" ''
+      "$@"
+      ${osdCall} ${kind} >/dev/null 2>&1 || true
+    ''} ${command}";
+  # brightnessctl's own report of the level it set (`-m`: device, class,
+  # current, percent, max), so the pill shows the device that changed, not
+  # whichever backlight sysfs lists first.
+  brightnessWithOsd =
+    step:
+    "${pkgs.writeShellScript "strata-key-brightness" ''
+      out=$(${brightnessctl} -m set "$1") || exit
+      IFS=, read -r _ _ _ percent _ <<<"$out"
+      percent=''${percent%\%}
+      [ -n "$percent" ] && ${osdCall} brightness "$percent" >/dev/null 2>&1 || true
+    ''} ${step}";
 
   # A terminal in the focused project's directory, or in $HOME when the
   # workspace is no project's. In its own scope like the terminals strata-core
@@ -78,7 +103,9 @@ let
       }
       // attrs
     );
-  # Hardware keys: no modifier, work on the lock screen.
+  # Hardware keys: no modifier, work on the lock screen. The volume, mute and
+  # brightness keys also show the level briefly (withOsd, brightnessWithOsd),
+  # but not on the lock screen.
   hardware =
     {
       repeat ? false,
@@ -136,26 +163,41 @@ let
 
     # Session.
     lock = bind ({ key = "Backspace"; } // exec "${loginctl} lock-session");
-    screenshot-region = shifted ({ key = "R"; } // exec "${grimblast} --notify copy area");
-    screenshot-screen = shifted ({ key = "P"; } // exec "${grimblast} --notify copy output");
+    # Screenshots go to a temporary file; their toast offers Send to agent,
+    # Save and Copy (crates/strata-core/src/screenshot.rs).
+    screenshot-region = shifted ({ key = "R"; } // exec "${strata} screenshot region");
+    screenshot-screen = shifted ({ key = "P"; } // exec "${strata} screenshot screen");
+    screenshot-window = shifted ({ key = "W"; } // exec "${strata} screenshot window");
 
     volume-up = hardware { repeat = true; } (
-      { key = "XF86AudioRaiseVolume"; } // exec "${wpctl} set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"
+      {
+        key = "XF86AudioRaiseVolume";
+      }
+      // exec (withOsd "volume" "${wpctl} set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+")
     );
     volume-down = hardware { repeat = true; } (
-      { key = "XF86AudioLowerVolume"; } // exec "${wpctl} set-volume @DEFAULT_AUDIO_SINK@ 5%-"
+      {
+        key = "XF86AudioLowerVolume";
+      }
+      // exec (withOsd "volume" "${wpctl} set-volume @DEFAULT_AUDIO_SINK@ 5%-")
     );
     volume-mute = hardware { } (
-      { key = "XF86AudioMute"; } // exec "${wpctl} set-mute @DEFAULT_AUDIO_SINK@ toggle"
+      {
+        key = "XF86AudioMute";
+      }
+      // exec (withOsd "volume" "${wpctl} set-mute @DEFAULT_AUDIO_SINK@ toggle")
     );
     mic-mute = hardware { } (
-      { key = "XF86AudioMicMute"; } // exec "${wpctl} set-mute @DEFAULT_AUDIO_SOURCE@ toggle"
+      {
+        key = "XF86AudioMicMute";
+      }
+      // exec (withOsd "mic" "${wpctl} set-mute @DEFAULT_AUDIO_SOURCE@ toggle")
     );
     brightness-up = hardware { repeat = true; } (
-      { key = "XF86MonBrightnessUp"; } // exec "${brightnessctl} set 5%+"
+      { key = "XF86MonBrightnessUp"; } // exec (brightnessWithOsd "5%+")
     );
     brightness-down = hardware { repeat = true; } (
-      { key = "XF86MonBrightnessDown"; } // exec "${brightnessctl} set 5%-"
+      { key = "XF86MonBrightnessDown"; } // exec (brightnessWithOsd "5%-")
     );
     media-play = hardware { } ({ key = "XF86AudioPlay"; } // exec "${playerctl} play-pause");
     media-pause = hardware { } ({ key = "XF86AudioPause"; } // exec "${playerctl} play-pause");

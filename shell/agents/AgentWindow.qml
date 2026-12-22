@@ -8,7 +8,10 @@
 // "Project intake"). Blank, it shows what the orchestrator was given
 // (IntakeSnapshot: sessions in flight, parked ideas); once talked to, the
 // conversation, and the proposal card (ProposalCard) when the orchestrator
-// has proposed a session. Start spawns it (project.intake.start) and
+// has proposed a session. Under the snapshot, the repository's open GitHub
+// issues (IssueList): a row's click fills the same card from the issue
+// (project.issue.card), its Start starts it at once (project.issue.start).
+// Start spawns it (project.intake.start) and
 // switches to its tab; the project tab is blank again behind it. The tab
 // has no ×: its menu has Close conversation and Park, and the conversation
 // is never forgotten from here. The window opens on it unless a session
@@ -42,6 +45,8 @@
 //   Ctrl+Tab       next tab (Ctrl+Shift+Tab the previous one)
 //   Ctrl+1…9       the first to ninth tab (Ctrl+1: the project)
 //   Ctrl+N         the + new tab, which starts a session without intake
+//   Up / Down      on the + new tab, with the box empty: choose a closed
+//                  session (Enter reopens it, Delete discards it)
 //   Ctrl+Enter     on the project tab, Start the proposed session
 //   Ctrl+.         stop the session (its tab stays; the next prompt resumes it)
 //   Ctrl+W         close the session: stop it and remove its tab
@@ -49,6 +54,11 @@
 //   Shift+Tab      the next permission mode: Default → Accept edits → Plan
 //                  (never into Auto, Don't ask or Bypass)
 //   Ctrl+Backspace in an empty box: clear the design's unsent notes
+//
+// The + new tab lists the project's closed sessions under the form
+// (ClosedSessions, #234: agent.closed.list): Reopen puts one back as a tab
+// (agent.reopen), whose next prompt resumes its conversation; Discard…
+// confirms as Delete does.
 //
 // The status strip shows the session's model and permission mode as two
 // controls; a click opens a menu of models (Claude Code's aliases, or
@@ -73,6 +83,17 @@
 // prompt: docs/protocol.md, "Design mode"); × removes one, Ctrl+Backspace in
 // an empty box clears them. The tab menu's "Open design…" opens a file from
 // the worktree as its design.
+//
+// Attachments (#235): Ctrl+V with an image on the clipboard (and no text)
+// attaches it; files dropped on the window are attached too. Each shows as
+// a chip above the reply box (× removes it) and goes with the next prompt
+// or start, as strata-core staged it (agent.attachment.*: an image as
+// itself, a small text file as its contents, any other file as its path).
+// Each tab keeps its own. An answer to a question takes text only: the
+// chips wait for the next prompt. An image over the cap (#267) waits on
+// its chip for the user to scale it down or send it as a path
+// (agent.attachment.fit; Ctrl+Shift+S scales them all), and nothing is
+// sent until they do.
 import Quickshell
 import QtQuick
 import ".."
@@ -110,6 +131,49 @@ FloatingWindow {
     property bool intakeOpening: false
     // A Start is under way.
     property bool starting: false
+
+    // ---- The project tab: open issues (docs/protocol.md, "Open issues") ----
+
+    // `project.issues`' last answer, or why there is none ({reason,
+    // message, until?}), and whether a fetch is on its way.
+    property var issueList: null
+    property var issueError: null
+    property bool issuesLoading: false
+    // The error says there is no GitHub origin, and was said before.
+    property bool issueErrorHidden: false
+    property int issueRequest: 0
+    property string issueSort: "updated"
+    property string issueLabel: ""
+    // The order and label the shown list was read with: a fetch for
+    // another that fails goes back to these, keeping the list (and its
+    // "all" chip) in view.
+    property string issueListSort: "updated"
+    property string issueListLabel: ""
+    // The label chips, from the last list fetched without a label.
+    property var issueChips: []
+    property int issueChipTotal: 0
+    // When the list was last asked for: its ages count from then.
+    property real issueNow: Date.now()
+    // The issue whose card is being fetched (0: none), and the card
+    // itself: project.issue.card's answer, with `proposedAt` (a counter, so
+    // ProposalCard loads each new card) and `model`.
+    property int issueLoading: 0
+    property var issueCard: null
+    property int issueCards: 0
+    readonly property bool snapshotShown: intakeShown && !intakeStarted
+    readonly property bool issuesShown: issueList !== null || issuesLoading || (issueError !== null && !issueErrorHidden)
+    // The card on the project tab: the orchestrator's proposal, else an
+    // issue's while the tab is blank.
+    readonly property var cardProposal: proposal ?? (intakeStarted ? null : issueCard)
+    onSnapshotShownChanged: {
+        if (snapshotShown)
+            fetchIssues(false);
+    }
+    // A conversation took over the tab: the issue's card is done with.
+    onIntakeStartedChanged: {
+        if (intakeStarted)
+            issueCard = null;
+    }
     // Sessions (by agent id) started from intake, whose first prompt is
     // their brief (agent.brief's `intake`): true, false, or not asked yet.
     property var fromIntake: ({})
@@ -188,8 +252,34 @@ FloatingWindow {
     // The session's open design (the `designs` part), and its unsent notes.
     readonly property var design: agent && agent.hosted ? (StrataState.parts.designs ?? {})[agent.id] ?? null : null
     readonly property var notes: design ? design.notes ?? [] : []
+    // The session the user has in focus: this window is Hyprland's active
+    // one and shows it. strata-core is told (agent.window.focus), since an
+    // agent shows a design without asking only while the user is with it
+    // (docs/agents.md, "Design mode").
+    readonly property string focusedAgent: AgentWindows.isFocused(projectId) && agent && agent.hosted ? agent.id : ""
+    // What strata-core was last told this window has in focus, or "".
+    property string reportedFocus: ""
+    onFocusedAgentChanged: reportFocus(false)
+
+    // Tells strata-core about a change of focus; `again` repeats it (it
+    // restarted, and lost it).
+    function reportFocus(again) {
+        const was = reportedFocus;
+        const now = focusedAgent;
+        if (was === now && !again)
+            return;
+        // An unfocus clears only the agent it names, so the order of two
+        // windows' reports does not matter.
+        if (was !== "" && was !== now)
+            StrataState.call("agent.window.focus", { agent: was, focused: false });
+        if (now !== "")
+            StrataState.call("agent.window.focus", { agent: now, focused: true });
+        reportedFocus = now;
+    }
     // Enter sends the notes from an empty box: a prompt, not an answer.
     readonly property bool notesAlone: notes.length > 0 && !question && selectedId !== "new"
+    // Attachments go without text (not with an answer, which is text).
+    readonly property bool attachedAlone: attached.length > 0 && !question
     // Every tab, in order.
     readonly property var tabIds: ["intake"].concat(sessions.map(a => a.id), ["new"])
     // The session tabs, by agent id: the tabs (and their turning dots) stay
@@ -235,6 +325,10 @@ FloatingWindow {
     // the wrong agent.
     property var drafts: ({})
     property string draftFor: ""
+    // Attachments for the next prompt (as agent.attachment.add returns
+    // them): the shown tab's, and the other tabs' by tab.
+    property var attached: []
+    property var attachedDrafts: ({})
     property string status: ""
     property bool sending: false
     // The selected tab's slash commands (agent.commands), and the session
@@ -256,12 +350,15 @@ FloatingWindow {
     // The session the design path is asked for.
     property string designFor: ""
     // A menu, confirm or rename has the keyboard: the session keys wait.
-    readonly property bool modal: menu.open || hostPop.open || deleteConfirm.open || renaming !== "" || modelMenu.open || modeMenu.open || bypassConfirm.open || designMenu.open
+    readonly property bool modal: menu.open || hostPop.open || deleteConfirm.open || renaming !== "" || modelMenu.open || modeMenu.open || bypassConfirm.open || designMenu.open || issueMenu.open
 
     onSelectedIdChanged: {
-        if (draftFor !== "")
+        if (draftFor !== "") {
             drafts[draftFor] = reply.text;
+            attachedDrafts[draftFor] = attached;
+        }
         reply.text = drafts[selectedId] ?? "";
+        attached = attachedDrafts[selectedId] ?? [];
         draftFor = selectedId;
         status = "";
         Qt.callLater(restoreUnsent);
@@ -269,6 +366,10 @@ FloatingWindow {
         commandsFrom = "";
         renaming = "";
         askBrief();
+        // The + new tab's closed sessions, asked afresh each time it shows.
+        closedChosenId = "";
+        if (selectedId === "new")
+            loadClosed();
     }
     Component.onCompleted: {
         // A window opened without a tab to show: a session that needs you,
@@ -284,8 +385,40 @@ FloatingWindow {
         Qt.callLater(restoreUnsent);
         if (!intakePart || !intakePart.snapshot)
             openIntake();
+        if (snapshotShown)
+            fetchIssues(false);
+        takeSent();
         if (reviewing)
             review.forceActiveFocus();
+        reportFocus(false);
+    }
+    Component.onDestruction: {
+        if (reportedFocus !== "")
+            StrataState.call("agent.window.focus", { agent: reportedFocus, focused: false });
+    }
+
+    // Attachments sent to this window from outside (a screenshot's Send to
+    // agent, AgentWindows.sent): into the shown tab's box when it takes a
+    // prompt, else the + new tab's. Out of review, so the box shows.
+    function takeSent() {
+        const list = AgentWindows.takeSent(projectId);
+        if (list.length === 0)
+            return;
+        if (selectedId !== "new" && (!agent || handedOff))
+            AgentWindows.select(projectId, "new");
+        if (reviewing)
+            AgentWindows.setReviewing(projectId, agent.id, false);
+        for (const a of list)
+            addAttached(selectedId, a);
+        status = "";
+    }
+
+    Connections {
+        target: AgentWindows
+
+        function onSentChanged() {
+            win.takeSent();
+        }
     }
 
     // The part lost the project's conversation (it was forgotten), or the
@@ -306,6 +439,7 @@ FloatingWindow {
         function onResynced() {
             if (!win.intakePart || !win.intakePart.snapshot)
                 win.openIntake();
+            win.reportFocus(true);
         }
     }
 
@@ -475,6 +609,267 @@ FloatingWindow {
         });
     }
 
+    // ---- Open issues ----
+
+    // The labels of `issues`, most used first: [{name, color, count}].
+    function labelsOf(issues) {
+        const by = {};
+        for (const i of issues)
+            for (const l of i.labels ?? []) {
+                by[l.name] = by[l.name] ?? {
+                    name: l.name,
+                    color: l.color,
+                    count: 0
+                };
+                by[l.name].count += 1;
+            }
+        return Object.values(by).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    }
+
+    // Asks for the open issues in the chosen order and label: strata-core
+    // answers from its cache while that is fresh, unless `refresh`.
+    function fetchIssues(refresh) {
+        if (!project)
+            return;
+        const request = ++issueRequest;
+        issuesLoading = true;
+        issueNow = Date.now();
+        const params = {
+            project: projectId,
+            sort: issueSort
+        };
+        if (issueLabel !== "")
+            params.label = issueLabel;
+        if (refresh)
+            params.refresh = true;
+        StrataState.call("project.issues", params, (err, result) => {
+            if (request !== issueRequest)
+                return;
+            issuesLoading = false;
+            issueNow = Date.now();
+            if (err) {
+                const reason = err.code === -32601 ? "old_core" : (err.data && err.data.reason) || "other";
+                // Another order or label failed: the list shown stays, as
+                // it was read, and the status line says why.
+                if (issueList && (issueSort !== issueListSort || issueLabel !== issueListLabel)) {
+                    status = issueFailure(err, reason);
+                    issueSort = issueListSort;
+                    issueLabel = issueListLabel;
+                    return;
+                }
+                issueList = null;
+                issueError = {
+                    reason: reason,
+                    message: err.message,
+                    until: err.data ? err.data.until : undefined
+                };
+                // No GitHub origin: said once in the project, then left out.
+                const noGithub = reason === "no_origin" || reason === "not_github" || reason === "old_core";
+                issueErrorHidden = noGithub && AgentWindows.issuesNoted[String(projectId)] === true;
+                if (noGithub)
+                    AgentWindows.noteIssues(projectId);
+                return;
+            }
+            issueError = null;
+            issueErrorHidden = false;
+            issueList = result;
+            issueListSort = params.sort;
+            issueListLabel = params.label ?? "";
+            if (issueLabel === "") {
+                issueChips = labelsOf(result.issues ?? []);
+                issueChipTotal = (result.issues ?? []).length;
+            }
+        });
+    }
+
+    // Why another order or label could not be read, in a line.
+    function issueFailure(err, reason) {
+        if (err.code === -32602)
+            return "GitHub can't list issues by that label.";
+        return ({
+                rate_limited: "GitHub's rate limit is used up; showing the list from before.",
+                unreachable: "Can't reach GitHub; showing the list from before.",
+                no_token: "strata has no GitHub token; sign in with gh auth login.",
+                refused: "GitHub refused strata's token; sign in again with gh auth login."
+            })[reason] ?? err.message;
+    }
+
+    function openIssueSortMenu(chip) {
+        const issues = issueList ? issueList.issues ?? [] : [];
+        const priority = issues.some(i => (i.labels ?? []).some(l => /^priority\s*:/i.test(l.name)));
+        issueMenu.mode = "sort";
+        issueMenu.heading = "";
+        issueMenu.items = [
+            {
+                value: "updated",
+                label: "updated",
+                about: "Most recently updated first."
+            },
+            {
+                value: "newest",
+                label: "newest",
+                about: "Most recently opened first."
+            },
+            {
+                value: "oldest",
+                label: "oldest",
+                about: "Opened longest ago first."
+            },
+            {
+                value: "comments",
+                label: "most comments"
+            },
+            {
+                value: "reactions",
+                label: "most +1"
+            }
+        ].concat(priority ? [
+            {
+                value: "priority",
+                label: "priority",
+                about: "By their priority label, then most recently updated."
+            }
+        ] : []);
+        issueMenu.current = issueSort;
+        issueMenu.show(chip.mapToItem(issueMenu, 0, chip.height + Theme.spaceXs));
+    }
+
+    function openIssueLabelMenu(chip, labels) {
+        issueMenu.mode = "label";
+        issueMenu.heading = "";
+        issueMenu.items = labels.map(l => ({
+                    value: l.name,
+                    label: l.name + "  " + l.count
+                }));
+        issueMenu.current = issueLabel;
+        issueMenu.show(chip.mapToItem(issueMenu, 0, chip.height + Theme.spaceXs));
+    }
+
+    function pickIssueMenu(value) {
+        if (issueMenu.mode === "sort")
+            issueSort = value;
+        else
+            issueLabel = value;
+        fetchIssues(false);
+    }
+
+    function pickIssueLabel(label) {
+        if (label === issueLabel)
+            return;
+        issueLabel = label;
+        fetchIssues(false);
+    }
+
+    // Opens `url` in the browser if it is in the listed repository.
+    function openIssueUrl(url) {
+        const repo = issueList ? issueList.repo : "";
+        if (repo !== "" && (url ?? "").startsWith("https://github.com/" + repo + "/"))
+            Qt.openUrlExternally(url);
+    }
+
+    // Fetches issue `n`'s card: shown, or handed to `then`.
+    function openIssueCard(n, then) {
+        if (issueLoading !== 0 || starting)
+            return;
+        issueLoading = n;
+        const params = {
+            project: projectId,
+            issue: n
+        };
+        // The card is for the repository the row was listed from.
+        if (issueList)
+            params.repo = issueList.repo;
+        StrataState.call("project.issue.card", params, (err, result) => {
+            issueLoading = 0;
+            if (err) {
+                status = err.message;
+                return;
+            }
+            if (then) {
+                then(result);
+                return;
+            }
+            card.error = "";
+            issueCard = Object.assign({}, result, {
+                proposedAt: ++issueCards,
+                model: null
+            });
+            // Once the card has taken its room, its row stays in view.
+            Qt.callLater(() => showIssueRow(n));
+        });
+    }
+
+    // Scrolls the blank tab so issue `n`'s row shows above the card.
+    function showIssueRow(n) {
+        const row = issueListView.rowOf(n);
+        if (!row)
+            return;
+        const top = row.mapToItem(snapshotPanel, 0, 0).y;
+        const bottom = top + row.height + Theme.spaceS;
+        if (bottom > snapshotView.contentY + snapshotView.height)
+            snapshotView.contentY = Math.min(bottom - snapshotView.height, snapshotView.contentHeight - snapshotView.height);
+        else if (top < snapshotView.contentY)
+            snapshotView.contentY = Math.max(0, top - Theme.spaceS);
+    }
+
+    // Start on a row: the issue's card, started as it is; for the issue
+    // whose card is open, that card as edited.
+    function quickStartIssue(n) {
+        if (issueCard && issueCard.issue === n && !proposal) {
+            card.submit();
+            return;
+        }
+        openIssueCard(n, c => startIssue(c.issue, c.title, c.branch, c.brief, ""));
+    }
+
+    function startIssue(issue, title, branch, brief, model) {
+        if (starting)
+            return;
+        starting = true;
+        card.error = "";
+        const params = {
+            project: projectId,
+            issue: issue,
+            title: title,
+            branch: branch,
+            brief: brief
+        };
+        if (model !== "" && model !== "default")
+            params.model = model;
+        StrataState.call("project.issue.start", params, (err, result) => {
+            starting = false;
+            if (err) {
+                // The card stays, to fix and try again.
+                if (issueCard && issueCard.issue === issue)
+                    card.error = err.message;
+                else
+                    status = err.message;
+                return;
+            }
+            fromIntake = Object.assign({}, fromIntake, { [result.agent]: true });
+            // Another issue's card, open meanwhile, stays with its edits.
+            if (issueCard && issueCard.issue === issue)
+                issueCard = null;
+            selectTab(result.agent);
+        });
+    }
+
+    // Talk it through: the intake conversation scopes the issue, reading it
+    // with its own github_get (as tool output, not the user's words).
+    function talkIssue() {
+        if (!issueCard || !intake)
+            return;
+        const n = issueCard.issue;
+        issueCard = null;
+        StrataState.call("agent.prompt", {
+            id: intake.agent,
+            prompt: "Let's scope issue #" + n + " before starting it."
+        }, err => {
+            if (err)
+                status = err.message;
+        });
+    }
+
     // Whether the selected session was started from intake (its first
     // prompt is its brief), asked once per session.
     function askBrief() {
@@ -492,7 +887,9 @@ FloatingWindow {
     // A send from tab `tab` finished. The user may have switched tabs while
     // it was in flight: clear the draft of the tab that sent, not the one
     // shown now, so nothing is lost or sent twice.
-    function done(tab, err) {
+    // `sentIds`: the attachments the send took (an answer takes none). Only
+    // those leave the box: one that arrived while it was on its way stays.
+    function done(tab, err, sentIds) {
         sending = false;
         // Held back while the send was on its way (restoreUnsent).
         Qt.callLater(restoreUnsent);
@@ -501,19 +898,169 @@ FloatingWindow {
             return false;
         }
         drafts[tab] = "";
+        if (sentIds && sentIds.length > 0)
+            setAttached(tab, attachedOf(tab).filter(a => !sentIds.includes(a.id)));
         if (selectedId === tab)
             reply.text = "";
         status = "";
         return true;
     }
 
+    function attachedOf(tab) {
+        return tab === selectedId ? attached : attachedDrafts[tab] ?? [];
+    }
+
+    function setAttached(tab, list) {
+        if (tab === selectedId)
+            attached = list;
+        else
+            attachedDrafts[tab] = list;
+    }
+
+    // Adds a staged attachment to tab `tab`'s chips (once).
+    function addAttached(tab, a) {
+        const list = attachedOf(tab);
+        if (!a || list.some(x => x.id === a.id))
+            return;
+        setAttached(tab, list.concat([a]));
+        if (a.oversize && selectedId === tab)
+            status = oversizeStatus(a);
+    }
+
+    // Images over the cap waiting for the user to choose (#267): none is
+    // sent until it is scaled down, made a path, or removed.
+    readonly property var oversized: attached.filter(a => a.oversize)
+
+    function oversizeStatus(a) {
+        return a.name + " is over 3.75 MiB: scale it down (Ctrl+Shift+S), send it as a path, or remove it";
+    }
+
+    // An oversized image's choice ("scaled" or "path"): strata-core makes
+    // the replacement, under the same id. Its chip says "scaling…" meanwhile.
+    function fitAttached(id, how, then) {
+        const tab = selectedId;
+        const a = attached.find(x => x.id === id);
+        if (!a || !a.oversize || a.fitting) {
+            if (then)
+                then();
+            return;
+        }
+        const swap = b => setAttached(tab, attachedOf(tab).map(x => x.id === id ? b : x));
+        swap(Object.assign({}, a, {
+            fitting: true
+        }));
+        StrataState.call("agent.attachment.fit", {
+            id: id,
+            as: how
+        }, (err, result) => {
+            if (err) {
+                // No longer staged (pruned): the chip goes too, or it would
+                // hold back every send.
+                if (err.message.includes(" is gone"))
+                    setAttached(tab, attachedOf(tab).filter(x => x.id !== id));
+                else
+                    swap(a);
+                if (selectedId === tab)
+                    status = err.message;
+            } else {
+                swap(result.attachment);
+                if (selectedId === tab && status.startsWith(a.name + " is over"))
+                    status = "";
+            }
+            if (then)
+                then();
+        });
+    }
+
+    // Ctrl+Shift+S: every image waiting scaled down, one after another
+    // (a large one takes hundreds of MiB to decode).
+    function scaleAll() {
+        const tab = selectedId;
+        const ids = oversized.filter(a => !a.fitting).map(a => a.id);
+        const next = () => {
+            if (selectedId === tab && ids.length > 0)
+                fitAttached(ids.shift(), "scaled", next);
+        };
+        next();
+    }
+
+    // × on a chip: gone from the box, and unstaged. Not while a send is on
+    // its way: the host may not have read it yet.
+    function removeAttached(id) {
+        if (sending)
+            return;
+        attached = attached.filter(a => a.id !== id);
+        StrataState.call("agent.attachment.remove", { id: id }, () => {});
+    }
+
+    // Ctrl+V: the clipboard's image as an attachment; anything else (or
+    // no strata-core) is pasted as text, as it always was. The answer takes
+    // a moment (strata-core asks the clipboard, for at most 2 s): text goes
+    // where the caret was when Ctrl+V was pressed, and nowhere once the tab
+    // has changed.
+    function pasteAttachment() {
+        const tab = selectedId;
+        const at = reply.caret();
+        const pasteText = () => {
+            if (selectedId === tab)
+                reply.pasteText(at);
+        };
+        StrataState.call("agent.attachment.paste", {}, (err, result) => {
+            if (err) {
+                if (selectedId === tab)
+                    status = err.message;
+                pasteText();
+            } else if (result && result.attachment) {
+                if (selectedId === tab)
+                    status = "";
+                addAttached(tab, result.attachment);
+            } else {
+                pasteText();
+            }
+        });
+    }
+
+    // Files dropped on the window: each attached as strata-core makes of
+    // it, or the reason it was refused.
+    function attachFiles(urls) {
+        const tab = selectedId;
+        for (const url of urls) {
+            const s = String(url);
+            if (!s.startsWith("file://")) {
+                status = "Only files can be attached.";
+                continue;
+            }
+            const path = decodeURIComponent(s.slice("file://".length));
+            StrataState.call("agent.attachment.add", { path: path }, (err, result) => {
+                if (err)
+                    status = err.message;
+                else
+                    addAttached(tab, result.attachment);
+            });
+        }
+    }
+
     function send() {
         const text = reply.text.trim();
         const tab = selectedId;
-        // An empty box sends only the design's notes (strata-core takes a
-        // prompt with notes and no text).
-        if ((!text && !notesAlone) || sending)
+        const ids = attached.map(a => a.id);
+        // An empty box with nothing attached reopens the closed session
+        // chosen beside it; with attachments, it starts a new one.
+        if (tab === "new" && !text && ids.length === 0 && closedChosen >= 0) {
+            reopenClosed(closedSessions[closedChosen]);
             return;
+        }
+        // An empty box sends only the design's notes, or the attachments
+        // (strata-core takes a prompt with either and no text).
+        if ((!text && !notesAlone && !attachedAlone) || sending)
+            return;
+        // Nothing goes while an image waits for a choice (strata-core
+        // would refuse it too). An answer takes no attachments, so it
+        // goes all the same.
+        if (oversized.length > 0 && (tab === "new" || !question)) {
+            status = oversized[0].fitting ? oversized[0].name + " is being scaled down: send once it is done." : oversizeStatus(oversized[0]);
+            return;
+        }
         if (tab === "new") {
             if (!project)
                 return;
@@ -522,6 +1069,8 @@ FloatingWindow {
                 cwd: project.path,
                 prompt: text
             };
+            if (ids.length > 0)
+                params.attachments = ids;
             if (newModel !== "")
                 params.model = newModel;
             if (newMode !== "") {
@@ -530,7 +1079,7 @@ FloatingWindow {
                 params.confirm = newMode === "bypassPermissions";
             }
             StrataState.call("agent.spawn", params, (err, result) => {
-                if (!done(tab, err))
+                if (!done(tab, err, ids))
                     return;
                 AgentWindows.select(projectId, result.agent);
                 // Bypass was confirmed for that agent, not the next one.
@@ -540,6 +1089,8 @@ FloatingWindow {
         } else if (!agent || handedOff) {
             return;
         } else if (question) {
+            if (!text)
+                return;
             sending = true;
             StrataState.call("agent.request.answer", { id: question.id, text: text }, (err, result) => {
                 if (done(tab, err) && result && !result.answered)
@@ -547,7 +1098,13 @@ FloatingWindow {
             });
         } else {
             sending = true;
-            StrataState.call("agent.prompt", { id: agent.id, prompt: text }, err => done(tab, err));
+            const params = {
+                id: agent.id,
+                prompt: text
+            };
+            if (ids.length > 0)
+                params.attachments = ids;
+            StrataState.call("agent.prompt", params, err => done(tab, err, ids));
         }
     }
 
@@ -589,8 +1146,17 @@ FloatingWindow {
             restoring = "";
             const prompts = err || !result ? [] : result.prompts ?? [];
             const texts = prompts.map(p => p.text ?? "").filter(t => t.trim() !== "");
-            if (texts.length === 0)
+            // Their attachments come back as chips while still staged.
+            const back = prompts.flatMap(p => p.attachments ?? []);
+            const lost = prompts.flatMap(p => p.lost ?? []);
+            for (const a of back)
+                addAttached(tab, a);
+            const lostNote = lost.length === 0 ? "" : " " + lost.join(", ") + (lost.length === 1 ? " is" : " are") + " no longer attached.";
+            if (texts.length === 0) {
+                if ((back.length > 0 || lost.length > 0) && selectedId === tab)
+                    status = "The session ended before taking your reply: its attachments are back." + lostNote;
                 return;
+            }
             // Switched tabs meanwhile: the replies wait in that tab's draft.
             const shown = selectedId === tab;
             const typed = shown ? reply.text : drafts[tab] ?? "";
@@ -600,7 +1166,7 @@ FloatingWindow {
                 return;
             reply.text = text;
             const cut = prompts.some(p => p.truncated === true);
-            status = (texts.length === 1 ? "The session ended before taking your reply: it is back in the box." : "The session ended before taking " + texts.length + " replies: they are back in the box.") + (cut ? " Only the start of one was kept." : "");
+            status = (texts.length === 1 ? "The session ended before taking your reply: it is back in the box." : "The session ended before taking " + texts.length + " replies: they are back in the box.") + (cut ? " Only the start of one was kept." : "") + lostNote;
         });
     }
 
@@ -627,6 +1193,81 @@ FloatingWindow {
             if (err)
                 status = err.message;
         });
+    }
+
+    // ---- Closed sessions, on the + new tab (#234) ----
+
+    // agent.closed.list's answer for this project, and the session Up/Down
+    // chose ("": none). Kept by id, not by row: a reload can insert a
+    // session above it (one closed meanwhile), and Enter or Delete must
+    // still act on the one the user chose. Gone from the list, nothing is
+    // chosen.
+    property var closedSessions: []
+    property int closedTotal: 0
+    property string closedChosenId: ""
+    readonly property int closedChosen: closedChosenId === "" ? -1 : closedSessions.findIndex(c => c.agent === closedChosenId)
+    // Which loadClosed() an answer is for.
+    property int closedRequest: 0
+    // Changes when a session opens or closes: the list is asked again.
+    readonly property string sessionIds: sessions.map(a => a.id).join(" ")
+    onSessionIdsChanged: {
+        if (selectedId === "new")
+            loadClosed();
+    }
+
+    function loadClosed() {
+        const r = ++closedRequest;
+        StrataState.call("agent.closed.list", { project: projectId }, (err, result) => {
+            if (r !== closedRequest)
+                return;
+            // A strata-core without it (-32601) has no list to show.
+            if (err) {
+                if (err.code !== -32601)
+                    status = err.message;
+                return;
+            }
+            closedSessions = result.sessions ?? [];
+            closedTotal = result.total ?? closedSessions.length;
+        });
+    }
+
+    // Up/Down in the empty box: -1 is above the first row (none chosen).
+    function chooseClosed(delta) {
+        const n = closedSessions.length;
+        if (n === 0)
+            return;
+        const at = Math.max(-1, Math.min(n - 1, closedChosen + delta));
+        closedChosenId = at < 0 ? "" : closedSessions[at].agent;
+    }
+
+    function reopenClosed(row) {
+        if (!row || sending)
+            return;
+        // Not through done(): that clears the + new draft, and Reopen can be
+        // clicked with a prompt half written in the box.
+        sending = true;
+        StrataState.call("agent.reopen", { id: row.agent }, (err, result) => {
+            sending = false;
+            if (err) {
+                status = err.message;
+                return;
+            }
+            status = "";
+            closedChosenId = "";
+            // Selected as soon as it reaches the agents part.
+            AgentWindows.select(projectId, result.agent);
+            if (result.transcriptOnly)
+                status = "Its worktree and branch are gone: only the conversation is back.";
+        });
+    }
+
+    function discardClosed(row) {
+        if (row)
+            deleteConfirm.show({
+                id: row.agent,
+                title: row.title,
+                name: row.branch
+            });
     }
 
     // ---- Session actions: the tab menu and its keys (the CLI has them as
@@ -842,6 +1483,40 @@ FloatingWindow {
     Rectangle {
         anchors.fill: parent
         color: Theme.background
+
+        // Ctrl, for Ctrl+click on a web address (Modifiers.qml): a key the
+        // focused item leaves (the reply box and the text leave Ctrl alone)
+        // comes up to here. Cleared when the window loses the keyboard, as
+        // the release may go elsewhere.
+        Keys.onPressed: event => {
+            Modifiers.ctrl = event.key === Qt.Key_Control || (event.modifiers & Qt.ControlModifier) !== 0;
+            event.accepted = false;
+        }
+        Keys.onReleased: event => {
+            if (event.key === Qt.Key_Control)
+                Modifiers.ctrl = false;
+            event.accepted = false;
+        }
+        readonly property bool windowActive: Window.active
+        onWindowActiveChanged: {
+            if (!windowActive)
+                Modifiers.ctrl = false;
+        }
+        // And from each move anywhere in the window (gaps between texts,
+        // popups closed), which catches a release that went elsewhere; set
+        // that way in a window without the keyboard, it is cleared when the
+        // pointer leaves.
+        HoverHandler {
+            onPointChanged: {
+                const ctrl = (point.modifiers & Qt.ControlModifier) !== 0;
+                if (Modifiers.ctrl !== ctrl)
+                    Modifiers.ctrl = ctrl;
+            }
+            onHoveredChanged: {
+                if (!hovered && !parent.windowActive)
+                    Modifiers.ctrl = false;
+            }
+        }
 
         // Shortcuts live on an item, so they belong to the window's keyboard.
         Shortcut {
@@ -1391,7 +2066,7 @@ FloatingWindow {
 
             visible: win.intakeShown && !win.intakeStarted
             anchors.top: header.bottom
-            anchors.bottom: reply.top
+            anchors.bottom: card.visible ? card.top : reply.top
             width: parent.width
             contentHeight: Math.max(snapshotPanel.implicitHeight, height)
             boundsBehavior: Flickable.StopAtBounds
@@ -1412,6 +2087,32 @@ FloatingWindow {
                 projectName: win.project ? win.project.name : ""
                 defaultMode: win.projectMode === "" ? "" : chips.modeLabel(win.projectMode)
                 onDefaultModeClicked: link => win.openProjectModeMenu(link)
+                issuesShown: win.issuesShown
+
+                IssueList {
+                    id: issueListView
+
+                    width: snapshotPanel.width
+                    list: win.issueList
+                    error: win.issueErrorHidden ? null : win.issueError
+                    loading: win.issuesLoading
+                    sort: win.issueSort
+                    label: win.issueLabel
+                    chipLabels: win.issueChips
+                    chipTotal: win.issueChipTotal
+                    loadingIssue: win.issueLoading
+                    selectedIssue: win.issueCard && !win.proposal ? win.issueCard.issue : 0
+                    agents: StrataState.parts.agents ?? []
+                    now: win.issueNow
+                    onRefresh: win.fetchIssues(true)
+                    onSortClicked: chip => win.openIssueSortMenu(chip)
+                    onLabelPicked: label => win.pickIssueLabel(label)
+                    onMoreLabelsClicked: (chip, labels) => win.openIssueLabelMenu(chip, labels)
+                    onOpenCard: n => win.openIssueCard(n, null)
+                    onQuickStart: n => win.quickStartIssue(n)
+                    onOpenUrl: url => win.openIssueUrl(url)
+                    onOpenSession: id => win.selectTab(id)
+                }
             }
 
             Text {
@@ -1431,18 +2132,31 @@ FloatingWindow {
         ProposalCard {
             id: card
 
-            visible: win.intakeShown && !!win.proposal
+            visible: win.intakeShown && !!win.cardProposal
             anchors.bottom: reply.top
             anchors.bottomMargin: Theme.spaceS
             x: Theme.spaceL + Theme.spaceXs
             width: parent.width - 2 * x
             height: visible ? implicitHeight : 0
-            proposal: win.proposal
+            proposal: win.cardProposal
+            issue: !win.proposal && win.issueCard ? win.issueCard.issue : 0
+            issueUrl: !win.proposal && win.issueCard ? win.issueCard.url : ""
             starting: win.starting
             modelLabel: m => chips.modelLabel(m === "" ? "default" : m)
-            onStart: (title, branch, brief, model) => win.startProposal(title, branch, brief, model)
+            onStart: (title, branch, brief, model) => {
+                if (card.issue > 0)
+                    win.startIssue(card.issue, title, branch, brief, model);
+                else
+                    win.startProposal(title, branch, brief, model);
+            }
             onKeepTalking: reply.forceActiveFocus()
             onPark: win.park()
+            onTalkItThrough: win.talkIssue()
+            onDismiss: {
+                win.issueCard = null;
+                reply.forceActiveFocus();
+            }
+            onOpenIssue: url => win.openIssueUrl(url)
             onModelClicked: chip => win.openModelMenu(chip, "proposal")
             // Start takes the project's default mode: the card shows it and
             // changes it, through the + new tab's menu.
@@ -1524,6 +2238,47 @@ FloatingWindow {
                     }
                 }
             }
+
+            // Closed sessions, scrolling in the room the form leaves.
+            Flickable {
+                id: closedView
+
+                visible: win.selectedId === "new" && win.closedSessions.length > 0
+                width: parent.width
+                height: Math.max(0, reply.y - (parent.y + y) - Theme.spaceL)
+                contentHeight: closedList.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+
+                ClosedSessions {
+                    id: closedList
+
+                    width: closedView.width
+                    sessions: win.closedSessions
+                    total: win.closedTotal
+                    chosen: win.closedChosen
+                    onChoose: index => {
+                        win.closedChosenId = win.closedSessions[index]?.agent ?? "";
+                        reply.forceActiveFocus();
+                    }
+                    onReopen: row => win.reopenClosed(row)
+                    onDiscard: row => win.discardClosed(row)
+                    onChosenChanged: {
+                        // Keep the chosen row in view.
+                        let item = null;
+                        for (let i = 0, n = -1; i < closedList.children.length && !item; i++) {
+                            if (closedList.children[i].objectName === "closedSession" && ++n === chosen)
+                                item = closedList.children[i];
+                        }
+                        if (!item)
+                            return;
+                        if (item.y < closedView.contentY)
+                            closedView.contentY = item.y;
+                        else if (item.y + item.height > closedView.contentY + closedView.height)
+                            closedView.contentY = item.y + item.height - closedView.height;
+                    }
+                }
+            }
         }
 
         // The reply box (Composer), its key hints and the slash-command
@@ -1541,13 +2296,26 @@ FloatingWindow {
             busy: win.busy && !win.handedOff
             asking: !!win.question
             moreKeys: {
-                if (!win.intakeShown)
-                    return [];
                 const out = [];
-                if (win.proposal)
+                if (win.oversized.some(a => !a.fitting))
+                    out.push({
+                        key: "Ctrl+Shift+S",
+                        label: "scale down"
+                    });
+                if (win.selectedId === "new" && win.closedSessions.length > 0)
+                    return out.concat(win.closedChosen >= 0 ? [{
+                                key: "Del",
+                                label: "discard"
+                            }] : [{
+                                key: "↑↓",
+                                label: "closed sessions"
+                            }]);
+                if (!win.intakeShown)
+                    return out;
+                if (win.cardProposal)
                     out.push({
                         key: "Ctrl+Enter",
-                        label: "start the proposal"
+                        label: win.proposal ? "start the proposal" : "start the issue"
                     });
                 out.push({
                     key: "Ctrl+N",
@@ -1555,13 +2323,14 @@ FloatingWindow {
                 });
                 return out;
             }
-            ctrlSubmits: win.intakeShown && !!win.proposal
+            ctrlSubmits: win.intakeShown && !!win.cardProposal
             onCtrlSubmit: card.submit()
-            sendLabel: win.selectedId === "new" ? "start" : win.question ? "answer" : win.notes.length > 0 ? "send with " + win.notes.length + (win.notes.length === 1 ? " note" : " notes") : "send"
+            sendLabel: win.selectedId === "new" ? (win.closedChosen >= 0 && reply.text.trim() === "" ? "reopen" : "start") : win.question ? "answer" : win.notes.length > 0 ? "send with " + win.notes.length + (win.notes.length === 1 ? " note" : " notes") : "send"
             notes: win.handedOff ? [] : win.notes
             queued: win.queued
+            attachments: win.handedOff ? [] : win.attached
             notesPath: win.design ? win.design.path : ""
-            sendsEmpty: win.notesAlone && !win.handedOff
+            sendsEmpty: (win.notesAlone || win.attachedAlone) && !win.handedOff
             status: win.status !== "" ? win.status : win.sending ? "Sending…" : ""
             statusIsError: win.status !== ""
             commands: win.commands
@@ -1573,12 +2342,18 @@ FloatingWindow {
                 if (!win.agent)
                     return "";
                 if (win.intakeShown && !win.question)
-                    return win.proposal ? "Edit the proposal above, or keep talking…" : win.intakeStarted ? "Reply to the orchestrator…" + (win.busy ? " (queued until it is free)" : "") : "Describe something you want to work on, or ask about the project…";
+                    return win.proposal ? "Edit the proposal above, or keep talking…" : win.issueCard && !win.intakeStarted ? "Edit the card above, or talk it through with intake…" : win.intakeStarted ? "Reply to the orchestrator…" + (win.busy ? " (queued until it is free)" : "") : "Describe something you want to work on, or ask about the project…";
                 if (win.handedOff)
                     return win.agentTitle + " continues in a terminal.";
                 if (win.question)
                     return "Answer " + win.agentTitle + "'s question…";
                 return "Reply to " + win.agentTitle + "…" + (win.busy ? " (queued until it is free)" : "");
+            }
+            picking: win.selectedId === "new" && win.closedSessions.length > 0
+            onPick: delta => win.chooseClosed(delta)
+            onPickDelete: {
+                if (win.closedChosen >= 0)
+                    win.discardClosed(win.closedSessions[win.closedChosen]);
             }
             onSubmit: win.send()
             onStop: win.interrupt()
@@ -1590,6 +2365,10 @@ FloatingWindow {
                     id: id
                 }, err => win.report(err))
             onCancelQueued: uuid => win.cancelQueued(uuid)
+            onRemoveAttachment: id => win.removeAttached(id)
+            onPasteWanted: win.pasteAttachment()
+            onFitAttachment: (id, how) => win.fitAttached(id, how)
+            onScaleWanted: win.scaleAll()
             onClearNotes: StrataState.call("design.note.clear", {
                     agent: win.agent.id
                 }, err => win.report(err))
@@ -1614,7 +2393,12 @@ FloatingWindow {
         DeleteConfirm {
             id: deleteConfirm
 
-            onClosed: (win.reviewing ? review : reply).forceActiveFocus()
+            onClosed: {
+                (win.reviewing ? review : reply).forceActiveFocus();
+                // A closed session discarded from the + new tab leaves it.
+                if (win.selectedId === "new")
+                    win.loadClosed();
+            }
             onFailed: message => win.status = message
         }
 
@@ -1637,6 +2421,16 @@ FloatingWindow {
         }
 
         PickMenu {
+            id: issueMenu
+
+            // "sort" or "label": what a pick changes.
+            property string mode: "sort"
+
+            onPicked: value => win.pickIssueMenu(value)
+            onClosed: reply.forceActiveFocus()
+        }
+
+        PickMenu {
             id: designMenu
 
             other: ".strata/design/<name>.html"
@@ -1649,6 +2443,45 @@ FloatingWindow {
 
             onConfirmed: win.setMode(win.pickFor, "bypassPermissions", true)
             onClosed: (win.reviewing ? review : reply).forceActiveFocus()
+        }
+
+        // Files dragged over the window: attached to the next prompt.
+        DropArea {
+            id: dropArea
+
+            readonly property bool takes: !win.handedOff && !win.reviewing && !win.sending && (win.selectedId === "new" || !!win.agent)
+
+            anchors.fill: parent
+            keys: ["text/uri-list"]
+            onEntered: drag => drag.accepted = takes && drag.hasUrls
+            onDropped: event => {
+                if (!takes || !event.hasUrls)
+                    return;
+                event.acceptProposedAction();
+                win.attachFiles(event.urls);
+                reply.forceActiveFocus();
+            }
+        }
+
+        Rectangle {
+            visible: dropArea.containsDrag && dropArea.takes
+            anchors.fill: parent
+            anchors.margins: Theme.spaceM
+            radius: Theme.radiusCard
+            color: Qt.alpha(Theme.accent, 0.06)
+            border.width: Theme.hairline * 2
+            border.color: Theme.accent
+
+            Text {
+                anchors.centerIn: parent
+                width: parent.width - 2 * Theme.spaceL
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: "Drop to attach · images go as images, text files as their contents, anything else as its path"
+                color: Theme.accent
+                font: Theme.label
+            }
         }
     }
 }

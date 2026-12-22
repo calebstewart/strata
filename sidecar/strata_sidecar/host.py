@@ -57,18 +57,24 @@ way (`agent.host.intake`, `Host._intake`).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
-from .backend import BYPASS, MODES, Backend, Session
+from . import attachments
+from .backend import BYPASS, GITHUB_ACTIONS, MODES, Backend, Session
 from .commands import merge
 from .core import INTERNAL_ERROR, INVALID_PARAMS, NOT_FOUND, Connection, ConnectionClosed, RpcError
 from .wire import fit
 
 log = logging.getLogger(__name__)
+
+# What this host tells strata-core it can do (`agent.host.attach`):
+# `attachments`, `content` blocks on `agent.host.prompt` and `.spawn`.
+FEATURES = ("attachments",)
 
 
 @dataclass
@@ -96,7 +102,8 @@ class Hosted:
     # about them after it restarts.
     tasks: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
     # Prompts sent with a uuid and not done yet (`track_queued`), by uuid,
-    # oldest first: `{"uuid", "prompt", "sentAt", "taken", "truncated"}`.
+    # oldest first: `{"uuid", "prompt", "sentAt", "taken", "truncated",
+    # "attachments"}`.
     queued: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
 
 
@@ -167,10 +174,17 @@ MAX_QUEUED = 32
 MAX_QUEUED_TEXT = 4096
 
 
-def queue_prompt(queued: dict[str, dict[str, Any]], uuid: str, prompt: str, now_ms: int) -> None:
+def queue_prompt(
+    queued: dict[str, dict[str, Any]],
+    uuid: str,
+    prompt: str,
+    now_ms: int,
+    attached: list[dict[str, Any]] | None = None,
+) -> None:
     """Notes a prompt sent with `uuid`, until `track_queued` sees it done.
     `prompt` is what strata-core gives back if it is never sent: the user's
-    text (`_text`)."""
+    text (`_text`); `attached`, what strata-core said was attached to it
+    (`attachments.sent`)."""
     queued.pop(uuid, None)
     queued[uuid] = {
         "uuid": uuid,
@@ -179,6 +193,8 @@ def queue_prompt(queued: dict[str, dict[str, Any]], uuid: str, prompt: str, now_
         "taken": False,
         "truncated": len(prompt) > MAX_QUEUED_TEXT,
     }
+    if attached:
+        queued[uuid]["attachments"] = attached
     while len(queued) > MAX_QUEUED:
         del queued[next(iter(queued))]
 
@@ -208,6 +224,14 @@ def _text(params: dict[str, Any], prompt: str | None) -> str:
     notes alone), else the prompt."""
     text = params.get("text")
     return text if isinstance(text, str) else prompt or ""
+
+
+def _prompt(params: dict[str, Any], optional: bool = False) -> str | None:
+    """`params["prompt"]`: non-empty, unless `content` carries the prompt
+    (attachments alone have no text)."""
+    if params.get("content") is not None and params.get("prompt") == "":
+        return ""
+    return _str(params, "prompt", optional=optional)
 
 
 def _str(params: dict[str, Any], name: str, optional: bool = False) -> str | None:
@@ -242,8 +266,10 @@ def _intake(params: dict[str, Any]) -> str | None:
 
 
 class Host:
-    def __init__(self, backend: Backend, build: str | None = None):
+    def __init__(self, backend: Backend, build: str | None = None, staging: str | None = None):
         self._backend = backend
+        # Where strata-core stages attachments (`attachments`).
+        self._staging = staging if staging is not None else attachments.staging_dir()
         # What `agent.host.attach` reports as this host's build.
         self._build = build
         self.sessions: dict[str, Hosted] = {}
@@ -293,7 +319,9 @@ class Host:
                 }
                 for h in self.sessions.values()
             ]
-            params: dict[str, Any] = {"sessions": sessions}
+            # `features`: what this host can do that an older one cannot, so
+            # strata-core never sends it what it would drop.
+            params: dict[str, Any] = {"sessions": sessions, "features": list(FEATURES)}
             if self._build is not None:
                 params["build"] = self._build
             try:
@@ -302,10 +330,11 @@ class Host:
                 # A strata-core older than the build handshake (a rollback)
                 # refuses the new fields; it has nothing to do with them.
                 if err.code != INVALID_PARAMS or not any(
-                    name in err.message for name in ("build", "tasks", "queued")
+                    name in err.message for name in ("build", "tasks", "queued", "features")
                 ):
                     raise
                 params.pop("build", None)
+                params.pop("features", None)
                 for s in sessions:
                     del s["tasks"]
                     del s["queued"]
@@ -337,9 +366,12 @@ class Host:
     async def spawn(self, params: dict[str, Any]) -> dict[str, Any]:
         session = _str(params, "session")
         cwd = _str(params, "cwd")
-        prompt = _str(params, "prompt", optional=True)
+        prompt = _prompt(params, optional=True)
         uuid = _str(params, "uuid", optional=True)
         resume = bool(params.get("resume", False))
+        # Read before the session opens: an attachment that cannot be sent
+        # starts nothing.
+        content = await asyncio.to_thread(attachments.content, params, self._staging, prompt)
         model = _str(params, "model", optional=True)
         mode = _mode(params, "permissionMode", optional=True)
         snapshot = _intake(params)
@@ -372,18 +404,26 @@ class Host:
                 self.sessions[session] = hosted
                 hosted.pump = asyncio.create_task(self._pump(hosted))
         if prompt is not None:
-            await self._send(hosted, prompt, uuid, _text(params, prompt))
+            await self._send(
+                hosted, prompt, uuid, _text(params, prompt), content, attachments.sent(params)
+            )
         return {}
 
     async def prompt(self, params: dict[str, Any]) -> dict[str, Any]:
-        """`{"session", "prompt", "uuid"?, "text"?}`: sends a prompt; Claude
-        Code queues it while a turn runs. With `uuid` (strata-core's), it is
-        kept in `queued` until Claude Code reports it done, as `text`."""
+        """`{"session", "prompt", "uuid"?, "text"?, "content"?,
+        "attachments"?}`: sends a prompt; Claude Code queues it while a turn
+        runs. With `uuid` (strata-core's), it is kept in `queued` until
+        Claude Code reports it done, as `text` with its `attachments`. With
+        `content` (attachments), those blocks are sent rather than
+        `prompt`."""
         hosted = self._get(_str(params, "session"))
-        prompt = _str(params, "prompt")
+        prompt = _prompt(params)
         uuid = _str(params, "uuid", optional=True)
         assert prompt is not None
-        await self._send(hosted, prompt, uuid, _text(params, prompt))
+        content = await asyncio.to_thread(attachments.content, params, self._staging, prompt)
+        await self._send(
+            hosted, prompt, uuid, _text(params, prompt), content, attachments.sent(params)
+        )
         return {}
 
     async def cancel(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -550,15 +590,23 @@ class Host:
         return hosted
 
     async def _send(
-        self, hosted: Hosted, prompt: str, uuid: str | None = None, text: str = ""
+        self,
+        hosted: Hosted,
+        prompt: str,
+        uuid: str | None = None,
+        text: str = "",
+        content: list[dict[str, Any]] | None = None,
+        attached: list[dict[str, Any]] | None = None,
     ) -> None:
         hosted.busy = True
         # Before it goes: Claude Code may report it taken before `send`
         # returns.
         if uuid is not None:
-            queue_prompt(hosted.queued, uuid, text, int(time.time() * 1000))
+            queue_prompt(hosted.queued, uuid, text, int(time.time() * 1000), attached)
         try:
-            if uuid is None:
+            if content is not None:
+                await hosted.handle.send(prompt, uuid, content)
+            elif uuid is None:
                 await hosted.handle.send(prompt)
             else:
                 await hosted.handle.send(prompt, uuid)
@@ -658,7 +706,10 @@ class Host:
         `strata` MCP server's intake tools): `agent.host.intake`, and
         strata-core's answer. Raises as `_design` does."""
         params: dict[str, Any] = {**args, "session": session, "action": action}
-        async with self._report_lock:
+        # A GitHub read takes seconds and orders nothing: it goes beside the
+        # reports, not between them, so it holds none of them up.
+        ordered = self._report_lock if action not in GITHUB_ACTIONS else contextlib.nullcontext()
+        async with ordered:
             core = self._core
             if core is None or core.closed:
                 raise RuntimeError("strata-core is not connected; try again shortly")

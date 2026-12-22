@@ -21,12 +21,15 @@
 //!   notifications to the comms space, counts for the lock screen.
 //! - `logind`: the session's lock state and logind inhibitors.
 //! - `awake`: keep awake, an idle inhibitor held on request.
+//! - `clipboard`: clipboard history for the palette, in memory, cleared on
+//!   lock.
 //!
 //! The wire protocol is documented in docs/protocol.md.
 
 mod agents;
 mod attention;
 mod awake;
+mod clipboard;
 mod config;
 mod hypr;
 mod logind;
@@ -34,6 +37,7 @@ mod notifications;
 mod palette;
 mod project;
 mod rpc;
+mod screenshot;
 mod spawn;
 mod state;
 mod store;
@@ -64,6 +68,8 @@ fn main() {
                 Some(path) => config_path = Some(path.into()),
                 None => fail(USAGE),
             },
+            // wl-paste's watch command (crate::clipboard): not for people.
+            clipboard::SIGNAL_ARG => clipboard::signal_main(),
             "--help" | "-h" => {
                 println!("{USAGE}");
                 return;
@@ -83,10 +89,14 @@ fn main() {
         .with_writer(std::io::stderr)
         .init();
 
-    let config = match &config_path {
+    let mut config = match &config_path {
         Some(path) => Config::load(path).unwrap_or_else(|e| fail(&e)),
         None => Config::default(),
     };
+    // The Home project is the user's home directory unless set.
+    if config.home.is_none() {
+        config.home = std::env::var("HOME").ok().filter(|h| h.starts_with('/'));
+    }
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -132,10 +142,20 @@ async fn run(config: Config) -> Result<(), String> {
     );
 
     let hypr = hypr::Hypr::new(hypr::Locator::Env, config.hyprland.dispatch_syntax);
-    let (signals_tx, signals_rx) = mpsc::channel(256);
-    tokio::spawn(hypr::events::run(hypr.locator().clone(), signals_tx));
+    let (hypr_tx, hypr_rx) = mpsc::channel(256);
+    tokio::spawn(hypr::events::run(hypr.locator().clone(), hypr_tx));
 
     let notifications = notifications::Notifications::new(store.clone(), hub.clone())?;
+    let battery = config.battery;
+    // Hyprland's events pass the screencast watch on their way to the
+    // project service: no toasts while the screen is shared.
+    let (signals_tx, signals_rx) = mpsc::channel(256);
+    tokio::spawn(attention::screencast::run(
+        hypr_rx,
+        signals_tx,
+        notifications.clone(),
+        hypr.locator().clone(),
+    ));
     let palette = palette::Palette::new(
         store.clone(),
         config.terminal.clone(),
@@ -148,7 +168,20 @@ async fn run(config: Config) -> Result<(), String> {
         "/proc",
     );
     agents.use_git(config.git.clone());
+    agents.use_github(agents::github::Github {
+        gh: config.gh.clone(),
+        ..Default::default()
+    });
     agents.use_claude(config.claude.clone());
+    match agents::attachment::Stage::default_dir() {
+        Some(dir) => agents.use_attachments(agents::attachment::Stage::new(
+            dir,
+            Box::new(agents::attachment::WlPaste {
+                program: config.clipboard.clone(),
+            }),
+        )),
+        None => tracing::warn!("no XDG_RUNTIME_DIR: nothing can be attached to a prompt"),
+    }
     if let Some(build) = &config.agent_host.build {
         agents.use_host_build(
             build.clone(),
@@ -170,6 +203,43 @@ async fn run(config: Config) -> Result<(), String> {
         hypr.clone(),
     ));
 
+    // Screenshots: captured to a private temporary directory, then sent to
+    // an agent, saved or copied from their toast.
+    let screenshots = match screenshot::Screenshots::default_temp() {
+        Some(temp) => {
+            let programs = screenshot::Programs {
+                grimblast: config.screenshots.grimblast.clone(),
+                copy: config.screenshots.copy.clone(),
+                open: config.screenshots.open.clone(),
+                launcher: config.terminal.launcher.clone(),
+                hypr: hypr.locator().clone(),
+            };
+            let (service, outcomes) = screenshot::Screenshots::new(
+                temp,
+                screenshot::save_dir(config.screenshots.dir.as_deref()),
+                notifications.clone(),
+                hub.clone(),
+                Arc::new(programs),
+                Arc::new(ScreenshotAgents(agents.clone())),
+            );
+            tokio::spawn(service.clone().run(outcomes));
+            Some(service)
+        }
+        None => {
+            tracing::warn!("no XDG_RUNTIME_DIR: no screenshots");
+            None
+        }
+    };
+
+    // Clipboard history (#242): started once the socket is ours, below.
+    let clipboard_setup = ClipboardSetup {
+        config: config.clipboard_history.clone(),
+        wl_paste: config.clipboard.clone(),
+        wl_copy: config.screenshots.copy.clone(),
+        launcher: config.terminal.launcher.clone(),
+        hypr: hypr.clone(),
+    };
+
     let projects = project::ProjectService::new(
         config,
         store,
@@ -182,12 +252,24 @@ async fn run(config: Config) -> Result<(), String> {
     agents.use_terminals(Arc::new(HandOffTerminals(projects.clone())));
 
     // Agents that need the user go through the attention router; a click
-    // on one opens its project.
+    // on one opens its project, or shows the scratch terminal it runs in.
     let focus: attention::agents::FocusProject = {
         let projects = projects.clone();
-        Arc::new(move |project| {
+        Arc::new(move |project, pid| {
             let projects = projects.clone();
             Box::pin(async move {
+                if let Some(pid) = pid {
+                    match projects.reveal_scratch(pid).await {
+                        Ok(true) => return,
+                        Ok(false) => {}
+                        Err(err) => {
+                            tracing::warn!("cannot show the scratch of {pid}: {}", err.message)
+                        }
+                    }
+                }
+                let Some(project) = project else {
+                    return;
+                };
                 if let Err(err) = projects.open_key(&project).await {
                     tracing::warn!("cannot focus project {project}: {}", err.message);
                 }
@@ -209,6 +291,17 @@ async fn run(config: Config) -> Result<(), String> {
         hub.clone(),
         notifications.clone(),
     ));
+    // Low and critical battery warnings, from UPower.
+    {
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(attention::battery::follow_upower(tx));
+        tokio::spawn(attention::battery::run(
+            battery,
+            notifications.clone(),
+            rx,
+            Arc::new(|action| Box::pin(logind::sleep(action))),
+        ));
+    }
 
     let awake = awake::Awake::new(hub.clone(), Box::<logind::IdleInhibitor>::default());
 
@@ -219,6 +312,9 @@ async fn run(config: Config) -> Result<(), String> {
     palette::register(&mut registry, palette);
     notifications::rpc::register(&mut registry, notifications.clone());
     agents::rpc::register(&mut registry, agents);
+    if let Some(screenshots) = screenshots {
+        screenshot::register(&mut registry, screenshots);
+    }
     awake::rpc::register(&mut registry, awake.clone());
 
     let listener = rpc::server::bind(&socket)
@@ -226,12 +322,24 @@ async fn run(config: Config) -> Result<(), String> {
     let _guard = rpc::server::SocketGuard(socket.clone());
     tracing::info!("listening on {}", socket.display());
 
+    // Only once the socket is ours: starting empties the images' directory,
+    // which a second strata-core about to fail must leave to the first.
+    let clipboard_history = clipboard_setup.start();
+    if let Some(history) = &clipboard_history {
+        clipboard::register(&mut registry, history.clone());
+    }
+
     // Only after the socket is ours: a second strata-core that is about to
     // fail on it must not take the notification name first.
-    tokio::spawn(logind::watch(vec![
-        logind::notifications(notifications.clone()),
-        awake.lock_sink(),
-    ]));
+    tokio::spawn(logind::watch(
+        vec![
+            logind::notifications(notifications.clone()),
+            awake.lock_sink(),
+        ]
+        .into_iter()
+        .chain(clipboard_history.as_ref().map(|h| h.lock_sink()))
+        .collect(),
+    ));
     tokio::spawn(notifications.clone().follow_projects());
     tokio::spawn(start_notification_server(notifications, projects));
 
@@ -243,6 +351,83 @@ async fn run(config: Config) -> Result<(), String> {
         _ = tokio::signal::ctrl_c() => tracing::info!("SIGINT, exiting"),
     }
     Ok(())
+}
+
+/// What the clipboard history needs from the config, taken before the
+/// config moves to the project service.
+struct ClipboardSetup {
+    config: config::ClipboardHistoryConfig,
+    wl_paste: String,
+    wl_copy: String,
+    launcher: Vec<String>,
+    hypr: hypr::Hypr,
+}
+
+impl ClipboardSetup {
+    /// The history (its images' directory made and emptied) and, when it is
+    /// on, its watch.
+    fn start(self) -> Option<Arc<clipboard::ClipboardHistory>> {
+        let Some(dir) = clipboard::default_dir() else {
+            tracing::warn!("no XDG_RUNTIME_DIR: no clipboard history");
+            return None;
+        };
+        let enabled = self.config.enabled;
+        let history = clipboard::ClipboardHistory::new(
+            self.config,
+            dir.clone(),
+            Arc::new(agents::attachment::WlPaste {
+                program: self.wl_paste.clone(),
+            }),
+            Arc::new(clipboard::WlCopy {
+                program: self.wl_copy,
+                launcher: self.launcher,
+            }),
+            Arc::new(clipboard::HyprFocus(self.hypr)),
+        );
+        let history = match history {
+            Ok(history) => history,
+            Err(err) => {
+                tracing::warn!(
+                    "cannot prepare {}: {err}; no clipboard history",
+                    dir.display()
+                );
+                return None;
+            }
+        };
+        if enabled {
+            match std::env::current_exe() {
+                Ok(exe) => {
+                    let signal = vec![
+                        exe.to_string_lossy().into_owned(),
+                        clipboard::SIGNAL_ARG.to_owned(),
+                    ];
+                    tokio::spawn(history.clone().run(self.wl_paste, signal));
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        "cannot find strata-core's own path ({err}): no clipboard history"
+                    )
+                }
+            }
+        }
+        Some(history)
+    }
+}
+
+/// Send to agent and Send to…, from a screenshot's toast.
+struct ScreenshotAgents(Arc<agents::AgentService>);
+
+impl screenshot::Agents for ScreenshotAgents {
+    fn send(&self, to: &screenshot::SendTo, path: &std::path::Path) -> Result<(), String> {
+        let (agent, project) = match to {
+            screenshot::SendTo::Agent(id) => (Some(id.as_str()), None),
+            screenshot::SendTo::Project(id) => (None, Some(*id)),
+        };
+        self.0
+            .attach_to_window(agent, project, &path.to_string_lossy())
+            .map(|_| ())
+            .map_err(|e| e.message)
+    }
 }
 
 /// Serves `org.freedesktop.Notifications` on the session bus, if no other
@@ -262,7 +447,9 @@ async fn start_notification_server(
     let resolver: notifications::dbus::Resolver = Arc::new(move |pid| {
         let projects = projects.clone();
         Box::pin(async move {
-            let windows = projects.windows().await.ok()?;
+            // Scratch terminals included: a program run in one notifies as
+            // its project's.
+            let windows = projects.all_windows().await.ok()?;
             // Reading /proc is blocking file I/O: keep it off the executor.
             let chain = tokio::task::spawn_blocking(move || notifications::dbus::ancestry(pid))
                 .await

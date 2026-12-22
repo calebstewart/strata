@@ -1,4 +1,4 @@
-//! The `project.*` and `window.*` methods.
+//! The `project.*`, `window.*` and `scratch.*` methods.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,6 +35,14 @@ struct OpenParams {
     /// An existing project instead of a path.
     #[serde(default)]
     project: Option<ProjectKey>,
+    /// False: a project with no terminals is not given one (the agent
+    /// window, opening its project to be its only window).
+    #[serde(default = "yes")]
+    terminal: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -64,6 +72,12 @@ struct FocusParams {
     address: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevealParams {
+    pid: i64,
+}
+
 pub fn register(registry: &mut Registry, service: Arc<ProjectService>) {
     let s = service.clone();
     registry.register("project.open", move |p: OpenParams| {
@@ -76,9 +90,9 @@ pub fn register(registry: &mut Registry, service: Arc<ProjectService>) {
                             "path must be absolute (the daemon has no working directory of yours)",
                         ));
                     }
-                    s.open_path(&path).await
+                    s.open_path_with(&path, p.terminal).await
                 }
-                (None, Some(key)) => s.open_key(&key.as_string()).await,
+                (None, Some(key)) => s.open_key_with(&key.as_string(), p.terminal).await,
                 _ => Err(RpcError::invalid_params(
                     "give exactly one of path and project",
                 )),
@@ -113,9 +127,31 @@ pub fn register(registry: &mut Registry, service: Arc<ProjectService>) {
         async move { s.windows().await }
     });
 
-    let s = service;
+    let s = service.clone();
     registry.register("window.focus", move |p: FocusParams| {
         let s = s.clone();
         async move { s.focus_window(&p.address).await }
+    });
+
+    let s = service.clone();
+    registry.register("scratch.toggle", move |_: NoParams| {
+        let s = s.clone();
+        async move { s.toggle_scratch().await }
+    });
+
+    let s = service.clone();
+    registry.register("scratch.hide", move |_: NoParams| {
+        let s = s.clone();
+        async move { s.hide_scratch().await.map(|()| serde_json::Value::Null) }
+    });
+
+    let s = service;
+    registry.register("scratch.reveal", move |p: RevealParams| {
+        let s = s.clone();
+        async move {
+            s.reveal_scratch(p.pid)
+                .await
+                .map(|shown| serde_json::json!({ "shown": shown }))
+        }
     });
 }

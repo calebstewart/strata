@@ -75,6 +75,8 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
 
         await asyncio.wait_for(session.send("hello"), 2)
         await asyncio.wait_for(session.send("and then", "u1"), 2)
+        blocks = [{"type": "text", "text": "see"}, {"type": "image", "source": {"type": "base64"}}]
+        await asyncio.wait_for(session.send("see", "u2", blocks), 2)
         await asyncio.wait_for(session.interrupt(), 2)
         client = FakeClient.instances[0]
         self.assertEqual(
@@ -85,6 +87,12 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
                     "type": "user",
                     "uuid": "u1",
                     "message": {"role": "user", "content": "and then"},
+                    "parent_tool_use_id": None,
+                },
+                {
+                    "type": "user",
+                    "uuid": "u2",
+                    "message": {"role": "user", "content": blocks},
                     "parent_tool_use_id": None,
                 },
             ],

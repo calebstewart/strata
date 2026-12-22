@@ -14,7 +14,8 @@
 // (AgentWindow.restoreUnsent).
 //
 // The text is the user's own, through strata-core: plain text only, never
-// markup, at most two lines here.
+// markup, at most two lines here. What was attached to one (#235) is
+// counted after it ("· 2 attachments"), never shown.
 import QtQuick
 import ".."
 
@@ -107,7 +108,12 @@ Column {
                     maximumLineCount: 2
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
-                    text: (row.modelData.text ?? "") + (row.modelData.truncated ? " …" : "")
+                    text: {
+                        const n = (row.modelData.attachments ?? []).length;
+                        const said = (row.modelData.text ?? "") + (row.modelData.truncated ? " …" : "");
+                        const counted = n === 0 ? "" : n === 1 ? "1 attachment" : n + " attachments";
+                        return said === "" ? counted : counted === "" ? said : said + " · " + counted;
+                    }
                     color: Theme.text2
                     font: Theme.body
                 }
