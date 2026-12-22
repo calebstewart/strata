@@ -393,6 +393,74 @@ fn design_notes_show_apart_from_the_prompt() {
     assert!(raw[0].get("designNotes").is_none());
 }
 
+#[test]
+fn what_strata_added_shows_apart_from_the_prompt() {
+    use crate::agents::idea::{IDLE_PARK_PROMPT, PARK_PROMPT};
+    let prompt = |uuid: &str, text: &str| {
+        let items = item(
+            json!({"type": "user", "uuid": uuid, "message": {"role": "user", "content": text}}),
+        );
+        assert_eq!(items.len(), 1, "{text}");
+        assert_eq!(items[0]["kind"], "prompt");
+        items[0].clone()
+    };
+    // A resumed idea's snapshot after the user's text: the text alone.
+    let resumed = prompt(
+        "s1",
+        "yes, the date\n\n[strata] This conversation was parked and has been resumed. strata's state for the project as it is now:\n<strata-snapshot>x</strata-snapshot>",
+    );
+    assert_eq!(resumed["text"], "yes, the date");
+    assert_eq!(resumed["strata"], "resumed");
+    // strata's own prompts: no text, only what they were.
+    let parked = prompt("s2", PARK_PROMPT);
+    assert_eq!(parked["text"], "");
+    assert_eq!(parked["strata"], "parked");
+    assert_eq!(prompt("s3", IDLE_PARK_PROMPT)["strata"], "idle");
+    // `[strata]` in the user's words is theirs: typed at the start, or a
+    // pasted park prompt after their text.
+    let typed = prompt("s4", "[strata] what does this tag mean?");
+    assert_eq!(typed["text"], "[strata] what does this tag mean?");
+    assert!(typed.get("strata").is_none());
+    let pasted = format!("see this:\n\n{PARK_PROMPT}");
+    assert_eq!(prompt("s7", &pasted)["text"], pasted);
+    // A snapshot the user pasted, then the real one: cut at the last.
+    let twice = prompt(
+        "s8",
+        "old one:\n\n[strata] This conversation was parked and has been resumed. a\n\nnew\n\n[strata] This conversation was parked and has been resumed. b",
+    );
+    assert_eq!(
+        twice["text"],
+        "old one:\n\n[strata] This conversation was parked and has been resumed. a\n\nnew"
+    );
+    assert_eq!(twice["strata"], "resumed");
+    // A slash command or shell command sent first after a resume: the
+    // snapshot is in its arguments.
+    let command = prompt(
+        "s9",
+        "<command-name>/compact</command-name>\n<command-args>keep the plan\n\n[strata] This conversation was parked and has been resumed. x</command-args>",
+    );
+    assert_eq!(command["text"], "/compact keep the plan");
+    assert_eq!(command["strata"], "resumed");
+    let shell = prompt(
+        "s10",
+        "<bash-input>ls\n\n[strata] This conversation was parked and has been resumed. x</bash-input>",
+    );
+    assert_eq!(shell["text"], "!ls");
+    assert_eq!(shell["strata"], "resumed");
+    // Design notes, then the snapshot: both split off.
+    let both = prompt(
+        "s5",
+        "Tidy it up\n\n<design-notes file=\"a.html\" rev=\"1\">\n1. element  button  \"#b\"\n   text: \"Save\"   box: 1,2 3×4 (page px)\n   note: Smaller\n</design-notes>\n\n[strata] This conversation was parked and has been resumed. x\n<strata-snapshot>y</strata-snapshot>",
+    );
+    assert_eq!(both["text"], "Tidy it up");
+    assert_eq!(both["strata"], "resumed");
+    assert_eq!(both["designNotes"]["notes"][0]["note"], "Smaller");
+    // `[strata]` in the user's own words, not after a blank line: left be.
+    let mention = prompt("s6", "what does [strata] mean in the archive?");
+    assert_eq!(mention["text"], "what does [strata] mean in the archive?");
+    assert!(mention.get("strata").is_none());
+}
+
 /// The items of several transcript lines, read in order with one `Calls`,
 /// as a stream reads them.
 fn conversation(entries: &[Value]) -> Vec<Value> {
