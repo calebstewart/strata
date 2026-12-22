@@ -77,7 +77,7 @@ The shell reads and drives PipeWire, NetworkManager, BlueZ and UPower directly t
 
 ## Notifications and attention
 
-`strata-core` is the `org.freedesktop.Notifications` server. App notifications, agent events and system events go through one **attention router**, which weighs urgency, per-project focus mode and the lock state, and stores the history in sqlite (at most 500 notifications).
+`strata-core` is the `org.freedesktop.Notifications` server. App notifications, agent events and system events go through one **attention router**, which weighs urgency, per-project focus mode, the lock state and screen sharing, and stores the history in sqlite (at most 500 notifications).
 
 | Input | Result |
 |---|---|
@@ -85,6 +85,7 @@ The shell reads and drives PipeWire, NetworkManager, BlueZ and UPower directly t
 | Normal | Toast for a few seconds, then the cyan segment until read |
 | Critical | Toast stays until dismissed |
 | Agent needs you | Toast, then the mauve pulse until answered |
+| Screen shared, or screen locked | History only, unread (low urgency: read) |
 
 - **Toasts never push the layout.** They are glass cards top-right, at most three at a time.
 - **Bodies take a sanitised subset** (`b`, `i`, `u`, and http, https and mailto links), cleaned in strata-core.
@@ -92,6 +93,7 @@ The shell reads and drives PipeWire, NetworkManager, BlueZ and UPower directly t
 - **A notification leaves the history once dealt with**: dismissed, acted on (unless resident), replied to, or closed by its sender. What timed out stays.
 - **While the centre is open, toasts are not shown.** New notifications appear in it live. Nothing is lost, because a critical or agent toast still up when the centre closes shows again.
 - **Focus mode is per project.** Normal toasts go to the history. Critical alerts and the focused project's agents still interrupt, and agents in other projects only light the status line.
+- **Nothing toasts while the screen is shared.** While a Hyprland screencast runs, every notification goes to the history unread, critical and agent ones too, and a toast already up is hidden. Nothing is replayed when sharing stops: the status line and the centre already hold it. Overlapping shares count as one until the last stops. It is a rule of its own beside the lock and focus mode, so they combine.
 
 ## Lock and idle
 

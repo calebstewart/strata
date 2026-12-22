@@ -10,6 +10,7 @@
 //! | Input                                   | Result                          |
 //! |-----------------------------------------|---------------------------------|
 //! | screen locked                           | history, unread (low: read)     |
+//! | screen shared (a screencast runs)        | history, unread (low: read)     |
 //! | low urgency                             | history, read                   |
 //! | critical                                | sticky toast                    |
 //! | normal, current project in focus mode   | history, unread                 |
@@ -52,6 +53,12 @@
 //! **While locked** nothing toasts. On unlock the router shows one summary
 //! toast ("3 notifications, 1 agent waiting") for what arrived meanwhile and
 //! is still unread, instead of replaying the suppressed toasts.
+//!
+//! **While the screen is shared** (a screencast runs) nothing toasts either,
+//! so nothing private reaches the share: every notification goes to the
+//! history, unread, and a toast up when sharing starts is hidden. It is a
+//! rule of its own beside the lock and focus mode, and there is no summary
+//! when sharing stops.
 //!
 //! **Activating** a notification (clicking it: the `default` action) tells
 //! its sender, and may make strata act itself: an [`Activator`] (the comms
@@ -445,6 +452,8 @@ pub struct Context<'a> {
     pub current: Option<&'a str>,
     /// The focused project is in focus mode.
     pub focus_mode: bool,
+    /// A screencast runs (the screen, or a window, is being shared).
+    pub sharing: bool,
 }
 
 /// The attention rules (see the module docs).
@@ -458,6 +467,13 @@ pub fn route(n: &Incoming, ctx: &Context) -> Route {
     };
     if ctx.locked {
         // Nothing shows over the lock screen; its footer shows the count.
+        return Route::History {
+            unread: n.urgency != Urgency::Low,
+        };
+    }
+    if ctx.sharing {
+        // Whatever is shared must not show a toast, critical or agent ones
+        // included; the status line still counts them.
         return Route::History {
             unread: n.urgency != Urgency::Low,
         };
@@ -569,6 +585,8 @@ struct Shown {
 
 struct Inner {
     locked: bool,
+    /// A screencast runs (see [`Notifications::set_sharing`]).
+    sharing: bool,
     focus: BTreeSet<String>,
     open: BTreeMap<u32, Open>,
     /// Shown toasts, by id.
@@ -612,6 +630,7 @@ impl Notifications {
             hub,
             inner: Mutex::new(Inner {
                 locked: false,
+                sharing: false,
                 focus: focus.into_iter().collect(),
                 open: BTreeMap::new(),
                 toasts: BTreeMap::new(),
@@ -707,6 +726,7 @@ impl Notifications {
             let mut inner = self.lock();
             let ctx = Context {
                 locked: inner.locked,
+                sharing: inner.sharing,
                 current: current.as_deref(),
                 focus_mode: current.as_ref().is_some_and(|c| inner.focus.contains(c)),
             };
@@ -1062,6 +1082,41 @@ impl Notifications {
         }
     }
 
+    /// Whether a screencast runs (from Hyprland, see `attention::screencast`).
+    /// While one does, nothing toasts, as while locked: notifications go to
+    /// the history, unread. Starting one hides every toast up, which stays
+    /// unread in the history. Stopping one replays nothing: the history and
+    /// the status line hold what arrived meanwhile.
+    pub fn set_sharing(&self, sharing: bool) {
+        {
+            let mut inner = self.lock();
+            if inner.sharing == sharing {
+                return;
+            }
+            inner.sharing = sharing;
+            if sharing {
+                let ids: Vec<u32> = inner.toasts.keys().copied().collect();
+                for id in ids {
+                    self.hide_toast(&mut inner, id);
+                    // A transient notification was only ever a toast.
+                    if inner.open.get(&id).is_some_and(|o| o.transient) {
+                        self.finish(&mut inner, id, CloseReason::Expired);
+                    }
+                }
+            }
+        }
+        tracing::info!(
+            "screen {}: toasts {}",
+            if sharing {
+                "shared"
+            } else {
+                "no longer shared"
+            },
+            if sharing { "suppressed" } else { "resumed" }
+        );
+        self.publish();
+    }
+
     /// The unlock summary: how many of `missed` are still unread, and how
     /// many agents wait for the user now (from the `agents` part).
     fn summarize(self: &Arc<Self>, missed: &BTreeSet<u32>) {
@@ -1271,6 +1326,7 @@ impl Notifications {
                 "focus": inner.focus.iter().collect::<Vec<_>>(),
                 "history": rows.iter().map(|r| history_json(r, &inner, &names)).collect::<Vec<_>>(),
                 "locked": inner.locked,
+                "sharing": inner.sharing,
                 "server": inner.server.as_str(),
                 "toasts": inner.toasts.keys().collect::<Vec<_>>(),
                 "toastTimeouts": inner

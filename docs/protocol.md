@@ -141,6 +141,7 @@ What the daemon joins together (`crates/strata-core/src/attention/`):
 - **Hosted agents' requests to notifications.** A hosted agent with permission requests or questions pending (the `agentRequests` part) gets one notification (source `agent`, app `<project name> agents`, or `Agents` outside every project, `request` true, no timeout, resident), withdrawn when its last request is answered anywhere. Summary "<name> wants to run Bash" / "<name> wants to use <tool>", "<name> has a question", or "<name>: <n> requests" when it has several (the body then shows the oldest). The body is the request's command, path, URL or question, as plain text. Actions: `default` (opens the agent window on the session, `agent.window.open`); for a permission request, `allow:<id>` and `deny:<id>`; or, when the input is not shown whole (cut short, long, or a tool whose input is not spelled out), `deny:<id>` and `open`. "Always allow" is never offered. strata-core itself answers `allow:`/`deny:` through `agent.request.answer`, and ignores an `allow:` for any request the toast did not offer Allow for. See [agents.md](agents.md#toasts). Hosted agents get no notification from the previous item.
 - **Comms.** A notification whose `desktopEntry` or `app` names one of the comms window classes (the daemon config's `comms.classes`, from `programs.strata.spaces.comms.classes`; compared case-insensitively, also without a `.desktop` or `-desktop` suffix or a reverse-DNS prefix) lists a `default` action even if its sender offered none (with an empty label). Invoking it shows `special:comms` (unless it is already shown) and focuses that app's window. The sender hears `ActionInvoked` only if it offered `default` itself.
 - **Unlock summary.** When the session unlocks, the router shows one transient toast (source `system`, app `strata`) such as "3 notifications, 1 agent waiting": the notifications that arrived while locked and are still unread (agents aside), and the agents waiting now. Nothing to say, no toast. It is routed like any normal notification, so focus mode drops it.
+- **Screen sharing.** Hyprland's `screencast>>STATE,OWNER` events (one start and one stop per capturing client) set the `notifications` part's `sharing` while any share runs; losing or regaining the event socket ends every share. See the router table above.
 ### Keep awake
 
 - **`awake.set`**: params `{"on": true, "minutes": 120}`; `minutes` (1 to 10080) is optional and only goes with `on: true`. Turns keep awake on, for `minutes` from now or until turned off, or off. Turning it on again restarts the clock. Returns the [`awake` part](#parts). If logind refuses the inhibitor when turning it on from off, it stays off and the call fails with `-32603`; while it is already on (a refusal after an unlock, being retried), a new duration applies and the retry goes on.
@@ -463,6 +464,7 @@ After `state.subscribe`, the daemon sends:
     }
   ],
   "locked": false,
+  "sharing": false,
   "server": "owned",
   "toasts": [12],
   "toastTimeouts": {"12": 4000}
@@ -484,6 +486,7 @@ After `state.subscribe`, the daemon sends:
 | `toasts` | Ids of the notifications shown as toasts right now. With the history entries (which are open), enough to rebuild the toasts after missing events. |
 | `toastTimeouts` | For each toast up, keyed by its id as a string: the `timeoutMs` it was shown with (not what is left of it), or `null` if it is sticky. |
 | `locked` | The session is locked (logind's `LockedHint`): no toasts. |
+| `sharing` | A Hyprland screencast runs (the screen or a window is shared): no toasts. Overlapping shares count until the last one stops. |
 | `server` | The D-Bus side: `owned` (strata-core is `org.freedesktop.Notifications`), `taken` (another notification daemon has the name, and strata-core left it alone), `unavailable` (no session bus) or `starting`. History, focus mode and agent attention work in every case. |
 
 The attention router decides what interrupts:
@@ -491,6 +494,7 @@ The attention router decides what interrupts:
 | Notification | Result |
 |---|---|
 | Screen locked | History only (unread, except low urgency) |
+| Screen shared | History only (unread, except low urgency); a toast up when sharing starts is hidden |
 | Low urgency | History only, read |
 | Critical | Toast until dismissed |
 | Normal, focused project in focus mode | History only, unread |
