@@ -80,6 +80,9 @@ let
         comms.classes = lib.optionals cfg.spaces.comms.enable cfg.spaces.comms.classes;
         # Hosted agents' worktrees (crates/strata-core/src/agents/worktree.rs).
         git = lib.getExe config.programs.git.package;
+        # A screenshot pasted into an agent's reply box
+        # (crates/strata-core/src/agents/attachment.rs).
+        clipboard = lib.getExe' pkgs.wl-clipboard "wl-paste";
       }
       # A hand-off (agent.handOff) resumes the session in a terminal with the
       # Claude Code the agent host runs; without one, `claude` on PATH.

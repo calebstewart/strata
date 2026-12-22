@@ -149,6 +149,15 @@ async fn run(config: Config) -> Result<(), String> {
     );
     agents.use_git(config.git.clone());
     agents.use_claude(config.claude.clone());
+    match agents::attachment::Stage::default_dir() {
+        Some(dir) => agents.use_attachments(agents::attachment::Stage::new(
+            dir,
+            Box::new(agents::attachment::WlPaste {
+                program: config.clipboard.clone(),
+            }),
+        )),
+        None => tracing::warn!("no XDG_RUNTIME_DIR: nothing can be attached to a prompt"),
+    }
     if let Some(build) = &config.agent_host.build {
         agents.use_host_build(
             build.clone(),

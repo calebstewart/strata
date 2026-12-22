@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 
+use super::super::attachment::{self, Sent};
 use super::super::claude_code::describe_tool;
 use super::super::design::split_block;
 use super::super::spend::transcript::parse_timestamp;
@@ -156,6 +157,7 @@ fn prompt(text: &str) -> Option<Body> {
             truncated,
             design_notes: None,
             uuid: None,
+            attachments: Vec::new(),
         });
     }
     if t.starts_with("<local-command-")
@@ -173,6 +175,7 @@ fn prompt(text: &str) -> Option<Body> {
             truncated,
             design_notes: None,
             uuid: None,
+            attachments: Vec::new(),
         });
     }
     // Design notes strata added (`agents/design.rs`), split off to show as
@@ -187,7 +190,78 @@ fn prompt(text: &str) -> Option<Body> {
         truncated,
         design_notes,
         uuid: None,
+        attachments: Vec::new(),
     })
+}
+
+/// The most attachments one prompt item lists (a prompt from elsewhere
+/// may carry any number of images).
+const MAX_CHIPS: usize = 32;
+
+/// A user entry's attachments ([`super::super::attachment`]): each
+/// `<attachment>` marker block, and each image block that no image marker
+/// named just before it; and which blocks they were, so they are not
+/// read as text too. At most [`MAX_CHIPS`] are kept; the rest are still
+/// not read as text.
+fn attachments_in(blocks: &[Value]) -> (Vec<Sent>, Vec<bool>) {
+    let mut found = Vec::new();
+    let keep = |found: &mut Vec<Sent>, sent: Sent| {
+        if found.len() < MAX_CHIPS {
+            found.push(sent);
+        }
+    };
+    let mut taken = vec![false; blocks.len()];
+    let mut named_image = false;
+    for (i, block) in blocks.iter().enumerate() {
+        match block.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                let marker = block
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .and_then(attachment::parse_marker);
+                named_image = false;
+                if let Some(sent) = marker {
+                    named_image = sent.kind == attachment::Kind::Image;
+                    keep(&mut found, sent);
+                    taken[i] = true;
+                }
+            }
+            Some("image") => {
+                if !named_image {
+                    keep(&mut found, attachment::unnamed_image(block));
+                }
+                named_image = false;
+                taken[i] = true;
+            }
+            _ => named_image = false,
+        }
+    }
+    (found, taken)
+}
+
+/// Puts `found` on the first prompt in `items`, or, with none (a prompt of
+/// attachments alone), on a new one with no text, at `id`.
+fn attach_to_prompt(items: &mut Vec<Item>, found: Vec<Sent>, id: String, at: i64) {
+    if found.is_empty() {
+        return;
+    }
+    for item in items.iter_mut() {
+        if let Body::Prompt { attachments, .. } = &mut item.body {
+            *attachments = found;
+            return;
+        }
+    }
+    items.push(Item {
+        id,
+        at,
+        body: Body::Prompt {
+            text: String::new(),
+            truncated: false,
+            design_notes: None,
+            uuid: None,
+            attachments: found,
+        },
+    });
 }
 
 /// What a user entry of a kind Claude Code itself wrote (its `origin.kind`,
@@ -433,7 +507,17 @@ fn parse(line: &str, fallback_id: &str, now: i64, calls: &mut Calls) -> Vec<Item
             }
         }
         Some(Value::Array(blocks)) => {
+            // Only your prompts carry attachments.
+            let (found, taken) = if user && origin.is_none() && !meta {
+                attachments_in(blocks)
+            } else {
+                (Vec::new(), vec![false; blocks.len()])
+            };
+            let first = taken.iter().position(|&t| t).unwrap_or(0);
             for (i, block) in blocks.iter().enumerate() {
+                if taken[i] {
+                    continue;
+                }
                 let field = |f: &str| block.get(f).and_then(Value::as_str);
                 match (user, field("type")) {
                     (true, Some("text")) => {
@@ -519,6 +603,12 @@ fn parse(line: &str, fallback_id: &str, now: i64, calls: &mut Calls) -> Vec<Item
                     _ => {}
                 }
             }
+            attach_to_prompt(&mut out, found, format!("{uuid}:{first}"), at);
+            for item in &mut out {
+                if let Body::Prompt { uuid: sent, .. } = &mut item.body {
+                    *sent = Some(clean_id(Some(uuid)));
+                }
+            }
         }
         _ => {}
     }
@@ -530,9 +620,20 @@ fn parse(line: &str, fallback_id: &str, now: i64, calls: &mut Calls) -> Vec<Item
 /// (or a subagent's report), or a notice when Claude Code sent it.
 fn queued_command(entry: &Value, calls: &Calls) -> Option<Body> {
     let attachment = entry.get("attachment")?;
+    let mut found = Vec::new();
     let text = match attachment.get("prompt") {
         Some(Value::String(text)) => text.clone(),
-        content @ Some(Value::Array(_)) => result_text(content),
+        Some(Value::Array(blocks)) => {
+            let (sent, taken) = attachments_in(blocks);
+            found = sent;
+            let rest: Vec<Value> = blocks
+                .iter()
+                .zip(&taken)
+                .filter(|(_, &t)| !t)
+                .map(|(b, _)| b.clone())
+                .collect();
+            result_text(Some(&Value::Array(rest)))
+        }
         _ => return None,
     };
     let field = |f: &str| attachment.get(f).and_then(Value::as_str);
@@ -552,7 +653,24 @@ fn queued_command(entry: &Value, calls: &Calls) -> Option<Body> {
         Some(o) => notice(o, &text),
         None if text.trim_start().starts_with("[Cross-session ") => peer::notice(&text, false),
         None => {
-            let mut body = prompt(&text)?;
+            let mut body = match prompt(&text) {
+                Some(body) => body,
+                None if !found.is_empty() => Body::Prompt {
+                    text: String::new(),
+                    truncated: false,
+                    design_notes: None,
+                    uuid: None,
+                    attachments: Vec::new(),
+                },
+                None => return None,
+            };
+            if let Body::Prompt {
+                attachments: carried,
+                ..
+            } = &mut body
+            {
+                *carried = found;
+            }
             if let Body::Prompt { uuid, .. } = &mut body {
                 *uuid = field("source_uuid")
                     .filter(|u| !u.is_empty() && u.len() <= 128)

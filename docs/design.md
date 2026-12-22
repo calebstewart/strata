@@ -148,6 +148,8 @@ Everything an agent, a page or a tool wrote is untrusted: replies, tool input an
 - Images are never loaded. They're shown as their description and address.
 - Agent-written values shown to another agent (snapshots, search hits, design notes) are quoted with JSON escapes inside a tagged block, so they can't close the block or pass for the user's words.
 
+**The user's own attachments are different** (screenshots and files sent with a prompt, #235). They are bytes the user chose, going *to* the agent, not text that came from it. strata-core stages them in a private directory under `$XDG_RUNTIME_DIR` and checks them there: an image's type from its first bytes, and size caps on every attachment and prompt. The agent host reads only files in that directory. The one image strata ever draws is the reply box's thumbnail of a staged attachment, before it is sent. Once sent, an attachment shows as a chip with its name, kind and size, read from the prompt's `<attachment>` marker in the transcript. That chip is plain text, since a file can be called anything, and a user could type a marker themselves. Images in a transcript, including ones a tool returned, are never drawn.
+
 ### Project intake
 
 - **An orchestrator that can only propose.** Each project has one intake conversation, which runs in the main checkout. Its tool set is Read, Grep, Glob and strata's own intake tools, enforced with `--tools`, `--disallowedTools` and `--strict-mcp-config`, because the user's permission rules alone can't keep it read-only. Its only effect is the proposal card. strata-core refuses `project.intake.start` from the agent host's connection, so starting a session takes the user's click, and a prompt injection can at worst produce a misleading card.

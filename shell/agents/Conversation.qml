@@ -484,15 +484,28 @@ Item {
             }
 
             // What you asked, on the right; a brief from intake marked
-            // as one.
+            // as one. What it carried (#235) shows as chips above it:
+            // names and sizes, never an image.
             Component {
                 id: promptRow
 
                 Item {
                     readonly property bool brief: root.fromIntake && row.key === root.firstPrompt
+                    readonly property var attached: row.item.attachments ?? []
+                    readonly property real chipsHeight: attached.length > 0 ? sentChips.implicitHeight + (bubble.visible ? Theme.spaceXs : 0) : 0
 
                     width: row.inner
-                    height: brief ? briefBubble.height : bubble.height
+                    height: brief ? briefBubble.height : chipsHeight + (bubble.visible ? bubble.height : 0)
+
+                    AttachmentChips {
+                        id: sentChips
+
+                        visible: !parent.brief && parent.attached.length > 0
+                        anchors.right: parent.right
+                        width: row.inner * 0.8
+                        attachments: parent.attached
+                        alignRight: true
+                    }
 
                     BriefBubble {
                         id: briefBubble
@@ -517,8 +530,10 @@ Item {
                         readonly property bool hasText: !notes || (row.item.text ?? "") !== ""
                         readonly property real widest: row.inner * 0.8 - 2 * Theme.spaceM
 
-                        visible: !parent.brief
+                        // Attachments alone: no bubble, only their chips.
+                        visible: !parent.brief && (notes !== null || (row.item.text ?? "") !== "" || parent.attached.length === 0)
                         anchors.right: parent.right
+                        y: parent.chipsHeight
                         width: (notes ? widest : Math.min(promptText.implicitWidth, widest)) + 2 * Theme.spaceM
                         height: content.implicitHeight + 2 * Theme.spaceS
                         radius: Theme.radiusCard
@@ -553,8 +568,8 @@ Item {
                     CopyButton {
                         anchors.right: parent.brief ? briefBubble.left : bubble.left
                         anchors.rightMargin: Theme.spaceS
-                        anchors.verticalCenter: parent.verticalCenter
-                        opacity: row.hovered || done ? 1 : 0
+                        anchors.verticalCenter: parent.brief ? parent.verticalCenter : bubble.verticalCenter
+                        opacity: (row.hovered || done) && (row.item.text ?? "") !== "" ? 1 : 0
                         enabled: opacity > 0
                         payload: row.item.text ?? ""
                     }

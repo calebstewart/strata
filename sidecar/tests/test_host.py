@@ -281,6 +281,39 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         reply = await self.core.call("agent.host.cancel", {"session": "nope", "uuid": "u3"})
         self.assertEqual(reply["error"]["code"], NOT_FOUND)
 
+    async def test_attachments_go_as_content_and_stay_with_the_queued_prompt(self) -> None:
+        staging = Path(self.dir.name) / "attachments"
+        staging.mkdir()
+        image = staging / ("a" * 32)
+        image.write_bytes(b"\x89PNG\r\n\x1a\nxyz")
+        self.host._staging = str(staging)
+        attached = [{"id": "a" * 32, "name": "shot.png", "kind": "image", "bytes": 11}]
+        content = [
+            {"type": "text", "text": "<attachment name=\"shot.png\" type=\"image/png\" bytes=\"11\"/>"},
+            {"type": "image", "path": str(image), "media_type": "image/png"},
+        ]
+        # An image alone, at spawn: no text.
+        reply = await self.spawn(prompt="", uuid="u1", content=content, attachments=attached)
+        self.assertEqual(reply["result"], {})
+        (session,) = self.backend.sessions
+        self.assertEqual(session.prompts, [""])
+        (sent,) = session.contents
+        assert sent is not None
+        self.assertEqual(sent[1]["source"]["media_type"], "image/png")
+        self.assertNotIn("path", sent[1])
+        self.assertEqual(self.host.sessions["s1"].queued["u1"]["attachments"], attached)
+        # Without content, an empty prompt is still refused.
+        reply = await self.core.call("agent.host.prompt", {"session": "s1", "prompt": ""})
+        self.assertEqual(reply["error"]["code"], INVALID_PARAMS)
+        # One outside the staging directory is refused, and nothing is sent.
+        bad = [{"type": "image", "path": "/etc/passwd", "media_type": "image/png"}]
+        reply = await self.core.call(
+            "agent.host.prompt", {"session": "s1", "prompt": "x", "uuid": "u2", "content": bad}
+        )
+        self.assertEqual(reply["error"]["code"], INVALID_PARAMS)
+        self.assertEqual(len(session.prompts), 1)
+        self.assertNotIn("u2", self.host.sessions["s1"].queued)
+
     async def test_a_held_message_is_delivered(self) -> None:
         await self.spawn(prompt=None)
         (session,) = self.backend.sessions
