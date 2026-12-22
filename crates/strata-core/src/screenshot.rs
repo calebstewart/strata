@@ -9,8 +9,10 @@
 //! - **Send to agent** (only with a project focused): stages the file as an
 //!   attachment (`agents::attachment`, so its type and size caps hold) and
 //!   opens the focused project's agent window with it in the reply box. An
-//!   image over the cap is refused; the reason comes back in a toast that
-//!   still offers Save and Copy. The temporary file stays: until a prompt
+//!   image over the cap (a 4K screen can be) is staged oversize: its chip
+//!   asks whether to scale it down (#267). One refused (over the largest
+//!   image staged at all) comes back in a toast that still offers Save and
+//!   Copy. The temporary file stays: until a prompt
 //!   carries it, the staged copy can still go (its chip removed, pruned).
 //! - **Save**: copies it into `screenshots.dir` (made if missing) under a
 //!   name no file there has yet (never overwriting one), removes the
@@ -105,7 +107,7 @@ pub trait Tools: Send + Sync {
 pub trait Agents: Send + Sync {
     /// Stages the image at `path` and opens `project`'s agent window with
     /// it attached. Blocking (it reads the file). The error says why, for
-    /// the user (an image over the cap, say).
+    /// the user (an image too big to stage at all, say).
     fn send(&self, project: i64, path: &Path) -> Result<(), String>;
 }
 

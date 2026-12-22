@@ -7283,9 +7283,7 @@ async fn a_screenshot_opens_the_agent_window_attached() {
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     png.resize(attachment::MAX_IMAGE_BYTES as usize + 1, 0);
     std::fs::write(&big, &png).unwrap();
-    let reply = service
-        .attach_to_window(3, big.to_str().unwrap())
-        .unwrap();
+    let reply = service.attach_to_window(3, big.to_str().unwrap()).unwrap();
     assert_eq!(reply["attachments"][0]["oversize"], true);
     assert_eq!(events.try_recv().unwrap().params, reply);
     let big_id = reply["attachments"][0]["id"].as_str().unwrap().to_owned();

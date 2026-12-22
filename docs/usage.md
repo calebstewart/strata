@@ -139,7 +139,7 @@ strata notifications end-sharing
 
 The shot is not put on the clipboard. It goes to a temporary file under `$XDG_RUNTIME_DIR`, and a toast offers what to do with it:
 
-- **Send to agent** opens the current project's [agent window](agents.md#agent-window) with the image attached in the reply box, on the tab it shows (a new session if that tab cannot take a prompt). Only offered when the shot was taken in a project. An image over 3.75 MiB (a whole 4K or 5K screen can be) is refused, and a toast says so, still offering Save and Copy. The temporary file stays until you log out, in case the chip is removed before you send.
+- **Send to agent** opens the current project's [agent window](agents.md#agent-window) with the image attached in the reply box, on the tab it shows (a new session if that tab cannot take a prompt). Only offered when the shot was taken in a project. An image over 3.75 MiB (a whole 4K or 5K screen can be) waits on its chip with **Scale down** and **Send as path**, as a dropped one does. If it cannot be attached at all, a toast says why, still offering Save and Copy. The temporary file stays until you log out, in case the chip is removed before you send.
 - **Save** moves it to `~/Pictures/Screenshots` (the [`screenshots.dir`](configuration.md#general) option; made if missing) as `Screenshot 2026-12-22 14.02.33.png`. An existing file is never overwritten: a taken name gets ` (2)`. A second toast says where it went, with **Open** and **Show in folder**.
 - **Copy** puts it on the clipboard and deletes the temporary file, so nothing stays on disk.
 
