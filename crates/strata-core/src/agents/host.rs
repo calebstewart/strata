@@ -372,8 +372,10 @@ impl AgentService {
     }
 
     /// The failed agent `id`'s turn ran into a usage limit: it is given the
-    /// window in force, which says when it may go on.
+    /// window its session reported refusing the turn, else the one in force
+    /// for every model, which says when it may go on.
     fn mark_limited_locked(&self, inner: &mut Inner, id: &str, now: i64) {
+        let reported = inner.turn_limits.get(id).cloned();
         let Some(agent) = inner
             .agents
             .get_mut(id)
@@ -381,10 +383,12 @@ impl AgentService {
         else {
             return;
         };
-        let limit = self.limits.binding(now).unwrap_or(Limit {
-            kind: None,
-            resets_at: None,
-        });
+        let limit = reported
+            .or_else(|| self.limits.binding(now))
+            .unwrap_or(Limit {
+                kind: None,
+                resets_at: None,
+            });
         agent.detail = Some(limits::describe(&limit));
         agent.limit = Some(limit);
         agent.updated_at = now;
@@ -425,18 +429,18 @@ impl AgentService {
     }
 
     /// Prompts the hosted agents whose resume at reset is due (from the
-    /// sweep). One the prompt cannot reach (the host is away) is tried
-    /// again a little later.
+    /// sweep). One the prompt cannot reach (the host is away, or refused
+    /// it) is tried again a little later.
     pub(super) fn resume_due(self: Arc<Self>, now: i64) {
-        let due: Vec<String> = {
+        let due: Vec<(String, Limit)> = {
             let mut inner = self.lock();
-            let due: Vec<String> = inner
+            let due: Vec<(String, Limit)> = inner
                 .agents
                 .values()
                 .filter(|a| a.hosted && a.resume_at.is_some_and(|at| at <= now))
-                .map(|a| a.id.clone())
+                .filter_map(|a| Some((a.id.clone(), a.limit.clone()?)))
                 .collect();
-            for id in &due {
+            for (id, _) in &due {
                 if let Some(agent) = inner.agents.get_mut(id) {
                     agent.resume_at = None;
                     let agent = agent.clone();
@@ -448,28 +452,33 @@ impl AgentService {
             }
             due
         };
-        for id in due {
+        for (id, limit) in due {
             let service = self.clone();
             tokio::spawn(async move {
                 tracing::info!("resuming {id}: its usage limit has reset");
                 if let Err(err) = service.prompt(&id, RESUME_PROMPT.into()).await {
                     tracing::warn!("cannot resume {id} after its usage limit: {}", err.message);
-                    service.rearm_resume(&id, now_ms() + RESUME_DELAY_MS);
+                    service.rearm_resume(&id, limit, now_ms() + RESUME_DELAY_MS);
                 }
             });
         }
     }
 
-    /// Tries a resume again at `at`, if the agent still waits on its limit.
-    fn rearm_resume(&self, id: &str, at: i64) {
+    /// Tries a failed resume again at `at`. The prompt may have begun the
+    /// turn before the host refused it (which cleared the limit, and failed
+    /// the agent with the host's error): the agent waits on `limit` again,
+    /// as long as it is still hosted and failed.
+    fn rearm_resume(&self, id: &str, limit: Limit, at: i64) {
         let mut inner = self.lock();
         let Some(agent) = inner
             .agents
             .get_mut(id)
-            .filter(|a| a.state == AgentState::Failed && a.limit.is_some())
+            .filter(|a| a.hosted && a.state == AgentState::Failed)
         else {
             return;
         };
+        agent.detail = Some(limits::describe(&limit));
+        agent.limit = Some(limit);
         agent.resume_at = Some(at);
         let agent = agent.clone();
         self.save(&agent);
@@ -723,10 +732,24 @@ impl AgentService {
         let report = sdk::rate_limit(message);
         let limits_changed = report.is_some();
         if let Some(report) = report {
+            // The window this session's turn was refused by is the one it
+            // waits for, whatever else is in force.
+            if report.status == "rejected" {
+                inner.turn_limits.insert(
+                    id.clone(),
+                    Limit {
+                        kind: Some(report.kind.clone()),
+                        resets_at: report.resets_at,
+                    },
+                );
+            }
             self.limits.observe(report, now);
         }
         if sdk::limited_result(message) {
             self.mark_limited_locked(&mut inner, &id, now);
+        }
+        if message.get("type").and_then(Value::as_str) == Some("result") {
+            inner.turn_limits.remove(&id);
         }
         // After the state: a message that begins a turn begins it first.
         let hold = super::live::HoldFrame::read(message);
@@ -1565,6 +1588,8 @@ impl AgentService {
             agent.hosted = false;
             agent.loaded = false;
             agent.handed_off_at = Some(now);
+            // strata cannot prompt it in a terminal: no resume at reset.
+            agent.resume_at = None;
             agent.seen_at = now;
             let agent = agent.clone();
             self.save(&agent);

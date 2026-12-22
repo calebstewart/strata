@@ -269,6 +269,10 @@ struct Inner {
     title_pending: HashSet<String>,
     /// Hosted agents' suggested next prompts, each with the `since` of the
     /// state it arrived in ([`suggestion`]).
+    /// A hosted agent's turn: the limit window its session last reported
+    /// refusing requests, until the turn's result. The window a limited
+    /// turn waits for (`AgentService::mark_limited_locked`).
+    turn_limits: HashMap<String, machine::Limit>,
     suggestions: HashMap<String, (String, i64)>,
     /// Hosted agents' live status, by agent ([`live`]). Not stored.
     live: HashMap<String, live::Live>,
@@ -857,6 +861,7 @@ impl AgentService {
         inner.titling.remove(id);
         inner.title_pending.remove(id);
         inner.suggestions.remove(id);
+        inner.turn_limits.remove(id);
         inner.live.remove(id);
         inner.models.remove(id);
         if let Err(err) = store::delete(&self.store.conn(), id) {

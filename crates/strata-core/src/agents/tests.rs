@@ -6768,3 +6768,63 @@ fn a_terminal_agent_stopped_by_a_limit_says_so() {
     ingest("UserPromptSubmit", json!({"prompt": "again"}), 4);
     assert_eq!(f.agents()[0]["limit"], Value::Null);
 }
+
+#[tokio::test]
+async fn a_limit_is_the_turns_own_and_survives_a_refused_resume_but_not_a_hand_off() {
+    let f = Fixture::new();
+    let service = f.service();
+    let opened = terminals(&service);
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let a = spawn_in(&service, &repo).await;
+    let b = spawn_in(&service, &repo).await;
+    host.calls();
+    let now = now_ms();
+    let event = |kind: &str, resets: i64| {
+        json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected",
+            "resets_at": resets / 1000, "rate_limit_type": kind, "utilization": 1.0}})
+    };
+    let failed = json!({"type": "result", "is_error": true, "api_error_status": 429});
+    // Another session's model is out for the week; this one's turn is
+    // refused by the 5-hour window, which resets far sooner.
+    let week = now + 5 * 24 * 3_600_000;
+    let hour = now + 3_600_000;
+    service
+        .host_message(&b.session, &event("seven_day_opus", week), now)
+        .unwrap();
+    service
+        .host_message(&a.session, &event("five_hour", hour), now)
+        .unwrap();
+    service.host_message(&a.session, &failed, now).unwrap();
+    let info = |id: &str| service.list().into_iter().find(|x| x.id == id).unwrap();
+    let limit = info(&a.agent).limit.unwrap();
+    assert_eq!(limit.kind.as_deref(), Some("five_hour"));
+    assert_eq!(limit.resets_at, Some(hour / 1000 * 1000));
+
+    // The resume is due, but the host refuses the prompt: it waits on its
+    // limit again, and is tried again in a minute.
+    let at = service
+        .resume_at_reset(&a.agent, true, now)
+        .unwrap()
+        .unwrap();
+    *host.fail.lock().unwrap() = Some(RpcError::internal("cannot resume the session"));
+    service.clone().resume_due(at);
+    settle().await;
+    let after = info(&a.agent);
+    assert_eq!(after.state, AgentState::Failed);
+    assert_eq!(
+        after.limit.as_ref().unwrap().kind.as_deref(),
+        Some("five_hour")
+    );
+    assert_eq!(after.detail.as_deref(), Some("5-hour limit reached"));
+    assert!(after.resume_at.unwrap() > now_ms());
+    *host.fail.lock().unwrap() = None;
+
+    // Handed to a terminal, nothing can prompt it: no resume is left set.
+    service.hand_off(&a.agent).await.unwrap();
+    assert_eq!(opened.opened().len(), 1);
+    let handed = info(&a.agent);
+    assert!(!handed.hosted);
+    assert_eq!(handed.resume_at, None);
+    assert!(handed.limit.is_some());
+}

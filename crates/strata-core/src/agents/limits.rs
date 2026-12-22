@@ -42,6 +42,9 @@ pub const RESUME_DELAY_MS: i64 = 60 * 1000;
 pub const RESUME_PROMPT: &str =
     "Continue where you left off. Your last turn was stopped by a usage limit.";
 
+/// The windows that hold every model.
+const ACCOUNT_WIDE: [&str; 2] = ["five_hour", "seven_day"];
+
 /// The order windows are published in: the 5-hour and weekly ones first.
 const ORDER: [&str; 5] = [
     "five_hour",
@@ -146,12 +149,16 @@ impl Limits {
         out
     }
 
-    /// The limit in force at `now`: of the windows that refuse requests,
-    /// the one that resets last (with two, the agent waits for both).
+    /// The limit in force at `now` for every model: of the 5-hour and
+    /// weekly windows that refuse requests, the one that resets last (with
+    /// both, an agent waits for both). The per-model weekly windows
+    /// (`seven_day_opus`, ...) and overage are left out: an agent on
+    /// another model is not held by them, so they are only an agent's
+    /// limit when its own session reported them.
     pub fn binding(&self, now: i64) -> Option<Limit> {
         self.windows(now)
             .into_iter()
-            .filter(|w| w.status == "rejected")
+            .filter(|w| w.status == "rejected" && ACCOUNT_WIDE.contains(&w.kind.as_str()))
             .max_by_key(|w| w.resets_at.unwrap_or(i64::MAX))
             .map(|w| Limit {
                 kind: Some(w.kind),
@@ -263,6 +270,9 @@ mod tests {
             json!({"type": "five_hour", "resetsAt": 1000})
         );
         assert_eq!(describe(&five), "5-hour limit reached");
+        // A model's own weekly window holds only that model's agents.
+        limits.observe(report("seven_day_opus", "rejected", 1.0, 99_000), 4);
+        assert_eq!(limits.binding(10), Some(five.clone()));
         assert_eq!(
             describe(&Limit {
                 kind: None,
