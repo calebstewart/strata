@@ -96,7 +96,9 @@ Singleton {
 
     // Shows project `id`'s window on `agent` (unchanged when ""): opens the
     // project first, so the window maps on its workspace. A project with no
-    // terminals gets none: the window is the one it was opened for.
+    // terminals gets none when the window is about to map there: it is the
+    // window the project was opened for. One already open (maybe moved
+    // elsewhere) is only focused, so the project opens as it would anyway.
     function open(id, agent) {
         if (!project(id)) {
             console.warn("strata: no project", id, "for the agent window");
@@ -104,7 +106,7 @@ Singleton {
         }
         if (agent)
             select(id, agent);
-        StrataState.call("project.open", { project: id, terminal: false }, err => {
+        StrataState.call("project.open", { project: id, terminal: isOpen(id) }, err => {
             if (err) {
                 console.warn("strata: cannot open project", id, err.message);
                 return;
