@@ -1,0 +1,20 @@
+[package]
+name = "strata-remote"
+description = "Approve strata's hosted agents' requests from a phone, through a private Discord server"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# Discord: the gateway (outbound WebSocket, which also carries every click),
+# the REST API and its models. Bundled web roots and zlib keep the build
+# free of the platform's certificate store and of C compression code.
+twilight-gateway = { version = "0.18", default-features = false, features = ["rustls-webpki-roots", "zlib", "twilight-http"] }
+twilight-http = { version = "0.18", default-features = false, features = ["rustls-webpki-roots", "decompression"] }
+twilight-model = "0.18"

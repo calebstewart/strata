@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/strata-core", "crates/strata", "crates/strata-ipc", "crates/strata-lock"]
+members = ["crates/strata-core", "crates/strata", "crates/strata-ipc", "crates/strata-lock", "crates/strata-remote"]
 
 [workspace.package]
 version = "0.1.0"
