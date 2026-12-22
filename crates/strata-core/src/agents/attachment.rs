@@ -196,7 +196,7 @@ impl WlPaste {
 }
 
 /// The only `wayland-*` socket in `$XDG_RUNTIME_DIR`, if there is one.
-fn wayland_display() -> Option<String> {
+pub(crate) fn wayland_display() -> Option<String> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
     let mut found = std::fs::read_dir(runtime)
         .ok()?

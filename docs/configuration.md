@@ -25,6 +25,7 @@ programs.strata = {
 | `ui.scale` | `1.0` | Scale of strata's own UI, on top of the monitor scale |
 | `systemd.autostart` | `true` | Start `strata.target` with the graphical session; off to start it by hand |
 | `hyprland.enable` | Hyprland's `enable` | Write strata's gaps, borders, layout, colours and binds into home-manager's Hyprland config |
+| `screenshots.dir` | `~/Pictures/Screenshots` | Where a [screenshot](usage.md#screenshots)'s Save puts it; made if missing, never overwriting a file |
 
 ## Look
 

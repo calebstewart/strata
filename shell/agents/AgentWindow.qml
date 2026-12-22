@@ -315,8 +315,33 @@ FloatingWindow {
         Qt.callLater(restoreUnsent);
         if (!intakePart || !intakePart.snapshot)
             openIntake();
+        takeSent();
         if (reviewing)
             review.forceActiveFocus();
+    }
+
+    // Attachments sent to this window from outside (a screenshot's Send to
+    // agent, AgentWindows.sent): into the shown tab's box when it takes a
+    // prompt, else the + new tab's. Out of review, so the box shows.
+    function takeSent() {
+        const list = AgentWindows.takeSent(projectId);
+        if (list.length === 0)
+            return;
+        if (selectedId !== "new" && (!agent || handedOff))
+            AgentWindows.select(projectId, "new");
+        if (reviewing)
+            AgentWindows.setReviewing(projectId, agent.id, false);
+        for (const a of list)
+            addAttached(selectedId, a);
+        status = "";
+    }
+
+    Connections {
+        target: AgentWindows
+
+        function onSentChanged() {
+            win.takeSent();
+        }
     }
 
     // The part lost the project's conversation (it was forgotten), or the

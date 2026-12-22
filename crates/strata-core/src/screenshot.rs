@@ -1,0 +1,713 @@
+//! Screenshots (#236): a region, a screen or a window, captured to a
+//! temporary file and offered in a toast.
+//!
+//! `screenshot.take` (the `screenshot-*` binds run `strata screenshot
+//! <target>`) captures with grimblast into a private directory,
+//! `$XDG_RUNTIME_DIR/strata/screenshots` (mode 0700), which goes at logout.
+//! Nothing goes on the clipboard. The toast offers:
+//!
+//! - **Send to agent** (only with a project focused): stages the file as an
+//!   attachment (`agents::attachment`, so its type and size caps hold) and
+//!   opens the focused project's agent window with it in the reply box. An
+//!   image over the cap (a 4K screen can be) is staged oversize: its chip
+//!   asks whether to scale it down (#267). One refused (over the largest
+//!   image staged at all) comes back in a toast that still offers Save and
+//!   Copy. The temporary file stays: until a prompt
+//!   carries it, the staged copy can still go (its chip removed, pruned).
+//! - **Save**: copies it into `screenshots.dir` (made if missing) under a
+//!   name no file there has yet (never overwriting one), removes the
+//!   temporary file, and says where in a second toast with **Open** and
+//!   **Show in folder**.
+//! - **Copy**: puts it on the clipboard (`wl-copy`) and removes the
+//!   temporary file, so nothing stays on disk.
+//!
+//! A toast left alone (or dismissed) leaves the file until logout. Each
+//! toast carries the project focused when it is shown, so focus mode lets
+//! it through like the project's own (`notifications::route`): it answers
+//! a key the user just pressed. The path
+//! of each shot is kept here, by notification id: an action names only its
+//! key, never a path, so nothing a client sends can point these actions at
+//! another file.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+use strata_ipc::RpcError;
+use tokio::sync::mpsc;
+
+use crate::notifications::{image, Action, Incoming, Notifications, Outcome, Sink, Source};
+use crate::rpc::Registry;
+
+/// The `app` of every screenshot notification.
+const APP: &str = "Screenshots";
+/// How long `wl-copy` may take to take the image and fork.
+const COPY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the file manager may take to answer `ShowItems`.
+const SHOW_TIMEOUT: Duration = Duration::from_secs(5);
+/// The most names tried for one file (`Screenshot … (2).png`, …).
+const NAME_TRIES: u32 = 100;
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Target {
+    /// An area (or a window) picked with the pointer.
+    Region,
+    /// The focused monitor.
+    Screen,
+    /// The focused window.
+    Window,
+}
+
+impl Target {
+    /// grimblast's name for it.
+    fn grimblast(self) -> &'static str {
+        match self {
+            Self::Region => "area",
+            Self::Screen => "output",
+            Self::Window => "active",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Captured {
+    Taken,
+    /// The user pressed Escape instead of picking a region.
+    Cancelled,
+}
+
+/// The programs a screenshot needs. Behind a trait so tests need no
+/// compositor. Errors are said for the user: they go into a toast.
+pub trait Tools: Send + Sync {
+    fn capture<'a>(
+        &'a self,
+        target: Target,
+        path: &'a Path,
+    ) -> BoxFuture<'a, Result<Captured, String>>;
+    /// Puts the PNG at `path` on the clipboard. Done once the clipboard
+    /// owns a copy: `path` may go.
+    fn copy<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, Result<(), String>>;
+    fn open(&self, path: &Path) -> Result<(), String>;
+    fn show_in_folder<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, Result<(), String>>;
+}
+
+/// Where Send to agent goes: the agent service in the daemon.
+pub trait Agents: Send + Sync {
+    /// Stages the image at `path` and opens `project`'s agent window with
+    /// it attached. Blocking (it reads the file). The error says why, for
+    /// the user (an image too big to stage at all, say).
+    fn send(&self, project: i64, path: &Path) -> Result<(), String>;
+}
+
+/// What a notification of ours is about.
+#[derive(Debug, Clone)]
+enum Shot {
+    /// A capture in the temporary directory, waiting for the user. The
+    /// project focused when it was taken.
+    Taken {
+        path: PathBuf,
+        project: Option<String>,
+    },
+    /// Saved to the screenshots folder.
+    Saved { path: PathBuf },
+}
+
+pub struct Screenshots {
+    /// The private directory captures go to.
+    temp: PathBuf,
+    /// `screenshots.dir`.
+    save_dir: PathBuf,
+    router: Arc<Notifications>,
+    tools: Arc<dyn Tools>,
+    agents: Arc<dyn Agents>,
+    sink: Sink,
+    shots: Mutex<HashMap<u32, Shot>>,
+    /// A capture is under way (grimblast takes one at a time).
+    busy: AtomicBool,
+}
+
+impl Screenshots {
+    /// The service, and the outcomes of its notifications for
+    /// [`Screenshots::run`].
+    pub fn new(
+        temp: PathBuf,
+        save_dir: PathBuf,
+        router: Arc<Notifications>,
+        tools: Arc<dyn Tools>,
+        agents: Arc<dyn Agents>,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<(u32, Outcome)>) {
+        let (sink, outcomes) = mpsc::unbounded_channel();
+        let this = Arc::new(Self {
+            temp,
+            save_dir,
+            router,
+            tools,
+            agents,
+            sink,
+            shots: Mutex::new(HashMap::new()),
+            busy: AtomicBool::new(false),
+        });
+        (this, outcomes)
+    }
+
+    /// `$XDG_RUNTIME_DIR/strata/screenshots`.
+    pub fn default_temp() -> Option<PathBuf> {
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty())?;
+        Some(PathBuf::from(runtime).join("strata").join("screenshots"))
+    }
+
+    fn shots(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Shot>> {
+        self.shots.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Starts a capture and returns at once: picking a region takes as long
+    /// as the user likes. The toast (or a failure's) follows; a cancelled
+    /// pick shows nothing.
+    pub fn take(self: &Arc<Self>, target: Target) -> Result<(), RpcError> {
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return Err(RpcError::invalid_params(
+                "a screenshot is already being taken",
+            ));
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            this.capture(target).await;
+            this.busy.store(false, Ordering::SeqCst);
+        });
+        Ok(())
+    }
+
+    async fn capture(&self, target: Target) {
+        let project = self.router.current_project();
+        let path = match prepare_temp(&self.temp).and_then(|()| free_name(&self.temp, &stamp())) {
+            Ok(path) => path,
+            Err(err) => {
+                self.fail(
+                    "Screenshot failed",
+                    &format!("{}: {err}", self.temp.display()),
+                );
+                return;
+            }
+        };
+        match self.tools.capture(target, &path).await {
+            Ok(Captured::Taken) if is_capture(&path) => {
+                tracing::info!("screenshot {}", path.display());
+                self.offer(
+                    path,
+                    project,
+                    "Screenshot taken",
+                    "Not saved: it is kept until you log out.",
+                    true,
+                );
+            }
+            Ok(Captured::Taken) => {
+                let _ = std::fs::remove_file(&path);
+                self.fail("Screenshot failed", "grimblast wrote no image.");
+            }
+            Ok(Captured::Cancelled) => {
+                let _ = std::fs::remove_file(&path);
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&path);
+                self.fail("Screenshot failed", &err);
+            }
+        }
+    }
+
+    /// A toast for the capture at `path`, with Save and Copy, and Send to
+    /// agent when `agent` and a project was focused.
+    fn offer(
+        &self,
+        path: PathBuf,
+        project: Option<String>,
+        summary: &str,
+        body: &str,
+        agent: bool,
+    ) {
+        let mut actions = Vec::new();
+        if agent && project.is_some() {
+            actions.push(action("agent", "Send to agent"));
+        }
+        actions.push(action("save", "Save"));
+        actions.push(action("copy", "Copy"));
+        let n = Incoming {
+            app: APP.into(),
+            summary: summary.into(),
+            body: body.into(),
+            source: Source::System,
+            project: self.router.current_project(),
+            actions,
+            image: image::file_url(&path),
+            app_icon: Some("camera-photo".into()),
+            ..Incoming::default()
+        };
+        self.post(n, Shot::Taken { path, project });
+    }
+
+    /// Notifies, and remembers what the notification is about. The map is
+    /// held across `notify`, so an outcome cannot arrive before the entry.
+    fn post(&self, n: Incoming, shot: Shot) {
+        let mut shots = self.shots();
+        match self.router.notify(n, Some(self.sink.clone())) {
+            Ok(id) => {
+                shots.insert(id, shot);
+            }
+            Err(err) => tracing::warn!("cannot show a screenshot toast: {}", err.message),
+        }
+    }
+
+    fn fail(&self, summary: &str, body: &str) {
+        tracing::warn!("{summary}: {body}");
+        let n = Incoming {
+            app: APP.into(),
+            summary: summary.into(),
+            body: body.into(),
+            source: Source::System,
+            project: self.router.current_project(),
+            app_icon: Some("dialog-error".into()),
+            ..Incoming::default()
+        };
+        if let Err(err) = self.router.notify(n, None) {
+            tracing::warn!("cannot show a screenshot toast: {}", err.message);
+        }
+    }
+
+    /// Hears what became of the notifications, for the daemon's lifetime.
+    pub async fn run(self: Arc<Self>, mut outcomes: mpsc::UnboundedReceiver<(u32, Outcome)>) {
+        while let Some((id, outcome)) = outcomes.recv().await {
+            match outcome {
+                Outcome::Action(key) => {
+                    // Invoking an action closes the notification: it is
+                    // done with either way.
+                    let Some(shot) = self.shots().remove(&id) else {
+                        continue;
+                    };
+                    let this = self.clone();
+                    tokio::spawn(async move { this.act(shot, &key).await });
+                }
+                // Dismissed, or pushed out: the file stays until logout.
+                Outcome::Closed(_) => {
+                    self.shots().remove(&id);
+                }
+                Outcome::Replied(_) => {}
+            }
+        }
+    }
+
+    async fn act(self: Arc<Self>, shot: Shot, key: &str) {
+        match (shot, key) {
+            (Shot::Taken { path, project }, "copy") => match self.tools.copy(&path).await {
+                Ok(()) => remove(&path),
+                Err(err) => self.offer(path, project, "Screenshot not copied", &kept(&err), true),
+            },
+            (Shot::Taken { path, project }, "save") => {
+                let dir = self.save_dir.clone();
+                let src = path.clone();
+                let saved = tokio::task::spawn_blocking(move || save_to(&src, &dir))
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                match saved {
+                    Ok(dest) => {
+                        remove(&path);
+                        tracing::info!("screenshot saved to {}", dest.display());
+                        self.saved(dest);
+                    }
+                    Err(err) => {
+                        self.offer(path, project, "Screenshot not saved", &kept(&err), true)
+                    }
+                }
+            }
+            (Shot::Taken { path, project }, "agent") => {
+                // The project focused now (the toast was clicked there),
+                // else the one focused when it was taken.
+                let target = self
+                    .router
+                    .current_project()
+                    .or_else(|| project.clone())
+                    .and_then(|p| p.parse::<i64>().ok());
+                let Some(target) = target else {
+                    let err = "No project is focused.";
+                    self.offer(path, project, "Screenshot not sent", &kept(err), false);
+                    return;
+                };
+                let agents = self.agents.clone();
+                let src = path.clone();
+                let sent = tokio::task::spawn_blocking(move || agents.send(target, &src))
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                match sent {
+                    // The temporary file stays (until logout): the staged
+                    // copy is gone once the chip is removed or pruned, and
+                    // nothing has been sent yet.
+                    Ok(()) => tracing::info!("screenshot sent to project {target}"),
+                    Err(err) => {
+                        self.offer(path, project, "Screenshot not sent", &kept(&err), false)
+                    }
+                }
+            }
+            (Shot::Saved { path }, "open") => {
+                if let Err(err) = self.tools.open(&path) {
+                    self.fail("Cannot open the screenshot", &err);
+                }
+            }
+            (Shot::Saved { path }, "folder") => {
+                if let Err(err) = self.tools.show_in_folder(&path).await {
+                    self.fail("Cannot show the screenshot's folder", &err);
+                }
+            }
+            (_, key) => tracing::warn!("screenshot toast: no action {key}"),
+        }
+    }
+
+    /// The toast after Save: where it went, with Open and Show in folder.
+    fn saved(&self, path: PathBuf) {
+        let n = Incoming {
+            app: APP.into(),
+            summary: "Screenshot saved".into(),
+            body: path.display().to_string(),
+            source: Source::System,
+            project: self.router.current_project(),
+            actions: vec![action("open", "Open"), action("folder", "Show in folder")],
+            image: image::file_url(&path),
+            app_icon: Some("camera-photo".into()),
+            ..Incoming::default()
+        };
+        self.post(n, Shot::Saved { path });
+    }
+}
+
+fn action(key: &str, label: &str) -> Action {
+    Action {
+        key: key.into(),
+        label: label.into(),
+    }
+}
+
+/// A failure's body, saying the capture is still there.
+fn kept(err: &str) -> String {
+    let err = err.trim_end_matches('.');
+    format!("{err}. It is kept until you log out.")
+}
+
+fn remove(path: &Path) {
+    if let Err(err) = std::fs::remove_file(path) {
+        tracing::warn!("cannot remove {}: {err}", path.display());
+    }
+}
+
+/// Makes the temporary directory, private to the user.
+fn prepare_temp(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+/// The capture grimblast left at `path`: a regular, non-empty file (not a
+/// link to one elsewhere).
+fn is_capture(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file() && m.len() > 0)
+}
+
+/// Local time as `2026-12-22 14.02.33`, for file names. SQLite knows the
+/// local zone, so no time crate is needed for this.
+fn stamp() -> String {
+    rusqlite::Connection::open_in_memory()
+        .and_then(|c| {
+            c.query_row(
+                "SELECT strftime('%Y-%m-%d %H.%M.%S', 'now', 'localtime')",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+        })
+        .unwrap_or_else(|_| {
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or_default();
+            secs.to_string()
+        })
+}
+
+/// `name` for the `n`th try: `Screenshot X.png`, `Screenshot X (2).png`, …
+fn numbered(stamp: &str, n: u32) -> String {
+    if n == 1 {
+        format!("Screenshot {stamp}.png")
+    } else {
+        format!("Screenshot {stamp} ({n}).png")
+    }
+}
+
+/// A name in `dir` (the private temporary one) that nothing has yet.
+fn free_name(dir: &Path, stamp: &str) -> io::Result<PathBuf> {
+    (1..=NAME_TRIES)
+        .map(|n| dir.join(numbered(stamp, n)))
+        .find(|p| std::fs::symlink_metadata(p).is_err())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "no free file name"))
+}
+
+/// Copies `src` into `dir` (made if missing) under its own name, or a
+/// numbered one when that is taken: an existing file is never overwritten
+/// (each name is opened with `create_new`). Returns where it went; `src` is
+/// left for the caller to remove.
+fn save_to(src: &Path, dir: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("Cannot make {}: {e}", dir.display()))?;
+    let name = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.strip_prefix("Screenshot "))
+        .map(|s| s.to_owned())
+        .unwrap_or_else(stamp);
+    let mut input =
+        std::fs::File::open(src).map_err(|e| format!("Cannot read {}: {e}", src.display()))?;
+    for n in 1..=NAME_TRIES {
+        let dest = dir.join(numbered(&name, n));
+        let mut out = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)
+        {
+            Ok(out) => out,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Cannot write {}: {e}", dest.display())),
+        };
+        let copied = io::copy(&mut input, &mut out).and_then(|_| out.sync_all());
+        if let Err(e) = copied {
+            let _ = std::fs::remove_file(&dest);
+            return Err(format!("Cannot write {}: {e}", dest.display()));
+        }
+        return Ok(dest);
+    }
+    Err(format!(
+        "{} has too many screenshots named {}",
+        dir.display(),
+        numbered(&name, 1)
+    ))
+}
+
+/// `screenshots.dir`: `~/` is the home directory, and unset is
+/// `~/Pictures/Screenshots`.
+pub fn save_dir(configured: Option<&str>) -> PathBuf {
+    let home = || {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+    };
+    match configured {
+        Some("~") => home(),
+        Some(dir) => match dir.strip_prefix("~/") {
+            Some(rest) => home().join(rest),
+            None => PathBuf::from(dir),
+        },
+        None => home().join("Pictures").join("Screenshots"),
+    }
+}
+
+/// A `file://` URI for `path`, percent-encoded.
+fn file_uri(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut uri = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            uri.push(b as char);
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    uri
+}
+
+/// The real programs: grimblast, wl-copy and xdg-open.
+pub struct Programs {
+    pub grimblast: String,
+    pub copy: String,
+    pub open: String,
+    /// The prefix that gives a started program its own scope
+    /// (`terminal.launcher`), so wl-copy (which keeps the clipboard) and
+    /// what xdg-open starts outlive a restart of strata-core.
+    pub launcher: Vec<String>,
+    pub hypr: crate::hypr::Locator,
+}
+
+impl Programs {
+    /// A systemd user service may lack the session's variables: grimblast
+    /// needs Hyprland's instance and, like wl-copy, the Wayland display.
+    fn session_env(&self, cmd: &mut tokio::process::Command) {
+        if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            if let Some(display) = crate::agents::attachment::wayland_display() {
+                cmd.env("WAYLAND_DISPLAY", display);
+            }
+        }
+        if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+            if let Ok(dir) = self.hypr.dir() {
+                if let Some(sig) = dir.file_name() {
+                    cmd.env("HYPRLAND_INSTANCE_SIGNATURE", sig);
+                }
+            }
+        }
+    }
+
+    fn launched(&self, argv: &[&str]) -> tokio::process::Command {
+        let mut all: Vec<&str> = self.launcher.iter().map(String::as_str).collect();
+        all.extend_from_slice(argv);
+        let mut cmd = tokio::process::Command::new(all[0]);
+        cmd.args(&all[1..])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        self.session_env(&mut cmd);
+        cmd
+    }
+}
+
+/// Whether grimblast's exit 1 was a cancelled pick: it then says nothing
+/// itself, and slurp (on Esc) says "selection cancelled". Its errors exit
+/// 2, and say why.
+fn cancelled(stderr: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(stderr);
+    match text.lines().map(str::trim).rfind(|l| !l.is_empty()) {
+        None => true,
+        Some(line) => line.eq_ignore_ascii_case("selection cancelled"),
+    }
+}
+
+/// The last line a program printed on stderr, or its exit status.
+fn failure(program: &str, status: std::process::ExitStatus, stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text.lines().map(str::trim).rfind(|l| !l.is_empty());
+    match line {
+        Some(line) => {
+            let line: String = line.chars().take(300).collect();
+            format!("{program}: {line}")
+        }
+        None => format!("{program} failed ({status})"),
+    }
+}
+
+impl Tools for Programs {
+    fn capture<'a>(
+        &'a self,
+        target: Target,
+        path: &'a Path,
+    ) -> BoxFuture<'a, Result<Captured, String>> {
+        Box::pin(async move {
+            let mut cmd = tokio::process::Command::new(&self.grimblast);
+            // Freeze the screen while a region is picked, so what is picked
+            // is what is captured.
+            if target == Target::Region {
+                cmd.arg("--freeze");
+            }
+            cmd.args(["save", target.grimblast()])
+                .arg(path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .kill_on_drop(true);
+            self.session_env(&mut cmd);
+            let out = cmd
+                .output()
+                .await
+                .map_err(|e| format!("Cannot run grimblast: {e}"))?;
+            match out.status.code() {
+                Some(0) => Ok(Captured::Taken),
+                Some(1) if cancelled(&out.stderr) => Ok(Captured::Cancelled),
+                _ => Err(failure("grimblast", out.status, &out.stderr)),
+            }
+        })
+    }
+
+    fn copy<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let file = std::fs::File::open(path)
+                .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+            let mut cmd = self.launched(&[&self.copy, "--type", "image/png"]);
+            cmd.stdin(file).kill_on_drop(true);
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| format!("Cannot run wl-copy: {e}"))?;
+            // wl-copy reads the image, then forks to serve the clipboard:
+            // the process started here exits once it has the image. Only
+            // its status is waited for: the child it leaves serving may
+            // hold on to any pipe given to it.
+            let status = tokio::time::timeout(COPY_TIMEOUT, child.wait())
+                .await
+                .map_err(|_| "wl-copy did not take the image in time".to_owned())?
+                .map_err(|e| format!("wl-copy: {e}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(failure("wl-copy", status, &[]))
+            }
+        })
+    }
+
+    fn open(&self, path: &Path) -> Result<(), String> {
+        let path = path.to_string_lossy();
+        let mut child = self
+            .launched(&[&self.open, &path])
+            .spawn()
+            .map_err(|e| format!("Cannot run xdg-open: {e}"))?;
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+        });
+        Ok(())
+    }
+
+    fn show_in_folder<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            // The file manager selects the file, if it can; else the folder
+            // opens with xdg-open.
+            let uri = file_uri(path);
+            let shown = tokio::time::timeout(SHOW_TIMEOUT, async {
+                let conn = zbus::Connection::session().await?;
+                conn.call_method(
+                    Some("org.freedesktop.FileManager1"),
+                    "/org/freedesktop/FileManager1",
+                    Some("org.freedesktop.FileManager1"),
+                    "ShowItems",
+                    &(vec![uri.as_str()], ""),
+                )
+                .await
+                .map(|_| ())
+            })
+            .await;
+            match shown {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(err)) => {
+                    tracing::info!("no file manager to show {} ({err})", path.display());
+                    self.open(path.parent().unwrap_or(Path::new("/")))
+                }
+                Err(_) => Err("The file manager did not answer.".into()),
+            }
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TakeParams {
+    target: Target,
+}
+
+pub fn register(registry: &mut Registry, service: Arc<Screenshots>) {
+    registry.register("screenshot.take", move |p: TakeParams| {
+        let s = service.clone();
+        async move {
+            s.take(p.target)?;
+            Ok::<Value, RpcError>(json!({}))
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests;

@@ -676,7 +676,7 @@ impl Notifications {
     }
 
     /// The focused project's id, from the `hyprland` part.
-    fn current_project(&self) -> Option<String> {
+    pub fn current_project(&self) -> Option<String> {
         let snapshot = self.hub.snapshot();
         let active = snapshot.parts.get("hyprland")?.get("activeProject")?;
         match active {

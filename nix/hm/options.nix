@@ -450,6 +450,19 @@ in
       };
     };
 
+    screenshots.dir = lib.mkOption {
+      type = lib.types.str;
+      default = "${config.home.homeDirectory}/Pictures/Screenshots";
+      defaultText = lib.literalExpression ''"''${config.home.homeDirectory}/Pictures/Screenshots"'';
+      example = "~/Screenshots";
+      description = ''
+        Where a screenshot toast's Save puts the file. Made if missing; a
+        leading `~/` is the home directory. Save never overwrites a file
+        there: a taken name gets a number. Until saved, a screenshot is a
+        temporary file under `$XDG_RUNTIME_DIR`, gone at logout.
+      '';
+    };
+
     binds = lib.mkOption {
       type = lib.types.attrsOf bindType;
       default = { };
