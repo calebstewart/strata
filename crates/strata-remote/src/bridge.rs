@@ -278,6 +278,13 @@ impl Bridge {
     }
 
     async fn status(&self, status: &str, detail: Option<&str>, link: Option<&str>) {
+        match status {
+            "error" => tracing::warn!("{}", detail.unwrap_or("error")),
+            _ => tracing::info!(
+                "{status}{}",
+                detail.map(|d| format!(": {d}")).unwrap_or_default()
+            ),
+        }
         let params = json!({ "status": status, "detail": detail, "link": link });
         if let Err(err) = self.core.call("agent.remote.status", params).await {
             tracing::warn!("cannot report the status: {err}");

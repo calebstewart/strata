@@ -88,7 +88,7 @@ impl Core {
                         Some(part) => Update::Part(part.to_owned(), params["value"].clone()),
                         None => continue,
                     },
-                    Some("state.snapshot") => Update::All(parts_of(&params["state"])),
+                    Some("state.snapshot") => Update::All(parts_of(params)),
                     _ => continue,
                 };
                 if updates.send(update).await.is_err() {
@@ -128,13 +128,29 @@ impl Core {
     }
 }
 
-/// The parts in a state object (`state.get`'s and `state.snapshot`'s
-/// `parts`, or the object itself).
-fn parts_of(state: &Value) -> Map<String, Value> {
-    state
-        .get("parts")
-        .unwrap_or(state)
-        .as_object()
+/// The parts in a snapshot: `state.subscribe`'s result and
+/// `state.snapshot`'s params are `{"seq", "state": {part: value}}`.
+fn parts_of(snapshot: &Value) -> Map<String, Value> {
+    snapshot
+        .get("state")
+        .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_snapshot_is_its_state() {
+        // As `state.subscribe` returns it (docs/protocol.md).
+        let snapshot =
+            json!({"seq": 7, "state": {"agentRemote": {"configured": true}, "agents": []}});
+        let parts = parts_of(&snapshot);
+        assert_eq!(parts["agentRemote"]["configured"], true);
+        assert!(parts.contains_key("agents"));
+        assert!(!parts.contains_key("seq"));
+        assert!(parts_of(&json!({"seq": 1})).is_empty());
+    }
 }
