@@ -65,6 +65,7 @@ pub mod host;
 pub mod idea;
 pub mod intake;
 pub mod issues;
+pub mod limits;
 mod link;
 pub mod live;
 pub mod machine;
@@ -187,6 +188,21 @@ pub struct AgentInfo {
     /// project's main checkout with read-only tools, and has no worktree.
     /// Left out of the inbox and the overlay's agent list.
     pub intake: bool,
+    /// The usage limit that ended its last turn, while it is failed on it
+    /// ([`limits`]): `{type, resetsAt}`, either `null` if unknown.
+    pub limit: Option<LimitInfo>,
+    /// When strata will prompt it to go on after its limit resets (unix
+    /// milliseconds), if asked to (`agent.resumeAtReset`).
+    pub resume_at: Option<i64>,
+}
+
+/// [`AgentInfo::limit`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitInfo {
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub resets_at: Option<i64>,
 }
 
 /// A change to one agent, for the attention router (#5), which subscribes
@@ -264,6 +280,13 @@ struct Inner {
     title_pending: HashSet<String>,
     /// Hosted agents' suggested next prompts, each with the `since` of the
     /// state it arrived in ([`suggestion`]).
+    /// A hosted agent's turn: the limit window its session last reported
+    /// refusing requests, until the turn's result. The window a limited
+    /// turn waits for (`AgentService::mark_limited_locked`).
+    turn_limits: HashMap<String, machine::Limit>,
+    /// Resumes at reset the host refused, by agent, since the last that
+    /// worked or was given up on (`AgentService::rearm_resume`).
+    resume_attempts: HashMap<String, u32>,
     suggestions: HashMap<String, (String, i64)>,
     /// Hosted agents' live status, by agent ([`live`]). Not stored.
     live: HashMap<String, live::Live>,
@@ -334,6 +357,9 @@ pub struct AgentService {
     worktree_lock: tokio::sync::Mutex<()>,
     /// What agents spend (the `spend` part). Never locks `inner`.
     spend: spend::Spend,
+    /// The account's usage limit windows (the `limits` part). Never locks
+    /// `inner`.
+    limits: limits::Limits,
     /// Each agent's conversation, for clients that follow it. Never locks
     /// `inner`.
     messages: Arc<messages::Streams>,
@@ -474,6 +500,7 @@ impl AgentService {
         let (transitions, _) = broadcast::channel(64);
         let service = Arc::new(Self {
             spend: spend::Spend::new(store.clone()),
+            limits: limits::Limits::new(store.clone()),
             messages: Arc::default(),
             store,
             hub,
@@ -509,6 +536,7 @@ impl AgentService {
         // from "agents feature not running".
         service.publish(&mut service.lock());
         service.publish_spend(now_ms());
+        service.publish_limits(now_ms());
         service
     }
 
@@ -589,6 +617,9 @@ impl AgentService {
                     // sweep rolls the part over (an unchanged value is not
                     // re-sent).
                     self.publish_spend(now);
+                    // A window that reset reads empty from then on.
+                    self.publish_limits(now);
+                    self.clone().resume_due(now);
                     self.schedule_host_restart();
                     self.ensure_viewer(now);
                 }
@@ -618,6 +649,11 @@ impl AgentService {
                 .set("spend", serde_json::to_value(summary).unwrap_or_default()),
             Err(err) => tracing::warn!("cannot sum agent spend: {err}"),
         }
+    }
+
+    /// Publishes the `limits` part: the account's usage limit windows.
+    pub(super) fn publish_limits(&self, now: i64) {
+        self.hub.set("limits", self.limits.part(now));
     }
 
     /// `agent.spend`: spend since `since` (default this week), by project
@@ -801,6 +837,18 @@ impl AgentService {
             }
         }
         let from = agent.apply(&obs.activity, obs.detail.clone(), obs.subagent, now);
+        // A turn a usage limit ended (Claude Code's `StopFailure` says
+        // `rate_limit`): the window in force, if a hosted turn reported it.
+        if obs.activity == Activity::Failed && obs.detail.as_deref().is_some_and(sdk::says_limited)
+        {
+            let limit = self.limits.binding(now).unwrap_or(machine::Limit {
+                kind: None,
+                resets_at: None,
+            });
+            agent.detail = Some(limits::describe(&limit));
+            agent.limit = Some(limit);
+            dirty = true;
+        }
         let agent = agent.clone();
         if dirty || from.is_some() {
             if let Err(err) = store::save(&self.store.conn(), &agent) {
@@ -950,6 +998,8 @@ impl AgentService {
         inner.titling.remove(id);
         inner.title_pending.remove(id);
         inner.suggestions.remove(id);
+        inner.turn_limits.remove(id);
+        inner.resume_attempts.remove(id);
         inner.live.remove(id);
         inner.models.remove(id);
         if let Err(err) = store::delete(&self.store.conn(), id) {
@@ -1144,6 +1194,11 @@ impl AgentService {
             permission_mode: agent.permission_mode.clone().filter(|_| agent.hosted),
             start_mode: agent.start_mode.clone().filter(|_| agent.hosted),
             intake: agent.intake.is_some(),
+            limit: agent.limit.as_ref().map(|l| LimitInfo {
+                kind: l.kind.clone(),
+                resets_at: l.resets_at,
+            }),
+            resume_at: agent.resume_at,
         }
     }
 

@@ -469,6 +469,45 @@ PanelWindow {
         });
     }
 
+    // A hosted agent a usage limit stopped, whose reset time is known: `r`
+    // resumes it when the limit resets, or no longer (#241).
+    function resumable(row) {
+        if (!row || row.kind !== "agent" || row.group !== "failed")
+            return false;
+        const a = row.agent;
+        return !!a.limit && a.hosted === true && typeof a.limit.resetsAt === "number";
+    }
+
+    function resumeAtReset(row) {
+        StrataState.call("agent.resumeAtReset", { id: row.agent.id, on: typeof row.agent.resumeAt !== "number" }, err => {
+            if (err)
+                status = err.message;
+        });
+    }
+
+    // 14:30 today, Mon 09:00 on another day.
+    function timeOf(ms) {
+        const at = new Date(ms);
+        const sameDay = at.toDateString() === new Date(now).toDateString();
+        return (sameDay ? "" : Qt.formatDate(at, Theme.weekdayFormat) + " ") + Qt.formatTime(at, Theme.clockFormat);
+    }
+
+    // A limited agent's line: "5-hour limit · resets 14:30", or "Resumes
+    // 14:31 · 5-hour limit" once set to.
+    function limitLine(a) {
+        const name = ({
+                five_hour: "5-hour limit",
+                seven_day: "Weekly limit",
+                seven_day_opus: "Weekly Opus limit",
+                seven_day_sonnet: "Weekly Sonnet limit"
+            })[a.limit.type] ?? "Usage limit";
+        if (typeof a.resumeAt === "number")
+            return "Resumes " + timeOf(a.resumeAt) + " · " + name;
+        if (typeof a.limit.resetsAt === "number")
+            return name + " · resets " + timeOf(a.limit.resetsAt);
+        return name + " · reset time unknown";
+    }
+
     // A done agent awaiting review, with its worktree.
     function reviewable(row) {
         return !!row && row.kind === "agent" && row.group === "done" && !!row.agent.worktree;
@@ -576,6 +615,8 @@ PanelWindow {
             openReview(row);
         } else if (key === Qt.Key_M && reviewable(row)) {
             review(row, "merge");
+        } else if (key === Qt.Key_R && resumable(row)) {
+            resumeAtReset(row);
         } else if (key === Qt.Key_R && reviewable(row)) {
             review(row, "rebase");
         } else if (key === Qt.Key_Z && reviewable(row)) {

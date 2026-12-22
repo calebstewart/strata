@@ -8142,3 +8142,337 @@ async fn review_notes_stay_through_a_stop_and_go_with_their_agent() {
     );
     assert!(f.service().lock().review_notes.is_empty());
 }
+
+#[tokio::test]
+async fn a_turn_stopped_by_a_usage_limit_can_resume_at_its_reset() {
+    let f = Fixture::new();
+    let service = f.service();
+    assert_eq!(
+        f.hub.snapshot().parts["limits"],
+        json!({"windows": [], "limited": null})
+    );
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let spawned = service.spawn(repo, Some("go".into()), None).await.unwrap();
+    let id = spawned.agent.clone();
+    host.calls();
+
+    let now = now_ms();
+    let resets = now / 1000 + 3600;
+    let event = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected",
+        "resets_at": resets, "rate_limit_type": "five_hour", "utilization": 1.0}});
+    service.host_message(&spawned.session, &event, now).unwrap();
+    // The limit is the account's: the agent goes on until its turn fails.
+    assert_eq!(state_of(&service, &id).0, "running");
+    let limits = f.hub.snapshot().parts["limits"].clone();
+    assert_eq!(limits["windows"][0]["type"], "five_hour");
+    assert_eq!(limits["windows"][0]["status"], "rejected");
+    assert_eq!(
+        limits["limited"],
+        json!({"type": "five_hour", "resetsAt": resets * 1000})
+    );
+
+    // Resuming needs a limit to wait for.
+    assert!(service.resume_at_reset(&id, true, now).is_err());
+    let failed = json!({"type": "result", "subtype": "success", "is_error": true,
+        "api_error_status": 429, "result": null});
+    service
+        .host_message(&spawned.session, &failed, now)
+        .unwrap();
+    assert_eq!(
+        state_of(&service, &id),
+        ("failed".into(), Some("5-hour limit reached".into()))
+    );
+    let part = &f.agents()[0];
+    assert_eq!(
+        part["limit"],
+        json!({"type": "five_hour", "resetsAt": resets * 1000})
+    );
+    assert_eq!(part["resumeAt"], Value::Null);
+
+    let at = service.resume_at_reset(&id, true, now).unwrap().unwrap();
+    assert_eq!(at, resets * 1000 + limits::RESUME_DELAY_MS);
+    assert_eq!(f.agents()[0]["resumeAt"], at);
+    // It survives a restart.
+    let restarted = f.service();
+    let info = restarted.list().into_iter().find(|a| a.id == id).unwrap();
+    assert_eq!(info.resume_at, Some(at));
+    assert_eq!(info.limit.unwrap().resets_at, Some(resets * 1000));
+    drop(restarted);
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    // Off, and on again.
+    assert_eq!(service.resume_at_reset(&id, false, now).unwrap(), None);
+    service.resume_at_reset(&id, true, now).unwrap();
+
+    // Not due yet: nothing.
+    service.clone().resume_due(at - 1);
+    settle().await;
+    assert!(host.calls().is_empty());
+    // Due: prompted to go on, and the limit is over.
+    service.clone().resume_due(at);
+    settle().await;
+    let calls = host.calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].1["prompt"], limits::RESUME_PROMPT);
+    let info = service.list().into_iter().find(|a| a.id == id).unwrap();
+    assert_eq!(info.state, AgentState::Running);
+    assert_eq!((info.limit, info.resume_at), (None, None));
+}
+
+#[tokio::test]
+async fn a_prompt_or_another_failure_clears_a_limit() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let spawned = service.spawn(repo, Some("go".into()), None).await.unwrap();
+    let id = spawned.agent.clone();
+    let limited = json!({"type": "result", "is_error": true,
+        "result": "Claude AI usage limit reached|1797650000"});
+    service.host_message(&spawned.session, &limited, 5).unwrap();
+    // No window reported it: the limit is unknown, and so is its reset.
+    assert_eq!(
+        state_of(&service, &id),
+        ("failed".into(), Some("Usage limit reached".into()))
+    );
+    assert_eq!(
+        f.agents()[0]["limit"],
+        json!({"type": null, "resetsAt": null})
+    );
+    let err = service.resume_at_reset(&id, true, 5).unwrap_err();
+    assert!(err.message.contains("unknown"), "{}", err.message);
+
+    service.prompt(&id, "go on".into()).await.unwrap();
+    assert_eq!(f.agents()[0]["limit"], Value::Null);
+    host.calls();
+    let other = json!({"type": "result", "is_error": true, "api_error_status": 500});
+    service.host_message(&spawned.session, &other, 6).unwrap();
+    assert_eq!(f.agents()[0]["state"], "failed");
+    assert_eq!(f.agents()[0]["limit"], Value::Null);
+}
+
+#[test]
+fn a_terminal_agent_stopped_by_a_limit_says_so() {
+    let f = Fixture::new();
+    let service = f.service();
+    let ingest = |event: &str, extra: Value, now: i64| {
+        service
+            .ingest("claude-code", &hook(event, extra), None, now)
+            .unwrap();
+    };
+    ingest("UserPromptSubmit", json!({"prompt": "go"}), 1);
+    ingest(
+        "StopFailure",
+        json!({"error": "rate_limit", "error_details": "429 Too Many Requests"}),
+        2,
+    );
+    let part = &f.agents()[0];
+    assert_eq!(part["state"], "failed");
+    assert_eq!(part["detail"], "Usage limit reached");
+    assert_eq!(part["limit"], json!({"type": null, "resetsAt": null}));
+    // strata cannot prompt it.
+    assert!(service.resume_at_reset("claude-code:s1", true, 3).is_err());
+    ingest("UserPromptSubmit", json!({"prompt": "again"}), 4);
+    assert_eq!(f.agents()[0]["limit"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_limit_is_the_turns_own_and_survives_a_refused_resume_but_not_a_hand_off() {
+    let f = Fixture::new();
+    let service = f.service();
+    let opened = terminals(&service);
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let a = spawn_in(&service, &repo).await;
+    let b = spawn_in(&service, &repo).await;
+    host.calls();
+    let now = now_ms();
+    let event = |kind: &str, resets: i64| {
+        json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected",
+            "resets_at": resets / 1000, "rate_limit_type": kind, "utilization": 1.0}})
+    };
+    let failed = json!({"type": "result", "is_error": true, "api_error_status": 429});
+    // Another session's model is out for the week; this one's turn is
+    // refused by the 5-hour window, which resets far sooner.
+    let week = now + 5 * 24 * 3_600_000;
+    let hour = now + 3_600_000;
+    service
+        .host_message(&b.session, &event("seven_day_opus", week), now)
+        .unwrap();
+    service
+        .host_message(&a.session, &event("five_hour", hour), now)
+        .unwrap();
+    service.host_message(&a.session, &failed, now).unwrap();
+    let info = |id: &str| service.list().into_iter().find(|x| x.id == id).unwrap();
+    let limit = info(&a.agent).limit.unwrap();
+    assert_eq!(limit.kind.as_deref(), Some("five_hour"));
+    assert_eq!(limit.resets_at, Some(hour / 1000 * 1000));
+
+    // The resume is due, but the host refuses the prompt: it waits on its
+    // limit again, and is tried again in a minute.
+    let at = service
+        .resume_at_reset(&a.agent, true, now)
+        .unwrap()
+        .unwrap();
+    *host.fail.lock().unwrap() = Some(RpcError::internal("cannot resume the session"));
+    service.clone().resume_due(at);
+    settle().await;
+    let after = info(&a.agent);
+    assert_eq!(after.state, AgentState::Failed);
+    assert_eq!(
+        after.limit.as_ref().unwrap().kind.as_deref(),
+        Some("five_hour")
+    );
+    assert_eq!(after.detail.as_deref(), Some("5-hour limit reached"));
+    assert!(after.resume_at.unwrap() > now_ms());
+    *host.fail.lock().unwrap() = None;
+
+    // Handed to a terminal, nothing can prompt it: no resume is left set.
+    service.hand_off(&a.agent).await.unwrap();
+    assert_eq!(opened.opened().len(), 1);
+    let handed = info(&a.agent);
+    assert!(!handed.hosted);
+    assert_eq!(handed.resume_at, None);
+    assert!(handed.limit.is_some());
+}
+
+#[tokio::test]
+async fn refused_resumes_back_off_then_give_up() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let a = spawn_in(&service, &repo).await;
+    let now = now_ms();
+    let resets = now + 3_600_000;
+    service
+        .host_message(
+            &a.session,
+            &json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected",
+                "resets_at": resets / 1000, "rate_limit_type": "five_hour"}}),
+            now,
+        )
+        .unwrap();
+    service
+        .host_message(
+            &a.session,
+            &json!({"type": "result", "is_error": true, "api_error_status": 429}),
+            now,
+        )
+        .unwrap();
+    service.resume_at_reset(&a.agent, true, now).unwrap();
+    *host.fail.lock().unwrap() = Some(RpcError::internal("cannot resume the session"));
+    let info = || {
+        service
+            .list()
+            .into_iter()
+            .find(|x| x.id == a.agent)
+            .unwrap()
+    };
+    let mut waits = Vec::new();
+    for _ in 0..=limits::MAX_RESUME_RETRIES {
+        let before = now_ms();
+        service.clone().resume_due(i64::MAX / 2);
+        settle().await;
+        let after = info();
+        assert_eq!(after.state, AgentState::Failed);
+        assert!(after.limit.is_some());
+        waits.push(
+            after
+                .resume_at
+                .map(|at| (at - before) / limits::RESUME_DELAY_MS),
+        );
+    }
+    // 1, 2, 4 and 8 minutes, then it is left for the user.
+    assert_eq!(waits, [Some(1), Some(2), Some(4), Some(8), None]);
+    // Set again by hand, the retries start over.
+    let at = service
+        .resume_at_reset(&a.agent, true, now)
+        .unwrap()
+        .unwrap();
+    assert_eq!(at, resets / 1000 * 1000 + limits::RESUME_DELAY_MS);
+    service.clone().resume_due(at);
+    settle().await;
+    let before = now_ms();
+    let wait = info().resume_at.unwrap() - before;
+    assert!(wait <= limits::RESUME_DELAY_MS, "{wait}");
+}
+
+#[tokio::test]
+async fn a_known_window_without_a_reset_is_not_given_another() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (_host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let a = spawn_in(&service, &repo).await;
+    let b = spawn_in(&service, &repo).await;
+    let now = now_ms();
+    let event = |kind: &str, resets: Value| {
+        json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected",
+            "resets_at": resets, "rate_limit_type": kind}})
+    };
+    // The account's 5-hour window resets soon; a's own turn was refused by
+    // its model's weekly window, with no reset given.
+    service
+        .host_message(
+            &b.session,
+            &event("five_hour", json!(now / 1000 + 1800)),
+            now,
+        )
+        .unwrap();
+    service
+        .host_message(&a.session, &event("seven_day_opus", Value::Null), now)
+        .unwrap();
+    service
+        .host_message(
+            &a.session,
+            &json!({"type": "result", "is_error": true, "api_error_status": 429}),
+            now,
+        )
+        .unwrap();
+    let limit = service
+        .list()
+        .into_iter()
+        .find(|x| x.id == a.agent)
+        .unwrap()
+        .limit
+        .unwrap();
+    assert_eq!(limit.kind.as_deref(), Some("seven_day_opus"));
+    let err = service.resume_at_reset(&a.agent, true, now).unwrap_err();
+    assert!(err.message.contains("unknown"), "{}", err.message);
+}
+
+#[tokio::test]
+async fn a_limit_that_ended_a_turn_while_strata_core_was_away_is_kept() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (_host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let a = spawn_in(&service, &repo).await;
+    let now = now_ms();
+    let resets = now / 1000 + 3600;
+    service
+        .host_message(
+            &a.session,
+            &json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected",
+                "resets_at": resets, "rate_limit_type": "five_hour"}}),
+            now,
+        )
+        .unwrap();
+    assert_eq!(state_of(&service, &a.agent).0, "running");
+    drop(service);
+
+    // strata-core restarts; the turn ended on the limit meanwhile.
+    let service = f.service();
+    let failed = json!({"type": "result", "is_error": true, "api_error_status": 429});
+    attach(&service, vec![session(&a.session, false, Some(failed))]);
+    let info = service
+        .list()
+        .into_iter()
+        .find(|x| x.id == a.agent)
+        .unwrap();
+    assert_eq!(info.state, AgentState::Failed);
+    assert_eq!(info.detail.as_deref(), Some("5-hour limit reached"));
+    assert_eq!(info.limit.unwrap().resets_at, Some(resets * 1000));
+}

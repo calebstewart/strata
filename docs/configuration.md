@@ -115,7 +115,7 @@ Options under `programs.strata.clipboard`; see [what is never kept](usage.md#wha
 
 ## Agents
 
-Everything here defaults to on when `programs.claude-code.enable` is set.
+Everything here but `agents.spend.weeklyAlertUsd` defaults to on when `programs.claude-code.enable` is set.
 
 | Option | Default | |
 |---|---|---|
@@ -125,6 +125,7 @@ Everything here defaults to on when `programs.claude-code.enable` is set.
 | `agents.host.enable` | `programs.claude-code.enable` | `strata-sidecar.service`, which runs [hosted agents](agents.md#hosted-agents) |
 | `agents.host.claude` | `programs.claude-code.package`'s `claude` | The `claude` the host runs and a hand-off resumes. `null` lets the Agent SDK find one on `PATH` |
 | `agents.design.enable` | `agents.host.enable` | The [design mode](agents.md#design-mode) viewer |
+| `agents.spend.weeklyAlertUsd` | `null` | A notification when the week's estimated [spend](agents.md#spend) passes this many US dollars. `null` turns it off |
 
 Enabling `programs.claude-code` gives `~/.claude/settings.json` to home-manager. By default the file becomes a read-only link, so settings Claude Code writes itself (`/config`, `/model`) no longer stick. `programs.claude-code.mutableSettings = true` merges the declared settings into a writable file instead. Without the home-manager module, see [agents.md](agents.md#terminal-agents) for the hook snippet.
 

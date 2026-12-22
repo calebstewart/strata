@@ -45,6 +45,7 @@ Rectangle {
     SignalSpy { id: modelClicks; target: s; signalName: "modelClicked" }
     SignalSpy { id: modeClicks; target: s; signalName: "modeClicked" }
     SignalSpy { id: designClicks; target: s; signalName: "designClicked" }
+    SignalSpy { id: resumes; target: s; signalName: "resumeAtReset" }
     SignalSpy { id: paths; target: pathMenu; signalName: "picked" }
 
     function modelModes(item, out) {
@@ -164,6 +165,37 @@ Rectangle {
             s.agent = { id: "claude-code:t", hosted: false, state: "running", live: null };
             compare(texts(s, []), ["Handed off", "continues in a terminal"]);
             compare(buttons(s, []).length, 0);
+        }
+
+        function test_a_limited_turn_offers_to_resume_at_the_reset() {
+            const now = new Date(2026, 11, 22, 12, 0).getTime();
+            const resets = now + 48 * 60000;
+            const at = ms => Qt.formatTime(new Date(ms), Theme.clockFormat);
+            s.now = now;
+            s.agent = agent("failed", null, { detail: "5-hour limit reached", limit: { type: "five_hour", resetsAt: resets }, resumeAt: null });
+            compare(texts(s, []), ["Limited", "5-hour limit · resets " + at(resets), "Default model", "Ask", "Resume at " + at(resets + 60000)]);
+            compare(s.stateColor(), Theme.error);
+            let b = buttons(s, []);
+            compare(b.length, 1);
+            b[0].clicked();
+            compare(resumes.count, 1);
+            compare(resumes.signalArguments[0][0], true);
+            // Set: when, and Cancel.
+            s.agent = agent("failed", null, { limit: { type: "five_hour", resetsAt: resets }, resumeAt: resets + 60000 });
+            s.now = now;
+            compare(texts(s, []), ["Resumes " + at(resets + 60000), "5-hour limit · in 49m", "Default model", "Ask", "Cancel"]);
+            compare(s.stateColor(), Theme.warn);
+            buttons(s, [])[0].clicked();
+            compare(resumes.signalArguments[1][0], false);
+            // With no reset time, or in a terminal, there is nothing to resume at.
+            s.agent = agent("failed", null, { limit: { type: null, resetsAt: null } });
+            compare(texts(s, []), ["Limited", "Usage limit · reset time unknown", "Default model", "Ask"]);
+            s.agent = { id: "claude-code:t", hosted: false, state: "failed", live: null, limit: { type: "seven_day", resetsAt: resets } };
+            compare(texts(s, [])[0], "Limited");
+            compare(buttons(s, []).length, 0);
+            // Moved on: the limit is gone with the failure.
+            s.agent = agent("idle", null, { limit: { type: "five_hour", resetsAt: resets } });
+            compare(texts(s, [])[0], "Idle");
         }
 
         function test_one_line_per_task() {

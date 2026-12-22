@@ -38,6 +38,7 @@ pub struct Config {
     pub clipboard_history: ClipboardHistoryConfig,
     pub agent_host: AgentHostConfig,
     pub design: DesignConfig,
+    pub spend: SpendConfig,
     pub battery: BatteryConfig,
     pub scratch: ScratchConfig,
     pub screenshots: ScreenshotsConfig,
@@ -63,6 +64,7 @@ impl Default for Config {
             clipboard_history: ClipboardHistoryConfig::default(),
             agent_host: AgentHostConfig::default(),
             design: DesignConfig::default(),
+            spend: SpendConfig::default(),
             battery: BatteryConfig::default(),
             scratch: ScratchConfig::default(),
             screenshots: ScreenshotsConfig::default(),
@@ -94,6 +96,15 @@ impl Default for AgentHostConfig {
                 .to_vec(),
         }
     }
+}
+
+/// What agents spend (agents::spend, attention::limits).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpendConfig {
+    /// A notification when the week's estimated spend passes this many US
+    /// dollars, once a week. `None` (the default): none.
+    pub weekly_alert_usd: Option<f64>,
 }
 
 /// Battery warnings (attention::battery).
@@ -334,6 +345,7 @@ mod tests {
         assert_eq!(config.terminal.class, "Alacritty");
         assert_eq!(config.agent_host.build, None);
         assert!(config.design.viewer.is_empty());
+        assert_eq!(config.spend.weekly_alert_usd, None);
         assert_eq!(config.battery, BatteryConfig::default());
         assert_eq!(config.battery.critical_action, CriticalAction::None);
         assert_eq!(config.screenshots, ScreenshotsConfig::default());
@@ -352,12 +364,14 @@ mod tests {
                 "snapshotIntervalSecs": 5,
                 "agentHost": {"build": "/nix/store/abc-strata-sidecar-0.1.0"},
                 "design": {"viewer": ["/bin/strata-design"]},
+                "spend": {"weeklyAlertUsd": 50},
                 "battery": {"low": 25, "critical": 7, "criticalAction": "hibernate"},
                 "screenshots": {"dir": "/home/u/Shots", "grimblast": "/bin/grimblast", "copy": "/bin/wl-copy", "open": "/bin/xdg-open"},
                 "clipboardHistory": {"enabled": true, "maxEntries": 20, "maxTextBytes": 1024, "maxImageBytes": 2048, "maxTotalBytes": 4096, "excludeClasses": ["KeePassXC"], "excludeSources": ["chrome-extension://x/"]}
             }"#,
         )
         .unwrap();
+        assert_eq!(config.spend.weekly_alert_usd, Some(50.0));
         assert_eq!(config.design.viewer, vec!["/bin/strata-design"]);
         assert_eq!(config.screenshots.dir.as_deref(), Some("/home/u/Shots"));
         assert_eq!(config.screenshots.copy, "/bin/wl-copy");

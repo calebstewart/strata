@@ -1,7 +1,7 @@
 //! The `agent.*` methods: what hooks call (`agent.event`), what clients
 //! call (`agent.list`, `agent.forget`, `agent.spend`, `agent.window.open`,
 //! and `agent.spawn`, `agent.prompt`, `agent.attachment.*`, `agent.interrupt`, `agent.stop`,
-//! `agent.rename`, `agent.brief`, `agent.model`, `agent.mode`, `agent.discard`, `agent.worktrees`, `agent.diffStat` and `agent.handOff` for hosted agents,
+//! `agent.rename`, `agent.brief`, `agent.model`, `agent.mode`, `agent.discard`, `agent.worktrees`, `agent.diffStat`, `agent.handOff` and `agent.resumeAtReset` for hosted agents,
 //! `agent.diff`, `agent.merge`, `agent.rebase` and `agent.dismiss` for diff review,
 //! `agent.request.*` and `agent.rule.*` for what they ask, `agent.commands`
 //! for their slash commands; `agent.closed.list` and `agent.reopen` are in
@@ -133,6 +133,19 @@ struct FitParams {
     /// `scaled` or `path`.
     #[serde(rename = "as")]
     how: super::attachment::Fit,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResumeAtResetParams {
+    id: String,
+    /// Off: no longer resume it.
+    #[serde(default = "yes")]
+    on: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -338,6 +351,14 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
         async move {
             s.attachments()?.remove(&p.id)?;
             Ok::<_, RpcError>(json!({}))
+        }
+    });
+    let s = service.clone();
+    registry.register("agent.resumeAtReset", move |p: ResumeAtResetParams| {
+        let s = s.clone();
+        async move {
+            let at = s.resume_at_reset(&p.id, p.on, now_ms())?;
+            Ok::<_, RpcError>(json!({ "resumeAt": at }))
         }
     });
     let s = service.clone();

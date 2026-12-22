@@ -247,6 +247,18 @@ Rectangle {
         ]
     }
 
+    // A tile on its own, for what every tile does.
+    Tile {
+        id: bareTile
+
+        x: 700
+        y: 400
+        width: 200
+        glyph: "coin"
+        eyebrow: "Bare"
+        value: "1"
+    }
+
     // A list on its own, with a row in every state.
     ListPanel {
         id: panel
@@ -261,7 +273,8 @@ Rectangle {
             { key: "b", glyph: "wifi", name: "Home-2.4", meta: "saved", hoverMeta: "connect" },
             { key: "c", glyph: "wifi", name: "Café Lumen", meta: "connecting…", pending: true },
             { key: "d", glyph: "wifi", name: "NETGEAR-71", meta: "not saved", dim: true },
-            { key: "e", glyph: "wifi", name: "Office", meta: "saved", error: "wrong password" }
+            { key: "e", glyph: "wifi", name: "Office", meta: "saved", error: "wrong password" },
+            { key: "f", swatch: "#89b4fa", name: "strata", meta: "$30.00", metaColor: "#f9e2af", inert: true }
         ]
         onActivated: row => activations.push(row.key)
     }
@@ -324,7 +337,7 @@ Rectangle {
     }
 
     function spendTile() {
-        return tiles().find(t => t.eyebrow === "Spend · week");
+        return tiles().find(t => t.glyph === "coin");
     }
 
     function bluetoothTile() {
@@ -383,6 +396,7 @@ Rectangle {
             panel.activations = [];
             mouseMove(block, block.width / 2, block.height + 50);
             block.spend = null;
+            block.limits = null;
             block.awake = null;
             block.idle = { managed: true, lockAfter: 180, screenOffAfter: 300, suspendAfter: 600 };
             daemon.calls = [];
@@ -606,8 +620,58 @@ Rectangle {
             verify(bars[0].width > bars[1].width && bars[1].width > bars[2].width);
         }
 
-        function test_a_chevron_only_when_asked() {
+        // The limits part, with the 5-hour window `fiveHour` and a weekly one.
+        function limitsPart(fiveHour) {
+            const now = block.now.getTime();
+            return {
+                windows: [Object.assign({ type: "five_hour", status: "allowed", utilization: 0.3, resetsAt: now + 48 * 60000, seenAt: now - 4 * 60000, stale: false }, fiveHour), { type: "seven_day", status: "allowed", utilization: 0.41, resetsAt: now + 3 * 24 * 3600000, seenAt: now - 4 * 60000, stale: false }],
+                limited: null
+            };
+        }
+
+        function test_usage_limits_take_the_spend_tile() {
+            block.spend = { costUsd: 41.2, estimate: true, projects: [{ project: 1, projectName: "strata", costUsd: 30 }, { project: null, projectName: null, costUsd: 11.2 }] };
+            block.limits = limitsPart({ status: "allowed_warning", utilization: 0.86 });
             const t = spendTile();
+            const weekday = Qt.formatDate(new Date(block.now.getTime() + 3 * 24 * 3600000), Theme.weekdayFormat);
+            compare(texts(t, []), ["Spend", "$41", "est.", "5h", "48m", "wk", weekday]);
+            compare(t.meters.length, 2);
+            compare(t.meters[0].level, 0.86);
+            compare(t.meters[0].color, Theme.warn);
+            compare(t.meters[1].color, null);
+            // 80% used is amber too, whatever the status.
+            block.limits = limitsPart({ utilization: 0.8 });
+            compare(spendTile().meters[0].color, Theme.warn);
+            // A limit in force: full, red, and its reset as a clock time.
+            block.limits = limitsPart({ status: "rejected", utilization: 1, resetsAt: block.now.getTime() + 30 * 60000 });
+            compare(spendTile().meters[0].color, Theme.error);
+            compare(spendTile().meters[0].level, 1);
+            compare(spendTile().meters[0].text, Qt.formatTime(new Date(block.now.getTime() + 30 * 60000), Theme.clockFormat));
+            // Past its reset, a window reads so.
+            block.limits = limitsPart({ stale: true, utilization: 0 });
+            compare(spendTile().meters[0].text, "reset");
+
+            // The tile opens the windows in full and the projects' shares.
+            block.limits = limitsPart({ status: "allowed_warning", utilization: 0.86 });
+            mouseClick(t, t.width / 2, t.height - Theme.spaceS);
+            compare(block.openList, "spend");
+            const rows = block.list.rows;
+            compare(rows.map(r => r.name), ["5-hour window", "Weekly window", "strata", "outside projects"]);
+            compare(rows[0].meta, "86% · resets " + Qt.formatTime(new Date(block.now.getTime() + 48 * 60000), Theme.clockFormat));
+            compare(rows[0].metaColor, Theme.warn);
+            compare(rows[2].meta, "$30.00");
+            compare(rows[2].swatch, Theme.projectColor(0));
+            verify(rows.every(r => r.inert));
+            compare(block.list.title, "Spend since Monday · $41.20 est. · limits as of 4m ago");
+            block.closeList();
+
+            // No limits known: the tile as before.
+            block.limits = null;
+            compare(texts(spendTile(), []), ["Spend · week", "$41.20", "est."]);
+            compare(spendTile().shownShares.length, 2);
+        }
+
+        function test_a_chevron_only_when_asked() {
             const chevrons = () => find(block, Glyph, []).filter(g => g.name === "chevron" && g.visible);
             // Volume's needs two outputs, the mic's two inputs, Wi-Fi's the
             // radio on.
@@ -615,11 +679,12 @@ Rectangle {
             sys.sources = [twoSources[0]];
             sys.wifiEnabled = false;
             compare(chevrons().length, 0);
-            t.chevron = true;
+            // Spend's needs something to list.
+            block.spend = { costUsd: 1, estimate: true, projects: [{ project: 1, projectName: "strata", costUsd: 1 }] };
             compare(chevrons().length, 1);
             sys.sinks = twoSinks;
             compare(chevrons().length, 2);
-            t.chevron = false;
+            block.spend = null;
         }
 
         function test_drag_sets_the_volume_as_it_moves() {
@@ -1010,7 +1075,7 @@ Rectangle {
         }
 
         function test_a_clickable_tile_and_its_button() {
-            const t = spendTile();
+            const t = bareTile;
             let clicks = 0;
             let iconClicks = 0;
             const onClick = () => clicks++;
@@ -1042,7 +1107,7 @@ Rectangle {
         }
 
         function test_list_rows_in_every_state() {
-            compare(rowsOf(panel), ["Home-5G", "Home-2.4", "Café Lumen", "NETGEAR-71", "Office"]);
+            compare(rowsOf(panel), ["Home-5G", "Home-2.4", "Café Lumen", "NETGEAR-71", "Office", "strata"]);
             verify(texts(panel, []).includes("Esc or click outside to close"));
             verify(texts(panel, []).includes("Wi-Fi · 4 networks"));
             const row = name => find(panel, Text, []).find(t => t.text === name).parent;
@@ -1055,7 +1120,9 @@ Rectangle {
             compare(metaOf("Office"), "wrong password");
             verify(find(row("Office"), Text, []).some(t => t.text === "wrong password" && t.color === Theme.error));
             // Dim and pending rows take no click; the rest do.
-            for (const n of ["Home-5G", "Home-2.4", "Café Lumen", "NETGEAR-71", "Office"])
+            // An inert row's meta takes its own colour.
+            verify(find(row("strata"), Text, []).some(t => t.text === "$30.00" && Qt.colorEqual(t.color, "#f9e2af")));
+            for (const n of ["Home-5G", "Home-2.4", "Café Lumen", "NETGEAR-71", "Office", "strata"])
                 mouseClick(row(n));
             compare(panel.activations, ["a", "b", "e"]);
             verify(!row("NETGEAR-71").hovered);

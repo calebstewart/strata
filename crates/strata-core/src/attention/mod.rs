@@ -10,6 +10,9 @@
 //!   service.
 //! - [`modes`]: a hosted agent going into Bypass or Auto (it no longer asks
 //!   about everything) gets a toast saying so.
+//! - [`limits`]: an agent stopped by a usage limit, a limit window nearly
+//!   used up and the week's spend past a set amount get toasts; a limited
+//!   hosted agent's has Resume at reset.
 //! - [`screencast`]: while the screen is shared (a Hyprland screencast runs),
 //!   nothing toasts; notifications go to the history, unread.
 //! - [`battery`]: low and critical battery warnings from UPower, and the
@@ -22,6 +25,7 @@
 pub mod agents;
 pub mod battery;
 pub mod comms;
+pub mod limits;
 pub mod modes;
 pub mod requests;
 pub mod screencast;

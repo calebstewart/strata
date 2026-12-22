@@ -188,6 +188,7 @@ PanelWindow {
                     // while the shade slides away.
                     shown: root.visible
                     spend: StrataState.parts.spend ?? null
+                    limits: StrataState.parts.limits ?? null
                     projects: StrataState.projects
                     awake: StrataState.connected ? (StrataState.parts.awake ?? null) : null
                     daemon: StrataState

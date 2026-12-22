@@ -203,6 +203,7 @@ async fn run(config: Config) -> Result<(), String> {
         hypr.clone(),
     ));
 
+    let weekly_alert_usd = config.spend.weekly_alert_usd;
     // Screenshots: captured to a private temporary directory, then sent to
     // an agent, saved or copied from their toast.
     let screenshots = match screenshot::Screenshots::default_temp() {
@@ -290,6 +291,12 @@ async fn run(config: Config) -> Result<(), String> {
         agents.clone(),
         hub.clone(),
         notifications.clone(),
+    ));
+    tokio::spawn(attention::limits::run(
+        agents.clone(),
+        hub.clone(),
+        notifications.clone(),
+        weekly_alert_usd,
     ));
     // Low and critical battery warnings, from UPower.
     {

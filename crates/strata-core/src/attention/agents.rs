@@ -411,6 +411,8 @@ mod tests {
             permission_mode: None,
             start_mode: None,
             intake: false,
+            limit: None,
+            resume_at: None,
         }
     }
 
