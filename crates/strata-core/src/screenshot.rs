@@ -651,21 +651,8 @@ pub struct Programs {
 }
 
 impl Programs {
-    /// A systemd user service may lack the session's variables: grimblast
-    /// needs Hyprland's instance and, like wl-copy, the Wayland display.
     fn session_env(&self, cmd: &mut tokio::process::Command) {
-        if std::env::var_os("WAYLAND_DISPLAY").is_none() {
-            if let Some(display) = crate::agents::attachment::wayland_display() {
-                cmd.env("WAYLAND_DISPLAY", display);
-            }
-        }
-        if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
-            if let Ok(dir) = self.hypr.dir() {
-                if let Some(sig) = dir.file_name() {
-                    cmd.env("HYPRLAND_INSTANCE_SIGNATURE", sig);
-                }
-            }
-        }
+        session_env(cmd, &self.hypr);
     }
 
     fn launched(&self, argv: &[&str]) -> tokio::process::Command {
@@ -679,6 +666,24 @@ impl Programs {
             .process_group(0);
         self.session_env(&mut cmd);
         cmd
+    }
+}
+
+/// A systemd user service may lack the session's variables: grimblast
+/// needs Hyprland's instance and, like wl-copy and slurp, the Wayland
+/// display.
+pub fn session_env(cmd: &mut tokio::process::Command, hypr: &crate::hypr::Locator) {
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        if let Some(display) = crate::agents::attachment::wayland_display() {
+            cmd.env("WAYLAND_DISPLAY", display);
+        }
+    }
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+        if let Ok(dir) = hypr.dir() {
+            if let Some(sig) = dir.file_name() {
+                cmd.env("HYPRLAND_INSTANCE_SIGNATURE", sig);
+            }
+        }
     }
 }
 

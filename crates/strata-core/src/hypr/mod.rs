@@ -119,6 +119,14 @@ pub struct Client {
     #[serde(default = "yes")]
     pub mapped: bool,
     pub workspace: WorkspaceRef,
+    /// 0 for the focused window, 1 for the one before, and so on; -1 for
+    /// one never focused.
+    #[serde(default = "never_focused", rename = "focusHistoryID")]
+    pub focus_history: i64,
+}
+
+fn never_focused() -> i64 {
+    -1
 }
 
 /// A monitor as `j/monitors` reports it (the fields strata uses).

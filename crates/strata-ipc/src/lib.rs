@@ -160,6 +160,9 @@ pub mod codes {
     /// no github.com origin, no token or a refused one, the rate limit, no
     /// network. The message says which, for the orchestrator to relay.
     pub const GITHUB_UNAVAILABLE: i64 = -32006;
+    /// The shell could not show what was asked for: no strata shell
+    /// answered, or it is busy with the same thing (the share picker).
+    pub const SHELL_UNAVAILABLE: i64 = -32007;
 }
 
 /// A project as the daemon reports it (`project.list`, the `projects` part

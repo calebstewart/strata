@@ -42,6 +42,7 @@ pub struct Config {
     pub battery: BatteryConfig,
     pub scratch: ScratchConfig,
     pub screenshots: ScreenshotsConfig,
+    pub share: ShareConfig,
     /// The Home project's directory (every numbered workspace is Home).
     /// Default: `$HOME`, filled in by the daemon at start. `None` here
     /// (and in tests) means no Home project.
@@ -68,6 +69,7 @@ impl Default for Config {
             battery: BatteryConfig::default(),
             scratch: ScratchConfig::default(),
             screenshots: ScreenshotsConfig::default(),
+            share: ShareConfig::default(),
             home: None,
         }
     }
@@ -164,6 +166,22 @@ impl Default for ScreenshotsConfig {
             grimblast: "grimblast".into(),
             copy: "wl-copy".into(),
             open: "xdg-open".into(),
+        }
+    }
+}
+
+/// The screen-share picker (crate::share).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShareConfig {
+    /// The slurp a region to share is drawn with.
+    pub slurp: String,
+}
+
+impl Default for ShareConfig {
+    fn default() -> Self {
+        Self {
+            slurp: "slurp".into(),
         }
     }
 }
@@ -350,6 +368,7 @@ mod tests {
         assert_eq!(config.battery.critical_action, CriticalAction::None);
         assert_eq!(config.screenshots, ScreenshotsConfig::default());
         assert_eq!(config.screenshots.dir, None);
+        assert_eq!(config.share.slurp, "slurp");
         assert_eq!(config.clipboard_history, ClipboardHistoryConfig::default());
         assert!(config.clipboard_history.enabled);
     }
@@ -367,6 +386,7 @@ mod tests {
                 "spend": {"weeklyAlertUsd": 50},
                 "battery": {"low": 25, "critical": 7, "criticalAction": "hibernate"},
                 "screenshots": {"dir": "/home/u/Shots", "grimblast": "/bin/grimblast", "copy": "/bin/wl-copy", "open": "/bin/xdg-open"},
+                "share": {"slurp": "/bin/slurp"},
                 "clipboardHistory": {"enabled": true, "maxEntries": 20, "maxTextBytes": 1024, "maxImageBytes": 2048, "maxTotalBytes": 4096, "excludeClasses": ["KeePassXC"], "excludeSources": ["chrome-extension://x/"]}
             }"#,
         )
@@ -374,6 +394,7 @@ mod tests {
         assert_eq!(config.spend.weekly_alert_usd, Some(50.0));
         assert_eq!(config.design.viewer, vec!["/bin/strata-design"]);
         assert_eq!(config.screenshots.dir.as_deref(), Some("/home/u/Shots"));
+        assert_eq!(config.share.slurp, "/bin/slurp");
         assert_eq!(config.screenshots.copy, "/bin/wl-copy");
         assert_eq!(config.clipboard_history.max_entries, 20);
         assert_eq!(config.clipboard_history.max_total_bytes, 4096);

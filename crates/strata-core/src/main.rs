@@ -38,6 +38,7 @@ mod palette;
 mod project;
 mod rpc;
 mod screenshot;
+mod share;
 mod spawn;
 mod state;
 mod store;
@@ -241,6 +242,16 @@ async fn run(config: Config) -> Result<(), String> {
         hypr: hypr.clone(),
     };
 
+    // The screen-share picker (#289): a region is drawn with slurp.
+    let shares = share::Shares::new(
+        hub.clone(),
+        Arc::new(share::Slurp {
+            program: config.share.slurp.clone(),
+            hypr: hypr.locator().clone(),
+        }),
+    );
+    let share_hypr = hypr.clone();
+
     let projects = project::ProjectService::new(
         config,
         store,
@@ -323,6 +334,14 @@ async fn run(config: Config) -> Result<(), String> {
         screenshot::register(&mut registry, screenshots);
     }
     awake::rpc::register(&mut registry, awake.clone());
+    share::register(
+        &mut registry,
+        shares,
+        Arc::new(ShareDesktop {
+            projects: projects.clone(),
+            hypr: share_hypr,
+        }),
+    );
 
     let listener = rpc::server::bind(&socket)
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
@@ -492,6 +511,58 @@ fn register_core(registry: &mut Registry, hub: Arc<StateHub>) {
 
 /// Opens a hand-off's terminal the way projects open theirs.
 struct HandOffTerminals(Arc<project::ProjectService>);
+
+/// What a screen-share pick needs to know of the desktop: which project
+/// each window is in, in focus order, and which window is focused.
+struct ShareDesktop {
+    projects: Arc<project::ProjectService>,
+    hypr: hypr::Hypr,
+}
+
+impl share::Desktop for ShareDesktop {
+    fn context(&self) -> share::BoxFuture<'_, share::Context> {
+        Box::pin(async move {
+            let mut clients = self.hypr.clients().await.unwrap_or_default();
+            // Never focused (-1) last.
+            clients.sort_by_key(|c| (c.focus_history < 0, c.focus_history));
+            let infos = self.projects.windows().await.unwrap_or_default();
+            let project_of = |address: &str| {
+                infos
+                    .iter()
+                    .find(|w| w.address == address)
+                    .and_then(|w| w.project)
+            };
+            let windows = clients
+                .iter()
+                .map(|c| {
+                    let address = hypr::normalize_address(&c.address);
+                    let project = project_of(&address);
+                    (address, project)
+                })
+                .collect();
+            let projects = self
+                .projects
+                .list()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                // Home spans every numbered workspace: sharing one of them
+                // would not follow it.
+                .filter(|p| !p.home)
+                .map(|p| (p.id, p.workspace))
+                .collect();
+            let focused = match self.hypr.active_window().await {
+                Ok(Some(c)) => Some((c.class, hypr::normalize_address(&c.address))),
+                _ => None,
+            };
+            share::Context {
+                windows,
+                projects,
+                focused,
+            }
+        })
+    }
+}
 
 impl agents::host::TerminalOpener for HandOffTerminals {
     fn open(

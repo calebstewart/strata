@@ -17,6 +17,7 @@ const BYPASS_WARNING: &str = "bypassPermissions lets Claude Code run every tool 
      commands and edits included, in the agent's worktree; add --yes to confirm";
 
 mod hook;
+mod share_picker;
 
 #[derive(Parser)]
 #[command(name = "strata", version, about = "Control the strata desktop")]
@@ -54,6 +55,14 @@ enum Command {
     Screenshot {
         #[arg(value_enum)]
         target: ScreenshotTarget,
+    },
+    /// The screen-share picker xdg-desktop-portal-hyprland runs: offers
+    /// its screens, projects, windows and a region in the palette and
+    /// prints the choice for it. Not for running by hand.
+    SharePicker {
+        /// "Don't ask again" starts on (xdph's allow_token_by_default).
+        #[arg(long)]
+        allow_token: bool,
     },
     /// Keep awake: hold off the idle chain (lock, screens off, suspend).
     /// Without a subcommand, shows whether it is on.
@@ -418,6 +427,10 @@ fn main() -> ExitCode {
         hook::run(adapter);
         return ExitCode::SUCCESS;
     }
+    // The share picker answers xdph on stdout, and cancels on any error.
+    if let Command::SharePicker { allow_token } = &cli.command {
+        return share_picker::run(*allow_token);
+    }
     // So must the idle check: any error means "not awake".
     if let Command::Awake {
         command: Some(AwakeCommand::Check),
@@ -627,6 +640,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             });
         }
+        Command::SharePicker { .. } => unreachable!("handled in main"),
         Command::Screenshot { target } => {
             call(
                 &mut client,
