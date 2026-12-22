@@ -1576,6 +1576,43 @@ async fn remote_control_is_per_hosted_agent_and_off_until_set_up() {
 
     assert!(!service.set_remote(&a.agent, false).unwrap().remote);
     assert_eq!(remote(&a.agent), false);
+    assert_eq!(part()["locked"], false);
+    service.set_desk_locked(true);
+    assert_eq!(part()["locked"], true);
+}
+
+#[tokio::test]
+async fn an_answer_from_the_phone_says_so_and_never_always_allows() {
+    let f = Fixture::new();
+    let service = f.service();
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (_host, _, _) = attach(&service, vec![]);
+    let a = spawn_in(&service, &dirs[0]).await;
+    let id = service
+        .host_request(&a.session, &bash("toolu_1", "cargo test"), 5)
+        .unwrap()
+        .id
+        .unwrap();
+    let err = service
+        .answer_request(answer(
+            id,
+            json!({"decision": "allowAlways", "via": "phone"}),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    assert_eq!(requests_part(&f).len(), 1);
+    let reply = service
+        .answer_request(answer(id, json!({"decision": "allow", "via": "phone"})))
+        .await
+        .unwrap();
+    assert!(reply.answered);
+    assert!(requests_part(&f).is_empty());
+    // The conversation's line for it.
+    let closed =
+        |via| serde_json::to_value(messages::Item::request_closed(id, "allowed", via, 1)).unwrap();
+    assert_eq!(closed(Some("phone"))["via"], "phone");
+    assert!(closed(None).get("via").is_none());
 }
 
 #[tokio::test]

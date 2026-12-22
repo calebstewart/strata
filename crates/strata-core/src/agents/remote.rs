@@ -40,6 +40,9 @@ pub struct RemoteSlot {
     pub detail: Option<String>,
     /// When `status` last changed, unix milliseconds; 0 before it has.
     pub since: i64,
+    /// The session is locked (logind's `LockedHint`): nobody is at the
+    /// desk, so the bridge posts requests at once. `false` without logind.
+    pub locked: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -64,6 +67,15 @@ impl AgentService {
         let mut inner = self.lock();
         inner.remote.enabled = true;
         self.publish(&mut inner);
+    }
+
+    /// The session was locked or unlocked.
+    pub fn set_desk_locked(&self, locked: bool) {
+        let mut inner = self.lock();
+        if inner.remote.locked != locked {
+            inner.remote.locked = locked;
+            self.publish(&mut inner);
+        }
     }
 
     /// `agent.remote`: switches remote control on or off for a hosted agent.

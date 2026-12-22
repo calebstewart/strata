@@ -220,7 +220,7 @@ Merges, rebases, discards and new worktrees run one at a time, and prompts and h
 What hosted agents ask ([agents.md](agents.md#permission-requests)): permission requests and questions, each in the [`agentRequests` part](#parts) until answered. These work without a host attached (an answer is delivered when it comes back).
 
 - **`agent.request.list`**: no params. Returns `[Request]`, as in the part.
-- **`agent.request.answer`** `{"id": int, "decision"?: "allow" | "allowAlways" | "deny", "reason"?: string, "text"?: string, "answers"?: [string]}`: answers a request. A permission takes `decision`; `allowAlways` also makes a rule for the tool in the agent's project (-32602 for an agent in no project), and answers that project's other requests for the tool; `reason` goes with `deny` only, and the agent reads it. A question takes `text` (when it asks one thing) or `answers` (one per question, in order), or `decision: "deny"`. Strings are at most 16 KiB. Returns `{"answered": true}`, or `{"answered": false}` when the request was answered already or does not exist: the first answer wins, and a later one changes nothing. -32602 for an answer that does not fit the request.
+- **`agent.request.answer`** `{"id": int, "decision"?: "allow" | "allowAlways" | "deny", "reason"?: string, "text"?: string, "answers"?: [string], "via"?: "phone"}`: answers a request. `via: "phone"` marks an answer given through the phone bridge: the conversation's `requestClosed` says so, and `allowAlways` is refused with it (-32602). A permission takes `decision`; `allowAlways` also makes a rule for the tool in the agent's project (-32602 for an agent in no project), and answers that project's other requests for the tool; `reason` goes with `deny` only, and the agent reads it. A question takes `text` (when it asks one thing) or `answers` (one per question, in order), or `decision: "deny"`. Strings are at most 16 KiB. Returns `{"answered": true}`, or `{"answered": false}` when the request was answered already or does not exist: the first answer wins, and a later one changes nothing. -32602 for an answer that does not fit the request.
 - **`agent.rule.list`**: no params. "Always allow" rules, by project and tool: `[{"id", "projectId", "projectName", "projectPath", "tool", "createdAt"}]` (`createdAt` in unix milliseconds).
 - **`agent.rule.revoke`** `{"id": int}`: deletes a rule; the tool asks again. Returns `null`; -32001 for an unknown id.
 
@@ -265,7 +265,7 @@ An `Item` is `{"id", "at", "kind", ...}`: `id` is unique in the agent's stream, 
 | `peerMessage` | `from`, `address`, `text`, `truncated`, `blocks`, `midTurn` | A message from another Claude Code session (`origin.kind` `peer`): `from` the sender's name (else its address), `address` where a reply goes (`uds:/…`, or `null`), `text` the message (cut to 32 Ki characters) and `blocks` the same as `[Block]`. `midTurn` when the agent took it in while working (a `queued_command`); otherwise it began a turn. |
 | `commandOutput` | `output`, `isError`, `truncated` | What a local slash command (`/model`, `/cost`, `/context`) printed, from the transcript's `system` entry (`subtype` `local_command`), without its `<local-command-stdout>` wrapper; `isError` for stderr. |
 | `request` | `request` | A permission request or question, as in the [`agentRequests` part](#parts). Requests still waiting when a client subscribes come at the end of its history. |
-| `requestClosed` | `requestId`, `outcome` | The request left the part: `allowed`, `denied`, `answered` (a question), `withdrawn` (the agent stopped waiting) or `dropped` (its session ended, or the agent was stopped). |
+| `requestClosed` | `requestId`, `outcome`, `via`? | The request left the part: `allowed`, `denied`, `answered` (a question), `withdrawn` (the agent stopped waiting) or `dropped` (its session ended, or the agent was stopped). `via` is `phone` when it was answered through the phone bridge (`agent.request.answer`'s `via`), and absent otherwise. |
 | `peerHeld` | `held` | A message from another session that the session holds rather than gives to Claude, as in `live.held` (see the [`agents` part](#parts)). Live only, like a request: holds still open when a client subscribes come at the end of its history. `agent.held.deliver` delivers it. |
 | `peerHeldClosed` | `key`, `from`, `outcome` | The held message `key` is no longer held: `delivered`, or dropped: `expired`, `refused`, `dropped`, `discarded` (as Claude Code says), or `ended` (its session ended). |
 | `result` | `subtype`, `isError`, `text`, `truncated`, `durationMs`, `numTurns`, `costUsd`, `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens` | A hosted agent's turn ended: the Agent SDK's result. `costUsd` is the SDK's estimate for the session so far; the tokens are as the SDK reports them. Live only: transcripts do not keep results, so a later history has none. |
@@ -586,7 +586,7 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 **`agentRemote`**: remote control, approving hosted agents' requests from a phone ([proposal](proposals/phone-approvals.md)). Always present while the daemon runs.
 
 ```json
-{"enabled": true, "status": "connected", "detail": null, "since": 1797641854203}
+{"enabled": true, "status": "connected", "detail": null, "since": 1797641854203, "locked": false}
 ```
 
 | Field | Meaning |
@@ -595,6 +595,7 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 | `status` | What the bridge last said (`agent.remote.status`): `off` (nothing since strata-core started), `connecting`, `connected` or `error`. |
 | `detail` | One line from the bridge, or `null`. |
 | `since` | When `status` last changed, unix milliseconds; 0 before it has. |
+| `locked` | The session is locked (logind's `LockedHint`), so nobody is at the desk. `false` when strata-core cannot follow the lock state. |
 
 **`agentHost`**: the agent host, and whether it runs the build strata-core expects ([agents.md](agents.md#restarts)). Always present while the daemon runs.
 

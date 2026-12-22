@@ -221,6 +221,7 @@ async fn run(config: Config) -> Result<(), String> {
     project::rpc::register(&mut registry, projects.clone());
     palette::register(&mut registry, palette);
     notifications::rpc::register(&mut registry, notifications.clone());
+    let remote_lock = logind::remote(agents.clone());
     agents::rpc::register(&mut registry, agents);
     awake::rpc::register(&mut registry, awake.clone());
 
@@ -234,6 +235,7 @@ async fn run(config: Config) -> Result<(), String> {
     tokio::spawn(logind::watch(vec![
         logind::notifications(notifications.clone()),
         awake.lock_sink(),
+        remote_lock,
     ]));
     tokio::spawn(notifications.clone().follow_projects());
     tokio::spawn(start_notification_server(notifications, projects));

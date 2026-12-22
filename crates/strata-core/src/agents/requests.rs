@@ -158,6 +158,26 @@ pub struct AnswerParams {
     /// One answer per question, in order.
     #[serde(default)]
     pub answers: Option<Vec<String>>,
+    /// Where the answer was given, when not at the desk: the conversation
+    /// says so.
+    #[serde(default)]
+    pub via: Option<Via>,
+}
+
+/// Where an answer came from, when not at the desk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Via {
+    /// The phone bridge (`strata-remote`, see `remote`).
+    Phone,
+}
+
+impl Via {
+    fn as_str(self) -> &'static str {
+        match self {
+            Via::Phone => "phone",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -534,9 +554,10 @@ impl AgentService {
 
     /// Tells the agent's conversation that request `id` left the part, if
     /// it was still waiting there.
-    fn closed(&self, inner: &Inner, id: i64, outcome: &'static str) {
+    fn closed(&self, inner: &Inner, id: i64, outcome: &'static str, via: Option<Via>) {
         if let Some(r) = inner.requests.get(&id).filter(|r| r.answer.is_none()) {
-            let item = super::messages::Item::request_closed(id, outcome, now_ms());
+            let via = via.map(Via::as_str);
+            let item = super::messages::Item::request_closed(id, outcome, via, now_ms());
             self.messages.push(&r.agent, item);
         }
     }
@@ -551,7 +572,7 @@ impl AgentService {
             .map(|r| r.id)
             .collect();
         for id in ids {
-            self.closed(inner, id, "dropped");
+            self.closed(inner, id, "dropped", None);
             inner.requests.remove(&id);
             self.delete_request_row(id);
         }
@@ -691,7 +712,7 @@ impl AgentService {
             .find(|r| r.session == session && r.tool_use_id == tool_use_id)
             .map(|r| (r.id, r.key()));
         if let Some((rid, key)) = found {
-            self.closed(&inner, rid, "withdrawn");
+            self.closed(&inner, rid, "withdrawn", None);
             inner.requests.remove(&rid);
             self.delete_request_row(rid);
             self.settle_locked(&mut inner, &id, Some(key), now);
@@ -718,7 +739,7 @@ impl AgentService {
             .map(|r| r.id)
             .collect();
         for &rid in &stale {
-            self.closed(inner, rid, "dropped");
+            self.closed(inner, rid, "dropped", None);
             inner.requests.remove(&rid);
             self.delete_request_row(rid);
         }
@@ -809,6 +830,11 @@ impl AgentService {
             else {
                 return Ok(Answered { answered: false });
             };
+            if p.via.is_some() && p.decision == Some(Decision::AllowAlways) {
+                return Err(RpcError::invalid_params(
+                    "\"always allow\" is only given at the desk",
+                ));
+            }
             let answer = host_answer(&request, &p)?;
             let mut answered = vec![(request.clone(), answer)];
             if p.decision == Some(Decision::AllowAlways) {
@@ -846,7 +872,7 @@ impl AgentService {
                     ("allow", false) => "allowed",
                     _ => "denied",
                 };
-                self.closed(&inner, r.id, outcome);
+                self.closed(&inner, r.id, outcome, p.via);
                 if let Some(stored) = inner.requests.get_mut(&r.id) {
                     stored.answer = Some(answer.clone());
                 }
@@ -878,7 +904,7 @@ impl AgentService {
             let mut deliveries = Vec::new();
             for id in ids {
                 let answer = HostAnswer::deny(message.to_owned(), true);
-                self.closed(&inner, id, "denied");
+                self.closed(&inner, id, "denied", None);
                 if let Some(r) = inner.requests.get_mut(&id) {
                     r.answer = Some(answer.clone());
                     deliveries.push(Delivery {

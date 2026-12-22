@@ -32,6 +32,8 @@ Rectangle {
     required property bool pending
     // How it ended, from its requestClosed item, or "".
     property string outcome: ""
+    // Where it was answered, when not at the desk: "phone", or "".
+    property string via: ""
 
     // The full input, once fetched: {input, truncated}; and why not, if not.
     property var full: null
@@ -146,7 +148,7 @@ Rectangle {
         width: parent.width
         elide: Text.ElideRight
         textFormat: Text.PlainText
-        text: (card.isQuestion ? "Question: " : "Permission: ") + (card.request.summary ?? card.request.tool) + " · " + card.outcomeText
+        text: (card.isQuestion ? "Question: " : "Permission: ") + (card.request.summary ?? card.request.tool) + " · " + card.outcomeText + (card.via === "phone" ? " from the phone" : "")
         color: Theme.text3
         font: Theme.hint
     }
