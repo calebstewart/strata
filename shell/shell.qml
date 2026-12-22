@@ -1,12 +1,13 @@
 // strata's Quickshell entry point: the 3px status line on every screen,
 // the hold-Alt overlay, the palette, notification toasts and the
-// notification centre, the agent windows, the agent inbox, and the scratch
-// terminal's click-outside layer.
+// notification centre, the volume and brightness pill, the agent windows,
+// the agent inbox, and the scratch terminal's click-outside layer.
 import Quickshell
 import QtQuick
 import "palette"
 import "overlay"
 import "notifications"
+import "osd"
 import "agents"
 import "inbox"
 import "scratch"
@@ -55,6 +56,12 @@ ShellRoot {
         id: overlay
     }
     Toasts {}
+
+    // The volume and brightness pill (#251), shown by the hardware key
+    // binds over IPC; not while the overlay, which shows the levels, is up.
+    Osd {
+        suppressed: overlay.shown
+    }
 
     // The notification centre (#105): a drawer, opened over IPC (Mod+N).
     Drawer {}
