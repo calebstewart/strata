@@ -7361,3 +7361,60 @@ async fn a_screenshot_can_go_to_one_hosted_agent() {
         .count();
     assert_eq!(staged, 2, "the one image's data and record");
 }
+
+#[tokio::test]
+async fn home_claims_no_agents_and_has_no_agent_window() {
+    let f = Fixture::new();
+    let service = f.service();
+    // Home is the directory around a real project: a session in the
+    // project is the project's, and one elsewhere under Home is in none.
+    let home = f.db.path().canonicalize().unwrap();
+    let dirs = project(&f, &service, &[(3, "strata")]);
+    let elsewhere = home.join("scratch");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let mut list = service.lock().projects.clone();
+    list.push(strata_ipc::ProjectInfo {
+        id: 1,
+        name: "Home".into(),
+        path: home.to_string_lossy().into_owned(),
+        workspace: "1".into(),
+        open: false,
+        active: true,
+        windows: 0,
+        terminals: 0,
+        last_opened_at: None,
+        color: None,
+        default_permission_mode: None,
+        home: true,
+    });
+    service.set_projects(Some(&serde_json::to_value(&list).unwrap()));
+    for (session, cwd) in [
+        ("s1", dirs[0].clone()),
+        ("s2", elsewhere.to_string_lossy().into_owned()),
+    ] {
+        service
+            .ingest(
+                "claude-code",
+                &hook(
+                    "UserPromptSubmit",
+                    json!({"session_id": session, "prompt": "go", "cwd": cwd}),
+                ),
+                None,
+                1,
+            )
+            .unwrap();
+    }
+    let agents = service.list();
+    let project_of = |id: &str| agents.iter().find(|a| a.id == id).unwrap().project_id;
+    assert_eq!(project_of("claude-code:s1"), Some(3));
+    assert_eq!(project_of("claude-code:s2"), None);
+
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service);
+    let err = registry
+        .call("agent.window.open", json!({"project": 1}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, strata_ipc::codes::INVALID_PARAMS);
+    assert_eq!(err.message, "Home has no agents");
+}

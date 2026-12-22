@@ -91,9 +91,9 @@ Returns `{"project": Project, "shown": int, "launched": int}`: windows brought b
 
 ### `project.close`
 
-Params: `{"project"?: <key>}`, defaulting to the project on the focused workspace. Hides every window on the project's workspace (nothing is closed or killed) and, if that workspace was focused, switches to the most recently opened project still open. Returns the `Project`.
+Params: `{"project"?: <key>}`, defaulting to the project on the focused workspace. Hides every window on the project's workspace (nothing is closed or killed) and, if that workspace was focused, switches to the most recently opened project still open, or to Home when none is. Returns the `Project`.
 
-Errors with -32001 when no key is given and the focused workspace is not a project's.
+Errors with -32001 when no key is given and the focused workspace is not a project's, and with -32602 for Home, which cannot be closed.
 
 ### `project.list`
 
@@ -211,7 +211,7 @@ Params: `{"id": "claude-code:<session>"}`. Drops an agent whose end strata misse
 
 ### `agent.window.open`
 
-Params: exactly one of `{"agent": id}` (that agent's session, in its project) or `{"project": int}` (a project's window, on whatever tab it last showed). Asks the shell to open the project's [agent window](agents.md#agent-window) and show it: strata-core only checks the names and announces it as the [`agent.window.open` event](#events); the shell opens the project, then the window, selects the agent's tab and focuses it. Returns `{"project": int, "agent": string | null}`, as announced. -32001 for an unknown agent or project, -32602 for an agent in no project. `strata agent show <id>` calls it. A screenshot's Send to agent (or `screenshot.send`) opens the window the same way from inside strata-core, and its event also carries `"attachments": [attachment]` (see [Attachments](#attachments)): the shell puts them in the window's reply box.
+Params: exactly one of `{"agent": id}` (that agent's session, in its project) or `{"project": int}` (a project's window, on whatever tab it last showed). Asks the shell to open the project's [agent window](agents.md#agent-window) and show it: strata-core only checks the names and announces it as the [`agent.window.open` event](#events); the shell opens the project, then the window, selects the agent's tab and focuses it. Returns `{"project": int, "agent": string | null}`, as announced. -32001 for an unknown agent or project, -32602 for an agent in no project or for Home, which has no agents. `strata agent show <id>` calls it. A screenshot's Send to agent (or `screenshot.send`) opens the window the same way from inside strata-core, and its event also carries `"attachments": [attachment]` (see [Attachments](#attachments)): the shell puts them in the window's reply box.
 
 ### `agent.spend`
 
@@ -435,21 +435,23 @@ Every value from the page (and the file's path) is in double quotes, with `"`, `
   "terminals": 2,
   "lastOpenedAt": 1797000000,
   "color": 0,
-  "defaultPermissionMode": "auto"
+  "defaultPermissionMode": "auto",
+  "home": false
 }
 ```
 
 | Field | Meaning |
 |---|---|
 | `name` | Directory name, for display. |
-| `workspace` | Hyprland workspace name (select it as `name:<workspace>`). A slug of the name, unique among projects. |
-| `open` | Its windows are on its workspace (true) or hidden (false). |
-| `active` | Its workspace is the focused one. |
-| `windows` | Live windows on its workspace or hidden for it. |
+| `workspace` | Hyprland workspace name (select it as `name:<workspace>`). A slug of the name, unique among projects, and never all digits. Home's is `1`. |
+| `open` | Its windows are on its workspace (true) or hidden (false). For Home: it has at least one window. |
+| `active` | Its workspace is the focused one (for Home, any numbered workspace). |
+| `windows` | Live windows on its workspace or hidden for it (for Home, on every numbered workspace). |
 | `terminals` | Saved terminals: live, or waiting to be restored. |
 | `lastOpenedAt` | Unix seconds, or `null` if never opened. |
 | `color` | Index into the theme's project colours (`Theme.projectColor(index)` in QML), or `null`. An open project holds the smallest index no other open project holds, taken when it is opened and kept until it is closed, including across a daemon restart. A closed project has `null`: its colour is freed for others, and it gets the lowest free one when opened again. Show a neutral swatch for `null`. The theme wraps the index around its palette, so colours repeat only past the palette's length. |
 | `defaultPermissionMode` | The permission mode new hosted sessions in it start in when none is picked for them (`project.defaultMode`), or `null`: Claude Code's settings decide. Never `bypassPermissions`. Absent from an older daemon. |
+| `home` | The Home project: the home directory (`home` in the config, default `$HOME`), which owns every numbered workspace (`1`, `2`, …), so each monitor starts in it. Select its workspaces by number. It is never closed, holds no colour (`color` is `null`), and has no agents: no session links to it, and `agent.window.open` refuses it. Absent (false) from an older daemon. |
 
 ## State stream
 

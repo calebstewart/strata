@@ -134,13 +134,15 @@ impl ProjectService {
         }
 
         let special = self.focused_special().await?;
-        // Over comms or research, and outside any project: the shared one.
+        // Over comms or research, outside any project, and in Home (on any
+        // numbered workspace; its directory is the shared one's): the
+        // shared one.
         let project = if special.is_some() {
             None
         } else {
             projects
                 .iter()
-                .find(|p| p.workspace == inner.active_workspace)
+                .find(|p| !p.is_home() && p.workspace == inner.active_workspace)
         };
         let key = project.map(|p| p.workspace.as_str()).unwrap_or("");
         let target = special.unwrap_or_else(|| inner.active_workspace.clone());

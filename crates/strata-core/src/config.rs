@@ -38,6 +38,10 @@ pub struct Config {
     pub battery: BatteryConfig,
     pub scratch: ScratchConfig,
     pub screenshots: ScreenshotsConfig,
+    /// The Home project's directory (every numbered workspace is Home).
+    /// Default: `$HOME`, filled in by the daemon at start. `None` here
+    /// (and in tests) means no Home project.
+    pub home: Option<String>,
 }
 
 impl Default for Config {
@@ -58,6 +62,7 @@ impl Default for Config {
             battery: BatteryConfig::default(),
             scratch: ScratchConfig::default(),
             screenshots: ScreenshotsConfig::default(),
+            home: None,
         }
     }
 }

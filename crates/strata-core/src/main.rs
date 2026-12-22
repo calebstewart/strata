@@ -84,10 +84,14 @@ fn main() {
         .with_writer(std::io::stderr)
         .init();
 
-    let config = match &config_path {
+    let mut config = match &config_path {
         Some(path) => Config::load(path).unwrap_or_else(|e| fail(&e)),
         None => Config::default(),
     };
+    // The Home project is the user's home directory unless set.
+    if config.home.is_none() {
+        config.home = std::env::var("HOME").ok().filter(|h| h.starts_with('/'));
+    }
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

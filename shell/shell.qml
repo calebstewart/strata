@@ -24,8 +24,19 @@ ShellRoot {
     // The palette (#8): one hidden panel, opened over IPC.
     Palette {}
 
-    // The agent inbox (#64): another hidden panel, opened over IPC.
-    Inbox {}
+    // The agent inbox (#64): another hidden panel, opened over IPC, and by
+    // the agent window bind where there is no agent window to open (Home).
+    Inbox {
+        id: inbox
+    }
+
+    Connections {
+        target: AgentWindows
+
+        function onInboxWanted() {
+            inbox.show();
+        }
+    }
 
     // Click-outside for the scratch terminal (#258), mapped while one is
     // shown.

@@ -79,6 +79,7 @@ mod tests {
             last_opened_at: None,
             color: None,
             default_permission_mode: None,
+            home: false,
         }
     }
 
