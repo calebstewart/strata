@@ -1452,3 +1452,322 @@ async fn home_uses_the_shared_scratch() {
         assert_eq!(result.project, None, "{ws}");
     }
 }
+
+// More than one monitor (#240). The mock starts with `mock-1` (focused);
+// these add `DP-2`.
+
+/// Keys the mock's monitors are known by (make, model, serial).
+const MOCK_1: &str = "Mock Panel 1";
+const DP_2: &str = "Mock Panel 2";
+
+fn monitor_of_project(service: &ProjectService, id: i64) -> Option<String> {
+    store::get(&service.store.conn(), id)
+        .unwrap()
+        .unwrap()
+        .monitor
+}
+
+fn monitors_part(f: &Fixture) -> Vec<serde_json::Value> {
+    f.hub.snapshot().parts["hyprland"]["monitors"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Three projects' paths, a service, and a second monitor showing `2`.
+async fn two_monitors(f: &Fixture) -> (Arc<ProjectService>, Vec<tempfile::TempDir>, Vec<PathBuf>) {
+    let (dirs, paths) = three_repos(f);
+    f.hypr.add_monitor("DP-2", "2", "2");
+    let service = f.service();
+    service.refresh_logged().await;
+    (service, dirs, paths)
+}
+
+#[tokio::test]
+async fn each_monitor_shows_its_own_project_and_switching_acts_on_the_focused_one() {
+    let f = Fixture::new().await;
+    let (service, _dirs, paths) = two_monitors(&f).await;
+
+    let a = service.open_path(&paths[0]).await.unwrap().project;
+    f.hypr.focus_monitor("DP-2");
+    service.refresh_logged().await;
+    let b = service.open_path(&paths[1]).await.unwrap().project;
+
+    // Each opened where focus was, which became its monitor; the other
+    // monitor kept its project.
+    assert_eq!(f.hypr.shown("mock-1"), a.workspace);
+    assert_eq!(f.hypr.shown("DP-2"), b.workspace);
+    assert_eq!(monitor_of_project(&service, a.id).as_deref(), Some(MOCK_1));
+    assert_eq!(monitor_of_project(&service, b.id).as_deref(), Some(DP_2));
+
+    // The state says which project each monitor shows.
+    let monitors = monitors_part(&f);
+    assert_eq!(monitors.len(), 2);
+    assert_eq!(monitors[0]["name"], json!("mock-1"));
+    assert_eq!(monitors[0]["project"], json!(a.id));
+    assert_eq!(monitors[0]["focused"], json!(false));
+    assert_eq!(monitors[1]["project"], json!(b.id));
+    assert_eq!(monitors[1]["focused"], json!(true));
+    assert_eq!(monitors[1]["description"], json!(DP_2));
+    assert_eq!(project_info(&f, a.id)["monitor"], json!("mock-1"));
+    assert_eq!(project_info(&f, a.id)["active"], json!(false));
+    assert_eq!(project_info(&f, b.id)["monitor"], json!("DP-2"));
+    assert_eq!(project_info(&f, b.id)["active"], json!(true));
+
+    // Switching to the project on the other monitor focuses it there: it
+    // is not pulled across, and neither screen changes.
+    service.open_key(&a.id.to_string()).await.unwrap();
+    assert_eq!(f.hypr.focused_monitor(), "mock-1");
+    assert_eq!(f.hypr.shown("mock-1"), a.workspace);
+    assert_eq!(f.hypr.shown("DP-2"), b.workspace);
+    assert_eq!(f.hypr.monitor_of(&b.workspace), "DP-2");
+
+    // A third project opens on the focused monitor only.
+    let c = service.open_path(&paths[2]).await.unwrap().project;
+    assert_eq!(f.hypr.shown("mock-1"), c.workspace);
+    assert_eq!(f.hypr.shown("DP-2"), b.workspace);
+    assert_eq!(monitor_of_project(&service, c.id).as_deref(), Some(MOCK_1));
+}
+
+#[tokio::test]
+async fn an_open_project_comes_up_on_its_own_monitor() {
+    let f = Fixture::new().await;
+    let (service, _dirs, paths) = two_monitors(&f).await;
+    let a = service.open_path(&paths[0]).await.unwrap().project;
+    f.hypr.add_client("0xa1", "firefox", 4000, &a.workspace, 0);
+    // A second project in front of it on mock-1.
+    let c = service.open_path(&paths[2]).await.unwrap().project;
+    f.hypr.focus_monitor("DP-2");
+    service.refresh_logged().await;
+
+    // Opened from DP-2, it comes up where it is, behind c, and focus
+    // follows it there.
+    service.open_key(&a.id.to_string()).await.unwrap();
+    assert_eq!(f.hypr.focused_monitor(), "mock-1");
+    assert_eq!(f.hypr.shown("mock-1"), a.workspace);
+    assert_eq!(f.hypr.shown("DP-2"), "2");
+    assert_eq!(monitor_of_project(&service, a.id).as_deref(), Some(MOCK_1));
+    let _ = c;
+}
+
+#[tokio::test]
+async fn previous_project_is_per_monitor() {
+    let f = Fixture::new().await;
+    let (service, _dirs, paths) = two_monitors(&f).await;
+    let a = service.open_path(&paths[0]).await.unwrap().project;
+    let c = service.open_path(&paths[2]).await.unwrap().project;
+    f.hypr.focus_monitor("DP-2");
+    service.refresh_logged().await;
+    let b = service.open_path(&paths[1]).await.unwrap().project;
+
+    // DP-2 showed only b since: nothing to go back to.
+    assert!(service.previous().await.unwrap().is_none());
+    assert_eq!(f.hypr.shown("DP-2"), b.workspace);
+
+    // On mock-1, back from c to a, and back again; DP-2 is untouched.
+    f.hypr.focus_monitor("mock-1");
+    service.refresh_logged().await;
+    let back = service.previous().await.unwrap().unwrap();
+    assert_eq!(back.project.id, a.id);
+    assert_eq!(f.hypr.shown("mock-1"), a.workspace);
+    service.previous().await.unwrap();
+    assert_eq!(f.hypr.shown("mock-1"), c.workspace);
+    assert_eq!(f.hypr.shown("DP-2"), b.workspace);
+
+    // A window sent to the previous project goes with focus to a.
+    f.hypr.add_client("0xw", "firefox", 4000, &c.workspace, 0);
+    f.hypr.state.lock().unwrap().active_window = Some("0xw".into());
+    assert!(service.window_to_previous(None).await.unwrap());
+    assert_eq!(f.hypr.workspace_of("0xw").unwrap(), a.workspace);
+    assert_eq!(f.hypr.shown("mock-1"), a.workspace);
+}
+
+#[tokio::test]
+async fn moving_a_project_shows_the_previous_one_where_it_was() {
+    let f = Fixture::new().await;
+    let (service, _dirs, paths) = two_monitors(&f).await;
+    let a = service.open_path(&paths[0]).await.unwrap().project;
+    let c = service.open_path(&paths[2]).await.unwrap().project;
+    f.hypr.add_client("0xc1", "firefox", 4000, &c.workspace, 0);
+
+    // The focused project, to the other monitor (Mod+O).
+    let info = service.move_to_monitor(None, None).await.unwrap();
+    assert_eq!(info.id, c.id);
+    assert_eq!(info.monitor.as_deref(), Some("DP-2"));
+    assert_eq!(f.hypr.monitor_of(&c.workspace), "DP-2");
+    assert_eq!(f.hypr.shown("DP-2"), c.workspace);
+    assert_eq!(f.hypr.focused_monitor(), "DP-2");
+    // The monitor it left shows its previous project.
+    assert_eq!(f.hypr.shown("mock-1"), a.workspace);
+    assert_eq!(monitor_of_project(&service, c.id).as_deref(), Some(DP_2));
+    // Its window went with it.
+    assert_eq!(f.hypr.workspace_of("0xc1").unwrap(), c.workspace);
+
+    // Bring it here (Shift+Enter): back to mock-1, from DP-2.
+    f.hypr.focus_monitor("mock-1");
+    service.refresh_logged().await;
+    service
+        .move_to_monitor(Some(&c.id.to_string()), Some("mock-1"))
+        .await
+        .unwrap();
+    assert_eq!(f.hypr.shown("mock-1"), c.workspace);
+    assert_eq!(f.hypr.focused_monitor(), "mock-1");
+    assert_eq!(monitor_of_project(&service, c.id).as_deref(), Some(MOCK_1));
+
+    // Home is never moved, and with one monitor there is nowhere to go.
+    let (home_service, _home, home) = with_home(&f);
+    assert!(home_service
+        .move_to_monitor(Some(&home.id.to_string()), None)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn a_closed_project_brought_here_opens_on_the_focused_monitor() {
+    let f = Fixture::new().await;
+    let (service, _dirs, paths) = two_monitors(&f).await;
+    let a = service.open_path(&paths[0]).await.unwrap().project;
+    f.hypr.add_client("0xa1", "firefox", 4000, &a.workspace, 0);
+    service.close(Some(&a.id.to_string())).await.unwrap();
+    f.hypr.focus_monitor("DP-2");
+    service.refresh_logged().await;
+
+    // Its windows come back on DP-2, which becomes its monitor.
+    service
+        .move_to_monitor(Some(&a.id.to_string()), Some("DP-2"))
+        .await
+        .unwrap();
+    assert_eq!(f.hypr.shown("DP-2"), a.workspace);
+    assert_eq!(f.hypr.monitor_of(&a.workspace), "DP-2");
+    assert_eq!(f.hypr.workspace_of("0xa1").unwrap(), a.workspace);
+    assert_eq!(monitor_of_project(&service, a.id).as_deref(), Some(DP_2));
+}
+
+#[tokio::test]
+async fn moving_a_window_to_the_other_monitor_leaves_focus_alone() {
+    let f = Fixture::new().await;
+    let (service, _dirs, paths) = two_monitors(&f).await;
+    let a = service.open_path(&paths[0]).await.unwrap().project;
+    f.hypr.focus_monitor("DP-2");
+    service.refresh_logged().await;
+    let b = service.open_path(&paths[1]).await.unwrap().project;
+    f.hypr.focus_monitor("mock-1");
+    service.refresh_logged().await;
+    f.hypr.add_client("0xw", "firefox", 4000, &a.workspace, 0);
+    f.hypr.state.lock().unwrap().active_window = Some("0xw".into());
+
+    assert!(service.window_to_monitor(None, None).await.unwrap());
+    assert_eq!(f.hypr.workspace_of("0xw").unwrap(), b.workspace);
+    assert_eq!(f.hypr.focused_monitor(), "mock-1");
+    assert_eq!(f.hypr.shown("mock-1"), a.workspace);
+}
+
+#[tokio::test]
+async fn unplugging_and_replugging_puts_projects_back() {
+    let f = Fixture::new().await;
+    let (service, _dirs, paths) = two_monitors(&f).await;
+    let a = service.open_path(&paths[0]).await.unwrap().project;
+    f.hypr.add_client("0xa1", "firefox", 4000, &a.workspace, 0);
+    f.hypr.focus_monitor("DP-2");
+    service.refresh_logged().await;
+    let b = service.open_path(&paths[1]).await.unwrap().project;
+    f.hypr.add_client("0xb1", "firefox", 4001, &b.workspace, 0);
+    f.hypr.focus_monitor("mock-1");
+    service.refresh_logged().await;
+
+    // Unplugged: Hyprland moves b onto mock-1, but b still belongs to DP-2,
+    // even after it is used there.
+    f.hypr.remove_monitor("DP-2");
+    service.refresh_logged().await;
+    assert_eq!(f.hypr.monitor_of(&b.workspace), "mock-1");
+    assert_eq!(monitors_part(&f).len(), 1);
+    service.open_key(&b.id.to_string()).await.unwrap();
+    assert_eq!(f.hypr.shown("mock-1"), b.workspace);
+    assert_eq!(monitor_of_project(&service, b.id).as_deref(), Some(DP_2));
+
+    // Back (on another connector, as through a dock): b returns to it and
+    // shows there, mock-1 goes back to a, and focus stays on mock-1.
+    f.hypr.add_monitor("DP-5", "2", "3");
+    service.refresh_logged().await;
+    assert_eq!(f.hypr.monitor_of(&b.workspace), "DP-5");
+    assert_eq!(f.hypr.shown("DP-5"), b.workspace);
+    assert_eq!(f.hypr.shown("mock-1"), a.workspace);
+    assert_eq!(f.hypr.focused_monitor(), "mock-1");
+    assert_eq!(monitor_of_project(&service, b.id).as_deref(), Some(DP_2));
+    assert_eq!(monitor_of_project(&service, a.id).as_deref(), Some(MOCK_1));
+}
+
+#[tokio::test]
+async fn a_project_opened_while_its_monitor_is_away_stays_where_it_opened() {
+    let f = Fixture::new().await;
+    let (service, _dirs, paths) = two_monitors(&f).await;
+    f.hypr.focus_monitor("DP-2");
+    service.refresh_logged().await;
+    let b = service.open_path(&paths[1]).await.unwrap().project;
+    f.hypr.add_client("0xb1", "firefox", 4001, &b.workspace, 0);
+    service.refresh_logged().await;
+    f.hypr.remove_monitor("DP-2");
+    service.refresh_logged().await;
+
+    // Closed and opened again while DP-2 is away: it is mock-1's now.
+    service.close(Some(&b.id.to_string())).await.unwrap();
+    service.open_key(&b.id.to_string()).await.unwrap();
+    assert_eq!(monitor_of_project(&service, b.id).as_deref(), Some(MOCK_1));
+    f.hypr.add_monitor("DP-2", "2", "3");
+    service.refresh_logged().await;
+    assert_eq!(f.hypr.monitor_of(&b.workspace), "mock-1");
+}
+
+#[tokio::test]
+async fn home_windows_on_an_unplugged_monitor_join_the_remaining_home() {
+    let f = Fixture::new().await;
+    f.hypr.add_monitor("DP-2", "2", "2");
+    let (service, _home_dir, home) = with_home(&f);
+    f.hypr.add_client("0xh1", "firefox", 4000, "1", 0);
+    f.hypr.add_client("0xh2", "firefox", 4001, "2", 0);
+    service.refresh_logged().await;
+    // Home is on both monitors.
+    let monitors = monitors_part(&f);
+    assert_eq!(monitors[0]["project"], json!(home.id));
+    assert_eq!(monitors[1]["project"], json!(home.id));
+
+    // Unplugged: DP-2's Home windows join mock-1's Home (1), so mock-1
+    // does not end up with two.
+    f.hypr.remove_monitor("DP-2");
+    service.refresh_logged().await;
+    assert_eq!(f.hypr.workspace_of("0xh2").unwrap(), "1");
+    assert_eq!(f.hypr.workspace_of("0xh1").unwrap(), "1");
+
+    // They stay merged when it comes back.
+    f.hypr.add_monitor("DP-2", "2", "4");
+    service.refresh_logged().await;
+    assert_eq!(f.hypr.workspace_of("0xh2").unwrap(), "1");
+    assert_eq!(f.hypr.shown("DP-2"), "4");
+
+    // Opening Home goes to the focused monitor's own numbered workspace.
+    f.hypr.focus_monitor("DP-2");
+    service.refresh_logged().await;
+    service.open_key(&home.id.to_string()).await.unwrap();
+    assert_eq!(f.hypr.focused_monitor(), "DP-2");
+    assert_eq!(f.hypr.shown("DP-2"), "4");
+    assert_eq!(f.hypr.shown("mock-1"), "1");
+}
+
+#[tokio::test]
+async fn closing_goes_back_to_this_monitors_previous_project() {
+    let f = Fixture::new().await;
+    let (service, _dirs, paths) = two_monitors(&f).await;
+    let a = service.open_path(&paths[0]).await.unwrap().project;
+    f.hypr.focus_monitor("DP-2");
+    service.refresh_logged().await;
+    let b = service.open_path(&paths[1]).await.unwrap().project;
+    f.hypr.focus_monitor("mock-1");
+    service.refresh_logged().await;
+    let c = service.open_path(&paths[2]).await.unwrap().project;
+
+    // b was opened more recently than a, but it is on DP-2.
+    service.close(Some(&c.id.to_string())).await.unwrap();
+    assert_eq!(f.hypr.shown("mock-1"), a.workspace);
+    assert_eq!(f.hypr.focused_monitor(), "mock-1");
+    assert_eq!(f.hypr.shown("DP-2"), b.workspace);
+}

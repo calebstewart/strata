@@ -45,8 +45,10 @@ strata ships a full keymap, so a host needs no Hyprland binds of its own. Each k
 | `Mod+Q` | `close-window` | Close the window |
 | `Mod+Shift+F` | `fullscreen` | Fullscreen |
 | `Mod+Shift+Space` | `toggle-floating` | Float or tile the window |
-| `Mod+Tab` | `previous-project` | Back to the previous project |
-| `Mod+Shift+Tab` | `move-to-previous-project` | Send the window to the previous project |
+| `Mod+Tab` | `previous-project` | Back to the project this monitor showed before |
+| `Mod+Shift+Tab` | `move-to-previous-project` | Send the window to that project, and follow it |
+| `Mod+O` | `move-project-to-monitor` | Move the project to the [other monitor](#two-monitors) |
+| `Mod+Shift+O` | `move-window-to-monitor` | Send the window to the project on the other monitor |
 | `Mod+Enter` | `terminal` | Terminal in the current project's directory |
 | `Mod+Backspace` | `lock` | Lock the session |
 | `Mod+Shift+R` | `screenshot-region` | [Screenshot](#screenshots) of an area, or of a window you click |
@@ -59,7 +61,7 @@ Each project is its own workspace, reached through the palette or `Mod+Tab`. Hyp
 
 The status line is the 3px line along the top of each monitor:
 
-- **Projects**: each open project has its own colour, bright for the current one and dim for the rest.
+- **Projects**: each open project has its own colour, bright for the one this monitor shows and dim for the rest.
 - **Cyan**: unread notifications.
 - **Pulsing mauve**: an agent needs you.
 - **Grey**: the battery level.
@@ -99,6 +101,8 @@ If your own Hyprland config binds `Mod` with a mouse button (`bindm = SUPER, mou
 - agent actions: "New agent in …", "Project intake in …", "Open design for …" and "Hand off … to a terminal";
 - "Clipboard history" (the same as `Mod+V`; `Esc` comes back to the search) and "Clear clipboard history";
 - the overlay's toggles, each named for what it will do: "Turn focus mode on for …" (the focused project), "Turn Wi-Fi off", "Turn Bluetooth on", "Mute output", "Unmute mic". A toggle is absent while there is nothing to switch (no adapter, no device), while it is already switching, and, for Bluetooth, while rfkill blocks it. All but focus mode work with strata-core down.
+
+With [two monitors](#two-monitors), a project on the other monitor reads "on DP-2" (its monitor's name): choosing it focuses it there. `Shift+Enter` on a project brings it to the monitor you are on instead. "Move project to other monitor" and "Move window to other monitor" do what `Mod+O` and `Mod+Shift+O` do.
 
 Results are ranked by fuzzy match and by what you pick often and recently. Type an absolute path (`/…` or `~/…`) to open it as a project. Reboot, power off and log out ask for a second `Enter`; lock and suspend run at once. `↓` `↑` or `Ctrl+N` `Ctrl+P` move through the results. `Ctrl+U` clears the input, also while typing an agent's prompt or name or a design's path. `Esc` or a click outside closes the palette.
 
@@ -180,6 +184,8 @@ A project is a git repository with its own Hyprland workspace, named after its d
 strata project open [<dir or name>]   # create or switch to it (default: the current directory)
 strata project list
 strata project close [<project>]      # hide its windows (default: the focused project)
+strata project previous               # back to the project this monitor showed before
+strata project move [<project>] [--monitor DP-2]  # to another monitor (default: the next one)
 strata project mode <project> [<mode>]  # default permission mode for new agents, see agents.md
 ```
 
@@ -187,21 +193,32 @@ strata project mode <project> [<mode>]  # default permission mode for new agents
 - **Terminals** on a project's workspace are remembered with their working directory and started again after a reboot. Programs in `terminal.restoreCommands` (`nvim`, `less`, `htop`, …) are restarted with the files they had open. Scrollback and other running programs are not kept.
 - **Colours** are given in order and freed when a project closes, so a project can get a different colour next time. Cyan, mauve and the battery colours are never used for projects.
 
-`strata window list` shows every window and its project, and `strata window focus <address>` jumps to one.
+`strata window list` shows every window and its project, and `strata window focus <address>` jumps to one. `strata window move-monitor [--monitor DP-2]` sends the focused window to the project on another monitor, and `strata window to-previous` to the previous project.
+
+### Two monitors
+
+Each monitor shows its own project.
+
+- **Switching** (the palette, `Mod+Tab`, a click on the status line) changes the monitor you are on and leaves the other alone. `Mod+Tab` goes back through this monitor's own projects.
+- **A project on the other monitor** is focused there, not pulled across. To bring it over, `Shift+Enter` on it in the palette.
+- **Moving.** `Mod+O` sends the project to the other monitor and follows it; the monitor it left goes back to its previous project. `Mod+Shift+O` sends just the window, and focus stays.
+- **A project keeps its monitor**, by make, model and serial, so a different port or dock does not matter. When a monitor is unplugged its projects join the remaining one, and when it comes back they go back to it, even if you used them in the meantime. A project you close and open again while its monitor is away belongs where you opened it.
+- **Home** is on every monitor: each has its own numbered workspace. When a monitor is unplugged, the windows on its Home join the remaining monitor's Home, and stay there.
+- **The status line** on each monitor lights that monitor's project.
 
 ### Home
 
 Home is your home directory, and it is every numbered workspace (`1`, `2`, …). Each monitor starts on one after login, so you are always in a project.
 
 - **In the status line** Home has a grey slot, last, while it has windows or you are on it. An empty Home you are not on takes no space.
-- **Opening** Home from the palette (or `strata project open ~`) goes to the numbered workspace you used last that still has windows. It starts no terminal of its own.
+- **Opening** Home from the palette (or `strata project open ~`) goes to the numbered workspace you used last on this monitor that still has windows. It starts no terminal of its own.
 - **It is never closed.** Closing your last other project takes you to Home.
 - **Terminals** on numbered workspaces are remembered as Home's and started again at the next login.
 - **It has no agents.** There is no repository to make worktrees of. `Mod+Shift+A` there opens the [inbox](agents.md#inbox) instead, and an agent session under `~` that is in no other project stays in none.
 
 ## Comms and research
 
-Two spaces that belong to no project slide over the current one:
+Two spaces that belong to no project slide over the current one, on the focused monitor:
 
 - **Comms** (`Mod+C`) holds Signal and Discord clients side by side. The classes are set by `spaces.comms.classes`. Apps in `spaces.comms.apps` start at login.
 - **Research** (`Mod+R`) is Chromium with its own profile, kept across reboots. If the browser was closed, the key starts it again.
@@ -247,7 +264,7 @@ Never start the lock screen's config with `quickshell -p` in your own session: i
 |---|---|
 | `strata ping` | Check that strata-core is running |
 | `strata project …` | [Projects](#projects) |
-| `strata window list \| focus` | Windows and their projects |
+| `strata window list \| focus \| move-monitor \| to-previous` | Windows and their projects |
 | `strata notifications …` | [Notifications](#notifications) |
 | `strata screenshot region \| screen \| window` | [Screenshots](#screenshots) |
 | `strata awake [on \| off \| for 2h]` | [Keep awake](#lock-and-idle); `strata awake check` exits 1 while it is on |

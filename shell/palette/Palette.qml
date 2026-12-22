@@ -313,6 +313,39 @@ PanelWindow {
 
     // --- entries ---------------------------------------------------------
 
+    // The monitors (#240), in Hyprland's id order, and the one after the
+    // focused one: where "the other monitor" is.
+    readonly property var monitors: StrataState.hyprland?.monitors ?? []
+    readonly property bool multiMonitor: monitors.length > 1
+    readonly property var focusedMonitor: monitors.find(m => m.focused) ?? null
+    readonly property var nextMonitor: {
+        if (!multiMonitor)
+            return null;
+        const i = Math.max(0, monitors.findIndex(m => m.focused));
+        return monitors[(i + 1) % monitors.length];
+    }
+
+    // Whether Shift+Enter on `entry` brings its project to the focused
+    // monitor: a project other than Home, not already shown there.
+    function canBringHere(entry) {
+        const p = entry?.project;
+        return !!p && multiMonitor && !p.home && p.monitor !== focusedMonitor?.name;
+    }
+
+    // Shift+Enter: the selected project moves to the focused monitor and is
+    // shown there (a closed one opens there); anything else is plain Enter.
+    function bringHere(index) {
+        const entry = results[index]?.entry;
+        if (!canBringHere(entry)) {
+            activate(index);
+            return;
+        }
+        StrataState.call("project.moveToMonitor", {
+            project: String(entry.project.id),
+            monitor: focusedMonitor.name
+        }, err => err ? fail(err.message) : done(entry));
+    }
+
     function projectName(id) {
         for (const p of StrataState.projects)
             if (p.id === id)
@@ -341,8 +374,10 @@ PanelWindow {
                 key: p.path,
                 label: p.name,
                 extra: p.path,
-                // Home is never closed: it is "home" until focused.
-                hint: p.active ? "active" : p.home ? "home" : p.open ? "open" : "closed",
+                // Home is never closed: it is "home" until focused. A
+                // project on another monitor says which: choosing it
+                // focuses it there.
+                hint: p.active ? "active" : p.monitor ? "on " + p.monitor : p.home ? "home" : p.open ? "open" : "closed",
                 project: p
             });
         }
@@ -461,6 +496,33 @@ PanelWindow {
                 extra: "awake idle sleep lock screen inhibit caffeine",
                 hint: "until " + Qt.formatTime(new Date(Date.now() + 3600000), Theme.clockFormat),
                 awake: { on: true, minutes: 60 }
+            });
+        }
+        // With more than one monitor: the focused project, or window, to the
+        // next one (Mod+O, Mod+Shift+O).
+        const here = StrataState.hyprland?.activeProject;
+        const herePrj = StrataState.projects.find(p => p.id === here);
+        if (nextMonitor && herePrj && !herePrj.home) {
+            out.push({
+                kind: "action",
+                key: "move-project-to-monitor",
+                glyph: "⇥",
+                label: "Move project to other monitor",
+                extra: "monitor screen display move send project",
+                hint: herePrj.name + " → " + nextMonitor.name,
+                moveProject: true
+            });
+        }
+        const win = StrataState.hyprland?.activeWindow;
+        if (nextMonitor && win) {
+            out.push({
+                kind: "action",
+                key: "move-window-to-monitor",
+                glyph: "⇥",
+                label: "Move window to other monitor",
+                extra: "monitor screen display move send window",
+                hint: (win.class || win.title) + " → " + nextMonitor.name,
+                moveWindow: true
             });
         }
         // The clipboard history (Mod+V), and forgetting all of it.
@@ -648,6 +710,10 @@ PanelWindow {
             } else {
                 StrataState.call("project.open", { project: String(to.project) }, err => err ? fail(err.message) : done(entry));
             }
+        } else if (entry.moveProject) {
+            StrataState.call("project.moveToMonitor", {}, err => err ? fail(err.message) : done(entry));
+        } else if (entry.moveWindow) {
+            StrataState.call("window.moveToMonitor", {}, err => err ? fail(err.message) : done(entry));
         } else if (entry.toggle) {
             runToggle(entry);
         } else if (entry.awake) {
@@ -1184,6 +1250,8 @@ PanelWindow {
                                 root.close();
                         } else if (root.clipping && event.key === Qt.Key_Delete && (event.modifiers & Qt.ShiftModifier)) {
                             root.forgetSelected();
+                        } else if (!root.clipping && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
+                            root.bringHere(root.current);
                         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             root.activate(root.current);
                         } else if (event.key === Qt.Key_Down || event.key === Qt.Key_Tab || (ctrl && (event.key === Qt.Key_N || event.key === Qt.Key_J))) {
@@ -1338,7 +1406,7 @@ PanelWindow {
                         elide: Text.ElideRight
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
-                        text: row.confirming ? "Enter again to confirm" : (row.modelData.entry.hint || "")
+                        text: row.confirming ? "Enter again to confirm" : row.selected && root.canBringHere(row.modelData.entry) ? row.modelData.entry.hint + "  -  Shift+Enter here" : (row.modelData.entry.hint || "")
                         color: row.confirming ? Theme.background : Theme.text3
                         font: Theme.hint
                     }

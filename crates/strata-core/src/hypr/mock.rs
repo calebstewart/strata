@@ -2,7 +2,13 @@
 //! list the test controls, and a log of every dispatcher it received. Moves
 //! and workspace focus are applied to the fake state, so a test sees what a
 //! real compositor would report afterwards.
+//!
+//! It starts with one monitor, `mock-1`. Tests that need more add them
+//! ([`MockHyprland::add_monitor`]); the focused monitor's workspace and
+//! special workspace are always `active_workspace` and `special`, so tests
+//! written for one monitor keep working unchanged.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -11,14 +17,33 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
 use tokio::sync::broadcast;
 
+#[derive(Default, Clone)]
+pub struct MockMonitor {
+    pub name: String,
+    pub make: String,
+    pub model: String,
+    pub serial: String,
+    /// What it shows while not focused (the focused monitor's is in
+    /// `MockState`).
+    pub workspace: String,
+    pub special: String,
+}
+
 #[derive(Default)]
 pub struct MockState {
     pub clients: Vec<Value>,
+    /// The focused monitor's workspace.
     pub active_workspace: String,
     pub active_window: Option<String>,
-    /// The special workspace shown on the (one) monitor, `special:x`, or
+    /// The special workspace shown on the focused monitor, `special:x`, or
     /// empty.
     pub special: String,
+    pub monitors: Vec<MockMonitor>,
+    /// The focused monitor's name.
+    pub focused: String,
+    /// The monitor each workspace is on, once known. A workspace first seen
+    /// is on the focused monitor, as in Hyprland.
+    pub ws_monitor: HashMap<String, String>,
     pub dispatches: Vec<String>,
     /// Every request received, queries included.
     pub requests: usize,
@@ -35,6 +60,14 @@ impl MockHyprland {
         let dir = tempfile::tempdir().expect("tempdir");
         let state = Arc::new(Mutex::new(MockState {
             active_workspace: "1".into(),
+            monitors: vec![MockMonitor {
+                name: "mock-1".into(),
+                make: "Mock".into(),
+                model: "Panel".into(),
+                serial: "1".into(),
+                ..Default::default()
+            }],
+            focused: "mock-1".into(),
             ..Default::default()
         }));
         let (events, _) = broadcast::channel(64);
@@ -87,7 +120,9 @@ impl MockHyprland {
     }
 
     pub fn add_client(&self, address: &str, class: &str, pid: i64, workspace: &str, x: i32) {
-        self.state.lock().unwrap().clients.push(json!({
+        let mut state = self.state.lock().unwrap();
+        state.place(workspace);
+        state.clients.push(json!({
             "address": address,
             "mapped": true,
             "class": class,
@@ -96,6 +131,63 @@ impl MockHyprland {
             "at": [x, 0],
             "workspace": {"address": workspace, "id": -1, "name": workspace},
         }));
+    }
+
+    /// Plugs in a monitor showing `workspace` (unfocused).
+    pub fn add_monitor(&self, name: &str, serial: &str, workspace: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.monitors.push(MockMonitor {
+            name: name.into(),
+            make: "Mock".into(),
+            model: "Panel".into(),
+            serial: serial.into(),
+            workspace: workspace.into(),
+            special: String::new(),
+        });
+        state.ws_monitor.insert(workspace.into(), name.into());
+    }
+
+    /// Unplugs a monitor. As Hyprland does, its workspaces go to the first
+    /// remaining monitor, which takes focus if the removed one had it.
+    pub fn remove_monitor(&self, name: &str) {
+        let mut state = self.state.lock().unwrap();
+        if state.focused == name {
+            let next = state
+                .monitors
+                .iter()
+                .find(|m| m.name != name)
+                .map(|m| m.name.clone())
+                .expect("a monitor left");
+            state.focus_monitor(&next);
+        }
+        let shown = state.shown(name);
+        state.monitors.retain(|m| m.name != name);
+        let to = state.monitors[0].name.clone();
+        state.ws_monitor.insert(shown, to.clone());
+        for m in state.ws_monitor.values_mut() {
+            if m == name {
+                *m = to.clone();
+            }
+        }
+    }
+
+    /// Focuses a monitor, as the pointer moving onto it would.
+    pub fn focus_monitor(&self, name: &str) {
+        self.state.lock().unwrap().focus_monitor(name);
+    }
+
+    /// The workspace a monitor shows.
+    pub fn shown(&self, monitor: &str) -> String {
+        self.state.lock().unwrap().shown(monitor)
+    }
+
+    /// The monitor a workspace is on.
+    pub fn monitor_of(&self, workspace: &str) -> String {
+        self.state.lock().unwrap().monitor_of(workspace)
+    }
+
+    pub fn focused_monitor(&self) -> String {
+        self.state.lock().unwrap().focused.clone()
     }
 
     pub fn remove_client(&self, address: &str) {
@@ -129,6 +221,119 @@ impl MockHyprland {
     }
 }
 
+impl MockState {
+    pub fn shown(&self, monitor: &str) -> String {
+        if monitor == self.focused {
+            return self.active_workspace.clone();
+        }
+        self.monitors
+            .iter()
+            .find(|m| m.name == monitor)
+            .map(|m| m.workspace.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn monitor_of(&self, workspace: &str) -> String {
+        if workspace == self.active_workspace {
+            return self.focused.clone();
+        }
+        if let Some(m) = self
+            .monitors
+            .iter()
+            .find(|m| m.name != self.focused && m.workspace == workspace)
+        {
+            return m.name.clone();
+        }
+        self.ws_monitor
+            .get(workspace)
+            .cloned()
+            .unwrap_or_else(|| self.focused.clone())
+    }
+
+    /// Records where a workspace is when it first appears.
+    fn place(&mut self, workspace: &str) {
+        if !self.ws_monitor.contains_key(workspace) {
+            let monitor = self.monitor_of(workspace);
+            self.ws_monitor.insert(workspace.to_owned(), monitor);
+        }
+    }
+
+    fn focus_monitor(&mut self, name: &str) {
+        if name == self.focused || !self.monitors.iter().any(|m| m.name == name) {
+            return;
+        }
+        let (ws, special) = (self.active_workspace.clone(), self.special.clone());
+        let old = self.focused.clone();
+        if let Some(m) = self.monitors.iter_mut().find(|m| m.name == old) {
+            m.workspace = ws;
+            m.special = special;
+        }
+        let new = self
+            .monitors
+            .iter()
+            .find(|m| m.name == name)
+            .unwrap()
+            .clone();
+        self.active_workspace = new.workspace;
+        self.special = new.special;
+        self.focused = name.to_owned();
+    }
+
+    fn set_shown(&mut self, monitor: &str, workspace: &str) {
+        self.ws_monitor
+            .insert(workspace.to_owned(), monitor.to_owned());
+        if monitor == self.focused {
+            self.active_workspace = workspace.to_owned();
+        } else if let Some(m) = self.monitors.iter_mut().find(|m| m.name == monitor) {
+            m.workspace = workspace.to_owned();
+        }
+    }
+
+    /// The workspaces that exist: those with windows and those shown.
+    fn workspaces(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.monitors.iter().map(|m| self.shown(&m.name)).collect();
+        for c in &self.clients {
+            if let Some(ws) = c["workspace"]["address"].as_str() {
+                out.push(ws.to_owned());
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// `workspace.move`: as Hyprland's, the monitor it leaves shows another
+    /// of its workspaces (or a new numbered one), and if it was the focused
+    /// one, focus goes with it.
+    fn move_workspace(&mut self, workspace: &str, to: &str) {
+        let from = self.monitor_of(workspace);
+        if from == to || !self.monitors.iter().any(|m| m.name == to) {
+            return;
+        }
+        let was_shown = self.shown(&from) == workspace;
+        self.ws_monitor.insert(workspace.to_owned(), to.to_owned());
+        if !was_shown {
+            return;
+        }
+        let next = self
+            .workspaces()
+            .into_iter()
+            .find(|w| w != workspace && !w.starts_with("special:") && self.monitor_of(w) == from)
+            .unwrap_or_else(|| {
+                (1..)
+                    .map(|n: u32| n.to_string())
+                    .find(|n| !self.workspaces().contains(n))
+                    .unwrap()
+            });
+        let focused = from == self.focused;
+        self.set_shown(&from, &next);
+        if focused {
+            self.focus_monitor(to);
+            self.set_shown(to, workspace);
+        }
+    }
+}
+
 /// The value of `key = "..."` in a rendered Lua dispatcher.
 fn lua_field(dispatch: &str, key: &str) -> Option<String> {
     let start = dispatch.find(&format!("{key} = \""))? + key.len() + 4;
@@ -153,13 +358,35 @@ fn handle(state: &Mutex<MockState>, request: &str) -> String {
             json!({"address": ws, "id": -1, "name": ws}).to_string()
         }
         "j/monitors" => {
-            let special = state.special.clone();
-            json!([{
-                "id": 0, "name": "mock-1", "focused": true,
-                "activeWorkspace": {"address": state.active_workspace, "name": state.active_workspace},
-                "specialWorkspace": {"address": special, "name": special},
-            }])
-            .to_string()
+            let monitors: Vec<Value> = state
+                .monitors
+                .iter()
+                .enumerate()
+                .map(|(id, m)| {
+                    let focused = m.name == state.focused;
+                    let ws = state.shown(&m.name);
+                    let special = if focused {
+                        state.special.clone()
+                    } else {
+                        m.special.clone()
+                    };
+                    json!({
+                        "id": id, "name": m.name, "focused": focused,
+                        "make": m.make, "model": m.model, "serial": m.serial,
+                        "activeWorkspace": {"address": ws, "name": ws},
+                        "specialWorkspace": {"address": special, "name": special},
+                    })
+                })
+                .collect();
+            Value::Array(monitors).to_string()
+        }
+        "j/workspaces" => {
+            let workspaces: Vec<Value> = state
+                .workspaces()
+                .into_iter()
+                .map(|ws| json!({"address": ws, "name": ws, "monitor": state.monitor_of(&ws)}))
+                .collect();
+            Value::Array(workspaces).to_string()
         }
         "j/activewindow" => {
             let active = state.active_window.clone();
@@ -179,8 +406,15 @@ fn handle(state: &Mutex<MockState>, request: &str) -> String {
             let window = lua_field(dispatch, "window")
                 .and_then(|w| w.strip_prefix("address:").map(String::from));
             let workspace = lua_field(dispatch, "workspace").map(|w| strip_name(&w));
-            if dispatch.starts_with("hl.dsp.window.move(") {
+            if dispatch.starts_with("hl.dsp.workspace.move(") {
+                if let (Some(workspace), Some(monitor)) =
+                    (workspace, lua_field(dispatch, "monitor"))
+                {
+                    state.move_workspace(&workspace, &monitor);
+                }
+            } else if dispatch.starts_with("hl.dsp.window.move(") {
                 if let (Some(window), Some(workspace)) = (window, workspace) {
+                    state.place(&workspace);
                     for client in &mut state.clients {
                         if client["address"] == json!(window) {
                             client["workspace"] =
@@ -196,8 +430,13 @@ fn handle(state: &Mutex<MockState>, request: &str) -> String {
                     name
                 };
             } else if dispatch.starts_with("hl.dsp.focus(") {
-                if let Some(workspace) = workspace {
-                    state.active_workspace = workspace;
+                if let Some(monitor) = lua_field(dispatch, "monitor") {
+                    state.focus_monitor(&monitor);
+                } else if let Some(workspace) = workspace {
+                    // On the monitor it is on, which takes focus.
+                    let monitor = state.monitor_of(&workspace);
+                    state.focus_monitor(&monitor);
+                    state.set_shown(&monitor, &workspace);
                 } else if let Some(window) = window {
                     state.active_window = Some(window);
                 }
