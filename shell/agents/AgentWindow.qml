@@ -573,11 +573,14 @@ FloatingWindow {
 
     // An oversized image's choice ("scaled" or "path"): strata-core makes
     // the replacement, under the same id. Its chip says "scaling…" meanwhile.
-    function fitAttached(id, how) {
+    function fitAttached(id, how, then) {
         const tab = selectedId;
         const a = attached.find(x => x.id === id);
-        if (!a || !a.oversize || a.fitting)
+        if (!a || !a.oversize || a.fitting) {
+            if (then)
+                then();
             return;
+        }
         const swap = b => setAttached(tab, attachedOf(tab).map(x => x.id === id ? b : x));
         swap(Object.assign({}, a, {
             fitting: true
@@ -587,7 +590,12 @@ FloatingWindow {
             as: how
         }, (err, result) => {
             if (err) {
-                swap(a);
+                // No longer staged (pruned): the chip goes too, or it would
+                // hold back every send.
+                if (err.message.includes(" is gone"))
+                    setAttached(tab, attachedOf(tab).filter(x => x.id !== id));
+                else
+                    swap(a);
                 if (selectedId === tab)
                     status = err.message;
             } else {
@@ -595,13 +603,21 @@ FloatingWindow {
                 if (selectedId === tab && status.startsWith(a.name + " is over"))
                     status = "";
             }
+            if (then)
+                then();
         });
     }
 
-    // Ctrl+Shift+S: every image waiting scaled down.
+    // Ctrl+Shift+S: every image waiting scaled down, one after another
+    // (a large one takes hundreds of MiB to decode).
     function scaleAll() {
-        for (const a of oversized)
-            fitAttached(a.id, "scaled");
+        const tab = selectedId;
+        const ids = oversized.filter(a => !a.fitting).map(a => a.id);
+        const next = () => {
+            if (selectedId === tab && ids.length > 0)
+                fitAttached(ids.shift(), "scaled", next);
+        };
+        next();
     }
 
     // × on a chip: gone from the box, and unstaged. Not while a send is on
@@ -675,8 +691,9 @@ FloatingWindow {
         if ((!text && !notesAlone && !attachedAlone) || sending)
             return;
         // Nothing goes while an image waits for a choice (strata-core
-        // would refuse it too).
-        if (oversized.length > 0) {
+        // would refuse it too). An answer takes no attachments, so it
+        // goes all the same.
+        if (oversized.length > 0 && (tab === "new" || !question)) {
             status = oversized[0].fitting ? oversized[0].name + " is being scaled down: send once it is done." : oversizeStatus(oversized[0]);
             return;
         }

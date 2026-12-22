@@ -50,6 +50,10 @@ pub const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024 / 4 * 3;
 /// The most an image may be to be staged whole (and scaled down when the
 /// user asks): one bigger is only ever sent as its path.
 pub const MAX_SOURCE_BYTES: u64 = 50 * 1024 * 1024;
+/// The most oversized images waiting for the user's choice may hold in
+/// all: they are never pruned for room (only after [`KEEP`]), so another
+/// is refused past it.
+pub const MAX_WAITING_BYTES: u64 = 150 * 1024 * 1024;
 /// The long edge of a scaled-down image: the most the model looks at
 /// (it resizes anything bigger itself), so nothing it would see is lost.
 pub const SCALED_EDGE: u32 = 1568;
@@ -286,6 +290,9 @@ pub struct Stage {
     /// never see an entry half-written (its data before its record) and
     /// take it for a stray.
     lock: std::sync::Mutex<()>,
+    /// Held while an image is scaled down: one at a time, since decoding
+    /// a large one takes hundreds of MiB.
+    scaling: std::sync::Mutex<()>,
 }
 
 /// An image's type, from its first bytes.
@@ -372,13 +379,33 @@ fn too_big(name: &str) -> RpcError {
 
 /// An image's size in pixels, from its header; `None` when it cannot be
 /// read.
+/// As it is shown: a photo turned by its EXIF orientation has its width
+/// and height swapped.
 fn pixels_of(data: &[u8]) -> Option<Pixels> {
-    let (width, height) = image::ImageReader::new(std::io::Cursor::new(data))
+    use image::ImageDecoder;
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(data))
         .with_guessed_format()
         .ok()?
-        .into_dimensions()
+        .into_decoder()
         .ok()?;
-    Some(Pixels { width, height })
+    let (width, height) = decoder.dimensions();
+    let turned = matches!(
+        decoder
+            .orientation()
+            .unwrap_or(image::metadata::Orientation::NoTransforms),
+        image::metadata::Orientation::Rotate90
+            | image::metadata::Orientation::Rotate270
+            | image::metadata::Orientation::Rotate90FlipH
+            | image::metadata::Orientation::Rotate270FlipH
+    );
+    Some(if turned {
+        Pixels {
+            width: height,
+            height: width,
+        }
+    } else {
+        Pixels { width, height }
+    })
 }
 
 /// An image scaled down to fit: its long edge at most [`SCALED_EDGE`],
@@ -399,7 +426,13 @@ pub fn scale_down(
     limits.max_image_height = Some(MAX_DECODE_SIDE);
     limits.max_alloc = Some(MAX_DECODE_ALLOC);
     reader.limits(limits);
-    let img = reader.decode().map_err(|e| e.to_string())?;
+    // Turned as its EXIF orientation says (a phone's portrait photo), since
+    // the copy keeps no EXIF.
+    let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
+    let orientation = image::ImageDecoder::orientation(&mut decoder)
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    img.apply_orientation(orientation);
     let img = if img.width() > SCALED_EDGE || img.height() > SCALED_EDGE {
         img.resize(SCALED_EDGE, SCALED_EDGE, FilterType::Lanczos3)
     } else {
@@ -471,6 +504,7 @@ impl Stage {
             dir,
             clipboard,
             lock: std::sync::Mutex::new(()),
+            scaling: std::sync::Mutex::new(()),
         }
     }
 
@@ -521,6 +555,13 @@ impl Stage {
         self.ensure_dir()?;
         let _held = self.locked();
         self.prune_locked(SystemTime::now());
+        if staged.oversize && self.waiting_bytes() + staged.bytes > MAX_WAITING_BYTES {
+            return Err(RpcError::invalid_params(format!(
+                "{} is over {} and other large images are waiting: scale them down, send them as paths, or remove them first",
+                staged.name,
+                human_size(MAX_IMAGE_BYTES)
+            )));
+        }
         if let Some(data) = data {
             std::fs::write(self.data_path(&staged.id), data)
                 .map_err(|e| io_err("cannot stage the attachment", e))?;
@@ -665,12 +706,13 @@ impl Stage {
     /// staged copy, named with its extension). The replacement, under the
     /// same id.
     pub fn fit(&self, id: &str, how: Fit) -> Result<Staged, RpcError> {
+        let gone = || RpcError::invalid_params(format!("attachment {id} is gone: attach it again"));
         let not_oversize =
             || RpcError::invalid_params(format!("attachment {id} is not an image over the cap"));
-        let staged = self
-            .get(id)
-            .filter(|s| s.oversize)
-            .ok_or_else(not_oversize)?;
+        let staged = self.get(id).ok_or_else(gone)?;
+        if !staged.oversize {
+            return Err(not_oversize());
+        }
         let media_type = staged
             .media_type
             .clone()
@@ -680,6 +722,8 @@ impl Stage {
             preview: None,
             ..staged.clone()
         };
+        let _scaling =
+            (how == Fit::Scaled).then(|| self.scaling.lock().unwrap_or_else(|e| e.into_inner()));
         let data = match how {
             Fit::Scaled => {
                 let source = std::fs::read(self.data_path(id))
@@ -704,33 +748,70 @@ impl Stage {
             }
         };
         let _held = self.locked();
-        // Removed (or fitted) while it was being scaled.
-        if !self.get(id).is_some_and(|s| s == staged) {
-            return Err(not_oversize());
+        // Removed, pruned or fitted while it was being scaled.
+        match self.get(id) {
+            None => return Err(gone()),
+            Some(s) if s != staged => return Err(not_oversize()),
+            Some(_) => {}
         }
-        match (&data, &staged.path) {
-            (Some(data), _) => {
-                std::fs::write(self.data_path(id), data)
-                    .map_err(|e| io_err("cannot stage the attachment", e))?;
-            }
+        let named = self.named_path(id, &media_type);
+        if data.is_none() && staged.path.is_none() {
             // A pasted image: its staged copy, where the agent can open it.
-            (None, None) => {
-                let named = self.named_path(id, &media_type);
-                std::fs::rename(self.data_path(id), &named)
-                    .map_err(|e| io_err("cannot stage the attachment", e))?;
-                fitted.path = Some(named.to_string_lossy().into_owned());
-            }
-            (None, Some(_)) => {
-                let _ = std::fs::remove_file(self.data_path(id));
-            }
+            fitted.path = Some(named.to_string_lossy().into_owned());
         }
+        // Both written aside first (what can fail for want of room), then
+        // swapped in by renames: a failure leaves the entry as it was.
         let record = serde_json::to_vec(&fitted).map_err(|e| RpcError::internal(e.to_string()))?;
-        std::fs::write(self.meta_path(id), record)
-            .map_err(|e| io_err("cannot stage the attachment", e))?;
+        let data_tmp = self.dir.join(format!("{id}.data.tmp"));
+        let meta_tmp = self.dir.join(format!("{id}.json.tmp"));
+        let written = (|| {
+            if let Some(data) = &data {
+                std::fs::write(&data_tmp, data)?;
+            }
+            std::fs::write(&meta_tmp, &record)
+        })();
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&data_tmp);
+            let _ = std::fs::remove_file(&meta_tmp);
+            return Err(io_err("cannot stage the attachment", e));
+        }
+        let swapped = (|| {
+            match (&data, &staged.path) {
+                (Some(_), _) => std::fs::rename(&data_tmp, self.data_path(id))?,
+                (None, None) => std::fs::rename(self.data_path(id), &named)?,
+                (None, Some(_)) => {}
+            }
+            std::fs::rename(&meta_tmp, self.meta_path(id))
+        })();
+        if let Err(e) = swapped {
+            let _ = std::fs::remove_file(&data_tmp);
+            let _ = std::fs::remove_file(&meta_tmp);
+            return Err(io_err("cannot stage the attachment", e));
+        }
+        if data.is_none() && staged.path.is_some() {
+            // The user's own file is what goes: the staged copy is not needed.
+            let _ = std::fs::remove_file(self.data_path(id));
+        }
         if data.is_some() {
             fitted.preview = Some(self.data_path(id).to_string_lossy().into_owned());
         }
         Ok(fitted)
+    }
+
+    /// What the oversized images waiting for a choice hold, in bytes.
+    /// Called with the lock held.
+    fn waiting_bytes(&self) -> u64 {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                let id = name.strip_suffix(".json").filter(|id| valid_id(id))?;
+                self.get(id).filter(|s| s.oversize).map(|s| s.bytes)
+            })
+            .sum()
     }
 
     /// Unstages `id`. One already gone is no error.
@@ -883,6 +964,9 @@ impl Stage {
                 .unwrap_or(now);
             let old = now.duration_since(at).unwrap_or_default() > KEEP;
             match self.get(id) {
+                // Waiting for the user's choice: never pruned for room
+                // (bounded by MAX_WAITING_BYTES instead).
+                Some(s) if !old && s.oversize => {}
                 Some(s) if !old => {
                     // What it holds here: nothing for a file sent as the
                     // user's own path.
@@ -1313,6 +1397,113 @@ mod tests {
         std::fs::write(&small, png(64)).unwrap();
         let s = stage.add(small.to_str().unwrap()).unwrap();
         assert!(stage.fit(&s.id, Fit::Path).is_err());
+    }
+
+    /// A JPEG `width` by `height` whose EXIF says to turn it 90° clockwise
+    /// (orientation 6, as a phone's portrait photo).
+    fn turned_jpeg(width: u32, height: u32) -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(width, height, image::Rgb([200, 10, 10]));
+        let mut plain = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut plain),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+        let mut exif = b"Exif\0\0MM\0\x2a\0\0\0\x08".to_vec();
+        // One entry: Orientation (0x0112), SHORT, 1, 6.
+        exif.extend_from_slice(&[0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]);
+        let len = (exif.len() + 2) as u16;
+        let mut out = plain[..2].to_vec();
+        out.extend_from_slice(&[0xff, 0xe1]);
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(&exif);
+        out.extend_from_slice(&plain[2..]);
+        out
+    }
+
+    #[test]
+    fn a_turned_photo_is_scaled_the_right_way_up() {
+        let data = turned_jpeg(40, 20);
+        assert_eq!(
+            pixels_of(&data),
+            Some(Pixels {
+                width: 20,
+                height: 40
+            })
+        );
+        let (_, media, pixels) = scale_down(&data, "image/jpeg").unwrap();
+        assert_eq!(media, "image/jpeg");
+        assert_eq!(
+            pixels,
+            Pixels {
+                width: 20,
+                height: 40
+            }
+        );
+    }
+
+    #[test]
+    fn a_waiting_image_is_not_pruned_for_room_but_their_total_is_capped() {
+        let (d, stage) = make(&[], Vec::new());
+        let big = d.path().join("big.png");
+        std::fs::write(&big, png(MAX_IMAGE_BYTES as usize + 1)).unwrap();
+        let a = stage.add(big.to_str().unwrap()).unwrap();
+        assert!(a.oversize);
+        // An hour on, with the staged bytes far over the cap.
+        let later = SystemTime::now() + Duration::from_secs(60 * 60);
+        let filler = d.path().join("filler.png");
+        std::fs::write(&filler, png(MAX_IMAGE_BYTES as usize)).unwrap();
+        for _ in 0..(MAX_STAGED_BYTES / MAX_IMAGE_BYTES + 2) {
+            stage.add(filler.to_str().unwrap()).unwrap();
+        }
+        stage.prune(later);
+        assert!(stage.get(&a.id).is_some(), "the waiting image was pruned");
+
+        // More waiting than MAX_WAITING_BYTES is refused.
+        let n = MAX_WAITING_BYTES / (MAX_IMAGE_BYTES + 1);
+        let mut err = None;
+        for _ in 0..n + 1 {
+            if let Err(e) = stage.add(big.to_str().unwrap()) {
+                err = Some(e);
+                break;
+            }
+        }
+        let err = err.expect("no cap on waiting images");
+        assert!(
+            err.message.contains("other large images are waiting"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn fitting_one_that_is_gone_says_so() {
+        let (d, stage) = make(&[], Vec::new());
+        let big = d.path().join("big.png");
+        std::fs::write(&big, png(MAX_IMAGE_BYTES as usize + 1)).unwrap();
+        let a = stage.add(big.to_str().unwrap()).unwrap();
+        stage.remove(&a.id).unwrap();
+        let err = stage.fit(&a.id, Fit::Path).unwrap_err();
+        assert!(err.message.contains("is gone"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_fit_that_cannot_be_written_leaves_the_image_waiting() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, stage) = make(&[], Vec::new());
+        let img = d.path().join("wide.png");
+        std::fs::write(&img, noise_png(4000, 300)).unwrap();
+        let a = stage.add(img.to_str().unwrap()).unwrap();
+        std::fs::set_permissions(stage.dir(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let err = stage.fit(&a.id, Fit::Scaled);
+        std::fs::set_permissions(stage.dir(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.is_err());
+        let still = stage.get(&a.id).unwrap();
+        assert!(still.oversize);
+        assert_eq!(still.bytes, a.bytes);
+        stage.prune(SystemTime::now());
+        assert!(stage.get(&a.id).is_some());
+        assert!(stage.fit(&a.id, Fit::Scaled).is_ok());
     }
 
     #[test]
