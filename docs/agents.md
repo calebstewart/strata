@@ -187,7 +187,7 @@ Interrupting a turn denies whatever it waits on. Requests survive a restart of s
 | `Space` | On a failed agent: show its last 50 lines |
 | `Esc` | Close |
 
-A request whose input can't be shown whole offers no `y` or `a`. Press `Enter` to see it in the agent window.
+A request whose input can't be shown whole offers no `y` or `a`. Press `Enter` to see it in the agent window. An input with characters that don't show (zero-width spaces, direction or control characters) can't be allowed anywhere: deny it, or hand the session off to a terminal.
 
 ### Toasts
 

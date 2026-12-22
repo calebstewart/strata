@@ -287,6 +287,11 @@ pub struct RequestInfo {
     /// "Always allow" can be offered: a permission, from an agent in a
     /// project.
     pub can_always_allow: bool,
+    /// Some text in `input` has characters that draw as nothing or out of
+    /// order (`text::draws_whole`: zero-width, bidi, controls but newline,
+    /// tab and CRLF): what is shown is not all of what runs, so no surface
+    /// offers Allow for it.
+    pub hidden_chars: bool,
 }
 
 /// An "always allow" rule (`agent.rule.list`).
@@ -458,6 +463,7 @@ impl AgentService {
         let info = self.info(inner, &agent);
         let questions = r.questions().into_iter().cloned().collect();
         let question = r.is_question();
+        let hidden_chars = super::messages::text::hides_text(&r.input);
         Some(RequestInfo {
             id: r.id,
             agent: r.agent.clone(),
@@ -478,6 +484,7 @@ impl AgentService {
             subagent: r.subagent,
             asked_at: r.asked_at,
             can_always_allow: info.project_id.is_some() && !question,
+            hidden_chars,
             project: info.project,
             project_id: info.project_id,
             project_name: info.project_name,

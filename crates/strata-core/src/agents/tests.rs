@@ -1526,6 +1526,29 @@ async fn spawn_in(service: &AgentService, cwd: &str) -> host::Spawned {
 }
 
 #[tokio::test]
+async fn a_request_with_characters_that_draw_as_nothing_says_so() {
+    let f = Fixture::new();
+    let service = f.service();
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (_host, _, _) = attach(&service, vec![]);
+    let a = spawn_in(&service, &dirs[0]).await;
+    // A zero-width space shows as nothing, but runs.
+    service
+        .host_request(
+            &a.session,
+            &bash("toolu_1", "git push origin main\u{200B}"),
+            5,
+        )
+        .unwrap();
+    service
+        .host_request(&a.session, &bash("toolu_2", "git push origin main"), 6)
+        .unwrap();
+    let part = requests_part(&f);
+    assert_eq!(part[0]["hiddenChars"], true);
+    assert_eq!(part[1]["hiddenChars"], false);
+}
+
+#[tokio::test]
 async fn a_permission_request_is_answered_once() {
     let f = Fixture::new();
     let service = f.service();
@@ -1552,6 +1575,7 @@ async fn a_permission_request_is_answered_once() {
     assert_eq!(r["askedAt"], 5);
     assert_eq!(r["projectName"], "strata");
     assert_eq!(r["canAlwaysAllow"], true);
+    assert_eq!(r["hiddenChars"], false);
     assert_eq!(
         state_of(&service, &a.agent),
         ("needs_permission".into(), Some("Bash: rm -r target".into()))

@@ -248,7 +248,7 @@ An agent's conversation, to show and follow live ([agents.md](design.md#conversa
   Subscribing again to the same agent on the same connection replaces the subscription (and sends the history again).
 - **`agent.messages.unsubscribe`** `{"id"}`: ends it. Returns `null`, also when there was none. Closing the connection ends every subscription it has.
 - **`agent.messages.get`** `{"id", "limit"?: int}`: the conversation so far without subscribing: what `agent.messages.history` would carry, `{"agent", "items", "omitted"}`, as a result. -32001 for an unknown agent, -32602 for a `limit` over 2000. For a one-off look (the inbox's last lines of a failed agent) that must not touch the connection's subscriptions.
-- **`agent.messages.full`** `{"id", "toolUseId"}`: one tool call whole, from the transcript: `{"toolUseId", "tool", "input", "output": string | null, "isError", "truncated", "code"?, "spans"?}` (`output` is `null` until it has run; `truncated` only past 512 KiB of output or 256 KiB of input; `code` and `spans` as on `toolCall` and `toolResult`, for the whole strings). Takes the `toolUseId` of a `toolCall` item or a request. -32001 when the transcript has no such call (yet).
+- **`agent.messages.full`** `{"id", "toolUseId"}`: one tool call whole, from the transcript: `{"toolUseId", "tool", "input", "output": string | null, "isError", "truncated", "hiddenChars", "code"?, "spans"?}` (`output` is `null` until it has run; `truncated` only past 512 KiB of output or 256 KiB of input; `hiddenChars` as on a request, for the whole input; `code` and `spans` as on `toolCall` and `toolResult`, for the whole strings). Takes the `toolUseId` of a `toolCall` item or a request. -32001 when the transcript has no such call (yet).
 
 An `Item` is `{"id", "at", "kind", ...}`: `id` is unique in the agent's stream, `at` is unix milliseconds. By `kind`:
 
@@ -618,7 +618,8 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
   "project": "1",
   "projectId": 1,
   "projectName": "strata",
-  "canAlwaysAllow": true
+  "canAlwaysAllow": true,
+  "hiddenChars": false
 }
 ```
 
@@ -638,6 +639,7 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 | `agentName` | The agent's `title`, as in the `agents` part. |
 | `project`, `projectId`, `projectName` | The agent's project, as in the `agents` part. |
 | `canAlwaysAllow` | "Always allow" can be offered: a permission, from an agent in a project. |
+| `hiddenChars` | Some string in `input` (as the agent sent it, before cleaning) has characters that draw as nothing or out of order: control characters but newline, tab and CRLF, bidi controls, zero-width and other invisible characters, line and paragraph separators. What any surface shows is not all of what runs: offer neither Allow nor Always allow, and say why. |
 
 **`intake`**: `[Intake]`, each project's current intake conversation, by project ([Project intake](#project-intake)). Always present while the daemon runs (`[]` with none open).
 

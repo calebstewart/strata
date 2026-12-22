@@ -12,6 +12,11 @@
 // how a long command hides its tail. If the full input cannot be had, or is
 // itself too large to show, Allow stays withheld; Deny always works.
 //
+// An input with characters that draw as nothing or out of order
+// (`hiddenChars`: zero-width spaces, bidi controls, a bare carriage return)
+// cannot be seen whole anywhere, so it offers neither Allow nor Always
+// allow, and says why.
+//
 // Everything the agent wrote is plain text, never markup.
 import QtQuick
 import ".."
@@ -41,7 +46,8 @@ Rectangle {
     readonly property bool isQuestion: request.kind === "question"
     readonly property var questions: request.questions ?? []
     // What Allow would allow is on screen in full.
-    readonly property bool seenInFull: !request.truncated || (full !== null && !full.truncated)
+    readonly property bool hidesText: request.hiddenChars === true || (full !== null && full.hiddenChars === true)
+    readonly property bool seenInFull: !hidesText && (!request.truncated || (full !== null && !full.truncated))
 
     // The reason field gave the keyboard back (sent or cancelled).
     signal released
@@ -227,6 +233,17 @@ Rectangle {
                 available: !card.fetching
                 onClicked: card.fetchFull()
             }
+        }
+
+        // Characters that draw as nothing: say why Allow is not offered.
+        Text {
+            visible: !card.isQuestion && card.hidesText
+            width: parent.width
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: "The input has characters that don't show (zero-width, direction or control characters), so what is shown is not all of what runs. Allow is not offered. Deny, or hand the session off to a terminal."
+            color: Theme.warn
+            font: Theme.label
         }
 
         // A question: each one with its options.
