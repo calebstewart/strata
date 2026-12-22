@@ -64,6 +64,7 @@ pub mod github;
 pub mod host;
 pub mod idea;
 pub mod intake;
+pub mod issues;
 mod link;
 pub mod live;
 pub mod machine;
@@ -284,6 +285,9 @@ struct Inner {
     /// Each project's parked ideas, most recently touched first ([`idea`]):
     /// the `intake` part and the snapshot list them.
     ideas: BTreeMap<i64, Vec<idea::IdeaRecord>>,
+    /// Each project's open GitHub issues as last fetched, by project,
+    /// order and label ([`issues`]). Not stored.
+    issue_cache: HashMap<issues::CacheKey, issues::Cached>,
     /// Projects whose intake conversation is being parked.
     parking: HashSet<i64>,
     /// A park waiting on the orchestrator's turn, by project: the turn's

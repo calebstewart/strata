@@ -1,5 +1,6 @@
 // The agent window's project tab (#149): the tab itself, the blank tab's
-// snapshot, the proposal card, a brief from intake and the tab's menu.
+// snapshot, its open issues, the proposal card (also an issue's), a brief
+// from intake and the tab's menu.
 // Run by nix/tests/intake-tab.nix. Everything here is synthetic.
 import QtQuick
 import QtTest
@@ -54,6 +55,31 @@ Rectangle {
         maxWidth: 800
     }
 
+    // Off to the side; moved on top, inside the offscreen screen, for the
+    // tests that click it.
+    IssueList {
+        id: issues
+
+        x: 1000
+        width: 700
+    }
+
+    // A snapshot with the issues' slot filled.
+    IntakeSnapshot {
+        id: slotted
+
+        x: 1000
+        width: 700
+        issuesShown: true
+
+        Rectangle {
+            id: slotChild
+
+            width: 700
+            height: 120
+        }
+    }
+
     SessionMenu {
         id: menu
 
@@ -76,6 +102,15 @@ Rectangle {
     SignalSpy { id: snapModeClicks; target: snap; signalName: "defaultModeClicked" }
     SignalSpy { id: toggles; target: brief; signalName: "toggle" }
     SignalSpy { id: picks; target: menu; signalName: "picked" }
+    SignalSpy { id: issueCards; target: issues; signalName: "openCard" }
+    SignalSpy { id: issueStarts; target: issues; signalName: "quickStart" }
+    SignalSpy { id: issueUrls; target: issues; signalName: "openUrl" }
+    SignalSpy { id: issueSessions; target: issues; signalName: "openSession" }
+    SignalSpy { id: issueLabels; target: issues; signalName: "labelPicked" }
+    SignalSpy { id: issueRefreshes; target: issues; signalName: "refresh" }
+    SignalSpy { id: cardTalks; target: card; signalName: "talkItThrough" }
+    SignalSpy { id: cardDismisses; target: card; signalName: "dismiss" }
+    SignalSpy { id: cardIssueLinks; target: card; signalName: "openIssue" }
 
     // The agent window's session tabs, as it draws them: a keyed
     // model of the agents' ids, each tab looking its agent up, so a tab
@@ -196,6 +231,24 @@ Rectangle {
             snapModeClicks.clear();
             toggles.clear();
             picks.clear();
+            issueCards.clear();
+            issueStarts.clear();
+            issueUrls.clear();
+            issueSessions.clear();
+            issueLabels.clear();
+            issueRefreshes.clear();
+            cardTalks.clear();
+            cardDismisses.clear();
+            cardIssueLinks.clear();
+        }
+
+        // Whatever a test moved on top goes back, even if it failed.
+        function cleanup() {
+            hideIssues();
+            card.y = 400;
+            card.z = 0;
+            card.issue = 0;
+            card.issueUrl = "";
         }
 
         // ---- The tab ----
@@ -492,6 +545,226 @@ Rectangle {
             menu.show({ id: "claude-code:s", hosted: true, worktree: "/w" }, Qt.point(0, 0));
             compare(menu.items.map(i => i.label), ["Stop", "Close", "Rename…", "Open design…", "Delete…"]);
             menu.close();
+        }
+
+        // ---- Open issues ----
+
+        function issue(n, title, extra) {
+            return Object.assign({
+                number: n,
+                title: title,
+                url: "https://github.com/o/r/issues/" + n,
+                labels: [
+                    { name: "enhancement", color: "a2eeef" },
+                    { name: "area: agents", color: "cba6f7" }
+                ],
+                comments: 0,
+                plusOne: 0,
+                createdAt: 0,
+                updatedAt: 0,
+                pulls: [],
+                taken: null
+            }, extra ?? {});
+        }
+
+        function issueList() {
+            return {
+                repo: "o/r",
+                total: 9,
+                fetchedAt: 0,
+                stale: null,
+                issues: [
+                    issue(261, "Overlay: agenda under the clock", { comments: 4, plusOne: 3, labels: [{ name: "enhancement", color: "a2eeef" }, { name: "area: overlay", color: "89b4fa" }, { name: "size: L", color: "javascript" }] }),
+                    issue(260, "<b>not markup</b>"),
+                    issue(259, "Agents: fork a session"),
+                    issue(257, "Projects: default model", { taken: { kind: "session", agent: "claude-code:s", title: "Default model", state: "done" } }),
+                    issue(246, "Diff review: open a pull request", { taken: { kind: "pull", number: 263, url: "https://github.com/o/r/pull/263" } })
+                ]
+            };
+        }
+
+        function showIssues() {
+            issues.error = null;
+            issues.loading = false;
+            issues.label = "";
+            issues.now = 3 * 3600 * 1000;
+            issues.list = issueList();
+            issues.chipLabels = [
+                { name: "enhancement", color: "a2eeef", count: 5 },
+                { name: "area: agents", color: "cba6f7", count: 4 },
+                { name: "area: overlay", color: "89b4fa", count: 1 }
+            ];
+            issues.chipTotal = 5;
+            issues.x = 0;
+            issues.y = 0;
+            issues.z = 10;
+            // The pointer away from the rows: nothing hovered.
+            mouseMove(issues, issues.width - 1, 1);
+            waitForRendering(issues);
+        }
+
+        function hideIssues() {
+            issues.x = 1000;
+            issues.z = 0;
+        }
+
+        function test_issues_are_listed_free_first_then_taken() {
+            showIssues();
+            const rows = all(issues, "issueRow", []);
+            compare(rows.map(r => r.issue.number), [261, 260, 259, 257, 246]);
+            const t = texts(issues, []);
+            verify(t.indexOf("Open issues  9") >= 0, t);
+            verify(t.indexOf("o/r") >= 0, t);
+            verify(t.indexOf("Taken  2") >= 0, t);
+            verify(t.indexOf("in flight · done") >= 0, t);
+            verify(t.indexOf("PR #263 open ↗") >= 0, t);
+            // Counts and age; zero counts left out.
+            verify(t.indexOf("💬 4") >= 0 && t.indexOf("+1 3") >= 0, t);
+            verify(t.indexOf("3h") >= 0, t);
+            // `enhancement` is on every issue: noise, left out of rows and
+            // chips. The chips share `area:`, so it goes.
+            verify(t.indexOf("enhancement") < 0, t);
+            verify(t.indexOf("area: overlay") >= 0, t);
+            compare(all(issues, "labelChip", []).map(c => c.text), ["agents", "overlay"]);
+            // Fewer listed than open: the rest are on GitHub.
+            verify(t.indexOf("and 4 more on GitHub ↗") >= 0, t);
+            // Plain text, and a label colour that is not one is not used.
+            compare(find(rows[1], "issueTitle").textFormat, Text.PlainText);
+            compare(find(rows[1], "issueTitle").text, "<b>not markup</b>");
+        }
+
+        function test_a_row_opens_its_card_and_hover_shows_start_and_open() {
+            showIssues();
+            const rows = all(issues, "issueRow", []);
+            compare(find(rows[0], "issueStart"), null);
+            mouseMove(rows[0], rows[0].width / 2, rows[0].height / 2);
+            tryVerify(() => find(rows[0], "issueStart") !== null);
+            waitForRendering(issues);
+            const start = find(rows[0], "issueStart");
+            mouseClick(start, 2, 2);
+            compare(issueStarts.count, 1);
+            compare(issueStarts.signalArguments[0][0], 261);
+            mouseClick(find(rows[0], "issueOpen"), 2, 2);
+            compare(issueUrls.count, 1);
+            compare(issueUrls.signalArguments[0][0], "https://github.com/o/r/issues/261");
+            compare(issueCards.count, 0);
+            // The title: its card.
+            mouseClick(find(rows[0], "issueTitle"), 2, 2);
+            compare(issueCards.count, 1);
+            compare(issueCards.signalArguments[0][0], 261);
+            // A taken row has Open but no Start; its click goes to what
+            // took it.
+            mouseMove(rows[3], rows[3].width / 2, rows[3].height / 2);
+            tryVerify(() => find(rows[3], "issueOpen") !== null);
+            waitForRendering(issues);
+            compare(find(rows[3], "issueStart"), null);
+            mouseClick(find(rows[3], "issueTitle"), 2, 2);
+            compare(issueSessions.count, 1);
+            compare(issueSessions.signalArguments[0][0], "claude-code:s");
+            mouseClick(find(rows[4], "issueTitle"), 2, 2);
+            compare(issueUrls.signalArguments[1][0], "https://github.com/o/r/pull/263");
+            compare(issueCards.count, 1);
+            // The window scrolls to a row by its number.
+            compare(issues.rowOf(259), rows[2]);
+            compare(issues.rowOf(1), null);
+            hideIssues();
+        }
+
+        function test_labels_filter_and_the_header_refreshes() {
+            showIssues();
+            const chips = all(issues, "labelChip", []);
+            mouseClick(chips[1], 2, 2);
+            compare(issueLabels.count, 1);
+            compare(issueLabels.signalArguments[0][0], "area: overlay");
+            mouseClick(find(issues, "issueRefresh"), 1, 1);
+            compare(issueRefreshes.count, 1);
+            // A label with nothing open.
+            issues.label = "area: overlay";
+            issues.list = Object.assign(issueList(), { issues: [], total: 0 });
+            verify(texts(issues, []).indexOf("None labelled overlay.") >= 0, texts(issues, []));
+            hideIssues();
+        }
+
+        function test_stale_lists_say_why_and_a_rate_limit_hides_refresh() {
+            showIssues();
+            issues.now = 2 * 3600 * 1000;
+            issues.list = Object.assign(issueList(), { fetchedAt: 3600 * 1000, stale: { reason: "unreachable", message: "x" } });
+            compare(find(issues, "issueFreshness").text, "offline · from 1h ago");
+            compare(find(issues, "issueFreshness").color, Theme.warn);
+            verify(find(issues, "issueRefresh") !== null);
+            issues.list = Object.assign(issueList(), { stale: { reason: "rate_limited", message: "x", until: 4 * 3600 * 1000 } });
+            verify(find(issues, "issueFreshness").text.startsWith("rate limited until "));
+            compare(find(issues, "issueRefresh"), null);
+            hideIssues();
+        }
+
+        function test_without_a_list_it_says_why() {
+            issues.list = null;
+            issues.loading = false;
+            const cases = [
+                ["no_origin", "This project's origin isn't on github.com, so there are no issues to list.", false],
+                ["no_token", "Sign in with gh auth login, or set GITHUB_TOKEN, to list this repository's issues.", true],
+                ["refused", "GitHub refused strata's token. It may have expired: sign in again with gh auth login.", true],
+                ["no_access", "GitHub doesn't show this repository's issues to this account (private, or issues are turned off).", false],
+                ["unreachable", "Can't reach GitHub.", true],
+                ["other", "GitHub answered 502", true]
+            ];
+            for (const [reason, text, retry] of cases) {
+                issues.error = { reason: reason, message: "GitHub answered 502" };
+                compare(find(issues, "issueError").text, text, reason);
+                compare(texts(issues, []).indexOf("Try again") >= 0, retry, reason);
+            }
+            issues.error = { reason: "rate_limited", message: "x" };
+            compare(find(issues, "issueError").text, "GitHub's rate limit is used up.");
+            // Loading: no text, the placeholder rows.
+            issues.error = null;
+            issues.loading = true;
+            compare(find(issues, "issueError"), null);
+            compare(texts(issues, []), ["Open issues"]);
+            issues.loading = false;
+        }
+
+        function test_the_issues_go_under_the_columns() {
+            slotted.snapshot = snapshot();
+            waitForRendering(slotted);
+            verify(slotChild.mapToItem(slotted, 0, 0).y > 60, slotChild.mapToItem(slotted, 0, 0).y);
+            const t = texts(slotted, []);
+            verify(t.indexOf("Describe something you want to work on, ask about the project, or pick an issue above. Nothing carries over from earlier conversations except what is listed above.") >= 0, t);
+            const tall = slotted.implicitHeight;
+            slotted.issuesShown = false;
+            verify(slotted.implicitHeight < tall - 120);
+            verify(!slotChild.visible || !slotChild.parent.visible);
+            slotted.issuesShown = true;
+        }
+
+        function test_an_issues_card_says_so_and_closes() {
+            card.issue = 0;
+            card.proposal = proposal({ proposedAt: 20 });
+            compare(find(card, "heading").text, "Proposed session");
+            compare(find(card, "issueLink"), null);
+            card.issue = 257;
+            card.issueUrl = "https://github.com/o/r/issues/257";
+            card.proposal = proposal({ proposedAt: 21, title: "Projects: default model" });
+            compare(find(card, "heading").text, "From issue #257");
+            compare(find(card, "keepTalking").label, "Talk it through");
+            compare(find(card, "park").label, "Close");
+            find(card, "keepTalking").clicked();
+            find(card, "park").clicked();
+            compare(cardTalks.count, 1);
+            compare(cardDismisses.count, 1);
+            compare(talks.count, 0);
+            compare(parks.count, 0);
+            // Esc in a field closes it; Start sends it as edited.
+            find(card, "title").forceActiveFocus();
+            keyClick(Qt.Key_Escape);
+            compare(cardDismisses.count, 2);
+            find(card, "start").clicked();
+            compare(starts.signalArguments[0][0], "Projects: default model");
+            card.y = 0;
+            card.z = 10;
+            waitForRendering(card);
+            mouseClick(find(card, "issueLink"), 2, 2);
+            compare(cardIssueLinks.signalArguments[0][0], "https://github.com/o/r/issues/257");
         }
 
         // ---- The session tabs ----

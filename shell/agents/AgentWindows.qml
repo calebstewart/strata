@@ -45,6 +45,9 @@ Singleton {
     // Project id (as a string) -> the agent whose changes its window shows
     // instead of the conversation (diff review), or "".
     property var reviewing: ({})
+    // Project id (as a string) -> true once its window has said the project
+    // has no GitHub origin (the open issues): said once, then left out.
+    property var issuesNoted: ({})
     // Project id (as a string) -> attachments (as agent.attachment.add
     // returns them) on their way to its window's reply box: a screenshot's
     // Send to agent (`attachments` on the agent.window.open event). The
@@ -92,6 +95,10 @@ Singleton {
             sent = rest;
         }
         return list;
+    }
+
+    function noteIssues(id) {
+        issuesNoted = Object.assign({}, issuesNoted, { [String(id)]: true });
     }
 
     function select(id, agent) {

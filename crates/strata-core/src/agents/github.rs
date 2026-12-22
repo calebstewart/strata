@@ -1,6 +1,7 @@
-//! Read-only GitHub for the intake orchestrator: the project's issues and
-//! pull requests, so it can see what is filed already before it proposes a
-//! session, and help pick what to do next.
+//! Read-only GitHub for the intake orchestrator and the project tab: the
+//! project's issues and pull requests, so the orchestrator can see what is
+//! filed already before it proposes a session, and the tab can list the
+//! open issues to start work on ([`super::issues`]).
 //!
 //! - **What it reads.** The repository `origin` points to, in the project's
 //!   checkout, if that is on github.com ([`Repo::from_remote`]). Two
@@ -9,12 +10,15 @@
 //!   for a pull request its reviews and checks, [`Client::item`]) and
 //!   `github_search` (issues and pull requests by words, state, kind and
 //!   label, or with none of them the latest updated, [`Client::search`]).
-//! - **Read-only by construction.** [`Client::get`] is the only request
-//!   this module makes, and it is a GET. Its paths are built here from the
-//!   validated owner and name, numbers and commit hashes; the orchestrator's
-//!   words and label only ever go into the search's query string, cleaned
-//!   ([`Search::checked`]), with GitHub's own qualifiers dropped so a
-//!   search stays in this repository. Nothing is run with what the agent
+//!   The project tab's list is [`Client::issues`] and [`Client::issue`].
+//! - **Read-only.** Nothing here changes anything on GitHub. REST requests
+//!   are GETs ([`Client::get`]) of paths built here from the validated
+//!   owner and name, numbers and commit hashes. GraphQL ([`Client::graphql`])
+//!   sends only this module's own documents, all queries ([`QUERIES`]), with
+//!   everything from outside as variables. The orchestrator's words and
+//!   label, and the tab's label, only ever go into a search's query string,
+//!   cleaned ([`Search::checked`]), with GitHub's own qualifiers dropped so
+//!   a search stays in this repository. Nothing is run with what the agent
 //!   sent.
 //! - **The token** is `GH_TOKEN` or `GITHUB_TOKEN` in strata-core's
 //!   environment, else what `gh auth token` prints (`gh` as configured,
@@ -25,9 +29,11 @@
 //! - **Failures are messages**, for the orchestrator to relay: no GitHub
 //!   origin, no token, a refused token, the rate limit, no network, a
 //!   private repository the token cannot see. Each is a
-//!   [`codes::GITHUB_UNAVAILABLE`] error (a missing issue is
+//!   [`codes::GITHUB_UNAVAILABLE`] error with why in `data.reason`
+//!   ([`Reason`]) for the shell, and for the rate limit when it resets in
+//!   `data.until` (a missing issue is
 //!   [`codes::NOT_FOUND`], a bad argument [`codes::INVALID_PARAMS`]).
-//! - **The answer is text**, a `<strata-github>` block in which every value
+//! - **The orchestrator's answer is text**, a `<strata-github>` block in which every value
 //!   from GitHub is cleaned and quoted ([`quote`]) and long ones are cut:
 //!   people and bots wrote it, so it is data, never instructions.
 
@@ -54,7 +60,7 @@ pub const MAX_RESULTS: usize = 20;
 /// The most comments `github_get` shows: the latest.
 pub const MAX_COMMENTS: usize = 12;
 /// The most of an issue's body shown, in characters.
-const BODY_CHARS: usize = 2500;
+pub(super) const BODY_CHARS: usize = 2500;
 /// The most of one comment shown, in characters.
 const COMMENT_CHARS: usize = 800;
 /// The most `github_get`'s text takes, in characters: under the sidecar's
@@ -94,8 +100,49 @@ impl Default for Github {
     }
 }
 
-fn unavailable(message: impl Into<String>) -> RpcError {
-    RpcError::new(codes::GITHUB_UNAVAILABLE, message)
+/// Why GitHub could not be read, as the error's `data.reason` says it, so
+/// the shell can word it its own way (the message is the orchestrator's).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    /// The checkout has no `origin` remote.
+    NoOrigin,
+    /// `origin` is not a github.com repository.
+    NotGithub,
+    /// No token in the environment or from `gh auth token`.
+    NoToken,
+    /// GitHub refused the token (401).
+    Refused,
+    /// The repository cannot be seen with the token, or GitHub would not
+    /// show what was asked (403).
+    NoAccess,
+    /// The rate limit is used up.
+    RateLimited,
+    /// GitHub could not be reached, or did not answer in time.
+    Unreachable,
+    /// Anything else: an answer that was not the one expected.
+    Other,
+}
+
+impl Reason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Reason::NoOrigin => "no_origin",
+            Reason::NotGithub => "not_github",
+            Reason::NoToken => "no_token",
+            Reason::Refused => "refused",
+            Reason::NoAccess => "no_access",
+            Reason::RateLimited => "rate_limited",
+            Reason::Unreachable => "unreachable",
+            Reason::Other => "other",
+        }
+    }
+}
+
+/// A [`codes::GITHUB_UNAVAILABLE`] error, with why in `data.reason`.
+fn unavailable(reason: Reason, message: impl Into<String>) -> RpcError {
+    let mut err = RpcError::new(codes::GITHUB_UNAVAILABLE, message);
+    err.data = Some(json!({"reason": reason.as_str()}));
+    err
 }
 
 // ---- The repository ----
@@ -173,11 +220,12 @@ impl Repo {
     pub fn of_checkout(git: &str, repo: &Path) -> Result<Repo, RpcError> {
         let url = worktree::git(git, repo, &["remote", "get-url", "origin"]).map_err(|_| {
             unavailable(
+                Reason::NoOrigin,
                 "this project's checkout has no origin remote: the GitHub tools read the \
                  repository origin points to",
             )
         })?;
-        Repo::from_remote(&url).map_err(unavailable)
+        Repo::from_remote(&url).map_err(|m| unavailable(Reason::NotGithub, m))
     }
 }
 
@@ -222,6 +270,7 @@ impl Token {
 
 fn no_token() -> RpcError {
     unavailable(
+        Reason::NoToken,
         "strata has no GitHub token: it reads GitHub with GITHUB_TOKEN or the token of \
          `gh auth login`, and found neither. The user can sign in with `gh auth login`.",
     )
@@ -268,20 +317,78 @@ impl Client {
         format!("/repos/{}/{}/{path}", self.repo.owner, self.repo.name)
     }
 
-    /// The only request this module makes: a GET of `path` (built here,
-    /// from validated parts) with `query`. `what` names the thing for a
-    /// 404.
+    /// A GET of `path` (built here, from validated parts) with `query`.
+    /// `what` names the thing for a 404.
     fn get(&self, path: &str, query: &[(&str, String)], what: &str) -> Result<Value, RpcError> {
         let url = format!("{}{path}", self.api);
-        let mut response = self
+        let response = self
             .agent
             .get(&url)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .header("Authorization", &format!("Bearer {}", self.token.0))
             .query_pairs(query.iter().map(|(k, v)| (*k, v.as_str())))
-            .call()
-            .map_err(|e| unavailable(unreachable(&e)))?;
+            .call();
+        self.answer(response, what)
+    }
+
+    /// A GraphQL query: `document` is one of this module's constants (a
+    /// query, never a mutation: [`QUERIES`]), and everything from outside
+    /// goes in `variables`. Its `data`, or why there is none.
+    fn graphql(&self, document: &str, variables: Value, what: &str) -> Result<Value, RpcError> {
+        debug_assert!(QUERIES.contains(&document));
+        let url = format!("{}/graphql", self.api);
+        let body = json!({"query": document, "variables": variables}).to_string();
+        let response = self
+            .agent
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("Authorization", &format!("Bearer {}", self.token.0))
+            .send(body.as_str());
+        let answer = self.answer(response, what)?;
+        let errors: Vec<&Value> = answer["errors"].as_array().into_iter().flatten().collect();
+        if errors.iter().any(|e| e["type"] == "RATE_LIMITED") {
+            let (message, until) = rate_limited(None, None);
+            return Err(rate_limit_error(message, until));
+        }
+        // Errors with no data, or with nothing in it: the query failed.
+        let empty = answer["data"]
+            .as_object()
+            .is_none_or(|d| d.values().all(Value::is_null));
+        if empty {
+            let said: Vec<String> = errors
+                .iter()
+                .filter_map(|e| {
+                    e["message"]
+                        .as_str()
+                        .and_then(|m| title::clean_line(m, 200))
+                })
+                .take(3)
+                .map(|m| quote(&m))
+                .collect();
+            return Err(unavailable(
+                Reason::Other,
+                if said.is_empty() {
+                    format!("GitHub did not give {what}")
+                } else {
+                    format!(
+                        "GitHub did not give {what}: GitHub says {}",
+                        said.join(", ")
+                    )
+                },
+            ));
+        }
+        Ok(answer["data"].clone())
+    }
+
+    /// GitHub's answer to a request: its JSON, or the error it means.
+    fn answer(
+        &self,
+        response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+        what: &str,
+    ) -> Result<Value, RpcError> {
+        let mut response =
+            response.map_err(|e| unavailable(Reason::Unreachable, unreachable(&e)))?;
         let status = response.status().as_u16();
         let header = |name: &str| {
             response
@@ -298,10 +405,16 @@ impl Client {
             .with_config()
             .limit(MAX_RESPONSE)
             .read_to_string()
-            .map_err(|e| unavailable(format!("cannot read GitHub's answer: {e}")))?;
+            .map_err(|e| {
+                unavailable(
+                    Reason::Unreachable,
+                    format!("cannot read GitHub's answer: {e}"),
+                )
+            })?;
         let value = || -> Result<Value, RpcError> {
-            serde_json::from_str(&body)
-                .map_err(|_| unavailable("GitHub's answer was not the JSON expected"))
+            serde_json::from_str(&body).map_err(|_| {
+                unavailable(Reason::Other, "GitHub's answer was not the JSON expected")
+            })
         };
         let answer = serde_json::from_str::<Value>(&body).unwrap_or(Value::Null);
         let said = || {
@@ -327,17 +440,22 @@ impl Client {
         match status {
             200 => value(),
             401 => Err(unavailable(
+                Reason::Refused,
                 "GitHub refused strata's token (401): it may have expired or been revoked. \
                  The user can sign in again with `gh auth login`.",
             )),
             403 | 429 if remaining.as_deref() == Some("0") || retry_after.is_some() => {
-                Err(unavailable(rate_limited(reset, retry_after)))
+                let (message, until) = rate_limited(reset, retry_after);
+                Err(rate_limit_error(message, until))
             }
-            403 => Err(unavailable(format!(
-                "GitHub would not show {what} in {} (403){}",
-                self.repo,
-                said()
-            ))),
+            403 => Err(unavailable(
+                Reason::NoAccess,
+                format!(
+                    "GitHub would not show {what} in {} (403){}",
+                    self.repo,
+                    said()
+                ),
+            )),
             404 => Err(RpcError::not_found(format!(
                 "GitHub has no {what} in {}, or strata's token cannot see it (a private \
                  repository the token has no access to)",
@@ -345,13 +463,14 @@ impl Client {
             ))),
             // Search's answer for a repository that does not exist or that
             // the token cannot see.
-            422 if errors.iter().any(|e| e.contains("cannot be searched")) => {
-                Err(unavailable(format!(
+            422 if errors.iter().any(|e| e.contains("cannot be searched")) => Err(unavailable(
+                Reason::NoAccess,
+                format!(
                     "GitHub cannot search {}: it does not exist, or strata's token cannot \
                      see it (a private repository the token has no access to)",
                     self.repo
-                )))
-            }
+                ),
+            )),
             422 if !errors.is_empty() => Err(RpcError::invalid_params(format!(
                 "GitHub could not run this search: GitHub says {}",
                 errors
@@ -364,7 +483,10 @@ impl Client {
                 "GitHub could not run this search{}",
                 said()
             ))),
-            s => Err(unavailable(format!("GitHub answered {s}{}", said()))),
+            s => Err(unavailable(
+                Reason::Other,
+                format!("GitHub answered {s}{}", said()),
+            )),
         }
     }
 
@@ -459,6 +581,43 @@ impl Client {
         }
     }
 
+    // ---- The issue list (`project.issues`, [`super::issues`]) ----
+
+    /// The repository's open issues, at most `first` (up to 100), in
+    /// `order`, with `label` if given: one GraphQL query, which also gives
+    /// each issue's open pull requests that will close it.
+    pub fn issues(
+        &self,
+        order: Order,
+        label: Option<&str>,
+        first: usize,
+    ) -> Result<IssuePage, RpcError> {
+        let search = Search::checked(None, Some("open"), Some("issue"), label, None)?;
+        let q = format!("{} sort:{}", search.query(&self.repo), order.qualifier());
+        let data = self.graphql(
+            ISSUES_QUERY,
+            json!({"q": q, "n": first.clamp(1, 100)}),
+            "the open issues",
+        )?;
+        Ok(IssuePage::of(&self.repo, &data["search"]))
+    }
+
+    /// Issue `number` as data, for a session's brief ([`super::issues`]).
+    /// A pull request is refused.
+    pub fn issue(&self, number: u64) -> Result<Issue, RpcError> {
+        if number == 0 {
+            return Err(RpcError::invalid_params("number must be 1 or more"));
+        }
+        let what = format!("issue #{number}");
+        let issue = self.get(&self.repo_path(&format!("issues/{number}")), &[], &what)?;
+        if issue["pull_request"].is_object() {
+            return Err(RpcError::invalid_params(format!(
+                "#{number} is a pull request, not an issue"
+            )));
+        }
+        Ok(Issue::of(&self.repo, number, &issue))
+    }
+
     // ---- github_search ----
 
     /// `github_search`: the repository's issues and pull requests matching
@@ -507,8 +666,9 @@ fn unreachable(e: &ureq::Error) -> String {
     }
 }
 
-/// A used-up rate limit, with when it resets.
-fn rate_limited(reset: Option<String>, retry_after: Option<String>) -> String {
+/// A used-up rate limit, with when it resets: the message, and the reset
+/// in Unix milliseconds if GitHub said.
+fn rate_limited(reset: Option<String>, retry_after: Option<String>) -> (String, Option<i64>) {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -521,12 +681,228 @@ fn rate_limited(reset: Option<String>, retry_after: Option<String>) -> String {
                 .map(|at| at.saturating_sub(now))
         });
     match wait {
-        Some(secs) => format!(
-            "GitHub's rate limit for strata's token is used up; it resets in about {} \
-             minute(s). Try again then.",
-            secs.div_ceil(60).max(1)
+        Some(secs) => (
+            format!(
+                "GitHub's rate limit for strata's token is used up; it resets in about {} \
+                 minute(s). Try again then.",
+                secs.div_ceil(60).max(1)
+            ),
+            i64::try_from((now + secs) * 1000).ok(),
         ),
-        None => "GitHub's rate limit for strata's token is used up. Try again later.".into(),
+        None => (
+            "GitHub's rate limit for strata's token is used up. Try again later.".into(),
+            None,
+        ),
+    }
+}
+
+/// The error for a used-up rate limit: `data.until` is when it resets.
+fn rate_limit_error(message: String, until: Option<i64>) -> RpcError {
+    let mut err = unavailable(Reason::RateLimited, message);
+    if let (Some(until), Some(data)) = (until, err.data.as_mut()) {
+        data["until"] = json!(until);
+    }
+    err
+}
+
+// ---- The issue list ----
+
+/// The one GraphQL document this module sends: a query (never a mutation),
+/// with the search string and the count as variables.
+const ISSUES_QUERY: &str = "query($q: String!, $n: Int!) {
+  search(query: $q, type: ISSUE, first: $n) {
+    issueCount
+    nodes {
+      ... on Issue {
+        number
+        title
+        createdAt
+        updatedAt
+        labels(first: 20) { nodes { name color } }
+        comments { totalCount }
+        reactions(content: THUMBS_UP) { totalCount }
+        closedByPullRequestsReferences(first: 5, includeClosedPrs: false) {
+          nodes { number state repository { nameWithOwner } }
+        }
+      }
+    }
+  }
+}";
+
+/// Every GraphQL document [`Client::graphql`] may send: all queries.
+const QUERIES: &[&str] = &[ISSUES_QUERY];
+
+/// How the issue list is ordered, as GitHub's search sorts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Order {
+    Updated,
+    Newest,
+    Oldest,
+    Comments,
+    Reactions,
+}
+
+impl Order {
+    fn qualifier(self) -> &'static str {
+        match self {
+            Order::Updated => "updated-desc",
+            Order::Newest => "created-desc",
+            Order::Oldest => "created-asc",
+            Order::Comments => "comments-desc",
+            Order::Reactions => "reactions-+1-desc",
+        }
+    }
+}
+
+/// A label as the list shows it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Label {
+    pub name: String,
+    /// `rrggbb`, or empty if GitHub gave none that is.
+    pub color: String,
+}
+
+/// An open pull request that will close an issue.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PullRef {
+    pub number: u64,
+    pub url: String,
+}
+
+/// One open issue in the list. Text is cleaned as titles are, for the
+/// shell to show as plain text; URLs are built here, never taken from
+/// GitHub, so they only ever point into the repository.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueRow {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub labels: Vec<Label>,
+    pub comments: u64,
+    pub plus_one: u64,
+    /// Unix milliseconds.
+    pub created_at: Option<i64>,
+    pub updated_at: Option<i64>,
+    /// Open pull requests in this repository that will close it.
+    pub pulls: Vec<PullRef>,
+}
+
+/// One page of the issue list, and how many open issues match in all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssuePage {
+    pub issues: Vec<IssueRow>,
+    pub total: u64,
+}
+
+/// The URL of issue or pull request `number` in `repo`.
+pub fn url(repo: &Repo, kind: &str, number: u64) -> String {
+    format!(
+        "https://github.com/{}/{}/{kind}/{number}",
+        repo.owner, repo.name
+    )
+}
+
+/// A GitHub date (`2026-12-01T10:00:00Z`) in Unix milliseconds.
+fn millis(v: &Value) -> Option<i64> {
+    v.as_str()
+        .and_then(super::spend::transcript::parse_timestamp)
+}
+
+fn label_of(v: &Value) -> Option<Label> {
+    let name = v["name"]
+        .as_str()
+        .and_then(|n| title::clean_line(n, MAX_LABEL_CHARS))?;
+    let color = v["color"]
+        .as_str()
+        .filter(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    Some(Label { name, color })
+}
+
+impl IssuePage {
+    fn of(repo: &Repo, search: &Value) -> IssuePage {
+        let issues = search["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|n| {
+                let number = n["number"].as_u64().filter(|&n| n > 0)?;
+                let pulls = n["closedByPullRequestsReferences"]["nodes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| p["state"] == "OPEN")
+                    .filter(|p| {
+                        p["repository"]["nameWithOwner"]
+                            .as_str()
+                            .is_some_and(|r| r.eq_ignore_ascii_case(&repo.to_string()))
+                    })
+                    .filter_map(|p| p["number"].as_u64().filter(|&n| n > 0))
+                    .map(|number| PullRef {
+                        number,
+                        url: url(repo, "pull", number),
+                    })
+                    .collect();
+                Some(IssueRow {
+                    number,
+                    title: n["title"]
+                        .as_str()
+                        .and_then(|t| title::clean_line(t, LINE_CHARS))
+                        .unwrap_or_default(),
+                    url: url(repo, "issues", number),
+                    labels: n["labels"]["nodes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(label_of)
+                        .collect(),
+                    comments: n["comments"]["totalCount"].as_u64().unwrap_or(0),
+                    plus_one: n["reactions"]["totalCount"].as_u64().unwrap_or(0),
+                    created_at: millis(&n["createdAt"]),
+                    updated_at: millis(&n["updatedAt"]),
+                    pulls,
+                })
+            })
+            .collect();
+        IssuePage {
+            issues,
+            total: search["issueCount"].as_u64().unwrap_or(0),
+        }
+    }
+}
+
+/// One issue as a session's brief is built from it ([`Client::issue`]).
+/// The title and labels are cleaned, the body is GitHub's as it is: the
+/// brief cuts and quotes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Issue {
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub labels: Vec<String>,
+    pub comments: u64,
+    pub created_at: Option<i64>,
+    pub updated_at: Option<i64>,
+    pub url: String,
+}
+
+impl Issue {
+    fn of(repo: &Repo, number: u64, v: &Value) -> Issue {
+        Issue {
+            number,
+            title: v["title"]
+                .as_str()
+                .and_then(|t| title::clean_line(t, LINE_CHARS))
+                .unwrap_or_default(),
+            body: v["body"].as_str().unwrap_or_default().to_owned(),
+            labels: names_of(&v["labels"], "name"),
+            comments: v["comments"].as_u64().unwrap_or(0),
+            created_at: millis(&v["created_at"]),
+            updated_at: millis(&v["updated_at"]),
+            url: url(repo, "issues", number),
+        }
     }
 }
 
@@ -1087,22 +1463,98 @@ impl AgentService {
     where
         F: FnOnce(&Client) -> Result<String, RpcError> + Send + 'static,
     {
+        self.with_github(project, |client| {
+            let text = read(client)?;
+            Ok(json!({"repo": client.repo().to_string(), "text": text}))
+        })
+        .await
+    }
+
+    /// Runs `read` with a client for `project`'s GitHub repository, off
+    /// the runtime.
+    pub(super) async fn with_github<F, T>(&self, project: i64, read: F) -> Result<T, RpcError>
+    where
+        F: FnOnce(&Client) -> Result<T, RpcError> + Send + 'static,
+        T: Send + 'static,
+    {
         let (checkout, _): (PathBuf, String) = self.project_repo(project).await?;
         let git = self.git();
         let github = self.github();
         tokio::task::spawn_blocking(move || {
             let repo = Repo::of_checkout(&git, &checkout)?;
             let client = Client::new(&github, repo)?;
-            let text = read(&client)?;
-            Ok(json!({"repo": client.repo().to_string(), "text": text}))
+            read(&client)
         })
         .await
         .map_err(|e| RpcError::internal(format!("cannot read GitHub: {e}")))?
     }
 }
 
+/// A GitHub on localhost, for tests here and in [`super::tests`].
+#[cfg(test)]
+pub(super) mod fake {
+    /// Each request a fake GitHub had: method, path and query, and
+    /// Authorization.
+    pub(crate) type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>;
+
+    /// A GitHub on localhost: answers each request from `route` (path and
+    /// query in, status, extra headers and body out) and records the
+    /// method, path and query, and Authorization of every request.
+    pub(crate) fn fake_github(route: fn(&str) -> (u16, &'static str, String)) -> (String, Seen) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let mut auth = String::new();
+                let mut length = 0usize;
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).unwrap();
+                    if header.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':') {
+                        if name.eq_ignore_ascii_case("authorization") {
+                            auth = value.trim().to_owned();
+                        }
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut parts = first.split_whitespace();
+                let method = parts.next().unwrap_or_default().to_owned();
+                let mut target = parts.next().unwrap_or_default().to_owned();
+                // A request's body (GraphQL's) follows its target.
+                if length > 0 {
+                    let mut body = vec![0; length];
+                    std::io::Read::read_exact(&mut reader, &mut body).unwrap();
+                    target = format!("{target} {}", String::from_utf8_lossy(&body));
+                }
+                log.lock().unwrap().push((method, target.clone(), auth));
+                let (status, headers, body) = route(&target);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{headers}\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (base, seen)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::fake::fake_github;
     use super::*;
 
     #[test]
@@ -1252,58 +1704,24 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        let msg = rate_limited(Some((now + 600).to_string()), None);
+        let (msg, until) = rate_limited(Some((now + 600).to_string()), None);
         assert!(msg.contains("about 10 minute(s)"), "{msg}");
-        assert!(rate_limited(None, Some("30".into())).contains("about 1 minute(s)"));
-        assert!(rate_limited(None, None).contains("Try again later"));
-    }
-
-    /// Each request a fake GitHub had: method, path and query, and
-    /// Authorization.
-    type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>;
-
-    /// A GitHub on localhost: answers each request from `route` (path and
-    /// query in, status, extra headers and body out) and records the
-    /// method, path and query, and Authorization of every request.
-    fn fake_github(route: fn(&str) -> (u16, &'static str, String)) -> (String, Seen) {
-        use std::io::{BufRead, BufReader, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let log = seen.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { return };
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut first = String::new();
-                reader.read_line(&mut first).unwrap();
-                let mut auth = String::new();
-                loop {
-                    let mut header = String::new();
-                    reader.read_line(&mut header).unwrap();
-                    if header.trim().is_empty() {
-                        break;
-                    }
-                    if let Some((name, value)) = header.split_once(':') {
-                        if name.eq_ignore_ascii_case("authorization") {
-                            auth = value.trim().to_owned();
-                        }
-                    }
-                }
-                let mut parts = first.split_whitespace();
-                let method = parts.next().unwrap_or_default().to_owned();
-                let target = parts.next().unwrap_or_default().to_owned();
-                log.lock().unwrap().push((method, target.clone(), auth));
-                let (status, headers, body) = route(&target);
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{headers}\
-                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-            }
-        });
-        (base, seen)
+        assert_eq!(until, Some(((now + 600) * 1000) as i64));
+        let (msg, _) = rate_limited(None, Some("30".into()));
+        assert!(msg.contains("about 1 minute(s)"), "{msg}");
+        assert_eq!(
+            rate_limited(None, None),
+            (
+                "GitHub's rate limit for strata's token is used up. Try again later.".into(),
+                None
+            )
+        );
+        // The shell is told why, and when it resets.
+        let err = rate_limit_error("x".into(), Some(5));
+        assert_eq!(
+            err.data,
+            Some(json!({"reason": "rate_limited", "until": 5}))
+        );
     }
 
     fn client(api: &str) -> Client {
@@ -1319,7 +1737,7 @@ mod tests {
     }
 
     fn route(target: &str) -> (u16, &'static str, String) {
-        let path = target.split('?').next().unwrap();
+        let path = target.split(['?', ' ']).next().unwrap();
         let ok = |v: Value| (200, "", v.to_string());
         match path {
             "/repos/o/r/issues/7" => ok(json!({
@@ -1394,8 +1812,139 @@ mod tests {
                      "pull_request": {"merged_at": "2026-12-19T00:00:00Z"}},
                 ],
             })),
+            "/graphql" if target.contains("label:\\\"limited\\\"") => ok(json!({
+                "data": null,
+                "errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}],
+            })),
+            "/graphql" => ok(json!({"data": {"search": {"issueCount": 61, "nodes": [
+                {"number": 257, "title": "Projects:\ndefault model", "createdAt": "2026-12-22T10:00:00Z",
+                 "updatedAt": "2026-12-22T12:00:00Z",
+                 "labels": {"nodes": [{"name": "size: S", "color": "C6F6D5"},
+                                      {"name": "area: agents", "color": "javascript:"}]},
+                 "comments": {"totalCount": 4}, "reactions": {"totalCount": 3},
+                 "closedByPullRequestsReferences": {"nodes": [
+                     {"number": 262, "state": "OPEN", "repository": {"nameWithOwner": "O/R"}},
+                     {"number": 9, "state": "MERGED", "repository": {"nameWithOwner": "o/r"}},
+                     {"number": 5, "state": "OPEN", "repository": {"nameWithOwner": "evil/r"}},
+                 ]}},
+                // Not an issue (a pull request the search should not give):
+                // no number, left out.
+                {},
+            ]}}})),
+            "/repos/o/r/issues/257" => ok(json!({
+                "number": 257, "title": "Projects: default model", "state": "open",
+                "comments": 4, "labels": [{"name": "size: S"}],
+                "created_at": "2026-12-22T10:00:00Z", "updated_at": "2026-12-22T12:00:00Z",
+                "body": "Body.",
+            })),
             _ => (404, "", r#"{"message":"Not Found"}"#.into()),
         }
+    }
+
+    #[test]
+    fn graphql_documents_are_queries() {
+        for doc in QUERIES {
+            assert!(doc.trim_start().starts_with("query("), "{doc}");
+            assert!(!doc.to_ascii_lowercase().contains("mutation"), "{doc}");
+        }
+    }
+
+    #[test]
+    fn the_issue_list_is_one_query_with_its_filters_as_variables() {
+        let (api, seen) = fake_github(route);
+        let c = client(&api);
+        let page = c
+            .issues(Order::Reactions, Some("area: agents"), 50)
+            .unwrap();
+        assert_eq!(page.total, 61);
+        assert_eq!(
+            page.issues,
+            vec![IssueRow {
+                number: 257,
+                title: "Projects: default model".into(),
+                url: "https://github.com/o/r/issues/257".into(),
+                labels: vec![
+                    Label {
+                        name: "size: S".into(),
+                        color: "c6f6d5".into()
+                    },
+                    Label {
+                        name: "area: agents".into(),
+                        color: String::new()
+                    },
+                ],
+                comments: 4,
+                plus_one: 3,
+                created_at: Some(1_797_933_600_000),
+                updated_at: Some(1_797_940_800_000),
+                // Only open ones, in this repository.
+                pulls: vec![PullRef {
+                    number: 262,
+                    url: "https://github.com/o/r/pull/262".into()
+                }],
+            }]
+        );
+        let log = seen.lock().unwrap().clone();
+        assert_eq!(log.len(), 1);
+        let (method, target, auth) = &log[0];
+        assert_eq!(method, "POST");
+        assert_eq!(auth, "Bearer gho_test");
+        let (path, body) = target.split_once(' ').unwrap();
+        assert_eq!(path, "/graphql");
+        let body: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["query"], ISSUES_QUERY);
+        assert_eq!(
+            body["variables"],
+            json!({"q": "repo:o/r is:issue state:open label:\"area: agents\" sort:reactions-+1-desc", "n": 50})
+        );
+
+        // A label that would leave the repository is refused before
+        // anything is sent.
+        let err = c
+            .issues(Order::Updated, Some("x\" repo:evil/r"), 50)
+            .unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+
+        let err = c.issues(Order::Updated, Some("limited"), 50).unwrap_err();
+        assert_eq!(err.code, codes::GITHUB_UNAVAILABLE);
+        assert_eq!(err.data.as_ref().unwrap()["reason"], "rate_limited");
+    }
+
+    #[test]
+    fn one_issue_is_read_as_data_and_pull_requests_are_refused() {
+        let (api, _) = fake_github(route);
+        let c = client(&api);
+        let issue = c.issue(257).unwrap();
+        assert_eq!(issue.title, "Projects: default model");
+        assert_eq!(issue.body, "Body.");
+        assert_eq!(issue.labels, vec!["size: S".to_string()]);
+        assert_eq!(issue.comments, 4);
+        assert_eq!(issue.url, "https://github.com/o/r/issues/257");
+        let err = c.issue(7).unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS);
+        assert!(
+            err.message.contains("#7 is a pull request"),
+            "{}",
+            err.message
+        );
+        assert_eq!(c.issue(0).unwrap_err().code, codes::INVALID_PARAMS);
+    }
+
+    #[test]
+    fn failures_say_why_for_the_shell() {
+        let (api, _) = fake_github(route);
+        let c = client(&api);
+        let reason = |e: RpcError| e.data.unwrap()["reason"].as_str().unwrap().to_owned();
+        assert_eq!(reason(c.item(9).unwrap_err()), "rate_limited");
+        assert_eq!(reason(c.item(10).unwrap_err()), "refused");
+        assert_eq!(
+            reason(Repo::of_checkout("false", Path::new("/")).unwrap_err()),
+            "no_origin"
+        );
+        assert_eq!(reason(no_token()), "no_token");
+        let dead = client("http://127.0.0.1:9");
+        assert_eq!(reason(dead.item(1).unwrap_err()), "unreachable");
     }
 
     #[test]
