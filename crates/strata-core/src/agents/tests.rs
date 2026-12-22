@@ -7196,3 +7196,56 @@ async fn a_spawn_takes_attachments() {
         .unwrap_err();
     assert!(err.message.contains("too many"), "{}", err.message);
 }
+
+#[tokio::test]
+async fn an_oversized_image_is_not_sent_until_the_user_chooses() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let (_dir, cwd) = scratch_repo();
+    let (host, _, _) = attach(&service, vec![]);
+    let stage = with_attachments(&service);
+    let big = stage.path().join("huge.png");
+    let mut data = b"\x89PNG\r\n\x1a\n".to_vec();
+    data.resize(attachment::MAX_IMAGE_BYTES as usize + 1, 7);
+    std::fs::write(&big, data).unwrap();
+    let added = registry
+        .call("agent.attachment.add", json!({"path": big}))
+        .await
+        .unwrap();
+    assert_eq!(added["attachment"]["oversize"], true);
+    let id = added["attachment"]["id"].clone();
+    // Refused as it is, whatever the client does.
+    let err = registry
+        .call(
+            "agent.spawn",
+            json!({"cwd": cwd, "prompt": "look", "attachments": [id]}),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("scale it down"), "{}", err.message);
+    assert!(host.calls().is_empty());
+    let err = registry
+        .call("agent.attachment.fit", json!({"id": id, "as": "shrunk"}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, -32602);
+    // As its path: a file, sent as a marker naming it.
+    let fitted = registry
+        .call("agent.attachment.fit", json!({"id": id, "as": "path"}))
+        .await
+        .unwrap();
+    assert_eq!(fitted["attachment"]["kind"], "file");
+    assert_eq!(fitted["attachment"]["id"], id);
+    registry
+        .call(
+            "agent.spawn",
+            json!({"cwd": cwd, "prompt": "look", "attachments": [id]}),
+        )
+        .await
+        .unwrap();
+    let calls = host.calls();
+    let marker = calls[0].1["content"][0]["text"].as_str().unwrap();
+    assert!(marker.contains(big.to_str().unwrap()), "{marker}");
+}

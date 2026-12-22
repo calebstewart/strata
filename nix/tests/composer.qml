@@ -34,6 +34,8 @@ Rectangle {
     SignalSpy { id: clears; target: c; signalName: "clearNotes" }
     SignalSpy { id: unattaches; target: c; signalName: "removeAttachment" }
     SignalSpy { id: pastes; target: c; signalName: "pasteWanted" }
+    SignalSpy { id: fits; target: c; signalName: "fitAttachment" }
+    SignalSpy { id: scales; target: c; signalName: "scaleWanted" }
     SignalSpy { id: picks; target: c; signalName: "pick" }
     SignalSpy { id: pickDeletes; target: c; signalName: "pickDelete" }
 
@@ -347,6 +349,49 @@ Rectangle {
             c.attachments = [];
             tryVerify(() => !chips.visible);
             compare(c.implicitHeight, plain);
+        }
+
+        // #267: an image over the cap asks what to do with it on its chip.
+        function test_an_oversized_image_asks_on_its_chip() {
+            c.text = "";
+            c.forceActiveFocus();
+            c.attachments = [
+                {id: "big", name: "Screenshot.png", kind: "image", bytes: 6500000, preview: "/nonexistent", oversize: true, pixels: {width: 5120, height: 2880}}
+            ];
+            const chips = find(c, x => x.attachments !== undefined && x.editable === true);
+            tryVerify(() => chips.visible && chips.height > 0);
+            let shown = texts(chips, []);
+            verify(shown.includes("6.2 MiB · too big"), shown);
+            verify(shown.includes("Scale down"), shown);
+            verify(shown.includes("Send as path"), shown);
+            // No thumbnail: the whole image would be decoded to draw it.
+            verify(!find(chips, x => x instanceof Image && x.visible), "a thumbnail");
+
+            fits.clear();
+            mouseClick(find(chips, x => x.objectName === "fit-path" && x.visible));
+            compare(fits.count, 1);
+            compare(fits.signalArguments[0][0], "big");
+            compare(fits.signalArguments[0][1], "path");
+            mouseClick(find(chips, x => x.objectName === "fit-scaled" && x.visible));
+            compare(fits.signalArguments[1][1], "scaled");
+
+            // Ctrl+Shift+S asks the window to scale them all.
+            scales.clear();
+            keyClick(Qt.Key_S, Qt.ControlModifier | Qt.ShiftModifier);
+            compare(scales.count, 1);
+
+            // While it is scaled: no choices.
+            c.attachments = [Object.assign({}, c.attachments[0], {fitting: true})];
+            tryVerify(() => texts(chips, []).includes("6.2 MiB · scaling…"));
+            shown = texts(chips, []);
+            verify(!shown.includes("Scale down"), shown);
+
+            // Scaled: an image again, saying so.
+            c.attachments = [{id: "big", name: "Screenshot.png", kind: "image", bytes: 1153434, preview: "", pixels: {width: 1568, height: 882}, scaledFrom: {width: 5120, height: 2880}}];
+            tryVerify(() => texts(chips, []).includes("1.1 MiB · scaled to 1568×882"));
+
+            c.attachments = [];
+            tryVerify(() => !chips.visible);
         }
 
         function test_a_suggestion_is_taken_with_tab_or_right_and_never_sent() {

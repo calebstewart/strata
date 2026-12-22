@@ -87,7 +87,10 @@
 // or start, as strata-core staged it (agent.attachment.*: an image as
 // itself, a small text file as its contents, any other file as its path).
 // Each tab keeps its own. An answer to a question takes text only: the
-// chips wait for the next prompt.
+// chips wait for the next prompt. An image over the cap (#267) waits on
+// its chip for the user to scale it down or send it as a path
+// (agent.attachment.fit; Ctrl+Shift+S scales them all), and nothing is
+// sent until they do.
 import Quickshell
 import QtQuick
 import ".."
@@ -556,6 +559,65 @@ FloatingWindow {
         if (!a || list.some(x => x.id === a.id))
             return;
         setAttached(tab, list.concat([a]));
+        if (a.oversize && selectedId === tab)
+            status = oversizeStatus(a);
+    }
+
+    // Images over the cap waiting for the user to choose (#267): none is
+    // sent until it is scaled down, made a path, or removed.
+    readonly property var oversized: attached.filter(a => a.oversize)
+
+    function oversizeStatus(a) {
+        return a.name + " is over 3.75 MiB: scale it down (Ctrl+Shift+S), send it as a path, or remove it";
+    }
+
+    // An oversized image's choice ("scaled" or "path"): strata-core makes
+    // the replacement, under the same id. Its chip says "scaling…" meanwhile.
+    function fitAttached(id, how, then) {
+        const tab = selectedId;
+        const a = attached.find(x => x.id === id);
+        if (!a || !a.oversize || a.fitting) {
+            if (then)
+                then();
+            return;
+        }
+        const swap = b => setAttached(tab, attachedOf(tab).map(x => x.id === id ? b : x));
+        swap(Object.assign({}, a, {
+            fitting: true
+        }));
+        StrataState.call("agent.attachment.fit", {
+            id: id,
+            as: how
+        }, (err, result) => {
+            if (err) {
+                // No longer staged (pruned): the chip goes too, or it would
+                // hold back every send.
+                if (err.message.includes(" is gone"))
+                    setAttached(tab, attachedOf(tab).filter(x => x.id !== id));
+                else
+                    swap(a);
+                if (selectedId === tab)
+                    status = err.message;
+            } else {
+                swap(result.attachment);
+                if (selectedId === tab && status.startsWith(a.name + " is over"))
+                    status = "";
+            }
+            if (then)
+                then();
+        });
+    }
+
+    // Ctrl+Shift+S: every image waiting scaled down, one after another
+    // (a large one takes hundreds of MiB to decode).
+    function scaleAll() {
+        const tab = selectedId;
+        const ids = oversized.filter(a => !a.fitting).map(a => a.id);
+        const next = () => {
+            if (selectedId === tab && ids.length > 0)
+                fitAttached(ids.shift(), "scaled", next);
+        };
+        next();
     }
 
     // × on a chip: gone from the box, and unstaged. Not while a send is on
@@ -585,9 +647,9 @@ FloatingWindow {
                     status = err.message;
                 pasteText();
             } else if (result && result.attachment) {
-                addAttached(tab, result.attachment);
                 if (selectedId === tab)
                     status = "";
+                addAttached(tab, result.attachment);
             } else {
                 pasteText();
             }
@@ -628,6 +690,13 @@ FloatingWindow {
         // (strata-core takes a prompt with either and no text).
         if ((!text && !notesAlone && !attachedAlone) || sending)
             return;
+        // Nothing goes while an image waits for a choice (strata-core
+        // would refuse it too). An answer takes no attachments, so it
+        // goes all the same.
+        if (oversized.length > 0 && (tab === "new" || !question)) {
+            status = oversized[0].fitting ? oversized[0].name + " is being scaled down: send once it is done." : oversizeStatus(oversized[0]);
+            return;
+        }
         if (tab === "new") {
             if (!project)
                 return;
@@ -1721,17 +1790,22 @@ FloatingWindow {
             busy: win.busy && !win.handedOff
             asking: !!win.question
             moreKeys: {
-                if (win.selectedId === "new" && win.closedSessions.length > 0)
-                    return win.closedChosen >= 0 ? [{
-                            key: "Del",
-                            label: "discard"
-                        }] : [{
-                            key: "↑↓",
-                            label: "closed sessions"
-                        }];
-                if (!win.intakeShown)
-                    return [];
                 const out = [];
+                if (win.oversized.some(a => !a.fitting))
+                    out.push({
+                        key: "Ctrl+Shift+S",
+                        label: "scale down"
+                    });
+                if (win.selectedId === "new" && win.closedSessions.length > 0)
+                    return out.concat(win.closedChosen >= 0 ? [{
+                                key: "Del",
+                                label: "discard"
+                            }] : [{
+                                key: "↑↓",
+                                label: "closed sessions"
+                            }]);
+                if (!win.intakeShown)
+                    return out;
                 if (win.proposal)
                     out.push({
                         key: "Ctrl+Enter",
@@ -1787,6 +1861,8 @@ FloatingWindow {
             onCancelQueued: uuid => win.cancelQueued(uuid)
             onRemoveAttachment: id => win.removeAttached(id)
             onPasteWanted: win.pasteAttachment()
+            onFitAttachment: (id, how) => win.fitAttached(id, how)
+            onScaleWanted: win.scaleAll()
             onClearNotes: StrataState.call("design.note.clear", {
                     agent: win.agent.id
                 }, err => win.report(err))
