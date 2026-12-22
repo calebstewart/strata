@@ -98,6 +98,49 @@ PanelWindow {
         id: system
 
         active: root.open
+        // The overlay's copy scans for its Wi-Fi list; this one must not
+        // bind the same device property.
+        scanner: false
+    }
+
+    // A mute toggle sent and not yet reported back: { entry, what, muted }.
+    // The palette stays open until PipeWire reports the new value, since
+    // closing stops tracking the device the write went to.
+    property var muteWait: null
+
+    function settleMute() {
+        if (!muteWait)
+            return;
+        const now = muteWait.what === "mic" ? system.micMuted : system.muted;
+        if (now !== muteWait.muted)
+            return;
+        const entry = muteWait.entry;
+        muteWait = null;
+        muteTimeout.stop();
+        done(entry);
+    }
+
+    Connections {
+        target: system
+
+        function onMutedChanged() {
+            root.settleMute();
+        }
+
+        function onMicMutedChanged() {
+            root.settleMute();
+        }
+    }
+
+    Timer {
+        id: muteTimeout
+
+        interval: 2000
+        onTriggered: {
+            const what = root.muteWait?.what === "mic" ? "mic" : "output";
+            root.muteWait = null;
+            root.fail("PipeWire did not change the " + what + "'s mute.");
+        }
     }
 
     // What the toggles know, as entries.js takes it.
@@ -112,7 +155,7 @@ PanelWindow {
                 on: (notes.focus ?? []).indexOf(String(project)) >= 0
             } : null,
             wifi: { present: system.hasNetworkManager && system.hasWifi, enabled: system.wifiEnabled, pending: system.wifiPending },
-            bluetooth: { present: bt.present, enabled: bt.enabled, pending: bt.pending ?? "" },
+            bluetooth: { present: bt.present, enabled: bt.enabled, pending: bt.pending ?? "", blocked: bt.power === "blocked" },
             output: { present: system.hasVolume, muted: system.muted },
             mic: { present: system.hasMic, muted: system.micMuted }
         };
@@ -232,6 +275,8 @@ PanelWindow {
             });
         }
         open = false;
+        muteWait = null;
+        muteTimeout.stop();
         rankSeq++;
         rankPending = false;
         activateWhenRanked = false;
@@ -589,11 +634,17 @@ PanelWindow {
             system.bluetooth.setEnabled(t.on);
             break;
         case "output":
-            system.setMuted(t.muted);
-            break;
         case "mic":
-            system.setMicMuted(t.muted);
-            break;
+            if (muteWait)
+                return;
+            muteWait = { entry: entry, what: t.what, muted: t.muted };
+            muteTimeout.restart();
+            if (t.what === "mic")
+                system.setMicMuted(t.muted);
+            else
+                system.setMuted(t.muted);
+            settleMute();
+            return;
         }
         done(entry);
     }

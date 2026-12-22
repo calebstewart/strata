@@ -45,12 +45,12 @@ function sessions(agents) {
 //   focus:     { project: id, name, on } or null (no project focused, or
 //              no strata-core)
 //   wifi:      { present, enabled, pending } (pending "on", "off" or "")
-//   bluetooth: { present, enabled, pending }
+//   bluetooth: { present, enabled, pending, blocked }
 //   output:    { present, muted }
 //   mic:       { present, muted }
 //
-// A toggle with nothing to toggle (no adapter, no device, not tracked yet)
-// or already switching is left out. `toggle` is what Palette.qml runs.
+// A toggle with nothing to toggle (no adapter, no device, not tracked yet),
+// already switching, or blocked (rfkill: BlueZ would refuse it) is left out. `toggle` is what Palette.qml runs.
 function toggles(s) {
     const out = [];
     const f = s.focus;
@@ -66,7 +66,7 @@ function toggles(s) {
         });
     }
     const radio = (key, what, title, r, extra) => {
-        if (!r?.present || (r.pending ?? "") !== "")
+        if (!r?.present || (r.pending ?? "") !== "" || r.blocked === true)
             return;
         out.push({
             kind: "action",

@@ -87,6 +87,8 @@ TestCase {
             mic: { present: false, muted: false }
         };
         compare(keys(Entries.toggles(s)), ["toggle:output"]);
+        s.bluetooth = { present: true, enabled: false, pending: "", blocked: true };
+        compare(keys(Entries.toggles(s)), ["toggle:output"], "rfkill-blocked Bluetooth");
         compare(Entries.toggles({}), []);
     }
 }
