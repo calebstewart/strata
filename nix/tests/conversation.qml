@@ -241,11 +241,13 @@ Item {
             push({ id: "pa", at: 0, kind: "prompt", text: "Why is this cut off?", truncated: false,
                    attachments: [{ name: "Shot 1.png", kind: "image", bytes: 1843211 }, { name: "build.log", kind: "text", bytes: 20 }] });
             push({ id: "pb", at: 0, kind: "prompt", text: "", truncated: false,
-                   attachments: [{ name: "only.png", kind: "image", bytes: 3 }] });
+                   attachments: [{ name: "only.png", kind: "image", bytes: 3, scaled: true }] });
             const has = text => find(list.contentItem, c => c.text === text && c.visible).length > 0;
             tryVerify(() => has("Shot 1.png") && has("1.8 MiB") && has("build.log") && has("only.png"));
             // No × and no "contents": these were sent.
             verify(!has("20 B · contents"));
+            // A scaled-down image says so (#267).
+            verify(has("3 B · scaled"));
             compare(find(list.contentItem, c => c instanceof Image && c.visible).length, 0);
             const bubbles = find(list.contentItem, c => c.notes !== undefined && c.hasText !== undefined);
             const withText = bubbles.find(b => b.parent.attached.length === 2);

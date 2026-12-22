@@ -38,6 +38,9 @@
 // remove it (`removeAttachment`). Ctrl+V asks the window first
 // (`pasteWanted`), which attaches the clipboard's image if it has one and
 // otherwise pastes its text (`pasteText`). Dropped files are the window's.
+// An image over the cap (#267) offers Scale down and Send as path on its
+// chip (`fitAttachment`); Ctrl+Shift+S scales down every one waiting
+// (`scaleWanted`).
 import QtQuick
 import ".."
 
@@ -106,6 +109,10 @@ FocusScope {
     signal removeAttachment(string id)
     // Ctrl+V: the window attaches an image, or calls `pasteText`.
     signal pasteWanted
+    // An oversized image's choice on its chip: "scaled" or "path".
+    signal fitAttachment(string id, string how)
+    // Ctrl+Shift+S: scale down every oversized image.
+    signal scaleWanted
 
     // Where the caret is, for `pasteText`.
     function caret() {
@@ -374,6 +381,7 @@ FocusScope {
         // Nothing comes off while a send is on its way.
         locked: root.readOnly
         onRemove: id => root.removeAttachment(id)
+        onFit: (id, how) => root.fitAttachment(id, how)
     }
 
     // Where the notes bar, or else the box, starts.
@@ -542,6 +550,8 @@ FocusScope {
                         root.submit();
                     } else if (ctrl && !shift && event.key === Qt.Key_V && !root.readOnly) {
                         root.pasteWanted();
+                    } else if (ctrl && shift && event.key === Qt.Key_S && !root.readOnly) {
+                        root.scaleWanted();
                     } else if (ctrl && event.key === Qt.Key_Backspace && edit.text === "" && root.notes.length > 0) {
                         root.clearNotes();
                     } else if (ctrl && event.key === Qt.Key_U && !edit.readOnly) {

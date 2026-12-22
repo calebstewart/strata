@@ -128,6 +128,15 @@ struct AttachFileParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct FitParams {
+    id: String,
+    /// `scaled` or `path`.
+    #[serde(rename = "as")]
+    how: super::attachment::Fit,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CancelPromptParams {
     id: String,
     uuid: String,
@@ -311,6 +320,16 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
                 .await
                 .map_err(|e| RpcError::internal(format!("agent.attachment.add failed: {e}")))??;
             Ok::<_, RpcError>(json!({ "attachment": added }))
+        }
+    });
+    let s = service.clone();
+    registry.register("agent.attachment.fit", move |p: FitParams| {
+        let s = s.clone();
+        async move {
+            let fitted = tokio::task::spawn_blocking(move || s.attachments()?.fit(&p.id, p.how))
+                .await
+                .map_err(|e| RpcError::internal(format!("agent.attachment.fit failed: {e}")))??;
+            Ok::<_, RpcError>(json!({ "attachment": fitted }))
         }
     });
     let s = service.clone();
