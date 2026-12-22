@@ -120,12 +120,13 @@ While the drawer is open, new notifications appear in it instead of as toasts. W
 
 **Focus mode** (`Mod+F`, or the chip in the drawer's header) is per project. Normal notifications go straight to the history. Critical ones, and the project's own agents, still interrupt.
 
-**While you share your screen** (any screencast, a whole monitor or one window), no toast appears, not even a critical or agent one, and a toast already up goes away. Notifications still reach the centre unread and light the status line as usual. Toasts come back when the last share stops.
+**While you share your screen** (any screencast, a whole monitor or one window), no toast appears, not even a critical or agent one, and a toast already up goes away. Notifications still reach the centre unread and light the status line as usual. Toasts come back when the last share stops. If they stay away after a share ended (the app sharing crashed and Hyprland never said it stopped), `strata notifications end-sharing` brings them back. A share already running when strata-core starts is not noticed.
 
 ```sh
 strata notifications list [--limit 20]
 strata notifications clear [--app <name>]
 strata notifications focus [<project>] [--on | --off]
+strata notifications end-sharing
 ```
 
 ## Projects

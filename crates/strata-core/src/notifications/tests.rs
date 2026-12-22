@@ -433,7 +433,7 @@ async fn sharing_hides_toasts_and_sends_new_ones_to_the_history() {
     let transient = f.notify(volume);
     while f.event().is_some() {}
 
-    f.router.set_sharing(true);
+    assert!(f.router.screencast(Screencast::Started));
     let mut closed: Vec<u32> = std::iter::from_fn(|| f.event())
         .map(|(method, params)| {
             assert_eq!(method, "notifications.closed");
@@ -456,11 +456,15 @@ async fn sharing_hides_toasts_and_sends_new_ones_to_the_history() {
     assert!(f.event().is_none());
     assert_eq!(f.part()["unread"], json!(5));
 
-    // Starting again changes nothing.
-    f.router.set_sharing(true);
+    // A second share on top changes nothing, and the screen stays shared
+    // until both have stopped.
+    assert!(f.router.screencast(Screencast::Started));
+    assert!(f.event().is_none());
+    assert!(f.router.screencast(Screencast::Stopped));
+    f.notify(app("still", Urgency::Critical));
     assert!(f.event().is_none());
 
-    f.router.set_sharing(false);
+    assert!(!f.router.screencast(Screencast::Stopped));
     assert_eq!(f.part()["sharing"], json!(false));
     // Nothing is replayed, and new toasts show again.
     assert!(f.event().is_none());
@@ -469,9 +473,26 @@ async fn sharing_hides_toasts_and_sends_new_ones_to_the_history() {
 }
 
 #[tokio::test]
+async fn ending_every_share_recovers_from_a_lost_stop() {
+    let mut f = Fixture::new();
+    f.router.screencast(Screencast::Started);
+    f.router.screencast(Screencast::Started);
+    // One stop never came.
+    f.router.screencast(Screencast::Stopped);
+    assert_eq!(f.part()["sharing"], json!(true));
+    assert!(!f.router.screencast(Screencast::AllEnded));
+    assert_eq!(f.part()["sharing"], json!(false));
+    f.notify(app("x", Urgency::Normal));
+    assert_eq!(f.event().unwrap().0, "notifications.toast");
+    // A stray stop afterwards does not go below zero.
+    assert!(!f.router.screencast(Screencast::Stopped));
+    assert!(f.router.screencast(Screencast::Started));
+}
+
+#[tokio::test]
 async fn sharing_and_the_lock_are_separate_rules() {
     let mut f = Fixture::new();
-    f.router.set_sharing(true);
+    f.router.screencast(Screencast::Started);
     f.router.set_locked(true);
     f.router.set_locked(false);
     // Unlocking does not undo sharing.
@@ -479,7 +500,7 @@ async fn sharing_and_the_lock_are_separate_rules() {
     assert!(f.event().is_none());
     // Nor stopping sharing the lock.
     f.router.set_locked(true);
-    f.router.set_sharing(false);
+    f.router.screencast(Screencast::Stopped);
     f.notify(app("y", Urgency::Critical));
     assert!(f.event().is_none());
     f.router.set_locked(false);

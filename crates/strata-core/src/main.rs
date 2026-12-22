@@ -143,6 +143,7 @@ async fn run(config: Config) -> Result<(), String> {
         hypr_rx,
         signals_tx,
         notifications.clone(),
+        hypr.locator().clone(),
     ));
     let palette = palette::Palette::new(
         store.clone(),
