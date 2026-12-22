@@ -177,6 +177,32 @@ pub fn plan(world: &World, channels: &HashSet<String>, posted: &HashSet<i64>, no
     p
 }
 
+/// What to do with the channels a bridge before this one made.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Adopted {
+    /// Kept: one per agent still remote, by the agent its topic names.
+    pub keep: Vec<(String, Id<ChannelMarker>)>,
+    /// Deleted: the rest.
+    pub delete: Vec<Id<ChannelMarker>>,
+}
+
+/// Which existing channels to keep and which to delete.
+pub fn adopt(
+    existing: &[(Id<ChannelMarker>, Option<String>)],
+    remote: &HashSet<String>,
+) -> Adopted {
+    let mut a = Adopted::default();
+    for (channel, topic) in existing {
+        match topic {
+            Some(agent) if remote.contains(agent) && !a.keep.iter().any(|(k, _)| k == agent) => {
+                a.keep.push((agent.clone(), *channel));
+            }
+            _ => a.delete.push(*channel),
+        }
+    }
+    a
+}
+
 /// A channel's name for an agent: its title, as Discord takes channel
 /// names (lowercase, dashes, up to 100 characters).
 pub fn channel_name(title: &str) -> String {
@@ -312,15 +338,16 @@ impl Bridge {
         if let Some(gateway) = self.gateway.take() {
             gateway.abort();
         }
-        if let Some(old) = self.discord.take() {
-            // Forgotten or reconfigured: its channels go, cards and all.
-            for (_, channel) in self.channels.drain() {
-                let _ = old.delete_channel(channel).await;
-            }
-        }
+        let old = self.discord.take();
         self.channels.clear();
         self.cards.clear();
         if !remote.configured {
+            // Forgotten: the channels go, cards and all.
+            if let Some(old) = old {
+                for (channel, _) in old.channels().await.unwrap_or_default() {
+                    let _ = old.delete_channel(channel).await;
+                }
+            }
             return;
         }
         self.status("connecting", None, None).await;
@@ -342,10 +369,27 @@ impl Bridge {
                 return;
             }
         };
-        // A clean slate: whatever is left in the category is from before.
-        if let Ok(old) = discord.channels().await {
-            for (channel, _) in old {
+        // The channels a bridge before this one made: a session that is
+        // still remote keeps its channel and its history, without the cards
+        // nobody tracks any more (what still waits is posted again).
+        // Channels of sessions that are gone or not remote go.
+        if let Ok(existing) = discord.channels().await {
+            let remote: HashSet<String> =
+                self.world.remote_agents().map(|a| a.id.clone()).collect();
+            let Adopted { keep, delete } = adopt(&existing, &remote);
+            for channel in delete {
                 let _ = discord.delete_channel(channel).await;
+            }
+            for (agent, channel) in keep {
+                match discord.unsettled_cards(channel).await {
+                    Ok(stale) => {
+                        for message in stale {
+                            let _ = discord.delete_message(channel, message).await;
+                        }
+                    }
+                    Err(err) => tracing::warn!("cannot read the channel of {agent}: {err}"),
+                }
+                self.channels.insert(agent, channel);
             }
         }
         let out = self.interactions_tx.clone();
@@ -806,6 +850,23 @@ mod tests {
         let channels: HashSet<String> = ["a".to_owned()].into();
         let p = plan(&world(true), &channels, &[1].into(), 2000);
         assert_eq!(p, Plan::default());
+    }
+
+    #[test]
+    fn a_restart_keeps_the_channels_of_sessions_still_remote() {
+        let id = |n: u64| Id::<ChannelMarker>::new(n);
+        let existing = vec![
+            (id(1), Some("a".to_owned())),
+            (id(2), Some("gone".to_owned())),
+            (id(3), None),
+            (id(4), Some("a".to_owned())),
+            (id(5), Some("b".to_owned())),
+        ];
+        let remote: HashSet<String> = ["a".to_owned(), "b".to_owned()].into();
+        let a = adopt(&existing, &remote);
+        assert_eq!(a.keep, [("a".to_owned(), id(1)), ("b".to_owned(), id(5))]);
+        // Another session's, a stray, and a second one for the same session.
+        assert_eq!(a.delete, [id(2), id(3), id(4)]);
     }
 
     #[test]

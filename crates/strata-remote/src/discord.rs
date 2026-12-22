@@ -78,6 +78,8 @@ pub struct Discord {
     pub owner: Owner,
     pub guild: Id<GuildMarker>,
     pub category: Id<ChannelMarker>,
+    /// The bot's own user.
+    pub bot: Id<UserMarker>,
     /// "strata#4821 in My server, answering @caleb".
     pub summary: String,
 }
@@ -155,6 +157,7 @@ impl Discord {
             },
             guild: guild.id,
             category: Id::new(1),
+            bot: me.id,
             summary: format!("{} in {}, answering @{owner_name}", me.name, full.name),
         };
         discord.category = discord
@@ -316,6 +319,49 @@ impl Discord {
             .await
             .map_err(http_err)?;
         Ok(channel.id)
+    }
+
+    /// The bot's cards in `channel` that still have buttons: ones a bridge
+    /// before this one posted and never settled. Settled lines have none.
+    pub async fn unsettled_cards(
+        &self,
+        channel: Id<ChannelMarker>,
+    ) -> Result<Vec<Id<MessageMarker>>, String> {
+        fn has_button(c: &Component) -> bool {
+            match c {
+                Component::Button(_) | Component::SelectMenu(_) => true,
+                Component::ActionRow(r) => r.components.iter().any(has_button),
+                Component::Container(k) => k.components.iter().any(has_button),
+                Component::Section(s) => has_button(&s.accessory),
+                _ => false,
+            }
+        }
+        let messages = self
+            .http
+            .channel_messages(channel)
+            .limit(100)
+            .await
+            .map_err(http)?
+            .models()
+            .await
+            .map_err(http_err)?;
+        Ok(messages
+            .into_iter()
+            .filter(|m| m.author.id == self.bot && m.components.iter().any(has_button))
+            .map(|m| m.id)
+            .collect())
+    }
+
+    pub async fn delete_message(
+        &self,
+        channel: Id<ChannelMarker>,
+        message: Id<MessageMarker>,
+    ) -> Result<(), String> {
+        self.http
+            .delete_message(channel, message)
+            .await
+            .map_err(http)?;
+        Ok(())
     }
 
     pub async fn delete_channel(&self, channel: Id<ChannelMarker>) -> Result<(), String> {
