@@ -41,9 +41,11 @@ use crate::notifications::{Action, Incoming, Notifications, Outcome, Sink, Urgen
 /// How long after an agent's toast its further prompts stay quiet.
 pub const COOLDOWN: Duration = Duration::from_secs(5);
 
-/// Focuses a project, by id.
-pub type FocusProject =
-    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+/// Focuses an agent: the scratch terminal its process (its pid, for a
+/// terminal agent) runs in, or else its project, by id.
+pub type FocusProject = Arc<
+    dyn Fn(Option<String>, Option<i64>) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync,
+>;
 
 /// One agent that is waiting for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +54,8 @@ struct Entry {
     state: AgentState,
     /// Where a click goes.
     project: Option<String>,
+    /// The agent's process, for a terminal agent.
+    pid: Option<i64>,
     /// The notification is still open. A dismissed one is not raised again
     /// until the agent starts waiting anew.
     open: bool,
@@ -82,8 +86,9 @@ fn incoming(agent: &AgentInfo, replaces: Option<u32>, quiet: bool) -> Incoming {
         summary,
         agent.detail.clone().unwrap_or_default(),
     );
-    // Only an agent in a project has somewhere to go.
-    if agent.project.is_some() {
+    // Somewhere to go: an agent's project, or the scratch terminal a
+    // terminal agent outside every project may run in.
+    if agent.project.is_some() || agent.pid.is_some() {
         n.actions.push(Action {
             key: "default".into(),
             label: "Show".into(),
@@ -152,6 +157,7 @@ impl Bridge {
                         id,
                         state: agent.state,
                         project: agent.project.clone(),
+                        pid: agent.pid,
                         open: true,
                     },
                 );
@@ -247,11 +253,19 @@ impl Bridge {
     }
 
     /// Handles what the router says about one of our notifications.
-    /// Returns the project to focus when the user clicked it.
-    pub fn on_outcome(&mut self, id: u32, outcome: &Outcome) -> Option<String> {
+    /// Returns the project to focus and the agent's pid when the user
+    /// clicked it: either may be missing (an agent in the shared scratch
+    /// terminal has a pid but no project), not both.
+    pub fn on_outcome(
+        &mut self,
+        id: u32,
+        outcome: &Outcome,
+    ) -> Option<(Option<String>, Option<i64>)> {
         let entry = self.entries.values_mut().find(|e| e.id == id)?;
         match outcome {
-            Outcome::Action(key) if key == "default" => entry.project.clone(),
+            Outcome::Action(key) if key == "default" => (entry.project.is_some()
+                || entry.pid.is_some())
+            .then(|| (entry.project.clone(), entry.pid)),
             Outcome::Action(_) | Outcome::Replied(_) => None,
             Outcome::Closed(_) => {
                 // A close that crossed a replacement in the channel is for
@@ -286,8 +300,8 @@ pub async fn run(agents: Arc<AgentService>, router: Arc<Notifications>, focus: F
             // before it.
             biased;
             Some((id, outcome)) = outcomes.recv() => {
-                if let Some(project) = bridge.on_outcome(id, &outcome) {
-                    tokio::spawn(focus(project));
+                if let Some((project, pid)) = bridge.on_outcome(id, &outcome) {
+                    tokio::spawn(focus(project, pid));
                 }
             }
             transition = transitions.recv() => match transition {
@@ -356,7 +370,11 @@ mod tests {
         fn pump(&mut self) -> Vec<String> {
             let mut focus = Vec::new();
             while let Ok((id, outcome)) = self.outcomes.try_recv() {
-                focus.extend(self.bridge.on_outcome(id, &outcome));
+                focus.extend(
+                    self.bridge
+                        .on_outcome(id, &outcome)
+                        .and_then(|(project, _)| project),
+                );
             }
             focus
         }
@@ -644,6 +662,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_terminal_agent_outside_every_project_can_still_be_shown() {
+        // It may run in the shared scratch terminal, which its pid finds.
+        let mut f = Fixture::new();
+        let mut waiting = agent("a", AgentState::WaitingInput, None);
+        waiting.pid = Some(4300);
+        f.bridge.on_transition(&to(&waiting, None));
+        assert_eq!(f.history()[0]["actions"][0]["key"], "default");
+        let id = f.history()[0]["id"].as_u64().unwrap() as u32;
+        f.router.invoke(id, "default").unwrap();
+        let (_, outcome) = f.outcomes.try_recv().unwrap();
+        assert_eq!(f.bridge.on_outcome(id, &outcome), Some((None, Some(4300))));
+    }
+
+    #[tokio::test]
     async fn clicking_focuses_the_project_and_dismissing_silences_the_prompt() {
         let mut f = Fixture::new();
         let waiting = agent("a", AgentState::NeedsPermission, Some("7"));
@@ -702,7 +734,7 @@ mod tests {
         );
         let router = Notifications::new(store, hub.clone()).unwrap();
         let (focused_tx, mut focused) = mpsc::unbounded_channel();
-        let focus: FocusProject = Arc::new(move |project| {
+        let focus: FocusProject = Arc::new(move |project, _pid| {
             let tx = focused_tx.clone();
             Box::pin(async move {
                 let _ = tx.send(project);

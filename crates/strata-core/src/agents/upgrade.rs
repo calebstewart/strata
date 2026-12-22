@@ -145,6 +145,9 @@ pub struct HostInfo {
     pub expected: Option<String>,
     /// The host runs another build than `expected`.
     pub stale: bool,
+    /// It is stale, and restarting it did not help: strata will not try
+    /// again, so it is up to the user (`notice` says where to look).
+    pub gave_up: bool,
     /// What to show about it, or `null`.
     pub notice: Option<String>,
 }
@@ -218,6 +221,7 @@ impl AgentService {
             build: up.reported.clone(),
             expected: self.expected_build().map(str::to_owned),
             stale: up.stale,
+            gave_up: up.stale && up.gave_up,
             notice,
         }
     }
@@ -266,7 +270,8 @@ impl AgentService {
         {
             return Some(format!("{} is {}", a.id, a.state.as_str()));
         }
-        if let Some(r) = inner.requests.values().next() {
+        // A design request waits on the user, not the host.
+        if let Some(r) = inner.requests.values().find(|r| !r.is_design()) {
             return Some(format!("{} has a request open", r.agent));
         }
         for (id, live) in &inner.live {

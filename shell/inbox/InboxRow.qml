@@ -289,10 +289,16 @@ Item {
                 label: "always"
                 available: row.allowable
             }
+            // The agent wants to show a design.
+            KeyHint {
+                visible: !!row.request && row.request.kind === "design"
+                key: "y"
+                label: "open design"
+            }
             KeyHint {
                 visible: !!row.request
                 key: "n"
-                label: row.request && row.request.kind === "question" ? "dismiss" : "deny"
+                label: row.request && (row.request.kind === "question" || row.request.kind === "design") ? "dismiss" : "deny"
             }
 
             // An agent holding a message from another session.

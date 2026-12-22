@@ -143,6 +143,27 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The palette's agent picker for a screenshot's Send to…: what
+          # it lists, in what order, and what it preselects, offscreen.
+          send-picker = import ./nix/tests/send-picker.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
+          # The palette's agent sessions and system toggles: which are
+          # listed, where they go and what they say they will do, offscreen.
+          palette-entries = import ./nix/tests/palette-entries.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
+          # The palette's clipboard history rows and preview footer,
+          # offscreen.
+          palette-clips = import ./nix/tests/palette-clips.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The agent window's status strip and task lines, offscreen.
           status-strip = import ./nix/tests/status-strip.nix {
             inherit pkgs;
@@ -156,8 +177,29 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # Closed sessions on the + new tab (#234): what is left of each,
+          # titles as plain text, and Reopen and Discard…, offscreen.
+          closed-sessions = import ./nix/tests/closed-sessions.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
+          # The agent host's chip: quiet while stale, red once a restart
+          # failed, folding, and its popover, offscreen.
+          host-chip = import ./nix/tests/host-chip.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # Code blocks coloured by syntax, and copied exactly, offscreen.
           syntax = import ./nix/tests/syntax.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
+          # Web addresses found in text, marked while Ctrl is held, and
+          # found under a point, offscreen.
+          links = import ./nix/tests/links.nix {
             inherit pkgs;
             shell = (mkPackages pkgs).strata-shell;
           };
@@ -180,6 +222,13 @@
           lock-unlock = import ./nix/tests/lock-unlock.nix {
             inherit pkgs;
             lock = (mkPackages pkgs).strata-lock;
+          };
+
+          # The volume and brightness pill: when it shows and what it
+          # draws, offscreen.
+          osd = import ./nix/tests/osd.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
           };
 
           # The overlay's system tiles in every display state, offscreen.

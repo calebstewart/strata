@@ -1,0 +1,136 @@
+// The volume and brightness pill (#251): a brief level indicator on the
+// focused screen after a volume, mute, mic-mute or brightness key.
+//
+// The key binds ask for it (nix/hm/keymap.nix): each runs its wpctl or
+// brightnessctl command, then `quickshell ipc call osd volume` (or `mic`), or
+// `osd brightness <percent>` with the level brightnessctl reported. So it
+// shows exactly when a key is pressed, not when the overlay's slider moves or
+// an app changes the volume, and it works for brightness, which sends no
+// change events. A host's own bind can make the same call.
+//
+// Volume and the mic are read here, live from PipeWire's default sink and
+// source (tracked always, so the first show is already right, and the bar
+// follows if wpctl's change lands after the call). Brightness is passed in:
+// the device brightnessctl changed may not be the first in sysfs.
+//
+// The surface floats over windows, bottom centre, and never takes the
+// keyboard or the pointer. It is not shown on the lock screen, whose
+// session-lock surfaces cover it (#276), nor while the overlay is open.
+import Quickshell
+import Quickshell.Io
+import Quickshell.Wayland
+import Quickshell.Services.Pipewire
+import QtQuick
+import ".."
+
+Scope {
+    id: root
+
+    // The overlay is open: its tiles show the level instead.
+    property bool suppressed: false
+
+    readonly property var sink: Pipewire.defaultAudioSink
+    readonly property var source: Pipewire.defaultAudioSource
+
+    PwObjectTracker {
+        objects: [root.sink, root.source].filter(n => n)
+    }
+
+    readonly property var node: state.kind === "mic" ? source : state.kind === "volume" ? sink : null
+    readonly property bool nodeReady: node !== null && node.ready && node.audio !== null
+
+    // Brightness in percent, as the brightness key reported it.
+    property int brightnessPercent: -1
+    // The screen the pill is (or was last) shown on.
+    property var screen: null
+
+    OsdState {
+        id: state
+
+        suppressed: root.suppressed
+        onShowing: root.screen = FocusedScreen.screen
+    }
+
+    IpcHandler {
+        target: "osd"
+
+        // After a wpctl command on the default sink (volume) or source
+        // (mic). Nothing shows without the device: the key did nothing.
+        //
+        // One function per kind, and none named `show`: `quickshell ipc`
+        // reads `show` as its own subcommand, so `call osd show volume`
+        // fails before it reaches the shell.
+        function volume(): void {
+            if (root.sink !== null)
+                state.show("volume");
+        }
+        function mic(): void {
+            if (root.source !== null)
+                state.show("mic");
+        }
+
+        // The backlight's new level, from the brightnessctl command that set
+        // it (`brightnessctl -m`), so it is the device that changed even on a
+        // machine with more than one backlight.
+        function brightness(percent: int): void {
+            if (percent < 0)
+                return;
+            root.brightnessPercent = percent;
+            state.show("brightness");
+        }
+    }
+
+    PanelWindow {
+        id: window
+
+        screen: root.screen
+        // Kept while the pill fades out.
+        visible: root.screen !== null && (state.shown || pill.opacity > 0)
+
+        anchors.bottom: true
+        // The pill's bottom edge sits 12% up the screen; the surface is
+        // larger by `shadowRoom` all round so the shadow is not clipped.
+        margins.bottom: (root.screen ? root.screen.height * 0.12 : 0) - pill.shadowRoom
+
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.namespace: "strata-osd"
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        exclusionMode: ExclusionMode.Ignore
+
+        color: "transparent"
+        implicitWidth: pill.implicitWidth + 2 * pill.shadowRoom
+        implicitHeight: pill.implicitHeight + 2 * pill.shadowRoom
+
+        // Clicks go through to the windows underneath.
+        mask: Region {}
+
+        OsdPill {
+            id: pill
+
+            kind: state.kind || "volume"
+            // -1 (unknown) until PipeWire has the device's state: the mic
+            // then reads "Mic --" rather than guess.
+            percent: state.kind === "brightness" ? root.brightnessPercent : root.nodeReady ? Math.round(root.node.audio.volume * 100) : -1
+            muted: root.nodeReady && root.node.audio.muted
+
+            x: pill.shadowRoom
+            width: implicitWidth
+            height: implicitHeight
+            // Rises a few pixels as it fades in.
+            y: pill.shadowRoom + (state.shown ? 0 : Theme.spaceS)
+            opacity: state.shown ? 1 : 0
+
+            Behavior on opacity {
+                NumberAnimation {
+                    duration: state.shown ? Theme.motionFast : Theme.motionNormal
+                }
+            }
+            Behavior on y {
+                NumberAnimation {
+                    duration: Theme.motionFast
+                    easing.type: Theme.motionEasing
+                }
+            }
+        }
+    }
+}

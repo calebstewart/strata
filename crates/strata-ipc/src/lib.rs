@@ -156,6 +156,10 @@ pub mod codes {
     /// agent's branch: a checkout with uncommitted changes, a conflict, a
     /// detached checkout. Nothing was changed; the message says why.
     pub const GIT_REFUSED: i64 = -32005;
+    /// GitHub could not be read (the intake orchestrator's GitHub tools):
+    /// no github.com origin, no token or a refused one, the rate limit, no
+    /// network. The message says which, for the orchestrator to relay.
+    pub const GITHUB_UNAVAILABLE: i64 = -32006;
 }
 
 /// A project as the daemon reports it (`project.list`, the `projects` part
@@ -191,6 +195,11 @@ pub struct ProjectInfo {
     /// older daemon.
     #[serde(default)]
     pub default_permission_mode: Option<String>,
+    /// The Home project: $HOME, on every numbered workspace. It is never
+    /// closed and has no colour; `open` says whether it has any windows. It
+    /// has no agents. Absent (false) from an older daemon.
+    #[serde(default)]
+    pub home: bool,
 }
 
 /// A Hyprland window as the daemon tracks it (`window.list`).
@@ -370,6 +379,7 @@ mod tests {
             last_opened_at: Some(5),
             color: Some(3),
             default_permission_mode: Some("auto".into()),
+            home: false,
         };
         let value = serde_json::to_value(&info).unwrap();
         assert_eq!(value["lastOpenedAt"], json!(5));

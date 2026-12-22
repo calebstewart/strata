@@ -23,12 +23,29 @@ pub struct Config {
     pub comms: CommsConfig,
     /// The git that makes and removes hosted agents' worktrees.
     pub git: String,
+    /// The `gh` whose token (`gh auth token`) the intake orchestrator's
+    /// GitHub tools read with, when strata-core's environment has no
+    /// `GITHUB_TOKEN` (agents::github).
+    pub gh: String,
     /// The Claude Code a hand-off runs in its terminal (`claude --resume`):
     /// the one the agent host runs, when the home-manager module knows it.
     pub claude: String,
+    /// The `wl-paste` (wl-clipboard) a screenshot is pasted into an agent's
+    /// reply box with (agents::attachment).
+    pub clipboard: String,
+    /// Clipboard history (crate::clipboard): read with `clipboard`, put
+    /// back with `screenshots.copy`.
+    pub clipboard_history: ClipboardHistoryConfig,
     pub agent_host: AgentHostConfig,
     pub design: DesignConfig,
     pub spend: SpendConfig,
+    pub battery: BatteryConfig,
+    pub scratch: ScratchConfig,
+    pub screenshots: ScreenshotsConfig,
+    /// The Home project's directory (every numbered workspace is Home).
+    /// Default: `$HOME`, filled in by the daemon at start. `None` here
+    /// (and in tests) means no Home project.
+    pub home: Option<String>,
 }
 
 impl Default for Config {
@@ -41,10 +58,17 @@ impl Default for Config {
             database: None,
             comms: CommsConfig::default(),
             git: "git".into(),
+            gh: "gh".into(),
             claude: "claude".into(),
+            clipboard: "wl-paste".into(),
+            clipboard_history: ClipboardHistoryConfig::default(),
             agent_host: AgentHostConfig::default(),
             design: DesignConfig::default(),
             spend: SpendConfig::default(),
+            battery: BatteryConfig::default(),
+            scratch: ScratchConfig::default(),
+            screenshots: ScreenshotsConfig::default(),
+            home: None,
         }
     }
 }
@@ -83,6 +107,113 @@ pub struct SpendConfig {
     pub weekly_alert_usd: Option<f64>,
 }
 
+/// Battery warnings (attention::battery).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct BatteryConfig {
+    /// Warn once (a normal notification) when the charge falls to this
+    /// percentage on battery. 0: never.
+    pub low: u8,
+    /// Warn once with a notification that stays until dismissed when the
+    /// charge falls to this percentage on battery. 0: never.
+    pub critical: u8,
+    /// What to do a minute after the critical warning if still on battery.
+    pub critical_action: CriticalAction,
+}
+
+impl Default for BatteryConfig {
+    fn default() -> Self {
+        Self {
+            low: 20,
+            critical: 10,
+            critical_action: CriticalAction::None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CriticalAction {
+    #[default]
+    None,
+    Suspend,
+    Hibernate,
+}
+
+/// Screenshots (crate::screenshot).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenshotsConfig {
+    /// Where Save puts a screenshot, made if missing. `~/` is the home
+    /// directory; unset, `~/Pictures/Screenshots`.
+    pub dir: Option<String>,
+    /// The grimblast that captures.
+    pub grimblast: String,
+    /// The `wl-copy` (wl-clipboard) Copy puts a screenshot on the
+    /// clipboard with.
+    pub copy: String,
+    /// What opens a saved screenshot, or its folder when no file manager
+    /// answers `org.freedesktop.FileManager1`.
+    pub open: String,
+}
+
+impl Default for ScreenshotsConfig {
+    fn default() -> Self {
+        Self {
+            dir: None,
+            grimblast: "grimblast".into(),
+            copy: "wl-copy".into(),
+            open: "xdg-open".into(),
+        }
+    }
+}
+
+/// Clipboard history (crate::clipboard): what is kept, and what never is.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClipboardHistoryConfig {
+    /// Off: the clipboard is not watched at all.
+    pub enabled: bool,
+    /// The most clips kept; the oldest falls off.
+    pub max_entries: usize,
+    /// The largest text or file list kept. A larger one is skipped whole,
+    /// never cut short.
+    pub max_text_bytes: u64,
+    /// The largest image kept; a larger one is skipped.
+    pub max_image_bytes: u64,
+    /// All clips together; over it, the oldest fall off.
+    pub max_total_bytes: u64,
+    /// A copy made while the focused window has one of these classes
+    /// (case-insensitive) is never kept: desktop password managers.
+    pub exclude_classes: Vec<String>,
+    /// A copy whose `chromium/x-source-url` starts with one of these is
+    /// never kept: password-manager browser extensions.
+    pub exclude_sources: Vec<String>,
+}
+
+impl Default for ClipboardHistoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_entries: 100,
+            max_text_bytes: 256 * 1024,
+            max_image_bytes: 16 * 1024 * 1024,
+            max_total_bytes: 64 * 1024 * 1024,
+            exclude_classes: ["org.keepassxc.KeePassXC", "1Password", "Bitwarden"]
+                .map(String::from)
+                .to_vec(),
+            exclude_sources: [
+                // LastPass, Bitwarden and 1Password (Chrome Web Store ids).
+                "chrome-extension://hdokiejnpimakedhajhdlcegeplioahd/",
+                "chrome-extension://nngceckbapebfimnlniiiahkandclblb/",
+                "chrome-extension://aeblfdkhhhdcdjpifhhbdiojplfjncoa/",
+            ]
+            .map(String::from)
+            .to_vec(),
+        }
+    }
+}
+
 /// Design mode (agents::design).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -92,6 +223,31 @@ pub struct DesignConfig {
     /// is open and no viewer is attached. Empty (the default): never
     /// started.
     pub viewer: Vec<String>,
+}
+
+/// The scratch terminal (project::scratch): a floating terminal per project,
+/// shown and hidden over the workspace like the palette.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScratchConfig {
+    /// The window class (Wayland app_id) scratch terminals get with
+    /// `--class`. The Hyprland rules that float and style them match it, so
+    /// it must differ from `terminal.class`: a scratch is never one of the
+    /// project's saved terminals.
+    pub class: String,
+    /// Further arguments for the terminal, after strata's own (`--class`,
+    /// `-T`, `--working-directory`): the home-manager module passes the
+    /// glass opacity and padding as Alacritty `-o` overrides.
+    pub args: Vec<String>,
+}
+
+impl Default for ScratchConfig {
+    fn default() -> Self {
+        Self {
+            class: "strata-scratch".into(),
+            args: Vec::new(),
+        }
+    }
 }
 
 /// The comms space (`programs.strata.spaces.comms`): activating a notification
@@ -190,6 +346,12 @@ mod tests {
         assert_eq!(config.agent_host.build, None);
         assert!(config.design.viewer.is_empty());
         assert_eq!(config.spend.weekly_alert_usd, None);
+        assert_eq!(config.battery, BatteryConfig::default());
+        assert_eq!(config.battery.critical_action, CriticalAction::None);
+        assert_eq!(config.screenshots, ScreenshotsConfig::default());
+        assert_eq!(config.screenshots.dir, None);
+        assert_eq!(config.clipboard_history, ClipboardHistoryConfig::default());
+        assert!(config.clipboard_history.enabled);
     }
 
     #[test]
@@ -202,12 +364,31 @@ mod tests {
                 "snapshotIntervalSecs": 5,
                 "agentHost": {"build": "/nix/store/abc-strata-sidecar-0.1.0"},
                 "design": {"viewer": ["/bin/strata-design"]},
-                "spend": {"weeklyAlertUsd": 50}
+                "spend": {"weeklyAlertUsd": 50},
+                "battery": {"low": 25, "critical": 7, "criticalAction": "hibernate"},
+                "screenshots": {"dir": "/home/u/Shots", "grimblast": "/bin/grimblast", "copy": "/bin/wl-copy", "open": "/bin/xdg-open"},
+                "clipboardHistory": {"enabled": true, "maxEntries": 20, "maxTextBytes": 1024, "maxImageBytes": 2048, "maxTotalBytes": 4096, "excludeClasses": ["KeePassXC"], "excludeSources": ["chrome-extension://x/"]}
             }"#,
         )
         .unwrap();
         assert_eq!(config.spend.weekly_alert_usd, Some(50.0));
         assert_eq!(config.design.viewer, vec!["/bin/strata-design"]);
+        assert_eq!(config.screenshots.dir.as_deref(), Some("/home/u/Shots"));
+        assert_eq!(config.screenshots.copy, "/bin/wl-copy");
+        assert_eq!(config.clipboard_history.max_entries, 20);
+        assert_eq!(config.clipboard_history.max_total_bytes, 4096);
+        assert_eq!(
+            config.clipboard_history.exclude_sources,
+            vec!["chrome-extension://x/"]
+        );
+        assert_eq!(
+            config.battery,
+            BatteryConfig {
+                low: 25,
+                critical: 7,
+                critical_action: CriticalAction::Hibernate,
+            }
+        );
         assert_eq!(config.layout, Layout::Zones);
         assert_eq!(config.hyprland.dispatch_syntax, DispatchSyntax::Hyprlang);
         assert_eq!(config.terminal.restore_commands, vec!["nvim"]);

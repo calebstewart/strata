@@ -34,9 +34,14 @@ pkgs.runCommand "strata-syntax-test"
     mkdir -p t/agents t/tests
     sed -e 's/^import Quickshell$//' -e 's/^Singleton {/QtObject {/' \
       ${shell}/share/strata/shell/Theme.qml > t/Theme.qml
-    echo 'singleton Theme 1.0 Theme.qml' > t/qmldir
+    sed -e 's/^import Quickshell$//' -e 's/^Singleton {/QtObject {/' \
+      ${shell}/share/strata/shell/Modifiers.qml > t/Modifiers.qml
+    {
+      echo 'singleton Theme 1.0 Theme.qml'
+      echo 'singleton Modifiers 1.0 Modifiers.qml'
+    } > t/qmldir
     cp ${shell}/share/strata/shell/agents/{Markdown,SelectableText,CopyButton}.qml t/agents/
-    cp ${shell}/share/strata/shell/agents/syntax.js t/agents/
+    cp ${shell}/share/strata/shell/agents/{syntax,links}.js t/agents/
     cp ${./syntax.qml} t/tests/tst_syntax.qml
     qmltestrunner -input t/tests
     touch $out

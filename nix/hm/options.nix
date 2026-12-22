@@ -410,6 +410,140 @@ in
       };
     };
 
+    battery = {
+      low = lib.mkOption {
+        type = lib.types.ints.between 0 100;
+        default = 20;
+        description = ''
+          Battery percentage at which strata-core sends one notification
+          while on battery. Never while charging, and at most once per
+          discharge. 0 turns it off. The status line's battery segment
+          keeps its own colours (warn below 20%, error below 10%).
+        '';
+      };
+
+      critical = lib.mkOption {
+        type = lib.types.ints.between 0 100;
+        default = 10;
+        description = ''
+          Battery percentage at which strata-core sends a critical
+          notification, which stays until dismissed (it replaces the low
+          one). Never while charging, at most once per discharge, and
+          withdrawn when the battery charges again. 0 turns it off.
+        '';
+      };
+
+      criticalAction = lib.mkOption {
+        type = lib.types.enum [
+          "none"
+          "suspend"
+          "hibernate"
+        ];
+        default = "none";
+        description = ''
+          What strata-core does a minute after the critical notification if
+          the machine is still on battery, at or below `critical`: nothing,
+          suspend or hibernate (through logind). Plugging in meanwhile calls
+          it off; it never runs while charging. Hibernate needs swap and a
+          resume device set up on the host.
+        '';
+      };
+    };
+
+    screenshots.dir = lib.mkOption {
+      type = lib.types.str;
+      default = "${config.home.homeDirectory}/Pictures/Screenshots";
+      defaultText = lib.literalExpression ''"''${config.home.homeDirectory}/Pictures/Screenshots"'';
+      example = "~/Screenshots";
+      description = ''
+        Where a screenshot toast's Save puts the file. Made if missing; a
+        leading `~/` is the home directory. Save never overwrites a file
+        there: a taken name gets a number. Until saved, a screenshot is a
+        temporary file under `$XDG_RUNTIME_DIR`, gone at logout.
+      '';
+    };
+
+    # Clipboard history (crates/strata-core/src/clipboard): the palette's
+    # Mod+V mode. In memory only, and cleared when the screen locks.
+    clipboard = {
+      history = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Keep a history of what is copied, for the palette's clipboard mode
+          (`Mod+V`). It is held in memory only (images on tmpfs under
+          `$XDG_RUNTIME_DIR`), dropped when the screen locks, and nothing
+          is kept while locked. Copies marked by a password manager
+          (`x-kde-passwordManagerHint`) or from `excludeClasses` and
+          `excludeSources` are never kept.
+        '';
+      };
+
+      maxEntries = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 100;
+        description = "The most clips kept; the oldest falls off.";
+      };
+
+      maxTextBytes = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 256 * 1024;
+        defaultText = lib.literalExpression "256 * 1024";
+        description = ''
+          The largest text or file list kept, in bytes. A larger one is
+          skipped whole, never cut short.
+        '';
+      };
+
+      maxImageBytes = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 16 * 1024 * 1024;
+        defaultText = lib.literalExpression "16 * 1024 * 1024";
+        description = "The largest image kept, in bytes; a larger one is skipped.";
+      };
+
+      maxTotalBytes = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 64 * 1024 * 1024;
+        defaultText = lib.literalExpression "64 * 1024 * 1024";
+        description = ''
+          All clips together, in bytes (they are held in memory). Over it,
+          the oldest fall off.
+        '';
+      };
+
+      excludeClasses = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [
+          "org.keepassxc.KeePassXC"
+          "1Password"
+          "Bitwarden"
+        ];
+        description = ''
+          Window classes (case-insensitive) whose copies are never kept: a
+          copy made while one of them is focused. For desktop password
+          managers that do not mark their copies.
+        '';
+      };
+
+      excludeSources = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [
+          # LastPass, Bitwarden and 1Password (Chrome Web Store ids).
+          "chrome-extension://hdokiejnpimakedhajhdlcegeplioahd/"
+          "chrome-extension://nngceckbapebfimnlniiiahkandclblb/"
+          "chrome-extension://aeblfdkhhhdcdjpifhhbdiojplfjncoa/"
+        ];
+        description = ''
+          Prefixes of the source URL Chromium-based browsers attach to a
+          copy (`chromium/x-source-url`); a copy from a matching source is
+          never kept. The defaults are password-manager extensions. To find
+          one's: copy from it, then run
+          `wl-paste --type chromium/x-source-url`.
+        '';
+      };
+    };
+
     binds = lib.mkOption {
       type = lib.types.attrsOf bindType;
       default = { };

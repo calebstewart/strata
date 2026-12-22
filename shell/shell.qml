@@ -1,13 +1,16 @@
 // strata's Quickshell entry point: the 3px status line on every screen,
 // the hold-Alt overlay, the palette, notification toasts and the
-// notification centre, the agent windows and the agent inbox.
+// notification centre, the volume and brightness pill, the agent windows,
+// the agent inbox, and the scratch terminal's click-outside layer.
 import Quickshell
 import QtQuick
 import "palette"
 import "overlay"
 import "notifications"
+import "osd"
 import "agents"
 import "inbox"
+import "scratch"
 
 ShellRoot {
     // QML singletons are created on first use. Touch StrataState here so the
@@ -22,8 +25,23 @@ ShellRoot {
     // The palette (#8): one hidden panel, opened over IPC.
     Palette {}
 
-    // The agent inbox (#64): another hidden panel, opened over IPC.
-    Inbox {}
+    // The agent inbox (#64): another hidden panel, opened over IPC, and by
+    // the agent window bind where there is no agent window to open (Home).
+    Inbox {
+        id: inbox
+    }
+
+    Connections {
+        target: AgentWindows
+
+        function onInboxWanted() {
+            inbox.show();
+        }
+    }
+
+    // Click-outside for the scratch terminal (#258), mapped while one is
+    // shown.
+    ScratchCatcher {}
 
     Variants {
         model: Quickshell.screens
@@ -38,6 +56,12 @@ ShellRoot {
         id: overlay
     }
     Toasts {}
+
+    // The volume and brightness pill (#251), shown by the hardware key
+    // binds over IPC; not while the overlay, which shows the levels, is up.
+    Osd {
+        suppressed: overlay.shown
+    }
 
     // The notification centre (#105): a drawer, opened over IPC (Mod+N).
     Drawer {}

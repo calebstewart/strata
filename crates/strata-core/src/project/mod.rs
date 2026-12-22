@@ -11,6 +11,15 @@
 //!   (allowlisted) foreground program. When the project opens, every saved
 //!   terminal without a live window is started again; after a reboot that is
 //!   all of them.
+//! - The Home project is the home directory (`Config::home`), and it owns
+//!   every numbered workspace (`1`, `2`, …), so every monitor starts in it
+//!   and no workspace strata knows of is in no project. It is never closed
+//!   and holds no colour: it shows as open while it has windows. Opening it
+//!   goes to the numbered workspace used last that still has windows. It
+//!   has no agents (`agents` leaves it out).
+//!
+//! - Each project also has a scratch terminal, shown over its workspace on a
+//!   key and hidden again (see [`scratch`]).
 //!
 //! The service keeps a copy of Hyprland's window list, refreshed from
 //! `j/clients` after any window or workspace event (debounced) and every
@@ -18,6 +27,7 @@
 //! interpreting each event.
 
 pub mod rpc;
+pub mod scratch;
 pub mod store;
 pub mod terminal;
 
@@ -49,6 +59,9 @@ const REMOVAL_GRACE: Duration = Duration::from_secs(5);
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
 /// Events are coalesced for this long before the window list is refreshed.
 const DEBOUNCE: Duration = Duration::from_millis(40);
+/// The title of a project's agent window, before the project's workspace
+/// (`AgentWindows.title` in the shell: "Agents · strata").
+pub const AGENT_WINDOW_TITLE_PREFIX: &str = "Agents · ";
 
 /// Events after which the window list or workspaces may have changed: these
 /// re-read `j/clients` (debounced). Title and focus changes, which shells
@@ -72,6 +85,9 @@ struct PendingLaunch {
     project_id: i64,
     /// The saved terminal being restored, or None for a fresh one.
     terminal_id: Option<i64>,
+    /// Where its window goes if it maps elsewhere: the project's workspace,
+    /// or for Home the numbered one it was started for.
+    workspace: String,
     started: Instant,
 }
 
@@ -86,9 +102,20 @@ struct Inner {
     launches: Vec<PendingLaunch>,
     /// Terminal row id -> when its window closed.
     removals: HashMap<i64, Instant>,
+    /// Scratch terminals started and not yet mapped.
+    scratch_launches: Vec<scratch::ScratchLaunch>,
     /// `windows` has been listed since Hyprland (re)connected: a window not
     /// in it is one that just mapped.
     listed: bool,
+    /// Numbered (Home) workspaces, most recently focused first.
+    home_recent: Vec<String>,
+    /// Home's terminals have been restored since the daemon started, or
+    /// there was no numbered workspace to restore them onto.
+    home_checked: bool,
+    /// The workspace of a project that just became Home (it was opened at
+    /// the home directory before Home existed): its windows, live or
+    /// parked, are moved onto a numbered workspace by the next refresh.
+    adopt_from: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -138,6 +165,19 @@ impl ProjectService {
         spawner: Arc<dyn Spawner>,
         proc: ProcFs,
     ) -> Arc<Self> {
+        let mut inner = Inner::default();
+        if let Some(home) = &config.home {
+            // Canonical, as every other project's path is, so agents and
+            // `project open ~` find it.
+            let path = Path::new(home)
+                .canonicalize()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| home.clone());
+            match store::ensure_home(&store.conn(), &path) {
+                Ok((_, adopted)) => inner.adopt_from = adopted,
+                Err(err) => tracing::warn!("cannot make the Home project: {err}"),
+            }
+        }
         let service = Arc::new(Self {
             config,
             store,
@@ -145,7 +185,7 @@ impl ProjectService {
             hub,
             spawner,
             proc,
-            inner: Mutex::new(Inner::default()),
+            inner: Mutex::new(inner),
         });
         if let Err(err) = store::reconcile_colors(&service.store.conn()) {
             tracing::warn!("cannot reconcile project colours: {err}");
@@ -174,6 +214,7 @@ impl ProjectService {
                     Some(Signal::Connected) => {
                         self.inner.lock().await.connected = true;
                         self.refresh_logged().await;
+                        self.restore_home().await;
                     }
                     Some(Signal::Disconnected) => {
                         let mut inner = self.inner.lock().await;
@@ -247,6 +288,43 @@ impl ProjectService {
         }
     }
 
+    /// Once per daemon start, while a numbered workspace is focused (as
+    /// after a login), opens Home so its saved terminals come back, as
+    /// opening any project restores its own. Only terminals with no live
+    /// window are started: after a daemon restart in the middle of a
+    /// session the first refresh has matched every live one to its row
+    /// again, so nothing is started twice. Other windows (an `exec-once`
+    /// browser) do not stop it.
+    async fn restore_home(&self) {
+        let home = {
+            let mut inner = self.inner.lock().await;
+            if inner.home_checked || !inner.listed {
+                return;
+            }
+            inner.home_checked = true;
+            if !store::is_numbered(&inner.active_workspace) {
+                return;
+            }
+            match store::list(&self.store.conn()) {
+                Ok(projects) => projects.into_iter().find(|p| p.is_home()),
+                Err(err) => {
+                    tracing::warn!("cannot read projects: {err}");
+                    None
+                }
+            }
+        };
+        let Some(home) = home else {
+            return;
+        };
+        // (`fresh` makes no difference: Home never starts a terminal of
+        // its own.)
+        match self.open(home, None, false).await {
+            Ok(r) if r.launched > 0 => tracing::info!("restored {} Home terminals", r.launched),
+            Ok(_) => {}
+            Err(err) => tracing::warn!("cannot restore Home: {err}"),
+        }
+    }
+
     async fn refresh_logged(&self) {
         let mut inner = self.inner.lock().await;
         if let Err(err) = self.refresh(&mut inner).await {
@@ -261,8 +339,21 @@ impl ProjectService {
         inner
             .launches
             .retain(|l| l.started.elapsed() < LAUNCH_TIMEOUT);
+        let proc = &self.proc;
+        inner.scratch_launches.retain(|l| l.pending(proc));
         if !inner.connected {
             return;
+        }
+        // Hyprland sends no event when a floating window is dragged or
+        // resized, so while a scratch is shown its box (the hole in the
+        // shell's click-outside layer) is re-read every second.
+        let scratch_shown = inner.windows.values().any(|c| {
+            scratch::is_scratch(&self.config, c) && c.workspace.key() != scratch::SCRATCH_WORKSPACE
+        });
+        if scratch_shown {
+            if let Err(err) = self.refresh(&mut inner).await {
+                tracing::debug!("refresh failed: {err}");
+            }
         }
         let expired: Vec<i64> = inner
             .removals
@@ -298,12 +389,20 @@ impl ProjectService {
             .await?
             .map(|c| hypr::normalize_address(&c.address));
         inner.connected = true;
+        if store::is_numbered(&inner.active_workspace) {
+            let ws = inner.active_workspace.clone();
+            inner.home_recent.retain(|w| *w != ws);
+            inner.home_recent.insert(0, ws);
+            inner.home_recent.truncate(16);
+        }
 
-        let windows: BTreeMap<String, hypr::Client> = clients
+        let mut windows: BTreeMap<String, hypr::Client> = clients
             .into_iter()
             .filter(|c| c.mapped)
             .map(|c| (hypr::normalize_address(&c.address), c))
             .collect();
+
+        self.adopt_windows(inner, &mut windows).await;
 
         let projects = store::list(&self.store.conn()).map_err(db_err)?;
         let mut rows = store::terminals(&self.store.conn()).map_err(db_err)?;
@@ -348,7 +447,7 @@ impl ProjectService {
                     if project.map(|p| p.id) != Some(target.id) {
                         moves.push(Dispatch::MoveWindowSilent {
                             address: address.clone(),
-                            workspace: target.workspace.clone(),
+                            workspace: launch.workspace.clone(),
                         });
                     }
                     project = Some(target);
@@ -397,9 +496,21 @@ impl ProjectService {
         }
         if inner.listed {
             moves.extend(self.place_design_windows(&inner.windows, &windows, &projects));
+            moves.extend(Self::place_agent_windows(
+                &inner.windows,
+                &windows,
+                &projects,
+                inner.active_window.as_deref(),
+            ));
         }
         inner.windows = windows;
         inner.listed = true;
+        // Logged, not returned: an error here must not stop the terminal
+        // rows below from being saved.
+        match self.stray_scratches(inner).await {
+            Ok(dispatches) => moves.extend(dispatches),
+            Err(err) => tracing::debug!("cannot check the scratch terminal: {}", err.message),
+        }
 
         // New terminals, then the live state of every live terminal.
         {
@@ -460,10 +571,44 @@ impl ProjectService {
         }
         inner.active_project = projects
             .iter()
-            .find(|p| p.workspace == inner.active_workspace)
+            .find(|p| p.owns(&inner.active_workspace))
             .map(|p| p.id);
         self.publish(inner);
         Ok(())
+    }
+
+    /// Moves the windows of a project that became Home off its old
+    /// workspace (and its old parking place) onto a numbered one, before
+    /// they are matched to projects: left there they would be in no
+    /// project, and their saved terminals would be started a second time.
+    /// Done once; a window that cannot be moved stays where it is.
+    async fn adopt_windows(&self, inner: &mut Inner, windows: &mut BTreeMap<String, hypr::Client>) {
+        let Some(old) = inner.adopt_from.take() else {
+            return;
+        };
+        let park = format!("special:strata-hidden-{old}");
+        let target = if store::is_numbered(&inner.active_workspace) {
+            inner.active_workspace.clone()
+        } else {
+            store::HOME_WORKSPACE.to_owned()
+        };
+        for (address, client) in windows.iter_mut() {
+            let ws = client.workspace.key();
+            if ws != old && ws != park {
+                continue;
+            }
+            let dispatch = Dispatch::MoveWindowSilent {
+                address: address.clone(),
+                workspace: target.clone(),
+            };
+            match self.hypr.dispatch(&dispatch).await {
+                Ok(()) => {
+                    client.workspace.address = Some(target.clone());
+                    client.workspace.name = target.clone();
+                }
+                Err(err) => tracing::warn!("cannot move {address} to Home: {err}"),
+            }
+        }
     }
 
     /// Design viewer windows that just mapped (in `windows`, not in
@@ -513,6 +658,57 @@ impl ProjectService {
             .collect()
     }
 
+    /// Agent windows that just mapped (in `windows`, not in `before`), moved to
+    /// their project: its workspace, or where its hidden windows wait while it is
+    /// closed. A new window maps on the focused workspace, which is a special
+    /// workspace (comms, research) while one is shown over the project; there
+    /// the window would hide with it and never follow the project. Moved once,
+    /// as design windows are, so the user may move it elsewhere afterwards. One
+    /// that took focus as it mapped keeps it: focusing it again on the project's
+    /// workspace hides the special workspace over it.
+    fn place_agent_windows(
+        before: &BTreeMap<String, hypr::Client>,
+        windows: &BTreeMap<String, hypr::Client>,
+        projects: &[ProjectRow],
+        active_window: Option<&str>,
+    ) -> Vec<Dispatch> {
+        let mut dispatches = Vec::new();
+        for (address, client) in windows {
+            if before.contains_key(address) {
+                continue;
+            }
+            let title = if client.initial_title.is_empty() {
+                &client.title
+            } else {
+                &client.initial_title
+            };
+            let Some(workspace) = title.strip_prefix(AGENT_WINDOW_TITLE_PREFIX) else {
+                continue;
+            };
+            let Some(project) = projects.iter().find(|p| p.workspace == workspace) else {
+                continue;
+            };
+            let target = if project.is_open {
+                project.workspace.clone()
+            } else {
+                project.park_workspace()
+            };
+            if client.workspace.key() == target {
+                continue;
+            }
+            dispatches.push(Dispatch::MoveWindowSilent {
+                address: address.clone(),
+                workspace: target,
+            });
+            if project.is_open && active_window == Some(address.as_str()) {
+                dispatches.push(Dispatch::FocusWindow {
+                    address: address.clone(),
+                });
+            }
+        }
+        dispatches
+    }
+
     /// Reads cwd, foreground program and column order of every live
     /// terminal on a project workspace. Returns the rows that changed.
     ///
@@ -535,7 +731,7 @@ impl ProjectService {
                 .filter(|(_, r)| r.project_id == project.id)
                 .filter_map(|(i, r)| {
                     let client = inner.windows.get(r.window_address.as_deref()?)?;
-                    (client.workspace.key() == project.workspace).then_some((client, i))
+                    project.owns(client.workspace.key()).then_some((client, i))
                 })
                 .collect();
             live.sort_by_key(|(c, _)| (c.at[0], c.at[1]));
@@ -573,8 +769,16 @@ impl ProjectService {
         changed
     }
 
-    /// Opens (or focuses) the project containing `path`.
+    /// Opens (or focuses) the project containing `path`. (`project.open`
+    /// goes through `open_path_with`.)
+    #[cfg(test)]
     pub async fn open_path(&self, path: &Path) -> Result<OpenResult, RpcError> {
+        self.open_path_with(path, true).await
+    }
+
+    /// The same; without `fresh`, a project with no terminals is not given
+    /// one (see `open`).
+    pub async fn open_path_with(&self, path: &Path, fresh: bool) -> Result<OpenResult, RpcError> {
         let root = project_root(path)?;
         // Fail before creating the project if Hyprland is not there.
         self.hypr.active_workspace().await?;
@@ -584,12 +788,18 @@ impl ProjectService {
             .unwrap_or_else(|| "root".into());
         let project =
             store::upsert(&self.store.conn(), &root.to_string_lossy(), &name).map_err(db_err)?;
-        self.open(project, None).await
+        self.open(project, None, fresh).await
     }
 
     pub async fn open_key(&self, key: &str) -> Result<OpenResult, RpcError> {
+        self.open_key_with(key, true).await
+    }
+
+    /// The same; without `fresh`, a project with no terminals is not given
+    /// one (see `open`).
+    pub async fn open_key_with(&self, key: &str, fresh: bool) -> Result<OpenResult, RpcError> {
         let project = self.resolve(Some(key)).await?;
-        self.open(project, None).await
+        self.open(project, None, fresh).await
     }
 
     /// Opens a terminal in `cwd` running `command` (kept open in a shell
@@ -611,7 +821,7 @@ impl ProjectService {
             None => None,
         };
         match row {
-            Some(project) => self.open(project, Some(launch)).await.map(|_| ()),
+            Some(project) => self.open(project, Some(launch), true).await.map(|_| ()),
             None => self
                 .spawner
                 .spawn(&launch.argv, &launch.cwd)
@@ -622,11 +832,16 @@ impl ProjectService {
 
     /// Opens (shows and focuses) `project`, restoring its terminals, and
     /// starts `extra` on its workspace too. A project with no terminals gets
-    /// a fresh one at its root unless `extra` is its first.
+    /// a fresh one at its root unless `extra` is its first, or `fresh` is
+    /// false: the agent window opens its project so, to be its only window.
+    /// Home never gets one (an empty desktop is fine). Home goes to the
+    /// numbered workspace focused already, else to the one used last that
+    /// has windows.
     async fn open(
         &self,
         project: ProjectRow,
         extra: Option<Launch>,
+        fresh: bool,
     ) -> Result<OpenResult, RpcError> {
         // The path checks behind each restored command are blocking file
         // I/O, so they are done before the lock is taken, on the blocking
@@ -634,6 +849,13 @@ impl ProjectService {
         let prepared = self.prepare_launches(&project).await?;
         let mut inner = self.inner.lock().await;
         self.refresh(&mut inner).await?;
+        let target = if project.owns(&inner.active_workspace) {
+            inner.active_workspace.clone()
+        } else if project.is_home() {
+            home_target(&inner)
+        } else {
+            project.workspace.clone()
+        };
 
         // Bring parked windows back before switching, so the workspace
         // never flashes empty.
@@ -648,16 +870,17 @@ impl ProjectService {
             self.hypr
                 .dispatch(&Dispatch::MoveWindowSilent {
                     address: address.clone(),
-                    workspace: project.workspace.clone(),
+                    workspace: target.clone(),
                 })
                 .await?;
         }
         // Focusing the workspace that is already focused would, with
-        // `binds:workspace_back_and_forth`, switch *away* from it.
-        if inner.active_workspace != project.workspace {
+        // `binds:workspace_back_and_forth`, switch *away* from it. (For
+        // Home, any numbered workspace already focused is Home's.)
+        if !project.owns(&inner.active_workspace) {
             self.hypr
                 .dispatch(&Dispatch::FocusWorkspace {
-                    workspace: project.workspace.clone(),
+                    workspace: target.clone(),
                 })
                 .await?;
         }
@@ -679,16 +902,22 @@ impl ProjectService {
         let on_workspace = inner
             .windows
             .values()
-            .any(|c| c.workspace.key() == project.workspace);
+            .any(|c| project.owns(c.workspace.key()));
 
         let mut launched = 0;
         // (Opening twice before the first terminal maps must not start a
         // second one.)
         let launching =
             extra.is_some() || inner.launches.iter().any(|l| l.project_id == project.id);
-        if rows.is_empty() && !on_workspace && parked.is_empty() && !launching {
+        if fresh
+            && rows.is_empty()
+            && !on_workspace
+            && parked.is_empty()
+            && !launching
+            && !project.is_home()
+        {
             // A new project starts with one terminal at its root.
-            self.launch(&mut inner, &project, None, &prepared.fresh)?;
+            self.launch(&mut inner, &project, &target, None, &prepared.fresh)?;
             launched += 1;
         }
         for row in detached {
@@ -697,11 +926,14 @@ impl ProjectService {
             let Some(launch) = prepared.saved.get(&row.id) else {
                 continue;
             };
-            self.launch(&mut inner, &project, Some(row.id), launch)?;
+            self.launch(&mut inner, &project, &target, Some(row.id), launch)?;
             launched += 1;
         }
 
-        store::set_open(&self.store.conn(), project.id, true).map_err(db_err)?;
+        // Home is never "open": it shows while it has windows.
+        if !project.is_home() {
+            store::set_open(&self.store.conn(), project.id, true).map_err(db_err)?;
+        }
         // Reflect the moves and focus without waiting for the events.
         self.refresh(&mut inner).await?;
         let info = self
@@ -712,7 +944,7 @@ impl ProjectService {
         // Last, so that an error means it never started: a hand-off whose
         // terminal fails is undone, and no terminal may resume the session.
         if let Some(extra) = &extra {
-            self.launch(&mut inner, &project, None, extra)?;
+            self.launch(&mut inner, &project, &target, None, extra)?;
             launched += 1;
         }
         Ok(OpenResult {
@@ -762,6 +994,7 @@ impl ProjectService {
         &self,
         inner: &mut Inner,
         project: &ProjectRow,
+        workspace: &str,
         terminal_id: Option<i64>,
         launch: &Launch,
     ) -> Result<(), RpcError> {
@@ -774,6 +1007,7 @@ impl ProjectService {
             pid,
             project_id: project.id,
             terminal_id,
+            workspace: workspace.to_owned(),
             started: Instant::now(),
         });
         Ok(())
@@ -783,35 +1017,48 @@ impl ProjectService {
     /// name; without one, the project on the focused workspace.
     pub async fn close(&self, key: Option<&str>) -> Result<ProjectInfo, RpcError> {
         let project = self.resolve(key).await?;
+        if project.is_home() {
+            return Err(RpcError::invalid_params("Home cannot be closed"));
+        }
         let mut inner = self.inner.lock().await;
         self.refresh(&mut inner).await?;
 
         let park = project.park_workspace();
-        let visible: Vec<String> = inner
+        let visible: Vec<(String, bool)> = inner
             .windows
             .iter()
             .filter(|(_, c)| c.workspace.key() == project.workspace)
-            .map(|(a, _)| a.clone())
+            .map(|(a, c)| (a.clone(), scratch::is_scratch(&self.config, c)))
             .collect();
-        for address in visible {
+        for (address, is_scratch) in visible {
+            // A scratch shown over the project goes back into hiding with
+            // the other scratches, not with the project's windows: reopening
+            // the project must not bring it back in front.
+            let workspace = if is_scratch {
+                scratch::SCRATCH_WORKSPACE.to_owned()
+            } else {
+                park.clone()
+            };
             self.hypr
-                .dispatch(&Dispatch::MoveWindowSilent {
-                    address,
-                    workspace: park.clone(),
-                })
+                .dispatch(&Dispatch::MoveWindowSilent { address, workspace })
                 .await?;
         }
         store::set_open(&self.store.conn(), project.id, false).map_err(db_err)?;
 
         // Leaving the user on an empty workspace is pointless: go to the
-        // most recently opened project still open, if any.
+        // most recently opened project still open, else Home.
         if inner.active_workspace == project.workspace {
             let projects = store::list(&self.store.conn()).map_err(db_err)?;
-            if let Some(next) = projects.iter().find(|p| p.is_open && p.id != project.id) {
+            let next = match projects.iter().find(|p| p.is_open && p.id != project.id) {
+                Some(next) => Some(next.workspace.clone()),
+                None => projects
+                    .iter()
+                    .any(|p| p.is_home())
+                    .then(|| home_target(&inner)),
+            };
+            if let Some(workspace) = next {
                 self.hypr
-                    .dispatch(&Dispatch::FocusWorkspace {
-                        workspace: next.workspace.clone(),
-                    })
+                    .dispatch(&Dispatch::FocusWorkspace { workspace })
                     .await?;
             }
         }
@@ -846,7 +1093,7 @@ impl ProjectService {
                     inner.active_workspace.clone()
                 };
                 let projects = store::list(&self.store.conn()).map_err(db_err)?;
-                projects.into_iter().find(|p| p.workspace == active)
+                projects.into_iter().find(|p| p.owns(&active))
             }
         };
         conn_result.ok_or_else(|| match key {
@@ -889,7 +1136,15 @@ impl ProjectService {
     pub async fn windows(&self) -> Result<Vec<WindowInfo>, RpcError> {
         let projects = store::list(&self.store.conn()).map_err(db_err)?;
         let inner = self.inner.lock().await;
-        Ok(window_infos(&inner, &projects))
+        Ok(window_infos(&self.config, &inner, &projects, false))
+    }
+
+    /// Every window, scratch terminals included (each with its own
+    /// project): for matching a process to its project.
+    pub async fn all_windows(&self) -> Result<Vec<WindowInfo>, RpcError> {
+        let projects = store::list(&self.store.conn()).map_err(db_err)?;
+        let inner = self.inner.lock().await;
+        Ok(window_infos(&self.config, &inner, &projects, true))
     }
 
     /// Focuses a window, first opening its project if it is parked.
@@ -902,13 +1157,17 @@ impl ProjectService {
                 .windows
                 .get(&address)
                 .ok_or_else(|| RpcError::not_found(format!("no window {address}")))?;
+            if scratch::is_scratch(&self.config, client) {
+                drop(inner);
+                return self.focus_scratch(&address).await;
+            }
             let projects = store::list(&self.store.conn()).map_err(db_err)?;
             projects
                 .into_iter()
                 .find(|p| client.workspace.key() == p.park_workspace())
         };
         if let Some(project) = parked_project {
-            self.open(project, None).await?;
+            self.open(project, None, true).await?;
         }
         self.hypr
             .dispatch(&Dispatch::FocusWindow { address })
@@ -920,7 +1179,7 @@ impl ProjectService {
         let conn = self.store.conn();
         let projects = store::list(&conn).map_err(db_err)?;
         let rows = store::terminals(&conn).map_err(db_err)?;
-        Ok(project_infos(inner, &projects, &rows))
+        Ok(project_infos(&self.config, inner, &projects, &rows))
     }
 
     /// Publishes only the `hyprland` part, from memory: no database or
@@ -962,43 +1221,75 @@ impl ProjectService {
             }
         };
         drop(conn);
-        let infos = project_infos(inner, &projects, &rows);
+        let infos = project_infos(&self.config, inner, &projects, &rows);
         let active_project = projects
             .iter()
-            .find(|p| p.workspace == inner.active_workspace)
+            .find(|p| p.owns(&inner.active_workspace))
             .map(|p| p.id);
         self.set_hyprland_part(inner, active_project);
         self.hub
             .set("projects", serde_json::to_value(infos).unwrap_or_default());
+        self.hub.set("scratch", self.scratch_part(inner, &projects));
     }
 }
 
 fn project_for_workspace<'a>(projects: &'a [ProjectRow], ws: &str) -> Option<&'a ProjectRow> {
     projects
         .iter()
-        .find(|p| p.workspace == ws || p.park_workspace() == ws)
+        .find(|p| p.owns(ws) || p.park_workspace() == ws)
 }
 
-fn project_infos(inner: &Inner, projects: &[ProjectRow], rows: &[TerminalRow]) -> Vec<ProjectInfo> {
+/// Where opening Home goes from elsewhere: the numbered workspace focused
+/// last that still has windows, else any numbered workspace with windows
+/// (one not focused since the daemon started, on another monitor), else
+/// the one focused last, else Home's own.
+fn home_target(inner: &Inner) -> String {
+    let has_windows = |ws: &str| inner.windows.values().any(|c| c.workspace.key() == ws);
+    let mut numbered: Vec<&str> = inner
+        .windows
+        .values()
+        .map(|c| c.workspace.key())
+        .filter(|ws| store::is_numbered(ws))
+        .collect();
+    numbered.sort_by_key(|ws| ws.parse::<u32>().unwrap_or(u32::MAX));
+    inner
+        .home_recent
+        .iter()
+        .map(String::as_str)
+        .find(|ws| has_windows(ws))
+        .or(numbered.first().copied())
+        .or(inner.home_recent.first().map(String::as_str))
+        .unwrap_or(store::HOME_WORKSPACE)
+        .to_owned()
+}
+
+fn project_infos(
+    config: &Config,
+    inner: &Inner,
+    projects: &[ProjectRow],
+    rows: &[TerminalRow],
+) -> Vec<ProjectInfo> {
     projects
         .iter()
         .map(|p| {
             let park = p.park_workspace();
+            let windows = inner
+                .windows
+                .values()
+                .filter(|c| {
+                    let ws = c.workspace.key();
+                    (p.owns(ws) || ws == park) && !scratch::is_scratch(config, c)
+                })
+                .count();
             ProjectInfo {
                 id: p.id,
                 name: p.name.clone(),
                 path: p.path.clone(),
                 workspace: p.workspace.clone(),
-                open: p.is_open,
-                active: inner.active_workspace == p.workspace,
-                windows: inner
-                    .windows
-                    .values()
-                    .filter(|c| {
-                        let ws = c.workspace.key();
-                        ws == p.workspace || ws == park
-                    })
-                    .count(),
+                // Home is never closed; it shows while it has windows.
+                open: if p.is_home() { windows > 0 } else { p.is_open },
+                active: p.owns(&inner.active_workspace),
+                windows,
                 terminals: rows
                     .iter()
                     .filter(|r| r.project_id == p.id && !inner.removals.contains_key(&r.id))
@@ -1006,22 +1297,40 @@ fn project_infos(inner: &Inner, projects: &[ProjectRow], rows: &[TerminalRow]) -
                 last_opened_at: p.last_opened_at,
                 color: p.color,
                 default_permission_mode: p.default_permission_mode.clone(),
+                home: p.is_home(),
             }
         })
         .collect()
 }
 
-fn window_infos(inner: &Inner, projects: &[ProjectRow]) -> Vec<WindowInfo> {
+/// The windows; the scratch terminals only with `scratch` (the public list
+/// leaves them out: they are reached by their key). A scratch's project is
+/// the one it belongs to, wherever it is shown or hidden.
+fn window_infos(
+    config: &Config,
+    inner: &Inner,
+    projects: &[ProjectRow],
+    scratch: bool,
+) -> Vec<WindowInfo> {
     inner
         .windows
         .iter()
-        .map(|(address, c)| WindowInfo {
-            address: address.clone(),
-            class: c.class.clone(),
-            title: c.title.clone(),
-            workspace: c.workspace.key().to_owned(),
-            pid: c.pid,
-            project: project_for_workspace(projects, c.workspace.key()).map(|p| p.id),
+        .filter_map(|(address, c)| {
+            let project = match scratch::scratch_key(config, c) {
+                Some(_) if !scratch => return None,
+                Some(key) => projects
+                    .iter()
+                    .find(|p| !key.is_empty() && p.workspace == key),
+                None => project_for_workspace(projects, c.workspace.key()),
+            };
+            Some(WindowInfo {
+                address: address.clone(),
+                class: c.class.clone(),
+                title: c.title.clone(),
+                workspace: c.workspace.key().to_owned(),
+                pid: c.pid,
+                project: project.map(|p| p.id),
+            })
         })
         .collect()
 }

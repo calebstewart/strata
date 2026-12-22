@@ -18,6 +18,7 @@
 //
 //   ↑ ↓ (j k)   move
 //   y a n       allow, always allow, deny the selected permission request
+//   y n         open, dismiss the design the selected agent wants to show
 //   1-9         pick an option of the selected question (one question,
 //               one choice); n dismisses it
 //   Enter       open its session in its project's agent window
@@ -136,6 +137,10 @@ PanelWindow {
         notice = "";
         focusSeen = false;
         now = Date.now();
+        // The scratch terminal holds the keyboard while it is up
+        // (`stay_focused`): hide it first.
+        if (StrataState.parts.scratch?.shown)
+            StrataState.call("scratch.hide", {});
         open = true;
         reselect();
         fetchStats();
@@ -143,6 +148,7 @@ PanelWindow {
     }
 
     function close() {
+        hostPop.close();
         open = false;
     }
 
@@ -314,6 +320,8 @@ PanelWindow {
     function requestText(r) {
         if (r.kind === "question")
             return "Question: " + (r.summary ?? "");
+        if (r.kind === "design")
+            return "Design: " + (r.target ?? "");
         return (r.tool ?? "") + ": " + (r.target ?? pretty(r.input));
     }
 
@@ -330,7 +338,9 @@ PanelWindow {
             let text = null;
             switch (item.kind) {
             case "prompt":
-                text = "› " + (item.text ?? "");
+                // A prompt strata sent alone (`strata`, no text) has no
+                // line: the tool call it asked for follows.
+                text = item.text ? "› " + item.text : null;
                 break;
             case "reply":
                 text = item.text;
@@ -420,11 +430,29 @@ PanelWindow {
 
     function goToProject(row) {
         const pid = projectId(row);
-        if (typeof pid !== "number") {
-            status = "This agent is in no project.";
+        const open = () => {
+            if (typeof pid !== "number")
+                status = "This agent is in no project.";
+            else
+                StrataState.call("project.open", { project: pid }, err => err ? status = err.message : close());
+        };
+        // A terminal agent in a scratch terminal (its project's, or the
+        // shared one outside every project): show the scratch, which opens
+        // the project too. A request row has no agent of its own: its pid
+        // comes from the agents part.
+        const id = agentId(row);
+        const agent = row.agent ?? (StrataState.parts.agents ?? []).find(a => a.id === id);
+        const agentPid = agent?.pid;
+        if (typeof agentPid !== "number") {
+            open();
             return;
         }
-        StrataState.call("project.open", { project: pid }, err => err ? status = err.message : close());
+        StrataState.call("scratch.reveal", { pid: agentPid }, (err, result) => {
+            if (!err && result?.shown)
+                close();
+            else
+                open();
+        });
     }
 
     function toggleTail(row) {
@@ -548,7 +576,9 @@ PanelWindow {
         const key = event.key;
         if (key !== Qt.Key_X)
             confirmDiscard = "";
-        if (key === Qt.Key_Escape) {
+        if (key === Qt.Key_Escape && hostPop.open) {
+            hostPop.close();
+        } else if (key === Qt.Key_Escape) {
             close();
         } else if (key === Qt.Key_Down || (!mods && key === Qt.Key_J) || (ctrl && key === Qt.Key_N)) {
             move(1);
@@ -566,6 +596,9 @@ PanelWindow {
             goToProject(row);
         } else if (key === Qt.Key_Y && heldOf(row)) {
             deliver(row);
+        } else if (key === Qt.Key_Y && row.kind === "request" && row.request.kind === "design") {
+            // Shows a file in the agent's worktree: nothing to read first.
+            answer(row, { decision: "allow" });
         } else if (key === Qt.Key_Y && canAllow(row)) {
             answer(row, { decision: "allow" });
         } else if (key === Qt.Key_A && canAllow(row) && row.request.canAlwaysAllow === true) {
@@ -683,27 +716,24 @@ PanelWindow {
                     color: Theme.text3
                     font: Theme.hint
                 }
+
+                // The agent host runs another build than strata-core
+                // (agents/upgrade.rs). A click shows what to do about it.
+                HostChip {
+                    id: hostChip
+
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.spaceL
+                    anchors.verticalCenter: parent.verticalCenter
+                    active: hostPop.open
+                    onClicked: hostPop.toggle(hostChip)
+                }
             }
 
             Rectangle {
                 width: parent.width
                 height: Theme.hairline
                 color: Theme.surfaceHigh
-            }
-
-            // The agent host runs an older build than strata-core and
-            // restarts when its agents are idle (agents/upgrade.rs).
-            Text {
-                visible: text !== ""
-                width: parent.width
-                leftPadding: Theme.spaceL
-                rightPadding: Theme.spaceL
-                topPadding: Theme.spaceS
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-                text: StrataState.parts.agentHost?.notice ?? ""
-                color: Theme.warn
-                font: Theme.label
             }
 
             ListView {
@@ -766,6 +796,12 @@ PanelWindow {
                 color: Theme.text3
                 font: Theme.hint
             }
+        }
+
+        HostPopover {
+            id: hostPop
+
+            keyboard: false
         }
     }
 }

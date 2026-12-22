@@ -309,6 +309,25 @@ Item {
         });
     }
 
+    // The line for what strata added to a prompt (its `strata`); "" when
+    // it added nothing.
+    function strataLine(kind) {
+        switch (kind) {
+        case undefined:
+        case null:
+        case "":
+            return "";
+        case "resumed":
+            return "↻ Resumed: project state refreshed";
+        case "parked":
+            return "Parked: asked for a title and brief";
+        case "idle":
+            return "Parked after 4 hours idle";
+        default:
+            return "strata added context";
+        }
+    }
+
     // The design tools the sidecar gives a hosted agent (#131) show as one
     // mauve line, "◧ design_open settings.html", rather than the generic
     // one; "" for any other tool.
@@ -484,15 +503,34 @@ Item {
             }
 
             // What you asked, on the right; a brief from intake marked
-            // as one.
+            // as one. What it carried (#235) shows as chips above it:
+            // names and sizes, never an image. What strata added to it
+            // (`strata`: a resumed idea's snapshot, a request to park)
+            // is a quiet line under it, or all there is when strata
+            // sent it alone.
             Component {
                 id: promptRow
 
                 Item {
                     readonly property bool brief: root.fromIntake && row.key === root.firstPrompt
+                    readonly property var attached: row.item.attachments ?? []
+                    readonly property string strata: root.strataLine(row.item.strata)
+                    readonly property real chipsHeight: attached.length > 0 ? sentChips.implicitHeight + (bubble.visible ? Theme.spaceXs : 0) : 0
+                    // The chips and bubble, above the strata line.
+                    readonly property real above: brief ? briefBubble.height : chipsHeight + (bubble.visible ? bubble.height : 0)
 
                     width: row.inner
-                    height: brief ? briefBubble.height : bubble.height
+                    height: above + (strata !== "" ? (above > 0 ? Theme.spaceXs : 0) + strataLine.implicitHeight : 0)
+
+                    AttachmentChips {
+                        id: sentChips
+
+                        visible: !parent.brief && parent.attached.length > 0
+                        anchors.right: parent.right
+                        width: row.inner * 0.8
+                        attachments: parent.attached
+                        alignRight: true
+                    }
 
                     BriefBubble {
                         id: briefBubble
@@ -517,8 +555,10 @@ Item {
                         readonly property bool hasText: !notes || (row.item.text ?? "") !== ""
                         readonly property real widest: row.inner * 0.8 - 2 * Theme.spaceM
 
-                        visible: !parent.brief
+                        // Attachments or strata's line alone: no bubble.
+                        visible: !parent.brief && (notes !== null || (row.item.text ?? "") !== "" || (parent.attached.length === 0 && parent.strata === ""))
                         anchors.right: parent.right
+                        y: parent.chipsHeight
                         width: (notes ? widest : Math.min(promptText.implicitWidth, widest)) + 2 * Theme.spaceM
                         height: content.implicitHeight + 2 * Theme.spaceS
                         radius: Theme.radiusCard
@@ -550,11 +590,25 @@ Item {
                         }
                     }
 
+                    Text {
+                        id: strataLine
+
+                        visible: parent.strata !== ""
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        width: Math.min(implicitWidth, row.inner * 0.8)
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        text: parent.strata
+                        color: Theme.text3
+                        font: Theme.hint
+                    }
+
                     CopyButton {
                         anchors.right: parent.brief ? briefBubble.left : bubble.left
                         anchors.rightMargin: Theme.spaceS
-                        anchors.verticalCenter: parent.verticalCenter
-                        opacity: row.hovered || done ? 1 : 0
+                        anchors.verticalCenter: parent.brief ? parent.verticalCenter : bubble.verticalCenter
+                        opacity: (row.hovered || done) && (row.item.text ?? "") !== "" ? 1 : 0
                         enabled: opacity > 0
                         payload: row.item.text ?? ""
                     }

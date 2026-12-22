@@ -41,6 +41,8 @@ pkgs.runCommand "strata-conversation-test"
     mkdir -p t/agents t/tests
     sed -e 's/^import Quickshell$//' -e 's/^Singleton {/QtObject {/' \
       ${shell}/share/strata/shell/Theme.qml > t/Theme.qml
+    sed -e 's/^import Quickshell$//' -e 's/^Singleton {/QtObject {/' \
+      ${shell}/share/strata/shell/Modifiers.qml > t/Modifiers.qml
     cat > t/StrataState.qml <<'QML'
     pragma Singleton
     import QtQuick
@@ -56,10 +58,11 @@ pkgs.runCommand "strata-conversation-test"
     QML
     {
       echo 'singleton Theme 1.0 Theme.qml'
+      echo 'singleton Modifiers 1.0 Modifiers.qml'
       echo 'singleton StrataState 1.0 StrataState.qml'
     } > t/qmldir
-    cp ${shell}/share/strata/shell/agents/{Conversation,Markdown,ToolDetail,CopyButton,SelectableText,BriefBubble,RequestCard,ChatButton,PromptNotes}.qml \
-      ${shell}/share/strata/shell/agents/syntax.js t/agents/
+    cp ${shell}/share/strata/shell/agents/{Conversation,Markdown,ToolDetail,CopyButton,SelectableText,BriefBubble,RequestCard,ChatButton,PromptNotes,AttachmentChips}.qml \
+      ${shell}/share/strata/shell/agents/{syntax,links}.js t/agents/
     cp ${./conversation.qml} t/tests/tst_conversation.qml
     qmltestrunner -input t/tests
     touch $out

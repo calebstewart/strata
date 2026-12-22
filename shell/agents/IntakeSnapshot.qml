@@ -10,6 +10,10 @@
 //        Describe something you want to work on, or ask about the project…
 //        New sessions in strata start in Auto, the project's default · change
 //
+// Under the columns, a slot for the project's open GitHub issues
+// (IssueList, which the window puts there as this item's child), with a
+// hairline above it while `issuesShown`.
+//
 // The last line is the default for sessions started in the project (from
 // here by Start, or from + new), not for this conversation; its link opens
 // the window's project-default menu (`defaultModeClicked`).
@@ -40,6 +44,9 @@ Item {
     // Claude Code's settings decide).
     property string projectName: ""
     property string defaultMode: ""
+    // The issue list is in the slot under the columns.
+    property bool issuesShown: false
+    default property alias issueContent: issueSlot.data
 
     signal openSession(string agent)
     signal resumeIdea(var id)
@@ -50,7 +57,7 @@ Item {
     readonly property int sessionsTotal: snapshot ? snapshot.sessionsTotal ?? sessions.length : 0
     readonly property int ideasTotal: Math.max(ideas.length, snapshot ? snapshot.ideasTotal ?? 0 : 0)
 
-    implicitHeight: columns.height + hint.implicitHeight + Theme.spaceS + modeLine.implicitHeight + 4 * Theme.spaceL
+    implicitHeight: columns.height + (issuesShown ? issueSlot.height + 2 * Theme.spaceL : 0) + hint.implicitHeight + Theme.spaceS + modeLine.implicitHeight + 4 * Theme.spaceL
 
     function live(agentId) {
         return agents.find(a => a.id === agentId) ?? null;
@@ -380,6 +387,24 @@ Item {
         }
     }
 
+    // The open issues: a hairline, then the slot.
+    Rectangle {
+        visible: root.issuesShown
+        y: columns.y + columns.height + Theme.spaceL
+        width: parent.width
+        height: Theme.hairline
+        color: Theme.surfaceHigh
+    }
+
+    Item {
+        id: issueSlot
+
+        visible: root.issuesShown
+        y: columns.y + columns.height + 2 * Theme.spaceL
+        width: parent.width
+        height: childrenRect.height
+    }
+
     Rectangle {
         anchors.bottom: hint.top
         anchors.bottomMargin: Theme.spaceL
@@ -398,7 +423,7 @@ Item {
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
         textFormat: Text.PlainText
-        text: "Describe something you want to work on, or ask about the project. Nothing carries over from earlier conversations except what is listed above."
+        text: root.issuesShown ? "Describe something you want to work on, ask about the project, or pick an issue above. Nothing carries over from earlier conversations except what is listed above." : "Describe something you want to work on, or ask about the project. Nothing carries over from earlier conversations except what is listed above."
         color: Theme.text3
         font: Theme.label
     }

@@ -11,6 +11,9 @@ pragma Singleton
 // Ways in, for every surface that opens a session:
 //
 //   AgentWindows.toggle()                  // the bind: the focused project's
+//                                          // (the inbox in Home, which
+//                                          // has no agents, or outside
+//                                          // every project)
 //   AgentWindows.open(projectId, agentId)  // a project's window on a session
 //                                          // (agentId "" keeps the tab;
 //                                          // "new" is the + new tab,
@@ -42,13 +45,27 @@ Singleton {
     // Project id (as a string) -> the agent whose changes its window shows
     // instead of the conversation (diff review), or "".
     property var reviewing: ({})
+    // Project id (as a string) -> true once its window has said the project
+    // has no GitHub origin (the open issues): said once, then left out.
+    property var issuesNoted: ({})
+    // Project id (as a string) -> attachments (as agent.attachment.add
+    // returns them) on their way to its window's reply box: a screenshot's
+    // Send to agent (`attachments` on the agent.window.open event). The
+    // window takes them (takeSent) as it opens, or at once if it is open.
+    property var sent: ({})
+
+    // Asks shell.qml to show the agent inbox: what the bind does where
+    // there is no agent window to open.
+    signal inboxWanted
 
     function project(id) {
         return StrataState.projects.find(p => p.id === id) ?? null;
     }
 
     // The window's title. Unique per project (workspaces are), so the
-    // window can be found in Hyprland's list and its focus told apart.
+    // window can be found in Hyprland's list and its focus told apart, and
+    // strata-core can move it to its project's workspace as it maps
+    // (AGENT_WINDOW_TITLE_PREFIX in project/mod.rs).
     function title(id) {
         const p = project(id);
         return "Agents · " + (p ? p.workspace : id);
@@ -61,6 +78,27 @@ Singleton {
     function isFocused(id) {
         const w = StrataState.hyprland?.activeWindow;
         return !!w && w.title === title(id);
+    }
+
+    function send(id, attachments) {
+        const key = String(id);
+        sent = Object.assign({}, sent, { [key]: (sent[key] ?? []).concat(attachments) });
+    }
+
+    // What was sent to project `id`'s window, now taken.
+    function takeSent(id) {
+        const key = String(id);
+        const list = sent[key] ?? [];
+        if (list.length > 0) {
+            const rest = Object.assign({}, sent);
+            delete rest[key];
+            sent = rest;
+        }
+        return list;
+    }
+
+    function noteIssues(id) {
+        issuesNoted = Object.assign({}, issuesNoted, { [String(id)]: true });
     }
 
     function select(id, agent) {
@@ -80,12 +118,15 @@ Singleton {
     }
 
     // The bind: opens the focused project's window, focuses it if it is
-    // open but not focused, and closes it if it has focus. Does nothing
-    // outside a project.
+    // open but not focused, and closes it if it has focus. In Home, which
+    // has no agents, or outside every project, it shows the inbox instead:
+    // never nothing.
     function toggle() {
         const id = StrataState.hyprland?.activeProject;
-        if (typeof id !== "number")
+        if (typeof id !== "number" || project(id)?.home) {
+            root.inboxWanted();
             return;
+        }
         if (!isOpen(id))
             open(id, "");
         else if (isFocused(id))
@@ -95,15 +136,22 @@ Singleton {
     }
 
     // Shows project `id`'s window on `agent` (unchanged when ""): opens the
-    // project first, so the window maps on its workspace.
+    // project first, so the window maps on its workspace. A project with no
+    // terminals gets none when the window is about to map there: it is the
+    // window the project was opened for. One already open (maybe moved
+    // elsewhere) is only focused, so the project opens as it would anyway.
     function open(id, agent) {
         if (!project(id)) {
             console.warn("strata: no project", id, "for the agent window");
             return;
         }
+        if (project(id).home) {
+            root.inboxWanted();
+            return;
+        }
         if (agent)
             select(id, agent);
-        StrataState.call("project.open", { project: id }, err => {
+        StrataState.call("project.open", { project: id, terminal: isOpen(id) }, err => {
             if (err) {
                 console.warn("strata: cannot open project", id, err.message);
                 return;
@@ -111,8 +159,10 @@ Singleton {
             if (isOpen(id))
                 focus(id);
             else
-                // Mapped now, on the focused workspace: the project's. A new
-                // window takes focus from Hyprland on its own.
+                // Mapped now, on the focused workspace: the project's, or a
+                // special workspace (comms, research) shown over it, from
+                // which strata-core moves it to the project's, keeping its
+                // focus. A new window takes focus from Hyprland on its own.
                 projects = projects.concat([id]);
         });
     }
@@ -170,8 +220,12 @@ Singleton {
         target: StrataState
 
         function onEvent(method, params) {
-            if (method === "agent.window.open" && params)
+            if (method === "agent.window.open" && params) {
+                // Before opening, so a window made for it finds them.
+                if (Array.isArray(params.attachments) && params.attachments.length > 0)
+                    root.send(params.project, params.attachments);
                 root.open(params.project, params.agent ?? "");
+            }
         }
     }
 

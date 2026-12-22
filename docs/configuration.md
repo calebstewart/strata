@@ -25,6 +25,7 @@ programs.strata = {
 | `ui.scale` | `1.0` | Scale of strata's own UI, on top of the monitor scale |
 | `systemd.autostart` | `true` | Start `strata.target` with the graphical session; off to start it by hand |
 | `hyprland.enable` | Hyprland's `enable` | Write strata's gaps, borders, layout, colours and binds into home-manager's Hyprland config |
+| `screenshots.dir` | `~/Pictures/Screenshots` | Where a [screenshot](usage.md#screenshots)'s Save puts it; made if missing, never overwriting a file |
 
 ## Look
 
@@ -64,6 +65,14 @@ The bind names are in [usage.md](usage.md#keys).
 | `spaces.research.autostart` | `true` | Start it at login |
 | `spaces.research.startOnToggle` | `true` | Start it when the key is pressed |
 
+## Scratch terminal
+
+| Option | Default | |
+|---|---|---|
+| `scratch.enable` / `.key` | `true` / `"grave"` | The [scratch terminal](usage.md#scratch-terminal) |
+| `scratch.class` | `"strata-scratch"` | Its window class, which the window rules match. Must differ from your other terminals' |
+| `scratch.args` | `-o window.opacity=0.78 -o window.padding.x=16 -o window.padding.y=12` | Further terminal arguments: the glass and padding, as Alacritty overrides |
+
 ## Terminals
 
 | Option | Default | |
@@ -86,6 +95,23 @@ The bind names are in [usage.md](usage.md#keys).
 | `idle.screenOffAfter` | `300` | Seconds before the screens turn off, or `null` |
 | `idle.suspendAfter` | `600` | Seconds before suspending, or `null` |
 | `idle.suspendCommand` | `"systemctl suspend"` | Also used by the palette's Suspend |
+| `battery.low` | `20` | Battery percentage for one low-battery notification, on battery only, once per discharge. `0`: off |
+| `battery.critical` | `10` | Battery percentage for a critical notification that stays until dismissed (or the battery charges). `0`: off |
+| `battery.criticalAction` | `"none"` | `"suspend"` or `"hibernate"` a minute after the critical notification, if still on battery. Never while charging |
+
+## Clipboard history
+
+Options under `programs.strata.clipboard`; see [what is never kept](usage.md#what-is-never-kept).
+
+| Option | Default | |
+|---|---|---|
+| `history` | `true` | Keep a history of copies for `Mod+V`. Off: the clipboard is not watched, and the `clipboard` bind is dropped |
+| `maxEntries` | `100` | The most clips kept; the oldest falls off |
+| `maxTextBytes` | `262144` (256 KiB) | The largest text or file list kept; larger ones are skipped whole |
+| `maxImageBytes` | `16777216` (16 MiB) | The largest image kept |
+| `maxTotalBytes` | `67108864` (64 MiB) | All clips together, held in memory; the oldest fall off past it |
+| `excludeClasses` | KeePassXC, 1Password, Bitwarden | Window classes (case-insensitive) whose copies are never kept |
+| `excludeSources` | the LastPass, Bitwarden and 1Password Chrome extensions | Prefixes of Chromium's `chromium/x-source-url`; a copy from a matching source is never kept. Find one with `wl-paste --type chromium/x-source-url` after copying from it |
 
 ## Agents
 

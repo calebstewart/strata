@@ -73,14 +73,14 @@ let
   };
 
   # Blur behind the glass layer surfaces: the overlay, the palette, the
-  # toasts, the status line's hover peek, the agent inbox and the
-  # notification centre. `ignore_alpha` skips pixels more transparent than the
+  # toasts, the status line's hover peek, the agent inbox, the
+  # notification centre and the volume and brightness pill. `ignore_alpha` skips pixels more transparent than the
   # threshold, so only the glass panel is blurred, not the clear space (or the
   # soft shadow, at most half opaque, and the palette's and the inbox's dim,
   # at 0.45, and the notification centre's, at 0.35) around it. The glass
   # (0.78) and the overlay's shade (0.82) are above it. The lock screen is
   # deliberately not matched.
-  glassNamespaces = "^strata-(overlay|palette|toasts|peek|inbox|notifications)$";
+  glassNamespaces = "^strata-(overlay|palette|toasts|peek|inbox|notifications|osd)$";
   glassIgnoreAlpha = "0.6";
   luaLayerRules = [
     {

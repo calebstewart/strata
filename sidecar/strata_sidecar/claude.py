@@ -216,17 +216,22 @@ async def deliver_held(client: Any, hold_id: str | None) -> str:
     return "delivered"
 
 
-async def user_message(prompt: str, uuid: str) -> AsyncIterator[dict[str, Any]]:
+async def user_message(
+    prompt: str | list[dict[str, Any]], uuid: str | None
+) -> AsyncIterator[dict[str, Any]]:
     """A prompt as the one user message `client.query` streams, with the
     uuid strata-core gave it: Claude Code keeps it as the transcript entry's
     `uuid` (or a mid-turn `queued_command`'s `source_uuid`) and reports the
-    prompt's progress under it (`command_lifecycle`)."""
-    yield {
+    prompt's progress under it (`command_lifecycle`). `prompt` is its text,
+    or its content blocks (text and images: `attachments`)."""
+    message: dict[str, Any] = {
         "type": "user",
-        "uuid": uuid,
         "message": {"role": "user", "content": prompt},
         "parent_tool_use_id": None,
     }
+    if uuid is not None:
+        message["uuid"] = uuid
+    yield message
 
 
 # Raw messages the SDK this was written against (0.2.180) drops as unknown,
@@ -453,8 +458,10 @@ class ClaudeSession:
         self._owner = asyncio.create_task(self._run())
         await self._ready
 
-    async def send(self, prompt: str, uuid: str | None = None) -> None:
-        await self._command("send", (prompt, uuid))
+    async def send(
+        self, prompt: str, uuid: str | None = None, content: list[dict[str, Any]] | None = None
+    ) -> None:
+        await self._command("send", (prompt, uuid, content))
 
     async def cancel(self, uuid: str) -> bool:
         return bool(await self._command("cancel", uuid))
@@ -527,8 +534,13 @@ class ClaudeSession:
                 try:
                     result: Any = None
                     if name == "send":
-                        prompt, uuid = arg
-                        await client.query(prompt if uuid is None else user_message(prompt, uuid))
+                        prompt, uuid, content = arg
+                        if content is not None:
+                            await client.query(user_message(content, uuid))
+                        elif uuid is None:
+                            await client.query(prompt)
+                        else:
+                            await client.query(user_message(prompt, uuid))
                     elif name == "cancel":
                         result = await cancel_queued(client, arg)
                     elif name == "deliver":

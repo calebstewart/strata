@@ -139,8 +139,18 @@ pub const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 24,
+        name: "closed_sessions",
+        sql: include_str!("migrations/0024_closed_sessions.sql"),
+    },
+    Migration {
+        version: 25,
+        name: "session_issue",
+        sql: include_str!("migrations/0025_session_issue.sql"),
+    },
+    Migration {
+        version: 26,
         name: "usage_limits",
-        sql: include_str!("migrations/0024_usage_limits.sql"),
+        sql: include_str!("migrations/0026_usage_limits.sql"),
     },
 ];
 
