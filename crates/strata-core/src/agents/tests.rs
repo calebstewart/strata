@@ -4767,11 +4767,14 @@ async fn the_agent_opens_and_closes_its_design_through_the_host() {
     rpc::register(&mut registry, service.clone());
     attach(&service, vec![]);
     let (id, session, _, _dir) = agent_with_design(&f, &service).await;
-    // The user has the session in focus: it opens without asking.
-    registry
+    // The user has the session in focus: it opens without asking. The
+    // shell says so over a connection that stays open.
+    let err = registry
         .call("agent.window.focus", json!({"agent": id, "focused": true}))
         .await
-        .unwrap();
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    service.window_focus(&id, true, 1);
 
     let reply = registry
         .call(
@@ -4947,10 +4950,18 @@ async fn the_agent_asks_to_open_a_design_unless_the_user_is_with_it() {
     let revised = open(".strata/design/other.html").await;
     assert_eq!(revised["rev"], 2);
     assert!(requests_part(&f).is_empty());
+    // Another file in its place would drop the notes: asked.
+    let swap = open(".strata/design/settings.html").await;
+    assert_eq!(swap["pending"], true);
+    assert_eq!(designs_part(&f)[&id]["path"], ".strata/design/other.html");
+    service
+        .answer_request(design_answer(&swap["request"], "deny"))
+        .await
+        .unwrap();
 
     // Another agent, in focus, while this one's design is open: asked.
     let (other_id, other_session, _, _b) = agent_with_design(&f, &service).await;
-    service.window_focus(&other_id, true);
+    service.window_focus(&other_id, true, 1);
     let reply = service
         .host_design(&other_session, "open", Some(".strata/design/settings.html"))
         .await
@@ -4989,19 +5000,117 @@ async fn the_agent_asks_to_open_a_design_unless_the_user_is_with_it() {
     // In focus, with no design open anywhere: it opens without asking.
     service.close_design(&id).unwrap();
     service.close_design(&other_id).unwrap();
-    service.window_focus(&id, true);
+    service.window_focus(&id, true, 1);
     // Another window losing focus does not unfocus this one.
-    service.window_focus(&other_id, false);
+    service.window_focus(&other_id, false, 1);
     let reply = open(".strata/design/settings.html").await;
     assert_eq!(reply["rev"], 1);
     assert!(reply.get("pending").is_none());
 
-    // Unfocused: asked again; and a forgotten agent's request goes.
+    // The shell's connection closes: nothing is in focus any more.
     service.close_design(&id).unwrap();
-    service.window_focus(&id, false);
+    service.window_focus(&id, true, 2);
+    service.focus_peer_closed(2);
+    assert_eq!(open(".strata/design/settings.html").await["pending"], true);
+    service.window_focus(&id, true, 1);
+    service.window_focus(&id, false, 1);
+
+    // Unfocused: asked again; and a forgotten agent's request goes.
     assert_eq!(open(".strata/design/settings.html").await["pending"], true);
     service.forget_agent(&id).await.unwrap();
     assert!(requests_part(&f).is_empty());
+}
+
+#[tokio::test]
+async fn the_first_answer_to_a_design_request_wins() {
+    let f = Fixture::new();
+    let service = f.service();
+    attach(&service, vec![]);
+    let (id, session, tree, _a) = agent_with_design(&f, &service).await;
+    std::fs::write(tree.join(".strata/design/other.html"), "<p>2</p>").unwrap();
+    let ask = |path: &'static str| {
+        let service = service.clone();
+        let session = session.clone();
+        async move {
+            service
+                .host_design(&session, "open", Some(path))
+                .await
+                .unwrap()["request"]
+                .clone()
+        }
+    };
+
+    // Two Opens at once: one opens it, once.
+    let request = ask(".strata/design/settings.html").await;
+    let (a, b) = tokio::join!(
+        service.answer_request(design_answer(&request, "allow")),
+        service.answer_request(design_answer(&request, "allow")),
+    );
+    assert_eq!((a.unwrap().answered, b.unwrap().answered), (true, false));
+    assert_eq!(designs_part(&f)[&id]["rev"], 1);
+    assert!(requests_part(&f).is_empty());
+    service.close_design(&id).unwrap();
+
+    // The agent asks for another file while an Open is checking the
+    // first: neither opens, and the new request stays.
+    let first = ask(".strata/design/settings.html").await;
+    let (opened, second) = tokio::join!(
+        service.answer_request(design_answer(&first, "allow")),
+        async {
+            let mut inner = service.lock();
+            service
+                .ask_design_locked(&mut inner, &id, &session, ".strata/design/other.html", 1)
+                .unwrap()
+        },
+    );
+    assert!(!opened.unwrap().answered);
+    assert_eq!(designs_part(&f), json!({}));
+    let asked = requests_part(&f);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["id"], second);
+    assert_eq!(asked[0]["target"], ".strata/design/other.html");
+}
+
+#[tokio::test]
+async fn a_design_request_at_the_limit_can_still_be_replaced() {
+    let f = Fixture::new();
+    let service = f.service();
+    attach(&service, vec![]);
+    let (id, session, tree, _a) = agent_with_design(&f, &service).await;
+    std::fs::write(tree.join(".strata/design/other.html"), "<p>2</p>").unwrap();
+    let first = service
+        .host_design(&session, "open", Some(".strata/design/settings.html"))
+        .await
+        .unwrap();
+    for i in 1..requests::MAX_REQUESTS_PER_AGENT {
+        let r: HostRequest = serde_json::from_value(json!({
+            "toolUseId": format!("toolu_{i}"), "tool": "Bash", "input": {"command": "ls"}
+        }))
+        .unwrap();
+        service.host_request(&session, &r, 1).unwrap();
+    }
+    // At the limit, with the design request counted: another file takes
+    // its place, as it is not one more.
+    let second = service
+        .host_design(&session, "open", Some(".strata/design/other.html"))
+        .await
+        .unwrap();
+    assert_ne!(second["request"], first["request"]);
+    // One more permission is refused; the design request stays.
+    let over: HostRequest = serde_json::from_value(
+        json!({"toolUseId": "toolu_x", "tool": "Bash", "input": {"command": "ls"}}),
+    )
+    .unwrap();
+    assert!(service.host_request(&session, &over, 1).is_err());
+    let designs = |f: &Fixture| {
+        requests_part(f)
+            .into_iter()
+            .filter(|r| r["kind"] == "design")
+            .map(|r| r["target"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(designs(&f), [json!(".strata/design/other.html")]);
+    assert!(designs_part(&f).get(&id).is_none());
 }
 
 /// The lines of the exclude file git reads for `tree`.

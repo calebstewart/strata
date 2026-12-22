@@ -12,8 +12,8 @@ worktree, not `.html`, missing).
 Both tools are allowed outright (`TOOLS` in `allowed_tools`): they only
 show the user a file in the agent's own worktree, so they never ask a
 permission. strata-core may still hold a design back: unless the user has
-this session in focus and no other design is open (or this session's own
-design is open already), it asks the user to open it and answers at once
+this session in focus and no other design is open (or it is a revision of
+this session's open design), it asks the user to open it and answers at once
 with `{"pending": true, ...}`. The tool says so, and does not wait.
 """
 

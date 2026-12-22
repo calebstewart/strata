@@ -800,6 +800,14 @@ fn mark_sent(conn: &Connection, ids: &[i64], at: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// The session the user has in focus, and the shell connection that said
+/// so (`agent.window.focus`).
+#[derive(Debug, Clone)]
+pub(super) struct Focus {
+    pub agent: String,
+    pub peer: usize,
+}
+
 // ---- The service ----
 
 impl AgentService {
@@ -831,7 +839,7 @@ impl AgentService {
     /// `path` checked as a design of `id` (see [`resolve`]), relative to
     /// its worktree; and the worktree's exclude file made to have
     /// `.strata/`.
-    async fn resolve_design(&self, id: &str, path: &str) -> Result<String, RpcError> {
+    pub(super) async fn resolve_design(&self, id: &str, path: &str) -> Result<String, RpcError> {
         let tree = Self::design_worktree(&mut self.lock(), id)?;
         let git = self.git();
         let given = path.to_owned();
@@ -851,10 +859,23 @@ impl AgentService {
     /// to be.
     fn open_resolved_design(&self, id: &str, rel: String) -> Result<DesignInfo, RpcError> {
         let now = now_ms();
-        let info = {
-            let mut inner = self.lock();
+        let info = self.open_resolved_locked(&mut self.lock(), id, rel, now)?;
+        self.ensure_viewer(now);
+        Ok(info)
+    }
+
+    /// [`Self::open_resolved_design`] under the lock; the caller then makes
+    /// sure of the viewer ([`Self::ensure_viewer`]).
+    pub(super) fn open_resolved_locked(
+        &self,
+        inner: &mut Inner,
+        id: &str,
+        rel: String,
+        now: i64,
+    ) -> Result<DesignInfo, RpcError> {
+        {
             // Forgotten or handed off meanwhile.
-            Self::design_worktree(&mut inner, id)?;
+            Self::design_worktree(inner, id)?;
             let conn = self.store.conn();
             let design = match inner.designs.remove(id) {
                 Some(mut same) if same.path == rel => {
@@ -883,13 +904,11 @@ impl AgentService {
                 design.rev
             );
             inner.designs.insert(id.to_owned(), design);
-            self.drop_design_request_locked(&mut inner, id, "opened");
-            self.publish(&mut inner);
-            self.design_info(&mut inner, id)
-                .ok_or_else(|| RpcError::internal("the design vanished"))?
-        };
-        self.ensure_viewer(now);
-        Ok(info)
+            self.drop_design_request_locked(inner, id, "opened");
+            self.publish(inner);
+            self.design_info(inner, id)
+                .ok_or_else(|| RpcError::internal("the design vanished"))
+        }
     }
 
     /// `agent.design.close`: closes the agent's design, dropping its unsent
@@ -917,26 +936,43 @@ impl AgentService {
         true
     }
 
-    /// Whether the agent `id` may show a design without asking: it has one
-    /// open already (a revision, or another file in its place), or it is
-    /// the session the user has in focus and no other agent's design is
-    /// open.
-    fn opens_unasked(inner: &Inner, id: &str) -> bool {
-        if inner.designs.contains_key(id) {
+    /// Whether the agent `id` may show `rel` without asking: it is a
+    /// revision of the design it has open, or the agent is the session the
+    /// user has in focus and no other agent's design is open. Another file
+    /// in place of its open design asks, as it would drop the notes.
+    fn opens_unasked(inner: &Inner, id: &str, rel: &str) -> bool {
+        if inner.designs.get(id).is_some_and(|d| d.path == rel) {
             return true;
         }
-        inner.focused.as_deref() == Some(id) && inner.designs.is_empty()
+        let focused = inner.focused.as_ref().is_some_and(|f| f.agent == id);
+        focused && inner.designs.keys().all(|k| k == id)
     }
 
-    /// `agent.window.focus`: the shell says which session the user has in
-    /// focus (its agent window is the active window and shows it), or that
-    /// one no longer is. An unfocus for another agent than the focused one
-    /// changes nothing, so two windows' reports cannot cross.
-    pub fn window_focus(&self, agent: &str, focused: bool) {
+    /// `agent.window.focus`: the shell (connection `peer`) says which
+    /// session the user has in focus (its agent window is the active window
+    /// and shows it), or that one no longer is. An unfocus for another
+    /// agent than the focused one changes nothing, so two windows' reports
+    /// cannot cross. Returns whether `peer`'s close is not watched yet: the
+    /// caller watches it and then calls [`Self::focus_peer_closed`].
+    pub fn window_focus(&self, agent: &str, focused: bool, peer: usize) -> bool {
         let mut inner = self.lock();
         if focused {
-            inner.focused = Some(agent.to_owned());
-        } else if inner.focused.as_deref() == Some(agent) {
+            inner.focused = Some(Focus {
+                agent: agent.to_owned(),
+                peer,
+            });
+        } else if inner.focused.as_ref().is_some_and(|f| f.agent == agent) {
+            inner.focused = None;
+        }
+        inner.focus_peers.insert(peer)
+    }
+
+    /// The shell connection `peer` closed: the focus it reported is gone
+    /// with it (a shell that restarts reports again).
+    pub fn focus_peer_closed(&self, peer: usize) {
+        let mut inner = self.lock();
+        inner.focus_peers.remove(&peer);
+        if inner.focused.as_ref().is_some_and(|f| f.peer == peer) {
             inner.focused = None;
         }
     }
@@ -962,9 +998,11 @@ impl AgentService {
                 let rel = self.resolve_design(&id, path).await?;
                 let mut inner = self.lock();
                 Self::design_worktree(&mut inner, &id)?;
-                if Self::opens_unasked(&inner, &id) {
+                if Self::opens_unasked(&inner, &id, &rel) {
+                    let now = now_ms();
+                    let info = self.open_resolved_locked(&mut inner, &id, rel, now)?;
                     drop(inner);
-                    let info = self.open_resolved_design(&id, rel)?;
+                    self.ensure_viewer(now);
                     return Ok(serde_json::to_value(info).unwrap_or_default());
                 }
                 let request = self.ask_design_locked(&mut inner, &id, session, &rel, now_ms())?;
@@ -1248,11 +1286,24 @@ struct FocusParams {
 }
 
 pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
+    // The focus a shell reports lasts as long as its connection: one that
+    // goes away (a crash, a restart) leaves no session in focus.
     let s = service.clone();
-    registry.register("agent.window.focus", move |p: FocusParams| {
+    registry.register_peer("agent.window.focus", move |p: FocusParams, peer| {
         let s = s.clone();
         async move {
-            s.window_focus(&p.agent, p.focused);
+            if peer.is_closed() {
+                return Err(invalid(
+                    "agent.window.focus needs a connection to stay open",
+                ));
+            }
+            let key = Arc::as_ptr(&peer) as usize;
+            if s.window_focus(&p.agent, p.focused, key) {
+                tokio::spawn(async move {
+                    peer.closed().await;
+                    s.focus_peer_closed(key);
+                });
+            }
             Ok::<_, RpcError>(Value::Null)
         }
     });

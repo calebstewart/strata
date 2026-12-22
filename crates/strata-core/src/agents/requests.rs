@@ -970,15 +970,21 @@ impl AgentService {
         path: &str,
         now: i64,
     ) -> Result<i64, RpcError> {
-        if let Some(id) = Self::design_request(inner, agent) {
+        let existing = Self::design_request(inner, agent);
+        if let Some(id) = existing {
             if inner.requests.get(&id).and_then(Request::design_path) == Some(path) {
                 return Ok(id);
             }
-            self.drop_design_request_locked(inner, agent, "replaced");
         }
-        let per_agent = inner.requests.values().filter(|x| x.agent == agent).count();
-        if inner.requests.len() >= MAX_REQUESTS || per_agent >= MAX_REQUESTS_PER_AGENT {
+        // Checked before the one there is goes: a refusal leaves it. The one
+        // replaced does not count.
+        let replaced = usize::from(existing.is_some());
+        let per_agent = inner.requests.values().filter(|x| x.agent == agent).count() - replaced;
+        if inner.requests.len() - replaced >= MAX_REQUESTS || per_agent >= MAX_REQUESTS_PER_AGENT {
             return Err(RpcError::invalid_params("too many requests are waiting"));
+        }
+        if existing.is_some() {
+            self.drop_design_request_locked(inner, agent, "replaced");
         }
         let mut request = Request {
             id: 0,
@@ -1040,15 +1046,52 @@ impl AgentService {
         }
         match p.decision {
             Some(Decision::Allow) => {
-                let path = request.design_path().unwrap_or_default().to_owned();
-                // Opening drops the request; a design gone meanwhile leaves
-                // it, to be dismissed.
-                self.open_design(&request.agent, &path).await?;
+                let agent = request.agent.as_str();
+                let path = {
+                    // The first answer wins: an Open claims the request
+                    // until its file is checked, and a second one (or a
+                    // Dismiss) meanwhile changes nothing.
+                    let mut inner = self.lock();
+                    let Some(path) = inner
+                        .requests
+                        .get(&request.id)
+                        .and_then(Request::design_path)
+                        .map(str::to_owned)
+                    else {
+                        return Ok(Answered { answered: false });
+                    };
+                    if !inner.design_opening.insert(request.id) {
+                        return Ok(Answered { answered: false });
+                    }
+                    path
+                };
+                let resolved = self.resolve_design(agent, &path).await;
+                let mut inner = self.lock();
+                inner.design_opening.remove(&request.id);
+                let rel = resolved?;
+                // Replaced (the agent asked for another file) or dropped
+                // while the file was checked: that is not what the user
+                // opened, so nothing opens.
+                let same = inner
+                    .requests
+                    .get(&request.id)
+                    .and_then(Request::design_path)
+                    == Some(path.as_str());
+                if !same {
+                    return Ok(Answered { answered: false });
+                }
+                // Opening drops the request; a design that cannot open
+                // leaves it, to be dismissed.
+                self.open_resolved_locked(&mut inner, agent, rel, now_ms())?;
+                drop(inner);
+                self.ensure_viewer(now_ms());
                 Ok(Answered { answered: true })
             }
             Some(Decision::Deny) => {
                 let mut inner = self.lock();
-                if !inner.requests.contains_key(&request.id) {
+                if !inner.requests.contains_key(&request.id)
+                    || inner.design_opening.contains(&request.id)
+                {
                     return Ok(Answered { answered: false });
                 }
                 self.drop_design_request_locked(&mut inner, &request.agent, "dismissed");
