@@ -1,7 +1,8 @@
 -- Tracked designs (#126 follow-up): a design is a record owned by the
 -- session that made it, one per (session, file), kept until the session is
--- forgotten or the user forgets it. At most one design per session is
--- shown (`shown`); showing another hides it and drops its unsent notes.
+-- discarded (its worktree dropped) or the user forgets it. At most one
+-- design per session is shown (`shown`); showing another hides it and drops
+-- its unsent notes.
 -- Notes belong to a design rather than to an agent.
 
 CREATE TABLE designs (

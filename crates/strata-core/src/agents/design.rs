@@ -29,8 +29,9 @@
 //! bound, and quoted in the block so they cannot close it early.
 //!
 //! Stopping an agent keeps its designs (the next prompt resumes the
-//! session); closing or handing it off hides the shown one; forgetting or
-//! discarding it deletes them all. The user can forget one design
+//! session); closing, handing off or forgetting it hides the shown one (a
+//! closed session can be reopened, its worktree kept); discarding it, or
+//! anything else that drops its worktree, deletes them all. The user can forget one design
 //! (`agent.design.forget`); a record whose file is gone stays, listed as
 //! missing, until then: the file may come back.
 
@@ -1307,10 +1308,11 @@ impl AgentService {
                 save(&tx, &same).map_err(db_err)?;
                 same
             }
-            shown => {
-                if let Some(prev) = shown {
-                    hide(&tx, prev.id).map_err(db_err)?;
-                }
+            _ => {
+                // Whatever the store has shown for the agent is hidden, not
+                // only the design in memory: a hide that failed earlier
+                // must not leave a second shown row (`designs_shown`).
+                hide_agent(&tx, id).map_err(db_err)?;
                 match record_by_path(&tx, id, &rel).map_err(db_err)? {
                     // Shown again: its sent notes come back with it.
                     Some(r) => {
@@ -1381,14 +1383,12 @@ impl AgentService {
         true
     }
 
-    /// Deletes all of `id`'s designs (its session is forgotten); the caller
-    /// publishes. Returns whether one was shown.
-    pub(super) fn forget_designs_locked(&self, inner: &mut Inner, id: &str) -> bool {
-        let shown = inner.designs.remove(id).is_some();
+    /// Deletes all of `id`'s designs: its worktree is gone (discarded, or
+    /// a spawn that failed), so it can never be reopened.
+    pub(super) fn delete_designs(&self, id: &str) {
         if let Err(err) = delete(&self.store.conn(), id) {
             tracing::warn!("cannot delete the designs of {id}: {err}");
         }
-        shown
     }
 
     /// `agent.design.forget`: deletes `id`'s design record `design` and its
@@ -1397,10 +1397,10 @@ impl AgentService {
         let record = self.own_record(id, design)?;
         let mut inner = self.lock();
         let shown = inner.designs.get(id).is_some_and(|d| d.id == design);
+        delete_design(&self.store.conn(), design).map_err(db_err)?;
         if shown {
             inner.designs.remove(id);
         }
-        delete_design(&self.store.conn(), design).map_err(db_err)?;
         tracing::info!("{id} forgot the design {} (#{design})", record.path);
         if shown {
             self.publish(&mut inner);

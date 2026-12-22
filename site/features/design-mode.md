@@ -14,7 +14,7 @@ Design mode is part of [hosted agents](hosted-agents.md). (The [Design](../../do
 
 ## Every design, kept
 
-strata keeps every design a session has opened, not only the one on screen. When the agent moves on to a new file, the old design is hidden, not deleted. "Open design…" in the palette lists them all, most recently opened first, by the page's title, session and project. Search and press Enter to bring one back beside its session. A tab's menu lists that session's designs, and `strata agent design --list` prints them. Designs go when their session is forgotten or discarded, or when you forget one with Shift+Del in the list.
+strata keeps every design a session has opened, not only the one on screen. When the agent moves on to a new file, the old design is hidden, not deleted. "Open design…" in the palette lists them all, most recently opened first, by the page's title, session and project. Search and press Enter to bring one back beside its session. A tab's menu lists that session's designs, and `strata agent design --list` prints them. Closing a session keeps its designs for when you reopen it. They go when the session is discarded, or when you forget one with Shift+Del in the list.
 
 Each design belongs to the session that made it. An agent works only on its own designs. Ask it about another session's design and it points you there instead of editing someone else's file.
 

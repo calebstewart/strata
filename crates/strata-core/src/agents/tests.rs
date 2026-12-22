@@ -4694,6 +4694,9 @@ async fn opening_another_file_replaces_the_design_and_bad_paths_are_refused() {
             (first, "settings", false)
         ]
     );
+    // The store showing a design that memory does not (a hide that failed)
+    // does not block showing another.
+    service.lock().designs.remove(&id);
     let back = service.open_design_record(&id, first).await.unwrap();
     assert_eq!((back.design, back.rev, back.notes.len()), (first, 2, 0));
     let again = service
@@ -4782,10 +4785,16 @@ async fn a_design_stays_through_a_stop_and_goes_with_its_agent() {
             .collect::<Vec<_>>()
     };
 
-    // Forgotten: its designs go.
+    // Closed (forgotten, its worktree kept to reopen it): its designs stay,
+    // none shown, through a restart too; discarding it then deletes them.
     open(service.clone(), id.clone()).await;
     service.forget_agent(&id).await.unwrap();
     assert_eq!(designs_part(&f), json!({}));
+    assert_eq!(records(&id), [false]);
+    let restarted = f.service();
+    assert_eq!(records(&id), [false]);
+    drop(restarted);
+    service.discard(&id).await.unwrap();
     assert!(records(&id).is_empty());
 
     // Discarded: its designs go.

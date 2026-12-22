@@ -467,11 +467,15 @@ impl AgentService {
             }
             keep
         });
-        // Design records outlive their agent only after a crash between two
-        // deletes; one handed off keeps its records, none shown.
+        // Design records last as long as their agent's worktree (a closed
+        // session can be reopened); they outlive both only after a crash
+        // between two deletes. None is shown for an agent not hosted.
         match design::owners(&store.conn()) {
             Ok(owners) => {
-                for owner in owners.iter().filter(|o| !agents.contains_key(*o)) {
+                for owner in owners
+                    .iter()
+                    .filter(|o| !agents.contains_key(*o) && !worktrees.contains_key(*o))
+                {
                     let _ = design::delete(&store.conn(), owner);
                 }
             }
@@ -1030,7 +1034,9 @@ impl AgentService {
             tracing::info!("forgot {id}; its worktree {} stays", w.path);
         }
         self.drop_requests_locked(inner, id);
-        self.forget_designs_locked(inner, id);
+        // Hidden, not deleted: a closed session can be reopened with its
+        // worktree. Dropping the worktree deletes them.
+        self.close_design_locked(inner, id);
         self.drop_review_notes_locked(inner, id);
         let info = self.info(inner, &agent);
         let _ = self.transitions.send(Transition {
