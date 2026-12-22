@@ -186,12 +186,24 @@ async fn run(config: Config) -> Result<(), String> {
     agents.use_terminals(Arc::new(HandOffTerminals(projects.clone())));
 
     // Agents that need the user go through the attention router; a click
-    // on one opens its project.
+    // on one opens its project, or shows the scratch terminal it runs in.
     let focus: attention::agents::FocusProject = {
         let projects = projects.clone();
-        Arc::new(move |project| {
+        Arc::new(move |project, pid| {
             let projects = projects.clone();
             Box::pin(async move {
+                if let Some(pid) = pid {
+                    match projects.reveal_scratch(pid).await {
+                        Ok(true) => return,
+                        Ok(false) => {}
+                        Err(err) => {
+                            tracing::warn!("cannot show the scratch of {pid}: {}", err.message)
+                        }
+                    }
+                }
+                let Some(project) = project else {
+                    return;
+                };
                 if let Err(err) = projects.open_key(&project).await {
                     tracing::warn!("cannot focus project {project}: {}", err.message);
                 }
@@ -266,7 +278,9 @@ async fn start_notification_server(
     let resolver: notifications::dbus::Resolver = Arc::new(move |pid| {
         let projects = projects.clone();
         Box::pin(async move {
-            let windows = projects.windows().await.ok()?;
+            // Scratch terminals included: a program run in one notifies as
+            // its project's.
+            let windows = projects.all_windows().await.ok()?;
             // Reading /proc is blocking file I/O: keep it off the executor.
             let chain = tokio::task::spawn_blocking(move || notifications::dbus::ancestry(pid))
                 .await

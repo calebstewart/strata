@@ -135,6 +135,10 @@ PanelWindow {
         windows = [];
         closedSessions = [];
         targetScreen = FocusedScreen.screen;
+        // The scratch terminal holds the keyboard while it is up
+        // (`stay_focused`): hide it first.
+        if (StrataState.parts.scratch?.shown)
+            StrataState.call("scratch.hide", {});
         open = true;
         refresh(true);
         // Windows are fetched fresh: they change far more often than

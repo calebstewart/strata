@@ -114,6 +114,8 @@ pub struct Client {
     pub pid: i64,
     #[serde(default)]
     pub at: [i32; 2],
+    #[serde(default)]
+    pub size: [i32; 2],
     #[serde(default = "yes")]
     pub mapped: bool,
     pub workspace: WorkspaceRef,

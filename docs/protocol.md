@@ -111,11 +111,23 @@ No params. Returns every mapped Hyprland window:
 {"address": "0x5c2e12c94360", "class": "Alacritty", "title": "~/src/strata", "workspace": "strata", "pid": 33558, "project": 1}
 ```
 
-`project` is the id of the project whose workspace (visible or hidden) holds the window, or `null`.
+`project` is the id of the project whose workspace (visible or hidden) holds the window, or `null`. [Scratch terminals](#scratchtoggle) are left out.
 
 ### `window.focus`
 
-Params: `{"address": "0x..."}`. Focuses the window. If it belongs to a closed project, the project is opened first. Returns `null`.
+Params: `{"address": "0x..."}`. Focuses the window. If it belongs to a closed project, the project is opened first. A scratch terminal is shown (its project opened first, any other shown scratch hidden) rather than focused in hiding, so an agent in one can be jumped to. Returns `null`.
+
+### `scratch.toggle`
+
+No params. The scratch terminal ([usage.md](usage.md#scratch-terminal)): a terminal window of the class `scratch.class` (`strata-scratch`), one per project plus one shared by everything outside a project, hidden on `special:strata-scratch`. If a scratch is shown, hides it. Otherwise shows the one for where the user is: the focused project's, or the shared one when the focused workspace is no project's or a special workspace (comms, research) is shown over it. Showing moves it to the focused workspace (or that special workspace) and focuses it; one that does not exist yet is started (`terminal.launcher`, `terminal.command`, `--class`, `-T strata-scratch:<workspace>`, `--working-directory` the project root or `$HOME`, then `scratch.args`), and a second toggle before it maps starts no other. Returns `{"shown": bool, "project": int | null, "started": bool}`. A shown scratch is hidden again as soon as its workspace is no longer in front (a workspace or project switch, a special workspace opening over it or closing under it, its project closing). Nothing is saved: after a reboot the first toggle starts a fresh one. `strata scratch toggle` calls it.
+
+### `scratch.hide`
+
+No params. Hides the shown scratch terminal, if any (the shell's click outside it, and the palette, inbox, notification centre or a toast reply opening). Returns `null`.
+
+### `scratch.reveal`
+
+Params: `{"pid": int}`. Shows the scratch terminal `pid` runs in (the scratch's terminal is an ancestor within 8 generations), opening its project first, as `window.focus` on it does. A project's scratch is shown on its project's workspace, closing a space (comms, research) shown over it; the shared one is shown over the space. Returns `{"shown": bool}`: `false`, with nothing changed, when the process is in no scratch. The inbox's "go to project" calls it with a terminal agent's pid, and an agent notification's `default` action does the same in strata-core, so jumping to an agent in a hidden scratch shows it. A notification from a process in a scratch (`notify-send` after a build) belongs to the scratch's project.
 
 ### Notifications
 
@@ -137,7 +149,7 @@ How notifications are routed (toast or history), and what "open" and "unread" me
 
 What the daemon joins together (`crates/strata-core/src/attention/`):
 
-- **Agents to notifications.** An agent watched through hooks that starts waiting for the user gets one notification (source `agent`, app `<project name> agents`, or `Agents` outside every project (`project <id> agents` in a project whose name is not known yet), summary "<name> needs permission" or "<name> is waiting for input", body the detail, `project` the agent's), routed like any other. A new prompt from the same agent replaces it in place; the agent moving on, or being forgotten, withdraws it (closed, and deleted from the history). Its `default` action ("Show", only for agents in a project) opens the project. Dismissing it silences that prompt until the agent next starts waiting.
+- **Agents to notifications.** An agent watched through hooks that starts waiting for the user gets one notification (source `agent`, app `<project name> agents`, or `Agents` outside every project (`project <id> agents` in a project whose name is not known yet), summary "<name> needs permission" or "<name> is waiting for input", body the detail, `project` the agent's), routed like any other. A new prompt from the same agent replaces it in place; the agent moving on, or being forgotten, withdraws it (closed, and deleted from the history). Its `default` action ("Show", for agents in a project and for terminal agents with a known process) shows the [scratch terminal](#scratchreveal) the agent runs in, if it runs in one, and otherwise opens the project. Dismissing it silences that prompt until the agent next starts waiting.
 - **Hosted agents' requests to notifications.** A hosted agent with permission requests or questions pending (the `agentRequests` part) gets one notification (source `agent`, app `<project name> agents`, or `Agents` outside every project, `request` true, no timeout, resident), withdrawn when its last request is answered anywhere. Summary "<name> wants to run Bash" / "<name> wants to use <tool>", "<name> has a question", or "<name>: <n> requests" when it has several (the body then shows the oldest). The body is the request's command, path, URL or question, as plain text. Actions: `default` (opens the agent window on the session, `agent.window.open`); for a permission request, `allow:<id>` and `deny:<id>`; or, when the input is not shown whole (cut short, long, or a tool whose input is not spelled out), `deny:<id>` and `open`. "Always allow" is never offered. strata-core itself answers `allow:`/`deny:` through `agent.request.answer`, and ignores an `allow:` for any request the toast did not offer Allow for. See [agents.md](agents.md#toasts). Hosted agents get no notification from the previous item.
 - **Comms.** A notification whose `desktopEntry` or `app` names one of the comms window classes (the daemon config's `comms.classes`, from `programs.strata.spaces.comms.classes`; compared case-insensitively, also without a `.desktop` or `-desktop` suffix or a reverse-DNS prefix) lists a `default` action even if its sender offered none (with an empty label). Invoking it shows `special:comms` (unless it is already shown) and focuses that app's window. The sender hears `ActionInvoked` only if it offered `default` itself.
 - **Unlock summary.** When the session unlocks, the router shows one transient toast (source `system`, app `strata`) such as "3 notifications, 1 agent waiting": the notifications that arrived while locked and are still unread (agents aside), and the agents waiting now. Nothing to say, no toast. It is routed like any normal notification, so focus mode drops it.
@@ -432,7 +444,15 @@ After `state.subscribe`, the daemon sends:
 
 `activeWorkspace` is the workspace's name as Hyprland reports it (`"2"`, `"strata"`, `"special:comms"`). `activeWindow` and `activeProject` are `null` when nothing is focused or the workspace is not a project's. While `connected` is false the other fields are stale.
 
-**`projects`**: `[Project]`, as `project.list` returns it.
+**`projects`**: `[Project]`, as `project.list` returns it. A project's `windows` does not count its scratch terminal.
+
+**`scratch`**: the shown [scratch terminal](#scratchtoggle), or `{"shown": false}`.
+
+```json
+{"shown": true, "address": "0x...", "project": 1, "workspace": "strata", "box": {"x": 288, "y": 97, "width": 1344, "height": 594}}
+```
+
+`project` is `null` for the shared one. `box` is the window's position and size in Hyprland's layout coordinates; the shell cuts it out of its click-outside layer. Hyprland sends no event when a floating window is dragged or resized, so while a scratch is shown strata-core re-reads the windows every second.
 
 **`awake`**: keep awake (`awake.set`).
 
