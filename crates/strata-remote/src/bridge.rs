@@ -71,9 +71,15 @@ pub struct Agent {
     pub live: Option<Value>,
 }
 
+/// How long to wait before setting Discord up again after it failed: the
+/// keyring unlocked, the bot added to a server, Discord back.
+const RETRY: Duration = Duration::from_secs(60);
+
 /// What the bridge knows of strata-core's state.
 #[derive(Debug, Clone, Default)]
 pub struct World {
+    /// The first snapshot has arrived: until then nothing is known.
+    pub ready: bool,
     pub agents: Vec<Agent>,
     pub requests: Vec<Request>,
     pub remote: Remote,
@@ -100,6 +106,7 @@ impl World {
                 for (part, value) in parts {
                     set(&part, value);
                 }
+                self.ready = true;
             }
             Update::Part(part, value) => set(&part, value),
         }
@@ -216,6 +223,9 @@ pub struct Bridge {
     cards: HashMap<i64, Card>,
     /// How the phone answered a request, for its settled line.
     answered: HashMap<i64, String>,
+    /// When to try setting Discord up again after it failed (a locked
+    /// keyring, Discord down).
+    retry_at: Option<tokio::time::Instant>,
 }
 
 fn now_ms() -> i64 {
@@ -239,6 +249,7 @@ impl Bridge {
             channels: HashMap::new(),
             cards: HashMap::new(),
             answered: HashMap::new(),
+            retry_at: None,
         };
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
@@ -254,7 +265,10 @@ impl Bridge {
                     }
                     None => break,
                 },
-                _ = tick.tick() => bridge.reconcile().await,
+                _ = tick.tick() => {
+                    bridge.configure().await;
+                    bridge.reconcile().await;
+                }
             }
         }
         if let Some(gateway) = bridge.gateway.take() {
@@ -272,11 +286,21 @@ impl Bridge {
     /// Sets Discord up again when the configuration changed, or tears it
     /// down when remote access was forgotten.
     async fn configure(&mut self) {
+        if !self.world.ready {
+            return;
+        }
         let remote = self.world.remote.clone();
-        if remote.generation == self.generation && (self.discord.is_some() || !remote.configured) {
+        let changed = remote.generation != self.generation;
+        let retry = remote.configured
+            && self.discord.is_none()
+            && self
+                .retry_at
+                .is_some_and(|at| tokio::time::Instant::now() >= at);
+        if !changed && !retry {
             return;
         }
         self.generation = remote.generation;
+        self.retry_at = None;
         if let Some(gateway) = self.gateway.take() {
             gateway.abort();
         }
@@ -297,6 +321,7 @@ impl Bridge {
             Err(err) => {
                 // Read again with the next configure, or the next start.
                 self.status("error", Some(&err), None).await;
+                self.retry_at = Some(tokio::time::Instant::now() + RETRY);
                 return;
             }
         };
@@ -305,6 +330,7 @@ impl Bridge {
             Err(err) => {
                 self.status("error", Some(&err.message), err.link.as_deref())
                     .await;
+                self.retry_at = Some(tokio::time::Instant::now() + RETRY);
                 return;
             }
         };
@@ -715,6 +741,8 @@ mod tests {
         assert_eq!(w.agents.len(), 3);
         assert_eq!(w.requests.len(), 2, "the unreadable one is skipped");
         assert_eq!(w.remote.generation, 3);
+        assert!(w.ready);
+        assert!(!World::default().ready);
         let mut w = w;
         w.apply(Update::Part("agentRequests".into(), json!([])));
         assert!(w.requests.is_empty());

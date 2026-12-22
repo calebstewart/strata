@@ -13,10 +13,11 @@
 // While the session has a design open, a "◧ design open" chip comes first;
 // a click on it focuses the design window (#130).
 //
-// Once remote control is set up (the agentRemote part's `enabled`), a
-// Remote chip switches it for this session (agent.remote): its permission
-// requests and questions then also go to the phone (#260). It shows the
-// bridge's trouble when there is any.
+// Once the remote access bridge is installed (the agentRemote part's
+// `enabled`), a Remote chip switches it for this session (agent.remote):
+// its permission requests and questions then also go to the phone (#260).
+// While remote access is not configured, the chip opens its setup instead
+// (RemoteSetup.qml). It shows the bridge's trouble when there is any.
 //
 // It reads the agent's `live` field (docs/protocol.md): the tool it runs,
 // the turn's start and end, tokens and estimated cost, and its tasks. A
@@ -338,6 +339,10 @@ Column {
                     cursorShape: Qt.PointingHandCursor
                     enabled: !remoteChip.switching
                     onClicked: {
+                        if (remoteChip.bridge.configured !== true) {
+                            RemoteAccess.setup(strip.agent.id);
+                            return;
+                        }
                         remoteChip.switching = true;
                         StrataState.call("agent.remote", {
                             id: strip.agent.id,

@@ -25,6 +25,10 @@ ShellRoot {
     // The agent inbox (#64): another hidden panel, opened over IPC.
     Inbox {}
 
+    // Remote access's setup dialog (#260): opened by a session's Remote
+    // chip or the palette.
+    RemoteSetup {}
+
     Variants {
         model: Quickshell.screens
 

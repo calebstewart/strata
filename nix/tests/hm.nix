@@ -111,6 +111,10 @@ let
         }
       ];
     }).config.home-files;
+  # Remote access on: its bridge's unit, and strata-core told it is there.
+  remoteFiles =
+    (hm.extendModules { modules = [ { programs.strata.agents.remote.enable = true; } ]; })
+    .config.home-files;
   # The research browser is the build programs.chromium configures, flags
   # included, and plain Chromium without it. Compared by derivation path, so
   # nothing is built.
@@ -355,7 +359,23 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and (.agentHost.restart | .[0] | endswith("/bin/systemctl"))
     and (.agentHost.restart[1:] == ["--user", "restart", "strata-sidecar.service"])
     and (.design.viewer | length == 1 and (.[0] | endswith("/bin/strata-design")))
+    and (has("remote") | not)
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
+
+  # Remote access: off by default (no unit, nothing in the config above);
+  # on, the bridge runs under strata.target and strata-core offers setup.
+  # Nothing about Discord is in Nix.
+  test ! -e "$units/strata-remote.service" || { echo "strata-remote.service without remote access"; exit 1; }
+  remoteUnits=${remoteFiles}/.config/systemd/user
+  grep -q '^ExecStart=/nix/store/[^ ]*/bin/strata-remote$' "$remoteUnits/strata-remote.service" \
+    || { echo "strata-remote.service does not run strata-remote"; cat "$remoteUnits/strata-remote.service"; exit 1; }
+  grep -qx 'PartOf=strata.target' "$remoteUnits/strata-remote.service" \
+    || { echo "strata-remote.service is not PartOf strata.target"; exit 1; }
+  test -e "$remoteUnits/strata.target.wants/strata-remote.service" \
+    || { echo "strata-remote.service is not wanted by strata.target"; exit 1; }
+  remoteCore=$(grep -o -- '--config /nix/store/[^ ]*' "$remoteUnits/strata-core.service" | cut -d' ' -f2)
+  ${pkgs.lib.getExe pkgs.jq} -e '.remote == {"enable": true}' "$remoteCore" >/dev/null \
+    || { echo "strata-core is not told remote access is installed:"; cat "$remoteCore"; exit 1; }
 
   # The design viewer strata-core starts: the patched Quickshell (and only
   # it: the shell keeps the cached build) on its own config, with this

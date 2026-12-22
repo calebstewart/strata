@@ -1,8 +1,8 @@
 # Proposal: approve agent requests from a phone (#260)
 
-This is research only: nothing here is built. The repo had no proposals folder, so this file starts `docs/proposals/`. The docs site does not publish it, because `site/pages.toml` lists its pages by name.
+This started as research. It is now being built on the `issue-260-phone-approvals-research` branch, and the sections below describe what was built. The repo had no proposals folder, so this file starts `docs/proposals/`. The docs site does not publish it, because `site/pages.toml` lists its pages by name.
 
-**Status:** decided 2026-12-22 to use a Discord bot built with Components V2, with one channel per session. Settings for free text and for allowing oversized input are off by default. The design mock is `.strata/design/phone-approvals.html` (not committed).
+**Status:** decided 2026-12-22 to use a Discord bot built with Components V2 (on twilight 0.18), with one channel per session. Setup happens in strata, not in Nix: the token goes in the login keyring. Settings for free text and for allowing oversized input are off by default. The design mock is `.strata/design/phone-approvals.html` (not committed). It has not yet run against a real Discord bot.
 
 ## Summary (for #260)
 
@@ -112,7 +112,7 @@ Otherwise the card offers **Deny** and **Open at desk**. It shows the first line
 - **Truncated input.** The bridge reads the full input through `agent.messages.full` (from the transcript) and attaches that. If it can't get the full input, Allow stays off.
 - **Button label.** The button reads **Allow (see file)**, so the card never claims to show what it doesn't. The card also says "Too long to show here: 4,210 characters, 63 lines. The whole input is in the file."
 - **What it doesn't relax.** Rules 1 and 3 still apply. An unknown tool's input isn't spelled out anywhere, and an invisible character is invisible in the file too.
-- **Integrity.** strata stores the file's SHA-256 with the request. The click is refused unless the attachment on the message still matches it (see the checks below).
+- **Integrity.** The card's fingerprint includes the attachment's id, which Discord assigns and never changes. A click is refused if the message no longer carries that attachment (see the checks below). When the card is settled, the message is deleted and its grey line posted again silently, so the file does not stay on Discord.
 - **What it means.** This setting deliberately drops "the phone shows it before you allow it" down to "the phone carries it". With it on, you might Allow a command you never opened the file for. Mobile file previews only arrived in Discord in November 2026, and older clients have to download the file. Settings and `docs/agents.md` must say this plainly.
 
 "Always allow" is never offered on the phone, with or without the setting.
@@ -120,11 +120,11 @@ Otherwise the card offers **Deny** and **Open at desk**. It shows the first line
 ### Interactions, stale buttons, races
 
 - **Custom IDs.** `custom_id` is `a:<request id>`, `d:<request id>`, `pick:<request id>:<question>:<option>` and so on, within Discord's 100-character limit.
-- **What strata stores per request:** the message id, and a SHA-256 of the card's components as posted (and of the file, when there is one).
+- **What strata stores per request:** the message id and the card's fingerprint. The fingerprint is a SHA-256 of what the card shows and offers: every text, every button (its id, label and state) and the accent, in order, plus its attachments' ids. Ids that Discord adds to components, and media URLs it rewrites, are left out.
 - **What a click must pass.** strata applies a click only if every one of these holds:
   1. The interaction's `guild_id` is the configured guild, and `member.user.id` is the configured owner.
   2. `message.id` is the message strata posted for that request.
-  3. The components and attachments of `message`, as delivered in the interaction, hash to what strata stored. This catches an edited or forged card (see Credentials).
+  3. The `message` delivered with the interaction has the fingerprint strata stored. This catches an edited or forged card (see Credentials).
   4. For Allow, the request is still allowable, checked again at the time of the click.
   5. `answer_request` returns `answered: true`.
 - **Otherwise** the bot sends an ephemeral reply, such as "Already answered at desk at 14:02" or "Not yours", and changes nothing. When the request is gone, the card is also edited to its final state.
@@ -160,28 +160,28 @@ Otherwise the card offers **Deny** and **Open at desk**. It shows the first line
 
 | Item | Detail |
 |---|---|
-| Layout | A category named `strata`, made private by denying View Channel to `@everyone`. It holds `#strata` for server-wide notices, plus one channel per remote session, named from the session title (slugified, up to 100 characters). |
-| Permissions | **Manage Channels**, View Channel, Send Messages, Attach Files, Read Message History, Use Application Commands. Manage Channels is a "*" permission: if the server requires 2FA for moderation, the owner must have 2FA for the bot to use it. That is a prerequisite anyway. |
-| Caps | 50 channels per category (documented). That allows 49 remote sessions at once, which is plenty. Beyond that, the bot opens a second category, `strata 2`. About 500 per guild (community-reported). |
-| Rate limits | Per-route limits for creating channels are undocumented and arrive in response headers. A handful a day is nowhere near them. Gateway IDENTIFY is limited to 1,000 a day, and going over resets the token, so reconnects back off and use RESUME. |
-| After a crash | strata stores the channel and message ids. On start, it lists the category, deletes channels for sessions that are gone or unknown, and redraws every waiting card. |
-| Opt-in | A **Remote** toggle in the agent window header, or `strata agent remote on\|off <id>`, stored with the agent. Turning it off deletes the channel. |
+| Layout | A category named `strata`, made private: View Channel is denied to `@everyone` and allowed to the bot and the owner. It holds one channel per remote session, named from the session title (slugified, up to 90 characters), with the agent's id as its topic. |
+| Permissions | **Manage Channels**, View Channel, Send Messages, Attach Files and Read Message History. The install link asks for exactly these. Manage Channels is a "*" permission: if the server requires 2FA for moderation, the owner must have 2FA for the bot to use it. That is a prerequisite anyway. |
+| Caps | 50 channels per category (documented), so at most 50 remote sessions at once. A channel past that fails to be created, and the failure is logged. About 500 per guild (community-reported). |
+| Rate limits | Per-route limits for creating channels are undocumented and arrive in response headers; twilight-http follows them. A handful a day is nowhere near them. Gateway IDENTIFY is limited to 1,000 a day, and going over resets the token. twilight-gateway reconnects with backoff and resumes. |
+| After a restart | A clean slate: whenever the bridge sets Discord up (at start, and on every configure), it deletes every channel left in the category, then opens channels for the sessions that are on and posts what waits. Nothing about Discord is stored. |
+| Opt-in | The **Remote** chip in the agent window's status strip, or `strata agent remote <id> on\|off`, stored with the agent. Turning it off deletes the channel. |
 
 ### Credentials
 
-- **No secret store today.** strata-core has none. strata-lock only asks the Secret Service whether the keyring is locked.
-- **Where the token lives.** The config names a token file (`remote.discord.token-file`, mode 0600), which fits agenix or sops on NixOS. The Secret Service through `zbus` can come later.
-- **Revoking.** Developer Portal → Bot → Reset Token. Turning remote control off stops the process.
+- **Where the token lives.** In the login keyring, through the Secret Service (oo7 0.6, on the zbus 5 strata already uses). strata-core writes it when the setup dialog is saved (`agent.remote.configure`). strata-remote reads it whenever it sets Discord up. It is never in a file, a state part, the database or Nix.
+- **A locked keyring.** The bridge does not raise an unlock prompt. It reports "the keyring is locked" and tries again every minute.
+- **Revoking.** Developer Portal → Bot → Reset Token, then paste the new token with **Remote access: reconfigure**. **Remote access: forget** deletes the token and turns every session off.
 - **A leaked token** gives control of the bot account:
   - **Possible:** reading every channel; posting; editing or deleting the bot's own messages; creating and deleting channels; running extra gateway sessions.
   - **Not possible:** answering a request. Only the owner's clicks, delivered by Discord, can do that.
   - **Mitigated:** an edited card that shows `cargo test` over an `rm -rf` request is refused by check 3. A look-alike message with an `a:1234` button is refused by check 2.
   - **Denial of service:** the holder can burn IDENTIFY calls until the token resets.
 - **A compromised Discord account** can Allow whatever strata offers Allow for, and with free text on, it can prompt agents. In practice, the account is an approval credential for this machine.
-  - **Mitigations:** 2FA as a prerequisite; both settings off by default; remote control turned on per session; every phone answer marked "from phone" in the conversation.
+  - **Mitigations:** 2FA as a prerequisite; both settings off by default; remote access turned on per session; every phone answer marked "from the phone" in the conversation; "always allow" refused from the phone by strata-core itself.
   - A PIN in a modal before Allow was considered and is not proposed. Discord sees the PIN, and every answer gets slower.
 - **Trust root.** Discord itself, or someone inside it, can forge interactions. This option accepts that.
-- **A shared server.** If the server is later shared, check 1 still ignores other members, but they could see the channels. At start and hourly, the bridge reads the guild's `approximate_member_count`. If anyone but the owner and the bot is there, it stops posting and says so in strata.
+- **Who it answers, and where,** come from the token: the app's owner (the team's owner for a team app), and the one server the bot is in. Setup refuses a bot in no server (with the install link), in several, or in a server with anyone but the owner and the bot (`approximate_member_count`). That is checked whenever Discord is set up, not continuously; clicks from anyone else are refused regardless (check 1).
 
 ### Desktop off, Discord down, expiry
 
@@ -192,16 +192,14 @@ Otherwise the card offers **Deny** and **Open at desk**. It shows the first line
 
 ### Setup
 
-The feature is off by default. Turning it on takes about six steps, 10–15 minutes:
+The feature is off by default. `programs.strata.agents.remote.enable` installs the bridge (`strata-remote.service`) and nothing else. Then:
 
 1. Create a Discord server.
-2. Create an application in the Developer Portal.
-3. On the Bot tab, copy the token and untick **Public Bot**.
-4. Open the install URL. `strata remote setup` prints it with the right scopes (`bot applications.commands`) and permissions.
-5. Turn on Developer Mode and copy your user ID and the server ID.
-6. Put the token file and the two IDs in the config.
+2. Create an application in the Developer Portal. On the Bot tab, untick **Public Bot** and copy the token.
+3. Click a session's **Remote off** chip, or pick **Remote access: set up** in the palette. Paste the token, choose the three settings, and save.
+4. The dialog shows what the bridge found. While the bot is in no server, it offers the install link with the right scopes (`bot applications.commands`) and permissions; the bridge retries within a minute of the bot being added.
 
-strata creates the private category itself.
+No IDs to copy: the owner and the server come from the token. strata creates the private category itself.
 
 ### Terms
 
@@ -212,28 +210,21 @@ strata creates the private category itself.
 
 ### Size
 
-`strata-remote` is a separate binary crate, a client of the strata-core socket like the sidecar. That keeps the TLS, WebSocket and HTTP dependencies, the token and the network code out of the daemon. A socket client can already Allow (the CLI does), so it adds no new authority.
+`strata-remote` is a separate binary crate, a client of the strata-core socket like the sidecar. That keeps the TLS, WebSocket and HTTP dependencies and the network code out of the daemon. A socket client can already Allow (the CLI does), so it adds no new authority.
 
-- **New dependencies (not added yet):** `tokio-tungstenite` and `rustls` for the gateway, plus an HTTPS client. Or `twilight-gateway`, `twilight-http` and `twilight-model`. Check that twilight's model has the V2 component types; if not, build those as JSON.
+- **Dependencies:** `twilight-gateway`, `twilight-http` and `twilight-model` 0.18 (bundled web roots, zlib), `oo7` 0.6 for the keyring (also in strata-core), and `sha2`.
 
-| Part | Lines |
-|---|---|
-| Gateway, resume and rate limits | ~600 |
-| V2 card rendering and the Allow rules, with tests | ~800 |
-| Interactions, checks and modals, with tests | ~700 |
-| Channel lifecycle, reconciliation and the desk delay | ~500 |
-| Per-session flag, settings, RPC, QML toggle and CLI in core | ~450 |
-| Setup command, config and docs | ~300 |
+**As built, in commits:**
 
-That is about 3.3k lines in total.
+1. `clean_input` gap: `hiddenChars` on requests and full inputs; no Allow anywhere for input with characters that don't show.
+2. Per-session remote flag, `agent.remote`, the Remote chip, `strata agent remote`.
+3. `via: "phone"` on answers; the session lock state in `agentRemote`.
+4. The bridge's cards, Allow policy and click checks.
+5. `agent.remote.configure` and `agent.remote.forget`, with the token in the keyring.
+6. The bridge's runtime: core client, keyring, Discord, orchestration.
+7. The setup dialog, palette actions, home-manager option and docs.
 
-**PR order:**
-
-1. The Cf fix in `clean_input`.
-2. Per-session remote flag and settings in core.
-3. `strata-remote`: gateway, channels and cards for permissions (Allow and Deny).
-4. Questions, `/status`, and free text behind its setting.
-5. `allow-oversized`, setup and docs.
+**Not in v1:** questions with several parts or several choices (answered at the desk), and a second category past 50 sessions.
 
 ## Alternatives considered
 

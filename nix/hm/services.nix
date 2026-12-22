@@ -104,6 +104,11 @@ let
       // lib.optionalAttrs cfg.agents.design.enable {
         design.viewer = cfg.agents.design.command;
       }
+      # Remote access (hm/remote.nix): the bridge is installed, so strata
+      # offers its setup.
+      // lib.optionalAttrs (cfg.agents.remote.enable && cfg.agents.host.enable) {
+        remote.enable = true;
+      }
     )
   );
 in

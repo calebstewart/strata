@@ -23,6 +23,7 @@ import Quickshell.Io
 import Quickshell.Wayland
 import QtQuick
 import ".."
+import "../agents"
 
 PanelWindow {
     id: root
@@ -282,6 +283,31 @@ PanelWindow {
                 awake: { on: true, minutes: 60 }
             });
         }
+        // Remote access (#260), once its bridge is installed: set it up or
+        // change it, and forget it.
+        const remote = StrataState.connected ? (StrataState.parts.agentRemote ?? null) : null;
+        if (remote && remote.enabled) {
+            out.push({
+                kind: "action",
+                key: "remote-setup",
+                glyph: "◍",
+                label: remote.configured ? "Remote access: reconfigure" : "Remote access: set up",
+                extra: "remote phone discord bot token approve",
+                hint: remote.configured ? "token, settings" : "Discord bot",
+                remote: "setup"
+            });
+            if (remote.configured)
+                out.push({
+                    kind: "action",
+                    key: "remote-forget",
+                    glyph: "◍",
+                    label: "Remote access: forget",
+                    extra: "remote phone discord bot token remove delete",
+                    hint: "remove the token, turn every session off",
+                    confirm: true,
+                    remote: "forget"
+                });
+        }
         for (const a of Actions.power) {
             out.push({
                 kind: "action",
@@ -419,6 +445,11 @@ PanelWindow {
             beginDesign(entry.design);
         } else if (entry.awake) {
             StrataState.call("awake.set", entry.awake, err => err ? fail(err.message) : done(entry));
+        } else if (entry.remote === "setup") {
+            done(entry);
+            RemoteAccess.setup("");
+        } else if (entry.remote === "forget") {
+            StrataState.call("agent.remote.forget", {}, err => err ? fail(err.message) : done(entry));
         } else if (entry.handOff) {
             // The palette closes when it is done: the terminal takes focus.
             StrataState.call("agent.handOff", { id: entry.handOff.id }, err => err ? fail(err.message) : close());
