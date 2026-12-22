@@ -207,6 +207,10 @@ struct Card {
     fingerprint: String,
     allows: bool,
     had_file: bool,
+    /// Answered from the phone, and edited to its settled line already.
+    /// Kept until strata-core's part says the request is gone, so the
+    /// request is not posted again meanwhile; it takes no more clicks.
+    settled: bool,
 }
 
 /// The bridge's running state.
@@ -221,8 +225,6 @@ pub struct Bridge {
     /// Agent id -> its channel.
     channels: HashMap<String, Id<ChannelMarker>>,
     cards: HashMap<i64, Card>,
-    /// How the phone answered a request, for its settled line.
-    answered: HashMap<i64, String>,
     /// When to try setting Discord up again after it failed (a locked
     /// keyring, Discord down).
     retry_at: Option<tokio::time::Instant>,
@@ -248,7 +250,6 @@ impl Bridge {
             interactions_tx,
             channels: HashMap::new(),
             cards: HashMap::new(),
-            answered: HashMap::new(),
             retry_at: None,
         };
         let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -365,18 +366,20 @@ impl Bridge {
             let Some(card) = self.cards.remove(&id) else {
                 continue;
             };
-            let outcome = self.answered.remove(&id).unwrap_or_else(|| {
-                if self
-                    .world
-                    .agent(&card.request.agent)
-                    .is_some_and(|a| !a.ended)
-                {
-                    "answered at the desk".into()
-                } else {
-                    "session ended".into()
-                }
-            });
-            let line = card::settled(&card.request, &outcome, now_ms());
+            if card.settled {
+                // The phone answered it, and its line is up.
+                continue;
+            }
+            let outcome = if self
+                .world
+                .agent(&card.request.agent)
+                .is_some_and(|a| !a.ended)
+            {
+                "answered at the desk"
+            } else {
+                "session ended"
+            };
+            let line = card::settled(&card.request, outcome, now_ms());
             if let Err(err) = discord
                 .settle(card.channel, card.message, card.had_file, &line)
                 .await
@@ -424,6 +427,7 @@ impl Bridge {
                             fingerprint,
                             allows: card.allows,
                             had_file: card.file.is_some(),
+                            settled: false,
                         },
                     );
                 }
@@ -542,11 +546,14 @@ impl Bridge {
             discord.owner,
             &c,
             |id| {
-                cards.get(&id).map(|card| click::Posted {
-                    message: card.message.get(),
-                    fingerprint: card.fingerprint.clone(),
-                    allows: card.allows,
-                })
+                cards
+                    .get(&id)
+                    .filter(|card| !card.settled)
+                    .map(|card| click::Posted {
+                        message: card.message.get(),
+                        fingerprint: card.fingerprint.clone(),
+                        allows: card.allows,
+                    })
             },
             free_text,
         );
@@ -611,17 +618,16 @@ impl Bridge {
         params["via"] = json!("phone");
         match self.core.call("agent.request.answer", params).await {
             Ok(v) if v["answered"] == true => {
-                let card = self.cards.remove(&id)?;
+                let card = self.cards.get_mut(&id)?;
+                card.settled = true;
                 let line = card::settled(&card.request, &outcome, now_ms());
+                let (channel, message) = (card.channel, card.message);
                 if card.had_file {
                     // Deleted and posted again, without the file: after the
                     // reply, which Discord wants within 3 seconds.
                     if let Some(discord) = self.discord.clone() {
                         tokio::spawn(async move {
-                            if let Err(err) = discord
-                                .settle(card.channel, card.message, true, &line)
-                                .await
-                            {
+                            if let Err(err) = discord.settle(channel, message, true, &line).await {
                                 tracing::warn!("cannot settle request {id}'s card: {err}");
                             }
                         });
@@ -783,6 +789,16 @@ mod tests {
         let p = plan(&w, &channels, &posted, 2000);
         assert_eq!(p.close, ["a", "b"]);
         assert_eq!(p.settle, [1, 9]);
+    }
+
+    #[test]
+    fn a_card_answered_from_the_phone_is_not_posted_again_while_the_request_lingers() {
+        // The click settled request 1's card, but strata-core's part still
+        // lists the request until its update arrives: nothing to post, and
+        // nothing to settle (the card stays until the request is gone).
+        let channels: HashSet<String> = ["a".to_owned()].into();
+        let p = plan(&world(true), &channels, &[1].into(), 2000);
+        assert_eq!(p, Plan::default());
     }
 
     #[test]
