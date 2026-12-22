@@ -28,6 +28,10 @@ pub struct Config {
     pub claude: String,
     pub agent_host: AgentHostConfig,
     pub design: DesignConfig,
+    /// The Home project's directory (every numbered workspace is Home).
+    /// Default: `$HOME`, filled in by the daemon at start. `None` here
+    /// (and in tests) means no Home project.
+    pub home: Option<String>,
 }
 
 impl Default for Config {
@@ -43,6 +47,7 @@ impl Default for Config {
             claude: "claude".into(),
             agent_host: AgentHostConfig::default(),
             design: DesignConfig::default(),
+            home: None,
         }
     }
 }

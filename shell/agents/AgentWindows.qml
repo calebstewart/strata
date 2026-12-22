@@ -11,6 +11,9 @@ pragma Singleton
 // Ways in, for every surface that opens a session:
 //
 //   AgentWindows.toggle()                  // the bind: the focused project's
+//                                          // (the inbox in Home, which
+//                                          // has no agents, or outside
+//                                          // every project)
 //   AgentWindows.open(projectId, agentId)  // a project's window on a session
 //                                          // (agentId "" keeps the tab;
 //                                          // "new" is the + new tab,
@@ -42,6 +45,10 @@ Singleton {
     // Project id (as a string) -> the agent whose changes its window shows
     // instead of the conversation (diff review), or "".
     property var reviewing: ({})
+
+    // Asks shell.qml to show the agent inbox: what the bind does where
+    // there is no agent window to open.
+    signal inboxWanted
 
     function project(id) {
         return StrataState.projects.find(p => p.id === id) ?? null;
@@ -80,12 +87,15 @@ Singleton {
     }
 
     // The bind: opens the focused project's window, focuses it if it is
-    // open but not focused, and closes it if it has focus. Does nothing
-    // outside a project.
+    // open but not focused, and closes it if it has focus. In Home, which
+    // has no agents, or outside every project, it shows the inbox instead:
+    // never nothing.
     function toggle() {
         const id = StrataState.hyprland?.activeProject;
-        if (typeof id !== "number")
+        if (typeof id !== "number" || project(id)?.home) {
+            root.inboxWanted();
             return;
+        }
         if (!isOpen(id))
             open(id, "");
         else if (isFocused(id))
@@ -99,6 +109,10 @@ Singleton {
     function open(id, agent) {
         if (!project(id)) {
             console.warn("strata: no project", id, "for the agent window");
+            return;
+        }
+        if (project(id).home) {
+            root.inboxWanted();
             return;
         }
         if (agent)

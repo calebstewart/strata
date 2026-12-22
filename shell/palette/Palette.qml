@@ -182,7 +182,8 @@ PanelWindow {
                 key: p.path,
                 label: p.name,
                 extra: p.path,
-                hint: p.active ? "active" : p.open ? "open" : "closed",
+                // Home is never closed: it is "home" until focused.
+                hint: p.active ? "active" : p.home ? "home" : p.open ? "open" : "closed",
                 project: p
             });
         }
@@ -197,8 +198,9 @@ PanelWindow {
                 window: w
             });
         }
-        // A new agent in each project, the active one first.
-        const byActive = StrataState.projects.slice().sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0));
+        // A new agent in each project, the active one first. Home has no
+        // agents (no repository to make worktrees of), so none of these.
+        const byActive = StrataState.projects.filter(p => !p.home).sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0));
         for (const p of byActive) {
             out.push({
                 kind: "action",

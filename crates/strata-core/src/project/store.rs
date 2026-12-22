@@ -21,10 +21,36 @@ pub struct ProjectRow {
     pub default_permission_mode: Option<String>,
 }
 
+/// The Home project's workspace, as stored. Home owns every numbered
+/// workspace (see [`ProjectRow::owns`]); this one is only where it opens
+/// when none has been used yet. No other project can have it: [`slug`]
+/// never makes an all-digit name.
+pub const HOME_WORKSPACE: &str = "1";
+
+/// A numbered workspace (`1`, `2`, …): Hyprland's own, which every monitor
+/// starts on. Named workspaces (projects') and special ones are not.
+pub fn is_numbered(workspace: &str) -> bool {
+    workspace.parse::<u32>().is_ok_and(|n| n > 0)
+}
+
 impl ProjectRow {
     /// The special workspace a closed project's windows are parked on.
     pub fn park_workspace(&self) -> String {
         format!("special:strata-hidden-{}", self.workspace)
+    }
+
+    /// The Home project: the home directory, on every numbered workspace.
+    pub fn is_home(&self) -> bool {
+        self.workspace == HOME_WORKSPACE
+    }
+
+    /// Whether `workspace` is this project's own (visible) workspace.
+    pub fn owns(&self, workspace: &str) -> bool {
+        if self.is_home() {
+            is_numbered(workspace)
+        } else {
+            self.workspace == workspace
+        }
     }
 }
 
@@ -172,6 +198,50 @@ fn find_by_path(conn: &Connection, path: &str) -> rusqlite::Result<Option<Projec
     .optional()
 }
 
+/// The Home project at `path`, made if missing. A Home project whose
+/// directory changed follows it; a project that already has `path` (opened
+/// by hand before Home existed) becomes Home, keeping its terminals. Home
+/// is never open and holds no colour: whether it shows is worked out from
+/// its windows.
+pub fn ensure_home(conn: &Connection, path: &str) -> rusqlite::Result<ProjectRow> {
+    let by_path = find_by_path(conn, path)?;
+    let home = conn
+        .query_row(
+            &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE workspace = ?1"),
+            [HOME_WORKSPACE],
+            project,
+        )
+        .optional()?;
+    let id = match (home, by_path) {
+        (Some(home), Some(other)) if home.id != other.id => {
+            // Both exist: the one at `path` is the real thing now, and the
+            // old Home (a home directory since moved) goes.
+            conn.execute("DELETE FROM projects WHERE id = ?1", [home.id])?;
+            other.id
+        }
+        (Some(home), _) => {
+            conn.execute(
+                "UPDATE projects SET path = ?2 WHERE id = ?1",
+                params![home.id, path],
+            )?;
+            home.id
+        }
+        (None, Some(other)) => other.id,
+        (None, None) => {
+            conn.execute(
+                "INSERT INTO projects (path, name, workspace, created_at) VALUES (?1, 'Home', ?2, ?3)",
+                params![path, HOME_WORKSPACE, now()],
+            )?;
+            conn.last_insert_rowid()
+        }
+    };
+    conn.execute(
+        "UPDATE projects SET name = 'Home', workspace = ?2, is_open = 0, color = NULL WHERE id = ?1",
+        params![id, HOME_WORKSPACE],
+    )?;
+    get(conn, id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)
+}
+
 /// Opens or closes a project. An open project holds a colour: it keeps the
 /// one it has, or takes the lowest free one (chosen inside the UPDATE, so
 /// nothing can claim the same index in between; the unique index would
@@ -297,6 +367,58 @@ pub fn delete_terminal(conn: &Connection, id: i64) -> rusqlite::Result<()> {
 mod tests {
     use super::*;
     use crate::store::Store;
+
+    #[test]
+    fn home_is_made_once_and_follows_its_directory() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let home = ensure_home(&conn, "/home/a").unwrap();
+        assert!(home.is_home());
+        assert_eq!((home.name.as_str(), home.workspace.as_str()), ("Home", "1"));
+        assert_eq!(ensure_home(&conn, "/home/a").unwrap(), home);
+
+        // The home directory moved: the same row follows it.
+        let moved = ensure_home(&conn, "/home/b").unwrap();
+        assert_eq!(moved.id, home.id);
+        assert_eq!(moved.path, "/home/b");
+        assert_eq!(list(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_project_opened_at_home_becomes_home() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let p = upsert(&conn, "/home/a", "a").unwrap();
+        set_open(&conn, p.id, true).unwrap();
+        let home = ensure_home(&conn, "/home/a").unwrap();
+        assert_eq!(home.id, p.id);
+        assert!(home.is_home());
+        // Never open, no colour.
+        assert!(!home.is_open);
+        assert_eq!(home.color, None);
+
+        // An old Home elsewhere gives way to the project at the new path.
+        let q = upsert(&conn, "/home/c", "c").unwrap();
+        let home = ensure_home(&conn, "/home/c").unwrap();
+        assert_eq!(home.id, q.id);
+        assert_eq!(list(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn home_owns_numbered_workspaces_only() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let home = ensure_home(&conn, "/home/a").unwrap();
+        let p = upsert(&conn, "/src/x", "x").unwrap();
+        for ws in ["1", "2", "42"] {
+            assert!(home.owns(ws), "{ws}");
+            assert!(!p.owns(ws), "{ws}");
+        }
+        for ws in ["0", "x", "special:comms", "p-2026", "-3"] {
+            assert!(!home.owns(ws), "{ws}");
+        }
+        assert!(p.owns("x"));
+    }
 
     #[test]
     fn slugs() {

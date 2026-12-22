@@ -215,7 +215,11 @@ struct Link {
 #[derive(Default)]
 struct Inner {
     agents: BTreeMap<String, Agent>,
+    /// Every project but Home, which has no agents: a session under the
+    /// home directory in no other project stays in none.
     projects: Vec<ProjectInfo>,
+    /// The Home project's id, to say why it has no agent window.
+    home: Option<i64>,
     /// cwd -> project, cleared whenever the project list changes: linking
     /// walks the file system.
     links: HashMap<String, Link>,
@@ -607,10 +611,13 @@ impl AgentService {
     }
 
     fn set_projects(&self, value: Option<&Value>) {
-        let projects: Vec<ProjectInfo> = value
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
+        let (home, projects): (Vec<ProjectInfo>, Vec<ProjectInfo>) = value
+            .and_then(|v| serde_json::from_value::<Vec<ProjectInfo>>(v.clone()).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .partition(|p| p.home);
         let mut inner = self.lock();
+        inner.home = home.first().map(|p| p.id);
         let same = projects.len() == inner.projects.len()
             && projects
                 .iter()
@@ -779,6 +786,9 @@ impl AgentService {
                 (project, Some(id.to_owned()))
             }
             (None, Some(project)) => {
+                if inner.home == Some(project) {
+                    return Err(RpcError::invalid_params("Home has no agents"));
+                }
                 if !inner.projects.iter().any(|p| p.id == project) {
                     return Err(RpcError::not_found(format!("no project {project}")));
                 }

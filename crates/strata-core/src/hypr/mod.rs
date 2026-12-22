@@ -155,9 +155,11 @@ impl WorkspaceRef {
 }
 
 /// The selector for a named workspace (`name:strata`). Special workspace
-/// names (`special:x`) are already selectors.
+/// names (`special:x`) are already selectors, and a numbered workspace
+/// (Home's) is selected by its id: `name:1` would be another, named
+/// workspace if workspace 1 did not exist yet.
 pub fn workspace_selector(name: &str) -> String {
-    if name.starts_with("special:") {
+    if name.starts_with("special:") || name.parse::<u32>().is_ok_and(|n| n > 0) {
         name.to_owned()
     } else {
         format!("name:{name}")
@@ -361,6 +363,21 @@ mod tests {
             park.render(DispatchSyntax::Hyprlang),
             "movetoworkspacesilent name:strata,address:0xabc"
         );
+    }
+
+    #[test]
+    fn numbered_workspaces_are_selected_by_id() {
+        let focus = Dispatch::FocusWorkspace {
+            workspace: "2".into(),
+        };
+        assert_eq!(
+            focus.render(DispatchSyntax::Lua),
+            r#"hl.dsp.focus({ workspace = "2" })"#
+        );
+        assert_eq!(focus.render(DispatchSyntax::Hyprlang), "workspace 2");
+        // Not a positive number: a name like any other.
+        assert_eq!(workspace_selector("0"), "name:0");
+        assert_eq!(workspace_selector("p-2026"), "name:p-2026");
     }
 
     #[test]

@@ -50,7 +50,7 @@ strata ships a full keymap, so a host needs no Hyprland binds of its own. Each k
 | `Mod+Shift+R` / `Mod+Shift+P` | `screenshot-region` / `-screen` | Screenshot to the clipboard |
 | Volume, mute, mic mute, brightness and media keys | `volume-up`, … | Also work on the lock screen; volume and brightness repeat while held |
 
-There are no numbered workspaces. Each project is its own workspace, reached through the palette or `Mod+Tab`.
+Each project is its own workspace, reached through the palette or `Mod+Tab`. Hyprland's numbered workspaces, where every monitor starts, all belong to the [Home project](#home).
 
 ## Status line and overlay
 
@@ -141,6 +141,16 @@ strata project mode <project> [<mode>]  # default permission mode for new agents
 - **Colours** are given in order and freed when a project closes, so a project can get a different colour next time. Cyan, mauve and the battery colours are never used for projects.
 
 `strata window list` shows every window and its project, and `strata window focus <address>` jumps to one.
+
+### Home
+
+Home is your home directory, and it is every numbered workspace (`1`, `2`, …). Each monitor starts on one after login, so you are always in a project.
+
+- **In the status line** Home has a grey slot, last, while it has windows or you are on it. An empty Home you are not on takes no space.
+- **Opening** Home from the palette (or `strata project open ~`) goes to the numbered workspace you used last that still has windows. It starts no terminal of its own.
+- **It is never closed.** Closing your last other project takes you to Home.
+- **Terminals** on numbered workspaces are remembered as Home's and started again at the next login.
+- **It has no agents.** There is no repository to make worktrees of. `Mod+Shift+A` there opens the [inbox](agents.md#inbox) instead, and an agent session under `~` that is in no other project stays in none.
 
 ## Comms and research
 

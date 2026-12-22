@@ -55,7 +55,15 @@ impl Fixture {
     /// A service as the daemon would build it. Calling this again is a
     /// daemon restart (same database).
     fn service(&self) -> Arc<ProjectService> {
-        let mut config = Config::default();
+        self.service_with(None)
+    }
+
+    /// The same, with a Home project at `home`.
+    fn service_with(&self, home: Option<&Path>) -> Arc<ProjectService> {
+        let mut config = Config {
+            home: home.map(|h| h.to_string_lossy().into_owned()),
+            ..Config::default()
+        };
         config.terminal.command = vec!["alacritty".into()];
         config.terminal.launcher = vec!["systemd-run".into(), "--user".into(), "--scope".into()];
         config.terminal.restore_commands = vec!["nvim".into()];
@@ -776,4 +784,208 @@ async fn a_project_has_a_default_mode_but_never_bypass() {
     service.set_default_mode(&key, Some("plan")).await.unwrap();
     let cleared = service.set_default_mode(&key, None).await.unwrap();
     assert_eq!(cleared.default_permission_mode, None);
+}
+
+// The Home project: the home directory on every numbered workspace.
+
+/// A fixture's service with Home at a directory of its own, and Home's row.
+fn with_home(f: &Fixture) -> (Arc<ProjectService>, tempfile::TempDir, ProjectRow) {
+    let home = tempfile::tempdir().unwrap();
+    let service = f.service_with(Some(home.path()));
+    let row = store::list(&service.store.conn())
+        .unwrap()
+        .into_iter()
+        .find(|p| p.is_home())
+        .expect("Home was made");
+    (service, home, row)
+}
+
+fn project_info(f: &Fixture, id: i64) -> serde_json::Value {
+    let part = f.hub.snapshot().parts["projects"].clone();
+    part.as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == json!(id))
+        .cloned()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn home_owns_every_numbered_workspace() {
+    let f = Fixture::new().await;
+    let (service, home_dir, home) = with_home(&f);
+    assert_eq!(home.name, "Home");
+    assert_eq!(
+        home.path,
+        home_dir.path().canonicalize().unwrap().to_string_lossy()
+    );
+    let repo = service.open_path(&f.repo_path()).await.unwrap().project;
+
+    for ws in ["1", "2", "10"] {
+        f.hypr.state.lock().unwrap().active_workspace = ws.into();
+        service.refresh_logged().await;
+        assert_eq!(
+            f.hub.snapshot().parts["hyprland"]["activeProject"],
+            json!(home.id),
+            "{ws}"
+        );
+        assert_eq!(project_info(&f, home.id)["active"], json!(true));
+        assert_eq!(project_info(&f, repo.id)["active"], json!(false));
+    }
+    // A named workspace that is no project's is still in none.
+    f.hypr.state.lock().unwrap().active_workspace = "scratch".into();
+    service.refresh_logged().await;
+    assert_eq!(
+        f.hub.snapshot().parts["hyprland"]["activeProject"],
+        json!(null)
+    );
+
+    // Home is in the projects part, flagged, never coloured, and open only
+    // while it has windows (on any numbered workspace).
+    let info = project_info(&f, home.id);
+    assert_eq!(info["home"], json!(true));
+    assert_eq!(info["open"], json!(false));
+    assert_eq!(info["color"], json!(null));
+    assert_eq!(project_info(&f, repo.id)["home"], json!(false));
+    f.hypr.add_client("0xb1", "firefox", 4000, "3", 0);
+    service.refresh_logged().await;
+    let info = project_info(&f, home.id);
+    assert_eq!(info["open"], json!(true));
+    assert_eq!(info["windows"], json!(1));
+    f.hypr.remove_client("0xb1");
+    service.refresh_logged().await;
+    assert_eq!(project_info(&f, home.id)["open"], json!(false));
+}
+
+#[tokio::test]
+async fn opening_home_goes_where_its_windows_are() {
+    let f = Fixture::new().await;
+    let (service, _home_dir, home) = with_home(&f);
+    let id = home.id.to_string();
+
+    // Used workspace 3 (a window there), then 2 (empty), then a project.
+    f.hypr.add_client("0xb1", "firefox", 4000, "3", 0);
+    for ws in ["3", "2"] {
+        f.hypr.state.lock().unwrap().active_workspace = ws.into();
+        service.refresh_logged().await;
+    }
+    service.open_path(&f.repo_path()).await.unwrap();
+    f.spawner.take();
+
+    // Back to Home: workspace 3, which has windows, by its id. Home starts
+    // no terminal of its own and takes no colour.
+    let result = service.open_key(&id).await.unwrap();
+    assert_eq!(f.hypr.active_workspace(), "3");
+    assert!(f
+        .hypr
+        .dispatches()
+        .last()
+        .unwrap()
+        .contains(r#"workspace = "3""#));
+    assert_eq!(result.launched, 0);
+    assert!(f.spawner.take().is_empty());
+    assert!(result.project.home);
+    assert_eq!(result.project.color, None);
+    assert!(
+        !store::get(&service.store.conn(), home.id)
+            .unwrap()
+            .unwrap()
+            .is_open
+    );
+
+    // Already on a numbered workspace: no focus dispatch at all, which
+    // `binds:workspace_back_and_forth` would turn into a switch away.
+    f.hypr.state.lock().unwrap().active_workspace = "2".into();
+    service.refresh_logged().await;
+    let before = f.hypr.dispatches().len();
+    service.open_key(&id).await.unwrap();
+    assert_eq!(f.hypr.dispatches().len(), before);
+    assert_eq!(f.hypr.active_workspace(), "2");
+
+    // With no windows anywhere, the numbered workspace used last.
+    f.hypr.remove_client("0xb1");
+    service.open_path(&f.repo_path()).await.unwrap();
+    service.open_key(&id).await.unwrap();
+    assert_eq!(f.hypr.active_workspace(), "2");
+
+    // Windows only on a numbered workspace never focused (another
+    // monitor's): that one, over the empty one used last.
+    f.hypr.add_client("0xb2", "firefox", 4001, "5", 0);
+    service.open_path(&f.repo_path()).await.unwrap();
+    service.open_key(&id).await.unwrap();
+    assert_eq!(f.hypr.active_workspace(), "5");
+}
+
+#[tokio::test]
+async fn home_cannot_be_closed_and_closing_the_last_project_goes_home() {
+    let f = Fixture::new().await;
+    let (service, _home_dir, home) = with_home(&f);
+    let err = service.close(Some(&home.id.to_string())).await.unwrap_err();
+    assert_eq!(err.message, "Home cannot be closed");
+    // Nor from a numbered workspace, with no key.
+    assert!(service.close(None).await.is_err());
+
+    let repo = service.open_path(&f.repo_path()).await.unwrap().project;
+    service.close(Some(&repo.workspace)).await.unwrap();
+    assert_eq!(f.hypr.active_workspace(), "1");
+}
+
+#[tokio::test]
+async fn home_terminals_come_back_at_login_but_not_on_a_daemon_restart() {
+    let f = Fixture::new().await;
+    let (service, home_dir, home) = with_home(&f);
+    let home_path = home_dir.path().canonicalize().unwrap();
+
+    // A terminal on workspace 2 is saved as Home's.
+    f.appear("0xc1", 5000, "2", &home_path, 0);
+    service.refresh_logged().await;
+    let rows = store::terminals(&service.store.conn()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].project_id, home.id);
+
+    // A daemon restart mid-session: windows exist, nothing is started.
+    let restarted = f.service_with(Some(home_dir.path()));
+    restarted.refresh_logged().await;
+    restarted.restore_home().await;
+    assert!(f.spawner.take().is_empty());
+
+    // A login: on workspace 1, with no windows but a comms app that
+    // started first on its special workspace.
+    f.hypr.remove_client("0xc1");
+    f.hypr
+        .add_client("0xd1", "signal", 6000, "special:comms", 0);
+    let login = f.service_with(Some(home_dir.path()));
+    login.refresh_logged().await;
+    login.restore_home().await;
+    let launches = f.spawner.take();
+    assert_eq!(launches.len(), 1);
+    assert_eq!(launches[0].1, home_path);
+    // Once per daemon start.
+    login.restore_home().await;
+    assert!(f.spawner.take().is_empty());
+}
+
+#[tokio::test]
+async fn a_restored_home_terminal_stays_on_its_numbered_workspace() {
+    let f = Fixture::new().await;
+    let (service, home_dir, home) = with_home(&f);
+    let home_path = home_dir.path().canonicalize().unwrap();
+    store::insert_terminal(
+        &service.store.conn(),
+        home.id,
+        None,
+        &home_path.to_string_lossy(),
+        None,
+        0,
+    )
+    .unwrap();
+
+    // Opened from workspace 2; the terminal maps on a project's workspace
+    // after the user moved on, and is pulled back to 2, not to 1.
+    f.hypr.state.lock().unwrap().active_workspace = "2".into();
+    let result = service.open_key(&home.id.to_string()).await.unwrap();
+    assert_eq!(result.launched, 1);
+    f.appear("0xc2", 1010, "elsewhere", &home_path, 0);
+    service.refresh_logged().await;
+    assert_eq!(f.hypr.workspace_of("0xc2").as_deref(), Some("2"));
 }

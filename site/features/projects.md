@@ -1,6 +1,6 @@
 # Projects
 
-A project is a git repository with its own Hyprland workspace, terminals and agents. Switching project switches all of them at once. There are no numbered workspaces: each project is one, and the status line along the top of the screen is its tab bar.
+A project is a git repository with its own Hyprland workspace, terminals and agents. Switching project switches all of them at once. Each project is one workspace, and the status line along the top of the screen is its tab bar. Hyprland's numbered workspaces, where you land after login, are all one project too: [Home](#home-is-where-you-start).
 
 ## One workspace per repository
 
@@ -24,6 +24,10 @@ strata has no bar. Along the top of each monitor is a 3px line of colour, and it
 `strata project close` hides a project's windows on a special workspace instead of closing them. Opening the project again brings them all back at once.
 
 Terminals on a project's workspace are remembered with their working directory and started again after a reboot. Programs such as `nvim` and `less` come back with the files they had open. Scrollback and other running programs aren't kept.
+
+## Home is where you start
+
+Your home directory is a project of its own, Home, and it owns every numbered workspace, so each monitor starts in it and you are never outside a project. It gets a grey slot in the status line only while it has windows or you are on it. Home is never closed, and its terminals come back at the next login. It has no agents, so `Mod+Shift+A` there opens the inbox.
 
 ## Colours that never look like alerts
 

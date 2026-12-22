@@ -191,6 +191,11 @@ pub struct ProjectInfo {
     /// older daemon.
     #[serde(default)]
     pub default_permission_mode: Option<String>,
+    /// The Home project: $HOME, on every numbered workspace. It is never
+    /// closed and has no colour; `open` says whether it has any windows. It
+    /// has no agents. Absent (false) from an older daemon.
+    #[serde(default)]
+    pub home: bool,
 }
 
 /// A Hyprland window as the daemon tracks it (`window.list`).
@@ -370,6 +375,7 @@ mod tests {
             last_opened_at: Some(5),
             color: Some(3),
             default_permission_mode: Some("auto".into()),
+            home: false,
         };
         let value = serde_json::to_value(&info).unwrap();
         assert_eq!(value["lastOpenedAt"], json!(5));
