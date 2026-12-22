@@ -16,6 +16,7 @@
 //   inert      only says something: takes no click, never lights up
 //   metaColor  meta's colour, instead of text3 (a limit past its warning)
 //   swatch     a dot of this colour in place of the glyph (a project's hue)
+//   spacer     an empty cell, so the next row starts a new line (a group)
 // A click on any other row emits `activated(row)`. `host` is the overlay
 // (Overlay.qml) or null: a press holds the shade through a release of the key.
 import QtQuick
@@ -65,7 +66,7 @@ Rectangle {
 
                     required property var modelData
 
-                    readonly property bool clickable: !modelData.dim && !modelData.pending && !modelData.inert
+                    readonly property bool clickable: !modelData.dim && !modelData.pending && !modelData.inert && !modelData.spacer
                     readonly property bool hovered: clickable && area.containsMouse
                     readonly property string meta: {
                         const d = modelData;
@@ -78,6 +79,9 @@ Rectangle {
 
                     width: grid.cellWidth
                     height: Theme.rowHeight - Theme.spaceXs
+                    // Still laid out (the Grid skips invisible cells), but
+                    // drawn as nothing.
+                    opacity: modelData.spacer ? 0 : 1
                     radius: Theme.radiusRow
                     color: hovered ? Qt.alpha(Theme.muted, 0.75) : modelData.current ? Qt.alpha(Theme.accent, 0.14) : "transparent"
 

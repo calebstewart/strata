@@ -665,6 +665,23 @@ Rectangle {
             compare(block.list.title, "Spend since Monday · $41.20 est. · limits as of 4m ago");
             block.closeList();
 
+            // One window: the projects still start a line of their own,
+            // after an empty cell, so the window never sits beside one.
+            block.limits = { windows: [limitsPart({}).windows[1]], limited: null };
+            block.toggleList("spend");
+            compare(block.list.rows.map(r => r.key), ["limit:seven_day", "gap", "project:1", "project:null"]);
+            const listed = find(block, ListPanel, [])[0];
+            const rowOf = name => find(listed, Text, []).find(x => x.text === name).parent;
+            const y = name => rowOf(name).mapToItem(listed, 0, 0).y;
+            // The grid lays out on the next polish.
+            tryVerify(() => y("strata") > y("Weekly window"), 1000, "the first project is on the window's line");
+            compare(y("outside projects"), y("strata"));
+            compare(rowOf("strata").x, rowOf("Weekly window").x);
+            const gap = find(listed, Rectangle, []).find(r => r.modelData && r.modelData.key === "gap");
+            compare(gap.opacity, 0);
+            verify(!gap.clickable);
+            block.closeList();
+
             // No limits known: the tile as before.
             block.limits = null;
             compare(texts(spendTile(), []), ["Spend · week", "$41.20", "est."]);
