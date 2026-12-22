@@ -5,8 +5,12 @@
 //! The charge comes from UPower's display device on the system bus
 //! ([`follow_upower`]). [`Watch`] decides, from each reading, what to say:
 //! nothing while charging (or full, or with no battery), and at most one
-//! warning per threshold per discharge. Plugging in starts a new
-//! discharge, and withdraws the warning, which no longer applies.
+//! warning per threshold per discharge. Plugging in (charging, full or
+//! about to charge) starts a new discharge, and withdraws the warning, which
+//! no longer applies. A state UPower does not know, or a battery missing for
+//! a moment, is no new discharge: the warning stands, but a pending
+//! critical action is called off until the battery is back on battery. A
+//! threshold of 0 is off.
 //!
 //! The critical action is off by default. When it is on, it runs
 //! [`ACTION_GRACE`] after the critical warning, and only if the battery is
@@ -36,13 +40,22 @@ use crate::notifications::{Incoming, Notifications, Source, Urgency};
 /// is time to plug in.
 pub const ACTION_GRACE: Duration = Duration::from_secs(60);
 
+/// Where the power comes from, as UPower last reported it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Power {
+    /// Running on the battery: discharging, empty or about to discharge.
+    Battery,
+    /// Plugged in: charging, full or about to charge.
+    Plugged,
+    /// No battery, or UPower does not know (state 0, which the display
+    /// device passes through while it recomputes).
+    Unknown,
+}
+
 /// The battery as UPower last reported it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Reading {
-    /// The machine has a battery.
-    pub present: bool,
-    /// Running on the battery: not charging, full or waiting to charge.
-    pub discharging: bool,
+    pub power: Power,
     /// Charge, 0 to 100.
     pub percent: f64,
 }
@@ -74,6 +87,8 @@ pub struct Watch {
     warned: Option<Level>,
     /// The critical action is waiting for its grace period.
     armed: bool,
+    /// The critical action ran in this discharge.
+    acted: bool,
     last: Option<Reading>,
 }
 
@@ -83,14 +98,17 @@ impl Watch {
             config,
             warned: None,
             armed: false,
+            acted: false,
             last: None,
         }
     }
 
+    /// A threshold of 0 is off, even for a battery reading 0%.
     fn level(&self, percent: f64) -> Option<Level> {
-        if percent <= f64::from(self.config.critical) {
+        let at = |threshold: u8| threshold > 0 && percent <= f64::from(threshold);
+        if at(self.config.critical) {
             Some(Level::Critical)
-        } else if percent <= f64::from(self.config.low) {
+        } else if at(self.config.low) {
             Some(Level::Low)
         } else {
             None
@@ -100,15 +118,29 @@ impl Watch {
     pub fn update(&mut self, reading: Reading) -> Vec<Step> {
         self.last = Some(reading);
         let mut steps = Vec::new();
-        if !reading.present || !reading.discharging {
-            // A new discharge starts when the battery runs down again.
-            if self.warned.take().is_some() {
-                steps.push(Step::Withdraw);
+        match reading.power {
+            Power::Battery => {}
+            Power::Plugged => {
+                // Only a real plug-in ends the discharge: the next one
+                // warns again.
+                self.acted = false;
+                if self.warned.take().is_some() {
+                    steps.push(Step::Withdraw);
+                }
+                if std::mem::take(&mut self.armed) {
+                    steps.push(Step::Disarm);
+                }
+                return steps;
             }
-            if std::mem::take(&mut self.armed) {
-                steps.push(Step::Disarm);
+            Power::Unknown => {
+                // Not a new discharge: the warning stands and is not
+                // repeated. Nothing suspends on a guess, though; back on
+                // battery, the action is armed again.
+                if std::mem::take(&mut self.armed) {
+                    steps.push(Step::Disarm);
+                }
+                return steps;
             }
-            return steps;
         }
         let Some(level) = self.level(reading.percent) else {
             return steps;
@@ -116,15 +148,18 @@ impl Watch {
         // Once per threshold: a reading that climbs back over it and falls
         // again (UPower's estimate wobbles) does not warn twice, and the
         // critical warning stands in for a low one it skipped.
-        if self.warned.is_some_and(|w| w >= level) {
-            return steps;
+        if self.warned.is_none_or(|w| w < level) {
+            self.warned = Some(level);
+            steps.push(Step::Warn(
+                level,
+                reading.percent.round().clamp(0.0, 100.0) as u8,
+            ));
         }
-        self.warned = Some(level);
-        steps.push(Step::Warn(
-            level,
-            reading.percent.round().clamp(0.0, 100.0) as u8,
-        ));
-        if level == Level::Critical && self.config.critical_action != CriticalAction::None {
+        if level == Level::Critical
+            && self.config.critical_action != CriticalAction::None
+            && !self.armed
+            && !self.acted
+        {
             self.armed = true;
             steps.push(Step::Arm);
         }
@@ -132,14 +167,16 @@ impl Watch {
     }
 
     /// The grace period ran out: the action to take, if the battery is
-    /// still discharging at or below the critical threshold.
+    /// still discharging at or below the critical threshold. It runs once
+    /// per discharge.
     pub fn due(&mut self) -> Option<CriticalAction> {
         if !std::mem::take(&mut self.armed) {
             return None;
         }
         let last = self.last?;
         let still =
-            last.present && last.discharging && self.level(last.percent) == Some(Level::Critical);
+            last.power == Power::Battery && self.level(last.percent) == Some(Level::Critical);
+        self.acted = still;
         still.then_some(self.config.critical_action)
     }
 }
@@ -257,10 +294,14 @@ trait Device {
     fn state(&self) -> zbus::Result<u32>;
 }
 
-/// Whether UPower's device `state` means running on the battery. Unknown
-/// counts as not, so nothing warns (or suspends) on a guess.
-pub fn discharging(state: u32) -> bool {
-    matches!(state, 2 | 3 | 6)
+/// Where the power comes from, from UPower's `IsPresent` and `State`.
+pub fn power(present: bool, state: u32) -> Power {
+    match state {
+        _ if !present => Power::Unknown,
+        2 | 3 | 6 => Power::Battery,
+        1 | 4 | 5 => Power::Plugged,
+        _ => Power::Unknown,
+    }
 }
 
 /// Sends a [`Reading`] to `tx` at the start and on every change, for the
@@ -287,8 +328,10 @@ async fn follow(tx: &mpsc::Sender<Reading>) -> zbus::Result<()> {
     );
     let read = || async {
         Ok::<_, zbus::Error>(Reading {
-            present: device.is_present().await?,
-            discharging: discharging(device.state().await?),
+            power: power(device.is_present().await?, device.state().await?),
+            // 0 to 100 on the bus, as UPower's interface says. (Quickshell's
+            // wrapper, which shell/Battery.qml reads, gives 0 to 1; scaling
+            // here as it does would read a real 1% as 100%.)
             percent: device.percentage().await?,
         })
     };
@@ -332,16 +375,22 @@ mod tests {
 
     fn on_battery(percent: f64) -> Reading {
         Reading {
-            present: true,
-            discharging: true,
+            power: Power::Battery,
             percent,
         }
     }
 
     fn charging(percent: f64) -> Reading {
         Reading {
-            discharging: false,
-            ..on_battery(percent)
+            power: Power::Plugged,
+            percent,
+        }
+    }
+
+    fn unknown(percent: f64) -> Reading {
+        Reading {
+            power: Power::Unknown,
+            percent,
         }
     }
 
@@ -372,13 +421,52 @@ mod tests {
     fn nothing_while_charging_or_without_a_battery() {
         let mut w = Watch::new(config(CriticalAction::Suspend));
         assert_eq!(w.update(charging(3.0)), vec![]);
-        let none = Reading {
-            present: false,
-            discharging: true,
-            percent: 0.0,
-        };
-        assert_eq!(w.update(none), vec![]);
+        assert_eq!(w.update(unknown(0.0)), vec![]);
         assert_eq!(w.due(), None);
+    }
+
+    #[test]
+    fn zero_turns_a_threshold_off() {
+        let mut w = Watch::new(BatteryConfig {
+            low: 0,
+            critical: 0,
+            critical_action: CriticalAction::Hibernate,
+        });
+        // UPower's "empty" state at 0% is on battery.
+        assert_eq!(w.update(on_battery(0.0)), vec![]);
+        assert_eq!(w.due(), None);
+
+        let mut w = Watch::new(BatteryConfig {
+            low: 20,
+            critical: 0,
+            critical_action: CriticalAction::Suspend,
+        });
+        assert_eq!(w.update(on_battery(0.0)), vec![Step::Warn(Level::Low, 0)]);
+        assert_eq!(w.due(), None);
+    }
+
+    #[test]
+    fn an_unknown_blip_is_not_a_new_discharge() {
+        let mut w = Watch::new(config(CriticalAction::Suspend));
+        assert_eq!(w.update(on_battery(15.0)), vec![Step::Warn(Level::Low, 15)]);
+        // The display device passes through state 0, or loses the battery
+        // for a moment: the warning stands and is not repeated.
+        assert_eq!(w.update(unknown(15.0)), vec![]);
+        assert_eq!(w.update(on_battery(15.0)), vec![]);
+        assert_eq!(
+            w.update(on_battery(9.0)),
+            vec![Step::Warn(Level::Critical, 9), Step::Arm]
+        );
+        // Unknown calls the action off, and back on battery arms it again
+        // without warning again.
+        assert_eq!(w.update(unknown(9.0)), vec![Step::Disarm]);
+        assert_eq!(w.due(), None);
+        assert_eq!(w.update(on_battery(9.0)), vec![Step::Arm]);
+        assert_eq!(w.update(on_battery(8.0)), vec![]);
+        assert_eq!(w.due(), Some(CriticalAction::Suspend));
+        // Once per discharge, even after a blip.
+        w.update(unknown(8.0));
+        assert_eq!(w.update(on_battery(8.0)), vec![]);
     }
 
     #[test]
@@ -428,10 +516,15 @@ mod tests {
 
     #[test]
     fn upower_states() {
-        assert!(discharging(2) && discharging(3) && discharging(6));
-        for state in [0, 1, 4, 5, 7] {
-            assert!(!discharging(state));
+        for state in [2, 3, 6] {
+            assert_eq!(power(true, state), Power::Battery);
         }
+        for state in [1, 4, 5] {
+            assert_eq!(power(true, state), Power::Plugged);
+        }
+        assert_eq!(power(true, 0), Power::Unknown);
+        assert_eq!(power(true, 7), Power::Unknown);
+        assert_eq!(power(false, 2), Power::Unknown);
     }
 
     struct Fixture {
@@ -507,7 +600,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_critical_warning_while_sharing_reaches_the_history() {
         let f = Fixture::new(CriticalAction::None);
-        f.router.screencast(crate::notifications::Screencast::Started);
+        f.router
+            .screencast(crate::notifications::Screencast::Started);
         f.send(on_battery(9.0)).await;
         let part = f.part();
         assert_eq!(part["toasts"], json!([]));
