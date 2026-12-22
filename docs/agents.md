@@ -151,6 +151,8 @@ The **+ new** tab lists the project's closed sessions under the form, most recen
 
 **Discard…** asks first, as Delete does, then removes the worktree and branch. Once discarded, the session is gone from the list.
 
+A session handed off to a terminal isn't listed, since a hand-off is one way: resume it there with `claude --resume`. Neither is a session that failed to start. `strata agent worktrees` still lists both, and `strata agent discard` removes them.
+
 While the reply box is empty, `↑` `↓` choose a row, `Enter` reopens it and `Delete` discards it. The palette also offers "Reopen <session>", and the CLI has `strata agent closed [--project <p>]` and `strata agent reopen <id>`.
 
 ### Model and permission mode

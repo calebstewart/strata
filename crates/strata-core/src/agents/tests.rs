@@ -6699,7 +6699,8 @@ async fn a_closed_session_is_listed_and_reopens_where_it_left_off() {
     assert_eq!((&row["commits"], &row["unmerged"]), (&json!(1), &json!(0)));
 
     // Reopening puts it back as it was, stopped: nothing starts until the
-    // next prompt, which resumes the same session in its worktree.
+    // next prompt, which resumes the same session in its worktree. The
+    // host is told to stop the old session first, in case it still runs.
     let reopened = registry
         .call("agent.reopen", json!({"id": id}))
         .await
@@ -6709,7 +6710,10 @@ async fn a_closed_session_is_listed_and_reopens_where_it_left_off() {
         json!({"agent": id, "project": null, "worktree": tree, "branch": branch,
                "restored": false, "transcriptOnly": false})
     );
-    assert!(host.calls().is_empty());
+    let calls = host.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "agent.host.stop");
+    assert_eq!(calls[0].1["session"], session.as_str());
     let part = part_of(&f, &id);
     assert_eq!(part["state"], "idle");
     assert_eq!(part["hosted"], true);
@@ -6812,4 +6816,105 @@ async fn closed_sessions_survive_a_restart_and_filter_by_project() {
     assert_eq!(all.sessions[0].title, "second");
     assert_eq!(service.closed_sessions(Some(7)).await.unwrap().total, 2);
     assert_eq!(service.closed_sessions(Some(8)).await.unwrap().total, 0);
+}
+
+#[tokio::test]
+async fn only_a_session_the_user_closed_can_be_reopened() {
+    let f = Fixture::new();
+    let service = f.service();
+    terminals(&service);
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+
+    // Handed off to a terminal, then closed: its `claude --resume` may
+    // still run there, so it is never reopened as hosted.
+    let handed = service
+        .spawn(repo.clone(), Some("handed".into()), None)
+        .await
+        .unwrap();
+    service.hand_off(&handed.agent).await.unwrap();
+    service.forget_agent(&handed.agent).await.unwrap();
+
+    // Forgotten some other way than a close (as a failed spawn whose
+    // worktree could not be removed is): it has no transcript to resume.
+    let other = service
+        .spawn(repo.clone(), Some("other".into()), None)
+        .await
+        .unwrap();
+    service.forget(&other.agent).unwrap();
+
+    // Closed by the user: listed and reopenable.
+    let closed = service
+        .spawn(repo.clone(), Some("closed".into()), None)
+        .await
+        .unwrap();
+    service.forget_agent(&closed.agent).await.unwrap();
+    host.calls();
+
+    let list = service.closed_sessions(None).await.unwrap();
+    let ids: Vec<&str> = list.sessions.iter().map(|s| s.agent.as_str()).collect();
+    assert_eq!(ids, [closed.agent.as_str()]);
+    assert_eq!(list.total, 1);
+    for id in [&handed.agent, &other.agent] {
+        let err = service.reopen(id).await.unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS, "{id}");
+        assert!(
+            err.message.contains("cannot be reopened"),
+            "{}",
+            err.message
+        );
+        assert!(!service.list().iter().any(|a| &a.id == id));
+    }
+    // Nothing was asked of the host for them; their worktrees are still
+    // there to discard.
+    assert!(host.calls().is_empty());
+    let orphaned = service.worktrees().iter().filter(|w| w.orphaned).count();
+    assert_eq!(orphaned, 3);
+    service.reopen(&closed.agent).await.unwrap();
+
+    // A worktree orphaned before strata kept how is taken as closed by
+    // the user.
+    service
+        .store
+        .conn()
+        .execute(
+            "UPDATE agent_worktrees SET closed_at = NULL, reopenable = NULL WHERE agent = ?1",
+            [&other.agent],
+        )
+        .unwrap();
+    drop(service);
+    let service = f.service();
+    let list = service.closed_sessions(None).await.unwrap();
+    let ids: Vec<&str> = list.sessions.iter().map(|s| s.agent.as_str()).collect();
+    assert_eq!(ids, [other.agent.as_str()]);
+    assert_eq!(list.sessions[0].closed_at, None);
+}
+
+#[tokio::test]
+async fn a_session_the_host_still_runs_is_not_started_twice_after_a_reopen() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (host, generation, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let spawned = service
+        .spawn(repo.clone(), Some("work".into()), None)
+        .await
+        .unwrap();
+    let id = spawned.agent.clone();
+    host.calls();
+
+    // Closed while the host is away: strata cannot stop the session, and
+    // the host may still run it.
+    service.host_detach(generation, now_ms());
+    service.forget_agent(&id).await.unwrap();
+    // Reopened meanwhile, without a host to ask: nothing is sent.
+    service.reopen(&id).await.unwrap();
+    assert!(host.calls().is_empty());
+
+    // The host comes back still running it: it counts as loaded, so the
+    // next prompt goes to that session rather than resuming another.
+    let (host, _, orphans) = attach(&service, vec![session(&spawned.session, false, None)]);
+    assert!(orphans.is_empty());
+    service.prompt(&id, "carry on".into()).await.unwrap();
+    assert_eq!(host.methods(), ["agent.host.prompt"]);
 }

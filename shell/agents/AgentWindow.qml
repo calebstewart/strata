@@ -277,7 +277,7 @@ FloatingWindow {
         renaming = "";
         askBrief();
         // The + new tab's closed sessions, asked afresh each time it shows.
-        closedChosen = -1;
+        closedChosenId = "";
         if (selectedId === "new")
             loadClosed();
     }
@@ -646,11 +646,15 @@ FloatingWindow {
 
     // ---- Closed sessions, on the + new tab (#234) ----
 
-    // agent.closed.list's answer for this project, and the row Up/Down
-    // chose (-1: none).
+    // agent.closed.list's answer for this project, and the session Up/Down
+    // chose ("": none). Kept by id, not by row: a reload can insert a
+    // session above it (one closed meanwhile), and Enter or Delete must
+    // still act on the one the user chose. Gone from the list, nothing is
+    // chosen.
     property var closedSessions: []
     property int closedTotal: 0
-    property int closedChosen: -1
+    property string closedChosenId: ""
+    readonly property int closedChosen: closedChosenId === "" ? -1 : closedSessions.findIndex(c => c.agent === closedChosenId)
     // Which loadClosed() an answer is for.
     property int closedRequest: 0
     // Changes when a session opens or closes: the list is asked again.
@@ -673,8 +677,6 @@ FloatingWindow {
             }
             closedSessions = result.sessions ?? [];
             closedTotal = result.total ?? closedSessions.length;
-            if (closedChosen >= closedSessions.length)
-                closedChosen = closedSessions.length - 1;
         });
     }
 
@@ -683,18 +685,24 @@ FloatingWindow {
         const n = closedSessions.length;
         if (n === 0)
             return;
-        closedChosen = Math.max(-1, Math.min(n - 1, closedChosen + delta));
+        const at = Math.max(-1, Math.min(n - 1, closedChosen + delta));
+        closedChosenId = at < 0 ? "" : closedSessions[at].agent;
     }
 
     function reopenClosed(row) {
         if (!row || sending)
             return;
+        // Not through done(): that clears the + new draft, and Reopen can be
+        // clicked with a prompt half written in the box.
         sending = true;
-        const tab = selectedId;
         StrataState.call("agent.reopen", { id: row.agent }, (err, result) => {
-            if (!done(tab, err))
+            sending = false;
+            if (err) {
+                status = err.message;
                 return;
-            closedChosen = -1;
+            }
+            status = "";
+            closedChosenId = "";
             // Selected as soon as it reaches the agents part.
             AgentWindows.select(projectId, result.agent);
             if (result.transcriptOnly)
@@ -1523,7 +1531,7 @@ FloatingWindow {
                     total: win.closedTotal
                     chosen: win.closedChosen
                     onChoose: index => {
-                        win.closedChosen = index;
+                        win.closedChosenId = win.closedSessions[index]?.agent ?? "";
                         reply.forceActiveFocus();
                     }
                     onReopen: row => win.reopenClosed(row)

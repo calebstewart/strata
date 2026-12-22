@@ -1541,18 +1541,35 @@ impl AgentService {
 
     /// `agent.forget`: a hosted agent's session is stopped first (if the
     /// host is there to do it), so nothing keeps running unseen.
+    ///
+    /// A hosted session the user closes this way, with its worktree kept,
+    /// can be reopened (`agent.reopen`); one handed off to a terminal
+    /// cannot: its `claude --resume` may still run there.
     pub async fn forget_agent(&self, id: &str) -> Result<(), RpcError> {
-        let loaded = self
-            .lock()
-            .agents
-            .get(id)
-            .is_some_and(|a| a.hosted && a.loaded);
+        let (loaded, reopenable) = self.lock().agents.get(id).map_or((false, false), |a| {
+            (
+                a.hosted && a.loaded,
+                a.hosted && a.handed_off_at.is_none() && a.intake.is_none(),
+            )
+        });
         if loaded {
             if let Err(err) = self.stop(id).await {
                 tracing::warn!("cannot stop {id} before forgetting it: {}", err.message);
             }
         }
-        self.forget(id)
+        let mut inner = self.lock();
+        if !self.forget_locked(&mut inner, id) {
+            return Err(RpcError::not_found(format!("no agent {id}")));
+        }
+        if reopenable {
+            if let Some(w) = inner.worktrees.get_mut(id) {
+                w.closed_with.reopenable = Some(true);
+                if let Err(err) = worktree::save(&self.store.conn(), w) {
+                    tracing::warn!("cannot save the worktree {}: {err}", w.path);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Stops sessions the host runs that strata does not know.

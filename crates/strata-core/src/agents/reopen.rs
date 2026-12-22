@@ -6,9 +6,9 @@
 //! and permission mode its session ran with
 //! (`store/migrations/0024_closed_sessions.sql`), so that:
 //!
-//! - **`agent.closed.list`** lists the closed sessions (every worktree whose
-//!   agent is gone, the orphans of `agent.worktrees`), most recently closed
-//!   first, with what is left of each: its worktree, its branch's commits
+//! - **`agent.closed.list`** lists the closed sessions (worktrees whose
+//!   hosted agent the user closed, and those orphaned before strata kept
+//!   how), most recently closed first, with what is left of each: its worktree, its branch's commits
 //!   that the checkout's branch does not have, and uncommitted work;
 //! - **`agent.reopen`** puts the agent back under its own id, idle and
 //!   stopped, in its worktree, with its title, model and mode. Its session
@@ -16,6 +16,13 @@
 //!   session does. A worktree whose directory was removed by hand is made
 //!   again from its branch first. With the branch gone too, only the
 //!   conversation comes back ("transcript only"): prompts are refused.
+//!   A session the host may still run (its stop failed when it was
+//!   closed) is stopped first.
+//!
+//! Worktrees orphaned any other way are neither listed nor reopened: a
+//! session handed off to a terminal (its `claude --resume` may still run
+//! there, and a hand-off is one way), or a spawn that failed (it has no
+//! transcript). `agent.worktrees` still lists them, to discard.
 //!
 //! Discarding one is `agent.discard`, which takes a closed agent's id.
 //! Titles come from briefs, which agents wrote: cleaned here, and shown as
@@ -25,6 +32,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use strata_ipc::RpcError;
 
 use super::host::HOSTED_ADAPTER;
@@ -169,6 +177,7 @@ impl AgentService {
                 .worktrees
                 .values()
                 .filter(|w| !inner.agents.contains_key(&w.agent))
+                .filter(|w| w.closed_with.reopenable != Some(false))
                 .map(|w| {
                     (
                         w.clone(),
@@ -241,7 +250,8 @@ impl AgentService {
 
     /// `agent.reopen`: puts a closed agent back, stopped, in its worktree.
     /// Its next prompt resumes its session from the transcript. -32001 for
-    /// an id with no kept worktree, -32602 for one that is open already.
+    /// an id with no kept worktree, -32602 for one that is open already or
+    /// was not closed by the user (handed off, or a failed spawn).
     pub async fn reopen(&self, id: &str) -> Result<Reopened, RpcError> {
         let tree = {
             let inner = self.lock();
@@ -254,9 +264,29 @@ impl AgentService {
                 .cloned()
                 .ok_or_else(|| RpcError::not_found(format!("no closed session {id}")))?
         };
+        if tree.closed_with.reopenable == Some(false) {
+            return Err(RpcError::invalid_params(format!(
+                "{id} was not closed from strata (it was handed off to a terminal, or never \
+                 started), so it cannot be reopened; `strata agent discard {id}` removes it"
+            )));
+        }
         let session = session_of(id)
             .ok_or_else(|| RpcError::invalid_params(format!("{id} is not a hosted session")))?
             .to_owned();
+        // Closing stops the session, but not when the host was away or the
+        // stop failed: an attached host is told again (it ignores a
+        // session it does not have). A host attaching later reports any
+        // session it still runs, which then counts as loaded.
+        if let Ok(conn) = self.connection() {
+            Self::call_host(&conn, "agent.host.stop", json!({"session": session}))
+                .await
+                .map_err(|e| {
+                    RpcError::internal(format!(
+                        "cannot make sure {id}'s old session is stopped: {}",
+                        e.message
+                    ))
+                })?;
+        }
 
         // A directory removed by hand comes back from its branch.
         let (restored, transcript_only) = if Path::new(&tree.path).is_dir() {

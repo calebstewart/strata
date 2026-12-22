@@ -799,7 +799,10 @@ impl AgentService {
         Ok(params)
     }
 
-    /// Drops an agent by hand (one whose end strata missed).
+    /// Drops an agent without stopping it or marking it closed by the user,
+    /// as the daemon's own paths (a session's end, a failed spawn) do. The
+    /// user's `agent.forget` is [`AgentService::forget_agent`].
+    #[cfg(test)]
     pub fn forget(&self, id: &str) -> Result<(), RpcError> {
         let mut inner = self.lock();
         if !self.forget_locked(&mut inner, id) {
@@ -825,11 +828,14 @@ impl AgentService {
             tracing::warn!("cannot forget agent {id}: {err}");
         }
         if let Some(w) = inner.worktrees.get_mut(id) {
-            // Kept for `agent.reopen` (`reopen`).
+            // Kept for `agent.reopen` (`reopen`). Only a close by the user
+            // (`forget_agent`) makes it reopenable: forgotten any other way
+            // (handed off to a terminal, a failed spawn), it is not.
             w.closed_at = Some(now_ms());
             w.closed_with = worktree::Closed {
                 model: agent.model.clone(),
                 permission_mode: agent.permission_mode.clone(),
+                reopenable: Some(false),
             };
             if let Err(err) = worktree::save(&self.store.conn(), w) {
                 tracing::warn!("cannot save the worktree {}: {err}", w.path);
