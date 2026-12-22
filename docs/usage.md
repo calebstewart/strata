@@ -202,7 +202,7 @@ Each monitor shows its own project.
 - **Switching** (the palette, `Mod+Tab`, a click on the status line) changes the monitor you are on and leaves the other alone. `Mod+Tab` goes back through this monitor's own projects.
 - **A project on the other monitor** is focused there, not pulled across. To bring it over, `Shift+Enter` on it in the palette.
 - **Moving.** `Mod+O` sends the project to the other monitor and follows it; the monitor it left goes back to its previous project. `Mod+Shift+O` sends just the window, and focus stays.
-- **A project keeps its monitor**, by make, model and serial, so a different port or dock does not matter (a monitor without a serial is also known by its port). When a monitor is unplugged its projects join the remaining one, and when it comes back within a week they go back to it, even if you used them in the meantime. A project you close and open again while its monitor is away belongs where you opened it.
+- **A project keeps its monitor**, by make, model and serial, so a different port or dock does not matter (a monitor without a real serial is also known by its port). When a monitor is unplugged its projects join the remaining one, and when it comes back within a week they go back to it, even if you used them in the meantime. A project you close and open again while its monitor is away belongs where you opened it.
 - **Home** is on every monitor: each has its own numbered workspace. When a monitor is unplugged, the windows on its Home join the remaining monitor's Home, and stay there.
 - **The status line** on each monitor lights that monitor's project.
 

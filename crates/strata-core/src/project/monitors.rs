@@ -53,18 +53,30 @@ pub(super) struct Screen {
 /// What a monitor is remembered by: make, model and serial, which stay
 /// the same on any port or dock. A monitor without a serial cannot be told
 /// from an identical one, so its connector is added (it then follows its
-/// port), and one with no EDID at all is its connector. Never depends on
-/// which other monitors are attached, so plugging one in does not change
-/// another's key.
+/// port), and one with no EDID at all is its connector. A placeholder
+/// serial (all zeros: `0`, `0x00000000`), which identical cheap panels
+/// share, counts as none. Never depends on which other monitors are
+/// attached, so plugging one in does not change another's key.
 pub(super) fn key(monitor: &hypr::Monitor) -> String {
     let description = monitor.description();
     if description.is_empty() {
         monitor.name.clone()
-    } else if monitor.serial.trim().is_empty() {
+    } else if !has_serial(&monitor.serial) {
         format!("{description} ({})", monitor.name)
     } else {
         description
     }
+}
+
+/// Whether a serial tells a panel apart: not empty and not a placeholder
+/// of zeros.
+fn has_serial(serial: &str) -> bool {
+    let s = serial.trim();
+    let digits = s
+        .strip_prefix("0x")
+        .or_else(|| s.strip_prefix("0X"))
+        .unwrap_or(s);
+    !digits.is_empty() && !digits.chars().all(|c| c == '0')
 }
 
 /// The screens, in Hyprland's id order (which "the other monitor" follows).
@@ -379,12 +391,18 @@ impl ProjectService {
         inner
             .home_origin
             .retain(|ws, _| inner.ws_monitor.contains_key(ws));
-        let gone: Vec<String> = evacuated.iter().map(|(ws, _)| ws.clone()).collect();
+        // Lowest first, so which one becomes Home (below) does not depend
+        // on map order.
+        evacuated.sort_by_key(|(ws, _)| ws.parse::<u32>().unwrap_or(u32::MAX));
+        // Not yet merged: never a target for another.
+        let mut gone: Vec<String> = evacuated.iter().map(|(ws, _)| ws.clone()).collect();
         for (ws, monitor) in &evacuated {
             let Some(target) = home_on(inner, monitor, &gone) else {
-                // Nothing to join: it becomes this monitor's Home.
+                // Nothing to join: it becomes this monitor's Home, and the
+                // rest that came with it join it.
                 let key = key_of(inner, ws).unwrap_or_default();
                 inner.home_origin.insert(ws.clone(), key);
+                gone.retain(|g| g != ws);
                 continue;
             };
             let windows: Vec<String> = inner
@@ -847,6 +865,15 @@ mod tests {
         assert_eq!(both[1].key, "Dell U2723QE (DP-2)");
         let one = screens(&[monitor(0, "DP-1", "", "1", true)]);
         assert_eq!(one[0].key, both[0].key);
+        // A placeholder serial is none.
+        for placeholder in ["0", "0x00000000"] {
+            let m = monitor(0, "DP-1", placeholder, "1", true);
+            assert_eq!(key(&m), format!("Dell U2723QE {placeholder} (DP-1)"));
+        }
+        assert_eq!(
+            key(&monitor(0, "DP-1", "0x0A1", "1", true)),
+            "Dell U2723QE 0x0A1"
+        );
         // No EDID at all: the connector.
         let bare: hypr::Monitor =
             serde_json::from_value(json!({"id": 0, "name": "HDMI-A-1"})).unwrap();

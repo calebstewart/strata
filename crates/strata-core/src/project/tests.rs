@@ -1975,3 +1975,63 @@ async fn home_opens_on_the_monitor_it_is_for() {
     assert_eq!(f.hypr.shown("mock-1"), "1");
     assert_eq!(f.hypr.focused_monitor(), "mock-1");
 }
+
+#[tokio::test]
+async fn several_home_workspaces_from_an_unplugged_monitor_become_one_home() {
+    let f = Fixture::new().await;
+    f.hypr.add_monitor("DP-2", "2", "2");
+    // mock-1 has never had a numbered workspace: it shows a project. DP-2
+    // has Home windows on two numbered workspaces.
+    f.hypr.state.lock().unwrap().active_workspace = "elsewhere".into();
+    let (_dirs, paths) = three_repos(&f);
+    let (service, _home_dir, _home) = with_home(&f);
+    service.open_path(&paths[0]).await.unwrap();
+    f.hypr.add_client("0xh2", "firefox", 4000, "2", 0);
+    f.hypr
+        .state
+        .lock()
+        .unwrap()
+        .ws_monitor
+        .insert("4".into(), "DP-2".into());
+    f.hypr.add_client("0xh4", "firefox", 4001, "4", 0);
+    service.refresh_logged().await;
+
+    // Both land on mock-1: the first becomes its Home and the other joins
+    // it, rather than mock-1 having two.
+    f.hypr.remove_monitor("DP-2");
+    service.refresh_logged().await;
+    let ws = f.hypr.workspace_of("0xh2").unwrap();
+    assert_eq!(ws, "2");
+    assert_eq!(f.hypr.workspace_of("0xh4").unwrap(), ws);
+}
+
+#[tokio::test]
+async fn panels_with_a_placeholder_serial_are_told_apart() {
+    let f = Fixture::new().await;
+    f.hypr.state.lock().unwrap().monitors[0].serial = "0".into();
+    f.hypr.add_monitor("DP-2", "0", "2");
+    let (_dirs, paths) = three_repos(&f);
+    let service = f.service();
+    service.refresh_logged().await;
+    let a = service.open_path(&paths[0]).await.unwrap().project;
+    f.hypr.add_client("0xa1", "firefox", 4000, &a.workspace, 0);
+    f.hypr.focus_monitor("DP-2");
+    service.refresh_logged().await;
+    let b = service.open_path(&paths[1]).await.unwrap().project;
+    f.hypr.add_client("0xb1", "firefox", 4001, &b.workspace, 0);
+    f.hypr.focus_monitor("mock-1");
+    service.refresh_logged().await;
+    assert_eq!(
+        monitor_of_project(&service, b.id).as_deref(),
+        Some("Mock Panel 0 (DP-2)")
+    );
+
+    // The unplug is seen, and the replug sends b back.
+    f.hypr.remove_monitor("DP-2");
+    service.refresh_logged().await;
+    assert_eq!(f.hypr.monitor_of(&b.workspace), "mock-1");
+    f.hypr.add_monitor("DP-2", "0", "3");
+    service.refresh_logged().await;
+    assert_eq!(f.hypr.shown("DP-2"), b.workspace);
+    assert_eq!(f.hypr.shown("mock-1"), a.workspace);
+}
