@@ -931,7 +931,7 @@ async fn home_cannot_be_closed_and_closing_the_last_project_goes_home() {
 }
 
 #[tokio::test]
-async fn home_terminals_come_back_at_login_but_not_on_a_daemon_restart() {
+async fn home_terminals_come_back_at_login_but_not_twice_on_a_daemon_restart() {
     let f = Fixture::new().await;
     let (service, home_dir, home) = with_home(&f);
     let home_path = home_dir.path().canonicalize().unwrap();
@@ -949,11 +949,12 @@ async fn home_terminals_come_back_at_login_but_not_on_a_daemon_restart() {
     restarted.restore_home().await;
     assert!(f.spawner.take().is_empty());
 
-    // A login: on workspace 1, with no windows but a comms app that
-    // started first on its special workspace.
+    // A login: on workspace 1, where a browser from `exec-once` and a
+    // comms app started before the daemon connected.
     f.hypr.remove_client("0xc1");
     f.hypr
         .add_client("0xd1", "signal", 6000, "special:comms", 0);
+    f.hypr.add_client("0xd2", "firefox", 6001, "1", 0);
     let login = f.service_with(Some(home_dir.path()));
     login.refresh_logged().await;
     login.restore_home().await;
@@ -988,4 +989,52 @@ async fn a_restored_home_terminal_stays_on_its_numbered_workspace() {
     f.appear("0xc2", 1010, "elsewhere", &home_path, 0);
     service.refresh_logged().await;
     assert_eq!(f.hypr.workspace_of("0xc2").as_deref(), Some("2"));
+}
+
+#[tokio::test]
+async fn a_project_at_home_becomes_home_with_its_windows() {
+    let f = Fixture::new().await;
+    let home_dir = tempfile::tempdir().unwrap();
+    let home_path = home_dir.path().canonicalize().unwrap();
+
+    // Before Home existed, `project open ~` made a project there, with a
+    // terminal on its workspace and another parked.
+    let service = f.service();
+    let old = service.open_path(&home_path).await.unwrap().project;
+    let ws = old.workspace.clone();
+    f.appear("0xe1", 1010, &ws, &home_path, 0);
+    service.refresh_logged().await;
+    f.appear(
+        "0xe2",
+        7000,
+        &format!("special:strata-hidden-{ws}"),
+        &home_path,
+        0,
+    );
+    store::insert_terminal(
+        &service.store.conn(),
+        old.id,
+        Some("0xe2"),
+        &home_path.to_string_lossy(),
+        None,
+        1,
+    )
+    .unwrap();
+    f.spawner.take();
+
+    // A daemon with Home, mid-session: the project becomes Home and both
+    // windows come along to a numbered workspace, keeping their rows.
+    let service = f.service_with(Some(home_dir.path()));
+    service.refresh_logged().await;
+    assert_eq!(f.hypr.workspace_of("0xe1").as_deref(), Some("1"));
+    assert_eq!(f.hypr.workspace_of("0xe2").as_deref(), Some("1"));
+    let rows = store::terminals(&service.store.conn()).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows
+        .iter()
+        .all(|r| r.project_id == old.id && r.window_address.is_some()));
+    // So nothing is started again.
+    service.restore_home().await;
+    assert!(f.spawner.take().is_empty());
+    assert_eq!(project_info(&f, old.id)["home"], json!(true));
 }

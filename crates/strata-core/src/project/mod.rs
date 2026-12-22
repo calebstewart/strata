@@ -101,8 +101,12 @@ struct Inner {
     /// Numbered (Home) workspaces, most recently focused first.
     home_recent: Vec<String>,
     /// Home's terminals have been restored since the daemon started, or
-    /// there was no fresh session to restore them into.
+    /// there was no numbered workspace to restore them onto.
     home_checked: bool,
+    /// The workspace of a project that just became Home (it was opened at
+    /// the home directory before Home existed): its windows, live or
+    /// parked, are moved onto a numbered workspace by the next refresh.
+    adopt_from: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -152,6 +156,19 @@ impl ProjectService {
         spawner: Arc<dyn Spawner>,
         proc: ProcFs,
     ) -> Arc<Self> {
+        let mut inner = Inner::default();
+        if let Some(home) = &config.home {
+            // Canonical, as every other project's path is, so agents and
+            // `project open ~` find it.
+            let path = Path::new(home)
+                .canonicalize()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| home.clone());
+            match store::ensure_home(&store.conn(), &path) {
+                Ok((_, adopted)) => inner.adopt_from = adopted,
+                Err(err) => tracing::warn!("cannot make the Home project: {err}"),
+            }
+        }
         let service = Arc::new(Self {
             config,
             store,
@@ -159,19 +176,8 @@ impl ProjectService {
             hub,
             spawner,
             proc,
-            inner: Mutex::new(Inner::default()),
+            inner: Mutex::new(inner),
         });
-        if let Some(home) = &service.config.home {
-            // Canonical, as every other project's path is, so agents and
-            // `project open ~` find it.
-            let path = Path::new(home)
-                .canonicalize()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|_| home.clone());
-            if let Err(err) = store::ensure_home(&service.store.conn(), &path) {
-                tracing::warn!("cannot make the Home project: {err}");
-            }
-        }
         if let Err(err) = store::reconcile_colors(&service.store.conn()) {
             tracing::warn!("cannot reconcile project colours: {err}");
         }
@@ -273,11 +279,13 @@ impl ProjectService {
         }
     }
 
-    /// Once per daemon start, on a fresh session (a numbered workspace
-    /// focused, and no windows but on special workspaces, where the comms
-    /// apps start at login), opens Home so its saved terminals come back, as
-    /// opening any project restores its own. A daemon restart in the middle
-    /// of a session finds windows and does nothing.
+    /// Once per daemon start, while a numbered workspace is focused (as
+    /// after a login), opens Home so its saved terminals come back, as
+    /// opening any project restores its own. Only terminals with no live
+    /// window are started: after a daemon restart in the middle of a
+    /// session the first refresh has matched every live one to its row
+    /// again, so nothing is started twice. Other windows (an `exec-once`
+    /// browser) do not stop it.
     async fn restore_home(&self) {
         let home = {
             let mut inner = self.inner.lock().await;
@@ -285,11 +293,7 @@ impl ProjectService {
                 return;
             }
             inner.home_checked = true;
-            let fresh = inner
-                .windows
-                .values()
-                .all(|c| c.workspace.key().starts_with("special:"));
-            if !fresh || !store::is_numbered(&inner.active_workspace) {
+            if !store::is_numbered(&inner.active_workspace) {
                 return;
             }
             match store::list(&self.store.conn()) {
@@ -368,11 +372,13 @@ impl ProjectService {
             inner.home_recent.truncate(16);
         }
 
-        let windows: BTreeMap<String, hypr::Client> = clients
+        let mut windows: BTreeMap<String, hypr::Client> = clients
             .into_iter()
             .filter(|c| c.mapped)
             .map(|c| (hypr::normalize_address(&c.address), c))
             .collect();
+
+        self.adopt_windows(inner, &mut windows).await;
 
         let projects = store::list(&self.store.conn()).map_err(db_err)?;
         let mut rows = store::terminals(&self.store.conn()).map_err(db_err)?;
@@ -533,6 +539,40 @@ impl ProjectService {
             .map(|p| p.id);
         self.publish(inner);
         Ok(())
+    }
+
+    /// Moves the windows of a project that became Home off its old
+    /// workspace (and its old parking place) onto a numbered one, before
+    /// they are matched to projects: left there they would be in no
+    /// project, and their saved terminals would be started a second time.
+    /// Done once; a window that cannot be moved stays where it is.
+    async fn adopt_windows(&self, inner: &mut Inner, windows: &mut BTreeMap<String, hypr::Client>) {
+        let Some(old) = inner.adopt_from.take() else {
+            return;
+        };
+        let park = format!("special:strata-hidden-{old}");
+        let target = if store::is_numbered(&inner.active_workspace) {
+            inner.active_workspace.clone()
+        } else {
+            store::HOME_WORKSPACE.to_owned()
+        };
+        for (address, client) in windows.iter_mut() {
+            let ws = client.workspace.key();
+            if ws != old && ws != park {
+                continue;
+            }
+            let dispatch = Dispatch::MoveWindowSilent {
+                address: address.clone(),
+                workspace: target.clone(),
+            };
+            match self.hypr.dispatch(&dispatch).await {
+                Ok(()) => {
+                    client.workspace.address = Some(target.clone());
+                    client.workspace.name = target.clone();
+                }
+                Err(err) => tracing::warn!("cannot move {address} to Home: {err}"),
+            }
+        }
     }
 
     /// Design viewer windows that just mapped (in `windows`, not in
