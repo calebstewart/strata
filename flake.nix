@@ -210,6 +210,13 @@
             lock = (mkPackages pkgs).strata-lock;
           };
 
+          # The volume and brightness pill: when it shows and what it
+          # draws, offscreen.
+          osd = import ./nix/tests/osd.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The overlay's system tiles in every display state, offscreen.
           system-tiles = import ./nix/tests/system-tiles.nix {
             inherit pkgs;
