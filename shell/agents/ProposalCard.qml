@@ -18,7 +18,13 @@
 // which changes it for every new session in the project, as the + new
 // tab's link does.
 //
-// Start sends the card as edited (the window calls project.intake.start);
+// A card for a GitHub issue (`issue` set: the project tab's open issues,
+// project.issue.card) reads "From issue #N" with a link to it, and has
+// Talk it through (the intake conversation takes it from there) and Close
+// in place of Keep talking and Park; Esc closes it.
+//
+// Start sends the card as edited (the window calls project.intake.start,
+// or project.issue.start for an issue's);
 // Ctrl+Enter in any field does the same. A new proposal replaces the edits.
 // Everything on it was written by the orchestrator: plain text only, never
 // markup.
@@ -40,6 +46,9 @@ Rectangle {
     // Start is under way; the error the last Start ended with.
     property bool starting: false
     property string error: ""
+    // The issue it was built from, and its page; 0 for the orchestrator's.
+    property int issue: 0
+    property string issueUrl: ""
 
     readonly property string title: titleField.text.trim()
     readonly property string branch: branchField.text.trim()
@@ -49,6 +58,9 @@ Rectangle {
     signal start(string title, string branch, string brief, string model)
     signal keepTalking
     signal park
+    signal talkItThrough
+    signal dismiss
+    signal openIssue(string url)
     signal modelClicked(Item chip)
     signal modeClicked(Item chip)
 
@@ -85,7 +97,10 @@ Rectangle {
             submit();
             event.accepted = true;
         } else if (event.key === Qt.Key_Escape) {
-            keepTalking();
+            if (issue > 0)
+                dismiss();
+            else
+                keepTalking();
             event.accepted = true;
         }
     }
@@ -111,19 +126,43 @@ Rectangle {
             Text {
                 id: heading
 
+                objectName: "heading"
                 textFormat: Text.PlainText
-                text: "Proposed session"
+                text: card.issue > 0 ? "From issue #" + card.issue : "Proposed session"
                 color: Theme.accent
                 font: Theme.eyebrow
             }
 
-            Text {
+            Row {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                text: "nothing is created until Start"
-                color: Theme.text3
-                font: Theme.hint
+
+                Text {
+                    id: issueLink
+
+                    objectName: "issueLink"
+                    visible: card.issue > 0 && card.issueUrl !== ""
+                    textFormat: Text.PlainText
+                    text: "open on GitHub ↗"
+                    color: issueLinkArea.containsMouse ? Theme.foreground : Theme.text3
+                    font: Theme.hint
+
+                    MouseArea {
+                        id: issueLinkArea
+
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: card.openIssue(card.issueUrl)
+                    }
+                }
+
+                Text {
+                    textFormat: Text.PlainText
+                    text: (issueLink.visible ? " · " : "") + "nothing is created until Start"
+                    color: Theme.text3
+                    font: Theme.hint
+                }
             }
         }
 
@@ -358,16 +397,16 @@ Rectangle {
 
                 ChatButton {
                     objectName: "keepTalking"
-                    label: "Keep talking"
+                    label: card.issue > 0 ? "Talk it through" : "Keep talking"
                     available: !card.starting
-                    onClicked: card.keepTalking()
+                    onClicked: card.issue > 0 ? card.talkItThrough() : card.keepTalking()
                 }
 
                 ChatButton {
                     objectName: "park"
-                    label: "Park"
+                    label: card.issue > 0 ? "Close" : "Park"
                     available: !card.starting
-                    onClicked: card.park()
+                    onClicked: card.issue > 0 ? card.dismiss() : card.park()
                 }
             }
 
@@ -376,7 +415,7 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: width + buttons.width + Theme.spaceL <= parent.width
                 textFormat: Text.PlainText
-                text: "brief editable in place"
+                text: card.issue > 0 ? "built from the issue · editable in place" : "brief editable in place"
                 color: Theme.text3
                 font: Theme.hint
             }

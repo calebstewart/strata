@@ -7418,3 +7418,225 @@ async fn home_claims_no_agents_and_has_no_agent_window() {
     assert_eq!(err.code, strata_ipc::codes::INVALID_PARAMS);
     assert_eq!(err.message, "Home has no agents");
 }
+
+// ---- The project tab's open issues ----
+
+/// Whether the fake GitHub below answers that the rate limit is used up.
+static ISSUES_LIMITED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn issues_route(target: &str) -> (u16, &'static str, String) {
+    let path = target.split(['?', ' ']).next().unwrap();
+    if ISSUES_LIMITED.load(std::sync::atomic::Ordering::SeqCst) {
+        return (
+            403,
+            "x-ratelimit-remaining: 0\r\nx-ratelimit-reset: 4102444800\r\n",
+            r#"{"message":"API rate limit exceeded"}"#.into(),
+        );
+    }
+    let issue = |n: u64, title: &str| {
+        json!({"number": n, "title": title, "createdAt": "2026-12-20T00:00:00Z",
+               "updatedAt": "2026-12-21T00:00:00Z", "labels": {"nodes": []},
+               "comments": {"totalCount": 0}, "reactions": {"totalCount": 0},
+               "closedByPullRequestsReferences": {"nodes": []}})
+    };
+    match path {
+        "/graphql" => (
+            200,
+            "",
+            json!({"data": {"search": {"issueCount": 2, "nodes": [
+                issue(12, "Drawer: group by project"),
+                issue(13, "Overlay: night light"),
+            ]}}})
+            .to_string(),
+        ),
+        "/repos/o/r/issues/12" => (
+            200,
+            "",
+            json!({"number": 12, "title": "Drawer: group by project", "state": "open",
+                   "comments": 0, "labels": [], "body": "Group the rows.",
+                   "created_at": "2026-12-20T00:00:00Z", "updated_at": "2026-12-21T00:00:00Z"})
+            .to_string(),
+        ),
+        _ => (404, "", r#"{"message":"Not Found"}"#.into()),
+    }
+}
+
+#[tokio::test]
+async fn issues_are_listed_cached_and_started_by_the_user() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let checkout = Path::new(&dirs[0]);
+
+    // Without a GitHub origin the shell is told why.
+    let err = registry
+        .call("project.issues", json!({"project": 1}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::GITHUB_UNAVAILABLE);
+    assert_eq!(err.data.as_ref().unwrap()["reason"], "no_origin");
+
+    run_git(
+        checkout,
+        &["remote", "add", "origin", "git@github.com:o/r.git"],
+    );
+    let (api, seen) = github::fake::fake_github(issues_route);
+    service.use_github(github::Github {
+        gh: fake_gh(&f),
+        api: api.clone(),
+    });
+
+    let list = registry
+        .call("project.issues", json!({"project": 1}))
+        .await
+        .unwrap();
+    assert_eq!(list["repo"], "o/r");
+    assert_eq!(list["total"], 2);
+    assert!(list["stale"].is_null());
+    let issues = list["issues"].as_array().unwrap();
+    assert_eq!(issues[0]["number"], 12);
+    assert_eq!(issues[0]["url"], "https://github.com/o/r/issues/12");
+    assert!(issues[0]["taken"].is_null());
+    // Fresh: the second answer is the cache's; a refresh reads GitHub.
+    registry
+        .call("project.issues", json!({"project": 1}))
+        .await
+        .unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    registry
+        .call("project.issues", json!({"project": 1, "refresh": true}))
+        .await
+        .unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 2);
+
+    // The card: the issue's title, a free branch, the brief.
+    let card = registry
+        .call("project.issue.card", json!({"project": 1, "issue": 12}))
+        .await
+        .unwrap();
+    assert_eq!(card["title"], "Drawer: group by project");
+    assert_eq!(card["branch"], "issue-12-drawer-group-by-project");
+    let brief = card["brief"].as_str().unwrap();
+    assert!(
+        brief.starts_with("Goal: Resolve GitHub issue #12,"),
+        "{brief}"
+    );
+    assert!(
+        brief.contains("<issue number=\"12\">\nGroup the rows.\n</issue>"),
+        "{brief}"
+    );
+    run_git(checkout, &["branch", "issue-12-drawer-group-by-project"]);
+    let card = registry
+        .call("project.issue.card", json!({"project": 1, "issue": 12}))
+        .await
+        .unwrap();
+    assert_eq!(card["branch"], "issue-12-drawer-group-by-project-2");
+
+    // Start: the session, with the issue recorded, and the issue taken.
+    let (_host, _, _) = attach(&service, vec![]);
+    let start = json!({"project": 1, "issue": 12, "title": card["title"],
+                       "branch": card["branch"], "brief": card["brief"]});
+    let bad = json!({"project": 1, "issue": 0, "title": "T", "branch": "x", "brief": "b"});
+    let err = registry.call("project.issue.start", bad).await.unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    let spawned = registry.call("project.issue.start", start).await.unwrap();
+    let id = spawned["agent"].as_str().unwrap().to_owned();
+    assert_eq!(spawned["branch"], "issue-12-drawer-group-by-project-2");
+    assert_eq!(
+        brief::issue_of(&service.store.conn(), &id).unwrap(),
+        Some(12)
+    );
+    assert!(service.brief(&id).unwrap().intake.is_none());
+    let list = registry
+        .call("project.issues", json!({"project": 1}))
+        .await
+        .unwrap();
+    assert_eq!(list["issues"][0]["taken"]["kind"], "session");
+    assert_eq!(list["issues"][0]["taken"]["agent"], id.as_str());
+    assert!(list["issues"][1]["taken"].is_null());
+    // From the cache: taken is worked out without GitHub.
+    assert_eq!(seen.lock().unwrap().len(), 4);
+
+    // GitHub cannot be read now: the list from before, saying why.
+    ISSUES_LIMITED.store(true, std::sync::atomic::Ordering::SeqCst);
+    let list = registry
+        .call("project.issues", json!({"project": 1, "refresh": true}))
+        .await
+        .unwrap();
+    assert_eq!(list["issues"].as_array().unwrap().len(), 2);
+    assert_eq!(list["stale"]["reason"], "rate_limited");
+    assert_eq!(list["stale"]["until"], 4_102_444_800_000_i64);
+    // With nothing cached for that label, the error itself.
+    let err = registry
+        .call("project.issues", json!({"project": 1, "label": "bug"}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.data.unwrap()["reason"], "rate_limited");
+    ISSUES_LIMITED.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    // origin moves: the list is the new repository's, never the cached
+    // one, and a card for an issue listed from the old one is refused.
+    run_git(
+        checkout,
+        &["remote", "set-url", "origin", "https://github.com/o/s.git"],
+    );
+    let list = registry
+        .call("project.issues", json!({"project": 1}))
+        .await
+        .unwrap();
+    assert_eq!(list["repo"], "o/s");
+    assert!(list["stale"].is_null());
+    let err = registry
+        .call(
+            "project.issue.card",
+            json!({"project": 1, "issue": 12, "repo": "o/r"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    assert!(err.message.contains("origin is o/s now"), "{}", err.message);
+    // No origin at all: no list, cached or not.
+    run_git(checkout, &["remote", "remove", "origin"]);
+    let err = registry
+        .call("project.issues", json!({"project": 1}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.data.unwrap()["reason"], "no_origin");
+}
+
+/// A `gh` that prints a token.
+fn fake_gh(f: &Fixture) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let gh = f.db.path().join("gh");
+    std::fs::write(&gh, "#!/bin/sh\necho gho_test\n").unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    gh.to_string_lossy().into_owned()
+}
+
+#[tokio::test]
+async fn the_agent_host_cannot_start_an_issue() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    project(&f, &service, &[(1, "strata")]);
+    let peer = Arc::new(crate::rpc::Peer::detached());
+    service
+        .host_attach(
+            Arc::new(host::PeerHost(peer.clone())),
+            vec![],
+            None,
+            now_ms(),
+        )
+        .unwrap();
+    let start = json!({"project": 1, "issue": 3, "title": "T", "branch": "x", "brief": "b"});
+    let err = registry
+        .call_from("project.issue.start", start, peer)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    assert!(err.message.contains("agent host"), "{}", err.message);
+    assert!(service.worktrees().is_empty());
+}

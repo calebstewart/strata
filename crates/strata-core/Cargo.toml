@@ -30,8 +30,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # The notification server and the lock-state watch. Same features as
 # strata-lock, so both share one build of zbus.
 zbus = { version = "5", default-features = false, features = ["tokio"] }
-# The intake orchestrator's GitHub tools (agents/github.rs): GETs to
-# GitHub's REST API, over rustls (aws-lc, nixpkgs' in the package) with
+# The intake orchestrator's GitHub tools and the project tab's open issues
+# (agents/github.rs): GETs to GitHub's REST API and read-only GraphQL
+# queries, over rustls (aws-lc, nixpkgs' in the package) with
 # webpki's roots. No cookies, no compression.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 

@@ -8,7 +8,10 @@
 // "Project intake"). Blank, it shows what the orchestrator was given
 // (IntakeSnapshot: sessions in flight, parked ideas); once talked to, the
 // conversation, and the proposal card (ProposalCard) when the orchestrator
-// has proposed a session. Start spawns it (project.intake.start) and
+// has proposed a session. Under the snapshot, the repository's open GitHub
+// issues (IssueList): a row's click fills the same card from the issue
+// (project.issue.card), its Start starts it at once (project.issue.start).
+// Start spawns it (project.intake.start) and
 // switches to its tab; the project tab is blank again behind it. The tab
 // has no ×: its menu has Close conversation and Park, and the conversation
 // is never forgotten from here. The window opens on it unless a session
@@ -128,6 +131,49 @@ FloatingWindow {
     property bool intakeOpening: false
     // A Start is under way.
     property bool starting: false
+
+    // ---- The project tab: open issues (docs/protocol.md, "Open issues") ----
+
+    // `project.issues`' last answer, or why there is none ({reason,
+    // message, until?}), and whether a fetch is on its way.
+    property var issueList: null
+    property var issueError: null
+    property bool issuesLoading: false
+    // The error says there is no GitHub origin, and was said before.
+    property bool issueErrorHidden: false
+    property int issueRequest: 0
+    property string issueSort: "updated"
+    property string issueLabel: ""
+    // The order and label the shown list was read with: a fetch for
+    // another that fails goes back to these, keeping the list (and its
+    // "all" chip) in view.
+    property string issueListSort: "updated"
+    property string issueListLabel: ""
+    // The label chips, from the last list fetched without a label.
+    property var issueChips: []
+    property int issueChipTotal: 0
+    // When the list was last asked for: its ages count from then.
+    property real issueNow: Date.now()
+    // The issue whose card is being fetched (0: none), and the card
+    // itself: project.issue.card's answer, with `proposedAt` (a counter, so
+    // ProposalCard loads each new card) and `model`.
+    property int issueLoading: 0
+    property var issueCard: null
+    property int issueCards: 0
+    readonly property bool snapshotShown: intakeShown && !intakeStarted
+    readonly property bool issuesShown: issueList !== null || issuesLoading || (issueError !== null && !issueErrorHidden)
+    // The card on the project tab: the orchestrator's proposal, else an
+    // issue's while the tab is blank.
+    readonly property var cardProposal: proposal ?? (intakeStarted ? null : issueCard)
+    onSnapshotShownChanged: {
+        if (snapshotShown)
+            fetchIssues(false);
+    }
+    // A conversation took over the tab: the issue's card is done with.
+    onIntakeStartedChanged: {
+        if (intakeStarted)
+            issueCard = null;
+    }
     // Sessions (by agent id) started from intake, whose first prompt is
     // their brief (agent.brief's `intake`): true, false, or not asked yet.
     property var fromIntake: ({})
@@ -280,7 +326,7 @@ FloatingWindow {
     // The session the design path is asked for.
     property string designFor: ""
     // A menu, confirm or rename has the keyboard: the session keys wait.
-    readonly property bool modal: menu.open || deleteConfirm.open || renaming !== "" || modelMenu.open || modeMenu.open || bypassConfirm.open || designMenu.open
+    readonly property bool modal: menu.open || deleteConfirm.open || renaming !== "" || modelMenu.open || modeMenu.open || bypassConfirm.open || designMenu.open || issueMenu.open
 
     onSelectedIdChanged: {
         if (draftFor !== "") {
@@ -315,6 +361,8 @@ FloatingWindow {
         Qt.callLater(restoreUnsent);
         if (!intakePart || !intakePart.snapshot)
             openIntake();
+        if (snapshotShown)
+            fetchIssues(false);
         takeSent();
         if (reviewing)
             review.forceActiveFocus();
@@ -528,6 +576,267 @@ FloatingWindow {
             fromIntake = Object.assign({}, fromIntake, { [result.agent]: true });
             adoptIntake(old, result.intake);
             selectTab(result.agent);
+        });
+    }
+
+    // ---- Open issues ----
+
+    // The labels of `issues`, most used first: [{name, color, count}].
+    function labelsOf(issues) {
+        const by = {};
+        for (const i of issues)
+            for (const l of i.labels ?? []) {
+                by[l.name] = by[l.name] ?? {
+                    name: l.name,
+                    color: l.color,
+                    count: 0
+                };
+                by[l.name].count += 1;
+            }
+        return Object.values(by).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    }
+
+    // Asks for the open issues in the chosen order and label: strata-core
+    // answers from its cache while that is fresh, unless `refresh`.
+    function fetchIssues(refresh) {
+        if (!project)
+            return;
+        const request = ++issueRequest;
+        issuesLoading = true;
+        issueNow = Date.now();
+        const params = {
+            project: projectId,
+            sort: issueSort
+        };
+        if (issueLabel !== "")
+            params.label = issueLabel;
+        if (refresh)
+            params.refresh = true;
+        StrataState.call("project.issues", params, (err, result) => {
+            if (request !== issueRequest)
+                return;
+            issuesLoading = false;
+            issueNow = Date.now();
+            if (err) {
+                const reason = err.code === -32601 ? "old_core" : (err.data && err.data.reason) || "other";
+                // Another order or label failed: the list shown stays, as
+                // it was read, and the status line says why.
+                if (issueList && (issueSort !== issueListSort || issueLabel !== issueListLabel)) {
+                    status = issueFailure(err, reason);
+                    issueSort = issueListSort;
+                    issueLabel = issueListLabel;
+                    return;
+                }
+                issueList = null;
+                issueError = {
+                    reason: reason,
+                    message: err.message,
+                    until: err.data ? err.data.until : undefined
+                };
+                // No GitHub origin: said once in the project, then left out.
+                const noGithub = reason === "no_origin" || reason === "not_github" || reason === "old_core";
+                issueErrorHidden = noGithub && AgentWindows.issuesNoted[String(projectId)] === true;
+                if (noGithub)
+                    AgentWindows.noteIssues(projectId);
+                return;
+            }
+            issueError = null;
+            issueErrorHidden = false;
+            issueList = result;
+            issueListSort = params.sort;
+            issueListLabel = params.label ?? "";
+            if (issueLabel === "") {
+                issueChips = labelsOf(result.issues ?? []);
+                issueChipTotal = (result.issues ?? []).length;
+            }
+        });
+    }
+
+    // Why another order or label could not be read, in a line.
+    function issueFailure(err, reason) {
+        if (err.code === -32602)
+            return "GitHub can't list issues by that label.";
+        return ({
+                rate_limited: "GitHub's rate limit is used up; showing the list from before.",
+                unreachable: "Can't reach GitHub; showing the list from before.",
+                no_token: "strata has no GitHub token; sign in with gh auth login.",
+                refused: "GitHub refused strata's token; sign in again with gh auth login."
+            })[reason] ?? err.message;
+    }
+
+    function openIssueSortMenu(chip) {
+        const issues = issueList ? issueList.issues ?? [] : [];
+        const priority = issues.some(i => (i.labels ?? []).some(l => /^priority\s*:/i.test(l.name)));
+        issueMenu.mode = "sort";
+        issueMenu.heading = "";
+        issueMenu.items = [
+            {
+                value: "updated",
+                label: "updated",
+                about: "Most recently updated first."
+            },
+            {
+                value: "newest",
+                label: "newest",
+                about: "Most recently opened first."
+            },
+            {
+                value: "oldest",
+                label: "oldest",
+                about: "Opened longest ago first."
+            },
+            {
+                value: "comments",
+                label: "most comments"
+            },
+            {
+                value: "reactions",
+                label: "most +1"
+            }
+        ].concat(priority ? [
+            {
+                value: "priority",
+                label: "priority",
+                about: "By their priority label, then most recently updated."
+            }
+        ] : []);
+        issueMenu.current = issueSort;
+        issueMenu.show(chip.mapToItem(issueMenu, 0, chip.height + Theme.spaceXs));
+    }
+
+    function openIssueLabelMenu(chip, labels) {
+        issueMenu.mode = "label";
+        issueMenu.heading = "";
+        issueMenu.items = labels.map(l => ({
+                    value: l.name,
+                    label: l.name + "  " + l.count
+                }));
+        issueMenu.current = issueLabel;
+        issueMenu.show(chip.mapToItem(issueMenu, 0, chip.height + Theme.spaceXs));
+    }
+
+    function pickIssueMenu(value) {
+        if (issueMenu.mode === "sort")
+            issueSort = value;
+        else
+            issueLabel = value;
+        fetchIssues(false);
+    }
+
+    function pickIssueLabel(label) {
+        if (label === issueLabel)
+            return;
+        issueLabel = label;
+        fetchIssues(false);
+    }
+
+    // Opens `url` in the browser if it is in the listed repository.
+    function openIssueUrl(url) {
+        const repo = issueList ? issueList.repo : "";
+        if (repo !== "" && (url ?? "").startsWith("https://github.com/" + repo + "/"))
+            Qt.openUrlExternally(url);
+    }
+
+    // Fetches issue `n`'s card: shown, or handed to `then`.
+    function openIssueCard(n, then) {
+        if (issueLoading !== 0 || starting)
+            return;
+        issueLoading = n;
+        const params = {
+            project: projectId,
+            issue: n
+        };
+        // The card is for the repository the row was listed from.
+        if (issueList)
+            params.repo = issueList.repo;
+        StrataState.call("project.issue.card", params, (err, result) => {
+            issueLoading = 0;
+            if (err) {
+                status = err.message;
+                return;
+            }
+            if (then) {
+                then(result);
+                return;
+            }
+            card.error = "";
+            issueCard = Object.assign({}, result, {
+                proposedAt: ++issueCards,
+                model: null
+            });
+            // Once the card has taken its room, its row stays in view.
+            Qt.callLater(() => showIssueRow(n));
+        });
+    }
+
+    // Scrolls the blank tab so issue `n`'s row shows above the card.
+    function showIssueRow(n) {
+        const row = issueListView.rowOf(n);
+        if (!row)
+            return;
+        const top = row.mapToItem(snapshotPanel, 0, 0).y;
+        const bottom = top + row.height + Theme.spaceS;
+        if (bottom > snapshotView.contentY + snapshotView.height)
+            snapshotView.contentY = Math.min(bottom - snapshotView.height, snapshotView.contentHeight - snapshotView.height);
+        else if (top < snapshotView.contentY)
+            snapshotView.contentY = Math.max(0, top - Theme.spaceS);
+    }
+
+    // Start on a row: the issue's card, started as it is; for the issue
+    // whose card is open, that card as edited.
+    function quickStartIssue(n) {
+        if (issueCard && issueCard.issue === n && !proposal) {
+            card.submit();
+            return;
+        }
+        openIssueCard(n, c => startIssue(c.issue, c.title, c.branch, c.brief, ""));
+    }
+
+    function startIssue(issue, title, branch, brief, model) {
+        if (starting)
+            return;
+        starting = true;
+        card.error = "";
+        const params = {
+            project: projectId,
+            issue: issue,
+            title: title,
+            branch: branch,
+            brief: brief
+        };
+        if (model !== "" && model !== "default")
+            params.model = model;
+        StrataState.call("project.issue.start", params, (err, result) => {
+            starting = false;
+            if (err) {
+                // The card stays, to fix and try again.
+                if (issueCard && issueCard.issue === issue)
+                    card.error = err.message;
+                else
+                    status = err.message;
+                return;
+            }
+            fromIntake = Object.assign({}, fromIntake, { [result.agent]: true });
+            // Another issue's card, open meanwhile, stays with its edits.
+            if (issueCard && issueCard.issue === issue)
+                issueCard = null;
+            selectTab(result.agent);
+        });
+    }
+
+    // Talk it through: the intake conversation scopes the issue, reading it
+    // with its own github_get (as tool output, not the user's words).
+    function talkIssue() {
+        if (!issueCard || !intake)
+            return;
+        const n = issueCard.issue;
+        issueCard = null;
+        StrataState.call("agent.prompt", {
+            id: intake.agent,
+            prompt: "Let's scope issue #" + n + " before starting it."
+        }, err => {
+            if (err)
+                status = err.message;
         });
     }
 
@@ -1624,7 +1933,7 @@ FloatingWindow {
 
             visible: win.intakeShown && !win.intakeStarted
             anchors.top: header.bottom
-            anchors.bottom: reply.top
+            anchors.bottom: card.visible ? card.top : reply.top
             width: parent.width
             contentHeight: Math.max(snapshotPanel.implicitHeight, height)
             boundsBehavior: Flickable.StopAtBounds
@@ -1645,6 +1954,32 @@ FloatingWindow {
                 projectName: win.project ? win.project.name : ""
                 defaultMode: win.projectMode === "" ? "" : chips.modeLabel(win.projectMode)
                 onDefaultModeClicked: link => win.openProjectModeMenu(link)
+                issuesShown: win.issuesShown
+
+                IssueList {
+                    id: issueListView
+
+                    width: snapshotPanel.width
+                    list: win.issueList
+                    error: win.issueErrorHidden ? null : win.issueError
+                    loading: win.issuesLoading
+                    sort: win.issueSort
+                    label: win.issueLabel
+                    chipLabels: win.issueChips
+                    chipTotal: win.issueChipTotal
+                    loadingIssue: win.issueLoading
+                    selectedIssue: win.issueCard && !win.proposal ? win.issueCard.issue : 0
+                    agents: StrataState.parts.agents ?? []
+                    now: win.issueNow
+                    onRefresh: win.fetchIssues(true)
+                    onSortClicked: chip => win.openIssueSortMenu(chip)
+                    onLabelPicked: label => win.pickIssueLabel(label)
+                    onMoreLabelsClicked: (chip, labels) => win.openIssueLabelMenu(chip, labels)
+                    onOpenCard: n => win.openIssueCard(n, null)
+                    onQuickStart: n => win.quickStartIssue(n)
+                    onOpenUrl: url => win.openIssueUrl(url)
+                    onOpenSession: id => win.selectTab(id)
+                }
             }
 
             Text {
@@ -1664,18 +1999,31 @@ FloatingWindow {
         ProposalCard {
             id: card
 
-            visible: win.intakeShown && !!win.proposal
+            visible: win.intakeShown && !!win.cardProposal
             anchors.bottom: reply.top
             anchors.bottomMargin: Theme.spaceS
             x: Theme.spaceL + Theme.spaceXs
             width: parent.width - 2 * x
             height: visible ? implicitHeight : 0
-            proposal: win.proposal
+            proposal: win.cardProposal
+            issue: !win.proposal && win.issueCard ? win.issueCard.issue : 0
+            issueUrl: !win.proposal && win.issueCard ? win.issueCard.url : ""
             starting: win.starting
             modelLabel: m => chips.modelLabel(m === "" ? "default" : m)
-            onStart: (title, branch, brief, model) => win.startProposal(title, branch, brief, model)
+            onStart: (title, branch, brief, model) => {
+                if (card.issue > 0)
+                    win.startIssue(card.issue, title, branch, brief, model);
+                else
+                    win.startProposal(title, branch, brief, model);
+            }
             onKeepTalking: reply.forceActiveFocus()
             onPark: win.park()
+            onTalkItThrough: win.talkIssue()
+            onDismiss: {
+                win.issueCard = null;
+                reply.forceActiveFocus();
+            }
+            onOpenIssue: url => win.openIssueUrl(url)
             onModelClicked: chip => win.openModelMenu(chip, "proposal")
             // Start takes the project's default mode: the card shows it and
             // changes it, through the + new tab's menu.
@@ -1831,10 +2179,10 @@ FloatingWindow {
                             }]);
                 if (!win.intakeShown)
                     return out;
-                if (win.proposal)
+                if (win.cardProposal)
                     out.push({
                         key: "Ctrl+Enter",
-                        label: "start the proposal"
+                        label: win.proposal ? "start the proposal" : "start the issue"
                     });
                 out.push({
                     key: "Ctrl+N",
@@ -1842,7 +2190,7 @@ FloatingWindow {
                 });
                 return out;
             }
-            ctrlSubmits: win.intakeShown && !!win.proposal
+            ctrlSubmits: win.intakeShown && !!win.cardProposal
             onCtrlSubmit: card.submit()
             sendLabel: win.selectedId === "new" ? (win.closedChosen >= 0 && reply.text.trim() === "" ? "reopen" : "start") : win.question ? "answer" : win.notes.length > 0 ? "send with " + win.notes.length + (win.notes.length === 1 ? " note" : " notes") : "send"
             notes: win.handedOff ? [] : win.notes
@@ -1861,7 +2209,7 @@ FloatingWindow {
                 if (!win.agent)
                     return "";
                 if (win.intakeShown && !win.question)
-                    return win.proposal ? "Edit the proposal above, or keep talking…" : win.intakeStarted ? "Reply to the orchestrator…" + (win.busy ? " (queued until it is free)" : "") : "Describe something you want to work on, or ask about the project…";
+                    return win.proposal ? "Edit the proposal above, or keep talking…" : win.issueCard && !win.intakeStarted ? "Edit the card above, or talk it through with intake…" : win.intakeStarted ? "Reply to the orchestrator…" + (win.busy ? " (queued until it is free)" : "") : "Describe something you want to work on, or ask about the project…";
                 if (win.handedOff)
                     return win.agentTitle + " continues in a terminal.";
                 if (win.question)
@@ -1931,6 +2279,16 @@ FloatingWindow {
                 if (!bypassConfirm.open)
                     (win.reviewing ? review : reply).forceActiveFocus();
             }
+        }
+
+        PickMenu {
+            id: issueMenu
+
+            // "sort" or "label": what a pick changes.
+            property string mode: "sort"
+
+            onPicked: value => win.pickIssueMenu(value)
+            onClosed: reply.forceActiveFocus()
         }
 
         PickMenu {

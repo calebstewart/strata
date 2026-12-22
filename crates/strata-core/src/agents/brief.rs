@@ -130,6 +130,27 @@ pub fn set_title(conn: &Connection, agent: &str, title: &str) -> rusqlite::Resul
     Ok(())
 }
 
+/// Records that `agent` was started from GitHub issue `issue`
+/// (`project.issue.start`).
+pub fn set_issue(conn: &Connection, agent: &str, issue: u64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE session_briefs SET issue = ?2 WHERE agent = ?1",
+        params![agent, issue as i64],
+    )?;
+    Ok(())
+}
+
+/// The issue `agent` was started from, if any.
+pub fn issue_of(conn: &Connection, agent: &str) -> rusqlite::Result<Option<u64>> {
+    conn.query_row(
+        "SELECT issue FROM session_briefs WHERE agent = ?1",
+        [agent],
+        |row| row.get::<_, Option<i64>>(0),
+    )
+    .optional()
+    .map(|n| n.flatten().and_then(|n| u64::try_from(n).ok()))
+}
+
 impl AgentService {
     /// `agent.brief`: what `agent` was started to do, and its title, also
     /// once the agent is forgotten.
