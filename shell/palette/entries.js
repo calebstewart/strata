@@ -1,0 +1,99 @@
+.pragma library
+// The palette's agent sessions and system toggles (#238), as pure functions,
+// so nix/tests/palette-entries.nix can check them without Quickshell.
+// Palette.qml adds them to its entries and ranks them with the rest.
+
+// Waiting for the user: a permission request, a question, or held work.
+function waiting(a) {
+    return a.state === "needs_permission" || a.state === "waiting_input" || (a.live?.held?.length ?? 0) > 0;
+}
+
+// An agent's state as a few words: "needs you", "running", "waiting input".
+function stateText(a) {
+    return waiting(a) ? "needs you" : String(a.state ?? "unknown").replace("_", " ");
+}
+
+// "Go to <session>" for every agent the overlay's Agents box lists (intake
+// conversations have their own "Project intake in" entry), those waiting
+// first, then the daemon's order. An agent in no project has nowhere to go
+// and is left out. `goTo` says where: `{project, agent}` for a hosted agent
+// (its tab in the project's agent window), `{project}` for one in a
+// terminal (its project).
+function sessions(agents) {
+    const listed = (agents ?? []).filter(a => a.intake !== true && a.project !== null && a.project !== undefined);
+    const out = [];
+    for (const a of listed.filter(waiting).concat(listed.filter(a => !waiting(a)))) {
+        const hosted = a.hosted === true && typeof a.projectId === "number";
+        const name = a.title || a.name || a.projectName || "agent";
+        out.push({
+            kind: "agent",
+            key: "go:" + a.id,
+            label: "Go to " + name,
+            extra: [a.name, a.projectName, a.detail, stateText(a), "session agent tab switch"].filter(s => s).join(" "),
+            hint: [a.projectName, stateText(a)].filter(s => s).join(" · "),
+            goTo: hosted ? { project: a.projectId, agent: a.id } : { project: a.project },
+            agent: a
+        });
+    }
+    return out;
+}
+
+// The overlay's toggles, each labelled by what choosing it does. One key per
+// toggle, whichever way it goes, so frecency follows the toggle and the
+// selection survives its label flipping. `s` holds what is known:
+//
+//   focus:     { project: id, name, on } or null (no project focused, or
+//              no strata-core)
+//   wifi:      { present, enabled, pending } (pending "on", "off" or "")
+//   bluetooth: { present, enabled, pending }
+//   output:    { present, muted }
+//   mic:       { present, muted }
+//
+// A toggle with nothing to toggle (no adapter, no device, not tracked yet)
+// or already switching is left out. `toggle` is what Palette.qml runs.
+function toggles(s) {
+    const out = [];
+    const f = s.focus;
+    if (f && typeof f.project === "number") {
+        out.push({
+            kind: "action",
+            key: "toggle:focus",
+            glyph: "◑",
+            label: "Turn focus mode " + (f.on ? "off" : "on") + " for " + f.name,
+            extra: "focus mode do not disturb dnd notifications quiet silence",
+            hint: f.on ? "focus mode on" : "focus mode off",
+            toggle: { what: "focus", project: f.project, on: !f.on }
+        });
+    }
+    const radio = (key, what, title, r, extra) => {
+        if (!r?.present || (r.pending ?? "") !== "")
+            return;
+        out.push({
+            kind: "action",
+            key: key,
+            glyph: r.enabled ? "○" : "●",
+            label: "Turn " + title + " " + (r.enabled ? "off" : "on"),
+            extra: extra,
+            hint: title + " " + (r.enabled ? "on" : "off"),
+            toggle: { what: what, on: !r.enabled }
+        });
+    };
+    radio("toggle:wifi", "wifi", "Wi-Fi", s.wifi, "wifi wireless network radio wlan internet");
+    radio("toggle:bluetooth", "bluetooth", "Bluetooth", s.bluetooth, "bluetooth bt radio adapter");
+    const mute = (key, what, title, d, extra) => {
+        if (!d?.present)
+            return;
+        out.push({
+            kind: "action",
+            key: key,
+            glyph: d.muted ? "♪" : "⊘",
+            label: (d.muted ? "Unmute " : "Mute ") + title,
+            extra: extra,
+            hint: title + (d.muted ? " muted" : " on"),
+            toggle: { what: what, muted: !d.muted }
+        });
+    };
+    mute("toggle:output", "output", "output", s.output, "sound audio volume speaker silence mute unmute");
+    mute("toggle:mic", "mic", "mic", s.mic, "microphone input audio mute unmute");
+    return out;
+}

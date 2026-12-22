@@ -4,7 +4,7 @@
 
 ## One list, ranked by habit
 
-Results are ranked by how well they match what you typed and by what you pick often and recently, so the project you work in every day comes first after a letter or two. Each row says what kind of thing it is: a project, a window, an app or an action.
+Results are ranked by how well they match what you typed and by what you pick often and recently, so the project you work in every day comes first after a letter or two. Each row says what kind of thing it is: a project, a window, an app, an agent or an action.
 
 Typing an absolute path (`/…` or `~/…`) offers to open it as a [project](projects.md).
 
@@ -12,7 +12,11 @@ Typing an absolute path (`/…` or `~/…`) offers to open it as a [project](pro
 
 The palette has an action for agents in each project: "New agent in …". Choose it and the input holds the agent's prompt instead of a search. The branch name comes from the prompt, and `Tab` lets you edit it. `Enter` starts the agent in a worktree of its own, and the session opens in the project's agent window.
 
-The palette also has "Project intake in …", "Open design for …" and "Hand off … to a terminal" for [hosted agents](hosted-agents.md).
+The palette also has "Project intake in …", "Open design for …" and "Hand off … to a terminal" for [hosted agents](hosted-agents.md), and "Go to …" for every agent, which opens its project and its tab.
+
+## The overlay's toggles, from the keyboard
+
+Focus mode, Wi-Fi, Bluetooth and muting the output or the mic are in the palette too, each named for what it will do: "Turn Wi-Fi off", "Unmute mic".
 
 ## Power actions that ask first
 

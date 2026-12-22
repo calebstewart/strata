@@ -94,7 +94,9 @@ If your own Hyprland config binds `Mod` with a mouse button (`bindm = SUPER, mou
 
 - projects, windows, desktop apps and system actions;
 - keep awake: "Keep awake", "Keep awake for 1 hour", or "Stop keeping awake" while it is on;
-- agent actions: "New agent in …", "Project intake in …", "Open design for …" and "Hand off … to a terminal".
+- agent sessions: "Go to …" for every agent, its state beside it, those waiting for you first. A hosted agent opens its project and its tab in the agent window; an agent in a terminal opens its project;
+- agent actions: "New agent in …", "Project intake in …", "Open design for …" and "Hand off … to a terminal";
+- the overlay's toggles, each named for what it will do: "Turn focus mode on for …" (the focused project), "Turn Wi-Fi off", "Turn Bluetooth on", "Mute output", "Unmute mic". A toggle is absent while there is nothing to switch (no adapter, no device) and while it is already switching. All but focus mode work with strata-core down.
 
 Results are ranked by fuzzy match and by what you pick often and recently. Type an absolute path (`/…` or `~/…`) to open it as a project. Reboot, power off and log out ask for a second `Enter`; lock and suspend run at once. `↓` `↑` or `Ctrl+N` `Ctrl+P` move through the results. `Ctrl+U` clears the input, also while typing an agent's prompt or name or a design's path. `Esc` or a click outside closes the palette.
 
