@@ -463,6 +463,87 @@ in
       '';
     };
 
+    # Clipboard history (crates/strata-core/src/clipboard): the palette's
+    # Mod+V mode. In memory only, and cleared when the screen locks.
+    clipboard = {
+      history = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Keep a history of what is copied, for the palette's clipboard mode
+          (`Mod+V`). It is held in memory only (images on tmpfs under
+          `$XDG_RUNTIME_DIR`), dropped when the screen locks, and nothing
+          is kept while locked. Copies marked by a password manager
+          (`x-kde-passwordManagerHint`) or from `excludeClasses` and
+          `excludeSources` are never kept.
+        '';
+      };
+
+      maxEntries = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 100;
+        description = "The most clips kept; the oldest falls off.";
+      };
+
+      maxTextBytes = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 256 * 1024;
+        defaultText = lib.literalExpression "256 * 1024";
+        description = ''
+          The largest text or file list kept, in bytes. A larger one is
+          skipped whole, never cut short.
+        '';
+      };
+
+      maxImageBytes = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 16 * 1024 * 1024;
+        defaultText = lib.literalExpression "16 * 1024 * 1024";
+        description = "The largest image kept, in bytes; a larger one is skipped.";
+      };
+
+      maxTotalBytes = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 64 * 1024 * 1024;
+        defaultText = lib.literalExpression "64 * 1024 * 1024";
+        description = ''
+          All clips together, in bytes (they are held in memory). Over it,
+          the oldest fall off.
+        '';
+      };
+
+      excludeClasses = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [
+          "org.keepassxc.KeePassXC"
+          "1Password"
+          "Bitwarden"
+        ];
+        description = ''
+          Window classes (case-insensitive) whose copies are never kept: a
+          copy made while one of them is focused. For desktop password
+          managers that do not mark their copies.
+        '';
+      };
+
+      excludeSources = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [
+          # LastPass, Bitwarden and 1Password (Chrome Web Store ids).
+          "chrome-extension://hdokiejnpimakedhajhdlcegeplioahd/"
+          "chrome-extension://nngceckbapebfimnlniiiahkandclblb/"
+          "chrome-extension://aeblfdkhhhdcdjpifhhbdiojplfjncoa/"
+        ];
+        description = ''
+          Prefixes of the source URL Chromium-based browsers attach to a
+          copy (`chromium/x-source-url`); a copy from a matching source is
+          never kept. The defaults are password-manager extensions. To find
+          one's: copy from it, then run
+          `wl-paste --type chromium/x-source-url`.
+        '';
+      };
+    };
+
     binds = lib.mkOption {
       type = lib.types.attrsOf bindType;
       default = { };

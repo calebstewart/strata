@@ -29,6 +29,7 @@ strata ships a full keymap, so a host needs no Hyprland binds of its own. Each k
 |---|---|---|
 | hold `Mod` | `overlay` | [Overlay](#status-line-and-overlay) |
 | `Mod+Space` | `palette` | [Palette](#palette) |
+| `Mod+V` | `clipboard` | [Clipboard history](#clipboard-history) |
 | `Mod+N` | `notifications` | [Notification centre](#notifications) |
 | `Mod+F` | `focus-mode` | Focus mode for the current project |
 | `Mod+C` / `Mod+R` | `comms` / `research` | Toggle the [comms / research space](#comms-and-research) |
@@ -96,6 +97,7 @@ If your own Hyprland config binds `Mod` with a mouse button (`bindm = SUPER, mou
 - keep awake: "Keep awake", "Keep awake for 1 hour", or "Stop keeping awake" while it is on;
 - agent sessions: "Go to …" for every agent, its state beside it, those waiting for you first. A hosted agent opens its project and its tab in the agent window; an agent in a terminal opens its project;
 - agent actions: "New agent in …", "Project intake in …", "Open design for …" and "Hand off … to a terminal";
+- "Clipboard history" (the same as `Mod+V`; `Esc` comes back to the search) and "Clear clipboard history";
 - the overlay's toggles, each named for what it will do: "Turn focus mode on for …" (the focused project), "Turn Wi-Fi off", "Turn Bluetooth on", "Mute output", "Unmute mic". A toggle is absent while there is nothing to switch (no adapter, no device), while it is already switching, and, for Bluetooth, while rfkill blocks it. All but focus mode work with strata-core down.
 
 Results are ranked by fuzzy match and by what you pick often and recently. Type an absolute path (`/…` or `~/…`) to open it as a project. Reboot, power off and log out ask for a second `Enter`; lock and suspend run at once. `↓` `↑` or `Ctrl+N` `Ctrl+P` move through the results. `Ctrl+U` clears the input, also while typing an agent's prompt or name or a design's path. `Esc` or a click outside closes the palette.
@@ -135,6 +137,25 @@ strata notifications focus [<project>] [--on | --off]
 strata notifications end-sharing
 ```
 
+## Clipboard history
+
+`Mod+V` opens the palette on what you have copied since the screen was last unlocked, newest first: text, images and copied files. Type to search them (the first 4 KiB of a text is searched). Under the list, a preview of the selected clip: up to eight lines of text, fading out with "▾ 23 more lines" when there is more, the image itself, or the files with their folders. Copying something that is already there moves it to the top.
+
+`Enter` puts the clip back on the clipboard and closes. `Shift+Delete` forgets the selected clip; if it is still on the clipboard, the clipboard is emptied too. "Clear clipboard history" in the palette forgets them all and empties the clipboard. `Esc` closes, or comes back to the search when you came from the palette.
+
+### What is never kept
+
+- **Anything on disk.** The history is in memory, and images are on tmpfs under `$XDG_RUNTIME_DIR`. A restart of strata-core or logging out loses it.
+- **Anything across a lock.** Locking the screen drops the whole history, and nothing is kept while the screen is locked.
+- **Copies a password manager marks as secret** (`x-kde-passwordManagerHint`): KeePassXC, Firefox's own password manager, `wl-copy --sensitive`, and others that set it.
+- **Copies from password-manager browser extensions** in Chromium-based browsers: LastPass, Bitwarden and 1Password by default ([`clipboard.excludeSources`](configuration.md#clipboard-history)).
+- **Copies made while a password manager's window is focused**: KeePassXC, 1Password and Bitwarden by default ([`clipboard.excludeClasses`](configuration.md#clipboard-history)).
+- **Clips over a size cap** (256 KiB of text, a 16 MiB image), skipped whole rather than cut short. The oldest clips fall off past 100, or past 64 MiB in all.
+- **The contents of copied files**: only their paths.
+- **Rich text formatting**: a copy from a web page or document comes back as plain text.
+
+A secret strata cannot recognise is kept like any other copy: a password manager on none of the lists, a password manager's extension in Firefox, or a password copied out of a text file. `Shift+Delete` forgets it, and the next lock drops it. To find a browser extension's source, copy from it and run `wl-paste --type chromium/x-source-url`.
+
 ## Screenshots
 
 `Mod+Shift+R` picks an area with the pointer (the screen holds still while you pick; click a window to take just that window, `Esc` to cancel). `Mod+Shift+P` takes the focused monitor and `Mod+Shift+W` the focused window.
@@ -144,7 +165,7 @@ The shot is not put on the clipboard. It goes to a temporary file under `$XDG_RU
 - **Send to agent** opens the current project's [agent window](agents.md#agent-window) with the image attached in the reply box, on the tab it shows (a new session if that tab cannot take a prompt). Only offered when the shot was taken in a project. An image over 3.75 MiB (a whole 4K or 5K screen can be) waits on its chip with **Scale down** and **Send as path**, as a dropped one does. If it cannot be attached at all, a toast says why, still offering Save and Copy. The temporary file stays until you log out, in case the chip is removed before you send.
 - **Send to…** picks the agent, and shows even when no project is focused. The toast closes and the [palette](#palette) opens as a picker: the shot's thumbnail, then the agents strata runs, grouped by project. The focused project comes first, then the active one, then the rest that are open or have agents. Each project has an **Agent window** row (its window, on the tab it shows, as Send to agent does) and a row per agent, those waiting for you first. The session the focused project's agent window shows is selected (marked "shown"); with that window closed, the project's Agent window row is. Type to filter by agent or project name, `↑`/`↓` to choose, and `Enter` to open that agent's window with the image in its reply box. `Esc` (or a click outside) cancels and the toast comes back. Agents in a terminal are not listed: their reply box is not strata's.
 - **Save** moves it to `~/Pictures/Screenshots` (the [`screenshots.dir`](configuration.md#general) option; made if missing) as `Screenshot 2026-12-22 14.02.33.png`. An existing file is never overwritten: a taken name gets ` (2)`. A second toast says where it went, with **Open** and **Show in folder**.
-- **Copy** puts it on the clipboard and deletes the temporary file, so nothing stays on disk.
+- **Copy** puts it on the clipboard and deletes the temporary file, so nothing stays on disk. The [clipboard history](#clipboard-history) keeps a copy in memory until the next lock.
 
 The toast shows even in [focus mode](#notifications). Its buttons show when you hover it. A toast you ignore or dismiss leaves the file until you log out, and while the toast is in the [notification centre](#notifications) its buttons still work there. If something fails (Save cannot write, Copy finds no clipboard, the agent you picked has gone), a toast says why and offers the file again.
 

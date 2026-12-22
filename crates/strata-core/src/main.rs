@@ -21,12 +21,15 @@
 //!   notifications to the comms space, counts for the lock screen.
 //! - `logind`: the session's lock state and logind inhibitors.
 //! - `awake`: keep awake, an idle inhibitor held on request.
+//! - `clipboard`: clipboard history for the palette, in memory, cleared on
+//!   lock.
 //!
 //! The wire protocol is documented in docs/protocol.md.
 
 mod agents;
 mod attention;
 mod awake;
+mod clipboard;
 mod config;
 mod hypr;
 mod logind;
@@ -65,6 +68,8 @@ fn main() {
                 Some(path) => config_path = Some(path.into()),
                 None => fail(USAGE),
             },
+            // wl-paste's watch command (crate::clipboard): not for people.
+            clipboard::SIGNAL_ARG => clipboard::signal_main(),
             "--help" | "-h" => {
                 println!("{USAGE}");
                 return;
@@ -226,6 +231,54 @@ async fn run(config: Config) -> Result<(), String> {
         }
     };
 
+    // Clipboard history (#242): in memory, images on tmpfs, cleared on lock.
+    let clipboard_history = match clipboard::default_dir() {
+        Some(dir) => {
+            let history = clipboard::ClipboardHistory::new(
+                config.clipboard_history.clone(),
+                dir.clone(),
+                Arc::new(agents::attachment::WlPaste {
+                    program: config.clipboard.clone(),
+                }),
+                Arc::new(clipboard::WlCopy {
+                    program: config.screenshots.copy.clone(),
+                    launcher: config.terminal.launcher.clone(),
+                }),
+                Arc::new(clipboard::HyprFocus(hypr.clone())),
+            );
+            match history {
+                Ok(history) => Some(history),
+                Err(err) => {
+                    tracing::warn!(
+                        "cannot prepare {}: {err}; no clipboard history",
+                        dir.display()
+                    );
+                    None
+                }
+            }
+        }
+        None => {
+            tracing::warn!("no XDG_RUNTIME_DIR: no clipboard history");
+            None
+        }
+    };
+    if let Some(history) = &clipboard_history {
+        if config.clipboard_history.enabled {
+            match std::env::current_exe() {
+                Ok(exe) => {
+                    let signal = vec![
+                        exe.to_string_lossy().into_owned(),
+                        clipboard::SIGNAL_ARG.to_owned(),
+                    ];
+                    tokio::spawn(history.clone().run(config.clipboard.clone(), signal));
+                }
+                Err(err) => tracing::warn!(
+                    "cannot find strata-core's own path ({err}): no clipboard history"
+                ),
+            }
+        }
+    }
+
     let projects = project::ProjectService::new(
         config,
         store,
@@ -302,6 +355,9 @@ async fn run(config: Config) -> Result<(), String> {
         screenshot::register(&mut registry, screenshots);
     }
     awake::rpc::register(&mut registry, awake.clone());
+    if let Some(history) = &clipboard_history {
+        clipboard::register(&mut registry, history.clone());
+    }
 
     let listener = rpc::server::bind(&socket)
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
@@ -310,10 +366,15 @@ async fn run(config: Config) -> Result<(), String> {
 
     // Only after the socket is ours: a second strata-core that is about to
     // fail on it must not take the notification name first.
-    tokio::spawn(logind::watch(vec![
-        logind::notifications(notifications.clone()),
-        awake.lock_sink(),
-    ]));
+    tokio::spawn(logind::watch(
+        vec![
+            logind::notifications(notifications.clone()),
+            awake.lock_sink(),
+        ]
+        .into_iter()
+        .chain(clipboard_history.as_ref().map(|h| h.lock_sink()))
+        .collect(),
+    ));
     tokio::spawn(notifications.clone().follow_projects());
     tokio::spawn(start_notification_server(notifications, projects));
 

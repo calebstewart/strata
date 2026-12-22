@@ -33,6 +33,9 @@ pub struct Config {
     /// The `wl-paste` (wl-clipboard) a screenshot is pasted into an agent's
     /// reply box with (agents::attachment).
     pub clipboard: String,
+    /// Clipboard history (crate::clipboard): read with `clipboard`, put
+    /// back with `screenshots.copy`.
+    pub clipboard_history: ClipboardHistoryConfig,
     pub agent_host: AgentHostConfig,
     pub design: DesignConfig,
     pub battery: BatteryConfig,
@@ -57,6 +60,7 @@ impl Default for Config {
             gh: "gh".into(),
             claude: "claude".into(),
             clipboard: "wl-paste".into(),
+            clipboard_history: ClipboardHistoryConfig::default(),
             agent_host: AgentHostConfig::default(),
             design: DesignConfig::default(),
             battery: BatteryConfig::default(),
@@ -149,6 +153,52 @@ impl Default for ScreenshotsConfig {
             grimblast: "grimblast".into(),
             copy: "wl-copy".into(),
             open: "xdg-open".into(),
+        }
+    }
+}
+
+/// Clipboard history (crate::clipboard): what is kept, and what never is.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClipboardHistoryConfig {
+    /// Off: the clipboard is not watched at all.
+    pub enabled: bool,
+    /// The most clips kept; the oldest falls off.
+    pub max_entries: usize,
+    /// The largest text or file list kept. A larger one is skipped whole,
+    /// never cut short.
+    pub max_text_bytes: u64,
+    /// The largest image kept; a larger one is skipped.
+    pub max_image_bytes: u64,
+    /// All clips together; over it, the oldest fall off.
+    pub max_total_bytes: u64,
+    /// A copy made while the focused window has one of these classes
+    /// (case-insensitive) is never kept: desktop password managers.
+    pub exclude_classes: Vec<String>,
+    /// A copy whose `chromium/x-source-url` starts with one of these is
+    /// never kept: password-manager browser extensions.
+    pub exclude_sources: Vec<String>,
+}
+
+impl Default for ClipboardHistoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_entries: 100,
+            max_text_bytes: 256 * 1024,
+            max_image_bytes: 16 * 1024 * 1024,
+            max_total_bytes: 64 * 1024 * 1024,
+            exclude_classes: ["org.keepassxc.KeePassXC", "1Password", "Bitwarden"]
+                .map(String::from)
+                .to_vec(),
+            exclude_sources: [
+                // LastPass, Bitwarden and 1Password (Chrome Web Store ids).
+                "chrome-extension://hdokiejnpimakedhajhdlcegeplioahd/",
+                "chrome-extension://nngceckbapebfimnlniiiahkandclblb/",
+                "chrome-extension://aeblfdkhhhdcdjpifhhbdiojplfjncoa/",
+            ]
+            .map(String::from)
+            .to_vec(),
         }
     }
 }
@@ -288,6 +338,8 @@ mod tests {
         assert_eq!(config.battery.critical_action, CriticalAction::None);
         assert_eq!(config.screenshots, ScreenshotsConfig::default());
         assert_eq!(config.screenshots.dir, None);
+        assert_eq!(config.clipboard_history, ClipboardHistoryConfig::default());
+        assert!(config.clipboard_history.enabled);
     }
 
     #[test]
@@ -301,13 +353,20 @@ mod tests {
                 "agentHost": {"build": "/nix/store/abc-strata-sidecar-0.1.0"},
                 "design": {"viewer": ["/bin/strata-design"]},
                 "battery": {"low": 25, "critical": 7, "criticalAction": "hibernate"},
-                "screenshots": {"dir": "/home/u/Shots", "grimblast": "/bin/grimblast", "copy": "/bin/wl-copy", "open": "/bin/xdg-open"}
+                "screenshots": {"dir": "/home/u/Shots", "grimblast": "/bin/grimblast", "copy": "/bin/wl-copy", "open": "/bin/xdg-open"},
+                "clipboardHistory": {"enabled": true, "maxEntries": 20, "maxTextBytes": 1024, "maxImageBytes": 2048, "maxTotalBytes": 4096, "excludeClasses": ["KeePassXC"], "excludeSources": ["chrome-extension://x/"]}
             }"#,
         )
         .unwrap();
         assert_eq!(config.design.viewer, vec!["/bin/strata-design"]);
         assert_eq!(config.screenshots.dir.as_deref(), Some("/home/u/Shots"));
         assert_eq!(config.screenshots.copy, "/bin/wl-copy");
+        assert_eq!(config.clipboard_history.max_entries, 20);
+        assert_eq!(config.clipboard_history.max_total_bytes, 4096);
+        assert_eq!(
+            config.clipboard_history.exclude_sources,
+            vec!["chrome-extension://x/"]
+        );
         assert_eq!(
             config.battery,
             BatteryConfig {

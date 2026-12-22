@@ -88,6 +88,19 @@ let
         # A screenshot pasted into an agent's reply box
         # (crates/strata-core/src/agents/attachment.rs).
         clipboard = lib.getExe' pkgs.wl-clipboard "wl-paste";
+        # Clipboard history (crates/strata-core/src/clipboard): read with
+        # `clipboard` above, put back with `screenshots.copy`.
+        clipboardHistory = {
+          enabled = cfg.clipboard.history;
+          inherit (cfg.clipboard)
+            maxEntries
+            maxTextBytes
+            maxImageBytes
+            maxTotalBytes
+            excludeClasses
+            excludeSources
+            ;
+        };
         # Screenshots (crates/strata-core/src/screenshot.rs): captured with
         # grimblast to a temporary file, then saved, copied or sent to an
         # agent from their toast.

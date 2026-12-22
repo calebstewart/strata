@@ -99,6 +99,20 @@ The bind names are in [usage.md](usage.md#keys).
 | `battery.critical` | `10` | Battery percentage for a critical notification that stays until dismissed (or the battery charges). `0`: off |
 | `battery.criticalAction` | `"none"` | `"suspend"` or `"hibernate"` a minute after the critical notification, if still on battery. Never while charging |
 
+## Clipboard history
+
+Options under `programs.strata.clipboard`; see [what is never kept](usage.md#what-is-never-kept).
+
+| Option | Default | |
+|---|---|---|
+| `history` | `true` | Keep a history of copies for `Mod+V`. Off: the clipboard is not watched, and the `clipboard` bind is dropped |
+| `maxEntries` | `100` | The most clips kept; the oldest falls off |
+| `maxTextBytes` | `262144` (256 KiB) | The largest text or file list kept; larger ones are skipped whole |
+| `maxImageBytes` | `16777216` (16 MiB) | The largest image kept |
+| `maxTotalBytes` | `67108864` (64 MiB) | All clips together, held in memory; the oldest fall off past it |
+| `excludeClasses` | KeePassXC, 1Password, Bitwarden | Window classes (case-insensitive) whose copies are never kept |
+| `excludeSources` | the LastPass, Bitwarden and 1Password Chrome extensions | Prefixes of Chromium's `chromium/x-source-url`; a copy from a matching source is never kept. Find one with `wl-paste --type chromium/x-source-url` after copying from it |
+
 ## Agents
 
 Everything here defaults to on when `programs.claude-code.enable` is set.

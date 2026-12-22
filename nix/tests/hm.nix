@@ -223,6 +223,13 @@ let
     else
       "^bind=ALT, Space, exec, .*/bin/quickshell ipc ";
 
+  # The clipboard history's (Mod+V), the same way.
+  clipboardBind =
+    if isLua then
+      ''hl\.bind\("ALT \+ V", \(hl\.dsp\.exec_cmd\(".*/bin/quickshell ipc ''
+    else
+      "^bind=ALT, V, exec, .*/bin/quickshell ipc ";
+
   # The agent window's, the same way.
   agentWindowBind =
     if isLua then
@@ -370,6 +377,10 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and (.design.viewer | length == 1 and (.[0] | endswith("/bin/strata-design")))
     and .scratch.class == "strata-scratch"
     and .scratch.args == ["-o", "window.opacity=0.78", "-o", "window.padding.x=16", "-o", "window.padding.y=12"]
+    and .clipboardHistory.enabled == true
+    and .clipboardHistory.maxEntries == 100
+    and .clipboardHistory.maxTotalBytes == 67108864
+    and (.clipboardHistory.excludeSources | index("chrome-extension://hdokiejnpimakedhajhdlcegeplioahd/") != null)
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
 
   # The design viewer strata-core starts: the patched Quickshell (and only
@@ -620,6 +631,10 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "no palette bind on ALT+Space"; exit 1; }
   grep -qF -- "ipc -p $shell call palette toggle" "$hypr" \
     || { echo "the palette bind does not target the running shell config"; exit 1; }
+  grep -qE -- ${pkgs.lib.escapeShellArg clipboardBind} "$hypr" \
+    || { echo "no clipboard history bind on ALT+V"; exit 1; }
+  grep -qF -- "ipc -p $shell call palette clipboard" "$hypr" \
+    || { echo "the clipboard history bind does not target the running shell config"; exit 1; }
   grep -qE -- ${pkgs.lib.escapeShellArg agentWindowBind} "$hypr" \
     || { echo "no agent window bind on ALT+SHIFT+A"; exit 1; }
   grep -qF -- "ipc -p $shell call agents toggle" "$hypr" \
