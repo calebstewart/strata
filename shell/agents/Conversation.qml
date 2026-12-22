@@ -69,6 +69,8 @@ Item {
     property var items: ({})
     property var results: ({})
     property var outcomes: ({})
+    // Where a request was answered, when not at the desk ("phone").
+    property var vias: ({})
     // Held messages from other sessions (`peerHeld`), by key: how each
     // ended (its `peerHeldClosed`), the ones put away ("Leave held"), the
     // ones being delivered, and why a delivery failed.
@@ -95,6 +97,7 @@ Item {
         items = {};
         results = {};
         outcomes = {};
+        vias = {};
         heldOutcomes = {};
         heldAway = {};
         delivering = {};
@@ -149,6 +152,8 @@ Item {
             return false;
         case "requestClosed":
             outcomes[String(item.requestId)] = item.outcome;
+            if (typeof item.via === "string")
+                vias[String(item.requestId)] = item.via;
             rev++;
             return false;
         case "peerHeldClosed":
@@ -807,6 +812,7 @@ Item {
                     agentId: root.agentId
                     pending: root.pending[String(row.item.request?.id)] !== undefined
                     outcome: root.rev >= 0 ? root.outcomes[String(row.item.request?.id)] ?? "" : ""
+                    via: root.rev >= 0 ? root.vias[String(row.item.request?.id)] ?? "" : ""
                     onReleased: root.requestReleased()
                 }
             }

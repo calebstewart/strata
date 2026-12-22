@@ -379,7 +379,7 @@ PanelWindow {
     // short for display, nor on input too long for the row (the selected
     // row says, through `shownWhole`, whether it had to cut it).
     function canAllow(row) {
-        if (!row || row.kind !== "request" || row.request.kind !== "permission" || row.request.truncated === true)
+        if (!row || row.kind !== "request" || row.request.kind !== "permission" || row.request.truncated === true || row.request.hiddenChars === true)
             return false;
         const item = list.itemAtIndex(current);
         return !!item && item.rowKey === row.key && item.shownWhole;

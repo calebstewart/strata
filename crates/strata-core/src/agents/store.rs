@@ -6,7 +6,7 @@ use super::machine::{Agent, AgentState, Limit};
 
 const COLUMNS: &str = "id, adapter, session, cwd, state, detail, pid, pid_start, \
                        started_at, since, updated_at, seen_at, ended_at, hosted, handed_off_at, title, \
-                       model, permission_mode, intake, limited, limit_kind, limit_resets_at, resume_at";
+                       model, permission_mode, intake, limited, limit_kind, limit_resets_at, resume_at, remote";
 
 fn agent(row: &Row) -> rusqlite::Result<Option<Agent>> {
     let state: String = row.get(4)?;
@@ -39,6 +39,7 @@ fn agent(row: &Row) -> rusqlite::Result<Option<Agent>> {
         start_mode: permission_mode.clone(),
         permission_mode,
         intake: row.get(18)?,
+        remote: row.get(23)?,
         loaded: false,
         limit: row
             .get::<_, bool>(19)?
@@ -71,7 +72,7 @@ pub fn save(conn: &Connection, a: &Agent) -> rusqlite::Result<()> {
     conn.execute(
         &format!(
             "INSERT OR REPLACE INTO agents ({COLUMNS})
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)"
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)"
         ),
         params![
             a.id,
@@ -96,7 +97,8 @@ pub fn save(conn: &Connection, a: &Agent) -> rusqlite::Result<()> {
             a.limit.is_some(),
             a.limit.as_ref().and_then(|l| l.kind.clone()),
             a.limit.as_ref().and_then(|l| l.resets_at),
-            a.resume_at
+            a.resume_at,
+            a.remote
         ],
     )?;
     Ok(())
@@ -132,6 +134,7 @@ mod tests {
             resets_at: Some(9),
         });
         a.resume_at = Some(10);
+        a.remote = true;
         save(&conn, &a).unwrap();
         save(&conn, &a).unwrap();
         // The start mode is not stored: a loaded agent starts in the mode

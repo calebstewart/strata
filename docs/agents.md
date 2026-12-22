@@ -212,7 +212,7 @@ Interrupting a turn denies whatever it waits on. Requests survive a restart of s
 | `r` | On an agent a [usage limit](#usage-limits) stopped: resume it when the limit resets, or no longer |
 | `Esc` | Close |
 
-A request whose input can't be shown whole offers no `y` or `a`. Press `Enter` to see it in the agent window.
+A request whose input can't be shown whole offers no `y` or `a`. Press `Enter` to see it in the agent window. An input with characters that don't show (zero-width spaces, direction or control characters) can't be allowed anywhere: deny it, or hand the session off to a terminal.
 
 ### Toasts
 
@@ -301,6 +301,42 @@ A hosted agent can show an HTML design beside its agent window. You pin notes to
 - **Revisions.** The agent edits the same file and reopens it, which reloads the view and keeps your unsent notes. When it opens a different file, the design you had is hidden, not lost, and its unsent notes are dropped. Closing a design's window hides it too. The notes the agent receives name the design (its id and title).
 - **What a design can load.** It can't read any local file. Remote loads are blocked until you press **Allow** in its header.
 - **Git.** `.strata/` is excluded from git in every agent worktree.
+
+### Remote access
+
+Answer hosted agents' permission requests and questions from your phone, through a private Discord server and a bot of your own. It is off until you install it (`programs.strata.agents.remote.enable`) and set it up, and then it is on only for the sessions you turn it on for.
+
+**What it costs you.** Discord can read everything the bot posts: commands, file paths, session titles and questions. Your Discord account can approve commands on this machine, so turn on two-factor sign-in first.
+
+**Setting it up.**
+
+1. Create a Discord server just for this.
+2. In the [Developer Portal](https://discord.com/developers/applications), make an application. On its Bot tab, untick **Public Bot** and copy the token.
+3. Click a session's **Remote off** chip in the status strip, or pick **Remote access: set up** in the palette. Paste the token and save. strata keeps the token in your login keyring, never in a file.
+4. If the bot is in no server yet, the dialog shows a link that adds it to yours.
+
+The dialog then shows what the bridge found: the bot, your server, and who it answers. The bot answers only the app's owner, and only in that one server. It refuses a server that has anyone else in it.
+
+**Using it.** Click a session's **Remote** chip to turn it on or off. A session that is on gets its own channel in a private `strata` category. Its requests are posted there:
+
+- **At once** while your session is locked.
+- **After the desk delay** (30 s by default) while it is unlocked. A request you answer at the desk within the delay never leaves the machine.
+
+A card shows the request and offers:
+
+- **Allow** and **Deny** when the card shows the whole input: a `Bash`, `Read`, `WebFetch` or `WebSearch` call of up to 2,500 characters and 40 lines, with no line over 200 characters, no ` ``` ` and no characters that don't show.
+- **Deny** and **Open at desk** for anything else. The card shows the first lines, and the whole input comes as a file when **Allow requests too long for the card** is on; then **Allow (see file)** is offered too. With that setting, you may allow what you didn't open.
+- For a question with one choice and up to five options, a **Pick** button per option, and **Decline**. Other questions are answered at the desk.
+
+"Always allow" is never offered on the phone. Once a request is answered, from the phone or at the desk, its card turns into one grey line without the command. In the agent window, an answer from the phone reads "allowed from the phone".
+
+`/status` in a session's channel shows what the agent is doing, from strata's own state. Nothing is sent to the agent.
+
+**Typing to agents** is off by default. With **Type to agents from the phone** on, you can also deny with a reason, answer a question in your own words (**Other…**), and send a prompt with `/prompt`. That text reaches the agent as yours.
+
+**Changing or removing it.** **Remote access: reconfigure** in the palette opens the same dialog; leave the token empty to keep the stored one. **Remote access: forget** removes the token from the keyring, turns every session off and deletes the bot's channels. The Discord app stays, for you to delete in the Developer Portal. If the token leaks, reset it on the Bot tab and paste the new one.
+
+**When it can't post.** If the login keyring is locked, for example after a fingerprint login, the bridge can't read the token. The Remote chip shows an error until the keyring is unlocked and remote access is reconfigured. While the bridge or Discord is down, requests wait at the desk as usual.
 
 ### Spend
 

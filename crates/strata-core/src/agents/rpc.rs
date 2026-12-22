@@ -93,6 +93,35 @@ struct SpawnParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RemoteParams {
+    id: String,
+    on: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoteStatusParams {
+    status: super::remote::Status,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    link: Option<String>,
+}
+
+/// A connection that reported the bridge's status, and its token
+/// (`AgentService::remote_reporter`).
+type Reporter = (std::sync::Weak<crate::rpc::peer::Peer>, u64);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoteConfigureParams {
+    #[serde(default)]
+    token: Option<String>,
+    settings: super::remote::Settings,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ModelParams {
     id: String,
     /// An alias or a full model id; `default` for Claude Code's default.
@@ -303,6 +332,59 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     registry.register("agent.model", move |p: ModelParams| {
         let s = s.clone();
         async move { s.set_model(&p.id, &p.model).await }
+    });
+    let s = service.clone();
+    registry.register("agent.remote", move |p: RemoteParams| {
+        let s = s.clone();
+        async move { s.set_remote(&p.id, p.on) }
+    });
+    let s = service.clone();
+    // The connection that reports is the bridge's: when it closes, the
+    // bridge is gone and the status turns off.
+    let reporters: Arc<std::sync::Mutex<Vec<Reporter>>> = Arc::default();
+    registry.register_peer(
+        "agent.remote.status",
+        move |p: RemoteStatusParams, peer: Arc<crate::rpc::peer::Peer>| {
+            let s = s.clone();
+            let reporters = reporters.clone();
+            async move {
+                let known = {
+                    let mut list = reporters.lock().unwrap();
+                    list.retain(|(w, _)| w.strong_count() > 0);
+                    list.iter()
+                        .find(|(w, _)| w.upgrade().is_some_and(|p| Arc::ptr_eq(&p, &peer)))
+                        .map(|(_, token)| *token)
+                };
+                s.remote_status(p.status, p.detail.as_deref(), p.link.as_deref())?;
+                if known.is_none() {
+                    let token = s.remote_reporter();
+                    reporters
+                        .lock()
+                        .unwrap()
+                        .push((Arc::downgrade(&peer), token));
+                    let watch = s.clone();
+                    tokio::spawn(async move {
+                        peer.closed().await;
+                        watch.remote_bridge_gone(token);
+                    });
+                }
+                Ok::<_, RpcError>(serde_json::json!({}))
+            }
+        },
+    );
+    let s = service.clone();
+    registry.register("agent.remote.configure", move |p: RemoteConfigureParams| {
+        let s = s.clone();
+        async move {
+            s.configure_remote(p.token.as_deref(), p.settings)
+                .await
+                .map(|()| serde_json::json!({}))
+        }
+    });
+    let s = service.clone();
+    registry.register("agent.remote.forget", move |_: NoParams| {
+        let s = s.clone();
+        async move { s.forget_remote().await.map(|()| serde_json::json!({})) }
     });
     let s = service.clone();
     registry.register("agent.mode", move |p: ModeParams| {

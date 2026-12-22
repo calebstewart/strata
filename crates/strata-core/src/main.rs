@@ -174,6 +174,9 @@ async fn run(config: Config) -> Result<(), String> {
         ..Default::default()
     });
     agents.use_claude(config.claude.clone());
+    if config.remote.enable {
+        agents.use_remote(Arc::new(agents::remote::Keyring));
+    }
     match agents::attachment::Stage::default_dir() {
         Some(dir) => agents.use_attachments(agents::attachment::Stage::new(
             dir,
@@ -329,6 +332,7 @@ async fn run(config: Config) -> Result<(), String> {
     project::rpc::register(&mut registry, projects.clone());
     palette::register(&mut registry, palette);
     notifications::rpc::register(&mut registry, notifications.clone());
+    let remote_lock = logind::remote(agents.clone());
     agents::rpc::register(&mut registry, agents);
     if let Some(screenshots) = screenshots {
         screenshot::register(&mut registry, screenshots);
@@ -361,6 +365,7 @@ async fn run(config: Config) -> Result<(), String> {
         vec![
             logind::notifications(notifications.clone()),
             awake.lock_sink(),
+            remote_lock,
         ]
         .into_iter()
         .chain(clipboard_history.as_ref().map(|h| h.lock_sink()))

@@ -218,6 +218,7 @@ mod tests {
             intake: false,
             limit: None,
             resume_at: None,
+            remote: false,
         }
     }
 

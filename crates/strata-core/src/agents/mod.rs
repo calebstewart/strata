@@ -71,6 +71,7 @@ pub mod live;
 pub mod machine;
 pub mod messages;
 pub mod model;
+pub mod remote;
 pub mod reopen;
 pub mod requests;
 pub mod review;
@@ -188,6 +189,9 @@ pub struct AgentInfo {
     /// project's main checkout with read-only tools, and has no worktree.
     /// Left out of the inbox and the overlay's agent list.
     pub intake: bool,
+    /// A hosted agent's permission requests and questions also go to the
+    /// phone ([`remote`]). Always `false` for agents in terminals.
+    pub remote: bool,
     /// The usage limit that ended its last turn, while it is failed on it
     /// ([`limits`]): `{type, resetsAt}`, either `null` if unknown.
     pub limit: Option<LimitInfo>,
@@ -331,6 +335,9 @@ struct Inner {
     /// A park waiting on the orchestrator's turn, by project: the turn's
     /// end sends what its `park_idea` gave, if anything ([`idea`]).
     park_waiters: HashMap<i64, tokio::sync::oneshot::Sender<Option<(String, String)>>>,
+    /// Remote control: whether it is set up, and what the bridge last said
+    /// ([`remote`]).
+    remote: remote::RemoteSlot,
 }
 
 pub struct AgentService {
@@ -379,6 +386,9 @@ pub struct AgentService {
     /// Where attachments are staged, and the clipboard they are pasted
     /// from ([`attachment`]); unset, nothing can be attached.
     attachments: OnceLock<attachment::Stage>,
+    /// Where remote access keeps the bot's token; unset until the bridge
+    /// is installed ([`remote`]).
+    remote_tokens: OnceLock<Arc<dyn remote::TokenStore>>,
 }
 
 pub fn now_ms() -> i64 {
@@ -544,6 +554,7 @@ impl AgentService {
             viewer: Mutex::new(design::ViewerSlot::new(waiting_since)),
             viewer_launcher: OnceLock::new(),
             attachments: OnceLock::new(),
+            remote_tokens: OnceLock::new(),
         });
         // The part exists from the start, so the shell can tell "no agents"
         // from "agents feature not running".
@@ -1214,6 +1225,7 @@ impl AgentService {
                 resets_at: l.resets_at,
             }),
             resume_at: agent.resume_at,
+            remote: agent.remote && agent.hosted,
         }
     }
 
@@ -1231,6 +1243,12 @@ impl AgentService {
             .set("agents", serde_json::to_value(infos).unwrap_or_default());
         // Unchanged values are not re-sent, so this costs a comparison when
         // only agents changed.
+        // Before the requests: a client that sees a request go (the phone
+        // bridge) finds how it ended in `agentRemote.closed` already.
+        self.hub.set(
+            "agentRemote",
+            serde_json::to_value(&inner.remote).unwrap_or_default(),
+        );
         let requests = self.request_infos(inner);
         self.hub.set(
             "agentRequests",

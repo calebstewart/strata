@@ -1,0 +1,452 @@
+//! Remote control (#260, docs/proposals/phone-approvals.md): a hosted
+//! agent's permission requests and questions also go to the phone, through
+//! `strata-remote`, a bridge to a private Discord server that is a client
+//! of this socket like any other.
+//!
+//! strata-core keeps what the bridge and the shell share:
+//!
+//! - **Whether the bridge is installed** (`remote.enable` in the config,
+//!   which the home-manager module sets with the bridge's service). Until
+//!   it is, the shell offers nothing.
+//! - **Whether it is configured** (`agent.remote.configure`): the bot's
+//!   token goes into the login keyring (the Secret Service), never into a
+//!   file, a part or the database; the settings that are not secret go
+//!   into the database. `agent.remote.forget` removes the token and turns
+//!   every agent off.
+//! - **Which agents are on** (`agent.remote`), stored with the agent and off
+//!   until the user turns it on for that agent. An agent handed off to a
+//!   terminal stops being remote: only hosted agents can be answered.
+//! - **What the bridge last said** (`agent.remote.status`), and whether the
+//!   session is locked (the bridge posts at once then).
+//!
+//! The bridge reads the token from the keyring itself, reads
+//! `agentRequests`, and answers with `agent.request.answer` like any other
+//! client: the first answer wins, and a late one changes nothing.
+
+use std::sync::Arc;
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use strata_ipc::RpcError;
+
+use super::messages::text::cut_text;
+use super::{now_ms, AgentService};
+
+/// The longest status detail kept, in characters.
+const MAX_DETAIL_CHARS: usize = 256;
+/// The longest token taken. Discord's are about 72 characters.
+const MAX_TOKEN_LEN: usize = 256;
+/// The longest desk delay, in seconds.
+const MAX_DESK_DELAY_SECS: u32 = 600;
+
+/// The `agentRemote` part.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteSlot {
+    /// The bridge is installed: remote control can be configured.
+    pub enabled: bool,
+    /// A token is stored and the settings saved: agents can be switched on.
+    pub configured: bool,
+    pub settings: Settings,
+    /// Bumped on every `agent.remote.configure`: the bridge reads the token
+    /// again when it changes.
+    pub generation: i64,
+    /// What the bridge last said: `off` (it has not said anything since
+    /// strata-core started), `connecting`, `connected` or `error`.
+    pub status: Status,
+    /// One line of plain text from the bridge, with `error` why.
+    pub detail: Option<String>,
+    /// A link the bridge offers with its status: the bot's install link
+    /// while it is in no server.
+    pub link: Option<String>,
+    /// When `status` last changed, unix milliseconds; 0 before it has.
+    pub since: i64,
+    /// The session is locked (logind's `LockedHint`): nobody is at the
+    /// desk, so the bridge posts requests at once. `false` without logind.
+    pub locked: bool,
+    /// How the last requests ended, newest last: the phone bridge says so on
+    /// a card whose request is gone.
+    pub closed: std::collections::VecDeque<Closed>,
+    /// Which bridge connection reported last, bumped for each new one: a
+    /// connection that closes turns the status off only if it is still
+    /// the one that reported.
+    #[serde(skip)]
+    pub reporter: u64,
+}
+
+/// How a request ended, as its conversation's `requestClosed` says.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Closed {
+    pub request_id: i64,
+    pub outcome: &'static str,
+    pub via: Option<&'static str>,
+}
+
+/// How many outcomes `closed` keeps.
+pub const MAX_CLOSED: usize = 32;
+
+impl RemoteSlot {
+    pub fn note_closed(
+        &mut self,
+        request_id: i64,
+        outcome: &'static str,
+        via: Option<&'static str>,
+    ) {
+        if self.closed.len() == MAX_CLOSED {
+            self.closed.pop_front();
+        }
+        self.closed.push_back(Closed {
+            request_id,
+            outcome,
+            via,
+        });
+    }
+}
+
+/// What remote control does, besides the token. Not secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Settings {
+    /// Offer "Allow (see file)" for input too long for the card.
+    pub allow_oversized: bool,
+    /// Text typed on the phone may reach an agent: "Other…" answers, Deny
+    /// with a reason, `/prompt`.
+    pub free_text: bool,
+    /// While the session is unlocked, how long a request waits before it
+    /// is posted, in seconds.
+    pub desk_delay_secs: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            allow_oversized: false,
+            free_text: false,
+            desk_delay_secs: 30,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Status {
+    #[default]
+    Off,
+    Connecting,
+    Connected,
+    Error,
+}
+
+/// What `agent.remote` returns.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RemoteSet {
+    pub remote: bool,
+}
+
+/// Where the bot's token is kept: the login keyring, or a fake in tests.
+pub trait TokenStore: Send + Sync {
+    fn store(
+        &self,
+        token: String,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>>;
+    fn delete(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>>;
+}
+
+/// The keyring item's attributes. strata-remote looks the token up by them.
+pub const TOKEN_ATTRIBUTES: [(&str, &str); 2] =
+    [("application", "strata"), ("kind", "remote-discord-token")];
+
+/// The login keyring, through the Secret Service.
+pub struct Keyring;
+
+impl TokenStore for Keyring {
+    fn store(
+        &self,
+        token: String,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+        Box::pin(async move {
+            let collection = default_collection().await?;
+            collection
+                .create_item(
+                    "strata remote access: Discord bot token",
+                    &TOKEN_ATTRIBUTES.to_vec(),
+                    token.as_str(),
+                    true,
+                    None,
+                )
+                .await
+                .map_err(|e| format!("cannot store the token in the keyring: {e}"))?;
+            Ok(())
+        })
+    }
+
+    fn delete(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+        Box::pin(async move {
+            let collection = default_collection().await?;
+            let items = collection
+                .search_items(&TOKEN_ATTRIBUTES.to_vec())
+                .await
+                .map_err(|e| format!("cannot search the keyring: {e}"))?;
+            for item in items {
+                item.delete(None)
+                    .await
+                    .map_err(|e| format!("cannot delete the token from the keyring: {e}"))?;
+            }
+            Ok(())
+        })
+    }
+}
+
+async fn default_collection() -> Result<oo7::dbus::Collection, String> {
+    let service = oo7::dbus::Service::new()
+        .await
+        .map_err(|e| format!("cannot reach the keyring (Secret Service): {e}"))?;
+    let collection = service
+        .default_collection()
+        .await
+        .map_err(|e| format!("cannot open the default keyring: {e}"))?;
+    if collection.is_locked().await.unwrap_or(false) {
+        collection
+            .unlock(None)
+            .await
+            .map_err(|e| format!("the keyring is locked: {e}"))?;
+    }
+    Ok(collection)
+}
+
+fn load_settings(conn: &Connection) -> rusqlite::Result<Option<(bool, Settings, i64)>> {
+    conn.query_row(
+        "SELECT configured, allow_oversized, free_text, desk_delay_secs, generation
+         FROM remote_settings WHERE id = 1",
+        [],
+        |row| {
+            Ok((
+                row.get(0)?,
+                Settings {
+                    allow_oversized: row.get(1)?,
+                    free_text: row.get(2)?,
+                    desk_delay_secs: row.get(3)?,
+                },
+                row.get(4)?,
+            ))
+        },
+    )
+    .optional()
+}
+
+fn save_settings(
+    conn: &Connection,
+    configured: bool,
+    s: Settings,
+    generation: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO remote_settings
+         (id, configured, allow_oversized, free_text, desk_delay_secs, generation)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5)",
+        params![
+            configured,
+            s.allow_oversized,
+            s.free_text,
+            s.desk_delay_secs,
+            generation
+        ],
+    )?;
+    Ok(())
+}
+
+impl AgentService {
+    /// The bridge is installed (`remote.enable`); `tokens` keeps the bot's
+    /// token.
+    pub fn use_remote(&self, tokens: Arc<dyn TokenStore>) {
+        let _ = self.remote_tokens.set(tokens);
+        let stored = load_settings(&self.store.conn()).unwrap_or_else(|err| {
+            tracing::warn!("cannot load the remote settings: {err}");
+            None
+        });
+        let mut inner = self.lock();
+        inner.remote.enabled = true;
+        if let Some((configured, settings, generation)) = stored {
+            inner.remote.configured = configured;
+            inner.remote.settings = settings;
+            inner.remote.generation = generation;
+        }
+        self.publish(&mut inner);
+    }
+
+    /// `agent.remote.configure`: stores the token (when given) in the
+    /// keyring and the settings in the database. The first configure needs
+    /// a token; later ones keep the stored token without one.
+    pub async fn configure_remote(
+        &self,
+        token: Option<&str>,
+        settings: Settings,
+    ) -> Result<(), RpcError> {
+        let tokens = self
+            .remote_tokens
+            .get()
+            .ok_or_else(|| RpcError::invalid_params("remote access is not installed"))?
+            .clone();
+        if settings.desk_delay_secs > MAX_DESK_DELAY_SECS {
+            return Err(RpcError::invalid_params(format!(
+                "the desk delay is at most {MAX_DESK_DELAY_SECS} seconds"
+            )));
+        }
+        let token = token.map(str::trim).filter(|t| !t.is_empty());
+        if let Some(t) = token {
+            let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+            if t.len() > MAX_TOKEN_LEN || !t.chars().all(plain) {
+                return Err(RpcError::invalid_params(
+                    "that does not look like a bot token: copy it from the Bot tab",
+                ));
+            }
+        } else if !self.lock().remote.configured {
+            return Err(RpcError::invalid_params(
+                "a bot token is needed to set it up",
+            ));
+        }
+        if let Some(t) = token {
+            tokens
+                .store(t.to_owned())
+                .await
+                .map_err(RpcError::internal)?;
+        }
+        let mut inner = self.lock();
+        let generation = inner.remote.generation + 1;
+        save_settings(&self.store.conn(), true, settings, generation)
+            .map_err(|e| RpcError::internal(format!("cannot save the remote settings: {e}")))?;
+        let slot = &mut inner.remote;
+        slot.configured = true;
+        slot.settings = settings;
+        slot.generation = generation;
+        // What the bridge said was about the old configuration.
+        slot.status = Status::Connecting;
+        slot.detail = None;
+        slot.link = None;
+        slot.since = now_ms();
+        self.publish(&mut inner);
+        Ok(())
+    }
+
+    /// `agent.remote.forget`: removes the token from the keyring and turns
+    /// remote control off for every agent. The bridge then deletes its
+    /// channels.
+    pub async fn forget_remote(&self) -> Result<(), RpcError> {
+        let tokens = self
+            .remote_tokens
+            .get()
+            .ok_or_else(|| RpcError::invalid_params("remote access is not installed"))?
+            .clone();
+        tokens.delete().await.map_err(RpcError::internal)?;
+        let mut inner = self.lock();
+        let generation = inner.remote.generation + 1;
+        let settings = inner.remote.settings;
+        save_settings(&self.store.conn(), false, settings, generation)
+            .map_err(|e| RpcError::internal(format!("cannot save the remote settings: {e}")))?;
+        let on: Vec<_> = inner
+            .agents
+            .values()
+            .filter(|a| a.remote)
+            .cloned()
+            .collect();
+        for mut agent in on {
+            agent.remote = false;
+            self.save(&agent);
+            inner.agents.insert(agent.id.clone(), agent);
+        }
+        let slot = &mut inner.remote;
+        slot.configured = false;
+        slot.generation = generation;
+        slot.status = Status::Off;
+        slot.detail = None;
+        slot.link = None;
+        slot.since = now_ms();
+        self.publish(&mut inner);
+        Ok(())
+    }
+
+    /// The session was locked or unlocked.
+    pub fn set_desk_locked(&self, locked: bool) {
+        let mut inner = self.lock();
+        if inner.remote.locked != locked {
+            inner.remote.locked = locked;
+            self.publish(&mut inner);
+        }
+    }
+
+    /// `agent.remote`: switches remote control on or off for a hosted agent.
+    pub fn set_remote(&self, id: &str, on: bool) -> Result<RemoteSet, RpcError> {
+        let mut inner = self.lock();
+        if on && !inner.remote.configured {
+            return Err(RpcError::invalid_params(
+                "remote access is not set up: configure it first (agent.remote.configure)",
+            ));
+        }
+        let agent = Self::hosted(&mut inner, id)?;
+        if agent.remote != on {
+            agent.remote = on;
+            let agent = agent.clone();
+            self.save(&agent);
+            self.publish(&mut inner);
+        }
+        Ok(RemoteSet { remote: on })
+    }
+
+    /// A new connection reports the bridge's status: its token, for
+    /// [`AgentService::remote_bridge_gone`] when it closes.
+    pub fn remote_reporter(&self) -> u64 {
+        let mut inner = self.lock();
+        inner.remote.reporter += 1;
+        inner.remote.reporter
+    }
+
+    /// The connection `reporter` closed: unless another has reported since,
+    /// the bridge is gone, and the status says so.
+    pub fn remote_bridge_gone(&self, reporter: u64) {
+        let mut inner = self.lock();
+        if inner.remote.reporter != reporter || inner.remote.status == Status::Off {
+            return;
+        }
+        let slot = &mut inner.remote;
+        slot.status = Status::Off;
+        slot.detail = Some("The bridge stopped (strata-remote.service).".into());
+        slot.link = None;
+        slot.since = now_ms();
+        self.publish(&mut inner);
+    }
+
+    /// `agent.remote.status`: the bridge says how it is doing.
+    pub fn remote_status(
+        &self,
+        status: Status,
+        detail: Option<&str>,
+        link: Option<&str>,
+    ) -> Result<(), RpcError> {
+        let mut inner = self.lock();
+        if !inner.remote.enabled {
+            return Err(RpcError::invalid_params("remote access is not installed"));
+        }
+        let detail = detail
+            .map(|d| cut_text(d.lines().next().unwrap_or("").trim(), MAX_DETAIL_CHARS).0)
+            .filter(|d| !d.is_empty());
+        // Only Discord's own links: the shell opens it on a click.
+        let link = link
+            .filter(|l| l.starts_with("https://discord.com/") && l.len() <= 512)
+            .filter(|l| !l.chars().any(|c| c.is_whitespace() || c.is_control()))
+            .map(str::to_owned);
+        let slot = &mut inner.remote;
+        if slot.status != status {
+            slot.since = now_ms();
+        }
+        slot.status = status;
+        slot.detail = detail;
+        slot.link = link;
+        self.publish(&mut inner);
+        Ok(())
+    }
+}

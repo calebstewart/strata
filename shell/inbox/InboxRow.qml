@@ -209,7 +209,9 @@ Item {
                 const notes = [];
                 if (r.blockedPath)
                     notes.push("Outside the allowed directories: " + r.blockedPath);
-                if (r.truncated === true)
+                if (r.hiddenChars === true)
+                    notes.push("The input has characters that don't show, so it can't be allowed from anywhere. Deny, or hand the session off to a terminal.");
+                else if (r.truncated === true)
                     notes.push("The input was cut short for display; the tool runs with all of it. ↵ shows it in full in the agent window, where it can be allowed.");
                 else if (detail.truncated)
                     notes.push("Too long to show here. ↵ shows it in full in the agent window, where it can be allowed.");

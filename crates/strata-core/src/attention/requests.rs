@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use tokio::sync::{broadcast, mpsc};
 
-use crate::agents::messages::text::clean_input;
+use crate::agents::messages::text::{clean_input, draws_whole};
 use crate::agents::requests::{AnswerParams, Decision, RequestInfo};
 use crate::agents::AgentService;
 use crate::notifications::{Action, Incoming, Notifications, Outcome, Sink, Timeout};
@@ -77,9 +77,10 @@ fn withheld(r: &RequestInfo) -> Option<&'static str> {
         return Some("Open it to see the whole request before allowing.");
     }
     // What the toast draws must be what runs: no characters it does not
-    // draw (controls), or that draw the rest in another order (bidi) or on
-    // lines not counted here (the Unicode line and paragraph separators).
-    if clean_input(target) != target || target.contains(['\u{2028}', '\u{2029}']) {
+    // draw (controls, zero-width and other invisible ones), that draw the
+    // rest in another order (bidi) or on lines not counted here (the
+    // Unicode line and paragraph separators).
+    if r.hidden_chars || !draws_whole(target) {
         return Some("Has characters a toast cannot show. Open it to see all of it.");
     }
     if target.chars().count() > FIT_CHARS || target.lines().count() > FIT_LINES {
@@ -458,6 +459,7 @@ mod tests {
             project_id: Some(1),
             project_name: Some("strata".into()),
             can_always_allow: true,
+            hidden_chars: false,
         }
     }
 
@@ -624,6 +626,9 @@ mod tests {
             bash(7, "ls \u{202E}efas #\u{2066} rm -rf ~\u{2069}"),
             bash(8, &format!("true {}; rm -rf ~", "\u{2028}".repeat(20))),
             bash(9, "ls\rrm -rf ~"),
+            // Characters that draw as nothing but run.
+            bash(10, "git push origin main\u{200B}"),
+            bash(11, "rm -rf /tmp/\u{FEFF}x"),
             // An input field that changes what the call does.
             request(
                 6,

@@ -455,6 +455,7 @@ mod tests {
                 resets_at: Some(at),
             }),
             resume_at: None,
+            remote: false,
         }
     }
 

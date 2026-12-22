@@ -1530,6 +1530,292 @@ async fn spawn_in(service: &AgentService, cwd: &str) -> host::Spawned {
         .unwrap()
 }
 
+/// A keyring in memory.
+#[derive(Default)]
+struct FakeTokens {
+    token: Mutex<Option<String>>,
+}
+
+impl remote::TokenStore for FakeTokens {
+    fn store(
+        &self,
+        token: String,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+        *self.token.lock().unwrap() = Some(token);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn delete(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+        *self.token.lock().unwrap() = None;
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn remote_control_is_per_hosted_agent_and_off_until_set_up() {
+    let f = Fixture::new();
+    let service = f.service();
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (_host, _, _) = attach(&service, vec![]);
+    let a = spawn_in(&service, &dirs[0]).await;
+    let part = || f.hub.snapshot().parts["agentRemote"].clone();
+    let remote = |id: &str| {
+        f.hub.snapshot().parts["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == id)
+            .unwrap()["remote"]
+            .clone()
+    };
+    let settings = remote::Settings::default();
+    assert_eq!(part()["enabled"], false);
+    assert_eq!(remote(&a.agent), false);
+
+    // Not installed: nothing can be configured or switched on, and the
+    // bridge is refused.
+    let err = service.configure_remote(Some("abc.def"), settings).await;
+    assert_eq!(err.unwrap_err().code, codes::INVALID_PARAMS);
+    let err = service.set_remote(&a.agent, true).unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    let err = service.remote_status(remote::Status::Connected, None, None);
+    assert_eq!(err.unwrap_err().code, codes::INVALID_PARAMS);
+    // Off always works.
+    assert!(!service.set_remote(&a.agent, false).unwrap().remote);
+
+    // Installed, not configured.
+    let tokens = Arc::new(FakeTokens::default());
+    service.use_remote(tokens.clone());
+    assert_eq!(part()["enabled"], true);
+    assert_eq!(part()["configured"], false);
+    assert_eq!(part()["status"], "off");
+    assert_eq!(part()["settings"]["deskDelaySecs"], 30);
+    assert!(service.set_remote(&a.agent, true).is_err());
+    // The first configure needs a token, and a plausible one.
+    for bad in [None, Some(""), Some("not a token"), Some("x\ny")] {
+        assert!(
+            service.configure_remote(bad, settings).await.is_err(),
+            "{bad:?}"
+        );
+    }
+    let too_long = remote::Settings {
+        desk_delay_secs: 3600,
+        ..settings
+    };
+    assert!(service
+        .configure_remote(Some("abc.def"), too_long)
+        .await
+        .is_err());
+    assert_eq!(*tokens.token.lock().unwrap(), None);
+
+    let on = remote::Settings {
+        free_text: true,
+        ..settings
+    };
+    service
+        .configure_remote(Some(" abc.def-ghi_j "), on)
+        .await
+        .unwrap();
+    assert_eq!(
+        tokens.token.lock().unwrap().as_deref(),
+        Some("abc.def-ghi_j")
+    );
+    assert_eq!(part()["configured"], true);
+    assert_eq!(part()["settings"]["freeText"], true);
+    assert_eq!(part()["generation"], 1);
+    assert_eq!(part()["status"], "connecting");
+    // The token never shows in the part.
+    assert!(!part().to_string().contains("abc.def"));
+    // Later configures keep the stored token without one.
+    service.configure_remote(None, settings).await.unwrap();
+    assert_eq!(
+        tokens.token.lock().unwrap().as_deref(),
+        Some("abc.def-ghi_j")
+    );
+    assert_eq!(part()["generation"], 2);
+
+    assert!(service.set_remote(&a.agent, true).unwrap().remote);
+    assert_eq!(remote(&a.agent), true);
+    let err = service.set_remote("claude-code:nope", true).unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+
+    // The bridge's word, one line of it, and only Discord links.
+    service
+        .remote_status(
+            remote::Status::Error,
+            Some("The bot is in no server\nmore"),
+            Some("https://discord.com/oauth2/authorize?client_id=1"),
+        )
+        .unwrap();
+    assert_eq!(part()["status"], "error");
+    assert_eq!(part()["detail"], "The bot is in no server");
+    assert_eq!(
+        part()["link"],
+        "https://discord.com/oauth2/authorize?client_id=1"
+    );
+    assert!(part()["since"].as_i64().unwrap() > 0);
+    service
+        .remote_status(
+            remote::Status::Connected,
+            Some("  "),
+            Some("https://evil.example/"),
+        )
+        .unwrap();
+    assert_eq!(part()["status"], "connected");
+    assert_eq!(part()["detail"], Value::Null);
+    assert_eq!(part()["link"], Value::Null);
+
+    assert_eq!(part()["locked"], false);
+    service.set_desk_locked(true);
+    assert_eq!(part()["locked"], true);
+
+    // Forget: the token goes, and every agent is off.
+    service.forget_remote().await.unwrap();
+    assert_eq!(*tokens.token.lock().unwrap(), None);
+    assert_eq!(part()["configured"], false);
+    assert_eq!(remote(&a.agent), false);
+    assert!(service.set_remote(&a.agent, true).is_err());
+}
+
+#[tokio::test]
+async fn the_status_turns_off_when_the_bridge_that_reported_goes() {
+    let f = Fixture::new();
+    let service = f.service();
+    service.use_remote(Arc::new(FakeTokens::default()));
+    let part = || f.hub.snapshot().parts["agentRemote"].clone();
+    service
+        .remote_status(remote::Status::Connected, Some("bot in server"), None)
+        .unwrap();
+    let old = service.remote_reporter();
+    // A bridge restarted: the new connection reports, then the old one
+    // closes. That changes nothing.
+    let new = service.remote_reporter();
+    service.remote_bridge_gone(old);
+    assert_eq!(part()["status"], "connected");
+    // The one that reported last closes: the bridge is gone.
+    service.remote_bridge_gone(new);
+    assert_eq!(part()["status"], "off");
+    assert_eq!(
+        part()["detail"],
+        "The bridge stopped (strata-remote.service)."
+    );
+}
+
+#[tokio::test]
+async fn remote_settings_survive_a_restart() {
+    let f = Fixture::new();
+    let service = f.service();
+    service.use_remote(Arc::new(FakeTokens::default()));
+    let s = remote::Settings {
+        allow_oversized: true,
+        free_text: false,
+        desk_delay_secs: 5,
+    };
+    service.configure_remote(Some("abc.def"), s).await.unwrap();
+    let again = f.service();
+    again.use_remote(Arc::new(FakeTokens::default()));
+    let part = f.hub.snapshot().parts["agentRemote"].clone();
+    assert_eq!(part["configured"], true);
+    assert_eq!(part["settings"]["allowOversized"], true);
+    assert_eq!(part["settings"]["deskDelaySecs"], 5);
+    assert_eq!(part["generation"], 1);
+}
+
+#[tokio::test]
+async fn an_answer_from_the_phone_says_so_and_never_always_allows() {
+    let f = Fixture::new();
+    let service = f.service();
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (_host, _, _) = attach(&service, vec![]);
+    let a = spawn_in(&service, &dirs[0]).await;
+    let id = service
+        .host_request(&a.session, &bash("toolu_1", "cargo test"), 5)
+        .unwrap()
+        .id
+        .unwrap();
+    let err = service
+        .answer_request(answer(
+            id,
+            json!({"decision": "allowAlways", "via": "phone"}),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    assert_eq!(requests_part(&f).len(), 1);
+    let reply = service
+        .answer_request(answer(id, json!({"decision": "allow", "via": "phone"})))
+        .await
+        .unwrap();
+    assert!(reply.answered);
+    assert!(requests_part(&f).is_empty());
+    // The conversation's line for it.
+    let closed =
+        |via| serde_json::to_value(messages::Item::request_closed(id, "allowed", via, 1)).unwrap();
+    assert_eq!(closed(Some("phone"))["via"], "phone");
+    assert!(closed(None).get("via").is_none());
+
+    // How it ended is in `agentRemote.closed`, for the bridge's card; a
+    // stopped turn's requests end as `stopped`.
+    let outcomes = || f.hub.snapshot().parts["agentRemote"]["closed"].clone();
+    assert_eq!(
+        outcomes(),
+        json!([{"requestId": id, "outcome": "allowed", "via": "phone"}])
+    );
+    let next = service
+        .host_request(&a.session, &bash("toolu_2", "cargo build"), 6)
+        .unwrap()
+        .id
+        .unwrap();
+    service
+        .deny_all(&a.agent, "The user interrupted the turn.")
+        .await;
+    assert_eq!(
+        outcomes()[1],
+        json!({"requestId": next, "outcome": "stopped", "via": null})
+    );
+}
+
+#[tokio::test]
+async fn remote_control_refuses_terminal_agents() {
+    let f = Fixture::new();
+    let service = f.service();
+    service.use_remote(Arc::new(FakeTokens::default()));
+    service
+        .configure_remote(Some("abc.def"), remote::Settings::default())
+        .await
+        .unwrap();
+    service
+        .ingest("claude-code", &hook("UserPromptSubmit", json!({})), None, 1)
+        .unwrap();
+    let err = service.set_remote("claude-code:s1", true).unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+}
+
+#[tokio::test]
+async fn a_request_with_characters_that_draw_as_nothing_says_so() {
+    let f = Fixture::new();
+    let service = f.service();
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (_host, _, _) = attach(&service, vec![]);
+    let a = spawn_in(&service, &dirs[0]).await;
+    // A zero-width space shows as nothing, but runs.
+    service
+        .host_request(
+            &a.session,
+            &bash("toolu_1", "git push origin main\u{200B}"),
+            5,
+        )
+        .unwrap();
+    service
+        .host_request(&a.session, &bash("toolu_2", "git push origin main"), 6)
+        .unwrap();
+    let part = requests_part(&f);
+    assert_eq!(part[0]["hiddenChars"], true);
+    assert_eq!(part[1]["hiddenChars"], false);
+}
+
 #[tokio::test]
 async fn a_permission_request_is_answered_once() {
     let f = Fixture::new();
@@ -1557,6 +1843,7 @@ async fn a_permission_request_is_answered_once() {
     assert_eq!(r["askedAt"], 5);
     assert_eq!(r["projectName"], "strata");
     assert_eq!(r["canAlwaysAllow"], true);
+    assert_eq!(r["hiddenChars"], false);
     assert_eq!(
         state_of(&service, &a.agent),
         ("needs_permission".into(), Some("Bash: rm -r target".into()))

@@ -18,6 +18,8 @@
 #                    own options)
 #   hm/design.nix    design mode's viewer: strata-core's command for it and
 #                    its window rule (declares its own options)
+#   hm/remote.nix    remote access: the Discord bridge's service (declares
+#                    its own options)
 #   hm/keymap.nix    the keys no single feature owns: windows, columns,
 #                    projects, the session (declares its own option)
 #   hm/idle.nix      the idle chain through hypridle (declares its own
@@ -50,6 +52,7 @@
     ./hm/inbox.nix
     ./hm/agents.nix
     ./hm/design.nix
+    ./hm/remote.nix
     ./hm/keymap.nix
     ./hm/idle.nix
     ./hm/alacritty.nix

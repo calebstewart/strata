@@ -48,7 +48,7 @@ use super::code::{self, Call, Calls};
 use super::highlight::Span;
 use super::markdown;
 use super::peer;
-use super::text::{bounded_value, clean_value, cut_bytes, cut_input, cut_text};
+use super::text::{bounded_value, clean_value, cut_bytes, cut_input, cut_text, hides_text};
 use super::{Body, Item, HISTORY_HIGHLIGHT, INPUT_MAX_BYTES, OUTPUT_MAX, TEXT_MAX};
 
 /// The most a full tool call (`agent.messages.full`) sends of its output,
@@ -820,6 +820,10 @@ pub struct Full {
     /// Even so, something was cut: the output past 512 KiB, or the input's
     /// strings past 256 KiB in all.
     pub truncated: bool,
+    /// The input as the tool got it has characters that draw as nothing or
+    /// out of order (`text::hides_text`), which `input` no longer shows:
+    /// no surface offers Allow for it.
+    pub hidden_chars: bool,
     /// The input's fields that are code, with their colours, as a
     /// `toolCall` has them ([`code`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -854,6 +858,7 @@ pub fn full(path: &Path, tool_use_id: &str) -> std::io::Result<Option<Full>> {
                 output: None,
                 is_error: false,
                 truncated: false,
+                hidden_chars: false,
                 code: Vec::new(),
                 spans: None,
             });
@@ -861,6 +866,7 @@ pub fn full(path: &Path, tool_use_id: &str) -> std::io::Result<Option<Full>> {
                 Some("tool_use") if field("id") == Some(tool_use_id) => {
                     full.tool = field("name").map(|n| cut_text(n, 256).0);
                     let input = block.get("input").cloned().unwrap_or(Value::Null);
+                    full.hidden_chars = hides_text(&input);
                     let mut cut = false;
                     let whole = clean_value(&input, usize::MAX, &mut cut);
                     if whole.to_string().len() <= FULL_INPUT_MAX {

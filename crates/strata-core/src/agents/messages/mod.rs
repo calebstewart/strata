@@ -212,6 +212,9 @@ pub enum Body {
     RequestClosed {
         request_id: i64,
         outcome: &'static str,
+        /// Where it was answered, when not at the desk: `phone`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        via: Option<&'static str>,
     },
     /// A message from another session was held back from Claude, as in
     /// `AgentInfo.live.held`: it waits for you (`agent.deliverHeld`).
@@ -292,13 +295,19 @@ impl Item {
         }
     }
 
-    pub fn request_closed(id: i64, outcome: &'static str, at: i64) -> Self {
+    pub fn request_closed(
+        id: i64,
+        outcome: &'static str,
+        via: Option<&'static str>,
+        at: i64,
+    ) -> Self {
         Self {
             id: format!("request:{id}:closed"),
             at,
             body: Body::RequestClosed {
                 request_id: id,
                 outcome,
+                via,
             },
         }
     }

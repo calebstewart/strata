@@ -173,6 +173,8 @@ pub struct Agent {
     /// For an intake agent (`super::intake`): the project it takes in work
     /// for. It runs in the project's main checkout, with no worktree.
     pub intake: Option<i64>,
+    /// A hosted agent's requests also go to the phone ([`super::remote`]).
+    pub remote: bool,
     /// For a hosted agent: its session is open in the host right now. Not
     /// stored; the host says which sessions it has when it attaches.
     pub loaded: bool,
@@ -216,6 +218,7 @@ impl Agent {
             permission_mode: None,
             start_mode: None,
             intake: None,
+            remote: false,
             loaded: false,
             limit: None,
             resume_at: None,

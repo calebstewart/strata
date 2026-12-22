@@ -221,6 +221,14 @@ enum AgentCommand {
         #[arg(long)]
         yes: bool,
     },
+    /// Turn remote control on or off for a hosted agent: its permission
+    /// requests and questions also go to your phone, once remote control
+    /// is set up (docs/proposals/phone-approvals.md). Off by default.
+    Remote {
+        id: String,
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
     /// List the worktrees strata made for hosted agents, and which belong
     /// to no agent any more.
     Worktrees,
@@ -796,6 +804,20 @@ fn run(cli: Cli) -> Result<(), String> {
                 match reply["applied"].as_str() {
                     Some("nextStart") => format!("{id} is in {mode} from its next prompt"),
                     _ => format!("{id} is in {mode}"),
+                }
+            });
+        }
+        Command::Agent(AgentCommand::Remote { id, state }) => {
+            let reply = call(
+                &mut client,
+                "agent.remote",
+                json!({ "id": id, "on": state == "on" }),
+            )?;
+            print_or(json_out, &reply, || {
+                if reply["remote"] == true {
+                    format!("{id}'s requests also go to your phone")
+                } else {
+                    format!("remote control is off for {id}")
                 }
             });
         }

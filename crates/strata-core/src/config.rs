@@ -47,6 +47,7 @@ pub struct Config {
     /// Default: `$HOME`, filled in by the daemon at start. `None` here
     /// (and in tests) means no Home project.
     pub home: Option<String>,
+    pub remote: RemoteConfig,
 }
 
 impl Default for Config {
@@ -71,6 +72,7 @@ impl Default for Config {
             screenshots: ScreenshotsConfig::default(),
             share: ShareConfig::default(),
             home: None,
+            remote: RemoteConfig::default(),
         }
     }
 }
@@ -98,6 +100,15 @@ impl Default for AgentHostConfig {
                 .to_vec(),
         }
     }
+}
+
+/// Remote control (agents::remote): approving requests from a phone.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteConfig {
+    /// The bridge (`strata-remote`) is set up: hosted agents can be
+    /// switched to remote control. Off by default.
+    pub enable: bool,
 }
 
 /// What agents spend (agents::spend, attention::limits).
@@ -371,6 +382,7 @@ mod tests {
         assert_eq!(config.share.slurp, "slurp");
         assert_eq!(config.clipboard_history, ClipboardHistoryConfig::default());
         assert!(config.clipboard_history.enabled);
+        assert!(!config.remote.enable);
     }
 
     #[test]
@@ -387,7 +399,8 @@ mod tests {
                 "battery": {"low": 25, "critical": 7, "criticalAction": "hibernate"},
                 "screenshots": {"dir": "/home/u/Shots", "grimblast": "/bin/grimblast", "copy": "/bin/wl-copy", "open": "/bin/xdg-open"},
                 "share": {"slurp": "/bin/slurp"},
-                "clipboardHistory": {"enabled": true, "maxEntries": 20, "maxTextBytes": 1024, "maxImageBytes": 2048, "maxTotalBytes": 4096, "excludeClasses": ["KeePassXC"], "excludeSources": ["chrome-extension://x/"]}
+                "clipboardHistory": {"enabled": true, "maxEntries": 20, "maxTextBytes": 1024, "maxImageBytes": 2048, "maxTotalBytes": 4096, "excludeClasses": ["KeePassXC"], "excludeSources": ["chrome-extension://x/"]},
+                "remote": {"enable": true}
             }"#,
         )
         .unwrap();
@@ -410,6 +423,7 @@ mod tests {
                 critical_action: CriticalAction::Hibernate,
             }
         );
+        assert!(config.remote.enable);
         assert_eq!(config.layout, Layout::Zones);
         assert_eq!(config.hyprland.dispatch_syntax, DispatchSyntax::Hyprlang);
         assert_eq!(config.terminal.restore_commands, vec!["nvim"]);

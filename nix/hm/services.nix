@@ -148,6 +148,11 @@ let
       // lib.optionalAttrs cfg.agents.design.enable {
         design.viewer = cfg.agents.design.command;
       }
+      # Remote access (hm/remote.nix): the bridge is installed, so strata
+      # offers its setup.
+      // lib.optionalAttrs (cfg.agents.remote.enable && cfg.agents.host.enable) {
+        remote.enable = true;
+      }
       # A toast when the week's agent spend passes it
       # (crates/strata-core/src/attention/limits.rs).
       // lib.optionalAttrs (cfg.agents.spend.weeklyAlertUsd != null) {

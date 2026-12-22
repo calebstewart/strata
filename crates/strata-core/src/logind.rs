@@ -110,6 +110,12 @@ impl crate::awake::Inhibitor for IdleInhibitor {
     }
 }
 
+/// Remote control as a lock sink: the phone bridge posts at once while the
+/// session is locked, and waits a little while you are at the desk.
+pub fn remote(agents: Arc<crate::agents::AgentService>) -> LockSink {
+    Box::new(move |locked| agents.set_desk_locked(locked))
+}
+
 /// The notification router as a lock sink.
 pub fn notifications(router: Arc<crate::notifications::Notifications>) -> LockSink {
     Box::new(move |locked| router.set_locked(locked))

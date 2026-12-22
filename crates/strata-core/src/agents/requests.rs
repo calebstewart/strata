@@ -165,6 +165,26 @@ pub struct AnswerParams {
     /// One answer per question, in order.
     #[serde(default)]
     pub answers: Option<Vec<String>>,
+    /// Where the answer was given, when not at the desk: the conversation
+    /// says so.
+    #[serde(default)]
+    pub via: Option<Via>,
+}
+
+/// Where an answer came from, when not at the desk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Via {
+    /// The phone bridge (`strata-remote`, see `remote`).
+    Phone,
+}
+
+impl Via {
+    fn as_str(self) -> &'static str {
+        match self {
+            Via::Phone => "phone",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -322,6 +342,11 @@ pub struct RequestInfo {
     /// "Always allow" can be offered: a permission, from an agent in a
     /// project.
     pub can_always_allow: bool,
+    /// Some text in `input` has characters that draw as nothing or out of
+    /// order (`text::draws_whole`: zero-width, bidi, controls but newline,
+    /// tab and CRLF): what is shown is not all of what runs, so no surface
+    /// offers Allow for it.
+    pub hidden_chars: bool,
 }
 
 /// An "always allow" rule (`agent.rule.list`).
@@ -504,6 +529,7 @@ impl AgentService {
         let questions = r.questions().into_iter().cloned().collect();
         let question = r.is_question();
         let design = r.is_design();
+        let hidden_chars = super::messages::text::hides_text(&r.input);
         Some(RequestInfo {
             id: r.id,
             agent: r.agent.clone(),
@@ -530,6 +556,7 @@ impl AgentService {
             subagent: r.subagent,
             asked_at: r.asked_at,
             can_always_allow: info.project_id.is_some() && !question && !design,
+            hidden_chars,
             project: info.project,
             project_id: info.project_id,
             project_name: info.project_name,
@@ -579,10 +606,12 @@ impl AgentService {
 
     /// Tells the agent's conversation that request `id` left the part, if
     /// it was still waiting there.
-    fn closed(&self, inner: &Inner, id: i64, outcome: &'static str) {
+    fn closed(&self, inner: &mut Inner, id: i64, outcome: &'static str, via: Option<Via>) {
         if let Some(r) = inner.requests.get(&id).filter(|r| r.answer.is_none()) {
-            let item = super::messages::Item::request_closed(id, outcome, now_ms());
+            let via = via.map(Via::as_str);
+            let item = super::messages::Item::request_closed(id, outcome, via, now_ms());
             self.messages.push(&r.agent, item);
+            inner.remote.note_closed(id, outcome, via);
         }
     }
 
@@ -596,7 +625,7 @@ impl AgentService {
             .map(|r| r.id)
             .collect();
         for id in ids {
-            self.closed(inner, id, "dropped");
+            self.closed(inner, id, "dropped", None);
             inner.requests.remove(&id);
             self.delete_request_row(id);
         }
@@ -736,7 +765,7 @@ impl AgentService {
             .find(|r| r.session == session && r.tool_use_id == tool_use_id)
             .map(|r| (r.id, r.key()));
         if let Some((rid, key)) = found {
-            self.closed(&inner, rid, "withdrawn");
+            self.closed(&mut inner, rid, "withdrawn", None);
             inner.requests.remove(&rid);
             self.delete_request_row(rid);
             self.settle_locked(&mut inner, &id, Some(key), now);
@@ -763,7 +792,7 @@ impl AgentService {
             .map(|r| r.id)
             .collect();
         for &rid in &stale {
-            self.closed(inner, rid, "dropped");
+            self.closed(inner, rid, "dropped", None);
             inner.requests.remove(&rid);
             self.delete_request_row(rid);
         }
@@ -858,6 +887,11 @@ impl AgentService {
             let Some(request) = inner.requests.get(&p.id).filter(|r| r.waits()).cloned() else {
                 return Ok(Answered { answered: false });
             };
+            if p.via.is_some() && p.decision == Some(Decision::AllowAlways) {
+                return Err(RpcError::invalid_params(
+                    "\"always allow\" is only given at the desk",
+                ));
+            }
             let answer = host_answer(&request, &p)?;
             let mut answered = vec![(request.clone(), answer)];
             if p.decision == Some(Decision::AllowAlways) {
@@ -895,7 +929,7 @@ impl AgentService {
                     ("allow", false) => "allowed",
                     _ => "denied",
                 };
-                self.closed(&inner, r.id, outcome);
+                self.closed(&mut inner, r.id, outcome, p.via);
                 if let Some(stored) = inner.requests.get_mut(&r.id) {
                     stored.answer = Some(answer.clone());
                 }
@@ -927,7 +961,7 @@ impl AgentService {
             let mut deliveries = Vec::new();
             for id in ids {
                 let answer = HostAnswer::deny(message.to_owned(), true);
-                self.closed(&inner, id, "denied");
+                self.closed(&mut inner, id, "stopped", None);
                 if let Some(r) = inner.requests.get_mut(&id) {
                     r.answer = Some(answer.clone());
                     deliveries.push(Delivery {
@@ -1026,7 +1060,7 @@ impl AgentService {
         let Some(id) = Self::design_request(inner, agent) else {
             return false;
         };
-        self.closed(inner, id, outcome);
+        self.closed(inner, id, outcome, None);
         inner.requests.remove(&id);
         self.delete_request_row(id);
         true

@@ -12,6 +12,11 @@
 // how a long command hides its tail. If the full input cannot be had, or is
 // itself too large to show, Allow stays withheld; Deny always works.
 //
+// An input with characters that draw as nothing or out of order
+// (`hiddenChars`: zero-width spaces, bidi controls, a bare carriage return)
+// cannot be seen whole anywhere, so it offers neither Allow nor Always
+// allow, and says why.
+//
 // A design request (the agent wants to show a design while the user is
 // busy elsewhere) offers Open and Dismiss: Open shows the design, which is
 // only a file in the agent's worktree.
@@ -31,6 +36,8 @@ Rectangle {
     required property bool pending
     // How it ended, from its requestClosed item, or "".
     property string outcome: ""
+    // Where it was answered, when not at the desk: "phone", or "".
+    property string via: ""
 
     // The full input, once fetched: {input, truncated}; and why not, if not.
     property var full: null
@@ -46,7 +53,8 @@ Rectangle {
     readonly property bool isDesign: request.kind === "design"
     readonly property var questions: request.questions ?? []
     // What Allow would allow is on screen in full.
-    readonly property bool seenInFull: !request.truncated || (full !== null && !full.truncated)
+    readonly property bool hidesText: request.hiddenChars === true || (full !== null && full.hiddenChars === true)
+    readonly property bool seenInFull: !hidesText && (!request.truncated || (full !== null && !full.truncated))
 
     // The reason field gave the keyboard back (sent or cancelled).
     signal released
@@ -135,6 +143,7 @@ Rectangle {
             answered: "answered",
             withdrawn: "withdrawn",
             dropped: "dropped",
+            stopped: "stopped with the turn",
             opened: "opened",
             dismissed: "dismissed",
             replaced: "replaced"
@@ -148,7 +157,7 @@ Rectangle {
         width: parent.width
         elide: Text.ElideRight
         textFormat: Text.PlainText
-        text: (card.isDesign ? "" : card.isQuestion ? "Question: " : "Permission: ") + (card.request.summary ?? card.request.tool) + " · " + card.outcomeText
+        text: (card.isDesign ? "" : card.isQuestion ? "Question: " : "Permission: ") + (card.request.summary ?? card.request.tool) + " · " + card.outcomeText + (card.via === "phone" ? " from the phone" : "")
         color: Theme.text3
         font: Theme.hint
     }
@@ -235,6 +244,17 @@ Rectangle {
                 available: !card.fetching
                 onClicked: card.fetchFull()
             }
+        }
+
+        // Characters that draw as nothing: say why Allow is not offered.
+        Text {
+            visible: !card.isQuestion && card.hidesText
+            width: parent.width
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: "The input has characters that don't show (zero-width, direction or control characters), so what is shown is not all of what runs. Allow is not offered. Deny, or hand the session off to a terminal."
+            color: Theme.warn
+            font: Theme.label
         }
 
         // A question: each one with its options.
