@@ -4,7 +4,8 @@
 //! `agent.rename`, `agent.brief`, `agent.model`, `agent.mode`, `agent.discard`, `agent.worktrees`, `agent.diffStat` and `agent.handOff` for hosted agents,
 //! `agent.diff`, `agent.merge`, `agent.rebase` and `agent.dismiss` for diff review,
 //! `agent.request.*` and `agent.rule.*` for what they ask, `agent.commands`
-//! for their slash commands), and what the
+//! for their slash commands; `agent.closed.list` and `agent.reopen` are in
+//! `reopen`), and what the
 //! agent host calls (`agent.host.*`). Design mode's methods
 //! (`agent.design.*`, `agent.host.design`, `design.*`) are in `design`.
 
@@ -469,6 +470,7 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     super::design::register(registry, service.clone());
     super::intake::register(registry, service.clone());
     super::idea::register(registry, service.clone());
+    super::reopen::register(registry, service.clone());
     super::messages::register(registry, service.clone());
     super::commands::register(registry, service.clone());
 

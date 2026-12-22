@@ -39,6 +39,9 @@ PanelWindow {
     property int confirming: -1
     property string status: ""
     property var windows: []
+    // Closed sessions (agent.closed.list), fetched when the palette opens:
+    // each can be reopened.
+    property var closedSessions: []
     // The project a new agent is being written for: while set, the input
     // holds that agent's prompt (or its name, after Tab) instead of a search.
     property var spawning: null
@@ -130,6 +133,7 @@ PanelWindow {
         focusSeen = false;
         activateWhenRanked = false;
         windows = [];
+        closedSessions = [];
         targetScreen = FocusedScreen.screen;
         open = true;
         refresh(true);
@@ -138,6 +142,13 @@ PanelWindow {
         StrataState.call("window.list", {}, (err, list) => {
             if (!err && open) {
                 windows = list;
+                refresh(false);
+            }
+        });
+        // So are closed sessions: asking for them runs git.
+        StrataState.call("agent.closed.list", {}, (err, result) => {
+            if (!err && open) {
+                closedSessions = result.sessions ?? [];
                 refresh(false);
             }
         });
@@ -234,6 +245,20 @@ PanelWindow {
                 extra: [a.name, a.projectName, a.detail, "claude resume agent"].filter(s => s).join(" "),
                 hint: "agent.handOff",
                 handOff: a
+            });
+        }
+        // A closed session (Ctrl+W kept its worktree) can be reopened
+        // (agent.reopen), in its project's agent window. Titles come from
+        // briefs, which agents wrote: plain text.
+        for (const c of closedSessions) {
+            out.push({
+                kind: "action",
+                key: "reopen:" + c.agent,
+                glyph: "↺",
+                label: "Reopen " + c.title + (c.left === "transcriptOnly" ? " (transcript only)" : ""),
+                extra: [c.branch, c.projectName, "closed session resume restore history"].filter(s => s).join(" "),
+                hint: "agent.reopen",
+                reopen: c
             });
         }
         // A hosted agent with a worktree can be shown a design
@@ -419,6 +444,19 @@ PanelWindow {
             beginDesign(entry.design);
         } else if (entry.awake) {
             StrataState.call("awake.set", entry.awake, err => err ? fail(err.message) : done(entry));
+        } else if (entry.reopen) {
+            const id = entry.reopen.agent;
+            StrataState.call("agent.reopen", { id: id }, (err, result) => {
+                if (err) {
+                    fail(err.message);
+                    return;
+                }
+                if (typeof result.project !== "number") {
+                    done(entry);
+                    return;
+                }
+                StrataState.call("agent.window.open", { agent: id }, openErr => openErr ? fail(openErr.message) : done(entry));
+            });
         } else if (entry.handOff) {
             // The palette closes when it is done: the terminal takes focus.
             StrataState.call("agent.handOff", { id: entry.handOff.id }, err => err ? fail(err.message) : close());
