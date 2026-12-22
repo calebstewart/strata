@@ -5622,6 +5622,52 @@ async fn a_proposal_fills_the_card_and_never_spawns() {
             .unwrap_err();
         assert_eq!(err.code, codes::INVALID_PARAMS, "{action}");
     }
+
+    // The GitHub tools read the repository origin points to: without one,
+    // or with one elsewhere, the orchestrator is told so (agents::github
+    // tests the requests themselves). Bad arguments are refused first.
+    let github = |action: &'static str, args: Value| {
+        let registry = &registry;
+        let session = &session;
+        async move { tool(registry, session, action, args).await.unwrap_err() }
+    };
+    let err = github("github_get", json!({"number": 12})).await;
+    assert_eq!(err.code, codes::GITHUB_UNAVAILABLE);
+    assert!(err.message.contains("no origin remote"), "{}", err.message);
+    let err = github("github_search", json!({})).await;
+    assert_eq!(err.code, codes::GITHUB_UNAVAILABLE);
+    let checkout = Path::new(&dirs[0]);
+    run_git(
+        checkout,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://me:secret@gitlab.com/me/strata.git",
+        ],
+    );
+    let err = github("github_get", json!({"number": 12})).await;
+    assert_eq!(err.code, codes::GITHUB_UNAVAILABLE);
+    assert!(
+        err.message.contains("\"gitlab.com\", not github.com"),
+        "{}",
+        err.message
+    );
+    assert!(!err.message.contains("secret"), "{}", err.message);
+    for (action, bad) in [
+        ("github_get", json!({})),
+        ("github_get", json!({"number": 0})),
+        ("github_get", json!({"number": -3})),
+        ("github_get", json!({"number": "12"})),
+        ("github_search", json!({"state": "merged"})),
+        ("github_search", json!({"kind": "idea"})),
+        ("github_search", json!({"label": "a\"b"})),
+        ("github_search", json!({"sort": "stars"})),
+    ] {
+        let err = github(action, bad.clone()).await;
+        assert_eq!(err.code, codes::INVALID_PARAMS, "{action} {bad}");
+    }
+
     let err = tool(&registry, &session, "start", json!({}))
         .await
         .unwrap_err();

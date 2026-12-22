@@ -23,6 +23,10 @@ pub struct Config {
     pub comms: CommsConfig,
     /// The git that makes and removes hosted agents' worktrees.
     pub git: String,
+    /// The `gh` whose token (`gh auth token`) the intake orchestrator's
+    /// GitHub tools read with, when strata-core's environment has no
+    /// `GITHUB_TOKEN` (agents::github).
+    pub gh: String,
     /// The Claude Code a hand-off runs in its terminal (`claude --resume`):
     /// the one the agent host runs, when the home-manager module knows it.
     pub claude: String,
@@ -40,6 +44,7 @@ impl Default for Config {
             database: None,
             comms: CommsConfig::default(),
             git: "git".into(),
+            gh: "gh".into(),
             claude: "claude".into(),
             agent_host: AgentHostConfig::default(),
             design: DesignConfig::default(),

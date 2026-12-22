@@ -148,6 +148,10 @@ async fn run(config: Config) -> Result<(), String> {
         "/proc",
     );
     agents.use_git(config.git.clone());
+    agents.use_github(agents::github::Github {
+        gh: config.gh.clone(),
+        ..Default::default()
+    });
     agents.use_claude(config.claude.clone());
     if let Some(build) = &config.agent_host.build {
         agents.use_host_build(

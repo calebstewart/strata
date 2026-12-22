@@ -238,6 +238,7 @@ The first tab of each agent window is the project's intake conversation: a place
 - **Park** keeps the conversation as an idea to resume later. A conversation idle for 4 hours is parked on its own. Parked ideas are listed on the blank tab with Resume and Drop.
 - **Close conversation** ends the conversation and archives it.
 - **Search the past.** Nothing from earlier conversations is loaded into a new one. Ask ("what did we say last week about the drawer?") and the orchestrator searches archived conversations, session briefs and ideas.
+- **GitHub issues and pull requests.** The orchestrator can search and read the issues and pull requests of the repository your checkout's `origin` points to: state, labels, comments, and for a pull request its reviews and checks. It checks them before proposing a session, so it doesn't duplicate work already filed, and cites them by number in the brief. Ask "what's up next in the issue queue?" and it goes through the open issues. It can only read: it can't open, comment on, label or close anything, and it never gets `gh` or a token itself. strata-core makes the requests with `GITHUB_TOKEN` (or `GH_TOKEN`) from its environment, else the token `gh auth login` stored (`gh auth token`). Without a token, without a github.com `origin`, offline or rate-limited, the orchestrator tells you so and goes on without GitHub.
 
 ### Design mode
 
