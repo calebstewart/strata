@@ -24,10 +24,11 @@
 // Up/Down choose, Tab or Enter complete, Esc dismisses. The window supplies
 // the list (agent.commands), fetched afresh whenever a /command is begun.
 //
-// Design notes (#130): while the session's design has unsent notes, they
-// show in a bar (NotesBar) that the box joins from below. Enter sends them
-// with the text, or alone from an empty box (`sendsEmpty`, the window's
-// call); Ctrl+Backspace in an empty box clears them (`clearNotes`).
+// Design and review notes (#130, #239): while the session's design has
+// unsent notes, or lines of its diff do, they show in a bar (NotesBar) that
+// the box joins from below. Enter sends them with the text, or alone from
+// an empty box (`sendsEmpty`, the window's call); Ctrl+Backspace in an
+// empty box clears them all (`clearNotes`).
 //
 // Queued replies: what was sent while the agent was mid-turn and has not
 // reached the conversation yet shows above all that (QueuedPrompts), each
@@ -71,6 +72,10 @@ FocusScope {
     // The design's unsent notes, and its file (relative to the worktree).
     property var notes: []
     property string notesPath: ""
+    // The session's unsent review notes, and its branch.
+    property var reviewNotes: []
+    property string reviewBranch: ""
+    readonly property bool hasNotes: notes.length > 0 || reviewNotes.length > 0
     // Replies waiting for the agent (QueuedPrompts' `prompts`).
     property var queued: []
     // What goes with the next prompt (AttachmentChips' `attachments`).
@@ -93,8 +98,13 @@ FocusScope {
     signal commandsWanted
     // The suggestion was taken into the box.
     signal suggestionTaken
-    // × on a note (its id), and clear all or Ctrl+Backspace.
+    // × on a design note (its id), and clear on its group.
     signal removeNote(int id)
+    signal clearDesignNotes
+    // × on a review note (its id), and clear on its group.
+    signal removeReviewNote(int id)
+    signal clearReviewNotes
+    // Ctrl+Backspace in an empty box: every note, of both kinds.
     signal clearNotes
     // × on a queued reply: its uuid.
     signal cancelQueued(string uuid)
@@ -392,16 +402,20 @@ FocusScope {
     NotesBar {
         id: notesBar
 
-        visible: root.notes.length > 0
+        visible: root.hasNotes
         x: box.x
         y: root.belowAbove
         width: box.width
         height: visible ? implicitHeight : 0
         notes: root.notes
         path: root.notesPath
+        reviewNotes: root.reviewNotes
+        branch: root.reviewBranch
         clearKey: edit.text === "" && !root.readOnly
         onRemove: id => root.removeNote(id)
-        onClear: root.clearNotes()
+        onClear: root.clearDesignNotes()
+        onRemoveReview: id => root.removeReviewNote(id)
+        onClearReview: root.clearReviewNotes()
     }
 
     Rectangle {
@@ -552,7 +566,7 @@ FocusScope {
                         root.pasteWanted();
                     } else if (ctrl && shift && event.key === Qt.Key_S && !root.readOnly) {
                         root.scaleWanted();
-                    } else if (ctrl && event.key === Qt.Key_Backspace && edit.text === "" && root.notes.length > 0) {
+                    } else if (ctrl && event.key === Qt.Key_Backspace && edit.text === "" && root.hasNotes) {
                         root.clearNotes();
                     } else if (ctrl && event.key === Qt.Key_U && !edit.readOnly) {
                         // Clears the whole draft, as Ctrl+U clears a

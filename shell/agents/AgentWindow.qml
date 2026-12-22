@@ -53,7 +53,8 @@
 //   F2             rename the session (in strata and in Claude Code)
 //   Shift+Tab      the next permission mode: Default → Accept edits → Plan
 //                  (never into Auto, Don't ask or Bypass)
-//   Ctrl+Backspace in an empty box: clear the design's unsent notes
+//   Ctrl+Backspace in an empty box: clear the design's and the review's
+//                  unsent notes
 //
 // The + new tab lists the project's closed sessions under the form
 // (ClosedSessions, #234: agent.closed.list): Reopen puts one back as a tab
@@ -75,6 +76,11 @@
 // its diff review (DiffReview, https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase3/diff-review.png), which
 // takes the keyboard until Esc brings the conversation back. The inbox's
 // `d` opens the window there (AgentWindows.review).
+//
+// Review notes (#239): notes pinned to lines in Changes (review.note.*)
+// show above the reply box with the design's, and go with the next prompt
+// the same way (strata-core adds them: docs/protocol.md, "Review notes");
+// Changes' Send now sends them alone and shows the conversation.
 //
 // Design mode (#130): while the session has a design open, the strip says
 // so ("◧ design open"; a click focuses the design window), and its unsent
@@ -252,6 +258,9 @@ FloatingWindow {
     // The session's open design (the `designs` part), and its unsent notes.
     readonly property var design: agent && agent.hosted ? (StrataState.parts.designs ?? {})[agent.id] ?? null : null
     readonly property var notes: design ? design.notes ?? [] : []
+    // The session's unsent review notes (the `reviewNotes` part).
+    readonly property var reviewNotes: agent && agent.hosted ? (StrataState.parts.reviewNotes ?? {})[agent.id] ?? [] : []
+    readonly property int noteCount: notes.length + reviewNotes.length
     // The session the user has in focus: this window is Hyprland's active
     // one and shows it. strata-core is told (agent.window.focus), since an
     // agent shows a design without asking only while the user is with it
@@ -277,7 +286,7 @@ FloatingWindow {
         reportedFocus = now;
     }
     // Enter sends the notes from an empty box: a prompt, not an answer.
-    readonly property bool notesAlone: notes.length > 0 && !question && selectedId !== "new"
+    readonly property bool notesAlone: noteCount > 0 && !question && selectedId !== "new"
     // Attachments go without text (not with an answer, which is text).
     readonly property bool attachedAlone: attached.length > 0 && !question
     // Every tab, in order.
@@ -1038,6 +1047,24 @@ FloatingWindow {
                     addAttached(tab, result.attachment);
             });
         }
+    }
+
+    // Changes' Send now: the waiting notes as a prompt of their own (a
+    // draft in the reply box stays there), then the conversation, to see
+    // the agent take them.
+    function sendNotes() {
+        if (!agent || handedOff || sending || question || noteCount === 0)
+            return;
+        sending = true;
+        StrataState.call("agent.prompt", {
+            id: agent.id,
+            prompt: ""
+        }, err => {
+            sending = false;
+            Qt.callLater(restoreUnsent);
+            status = err ? err.message : "";
+        });
+        showChanges(false);
     }
 
     function send() {
@@ -2184,7 +2211,10 @@ FloatingWindow {
             anchors.bottom: parent.bottom
             width: parent.width
             agent: win.reviewing ? win.agent : null
+            notes: win.reviewing && !win.handedOff ? win.reviewNotes : []
+            canSend: !win.sending && !win.handedOff && !win.question
             onLeave: win.showChanges(false)
+            onSendNotes: win.sendNotes()
             onCycle: delta => win.cycle(delta)
         }
 
@@ -2337,8 +2367,10 @@ FloatingWindow {
             }
             ctrlSubmits: win.intakeShown && !!win.cardProposal
             onCtrlSubmit: card.submit()
-            sendLabel: win.selectedId === "new" ? (win.closedChosen >= 0 && reply.text.trim() === "" ? "reopen" : "start") : win.question ? "answer" : win.notes.length > 0 ? "send with " + win.notes.length + (win.notes.length === 1 ? " note" : " notes") : "send"
+            sendLabel: win.selectedId === "new" ? (win.closedChosen >= 0 && reply.text.trim() === "" ? "reopen" : "start") : win.question ? "answer" : win.noteCount > 0 ? "send with " + win.noteCount + (win.noteCount === 1 ? " note" : " notes") : "send"
             notes: win.handedOff ? [] : win.notes
+            reviewNotes: win.handedOff ? [] : win.reviewNotes
+            reviewBranch: win.agent ? win.agent.branch ?? "" : ""
             queued: win.queued
             attachments: win.handedOff ? [] : win.attached
             notesPath: win.design ? win.design.path : ""
@@ -2381,9 +2413,22 @@ FloatingWindow {
             onPasteWanted: win.pasteAttachment()
             onFitAttachment: (id, how) => win.fitAttached(id, how)
             onScaleWanted: win.scaleAll()
-            onClearNotes: StrataState.call("design.note.clear", {
+            onClearDesignNotes: StrataState.call("design.note.clear", {
                     agent: win.agent.id
                 }, err => win.report(err))
+            onRemoveReviewNote: id => StrataState.call("review.note.remove", {
+                    agent: win.agent.id,
+                    id: id
+                }, err => win.report(err))
+            onClearReviewNotes: StrataState.call("review.note.clear", {
+                    agent: win.agent.id
+                }, err => win.report(err))
+            onClearNotes: {
+                if (win.notes.length > 0)
+                    reply.clearDesignNotes();
+                if (win.reviewNotes.length > 0)
+                    reply.clearReviewNotes();
+            }
         }
 
         HostPopover {

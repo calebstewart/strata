@@ -171,13 +171,13 @@ strata never answers a terminal agent's prompt, so it never competes with the te
 
 ### Untrusted text
 
-Everything an agent, a page or a tool wrote is untrusted: replies, tool input and output, titles, briefs, diffs, snapshots and design notes. The rules are the same everywhere:
+Everything an agent, a page or a tool wrote is untrusted: replies, tool input and output, titles, briefs, diffs, snapshots, and design and review notes. The rules are the same everywhere:
 
 - Control characters, terminal escapes, and bidirectional and invisible formatting characters are removed, so text never displays in an order other than its own.
 - Every field has a size bound. A cut is marked `truncated`, and the full text is fetched on demand.
 - Text is drawn as plain text. The only markup is what strata-core itself writes: a fixed subset, with links limited to http, https and mailto. Links show their target, open only on Ctrl+click, and the scheme is checked again in the shell. The shell also opens an http or https address written out as text, again only on Ctrl+click, and the address it opens is the text shown.
 - Images are never loaded. They're shown as their description and address.
-- Agent-written values shown to another agent (snapshots, search hits, design notes) are quoted with JSON escapes inside a tagged block, so they can't close the block or pass for the user's words.
+- Agent-written values shown to another agent (snapshots, search hits, design notes, the diff lines review notes quote) are quoted with JSON escapes inside a tagged block, so they can't close the block or pass for the user's words.
 
 **The user's own attachments are different** (screenshots and files sent with a prompt, #235). They are bytes the user chose, going *to* the agent, not text that came from it. strata-core stages them in a private directory under `$XDG_RUNTIME_DIR` and checks them there: an image's type from its first bytes, and size caps on every attachment and prompt. The agent host reads only files in that directory. The one image strata ever draws is the reply box's thumbnail of a staged attachment, before it is sent. Once sent, an attachment shows as a chip with its name, kind and size, read from the prompt's `<attachment>` marker in the transcript. That chip is plain text, since a file can be called anything, and a user could type a marker themselves. Images in a transcript, including ones a tool returned, are never drawn. A screenshot sent from its toast is staged the same way: strata-core took it itself and keeps its path by notification id, so a toast action names only a key and can never point at another file.
 
@@ -196,6 +196,12 @@ Everything an agent, a page or a tool wrote is untrusted: replies, tool input an
 - **The page can't add notes.** The annotator runs in an isolated JavaScript world with the only channel to QML. It counts only trusted input and draws its pins in a closed shadow root.
 - **The theme is given as CSS variables** (`--strata-*`) set before the page's styles, so a design fits beside the agent window. The page can't change them.
 - **`.strata/` is excluded from git** in agent worktrees, so designs never show up in review.
+
+### Review notes
+
+- **The same loop as design mode.** Notes pinned to lines of an agent's diff are appended to your next prompt as an escaped `<review-notes>` block, after any `<design-notes>` block, and the conversation reads them back as cards.
+- **A note keeps what you saw.** It stores the file, the lines' kinds and numbers and their text, not just line numbers. An agent that keeps working before the note is sent can't make it point at a line you never commented on. In Changes, notes are placed by their text, nearest their old number, and one whose lines are gone is listed apart and still sent as written.
+- **Their own store, not design notes.** Design notes belong to an open design and go when it closes. Review notes belong to the agent and last until sent, so they have their own table, part and calls. Sent notes are deleted once the session takes their prompt, because the transcript keeps them; until then they are on their way, and come back if the prompt is withdrawn or the session ends without it.
 
 ### Spend
 

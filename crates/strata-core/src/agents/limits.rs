@@ -6,7 +6,7 @@
 //! one, ...), how much of it is used, when it resets, and whether requests
 //! are still allowed. The windows are the account's, not an agent's, so the
 //! last report of each is kept here, in memory and in `usage_limits`
-//! (migration `0027_usage_limits.sql`), and published:
+//! (migration `0028_usage_limits.sql`), and published:
 //!
 //! ```json
 //! {"windows": [{"type": "five_hour", "status": "allowed_warning",

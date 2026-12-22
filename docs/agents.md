@@ -232,6 +232,31 @@ Terminal agents get read-only toasts.
 | `x` twice | **Discard** the worktree, branch and agent | `strata agent discard <id>` |
 | `j` `k`, `Space`, `Esc` | Next/previous file, scroll, back to the conversation | |
 
+#### Notes on lines
+
+You can pin a note to a line of the diff, or to a range of lines, and it goes to the agent with your next prompt, naming the file, the lines and their text.
+
+| Key | Action |
+|---|---|
+| `Tab`, `h` `l`, `←` `→` | Switch between the files and the diff. Changes opens on the files. |
+| `j` `k`, `↑` `↓` | In the diff: move the line cursor |
+| `J` `K`, `Shift+↑` `Shift+↓` | Stretch the cursor into a range (it stays in one hunk) |
+| `c`, `Enter` | Write a note on the line or range (on a line that has one, edit it). `Enter` saves, `Shift+Enter` starts a new line, `Esc` cancels. |
+| `e`, `d` | Edit or delete the note under the cursor |
+| `]` `n`, `[` `n` | Next or previous note, across files |
+| `s` | Send the notes now, on their own, and show the conversation |
+| `Esc` | In the diff, back to the files (a range first clears) |
+
+With the mouse, click a line to move the cursor there, Shift+click to stretch it, and click the **+** on a hovered line to write a note.
+
+- **Where notes show.** A note is a card under its last line, and its lines get a mauve edge. Files with notes show how many. While notes wait, a strip above the actions says so, with **Send now**.
+- **Sending.** Notes also show in the bar above the reply box, beside a design's notes. Enter sends them with your reply, or on their own from an empty box. × removes one, and Ctrl+Backspace in an empty box clears them all.
+- **If the agent changes the lines.** A note keeps the lines as you saw them. One whose lines are no longer in the diff is listed above the file and is still sent as written. A note you are writing keeps the lines you chose, too: the editor moves with them, or above the file if they are gone, and your text stays.
+- **Until the agent takes them.** Sent notes leave the bar. If the agent never takes the prompt (you withdraw it, or the session ends first), they come back.
+- **Before merging.** With notes unsent, `m`, `r` and `z` ask once: press the key again to go ahead, or `s` to send the notes. Notes stay through a stop and go when the session is closed, discarded or handed off.
+- **Hosted sessions only.** Notes go with a prompt, so a session that has been handed off to a terminal takes none.
+- **In the conversation.** A prompt that carried notes shows them as cards under its text: the file and lines, the first few lines, and your note.
+
 Merge and rebase never force. They're refused, with nothing changed, if:
 
 - the agent is working;

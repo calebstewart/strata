@@ -154,8 +154,13 @@ pub const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 27,
+        name: "review_notes",
+        sql: include_str!("migrations/0027_review_notes.sql"),
+    },
+    Migration {
+        version: 28,
         name: "usage_limits",
-        sql: include_str!("migrations/0027_usage_limits.sql"),
+        sql: include_str!("migrations/0028_usage_limits.sql"),
     },
 ];
 
