@@ -2,9 +2,22 @@
 // mockup's note 2): what the session is doing, and one line per sub-agent
 // and background task under it.
 //
-//   ◜ Working  Bash: cargo test   [Opus 5.5] [Ask]  turn 1m 42s · 18.4k tokens · $0.21  [Stop turn · Esc]
+//   ◜ Working  Bash: cargo test   [Opus 5.5] [Ask]  ▬▬── 62% · turn 1m 42s · 18.4k tokens · $0.21  [Stop turn · Esc]
+//   ● Read the status strip
+//   ◜ Running the tests
+//   ○ Write the strip layout
 //   ◜ sub-agent · Explore   Find where toasts handle Deny clicks          0:38 · 6 tools
 //   ● sub-agent · Plan      Outline the test                              done 0:52
+//
+// The bar and figure are how full the context is (#245), against the point
+// Claude Code compacts it at: from 80% in the warning colour, from 95% in
+// the error colour. They show once Claude Code has said (after the
+// session's first turn ends), between turns too.
+//
+// The todo lines are the session's todo list (#245), in the agent's order:
+// done, in progress (as it is being done: "Running the tests") and to do.
+// More than MAX_LINES collapse to a count, which names the item in
+// progress and opens the list on a click.
 //
 // The model and permission mode are two small controls (ModelMode); a
 // click on either asks the window for its menu. Bypass and Auto show in the
@@ -26,7 +39,8 @@
 //   ● Resumes 14:31 5-hour limit · in 47m                      [Cancel]
 //
 // It reads the agent's `live` field (docs/protocol.md): the tool it runs,
-// the turn's start and end, tokens and estimated cost, and its tasks. A
+// the turn's start and end, tokens and estimated cost, the context, the
+// todos and its tasks. A
 // task that ended stays until the next turn begins. More than MAX_LINES
 // tasks collapse to a count, which a click opens.
 //
@@ -60,6 +74,20 @@ Column {
     readonly property var live: agent && agent.live ? agent.live : null
     readonly property var tasks: live ? (live.tasks ?? []) : []
     readonly property int runningTasks: tasks.filter(t => t.status === "running").length
+    // How full the context is, `{tokens, limit}`, once Claude Code has said.
+    readonly property var context: live && live.context && live.context.limit > 0 ? live.context : null
+    readonly property int contextPercent: context ? Math.round(100 * context.tokens / context.limit) : 0
+    readonly property color contextColor: contextPercent >= 95 ? Theme.error : contextPercent >= 80 ? Theme.warn : Theme.text3
+    readonly property var todos: live ? (live.todos ?? []) : []
+    readonly property int todosDone: todos.filter(t => t.status === "completed").length
+    property bool todosExpanded: false
+    // The todo lines shown, by position: their turning marks stay while the
+    // list changes.
+    KeyedModel {
+        id: todoLines
+
+        keys: (strip.todos.length <= strip.maxLines || strip.todosExpanded ? strip.todos : []).map((t, i) => String(i))
+    }
     // The task lines shown, by task id: they (and their turning dots) stay
     // while the agent's live status changes.
     KeyedModel {
@@ -217,6 +245,20 @@ Column {
         const c = cost(live.costUsd);
         if (c !== "")
             parts.push(c);
+        return parts.join(" · ");
+    }
+
+    // A todo item as it reads: as it is being done while in progress.
+    function todoText(t) {
+        return t.status === "in_progress" && t.activeForm ? t.activeForm : (t.text ?? "");
+    }
+
+    // ▸ Todos · 3 of 7 done · Running the tests
+    function todoCount() {
+        const parts = [(todosExpanded ? "▾ " : "▸ ") + "Todos", todosDone + " of " + todos.length + " done"];
+        const now = todos.find(t => t.status === "in_progress");
+        if (now)
+            parts.push(todoText(now));
         return parts.join(" · ");
     }
 
@@ -409,10 +451,40 @@ Column {
                 onModeClicked: chip => strip.modeClicked(chip)
             }
 
+            // How full the context is: a bar and the figure.
+            Row {
+                visible: !!strip.context && !strip.handedOff
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Theme.spaceS
+
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Theme.spaceXxl
+                    height: Theme.trackHeight
+                    radius: height / 2
+                    color: Theme.surfaceHigh
+
+                    Rectangle {
+                        width: parent.width * Math.min(1, strip.contextPercent / 100)
+                        height: parent.height
+                        radius: parent.radius
+                        color: strip.contextColor
+                    }
+                }
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: strip.contextPercent + "%"
+                    color: strip.contextColor
+                    font: Theme.hint
+                }
+            }
+
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
-                text: strip.stats()
+                text: strip.stats() !== "" && !!strip.context && !strip.handedOff ? "· " + strip.stats() : strip.stats()
                 color: Theme.text3
                 font: Theme.hint
             }
@@ -440,6 +512,113 @@ Column {
             height: Theme.hairline
             color: Theme.surfaceHigh
         }
+    }
+
+    // ---- One line per todo item, or a count ----
+
+    Column {
+        visible: strip.todos.length > 0
+        width: strip.width
+        topPadding: Theme.spaceXs
+        bottomPadding: Theme.spaceXs
+
+        // More than maxLines: a count, which opens the list.
+        Item {
+            visible: strip.todos.length > strip.maxLines
+            width: parent.width
+            height: Theme.rowHeight * 0.7
+
+            Text {
+                anchors.left: parent.left
+                anchors.leftMargin: Theme.spaceL + Theme.spaceXs
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.spaceL + Theme.spaceXs
+                anchors.verticalCenter: parent.verticalCenter
+                elide: Text.ElideRight
+                maximumLineCount: 1
+                textFormat: Text.PlainText
+                text: strip.todoCount()
+                color: todoCountArea.containsMouse ? Theme.foreground : Theme.text3
+                font: Theme.hint
+            }
+
+            MouseArea {
+                id: todoCountArea
+
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: strip.todosExpanded = !strip.todosExpanded
+            }
+        }
+
+        Repeater {
+            model: todoLines
+
+            Item {
+                id: todoLine
+
+                // The item's position, and the item: an empty one once the
+                // list is shorter (its line goes right after).
+                required property string key
+                readonly property var todo: strip.todos[Number(key)] ?? ({})
+                readonly property bool doing: todo.status === "in_progress"
+
+                width: strip.width
+                height: Theme.rowHeight * 0.7
+
+                Item {
+                    id: todoMark
+
+                    anchors.left: parent.left
+                    anchors.leftMargin: Theme.spaceL + Theme.spaceXs
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: todoSpin.implicitWidth
+                    height: todoSpin.implicitHeight
+
+                    Spinner {
+                        id: todoSpin
+
+                        anchors.centerIn: parent
+                        visible: todoLine.doing
+                        color: Theme.accent
+                    }
+
+                    // Done: a filled dot; to do: a ring.
+                    Rectangle {
+                        visible: !todoLine.doing
+                        anchors.centerIn: parent
+                        width: Theme.dotSize
+                        height: Theme.dotSize
+                        radius: Theme.radiusPill
+                        color: todoLine.todo.status === "completed" ? Theme.ok : "transparent"
+                        border.width: todoLine.todo.status === "completed" ? 0 : Theme.hairline
+                        border.color: Theme.text3
+                    }
+                }
+
+                Text {
+                    anchors.left: todoMark.right
+                    anchors.leftMargin: Theme.spaceM
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.spaceL + Theme.spaceXs
+                    anchors.verticalCenter: parent.verticalCenter
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    textFormat: Text.PlainText
+                    text: strip.todoText(todoLine.todo)
+                    color: todoLine.doing ? Theme.text2 : Theme.text3
+                    font: todoLine.todo.status === "completed" ? Theme.withFont(Theme.hint, { strikeout: true }) : Theme.hint
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        visible: strip.todos.length > 0
+        width: strip.width
+        height: Theme.hairline
+        color: Theme.surfaceHigh
     }
 
     // ---- One line per task, or a count ----

@@ -64,6 +64,8 @@ TITLE_LOOKS = (0.0, 1.0, 2.0)
 TITLE_MODEL = "haiku"
 # How long a closing session gets to shut Claude Code down.
 CLOSE_TIMEOUT = 10.0
+# How long Claude Code gets to say how full the context is.
+CONTEXT_TIMEOUT = 10.0
 # A request's input as strata-core is shown it, in bytes (it takes up to
 # 256 KiB).
 MAX_REQUEST_INPUT = 128 * 1024
@@ -232,6 +234,34 @@ async def user_message(
     if uuid is not None:
         message["uuid"] = uuid
     yield message
+
+
+def wants_context(message: dict[str, Any]) -> bool:
+    """A message after which the session's context is asked about: a turn's
+    result, or a compaction's boundary (the context shrank)."""
+    kind = message.get("type")
+    return kind == "result" or (kind == "system" and message.get("subtype") == "compact_boundary")
+
+
+def context_message(usage: Any) -> dict[str, Any] | None:
+    """`get_context_usage`'s answer as the message strata-core reads
+    (`{"type": "strata_context", ...}`): the tokens in the context, the
+    model's window, and the point Claude Code compacts at (`null` while
+    auto-compact is off). The breakdown by category is left out. `None`:
+    an answer without the tokens."""
+    if not isinstance(usage, dict):
+        return None
+    tokens, window = usage.get("totalTokens"), usage.get("rawMaxTokens")
+    if not isinstance(tokens, int) or not isinstance(window, int):
+        return None
+    threshold = usage.get("autoCompactThreshold")
+    auto = usage.get("isAutoCompactEnabled") is True
+    return {
+        "type": "strata_context",
+        "total_tokens": tokens,
+        "raw_max_tokens": window,
+        "auto_compact_threshold": threshold if auto and isinstance(threshold, int) else None,
+    }
 
 
 # Raw messages the SDK this was written against (0.2.180) drops as unknown,
@@ -444,6 +474,9 @@ class ClaudeSession:
         self._error: str | None = None
         # The session's slash commands (not `_commands`, the owner's queue).
         self._slash_commands: list[dict[str, str]] = []
+        # The context ask under way, and whether another is wanted after it.
+        self._context: asyncio.Task[None] | None = None
+        self._context_again = False
 
     @property
     def error(self) -> str | None:
@@ -569,6 +602,9 @@ class ClaudeSession:
                 log.warning("closing a session: %s", err)
             reader.cancel()
             await asyncio.gather(reader, return_exceptions=True)
+            if self._context is not None:
+                self._context.cancel()
+                await asyncio.gather(self._context, return_exceptions=True)
             await self._messages.put(None)
             # Commands that arrived too late.
             while not self._commands.empty():
@@ -578,10 +614,37 @@ class ClaudeSession:
             if closing is not None and not closing.done():
                 closing.set_result(None)
 
+    def _want_context(self, client: ClaudeSDKClient) -> None:
+        """Asks Claude Code how full the context is, beside the owner's
+        queue, so a stop or a prompt never waits on the answer. One ask at
+        a time; one wanted meanwhile follows it."""
+        if self._context is not None and not self._context.done():
+            self._context_again = True
+            return
+        self._context_again = False
+        self._context = asyncio.create_task(self._ask_context(client))
+
+    async def _ask_context(self, client: ClaudeSDKClient) -> None:
+        while True:
+            try:
+                usage = await asyncio.wait_for(client.get_context_usage(), CONTEXT_TIMEOUT)
+            except Exception as err:
+                log.debug("session %s: no context usage: %s", self.session[:8], err)
+            else:
+                if (message := context_message(usage)) is not None:
+                    await self._messages.put(message)
+            if not self._context_again:
+                return
+            self._context_again = False
+
     async def _read(self, client: ClaudeSDKClient) -> None:
         try:
             async for message in client.receive_messages():
-                await self._messages.put(to_wire(message))
+                wire = to_wire(message)
+                await self._messages.put(wire)
+                # How full the context is now, sent on after this message.
+                if wants_context(wire):
+                    self._want_context(client)
             self._error = self._error or "Claude Code exited"
         except asyncio.CancelledError:
             raise
