@@ -28,11 +28,13 @@
 //! `snapshotIntervalSecs`. Diffing the list is simpler and more robust than
 //! interpreting each event.
 
+pub mod idle;
 mod monitors;
 pub mod rpc;
 pub mod scratch;
 pub mod store;
 pub mod terminal;
+pub mod time;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -182,6 +184,8 @@ pub struct ProjectService {
     spawner: Arc<dyn Spawner>,
     proc: ProcFs,
     inner: Mutex<Inner>,
+    /// Focused time per project, told the focus on every publish.
+    time: Arc<time::FocusTime>,
 }
 
 fn db_err(err: rusqlite::Error) -> RpcError {
@@ -210,6 +214,7 @@ impl ProjectService {
                 Err(err) => tracing::warn!("cannot make the Home project: {err}"),
             }
         }
+        let time = time::FocusTime::new(store.clone(), hub.clone());
         let service = Arc::new(Self {
             config,
             store,
@@ -218,6 +223,7 @@ impl ProjectService {
             spawner,
             proc,
             inner: Mutex::new(inner),
+            time,
         });
         if let Err(err) = store::reconcile_colors(&service.store.conn()) {
             tracing::warn!("cannot reconcile project colours: {err}");
@@ -225,6 +231,12 @@ impl ProjectService {
         // Subscribers see both parts from the start, before Hyprland answers.
         service.publish(&Inner::default());
         service
+    }
+
+    /// Focused time per project (`project.time`, and its lock sink and
+    /// idle feed).
+    pub fn focus_time(&self) -> Arc<time::FocusTime> {
+        self.time.clone()
     }
 
     /// Consumes Hyprland events for the daemon's lifetime.
@@ -1302,10 +1314,15 @@ impl ProjectService {
         };
         drop(conn);
         let infos = project_infos(&self.config, inner, &projects, &rows);
-        let active_project = projects
-            .iter()
-            .find(|p| p.owns(&inner.active_workspace))
-            .map(|p| p.id);
+        let active = projects.iter().find(|p| p.owns(&inner.active_workspace));
+        let active_project = active.map(|p| p.id);
+        self.time.focus(
+            inner.connected.then(|| time::Target {
+                project: active_project,
+                name: active.map(|p| p.name.clone()),
+            }),
+            time::now_ms(),
+        );
         self.set_hyprland_part(inner, active_project);
         self.hub
             .set("projects", serde_json::to_value(infos).unwrap_or_default());

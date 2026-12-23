@@ -116,6 +116,19 @@ Params: `{"project": <key>, "mode": string | null}`. Sets the permission mode ne
 
 Params: `{"project": <key>, "model": string | null}`. Sets the model new hosted sessions in the project start on when none is picked for them ([agents.md](agents.md#a-projects-default-model)): an alias Claude Code takes (`sonnet`, `opus[1m]`) or a full id (`claude-opus-5-5`), as `agent.model` takes it. `null`, `"default"` or `"none"` clears it, leaving it to Claude Code's settings. -32602 for a value that is not a model name, and -32001 for an unknown project. It is stored (`projects.default_model`) and published in the `projects` part. Sessions that exist already keep their own model. Returns the `Project`.
 
+### `project.time`
+
+Params: `{"since"?: "YYYY-MM-DD"}`, the first day to count (local time), by default this week's Monday. Returns how long each project had focus from then until now ([usage.md](usage.md#time-per-project)), the running stretch included:
+
+```json
+{"since": "2026-12-21", "dates": ["2026-12-21", "2026-12-22", "2026-12-23"], "seconds": 35100,
+ "projects": [{"project": 1, "projectName": "strata", "seconds": 34620,
+               "days": {"2026-12-21": 15000, "2026-12-22": 14100, "2026-12-23": 5520}},
+              {"project": null, "projectName": null, "seconds": 480, "days": {"2026-12-23": 480}}]}
+```
+
+`dates` is every day from `since` to today. `projects` is most time first; `project: null` is time on a workspace no project owns, and `projectName` is the name the project had when it last had focus. `days` lists only days with time. Stored by project and local day (`project_time`, in milliseconds); a stretch is written at least once a minute, each piece to the day it ends on. -32602 for a `since` that is not a date. `strata project time` calls it.
+
 ### `window.list`
 
 No params. Returns every mapped Hyprland window:
@@ -631,6 +644,12 @@ After `state.subscribe`, the daemon sends:
 With more than one monitor, each shows its own project (#240). A project remembers the monitor it belongs to (`projects.monitor`), by make, model and serial, so it survives a different port or dock (a monitor without a serial, or with a placeholder of zeros, adds its connector, `"Dell U2723QE (DP-2)"`, and one with no EDID is its connector). It is set when the project is opened on a monitor (a closed one opens on the focused monitor) or moved to one, and kept while that monitor is unplugged, for up to 7 days since it was last attached (`monitors_seen`); after that, or for a monitor never seen, the project belongs to the monitor it is on: Hyprland moves the workspaces of an unplugged monitor to another, and when the monitor returns strata-core moves its open projects back and shows on it the project it showed when it went. The monitor it took one back from shows its previous project, and focus stays where it was. The windows on an unplugged monitor's numbered (Home) workspaces join Home on the monitor they were moved to, so it does not end up with two, and stay there when it returns.
 
 **`projects`**: `[Project]`, as `project.list` returns it. A project's `windows` does not count its scratch terminal.
+
+**`projectTime`**: today's focused time by project id, in whole seconds, as `project.time` counts it ([usage.md](usage.md#time-per-project)); time outside every project is left out. Updated on every focus change and once a minute, so it rolls over to a new day on its own. Always present while the daemon runs. The tab strip adds it to each project's counts.
+
+```json
+{"day": "2026-12-23", "seconds": {"1": 5520, "4": 2400}}
+```
 
 **`scratch`**: the shown [scratch terminal](#scratchtoggle), or `{"shown": false}`.
 

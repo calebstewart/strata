@@ -188,6 +188,24 @@ Item {
             verify(captureLabel(laptop).truncated);
         }
 
+        function test_countsEndWithTodaysFocusedTime() {
+            const p = { id: 2, terminals: 3, windows: 1 };
+            // Without strata-core: the counts alone.
+            StrataState.connected = false;
+            compare(strip.counts(p), "3 term · 1 win");
+            StrataState.parts = { projectTime: { day: "2026-12-23", seconds: { "2": 5520, "3": 59, "4": 2400 } } };
+            StrataState.connected = true;
+            compare(strip.counts(p), "3 term · 1 win · 1h 32m");
+            // Under a minute shows nothing; minutes alone under an hour; a
+            // project with no windows still shows its time.
+            compare(strip.counts({ id: 3, terminals: 1, windows: 0 }), "1 term");
+            compare(strip.counts({ id: 4, terminals: 0, windows: 0 }), "40m");
+            compare(strip.counts({ id: 5, terminals: 0, windows: 0 }), "idle");
+            compare(strip.focused(3600), "1h 00m");
+            StrataState.connected = false;
+            StrataState.parts = {};
+        }
+
         function test_gapIsNoProject() {
             mouseMove(strip, slotX(1), Theme.statusLineHeight / 2);
             compare(strip.hotProject, "2");

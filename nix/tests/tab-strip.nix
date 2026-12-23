@@ -1,7 +1,8 @@
 # The overlay's tab strip (shell/overlay/TabStrip.qml) under qmltestrunner,
 # offscreen: no window opens, and no Quickshell runs. It checks which project
 # the strip reports under the pointer (`hotProject`), which the status line
-# reads to brighten its own segment while the peek covers it.
+# reads to brighten its own segment while the peek covers it, and the counts
+# under each name, today's focused time included.
 #
 # The strip's singletons are stubbed with plain QML (synthetic projects, no
 # battery); the Theme is the generated one as a plain QtObject, and
@@ -79,6 +80,8 @@ pkgs.runCommand "strata-tab-strip-test"
 
     QtObject {
         property var handler: null
+        property bool connected: false
+        property var parts: ({})
         function call(name, args) {
             if (handler)
                 handler(name, args);

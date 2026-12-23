@@ -6,8 +6,9 @@
 // active project's tab is 5px and fully opaque, with its full name and window
 // counts; the others are cut short. Hovering the strip shows every name in
 // full (as far as its segment reaches) with its counts, as does `showAll`
-// (the status line's hover peek, StatusPeek). Colour stays on the
-// line: no solid blocks.
+// (the status line's hover peek, StatusPeek). The counts end with the time
+// the project has had focus today (#247), from strata-core's `projectTime`
+// part. Colour stays on the line: no solid blocks.
 //
 // `reveal` (0..1) is the shade's: the line is there from the start (it lies
 // over the status line), the labels and the thicker active tab come in with
@@ -47,12 +48,29 @@ Item {
         showCapture: StatusSegments.capturing
     }
 
+    // strata-core's `projectTime` part: today's focused seconds by project
+    // id; null without strata-core.
+    property var projectTime: StrataState.connected ? (StrataState.parts.projectTime ?? null) : null
+
+    // Focused time as "1h 05m", or "40m" under an hour; "" under a minute.
+    function focused(seconds) {
+        const minutes = Math.floor((seconds || 0) / 60);
+        if (minutes < 1)
+            return "";
+        const h = Math.floor(minutes / 60);
+        const m = minutes % 60;
+        return h > 0 ? h + "h " + (m < 10 ? "0" : "") + m + "m" : m + "m";
+    }
+
     function counts(p) {
         const parts = [];
         if (p.terminals > 0)
             parts.push(p.terminals + " term");
         if (p.windows > 0)
             parts.push(p.windows + " win");
+        const today = focused(root.projectTime?.seconds?.[String(p.id)]);
+        if (today !== "")
+            parts.push(today);
         return parts.length > 0 ? parts.join(" · ") : "idle";
     }
 

@@ -77,6 +77,15 @@ struct NoParams {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct TimeParams {
+    /// The first day to count, YYYY-MM-DD (local time); default this
+    /// week's Monday.
+    #[serde(default)]
+    since: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FocusParams {
     address: String,
 }
@@ -168,6 +177,18 @@ pub fn register(registry: &mut Registry, service: Arc<ProjectService>) {
     registry.register("project.list", move |_: NoParams| {
         let s = s.clone();
         async move { s.list().await }
+    });
+
+    let s = service.clone();
+    registry.register("project.time", move |p: TimeParams| {
+        let time = s.focus_time();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                time.summary(super::time::now_ms(), p.since.as_deref())
+            })
+            .await
+            .map_err(|e| RpcError::internal(format!("project.time failed: {e}")))?
+        }
     });
 
     let s = service.clone();

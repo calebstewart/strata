@@ -441,6 +441,10 @@ async fn title_and_focus_events_update_state_without_a_refresh() {
     .await;
     let project_id = service.list().await.unwrap()[0].id;
     assert_eq!(h["activeProject"], json!(project_id));
+    // Project time follows the same project (#247).
+    let focused = service.focus_time().focused().unwrap();
+    assert_eq!(focused.project, Some(project_id));
+    assert!(focused.name.is_some());
 
     // Focus moves within the workspace, a background window retitles, then
     // nothing is focused.
