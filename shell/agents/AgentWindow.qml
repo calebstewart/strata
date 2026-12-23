@@ -1695,7 +1695,7 @@ FloatingWindow {
 
                     target: tabFlick
                     property: "contentX"
-                    duration: Theme.motionFast
+                    duration: Theme.motionMove(Theme.motionFast)
                     easing.type: Easing.OutCubic
                 }
 

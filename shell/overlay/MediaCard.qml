@@ -137,7 +137,7 @@ Item {
     }
 
     visible: reveal > 0
-    implicitHeight: reveal * (Theme.tileHeight + gap) - gap
+    implicitHeight: Theme.moved(reveal) * (Theme.tileHeight + gap) - gap
     clip: true
 
     SequentialAnimation {
@@ -147,7 +147,8 @@ Item {
             NumberAnimation {
                 target: page
                 property: "x"
-                to: -card.slideDir * Theme.spaceXxl
+                // Reduced motion: the page only fades.
+                to: Theme.reducedMotion ? 0 : -card.slideDir * Theme.spaceXxl
                 duration: Theme.motionFast
                 easing.type: Easing.InCubic
             }
@@ -164,7 +165,7 @@ Item {
         PropertyAction {
             target: page
             property: "x"
-            value: card.slideDir * Theme.spaceXxl
+            value: Theme.reducedMotion ? 0 : card.slideDir * Theme.spaceXxl
         }
         ParallelAnimation {
             NumberAnimation {
@@ -214,7 +215,7 @@ Item {
 
         Behavior on scale {
             NumberAnimation {
-                duration: Theme.motionFast
+                duration: Theme.motionMove(Theme.motionFast)
                 easing.type: Theme.motionEasing
             }
         }
@@ -589,7 +590,7 @@ Item {
 
                                     Behavior on width {
                                         NumberAnimation {
-                                            duration: Theme.motionFast
+                                            duration: Theme.motionMove(Theme.motionFast)
                                         }
                                     }
                                 }

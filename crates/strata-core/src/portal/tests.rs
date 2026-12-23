@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -346,12 +347,243 @@ async fn the_name_is_owned_once() {
     let hub = Arc::new(StateHub::new());
     let dialogs = Dialogs::new(hub.clone(), Arc::new(Fixed(None)));
     let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
-    let first = start(builder, hub.clone(), dialogs.clone()).await;
+    let settings = settings::Settings::new(PathBuf::new());
+    let first = start(builder, hub.clone(), dialogs.clone(), settings.clone()).await;
     assert!(first.is_some());
     assert_eq!(part(&hub, "portals"), json!({ "server": "owned" }));
 
     let other = Arc::new(StateHub::new());
     let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
-    assert!(start(builder, other.clone(), dialogs).await.is_none());
+    assert!(start(builder, other.clone(), dialogs, settings)
+        .await
+        .is_none());
     assert_eq!(part(&other, "portals"), json!({ "server": "taken" }));
+}
+
+// Settings (#287).
+
+use super::settings::{matches, Appearance, Settings, APPEARANCE};
+
+/// theme.json as mkThemeJson writes it, cut down to what matters here.
+fn theme_json(scheme: &str, accent: &str, reduced_motion: bool) -> String {
+    json!({
+        "colours": { "accent": accent },
+        "scale": 1,
+        "appearance": {
+            "colorScheme": scheme,
+            "accent": accent,
+            "contrast": "normal",
+            "reducedMotion": reduced_motion,
+        },
+    })
+    .to_string()
+}
+
+#[test]
+fn appearance_comes_from_the_theme_file() {
+    let a = Appearance::parse(&theme_json("dark", "#89b4fa", false)).unwrap();
+    assert_eq!(a.color_scheme, 1);
+    assert_eq!(a.contrast, 0);
+    assert_eq!(a.reduced_motion, 0);
+    let (r, g, b) = a.accent;
+    // The issue's numbers for the default palette.
+    assert_eq!(
+        (
+            (r * 1000.0).round(),
+            (g * 1000.0).round(),
+            (b * 1000.0).round()
+        ),
+        (537.0, 706.0, 980.0)
+    );
+
+    let a = Appearance::parse(&theme_json("light", "#1e66f5", true)).unwrap();
+    assert_eq!(a.color_scheme, 2);
+    assert_eq!(a.reduced_motion, 1);
+    let keys: Vec<_> = a.values().into_iter().map(|(k, _)| k).collect();
+    assert_eq!(
+        keys,
+        ["color-scheme", "accent-color", "contrast", "reduced-motion"]
+    );
+}
+
+#[test]
+fn a_bad_appearance_is_refused() {
+    assert!(Appearance::parse(&theme_json("dark", "89b4fa", false)).is_err());
+    assert!(Appearance::parse(&theme_json("dark", "#89b4f", false)).is_err());
+    assert!(Appearance::parse(&theme_json("dusk", "#89b4fa", false)).is_err());
+    assert!(Appearance::parse(r#"{ "colours": {} }"#).is_err());
+    let mut extra: Value = serde_json::from_str(&theme_json("dark", "#89b4fa", false)).unwrap();
+    extra["appearance"]["sparkle"] = json!(true);
+    assert!(Appearance::parse(&extra.to_string()).is_err());
+}
+
+#[test]
+fn namespaces_match_as_the_frontend_matches_them() {
+    let m = |patterns: &[&str]| {
+        let patterns: Vec<String> = patterns.iter().map(|p| p.to_string()).collect();
+        matches(APPEARANCE, &patterns)
+    };
+    assert!(m(&[]));
+    assert!(m(&[""]));
+    assert!(m(&["*"]));
+    assert!(m(&["org.freedesktop.*"]));
+    assert!(m(&["org.gnome.*", "org.freedesktop.appearance"]));
+    assert!(!m(&["org.gnome.*"]));
+    assert!(!m(&["org.freedesktop"]));
+    assert!(!m(&["org.freedesktop.appearance.more"]));
+}
+
+/// A backend on a private bus serving `theme` (written to a temp file), and
+/// a client's proxy for its Settings.
+async fn settings_backend(
+    address: &str,
+    theme: Option<&str>,
+) -> (
+    tempfile::TempDir,
+    Arc<Settings>,
+    Backend,
+    zbus::Proxy<'static>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("theme.json");
+    if let Some(theme) = theme {
+        std::fs::write(&path, theme).unwrap();
+    }
+    let settings = Settings::new(path);
+    let hub = Arc::new(StateHub::new());
+    let dialogs = Dialogs::new(hub.clone(), Arc::new(Fixed(None)));
+    let builder = zbus::connection::Builder::address(address).unwrap();
+    let backend = start(builder, hub, dialogs, settings.clone())
+        .await
+        .unwrap();
+    let client = connect(address).await;
+    let proxy = zbus::Proxy::new_owned(client, NAME, PATH, "org.freedesktop.impl.portal.Settings")
+        .await
+        .unwrap();
+    (dir, settings, backend, proxy)
+}
+
+type All = HashMap<String, HashMap<String, OwnedValue>>;
+
+async fn read_all(proxy: &zbus::Proxy<'_>, namespaces: &[&str]) -> All {
+    proxy.call("ReadAll", &(namespaces,)).await.unwrap()
+}
+
+#[tokio::test]
+async fn settings_answer_for_appearance_alone() {
+    let Some((_dir, _bus, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let theme = theme_json("dark", "#89b4fa", false);
+    let (_theme_dir, _settings, _backend, proxy) = settings_backend(&address, Some(&theme)).await;
+
+    let all = read_all(&proxy, &["org.freedesktop.*"]).await;
+    let appearance = &all[APPEARANCE];
+    assert_eq!(appearance.len(), 4);
+    assert_eq!(u32::try_from(&appearance["color-scheme"]).unwrap(), 1);
+    assert_eq!(u32::try_from(&appearance["reduced-motion"]).unwrap(), 0);
+    let accent: (f64, f64, f64) = appearance["accent-color"]
+        .try_clone()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert!((accent.2 - 250.0 / 255.0).abs() < 1e-9);
+    assert!(read_all(&proxy, &[]).await.contains_key(APPEARANCE));
+    assert!(read_all(&proxy, &["org.gnome.*"]).await.is_empty());
+
+    let scheme: OwnedValue = proxy
+        .call("Read", &(APPEARANCE, "color-scheme"))
+        .await
+        .unwrap();
+    assert_eq!(u32::try_from(&scheme).unwrap(), 1);
+
+    // Anything else is gtk's: NotFound sends the frontend on to it.
+    for (namespace, key) in [
+        ("org.gnome.desktop.interface", "font-name"),
+        (APPEARANCE, "sparkle"),
+    ] {
+        let err = proxy
+            .call::<_, _, OwnedValue>("Read", &(namespace, key))
+            .await
+            .unwrap_err();
+        let zbus::Error::MethodError(name, _, _) = err else {
+            panic!("not a method error: {err}");
+        };
+        assert_eq!(name.as_str(), "org.freedesktop.portal.Error.NotFound");
+    }
+
+    let version: u32 = proxy.get_property("version").await.unwrap();
+    assert_eq!(version, 1);
+}
+
+#[tokio::test]
+async fn a_reload_signals_what_changed() {
+    let Some((_dir, _bus, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let theme = theme_json("dark", "#89b4fa", false);
+    let (theme_dir, settings, _backend, proxy) = settings_backend(&address, Some(&theme)).await;
+    let mut changes = proxy.receive_signal("SettingChanged").await.unwrap();
+
+    // Nothing changed: nothing is signalled.
+    assert!(settings.reload().await.unwrap().is_empty());
+
+    // A light palette: the scheme and the accent change, nothing else.
+    let path = theme_dir.path().join("theme.json");
+    std::fs::write(&path, theme_json("light", "#1e66f5", false)).unwrap();
+    assert_eq!(
+        settings.reload().await.unwrap(),
+        ["color-scheme", "accent-color"]
+    );
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let message = tokio::time::timeout(Duration::from_secs(5), changes.next())
+            .await
+            .expect("a SettingChanged")
+            .unwrap();
+        let (namespace, key, value): (String, String, OwnedValue) =
+            message.body().deserialize().unwrap();
+        assert_eq!(namespace, APPEARANCE);
+        seen.push((key, value));
+    }
+    assert_eq!(seen[0].0, "color-scheme");
+    assert_eq!(u32::try_from(&seen[0].1).unwrap(), 2);
+    assert_eq!(seen[1].0, "accent-color");
+    let all = read_all(&proxy, &[APPEARANCE]).await;
+    assert_eq!(u32::try_from(&all[APPEARANCE]["color-scheme"]).unwrap(), 2);
+
+    // A broken file leaves the values as they were.
+    std::fs::write(&path, "{").unwrap();
+    assert!(settings.reload().await.is_err());
+    let all = read_all(&proxy, &[APPEARANCE]).await;
+    assert_eq!(u32::try_from(&all[APPEARANCE]["color-scheme"]).unwrap(), 2);
+}
+
+#[tokio::test]
+async fn without_a_theme_file_settings_serve_nothing() {
+    let Some((_dir, _bus, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let (theme_dir, settings, _backend, proxy) = settings_backend(&address, None).await;
+    assert!(read_all(&proxy, &[]).await.is_empty());
+    assert!(proxy
+        .call::<_, _, OwnedValue>("Read", &(APPEARANCE, "color-scheme"))
+        .await
+        .is_err());
+
+    // The file appears (the first switch): every key is new.
+    std::fs::write(
+        theme_dir.path().join("theme.json"),
+        theme_json("dark", "#89b4fa", true),
+    )
+    .unwrap();
+    assert_eq!(settings.reload().await.unwrap().len(), 4);
+    let all = read_all(&proxy, &[]).await;
+    assert_eq!(
+        u32::try_from(&all[APPEARANCE]["reduced-motion"]).unwrap(),
+        1
+    );
 }

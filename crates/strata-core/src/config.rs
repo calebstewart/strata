@@ -49,6 +49,11 @@ pub struct Config {
     /// (and in tests) means no Home project.
     pub home: Option<String>,
     pub remote: RemoteConfig,
+    /// The theme file the home-manager module writes
+    /// (`~/.config/strata/theme.json`), whose `appearance` the Settings
+    /// portal serves (portal::settings). Default:
+    /// `$XDG_CONFIG_HOME/strata/theme.json`, filled in by the daemon at start.
+    pub theme: Option<String>,
 }
 
 impl Default for Config {
@@ -75,6 +80,7 @@ impl Default for Config {
             capture: CaptureConfig::default(),
             home: None,
             remote: RemoteConfig::default(),
+            theme: None,
         }
     }
 }

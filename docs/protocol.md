@@ -205,6 +205,10 @@ strata-core's portal backend ([design.md](design.md#portals)) asks the user thro
 - **`portal.dialog.shown`**: params `{"id": int}`. The shell shows dialog `id`. A dialog no client says it shows within 2 seconds is answered 2. Returns `null`; -32001 for a dialog that is not listed.
 - **`portal.dialog.answer`**: params `{"id": int, "response": 0 | 1 | 2, "results"?: object}`. Answers dialog `id`: 0 done (with the kind's `results`), 1 cancelled by the user, 2 anything else (a shell that does not know the dialog's `kind` answers 2 at once, without `shown`). Returns `{"answered": bool}`: false when it was answered already or is gone, since the first answer wins. -32602 for another `response`.
 
+The Settings portal serves theme.json's `appearance`:
+
+- **`theme.reload`**: no params. Reads theme.json's `appearance` again (the Settings portal's values) and emits `SettingChanged` for each key that changed. The home-manager switch calls it. Returns `{"changed": [key, …]}` (`color-scheme`, `accent-color`, `contrast`, `reduced-motion`); -32603 when the file cannot be read, leaving the values as they were.
+
 ### Keep awake
 
 - **`awake.set`**: params `{"on": true, "minutes": 120}`; `minutes` (1 to 10080) is optional and only goes with `on: true`. Turns keep awake on, for `minutes` from now or until turned off, or off. Turning it on again restarts the clock. Returns the [`awake` part](#parts). If logind refuses the inhibitor when turning it on from off, it stays off and the call fails with `-32603`; while it is already on (a refusal after an unlock, being retried), a new duration applies and the retry goes on.
