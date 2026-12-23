@@ -15,7 +15,8 @@
 # too, in a drop-in, so the routing does not hang on that import.
 #
 # home-manager's Hyprland module already adds xdph and Hyprland's conf
-# (xdg.portal.extraPortals, .configPackages); this adds gtk and strata.
+# (xdg.portal.extraPortals, .configPackages); this adds gtk, strata and
+# gnome-keyring's Secret portal file.
 # Declares its own options.
 {
   lib,
@@ -30,6 +31,20 @@ let
   isLua = (hyprland.configType or "hyprlang") == "lua";
 
   desktop = "strata:Hyprland";
+
+  # Secret (#298): gnome-keyring backs it; strata never hosts Secret itself.
+  # Its portal file says UseIn=gnome, so without a route the frontend never
+  # picks it on strata:Hyprland; the route below names it. The file is also
+  # installed in the home profile (xdg.portal.extraPortals), so the route
+  # does not hang on the system profile carrying it; where both have it the
+  # frontend skips the second as a duplicate. Only the .portal file: the
+  # whole package in the profile would put an unwrapped gnome-keyring-daemon
+  # and its D-Bus services beside the system's. The daemon stays the
+  # system's (NixOS services.gnome.gnome-keyring), on org.freedesktop.secrets.
+  gnomeKeyringPortal = pkgs.runCommand "gnome-keyring-portal" { } ''
+    install -Dm644 ${pkgs.gnome-keyring}/share/xdg-desktop-portal/portals/gnome-keyring.portal \
+      $out/share/xdg-desktop-portal/portals/gnome-keyring.portal
+  '';
 
   # Wallpaper: gtk's writes org.gnome.desktop.background, which nothing
   # reads on Hyprland, so "Set as wallpaper" would do nothing; `none` makes
@@ -62,6 +77,7 @@ let
       "strata"
       "gtk"
     ];
+    "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ];
   }
   # GlobalShortcuts (#293): strata's approval card, and runtime Hyprland
   # binds kept apart from the nix keymap. Those need Hyprland's Lua config
@@ -92,14 +108,15 @@ in
       default = { };
       example = {
         "org.freedesktop.impl.portal.FileChooser" = [ "gtk" ];
-        "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ];
+        "org.freedesktop.impl.portal.Secret" = [ "none" ];
       };
       description = ''
         Backends per portal interface, in order of preference, merged over
         strata's own (`default` is `hyprland`, `gtk`; `Wallpaper` is
         `none`; `Settings` and `Access` are `strata`, `gtk`; `Inhibit` and
         `Screenshot` are `strata`, and so is `GlobalShortcuts` with
-        Hyprland's Lua config). A key is an interface's implementation name
+        Hyprland's Lua config; `Secret` is `gnome-keyring`). A key is an
+        interface's implementation name
         (`org.freedesktop.impl.portal.<Name>`) or `default`; a value lists
         backends by their `.portal` file's name, and may be `none` (no
         backend) or `*` (any that has the interface). See portals.conf(5).
@@ -115,6 +132,7 @@ in
           extraPortals = [
             pkgs.xdg-desktop-portal-gtk
             cfg.package
+            gnomeKeyringPortal
           ];
           config.strata = lib.mapAttrs (_: lib.mkDefault) routes // portals.routes;
         };

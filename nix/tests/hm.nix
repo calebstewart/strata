@@ -132,7 +132,7 @@ let
           '';
           programs.strata.portals.routes = {
             "org.freedesktop.impl.portal.Wallpaper" = [ "gtk" ];
-            "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ];
+            "org.freedesktop.impl.portal.Secret" = [ "none" ];
           };
         }
       ];
@@ -627,10 +627,11 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   grep -qx 'default=hyprland;gtk' "$conf" \
     && grep -qx 'org.freedesktop.impl.portal.Wallpaper=none' "$conf" \
     && grep -qx 'org.freedesktop.impl.portal.Inhibit=strata' "$conf" \
+    && grep -qx 'org.freedesktop.impl.portal.Secret=gnome-keyring' "$conf" \
     || { echo "strata-portals.conf lacks strata's routes:"; cat "$conf"; exit 1; }
   altConf=${altFiles}/.config/xdg-desktop-portal/strata-portals.conf
   grep -qx 'org.freedesktop.impl.portal.Wallpaper=gtk' "$altConf" \
-    && grep -qx 'org.freedesktop.impl.portal.Secret=gnome-keyring' "$altConf" \
+    && grep -qx 'org.freedesktop.impl.portal.Secret=none' "$altConf" \
     && grep -qx 'default=hyprland;gtk' "$altConf" \
     || { echo "portals.routes do not merge over strata's:"; cat "$altConf"; exit 1; }
   ${
@@ -666,6 +667,14 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "strata.portal is missing or wrong:"; cat "$portal"; exit 1; }
   test -e $profile/share/xdg-desktop-portal/portals/gtk.portal \
     || { echo "the gtk portal is not installed"; exit 1; }
+  # Secret (#298): gnome-keyring's portal file where the frontend reads, and
+  # not the rest of the package (its daemon and D-Bus services stay the
+  # system's).
+  grep -qx 'Interfaces=org.freedesktop.impl.portal.Secret' $profile/share/xdg-desktop-portal/portals/gnome-keyring.portal \
+    || { echo "gnome-keyring.portal is not installed"; exit 1; }
+  if test -e $profile/bin/gnome-keyring-daemon; then
+    echo "the whole gnome-keyring package is in the profile"; exit 1
+  fi
   if test -e $profile/share/xdg-desktop-portal/portals/wlr.portal; then
     echo "the wlr portal is installed"; exit 1
   fi
