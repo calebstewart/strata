@@ -291,6 +291,29 @@ Item {
             compare(answers(), [{ id: 33, response: 0, results: { result: 1 } }]);
         }
 
+        // The hint never covers a button: beside the row with room, or under
+        // it. Checked at the real width and with a hint far too long for it.
+        function hintClear() {
+            const buttons = findChild(card, "cardButtons");
+            const hint = findChild(card, "cardHint");
+            const besideRow = hint.x >= buttons.x + buttons.width;
+            const underRow = hint.y >= buttons.y + buttons.height;
+            return besideRow || underRow;
+        }
+
+        function test_the_hint_never_covers_the_buttons() {
+            show([background(35)]);
+            wait(50);
+            verify(hintClear());
+            const hint = findChild(card, "cardHint");
+            hint.text = "A hint much too long to sit beside three buttons on this card, whatever the font";
+            wait(50);
+            verify(hintClear());
+            show([camera(36)]);
+            wait(50);
+            verify(hintClear());
+        }
+
         function test_the_background_card_draws() {
             show([background(34)]);
             tryCompare(card, "armed", true, 2000);

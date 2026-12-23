@@ -699,10 +699,15 @@ PanelWindow {
 
                 Item {
                     width: parent.width
-                    height: buttons.height + Theme.spaceXs
+                    // The hint beside the buttons when both fit, else on a
+                    // line of its own under them (three buttons, #297).
+                    readonly property bool hintBeside: buttons.width + Theme.spaceL + hint.implicitWidth <= width
+                    height: buttons.height + Theme.spaceXs + (hintBeside ? 0 : hint.implicitHeight + Theme.spaceS)
 
                     Row {
                         id: buttons
+
+                        objectName: "cardButtons"
 
                         y: Theme.spaceXs
                         spacing: Theme.spaceS
@@ -751,8 +756,12 @@ PanelWindow {
                     }
 
                     Text {
+                        id: hint
+
+                        objectName: "cardHint"
+
                         anchors.right: parent.right
-                        anchors.verticalCenter: buttons.verticalCenter
+                        y: parent.hintBeside ? buttons.y + (buttons.height - height) / 2 : buttons.y + buttons.height + Theme.spaceS
                         textFormat: Text.PlainText
                         text: root.isBackground ? "Enter picks · Esc lets it run this time" : root.capturing >= 0 ? "Press the new key · Esc keeps the old" : root.isShortcuts && root.focusIndex >= 0 && root.focusIndex < root.rows.length ? "Space ticks · Enter changes the key" : "Enter allows · Esc denies"
                         color: root.armed ? Theme.text2 : Theme.text3
