@@ -7,8 +7,15 @@
 //! does ([`crate::portal::shortcuts::wayland`], whose socket lookup it
 //! shares). It sends `true` when there has been no input for
 //! [`IDLE_AFTER_MS`](super::time::IDLE_AFTER_MS) and `false` on the next
-//! input. When the connection goes it sends `false` (nobody is known to be
-//! away) and tries again every few seconds.
+//! input.
+//!
+//! When the connection goes it sends nothing: whoever was away is still
+//! taken to be away, so an outage never counts as time at the keyboard. It
+//! tries again every few seconds, and on connecting sends `false`, since a
+//! new notification starts from "there": if nobody is, `idled` follows
+//! after the timeout and takes those minutes back. A compositor without
+//! the version-2 notifier is asked again only every few minutes, in case
+//! it was updated and restarted.
 
 use std::time::Duration;
 
@@ -25,7 +32,37 @@ use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtId
 use crate::hypr::Locator;
 use crate::portal::shortcuts::wayland::open;
 
+/// After a connection error (no Wayland yet, Hyprland restarting).
 const RETRY: Duration = Duration::from_secs(3);
+/// After a compositor that has no input-only notifier: it cannot get one
+/// without a restart, which this notices soon enough.
+const UNSUPPORTED_RETRY: Duration = Duration::from_secs(5 * 60);
+
+/// Why connecting failed.
+#[derive(Debug, PartialEq, Eq)]
+enum Failure {
+    /// No connection: worth trying again soon.
+    Unreachable(String),
+    /// Connected, but the compositor has no version-2 notifier or no seat.
+    Unsupported(String),
+}
+
+impl Failure {
+    fn retry_after(&self) -> Duration {
+        match self {
+            Self::Unreachable(_) => RETRY,
+            Self::Unsupported(_) => UNSUPPORTED_RETRY,
+        }
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unreachable(e) | Self::Unsupported(e) => f.write_str(e),
+        }
+    }
+}
 
 struct State {
     tx: mpsc::UnboundedSender<bool>,
@@ -47,15 +84,17 @@ pub fn start(locator: Locator) -> mpsc::UnboundedReceiver<bool> {
 }
 
 fn run(tx: mpsc::UnboundedSender<bool>, locator: Locator) {
-    let mut logged = false;
+    let mut logged: Option<std::mem::Discriminant<Failure>> = None;
     loop {
         if tx.is_closed() {
             return;
         }
-        match connect(&locator) {
+        let wait = match connect(&locator) {
             Ok((conn, mut queue, notification)) => {
-                logged = false;
+                logged = None;
                 tracing::info!("project time: following Hyprland's input idle notification");
+                // A new notification starts from "there" (see the header).
+                let _ = tx.send(false);
                 let mut state = State { tx: tx.clone() };
                 let err = loop {
                     if let Err(err) = queue.blocking_dispatch(&mut state) {
@@ -65,18 +104,20 @@ fn run(tx: mpsc::UnboundedSender<bool>, locator: Locator) {
                 tracing::warn!("project time: Wayland connection lost: {err}; retrying");
                 drop(notification);
                 drop(conn);
-                let _ = tx.send(false);
+                RETRY
             }
-            Err(err) => {
-                if !logged {
+            Err(failure) => {
+                let kind = std::mem::discriminant(&failure);
+                if logged != Some(kind) {
                     tracing::warn!(
-                        "project time: no input idle notification ({err}); idle time counts until the lock"
+                        "project time: no input idle notification ({failure}); idle time counts until the lock"
                     );
-                    logged = true;
+                    logged = Some(kind);
                 }
+                failure.retry_after()
             }
-        }
-        std::thread::sleep(RETRY);
+        };
+        std::thread::sleep(wait);
     }
 }
 
@@ -88,21 +129,23 @@ fn connect(
         wayland_client::EventQueue<State>,
         ExtIdleNotificationV1,
     ),
-    String,
+    Failure,
 > {
-    let conn = open(locator)?;
-    let (globals, queue) = registry_queue_init::<State>(&conn).map_err(|e| e.to_string())?;
+    let conn = open(locator).map_err(Failure::Unreachable)?;
+    let (globals, queue) =
+        registry_queue_init::<State>(&conn).map_err(|e| Failure::Unreachable(e.to_string()))?;
     let qh = queue.handle();
     // Version 2 is the first with the input-only notification.
     let notifier: ExtIdleNotifierV1 = globals
         .bind(&qh, 2..=2, ())
-        .map_err(|e| format!("ext_idle_notifier_v1 version 2: {e}"))?;
+        .map_err(|e| Failure::Unsupported(format!("ext_idle_notifier_v1 version 2: {e}")))?;
     let seat: WlSeat = globals
         .bind(&qh, 1..=1, ())
-        .map_err(|e| format!("wl_seat: {e}"))?;
+        .map_err(|e| Failure::Unsupported(format!("wl_seat: {e}")))?;
     let timeout = super::time::IDLE_AFTER_MS as u32;
     let notification = notifier.get_input_idle_notification(timeout, &seat, &qh, ());
-    conn.flush().map_err(|e| e.to_string())?;
+    conn.flush()
+        .map_err(|e| Failure::Unreachable(e.to_string()))?;
     Ok((conn, queue, notification))
 }
 
@@ -157,5 +200,23 @@ impl Dispatch<ExtIdleNotificationV1, ()> for State {
             _ => return,
         };
         let _ = state.tx.send(idle);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_compositor_without_the_notifier_is_asked_again_rarely() {
+        assert_eq!(
+            Failure::Unreachable("no socket".into()).retry_after(),
+            RETRY
+        );
+        assert_eq!(
+            Failure::Unsupported("ext_idle_notifier_v1 version 2".into()).retry_after(),
+            UNSUPPORTED_RETRY
+        );
+        assert!(UNSUPPORTED_RETRY >= 100 * RETRY);
     }
 }

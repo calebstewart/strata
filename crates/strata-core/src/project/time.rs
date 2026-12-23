@@ -7,6 +7,11 @@
 //!   [`FocusTime::focus`] whenever it publishes. A workspace no project owns
 //!   counts as no project (stored as project 0). While Hyprland is away
 //!   nothing counts.
+//! - **Deleted projects.** SQLite may give a deleted project's id to a new
+//!   one, so a deleted project's rows move to a negative id of their own
+//!   (a trigger in migration 0036), keeping its name; they show with
+//!   `project: null`. The old Home, deleted when the home directory moves,
+//!   hands its time to the new Home first ([`merge`]).
 //! - **Idle.** Hyprland's `ext_idle_notifier_v1` input-only notification
 //!   ([`idle`](super::idle)) says when there has been no input for
 //!   [`IDLE_AFTER_MS`]. Idle inhibitors are ignored: a video playing with
@@ -296,14 +301,20 @@ impl FocusTime {
 
     fn query(&self, now: i64, since: Option<&str>) -> rusqlite::Result<Summary> {
         let conn = self.store.conn();
-        let since: String = match since {
-            Some(day) => day.to_owned(),
-            None => conn.query_row(
-                "SELECT date(?1 / 1000, 'unixepoch', 'localtime', '-6 days', 'weekday 1')",
-                [now],
-                |r| r.get(0),
-            )?,
-        };
+        let monday: String = conn.query_row(
+            "SELECT date(?1 / 1000, 'unixepoch', 'localtime', '-6 days', 'weekday 1')",
+            [now],
+            |r| r.get(0),
+        )?;
+        let since = since.map_or_else(|| monday.clone(), str::to_owned);
+        // `dates` starts no earlier than the first day anything was
+        // recorded (or this week's Monday, if that is earlier), so a far-off
+        // `since` lists no empty years of days.
+        let first: String = conn.query_row(
+            "SELECT max(?1, min(coalesce((SELECT min(day) FROM project_time), ?2), ?2))",
+            [&since, &monday],
+            |r| r.get(0),
+        )?;
         let mut stmt = conn.prepare(
             "WITH RECURSIVE d(day) AS (
                  SELECT ?1 WHERE ?1 <= date(?2 / 1000, 'unixepoch', 'localtime')
@@ -314,7 +325,7 @@ impl FocusTime {
              SELECT day FROM d",
         )?;
         let dates = stmt
-            .query_map(params![since, now], |r| r.get(0))?
+            .query_map(params![first, now], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<String>>>()?;
         let mut stmt = conn.prepare(
             "SELECT project, day, project_name, ms FROM project_time
@@ -337,7 +348,8 @@ impl FocusTime {
         for (project, day, name, ms) in rows {
             let (share, sum) = by_project.entry(project).or_insert_with(|| {
                 let share = Share {
-                    project: (project != 0).then_some(project),
+                    // 0 is no project; below 0, a deleted one.
+                    project: (project > 0).then_some(project),
                     project_name: None,
                     seconds: 0,
                     days: BTreeMap::new(),
@@ -399,6 +411,19 @@ impl FocusTime {
             }
         }
     }
+}
+
+/// Hands project `from`'s time to project `into`, adding day by day, before
+/// `from` is deleted (the old Home, by [`super::store::ensure_home`]).
+pub fn merge(conn: &Connection, from: i64, into: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO project_time (project, day, project_name, ms)
+         SELECT ?2, day, project_name, ms FROM project_time WHERE project = ?1
+         ON CONFLICT (project, day) DO UPDATE SET ms = ms + excluded.ms",
+        [from, into],
+    )?;
+    conn.execute("DELETE FROM project_time WHERE project = ?1", [from])?;
+    Ok(())
 }
 
 /// YYYY-MM-DD, digits where they should be.

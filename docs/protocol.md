@@ -127,7 +127,7 @@ Params: `{"since"?: "YYYY-MM-DD"}`, the first day to count (local time), by defa
               {"project": null, "projectName": null, "seconds": 480, "days": {"2026-12-23": 480}}]}
 ```
 
-`dates` is every day from `since` to today. `projects` is most time first; `project: null` is time on a workspace no project owns, and `projectName` is the name the project had when it last had focus. `days` lists only days with time. Stored by project and local day (`project_time`, in milliseconds); a stretch is written at least once a minute, each piece to the day it ends on. -32602 for a `since` that is not a date. `strata project time` calls it.
+`dates` is every day from `since` to today, starting no earlier than the first day anything was recorded (or this week's Monday, if earlier), so a far-off `since` lists no empty years. `projects` is most time first; `projectName` is the name the project had when it last had focus. `project: null` with no `projectName` is time on a workspace no project owns; with one, a project since deleted (its time is kept apart, never given to a new project that gets its id). `days` lists only days with time. Stored by project and local day (`project_time`, in milliseconds); a stretch is written at least once a minute, each piece to the day it ends on. -32602 for a `since` that is not a date. `strata project time` calls it.
 
 ### `window.list`
 

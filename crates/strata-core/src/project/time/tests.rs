@@ -270,3 +270,108 @@ fn the_part_has_todays_seconds_by_project() {
     assert_eq!(p["seconds"], serde_json::json!({ "7": 90 }));
     assert!(p["day"].is_string());
 }
+
+#[test]
+fn a_far_off_since_lists_days_only_from_the_first_recorded() {
+    let f = f();
+    let t = noon(&f);
+    // Nothing recorded: from this week's Monday, not from year 1.
+    let s = f.time.summary(t, Some("0001-01-01")).unwrap();
+    assert_eq!(s.since, "0001-01-01");
+    let monday = f.time.summary(t, None).unwrap().since;
+    assert_eq!(s.dates.first(), Some(&monday));
+    assert!(s.dates.len() <= 7);
+    // Time recorded 20 days ago: the days start there.
+    let day = 24 * 60 * MIN;
+    f.time.focus(project(1, "strata"), t - 20 * day);
+    f.time.tick(t - 20 * day + MIN);
+    f.time.focus(None, t - 20 * day + MIN);
+    let s = f.time.summary(t, Some("0001-01-01")).unwrap();
+    assert_eq!(s.dates.len(), 21);
+    assert_eq!(s.seconds, 60);
+}
+
+#[test]
+fn a_deleted_projects_time_is_not_inherited_by_its_id() {
+    let f = f();
+    let t = noon(&f);
+    let day = 24 * 60 * MIN;
+    let old = super::super::store::upsert(&f.store.conn(), "/src/old", "old").unwrap();
+    let other = super::super::store::upsert(&f.store.conn(), "/src/other", "other").unwrap();
+    for (at, target) in [(t - day, &old), (t, &old), (t + MIN, &other)] {
+        f.time.focus(project(target.id, &target.name), at);
+        f.time.tick(at + MIN);
+        f.time.focus(None, at + MIN);
+    }
+    f.store
+        .conn()
+        .execute("DELETE FROM projects WHERE id = ?1", [old.id])
+        .unwrap();
+    // Every row of the deleted project moved to one id, below 0.
+    let ids: Vec<i64> = f
+        .store
+        .conn()
+        .prepare("SELECT DISTINCT project FROM project_time WHERE project_name = 'old'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(ids, vec![-1]);
+    // A new project with the old id starts from nothing.
+    let new = super::super::store::upsert(&f.store.conn(), "/src/new", "new").unwrap();
+    assert_eq!(seconds(&f, new.id, t), 0);
+    let s = f.time.summary(t + 3 * MIN, Some("2000-01-01")).unwrap();
+    let rows: Vec<_> = s
+        .projects
+        .iter()
+        .map(|p| (p.project, p.project_name.as_deref(), p.seconds))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (None, Some("old"), 120),
+            (Some(other.id), Some("other"), 60)
+        ]
+    );
+    // A second deletion gets an id of its own.
+    f.store
+        .conn()
+        .execute("DELETE FROM projects WHERE id = ?1", [other.id])
+        .unwrap();
+    assert_eq!(seconds(&f, -2, t), 60);
+    assert_eq!(seconds(&f, -1, t), 60);
+}
+
+#[test]
+fn merge_adds_day_by_day() {
+    let f = f();
+    let t = noon(&f);
+    f.time.focus(project(1, "Home"), t);
+    f.time.tick(t + MIN);
+    f.time.focus(project(2, "Home"), t + MIN);
+    f.time.tick(t + 3 * MIN);
+    f.time.focus(None, t + 3 * MIN);
+    merge(&f.store.conn(), 1, 2).unwrap();
+    assert_eq!(seconds(&f, 1, t), 0);
+    assert_eq!(seconds(&f, 2, t), 180);
+}
+
+#[test]
+fn an_idle_watcher_reconnecting_counts_nothing_while_still_away() {
+    let f = f();
+    let t = noon(&f);
+    f.time.focus(project(1, "strata"), t);
+    for m in 1..=3 {
+        f.time.tick(t + m * MIN);
+    }
+    f.time.set_idle(true, t + 3 * MIN);
+    assert_eq!(seconds(&f, 1, t), 60);
+    // The connection goes, and is back ten minutes on: a new notification
+    // starts from "there", and nobody is, so "idled" follows after the
+    // timeout and takes those minutes back.
+    f.time.set_idle(false, t + 13 * MIN);
+    f.time.tick(t + 14 * MIN);
+    f.time.set_idle(true, t + 15 * MIN);
+    assert_eq!(seconds(&f, 1, t), 60);
+}
