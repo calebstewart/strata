@@ -85,8 +85,14 @@ pub struct Draft {
 /// A draft as kept for `agent.pullRequest`.
 #[derive(Debug, Clone)]
 pub struct Written {
-    /// The branch's commit it was written for.
+    /// What the draft showed, which the send must still match: the
+    /// branch's commit, the branch it goes into, the repository, and the
+    /// open pull request it updates (its number), if any.
     tip: String,
+    base: String,
+    repo: String,
+    existing: Option<u64>,
+    /// Empty when it updates an open pull request.
     title: String,
     body: String,
 }
@@ -257,10 +263,13 @@ pub fn ready(git: &str, gh: &str, repo: &Path) -> bool {
 fn parse_url(url: &str, repo: &Repo) -> Option<PullRequest> {
     let url = url.trim();
     let prefix = format!("https://github.com/{}/{}/pull/", repo.owner, repo.name);
-    if url.len() <= prefix.len() || !url[..prefix.len()].eq_ignore_ascii_case(&prefix) {
+    // `get`: a line of gh's that is not a URL may have a character across
+    // the prefix's end.
+    let (head, tail) = (url.get(..prefix.len())?, url.get(prefix.len()..)?);
+    if tail.is_empty() || !head.eq_ignore_ascii_case(&prefix) {
         return None;
     }
-    let number: u64 = url[prefix.len()..].parse().ok()?;
+    let number: u64 = tail.parse().ok()?;
     Some(PullRequest {
         url: format!("{prefix}{number}"),
         number,
@@ -518,27 +527,28 @@ fn create(
 /// the text written for this very commit.
 fn open(git: &str, gh: &str, w: &Worktree, written: Option<&Written>) -> Result<Opened, RpcError> {
     let plan = prepare(git, gh, w)?;
-    let text = match (&plan.existing, written) {
-        (Some(_), _) => None,
-        (None, Some(t)) if t.tip == plan.tip => Some(t),
-        (None, Some(_)) => {
-            return Err(refused(format!(
-            "{} has changed since its pull request was written: nothing was sent; write it again",
+    let Some(t) = written else {
+        return Err(refused(format!(
+            "no pull request has been written for {} yet: nothing was sent",
             w.branch
-        )))
-        }
-        (None, None) => {
-            return Err(refused(format!(
-                "no pull request has been written for {} yet: nothing was sent",
-                w.branch
-            )))
-        }
+        )));
     };
+    // Only what was shown goes out: the same commits, into the same branch
+    // of the same repository, as a new pull request or to the same one.
+    let shown = t.tip == plan.tip
+        && t.base == plan.base
+        && t.repo == plan.repo.to_string()
+        && t.existing == plan.existing.as_ref().map(|p| p.number);
+    if !shown {
+        return Err(refused(format!(
+            "{} or where its pull request goes has changed since it was shown: nothing was sent; write it again",
+            w.branch
+        )));
+    }
     push(git, w)?;
-    let (pr, existing) = match (plan.existing.clone(), text) {
-        (Some(pr), _) => (pr, true),
-        (None, Some(t)) => (create(gh, w, &plan, &t.title, &t.body)?, false),
-        (None, None) => unreachable!("refused above"),
+    let (pr, existing) = match plan.existing.clone() {
+        Some(pr) => (pr, true),
+        None => (create(gh, w, &plan, &t.title, &t.body)?, false),
     };
     tracing::info!("pull request {} from {}", pr.url, w.branch);
     Ok(Opened {
@@ -567,20 +577,34 @@ pub fn clean_body(raw: &str) -> String {
     cut_text(visible.trim(), MAX_BODY_CHARS - 1).0
 }
 
-/// The body says it closes `issue`, adding the line if the text does not
-/// name it already.
+/// The words GitHub closes an issue by ("Fixes #12").
+const CLOSING_WORDS: &[&str] = &[
+    "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
+];
+
+/// The body says it closes `issue`, adding `Closes #N` unless the text
+/// closes it already: `#N` after one of GitHub's closing words (a mere
+/// mention, "Part of #N", closes nothing).
 fn closing(body: String, issue: Option<u64>) -> String {
     let Some(n) = issue else {
         return body;
     };
     let tag = format!("#{n}");
-    let named = body.match_indices(&tag).any(|(at, _)| {
-        !body[at + tag.len()..]
+    let closed = body.match_indices(&tag).any(|(at, _)| {
+        let whole = !body[at + tag.len()..]
             .chars()
             .next()
-            .is_some_and(|c| c.is_ascii_digit())
+            .is_some_and(|c| c.is_ascii_digit());
+        let before = body[..at].trim_end();
+        let before = before.strip_suffix(':').unwrap_or(before).trim_end();
+        let word = before
+            .rsplit(|c: char| !c.is_alphanumeric())
+            .next()
+            .unwrap_or("")
+            .to_lowercase();
+        whole && CLOSING_WORDS.contains(&word.as_str())
     });
-    if named {
+    if closed {
         body
     } else if body.is_empty() {
         format!("Closes {tag}")
@@ -646,8 +670,20 @@ impl AgentService {
             body: None,
             written: false,
         };
-        if plan.existing.is_some() {
-            self.lock().pr_drafts.remove(id);
+        if let Some(pr) = &plan.existing {
+            // Nothing to write; the send still checks it pushes what this
+            // showed.
+            self.lock().pr_drafts.insert(
+                id.to_owned(),
+                Written {
+                    tip: plan.tip.clone(),
+                    base: plan.base.clone(),
+                    repo: plan.repo.to_string(),
+                    existing: Some(pr.number),
+                    title: String::new(),
+                    body: String::new(),
+                },
+            );
             return Ok(draft);
         }
 
@@ -709,6 +745,9 @@ impl AgentService {
             id.to_owned(),
             Written {
                 tip: plan.tip.clone(),
+                base: plan.base.clone(),
+                repo: plan.repo.to_string(),
+                existing: None,
                 title: title.clone(),
                 body: body.clone(),
             },
@@ -778,6 +817,9 @@ mod tests {
             "https://github.com/calebstewart/strata/pull/3x",
             "http://github.com/calebstewart/strata/pull/3",
             "Warning: 2 uncommitted changes",
+            // A character across the prefix's end, and one inside it.
+            "https://github.com/calebstewart/strata/pul\u{e9}l/3",
+            "\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}\u{2014}",
         ] {
             assert_eq!(parse_url(url, &repo()), None, "{url}");
         }
@@ -804,6 +846,19 @@ mod tests {
         assert_eq!(closing("Text".into(), None), "Text");
         assert_eq!(closing("Text".into(), Some(246)), "Text\n\nCloses #246");
         assert_eq!(closing("Fixes #246.".into(), Some(246)), "Fixes #246.");
+        assert_eq!(
+            closing("- closes: #246".into(), Some(246)),
+            "- closes: #246"
+        );
+        // A mention closes nothing: the line is still added.
+        assert_eq!(
+            closing("Resolve GitHub issue #246, the PR flow.".into(), Some(246)),
+            "Resolve GitHub issue #246, the PR flow.\n\nCloses #246"
+        );
+        assert_eq!(
+            closing("Part of #246".into(), Some(246)),
+            "Part of #246\n\nCloses #246"
+        );
         assert_eq!(
             closing("See #2467".into(), Some(246)),
             "See #2467\n\nCloses #246"

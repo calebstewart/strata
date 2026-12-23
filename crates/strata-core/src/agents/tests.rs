@@ -3857,6 +3857,60 @@ async fn a_pull_request_is_written_shown_then_pushed_and_opened() {
 }
 
 #[tokio::test]
+async fn only_what_the_draft_showed_is_sent() {
+    let p = PrReview::new().await;
+    let r = &p.r;
+    Review::commit(r.wt(), "footer.qml", "Footer {}\n");
+    let shipped = run_git(r.wt(), &["rev-parse", "HEAD"]);
+    r.call("agent.pullRequest.draft").await.unwrap();
+
+    // The checkout moved to another branch origin has: not what was shown.
+    run_git(r.repo(), &["checkout", "-q", "-b", "develop"]);
+    run_git(r.repo(), &["push", "-q", "origin", "develop"]);
+    run_git(
+        r.repo(),
+        &[
+            "update-ref",
+            "refs/remotes/origin/develop",
+            "refs/heads/develop",
+        ],
+    );
+    let err = r.call("agent.pullRequest").await.unwrap_err();
+    assert_eq!(err.code, codes::GIT_REFUSED);
+    assert!(
+        err.message.contains("has changed since it was shown"),
+        "{}",
+        err.message
+    );
+    run_git(r.repo(), &["checkout", "-q", "main"]);
+    assert_eq!(p.on_origin("lock-footer"), None);
+
+    // Opened, then an update shown for one commit: the agent commits
+    // again before the send, and nothing is pushed.
+    r.call("agent.pullRequest.draft").await.unwrap();
+    r.call("agent.pullRequest").await.unwrap();
+    assert_eq!(p.on_origin("lock-footer"), Some(shipped.clone()));
+    std::fs::write(
+        p.gh_dir.path().join("view.json"),
+        r#"{"number": 7, "url": "https://github.com/o/r/pull/7", "state": "OPEN"}"#,
+    )
+    .unwrap();
+    Review::commit(r.wt(), "more.qml", "More {}\n");
+    assert_eq!(
+        r.call("agent.pullRequest.draft").await.unwrap()["commits"],
+        1
+    );
+    Review::commit(r.wt(), "unseen.qml", "Unseen {}\n");
+    let err = r.call("agent.pullRequest").await.unwrap_err();
+    assert!(
+        err.message.contains("has changed since it was shown"),
+        "{}",
+        err.message
+    );
+    assert_eq!(p.on_origin("lock-footer"), Some(shipped));
+}
+
+#[tokio::test]
 async fn a_pull_request_is_refused_with_nothing_changed() {
     let p = PrReview::new().await;
     let r = &p.r;
