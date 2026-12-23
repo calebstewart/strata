@@ -148,6 +148,12 @@ impl Dialogs {
     /// Shows a dialog and waits for its answer (see the module docs).
     /// Dropping the future takes the dialog down.
     pub async fn ask(&self, ask: Ask) -> Answer {
+        self.ask_with(ask, |_| {}).await
+    }
+
+    /// As [`Self::ask`], calling `listed` with the dialog's id once it is in
+    /// the part, so the caller can [`Self::update`] it meanwhile.
+    pub async fn ask_with(&self, ask: Ask, listed: impl FnOnce(u64) + Send) -> Answer {
         let monitor = self.placer.monitor(&ask.app_id).await;
         let (shown_tx, mut shown_rx) = oneshot::channel();
         let (answer_tx, mut answer_rx) = oneshot::channel();
@@ -178,6 +184,7 @@ impl Dialogs {
             id
         };
         let _guard = Guard { dialogs: self, id };
+        listed(id);
         tokio::select! {
             answer = &mut answer_rx => return answer.unwrap_or_else(|_| Answer::other()),
             shown = tokio::time::timeout(SHOWN_TIMEOUT, &mut shown_rx) => {
@@ -188,6 +195,18 @@ impl Dialogs {
             }
         }
         answer_rx.await.unwrap_or_else(|_| Answer::other())
+    }
+
+    /// Replaces dialog `id`'s body (its call's content changed while it
+    /// waits). False when it is gone.
+    pub fn update(&self, id: u64, body: Value) -> bool {
+        let mut inner = self.lock();
+        let Some(pending) = inner.pending.get_mut(&id) else {
+            return false;
+        };
+        pending.view.body = body;
+        self.publish(&inner);
+        true
     }
 
     /// The shell shows dialog `id`.

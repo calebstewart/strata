@@ -30,6 +30,7 @@
 //!   app running without one, and the apps in the background (#297).
 //! - [`notification`]: `Notification` v2, apps' notifications into the
 //!   attention router (#295).
+//! - [`chooser`]: `AppChooser`, "Open … with…" in the palette (#294).
 //!
 //! Not an interface: [`permissions`] reads and edits the frontend's
 //! permission store for the palette (#317), on a connection of its own.
@@ -42,6 +43,7 @@
 
 pub mod access;
 pub mod background;
+pub mod chooser;
 pub mod dialog;
 pub mod inhibit;
 pub mod notification;
@@ -123,6 +125,7 @@ pub async fn start(
     shortcuts: Option<Arc<shortcuts::Shortcuts>>,
     background: Option<Arc<background::Background>>,
     notifications: Option<Arc<notification::Intake>>,
+    defaults: Arc<chooser::Defaults>,
 ) -> Option<Backend> {
     publish(&hub, ServerStatus::Starting);
     // The interfaces, before the name.
@@ -133,6 +136,12 @@ pub async fn start(
         .and_then(|b| match &notifications {
             Some(intake) => b.serve_at(PATH, notification::Interface::new(intake.clone())),
             None => Ok(b),
+        })
+        .and_then(|b| {
+            b.serve_at(
+                PATH,
+                chooser::Interface::new(dialogs.clone(), defaults.clone()),
+            )
         })
         .map(|b| b.build());
     let connection = match built {

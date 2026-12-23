@@ -431,6 +431,7 @@ async fn backend(
         None,
         Some(b.clone()),
         None,
+        std::sync::Arc::new(crate::portal::chooser::Defaults { mimeapps: None }),
     )
     .await
     .unwrap();

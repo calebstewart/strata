@@ -668,7 +668,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   profile=${hm.config.home.path}
   portal=$profile/share/xdg-desktop-portal/portals/strata.portal
   grep -qx 'DBusName=org.freedesktop.impl.portal.desktop.strata' "$portal" \
-    && grep -qx 'Interfaces=org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Inhibit;org.freedesktop.impl.portal.Screenshot;org.freedesktop.impl.portal.Access;org.freedesktop.impl.portal.GlobalShortcuts;org.freedesktop.impl.portal.Background;org.freedesktop.impl.portal.Notification' "$portal" \
+    && grep -qx 'Interfaces=org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Inhibit;org.freedesktop.impl.portal.Screenshot;org.freedesktop.impl.portal.Access;org.freedesktop.impl.portal.GlobalShortcuts;org.freedesktop.impl.portal.Background;org.freedesktop.impl.portal.Notification;org.freedesktop.impl.portal.AppChooser' "$portal" \
     || { echo "strata.portal is missing or wrong:"; cat "$portal"; exit 1; }
   test -e $profile/share/xdg-desktop-portal/portals/gtk.portal \
     || { echo "the gtk portal is not installed"; exit 1; }
@@ -706,6 +706,9 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   # strata's backend.
   grep -qx 'org.freedesktop.impl.portal.Notification=strata;gtk' "$conf" \
     || { echo "strata-portals.conf does not route Notification to strata:"; cat "$conf"; exit 1; }
+  # AppChooser (#294): Open with… in the palette.
+  grep -qx 'org.freedesktop.impl.portal.AppChooser=strata;gtk' "$conf" \
+    || { echo "strata-portals.conf does not route AppChooser to strata:"; cat "$conf"; exit 1; }
   # GlobalShortcuts (#293): strata's runtime binds need the Lua config;
   # with hyprlang it stays with xdph (the default route).
   ${

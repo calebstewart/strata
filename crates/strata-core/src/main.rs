@@ -707,6 +707,7 @@ async fn start_portal(
         shortcuts,
         Some(background),
         Some(notifications),
+        portal::chooser::Defaults::from_env(),
     )
     .await
     {

@@ -1042,6 +1042,7 @@ mod tests {
             None,
             None,
             Some(intake.clone()),
+            Arc::new(super::super::chooser::Defaults { mimeapps: None }),
         )
         .await
         .unwrap();

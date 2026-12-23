@@ -179,6 +179,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The palette's Open with… (#294): which apps, in what order,
+          # what is preselected and answered, offscreen.
+          app-chooser = import ./nix/tests/app-chooser.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # Portal dialogs in the shell: which are taken, which answered
           # 2, each once, offscreen.
           portal-dialogs = import ./nix/tests/portal-dialogs.nix {
