@@ -1,5 +1,5 @@
-# The lock screen's Quickshell configuration: the QML under shell/lock/, a
-# generated Theme.qml and LockConfig.qml, and the PAM stacks it authenticates
+# The lock screen's Quickshell configuration: the QML under shell/lock/ (and
+# the volume and brightness pill from shell/osd/), a generated Theme.qml and LockConfig.qml, and the PAM stacks it authenticates
 # against.
 #
 # The PAM stacks live inside the package because home-manager cannot install
@@ -40,9 +40,19 @@
 let
   theme = import ./theme.nix { inherit lib; };
 
+  # The lock's own QML, and the volume and brightness pill it shares with
+  # strata-shell (#276): the pill, its state and the two files the pill
+  # imports. They keep their place relative to each other, so the pill's
+  # `..` and `../overlay` imports find the lock's own Theme.qml.
   src = lib.fileset.toSource {
-    root = ../shell/lock;
-    fileset = lib.fileset.fileFilter (file: file.hasExt "qml") ../shell/lock;
+    root = ../shell;
+    fileset = lib.fileset.unions [
+      (lib.fileset.fileFilter (file: file.hasExt "qml") ../shell/lock)
+      ../shell/GlassPanel.qml
+      ../shell/osd/OsdPill.qml
+      ../shell/osd/OsdState.qml
+      ../shell/overlay/Glyph.qml
+    ];
   };
 
   # pam_unix is `requisite` so a wrong password stops the stack at once and
@@ -136,7 +146,11 @@ runCommand "strata-lock-0.1.0"
   ''
     dir=$out/share/strata/lock
     mkdir -p "$dir/pam.d"
-    cp -r ${src}/. "$dir"
+    cp -r ${src}/lock/. "$dir"
+    mkdir -p "$dir/osd" "$dir/overlay"
+    cp ${src}/GlassPanel.qml "$dir/"
+    cp ${src}/osd/OsdPill.qml ${src}/osd/OsdState.qml "$dir/osd/"
+    cp ${src}/overlay/Glyph.qml "$dir/overlay/"
     cp "$themeQmlPath" "$dir/Theme.qml"
     cp "$lockConfigQmlPath" "$dir/LockConfig.qml"
     cp "$passwordPamPath" "$dir/pam.d/password"

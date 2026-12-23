@@ -97,6 +97,12 @@ in
 {
   config = lib.mkMerge [
     {
+      # Shared with hm/keymap.nix, whose volume and brightness keys call the
+      # lock screen's `osd` target too (#276). Set unconditionally, like
+      # strataShellConfig (services.nix); lazy, so nothing is built unless
+      # read.
+      _module.args.strataLockConfig = lockConfig;
+
       # Defined even with the lock off, so reading it never fails evaluation;
       # nothing runs unless something calls it.
       programs.strata.lock.command = "${pkgs.writeShellScript "strata-lock-session" ''

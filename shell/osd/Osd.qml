@@ -18,8 +18,9 @@
 // the device brightnessctl changed may not be the first in sysfs.
 //
 // The surface floats over windows, bottom centre, and never takes the
-// keyboard or the pointer. It is not shown on the lock screen, whose
-// session-lock surfaces cover it (#276), nor while the overlay is open.
+// keyboard or the pointer. It is not shown while the overlay is open. The
+// lock screen's session-lock surfaces cover it, so there the lock process
+// draws the same pill itself (shell/lock/LockOsd.qml, #276).
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland

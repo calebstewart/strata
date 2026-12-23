@@ -1,7 +1,9 @@
 // One screen's lock surface (https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase2/lock.html): left-aligned on
 // a palette gradient. The clock and date top-left, the password field with
 // its hint line in the middle, and a footer with count pills on the left and
-// battery and network on the right.
+// battery and network on the right. While a volume, mute or brightness key
+// is pressed, the level pill shows between the field and the footer on the
+// focused screen (LockPill.qml).
 //
 // The root must always instantiate (see shell.qml), so it holds no logic of
 // its own (the veil and its watchdog are a plain Rectangle and Timer; the
@@ -47,6 +49,9 @@ WlSessionLockSurface {
     // desktop, so the veil starts transparent. Read at creation; going false
     // before the fade-in is done covers the desktop at once.
     property bool fromDesktop: false
+    // From shell.qml: the volume and brightness pill's state (LockOsd), or
+    // null in safe mode or if it failed to load.
+    property var osd: null
 
     readonly property bool seeThrough: LockConfig.desktopFade && !LockConfig.safeMode
 
@@ -408,6 +413,20 @@ WlSessionLockSurface {
 
             function onBufferChanged(): void {
                 blink.hold();
+            }
+        }
+
+        // The volume and brightness pill (#276), centred across the screen
+        // and midway between the password hint and the footer, clear of
+        // both. A Loader, so a failure leaves the surface without it. In
+        // `content`, so it fades with the rest on unlock.
+        Loader {
+            x: Math.round((content.width - width) / 2)
+            y: Math.round((authentication.y + authentication.height + footer.y - height) / 2)
+            source: surface.osd !== null ? "LockPill.qml" : ""
+            onLoaded: {
+                item.osd = Qt.binding(() => surface.osd);
+                item.screenName = Qt.binding(() => surface.screen?.name ?? "");
             }
         }
 
