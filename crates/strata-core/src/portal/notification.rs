@@ -42,7 +42,8 @@
 //! GLib's portal client never listens to `ActionInvoked`. An `app.` action
 //! is `org.freedesktop.Application.ActivateAction` on the app's bus name (its
 //! id). Any other is `Activate` there, then `ActionInvoked` to the frontend,
-//! with `[target?, platform-data, response?]`. A reply's text is the
+//! with `[target?, platform-data, response?]`. An app whose id is no bus
+//! name (a host app's one-word id, `firefox`) only gets `ActionInvoked`. A reply's text is the
 //! response, after the target. `platform-data` carries no activation token
 //! (#339).
 //!
@@ -650,12 +651,19 @@ where
     }
 }
 
+/// Whether strata can call the app on its id: a well-known bus name (a
+/// host app's id off its scope may be one word, `firefox`, which is not).
+pub fn callable(app_id: &str) -> bool {
+    zbus::names::WellKnownName::try_from(app_id).is_ok()
+}
+
 async fn activate(connection: &Connection, emitter: &SignalEmitter<'_>, a: Activation) {
     let platform_data: HashMap<&str, Value> = HashMap::new();
+    let callable = callable(&a.app_id);
     let response = a
         .response
         .map(|r| OwnedValue::try_from(Value::from(r)).expect("a string has no fds"));
-    if let (Some(name), false) = (a.act.name.strip_prefix("app."), a.app_id.is_empty()) {
+    if let (Some(name), true) = (a.act.name.strip_prefix("app."), callable) {
         let mut parameter: Vec<OwnedValue> = Vec::new();
         parameter.extend(a.act.target);
         parameter.extend(response);
@@ -668,7 +676,7 @@ async fn activate(connection: &Connection, emitter: &SignalEmitter<'_>, a: Activ
         .await;
         return;
     }
-    if !a.app_id.is_empty() {
+    if callable {
         call_app(connection, &a.app_id, "Activate", &(&platform_data,)).await;
     }
     let mut parameter: Vec<OwnedValue> = Vec::new();
@@ -975,6 +983,13 @@ mod tests {
         assert_eq!(history["app"], json!("An app"));
         assert_eq!(history["desktopEntry"], json!(null));
         assert!(intake.add(&"x".repeat(300), "1", &HashMap::new()).is_err());
+    }
+
+    #[test]
+    fn only_bus_names_are_called() {
+        assert!(callable("org.gnome.Fractal"));
+        assert!(!callable("firefox"));
+        assert!(!callable(""));
     }
 
     #[test]

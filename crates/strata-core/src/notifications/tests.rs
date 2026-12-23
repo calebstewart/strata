@@ -1743,3 +1743,16 @@ async fn rules_match_the_desktop_entry_too() {
     f.notify(from("org.other.Chat"));
     assert_eq!(f.event().unwrap().0, "notifications.toast");
 }
+
+#[tokio::test]
+async fn tray_notifications_are_not_missed_while_locked() {
+    let f = Fixture::new();
+    f.router.set_locked(true);
+    f.notify(Incoming {
+        tray: true,
+        ..app("ongoing call", Urgency::Normal)
+    });
+    assert!(f.router.lock().missed.is_empty());
+    f.notify(app("message", Urgency::Normal));
+    assert_eq!(f.router.lock().missed.len(), 1);
+}

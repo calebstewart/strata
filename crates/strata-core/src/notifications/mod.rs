@@ -1014,6 +1014,7 @@ impl Notifications {
                 && decision == (Route::History { unread: true })
                 && n.source != Source::Agent
                 && !n.transient
+                && !n.tray
                 && !(n.source == Source::App && ctx.rule == Some(Rule::NoToasts))
             {
                 inner.missed.insert(id);
