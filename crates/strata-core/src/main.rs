@@ -102,6 +102,9 @@ fn main() {
     if config.home.is_none() {
         config.home = std::env::var("HOME").ok().filter(|h| h.starts_with('/'));
     }
+    if config.theme.is_none() {
+        config.theme = default_theme_path();
+    }
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -265,6 +268,10 @@ async fn run(config: Config) -> Result<(), String> {
     // Portal dialogs (#286) are centred on the asking app's monitor.
     let portal_dialogs =
         portal::dialog::Dialogs::new(hub.clone(), Arc::new(PortalPlacer { hypr: hypr.clone() }));
+    // The Settings portal's appearance (#287), from theme.json.
+    let portal_settings = portal::settings::Settings::new(
+        config.theme.clone().map(PathBuf::from).unwrap_or_default(),
+    );
 
     let projects = project::ProjectService::new(
         config,
@@ -375,6 +382,7 @@ async fn run(config: Config) -> Result<(), String> {
         }),
     );
     portal::dialog::register(&mut registry, portal_dialogs.clone());
+    portal::settings::register(&mut registry, portal_settings.clone());
 
     let listener = rpc::server::bind(&socket)
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
@@ -402,7 +410,7 @@ async fn run(config: Config) -> Result<(), String> {
     ));
     tokio::spawn(notifications.clone().follow_projects());
     tokio::spawn(start_notification_server(notifications, projects));
-    tokio::spawn(start_portal(hub.clone(), portal_dialogs));
+    tokio::spawn(start_portal(hub.clone(), portal_dialogs, portal_settings));
 
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|e| format!("cannot handle SIGTERM: {e}"))?;
@@ -521,9 +529,27 @@ async fn start_notification_server(
     notifications::dbus::start(builder, router, Some(resolver)).await;
 }
 
+/// `$XDG_CONFIG_HOME/strata/theme.json`, or `~/.config/strata/theme.json`.
+fn default_theme_path() -> Option<String> {
+    let config = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|d| d.starts_with('/'))
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .filter(|h| h.starts_with('/'))
+                .map(|h| format!("{h}/.config"))
+        })?;
+    Some(format!("{config}/strata/theme.json"))
+}
+
 /// Serves strata's portal backend on the session bus for as long as
 /// strata-core runs, if the name is free (see portal).
-async fn start_portal(hub: Arc<StateHub>, dialogs: Arc<portal::dialog::Dialogs>) {
+async fn start_portal(
+    hub: Arc<StateHub>,
+    dialogs: Arc<portal::dialog::Dialogs>,
+    settings: Arc<portal::settings::Settings>,
+) {
     let builder = match zbus::connection::Builder::session() {
         Ok(builder) => builder,
         Err(err) => {
@@ -532,7 +558,7 @@ async fn start_portal(hub: Arc<StateHub>, dialogs: Arc<portal::dialog::Dialogs>)
             return;
         }
     };
-    if let Some(backend) = portal::start(builder, hub, dialogs).await {
+    if let Some(backend) = portal::start(builder, hub, dialogs, settings).await {
         // The connection holds the name: keep it.
         std::future::pending::<()>().await;
         drop(backend);

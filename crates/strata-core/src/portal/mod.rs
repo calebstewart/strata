@@ -15,9 +15,10 @@
 //! - [`dialog`]: dialogs the shell shows, through the `portalDialogs` part
 //!   and answered with `portal.dialog.answer`.
 //!
-//! Interfaces (Settings, #287, the first) are served at [`PATH`] on the
-//! connection [`start`] makes, and listed in `strata.portal`'s `Interfaces`.
-//! None is yet: the backend owns its name and answers nothing.
+//! Interfaces are served at [`PATH`] on the connection [`start`] makes, and
+//! listed in `strata.portal`'s `Interfaces` (nix/package.nix):
+//!
+//! - [`settings`]: `Settings`, strata's palette for apps (#287).
 //!
 //! **Owning the name.** As the notification server does: the objects are
 //! served before the name is requested (the frontend may already be waiting
@@ -28,6 +29,7 @@
 pub mod dialog;
 pub mod request;
 pub mod session;
+pub mod settings;
 #[cfg(test)]
 mod tests;
 
@@ -46,7 +48,6 @@ pub use request::Response;
 /// carry it too.
 pub const NAME: &str = "org.freedesktop.impl.portal.desktop.strata";
 /// Where the frontend calls every backend interface.
-#[allow(dead_code)] // Interfaces are served here from #287 on.
 pub const PATH: &str = "/org/freedesktop/portal/desktop";
 
 /// The `portals` part's `server`.
@@ -94,10 +95,18 @@ pub async fn start(
     builder: zbus::connection::Builder<'_>,
     hub: Arc<StateHub>,
     dialogs: Arc<dialog::Dialogs>,
+    settings: Arc<settings::Settings>,
 ) -> Option<Backend> {
     publish(&hub, ServerStatus::Starting);
-    // Interfaces go here, `builder.serve_at(PATH, ...)`, before the name.
-    let connection = match builder.build().await {
+    // The interfaces, before the name.
+    let built = builder
+        .serve_at(PATH, settings::Interface(settings.clone()))
+        .map(|b| b.build());
+    let connection = match built {
+        Ok(build) => build.await,
+        Err(err) => Err(err),
+    };
+    let connection = match connection {
         Ok(c) => c,
         Err(err) => {
             tracing::warn!("portal: no session bus ({err}); running without the portal backend");
@@ -113,6 +122,7 @@ pub async fn start(
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {
             tracing::info!("portal: serving {NAME}");
             tokio::spawn(sessions.clone().follow_peers());
+            settings.attach(connection.clone());
             ServerStatus::Owned
         }
         Ok(RequestNameReply::Exists | RequestNameReply::InQueue) | Err(zbus::Error::NameTaken) => {

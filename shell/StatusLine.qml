@@ -161,7 +161,7 @@ PanelWindow {
         color: Theme.attention
 
         SequentialAnimation on opacity {
-            running: attention.visible
+            running: attention.visible && !Theme.reducedMotion
             loops: Animation.Infinite
 
             NumberAnimation {

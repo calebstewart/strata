@@ -126,8 +126,8 @@ Item {
 
             Rectangle {
                 width: parent.width
-                height: tab.active ? Theme.statusLineHeight + root.reveal * (Theme.statusTabHeight - Theme.statusLineHeight) : Theme.statusLineHeight
-                bottomLeftRadius: tab.active ? root.reveal * Theme.radiusChip : 0
+                height: tab.active ? Theme.statusLineHeight + Theme.moved(root.reveal) * (Theme.statusTabHeight - Theme.statusLineHeight) : Theme.statusLineHeight
+                bottomLeftRadius: tab.active ? Theme.moved(root.reveal) * Theme.radiusChip : 0
                 bottomRightRadius: bottomLeftRadius
                 color: tab.hot ? Theme.hovered(StatusSegments.projectColor(tab.modelData)) : StatusSegments.projectColor(tab.modelData)
                 opacity: tab.active || tab.hot ? 1 : Theme.projectDimOpacity

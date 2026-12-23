@@ -244,6 +244,19 @@ in
       '';
     };
 
+    ui.reducedMotion = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      example = true;
+      description = ''
+        Reduce motion, in strata and in apps. strata's surfaces stop moving
+        (no slides, scaling or growth; the agent pulse and the spinner stand
+        still) but still fade, and the Settings portal tells apps
+        (`reduced-motion` in `org.freedesktop.appearance`), so libadwaita
+        and browsers that follow it do the same.
+      '';
+    };
+
     fonts = {
       sans = fontOption {
         what = "sans-serif face, for nearly all of strata's UI text";

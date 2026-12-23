@@ -137,7 +137,7 @@ Item {
     }
 
     visible: reveal > 0
-    implicitHeight: reveal * (Theme.tileHeight + gap) - gap
+    implicitHeight: Theme.moved(reveal) * (Theme.tileHeight + gap) - gap
     clip: true
 
     SequentialAnimation {
@@ -214,7 +214,7 @@ Item {
 
         Behavior on scale {
             NumberAnimation {
-                duration: Theme.motionFast
+                duration: Theme.motionMove(Theme.motionFast)
                 easing.type: Theme.motionEasing
             }
         }
@@ -589,7 +589,7 @@ Item {
 
                                     Behavior on width {
                                         NumberAnimation {
-                                            duration: Theme.motionFast
+                                            duration: Theme.motionMove(Theme.motionFast)
                                         }
                                     }
                                 }

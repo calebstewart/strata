@@ -137,7 +137,7 @@ PanelWindow {
             id: shade
 
             x: -Theme.hairline
-            y: -radius - strip.height - (1 - root.reveal) * (root.shadeHeight + shadowRoom)
+            y: -radius - strip.height - (1 - Theme.moved(root.reveal)) * (root.shadeHeight + shadowRoom)
             width: parent.width + 2 * Theme.hairline
             height: root.shadeHeight + radius
 

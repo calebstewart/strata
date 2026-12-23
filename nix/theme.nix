@@ -40,6 +40,21 @@ rec {
 
   missingSlots = palette: lib.filter (slot: !(palette ? ${slot})) slots;
 
+  # A colour's brightness for comparing two colours: Rec. 709's weights on
+  # the encoded channels, in integers. Not a luminance (the channels are not
+  # linearised), which an ordering between two distant colours does not need.
+  brightness =
+    hex:
+    let
+      channel = i: lib.fromHexString (builtins.substring (2 * i) 2 hex);
+    in
+    2126 * channel 0 + 7152 * channel 1 + 722 * channel 2;
+
+  # "light" when the background (base00) is brighter than the text (base05),
+  # else "dark": what the Settings portal tells apps (#287). No threshold, so
+  # any palette whose text is darker than its background is a light one.
+  scheme = palette: if brightness palette.base00 > brightness palette.base05 then "light" else "dark";
+
   # `fg` and `bg` mixed, `num/den` of the way from `bg` to `fg`, channel by
   # channel. Works for light palettes too (fg darker than bg).
   mix =
@@ -259,6 +274,8 @@ rec {
       palette,
       scale,
       fonts ? defaultFonts,
+      # programs.strata.ui.reducedMotion: nothing moves (see motionMove).
+      reducedMotion ? false,
     }:
     let
       t = tokens;
@@ -458,6 +475,20 @@ rec {
           readonly property int motionDwell: ${num t.motion.dwell}
           readonly property int motionEasing: Easing.OutCubic
 
+          // Reduced motion (programs.strata.ui.reducedMotion), which the
+          // Settings portal tells apps too. Nothing moves: no slide, scale
+          // or growth, and loops (the agent pulse, the spinner) stand still.
+          // Fades and colour changes stay, so nothing appears abruptly.
+          //   NumberAnimation { duration: Theme.motionMove(Theme.motionFast) }  // a movement
+          //   x: (1 - Theme.moved(root.reveal)) * width  // a movement driven by a fade's progress
+          readonly property bool reducedMotion: ${lib.boolToString reducedMotion}
+          function motionMove(ms: int): int {
+              return reducedMotion ? 0 : ms;
+          }
+          function moved(progress: real): real {
+              return reducedMotion ? 1 : progress;
+          }
+
           // The one clock and date format: `23:04`, `Friday, 18 December`.
           readonly property string clockFormat: ${str t.formats.clock}
           readonly property string dateFormat: ${str t.formats.date}
@@ -466,16 +497,26 @@ rec {
     '';
 
   # The same roles for anything that is not QML (the daemon, scripts), with
-  # the fonts and the unscaled tokens.
+  # the fonts and the unscaled tokens. `appearance` is what strata-core's
+  # Settings portal serves apps (#287): the scheme, the accent, the
+  # contrast and whether motion is reduced.
   mkThemeJson =
     {
       palette,
       scale,
       fonts ? defaultFonts,
+      reducedMotion ? false,
     }:
     builtins.toJSON {
       colours = lib.mapAttrs (_: hex: "#${hex}") (roles palette);
       projectColours = map (hex: "#${hex}") (projectColours palette);
+      appearance = {
+        colorScheme = scheme palette;
+        accent = "#${(roles palette).accent}";
+        # strata's surfaces have no high-contrast variant.
+        contrast = "normal";
+        inherit reducedMotion;
+      };
       inherit scale fonts tokens;
     };
 

@@ -17,6 +17,7 @@ let
       themePalette = cfg.palette;
       uiScale = cfg.ui.scale;
       uiFonts = lib.mapAttrs (_: font: font.family) cfg.fonts;
+      uiReducedMotion = cfg.ui.reducedMotion;
       suspendCommand = cfg.idle.suspendCommand;
       idle = {
         inherit (cfg.idle)
@@ -55,6 +56,12 @@ let
     builtins.toJSON (
       {
         inherit (cfg) layout;
+        # The theme file, which the Settings portal serves from
+        # (crates/strata-core/src/portal/settings.rs). A path under
+        # ~/.config, not the store file, so the theme does not make this a
+        # new config: strata-core reads it again (`theme.reload`) rather
+        # than restarting for it.
+        theme = "${config.xdg.configHome}/strata/theme.json";
         # Hyprland's request socket takes dispatchers in the config's own
         # language: Lua (`hl.dsp.*`) on 0.55+, hyprlang before.
         hyprland.dispatchSyntax =
@@ -208,9 +215,24 @@ in
 
       xdg.configFile."strata/theme.json".text = theme.mkThemeJson {
         inherit (cfg) palette;
-        inherit (cfg.ui) scale;
+        inherit (cfg.ui) scale reducedMotion;
         fonts = lib.mapAttrs (_: font: font.family) cfg.fonts;
       };
+
+      # strata-core serves theme.json's `appearance` to apps through the
+      # Settings portal (#287). It reads the file when it starts; a running
+      # one is asked to read it again here, once the new file is linked and
+      # before units restart, so apps that are open switch palette without
+      # restarting. A strata-core that is down reads the new file when it
+      # starts; one this switch restarts (design mode's viewer carries the
+      # palette, so a palette change can) has told apps before it stops.
+      home.activation.strataThemeReload =
+        lib.hm.dag.entryBetween [ "reloadSystemd" ] [ "linkGeneration" ]
+          ''
+            run ${pkgs.coreutils}/bin/env XDG_RUNTIME_DIR="''${XDG_RUNTIME_DIR:-/run/user/$UID}" \
+              ${pkgs.coreutils}/bin/timeout 5 ${lib.getExe' cfg.package "strata"} call theme.reload \
+              >/dev/null 2>&1 || true
+          '';
 
       systemd.user.targets.strata = {
         Unit = {
