@@ -7,7 +7,7 @@ use futures_util::StreamExt;
 use zbus::zvariant::OwnedValue;
 use zbus::Connection;
 
-use super::{changed, BoxFuture, Grant, TABLES};
+use super::{changed, detail, BoxFuture, Grant, TABLES};
 use crate::state::StateHub;
 
 #[zbus::proxy(
@@ -62,15 +62,17 @@ impl Store {
         for table in TABLES {
             for id in self.proxy.list(table.name).await? {
                 // Deleted between the two calls: nothing to list.
-                let Ok((apps, _)) = self.proxy.lookup(table.name, &id).await else {
+                let Ok((apps, data)) = self.proxy.lookup(table.name, &id).await else {
                     continue;
                 };
+                let detail = detail(&data);
                 for (app, values) in apps {
                     out.push(Grant {
                         table: table.name,
                         id: id.clone(),
                         app,
                         values,
+                        detail: detail.clone(),
                     });
                 }
             }

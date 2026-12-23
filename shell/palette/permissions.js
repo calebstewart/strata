@@ -5,7 +5,10 @@
 // `permissions.list` (docs/protocol.md): each is one app's entry under one
 // id of one table of the frontend's permission store, with `settable`
 // (yes/no/ask values, so it can be denied) and `ask` (the portal asks
-// again on "ask"). `app` "" is every unsandboxed app.
+// again on "ask"). `app` "" is every unsandboxed app. A restore token
+// (#340: a share made with "don't ask again") is an id of its own in
+// `screencast`, `remote-desktop` or `input-capture`, with `detail`
+// `{kind, name}` when strata-core could read what it shares.
 
 // What a table/id is, as people say it.
 const names = {
@@ -21,7 +24,28 @@ const names = {
     "usb/usb": "USB"
 };
 
+// The restore tokens' tables, and what a screen-cast token shares.
+const tokens = {
+    "screencast": "Screen share",
+    "remote-desktop": "Remote desktop",
+    "input-capture": "Input capture"
+};
+const shares = {
+    "screen": "Screen share",
+    "window": "Window share",
+    "workspace": "Workspace share",
+    "region": "Region share"
+};
+
+function token(g) {
+    return tokens[g.table] !== undefined;
+}
+
 function what(g) {
+    if (token(g)) {
+        const k = g.table === "screencast" && g.detail ? shares[g.detail.kind] : undefined;
+        return (k ?? tokens[g.table]) + ", without asking";
+    }
     const n = names[g.table + "/" + g.id];
     if (n)
         return n;
@@ -32,9 +56,12 @@ function what(g) {
 
 // Whether the grant lets the app do it now: what Tab or revoking takes
 // away from an app that may already be using it. A location entry is an
-// accuracy, "NONE" for none; an inhibit entry the kinds allowed.
+// accuracy, "NONE" for none; an inhibit entry the kinds allowed; a
+// restore token, held at all, lets the app share again unasked.
 function allows(g) {
     const v = g.values ?? [];
+    if (token(g))
+        return true;
     if (g.table === "location")
         return v.length > 0 && v[0] !== "NONE";
     if (!g.settable)
@@ -59,9 +86,12 @@ function state(g) {
 }
 
 // What more there is to say than allowed or denied: a location's accuracy
-// ("exact", "city"), an inhibit's kinds, a value strata does not know.
+// ("exact", "city"), an inhibit's kinds, what a restore token shares (the
+// output, window class or workspace), a value strata does not know.
 function detail(g) {
     const v = g.values ?? [];
+    if (token(g))
+        return g.detail && g.detail.name ? String(g.detail.name) : "";
     if (g.table === "location")
         return v.length > 0 && v[0] !== "NONE" ? String(v[0]).toLowerCase() : "";
     if (g.settable && v.length === 1 && ["yes", "no", "ask"].includes(v[0]))
@@ -102,7 +132,7 @@ function entries(grants, appNames, icons) {
             glyph: g.app === "" ? "◇" : undefined,
             icon: g.app === "" ? "" : (icons && icons[g.app]) || "",
             label: app + " · " + what(g),
-            extra: [g.app, state(g), d, "permission access portal"].filter(s => s).join(" "),
+            extra: [g.app, state(g), d, token(g) ? g.table + " restore token" : "", "permission access portal"].filter(s => s).join(" "),
             hint: d,
             selectedHint: g.app === "" ? [d, "every app not in a sandbox"].filter(s => s).join(" · ") : "",
             grant: g,

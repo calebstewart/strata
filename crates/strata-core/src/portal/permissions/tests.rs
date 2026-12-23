@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde_json::json;
 use strata_ipc::codes;
 use zbus::object_server::SignalEmitter;
-use zbus::zvariant::{OwnedValue, Value as Variant};
+use zbus::zvariant::{Dict, OwnedValue, Signature, StructureBuilder, Value as Variant};
 
 use super::*;
 use crate::notifications::tests::{connect, private_bus};
@@ -20,6 +20,44 @@ struct Fake(Arc<Mutex<Tables>>);
 
 fn nothing() -> OwnedValue {
     OwnedValue::try_from(Variant::from(0u8)).unwrap()
+}
+
+/// Restore data as xdph 1.5.0 writes it: `(suv)`, the `v` an `a{sv}`.
+fn xdph(backend: &str, pairs: Vec<(&str, Variant<'static>)>) -> Variant<'static> {
+    let mut d = Dict::new(&Signature::Str, &Signature::Variant);
+    for (k, v) in pairs {
+        d.add(k.to_owned(), v).unwrap();
+    }
+    StructureBuilder::new()
+        .add_field(backend.to_owned())
+        .add_field(3u32)
+        .add_field(Variant::from(d))
+        .build()
+        .unwrap()
+        .into()
+}
+
+fn window_token() -> Variant<'static> {
+    xdph(
+        "hyprland",
+        vec![
+            ("windowHandle", Variant::from(42u64)),
+            ("windowClass", Variant::from("firefox")),
+            ("timeIssued", Variant::from(1_700_000_000u64)),
+            ("token", Variant::from("todo")),
+            ("withCursor", Variant::from(2u32)),
+        ],
+    )
+}
+
+/// The data the frontend stored with an id: restore data for the seeded
+/// window share, a placeholder elsewhere.
+fn data(table: &str, id: &str) -> OwnedValue {
+    if (table, id) == ("screencast", "token") {
+        OwnedValue::try_from(window_token()).unwrap()
+    } else {
+        nothing()
+    }
 }
 
 #[zbus::interface(name = "org.freedesktop.impl.portal.PermissionStore")]
@@ -43,7 +81,7 @@ impl Fake {
             .get(table)
             .and_then(|t| t.get(id))
             .ok_or_else(|| zbus::fdo::Error::Failed("No entry".into()))?;
-        Ok((apps.clone(), nothing()))
+        Ok((apps.clone(), data(table, id)))
     }
 
     async fn set_permission(
@@ -126,7 +164,10 @@ fn seeded() -> Tables {
     );
     // Not a table strata lists: never shown, never touched.
     put("documents", "abc123", "org.mozilla.firefox", &["read"]);
+    // Restore tokens: one whose data says what it shares, one whose
+    // doesn't.
     put("screencast", "token", "org.mozilla.firefox", &["yes"]);
+    put("remote-desktop", "rd-token", "com.example.Remote", &["yes"]);
     t
 }
 
@@ -181,10 +222,15 @@ async fn lists_the_known_tables_unsandboxed_apps_last() {
     assert_eq!(
         list,
         json!({ "grants": [
+            { "table": "remote-desktop", "id": "rd-token", "app": "com.example.Remote",
+              "values": ["yes"], "settable": false, "ask": false },
             { "table": "location", "id": "location", "app": "org.gnome.Maps",
               "values": ["EXACT", "1700000000"], "settable": false, "ask": false },
             { "table": "devices", "id": "camera", "app": "org.mozilla.firefox",
               "values": ["yes"], "settable": true, "ask": true },
+            { "table": "screencast", "id": "token", "app": "org.mozilla.firefox",
+              "values": ["yes"], "settable": false, "ask": false,
+              "detail": { "kind": "window", "name": "firefox" } },
             { "table": "notifications", "id": "notification", "app": "org.signal.Signal",
               "values": ["yes"], "settable": true, "ask": false },
             { "table": "devices", "id": "camera", "app": "",
@@ -215,6 +261,81 @@ async fn revoking_deletes_the_apps_entry_and_announces_it() {
         .unwrap();
     assert_eq!(e.method, "permissions.changed");
     assert_eq!(e.params, json!({ "table": "devices", "id": "camera" }));
+}
+
+#[tokio::test]
+async fn revoking_a_restore_token_deletes_it_and_announces_it() {
+    let Some(f) = fixture().await else { return };
+    let mut events = f.hub.events();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    f.permissions
+        .remove("screencast", "token", "org.mozilla.firefox")
+        .await
+        .unwrap();
+    assert!(f.tables.lock().unwrap()["screencast"]["token"].is_empty());
+    let e = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .expect("no event")
+        .unwrap();
+    assert_eq!(e.method, "permissions.changed");
+    assert_eq!(e.params, json!({ "table": "screencast", "id": "token" }));
+    // Gone: a stale row is refused rather than recreated.
+    assert_eq!(
+        f.permissions
+            .remove("screencast", "token", "org.mozilla.firefox")
+            .await
+            .unwrap_err()
+            .code,
+        codes::NOT_FOUND
+    );
+}
+
+#[test]
+fn restore_data_says_what_was_shared() {
+    let d = |v: Variant<'_>| detail(&v).map(|d| (d.kind, d.name));
+    assert_eq!(d(window_token()), Some(("window", "firefox".into())));
+    // The frontend stores it inside a `v`.
+    assert_eq!(
+        d(Variant::Value(Box::new(window_token()))),
+        Some(("window", "firefox".into()))
+    );
+    assert_eq!(
+        d(xdph("hyprland", vec![("output", Variant::from("DP-1"))])),
+        Some(("screen", "DP-1".into()))
+    );
+    let geometry = StructureBuilder::new()
+        .add_field(0u32)
+        .add_field(0u32)
+        .add_field(640u32)
+        .add_field(480u32)
+        .build()
+        .unwrap();
+    assert_eq!(
+        d(xdph(
+            "hyprland",
+            vec![
+                ("output", Variant::from("DP-1")),
+                ("geometry", Variant::from(geometry)),
+            ]
+        )),
+        Some(("region", "DP-1".into()))
+    );
+    assert_eq!(
+        d(xdph("hyprland", vec![("workspace", Variant::from("3"))])),
+        Some(("workspace", "3".into()))
+    );
+    // Another backend's data, none, or nothing named: no detail.
+    assert_eq!(
+        d(xdph("gnome", vec![("output", Variant::from("DP-1"))])),
+        None
+    );
+    assert_eq!(d(Variant::from(0u8)), None);
+    assert_eq!(d(xdph("hyprland", vec![])), None);
+}
+
+#[test]
+fn the_seeded_token_is_shaped_as_the_frontend_stores_it() {
+    assert_eq!(window_token().value_signature().to_string(), "(suv)");
 }
 
 #[tokio::test]
@@ -254,6 +375,7 @@ async fn refuses_yes_unknown_tables_ask_where_ignored_and_missing_entries() {
         code(p.remove("documents", "abc123", "org.mozilla.firefox").await),
         codes::INVALID_PARAMS
     );
+    // A restore token can only be revoked.
     assert_eq!(
         code(
             p.set("screencast", "token", "org.mozilla.firefox", "no")
@@ -296,12 +418,10 @@ async fn changes_to_unlisted_tables_are_not_announced() {
     let hub = StateHub::new();
     let mut events = hub.events();
     changed(&hub, "documents", "abc123");
-    changed(&hub, "screenshot", "screenshot");
+    changed(&hub, "desktop-used-apps", "text/plain");
+    changed(&hub, "input-capture", "token");
     let e = events.recv().await.unwrap();
-    assert_eq!(
-        e.params,
-        json!({ "table": "screenshot", "id": "screenshot" })
-    );
+    assert_eq!(e.params, json!({ "table": "input-capture", "id": "token" }));
 }
 
 #[tokio::test]
