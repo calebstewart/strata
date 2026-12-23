@@ -11,9 +11,10 @@
 var segmentsMax = 4;
 
 // The dialogs the card shows, oldest first (the part's order): Access
-// dialogs, and apps' global shortcuts (#293, shortcuts.js).
+// dialogs, apps' global shortcuts (#293, shortcuts.js) and apps running in
+// the background (#297, background.js).
 function queue(dialogs) {
-    return (dialogs ?? []).filter(d => d.kind === "access" || d.kind === "shortcuts");
+    return (dialogs ?? []).filter(d => d.kind === "access" || d.kind === "shortcuts" || d.kind === "background");
 }
 
 function kindOf(choice) {

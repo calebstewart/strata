@@ -62,6 +62,20 @@ Item {
         };
     }
 
+    function background(id, appId) {
+        return {
+            id: id,
+            kind: "background",
+            appId: appId ?? "org.gnome.Fractal",
+            parent: "",
+            monitor: "eDP-1",
+            since: 0,
+            body: {
+                name: "Fractal"
+            }
+        };
+    }
+
     readonly property var remember: ({ id: "remember", label: "Remember this choice", options: [], initial: "true" })
     readonly property var scope: ({ id: "scope", label: "Apply to", options: [{ id: "session", label: "This session" }, { id: "always", label: "Always" }], initial: "always" })
 
@@ -240,6 +254,48 @@ Item {
             tryCompare(card, "armed", true, 2000);
             wait(100);
             grabImage(top).save(Out.dir + "/shortcuts.png");
+        }
+
+        function test_background_starts_on_this_time() {
+            show([background(30)]);
+            compare(card.title, "Fractal is running in the background");
+            compare(card.focusIndex, 1);
+            // Not armed yet: Enter does nothing.
+            keyClick(Qt.Key_Return);
+            compare(answers(), []);
+            tryCompare(card, "armed", true, 2000);
+            keyClick(Qt.Key_Return);
+            compare(answers(), [{ id: 30, response: 0, results: { result: 2 } }]);
+        }
+
+        function test_background_esc_is_this_time_even_on_stop() {
+            show([background(31)]);
+            keyClick(Qt.Key_Tab);
+            compare(card.focusIndex, 2);
+            keyClick(Qt.Key_Escape);
+            compare(answers(), [{ id: 31, response: 0, results: { result: 2 } }]);
+        }
+
+        function test_background_stop_and_allow_are_chosen() {
+            show([background(32)]);
+            tryCompare(card, "armed", true, 2000);
+            keyClick(Qt.Key_Tab);
+            keyClick(Qt.Key_Return);
+            compare(answers(), [{ id: 32, response: 0, results: { result: 0 } }]);
+
+            StrataState.calls = [];
+            show([background(33)]);
+            keyClick(Qt.Key_Backtab);
+            compare(card.focusIndex, 0);
+            keyClick(Qt.Key_Space);
+            compare(answers(), [{ id: 33, response: 0, results: { result: 1 } }]);
+        }
+
+        function test_the_background_card_draws() {
+            show([background(34)]);
+            tryCompare(card, "armed", true, 2000);
+            wait(100);
+            grabImage(top).save(Out.dir + "/background.png");
         }
 
         function test_the_card_draws() {

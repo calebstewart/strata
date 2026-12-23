@@ -292,6 +292,8 @@ async fn run(config: Config) -> Result<(), String> {
     // Apps' global shortcuts (#293): runtime binds need Hyprland's Lua.
     let app_shortcuts = (config.hyprland.dispatch_syntax == config::DispatchSyntax::Lua)
         .then(|| start_shortcuts(store.clone(), hub.clone(), hypr.clone()));
+    // The Background portal (#297).
+    let background = start_background(hub.clone(), hypr.clone());
 
     let power_store = store.clone();
     let projects = project::ProjectService::new(
@@ -483,6 +485,7 @@ async fn run(config: Config) -> Result<(), String> {
     // What apps were allowed through the portals (#317).
     let permissions = portal::permissions::Permissions::new();
     portal::permissions::rpc::register(&mut registry, permissions.clone());
+    portal::background::rpc::register(&mut registry, background.clone());
 
     let listener = rpc::server::bind(&socket)
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
@@ -524,6 +527,7 @@ async fn run(config: Config) -> Result<(), String> {
         inhibits,
         portal_capture,
         app_shortcuts,
+        background,
     ));
 
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -676,6 +680,7 @@ async fn start_portal(
     inhibits: Arc<portal::inhibit::Inhibits>,
     capture: Arc<portal::screenshot::Programs>,
     shortcuts: Option<Arc<portal::shortcuts::Shortcuts>>,
+    background: Arc<portal::background::Background>,
 ) {
     let builder = match zbus::connection::Builder::session() {
         Ok(builder) => builder,
@@ -694,6 +699,7 @@ async fn start_portal(
         Some(inhibits),
         capture,
         shortcuts,
+        Some(background),
     )
     .await
     {
@@ -746,6 +752,22 @@ fn start_shortcuts(
         }
     });
     shortcuts
+}
+
+/// The Background portal (#297): app states from Hyprland's clients, told
+/// to the frontend as windows come and go (on a connection of its own to
+/// the event socket).
+fn start_background(hub: Arc<StateHub>, hypr: hypr::Hypr) -> Arc<portal::background::Background> {
+    let events = hypr.locator().clone();
+    let background = portal::background::Background::new(
+        hub,
+        Arc::new(portal::background::Hyprland(hypr)),
+        Arc::new(portal::background::Proc),
+    );
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(hypr::events::run(events, tx));
+    tokio::spawn(background.clone().follow(rx));
+    background
 }
 
 /// systemd's fd store when strata-core runs under it, else nothing.

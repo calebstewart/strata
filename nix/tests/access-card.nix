@@ -6,8 +6,10 @@
 # Enter allows only once armed, Esc denies, Tab
 # reaches Deny, and Space and the arrows change choices. For app shortcuts
 # (#293): rows tick and untick, a taken key cannot be ticked, Enter takes a
-# new key (checked with strata-core) and the ticked ones are sent. The
-# cards are saved as $out/card.png and $out/shortcuts.png.
+# new key (checked with strata-core) and the ticked ones are sent. For an
+# app in the background (#297): the keys start on "This time", Esc is "This
+# time" even on "Stop it", and Enter presses the focused button. The cards
+# are saved as $out/card.png, $out/shortcuts.png and $out/background.png.
 {
   pkgs,
   shell,
@@ -31,7 +33,7 @@ pkgs.runCommand "strata-access-card-test"
       ${shell}/share/strata/shell/Theme.qml > t/Theme.qml
     cp ${shell}/share/strata/shell/GlassPanel.qml t/
     cp ${shell}/share/strata/shell/agents/ChatButton.qml t/agents/
-    cp ${shell}/share/strata/shell/portal/access.js ${shell}/share/strata/shell/portal/shortcuts.js t/portal/
+    cp ${shell}/share/strata/shell/portal/access.js ${shell}/share/strata/shell/portal/shortcuts.js ${shell}/share/strata/shell/portal/background.js t/portal/
     # The window's own lines go; the rest of the card is as shipped.
     sed -e '/^import Quickshell/d' \
       -e 's/^PanelWindow {/Item {/' \

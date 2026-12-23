@@ -26,6 +26,8 @@
 //! - [`access`]: `Access`, the "may this app…?" card (#291).
 //! - [`shortcuts`]: `GlobalShortcuts`, apps' keys, approved and bound in
 //!   Hyprland at runtime (#293).
+//! - [`background`]: `Background`, which apps have windows, the card for an
+//!   app running without one, and the apps in the background (#297).
 //!
 //! Not an interface: [`permissions`] reads and edits the frontend's
 //! permission store for the palette (#317), on a connection of its own.
@@ -37,6 +39,7 @@
 //! `server: "taken"` in the `portals` part, and runs without the backend.
 
 pub mod access;
+pub mod background;
 pub mod dialog;
 pub mod inhibit;
 pub mod permissions;
@@ -46,7 +49,7 @@ pub mod session;
 pub mod settings;
 pub mod shortcuts;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 
@@ -106,6 +109,7 @@ pub struct Backend {
 /// Connects with `builder` (the session bus, or a test bus), serves the
 /// backend's interfaces and requests [`NAME`] without queueing. Returns the
 /// backend when the name is ours.
+#[allow(clippy::too_many_arguments)] // One per interface.
 pub async fn start(
     builder: zbus::connection::Builder<'_>,
     hub: Arc<StateHub>,
@@ -114,6 +118,7 @@ pub async fn start(
     inhibits: Option<Arc<inhibit::Inhibits>>,
     capture: Arc<dyn screenshot::Capture>,
     shortcuts: Option<Arc<shortcuts::Shortcuts>>,
+    background: Option<Arc<background::Background>>,
 ) -> Option<Backend> {
     publish(&hub, ServerStatus::Starting);
     // The interfaces, before the name.
@@ -164,6 +169,12 @@ pub async fn start(
             tracing::warn!("portal: cannot serve GlobalShortcuts: {err}");
         }
     }
+    if let Some(core) = &background {
+        if let Err(err) = background::dbus::serve(&connection, core.clone(), dialogs.clone()).await
+        {
+            tracing::warn!("portal: cannot serve Background: {err}");
+        }
+    }
     let status = match connection
         .request_name_with_flags(NAME, RequestNameFlags::DoNotQueue.into())
         .await
@@ -174,6 +185,13 @@ pub async fn start(
             settings.attach(connection.clone());
             if let Some(core) = &shortcuts {
                 core.attach(Arc::new(shortcuts::dbus::Signals(connection.clone())));
+            }
+            if let Some(core) = &background {
+                core.attach(Arc::new(background::dbus::Signals(connection.clone())));
+                tokio::spawn(background::dbus::follow_monitor(
+                    connection.clone(),
+                    core.clone(),
+                ));
             }
             ServerStatus::Owned
         }

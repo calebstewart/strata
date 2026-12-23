@@ -1,12 +1,14 @@
 // The shell's portal dialog handling (shell/portal/dialogs.js) and the
 // Access card's logic (shell/portal/access.js), and app shortcuts'
-// (shell/portal/shortcuts.js); run by
+// (shell/portal/shortcuts.js), and apps' in the background
+// (shell/portal/background.js); run by
 // nix/tests/portal-dialogs.nix. The dialogs are synthetic.
 import QtQuick
 import QtTest
 import "../portal/dialogs.js" as Dialogs
 import "../portal/access.js" as Access
 import "../portal/shortcuts.js" as Shortcuts
+import "../portal/background.js" as Background
 
 TestCase {
     name: "PortalDialogs"
@@ -86,9 +88,49 @@ TestCase {
         compare(Access.header("", ""), { name: "An app", known: false, appId: "" });
     }
 
-    function test_the_card_queues_access_and_shortcuts() {
-        const q = Access.queue([dialog(1, "shortcuts"), dialog(2, "files"), dialog(3, "access")]);
-        compare(q.map(d => d.id), [1, 3]);
+    function test_the_card_queues_access_shortcuts_and_background() {
+        const q = Access.queue([dialog(1, "shortcuts"), dialog(2, "files"), dialog(3, "access"), dialog(4, "background")]);
+        compare(q.map(d => d.id), [1, 3, 4]);
+    }
+
+    // Background (#297): nothing but a deliberate choice stops an app.
+    function test_background_starts_on_this_time() {
+        compare(Background.buttons[Background.firstFocus].result, Background.once);
+        compare(Background.buttons.map(b => b.result), [Background.allow, Background.once, Background.forbid]);
+    }
+
+    function test_background_escape_is_this_time() {
+        // Even with Stop it focused.
+        compare(Background.key("escape", 2, true, false), { focus: 2, result: Background.once });
+        compare(Background.key("escape", -1, false, false), { focus: 1, result: Background.once });
+    }
+
+    function test_background_enter_needs_the_card_armed() {
+        compare(Background.key("enter", 0, false, false).result, null);
+        compare(Background.key("enter", 0, true, true).result, null);
+        compare(Background.key("enter", 0, true, false).result, Background.allow);
+        compare(Background.key("enter", 2, true, false).result, Background.forbid);
+        compare(Background.key("space", 2, false, false).result, Background.forbid);
+        compare(Background.key("space", 2, false, true).result, null);
+    }
+
+    function test_background_tab_moves_round() {
+        compare(Background.key("tab", 2, true, false), { focus: 0, result: null });
+        compare(Background.key("backtab", 0, true, false), { focus: 2, result: null });
+    }
+
+    function test_background_answer_and_text() {
+        compare(Background.answer(7, Background.forbid), { id: 7, response: 0, results: { result: 0 } });
+        compare(Background.title("Fractal"), "Fractal is running in the background");
+    }
+
+    function test_background_list() {
+        const part = { apps: [{ appId: "org.gnome.Fractal", instance: "1", message: "Syncing", stopping: false }] };
+        compare(Background.apps(part, true).length, 1);
+        compare(Background.apps(part, false), []);
+        compare(Background.apps(undefined, true), []);
+        compare(Background.line("Fractal", "Syncing"), "Fractal · Syncing");
+        compare(Background.line("Fractal", ""), "Fractal");
     }
 
     readonly property var body: ({

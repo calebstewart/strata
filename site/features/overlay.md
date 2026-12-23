@@ -15,6 +15,7 @@ Hold `Mod` and a shade pulls down from the status line on the focused monitor. L
 - **Now playing**, while music or a video plays or is paused: the art, the track, and previous, play/pause and next. With several players, one card switches between them.
 - **Agents.** One chip per agent, and a click opens its project and session.
 - **Notifications.** How many there are, from which apps, and the newest. A click opens the [notification centre](notifications.md).
+- **In the background.** While a sandboxed app runs with no window: what it says it is doing, and a Stop button. See [Apps fit in](apps.md).
 
 ## Choose what it shows
 
