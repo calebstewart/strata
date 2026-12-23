@@ -28,6 +28,8 @@
 //!   Hyprland at runtime (#293).
 //! - [`background`]: `Background`, which apps have windows, the card for an
 //!   app running without one, and the apps in the background (#297).
+//! - [`notification`]: `Notification` v2, apps' notifications into the
+//!   attention router (#295).
 //!
 //! Not an interface: [`permissions`] reads and edits the frontend's
 //! permission store for the palette (#317), on a connection of its own.
@@ -42,6 +44,7 @@ pub mod access;
 pub mod background;
 pub mod dialog;
 pub mod inhibit;
+pub mod notification;
 pub mod permissions;
 pub mod request;
 pub mod screenshot;
@@ -119,6 +122,7 @@ pub async fn start(
     capture: Arc<dyn screenshot::Capture>,
     shortcuts: Option<Arc<shortcuts::Shortcuts>>,
     background: Option<Arc<background::Background>>,
+    notifications: Option<Arc<notification::Intake>>,
 ) -> Option<Backend> {
     publish(&hub, ServerStatus::Starting);
     // The interfaces, before the name.
@@ -126,6 +130,10 @@ pub async fn start(
         .serve_at(PATH, settings::Interface(settings.clone()))
         .and_then(|b| b.serve_at(PATH, screenshot::Interface(capture)))
         .and_then(|b| b.serve_at(PATH, access::Interface(dialogs.clone())))
+        .and_then(|b| match &notifications {
+            Some(intake) => b.serve_at(PATH, notification::Interface::new(intake.clone())),
+            None => Ok(b),
+        })
         .map(|b| b.build());
     let connection = match built {
         Ok(build) => build.await,
@@ -192,6 +200,9 @@ pub async fn start(
                     connection.clone(),
                     core.clone(),
                 ));
+            }
+            if let Some(intake) = &notifications {
+                tokio::spawn(notification::follow(connection.clone(), intake.clone()));
             }
             ServerStatus::Owned
         }

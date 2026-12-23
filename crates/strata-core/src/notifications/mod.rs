@@ -2,7 +2,7 @@
 //!
 //! Everything that wants the user's attention goes through one router,
 //! [`Notifications::notify`]: desktop notifications from the D-Bus server
-//! ([`dbus`]), and later agents (#9) and strata's own system events, which
+//! ([`dbus`]) and from the portal (`portal::notification`, #295), and later agents (#9) and strata's own system events, which
 //! call it directly. The router decides, from urgency, focus mode, the app's
 //! rule and whether the screen is locked, whether a notification interrupts
 //! (a toast) or only lands in the history ([`route`]):
@@ -12,10 +12,10 @@
 //! | app muted                               | history, read                   |
 //! | screen locked                           | history, unread (low: read)     |
 //! | screen shared (a screencast runs)        | history, unread (low: read)     |
-//! | app set to no toasts                    | history, unread (low: read)     |
+//! | app set to no toasts, or sent as `tray` | history, unread (low: read)     |
 //! | low urgency                             | history, read                   |
 //! | critical                                | sticky toast                    |
-//! | normal, current project in focus mode   | history, unread                 |
+//! | normal, current project in focus mode   | history, unread (`through_focus`: toast) |
 //! | normal                                  | toast (4 s by default), unread  |
 //! | agent, focus mode, other project        | history, unread                 |
 //! | agent otherwise                         | toast, as its urgency says      |
@@ -26,7 +26,8 @@
 //! restart.
 //!
 //! **App rules** ([`Rule`]) apply to desktop notifications (source `app`)
-//! only, critical ones included, matched by `app` case-insensitively: `mute`
+//! only, critical ones included, matched by `app` or by `desktop_entry` (a
+//! portal app's id) case-insensitively: `mute`
 //! keeps an app's notifications in the history, already read; `noToasts`
 //! keeps them there unread. They come from the daemon config
 //! (`notifications.mute`, `notifications.noToasts`: the home-manager
@@ -332,6 +333,18 @@ pub struct Incoming {
     pub transient: bool,
     /// Stays open after an action is invoked (the `resident` hint).
     pub resident: bool,
+    /// Never a toast: the history, unread (low: read), as the `noToasts`
+    /// rule does for a whole app. The portal's `tray` display hint.
+    pub tray: bool,
+    /// A normal notification that toasts even while the current project is
+    /// in focus mode, as an agent in its own project does. The portal's
+    /// `high` priority.
+    pub through_focus: bool,
+    /// As a replacement, update quietly: a toast still up is updated in
+    /// place, and otherwise only the history row changes (keeping its read
+    /// state), with no new toast. The portal's replacements without
+    /// `show-as-new`; D-Bus replacements are routed afresh.
+    pub quiet_update: bool,
     /// A hosted agent's permission request or question. Only strata's own
     /// attention code sets it (D-Bus senders cannot). The toast then shows
     /// its buttons without the pointer on it, and its body, which is the
@@ -553,6 +566,11 @@ pub fn route(n: &Incoming, ctx: &Context) -> Route {
             None => {}
         }
     }
+    if n.tray {
+        return Route::History {
+            unread: n.urgency != Urgency::Low,
+        };
+    }
     if ctx.locked {
         // Nothing shows over the lock screen; its footer shows the count.
         return Route::History {
@@ -576,7 +594,7 @@ pub fn route(n: &Incoming, ctx: &Context) -> Route {
             let own_agent = matches!(n.source, Source::Agent | Source::System)
                 && n.project.is_some()
                 && n.project.as_deref() == ctx.current;
-            if own_agent {
+            if own_agent || n.through_focus {
                 toast()
             } else {
                 Route::History { unread: true }
@@ -715,13 +733,18 @@ pub struct Notifications {
 }
 
 impl Inner {
-    /// An app's rule: the config's first, then a stored one.
-    fn rule_for(&self, app: &str) -> Option<Rule> {
-        let key = store::rule_key(app);
-        self.config_rules
-            .get(&key)
-            .or_else(|| self.rules.get(&key))
-            .map(|r| r.rule)
+    /// An app's rule: the config's first, then a stored one; each matched
+    /// by the app's name, then by its desktop entry (a portal app's id), so
+    /// a rule may name either.
+    fn rule_for(&self, app: &str, desktop_entry: Option<&str>) -> Option<Rule> {
+        let keys: Vec<String> = std::iter::once(app)
+            .chain(desktop_entry)
+            .map(store::rule_key)
+            .collect();
+        let find = |rules: &BTreeMap<String, AppRule>| {
+            keys.iter().find_map(|k| rules.get(k)).map(|r| r.rule)
+        };
+        find(&self.config_rules).or_else(|| find(&self.rules))
     }
 }
 
@@ -909,9 +932,9 @@ impl Notifications {
                 focus_mode: current
                     .as_ref()
                     .is_some_and(|c| inner.focus.contains_key(c)),
-                rule: inner.rule_for(&n.app),
+                rule: inner.rule_for(&n.app, n.desktop_entry.as_deref()),
             };
-            let decision = route(&n, &ctx);
+            let mut decision = route(&n, &ctx);
 
             let id = match n.replaces.filter(|&r| r != 0) {
                 Some(r)
@@ -922,6 +945,21 @@ impl Notifications {
                 }
                 _ => allocate(&mut inner),
             };
+            // A quiet update of an open notification whose toast has gone
+            // only changes its history row, read or unread as it was.
+            let quiet = n.quiet_update
+                && n.replaces == Some(id)
+                && inner.open.contains_key(&id)
+                && !inner.toasts.contains_key(&id);
+            if quiet {
+                let read = store::is_read(&self.store.conn(), id).map_err(db_err)?;
+                decision = Route::History {
+                    unread: match read {
+                        Some(read) => !read,
+                        None => decision != Route::History { unread: false },
+                    },
+                };
+            }
 
             if !n.transient {
                 let row = HistoryRow {
@@ -972,6 +1010,7 @@ impl Notifications {
             // An app set to no toasts is left out too: the summary is a
             // toast, and that app never causes one.
             if inner.locked
+                && !quiet
                 && decision == (Route::History { unread: true })
                 && n.source != Source::Agent
                 && !n.transient

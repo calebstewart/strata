@@ -88,6 +88,12 @@ let
     # running without one, and the overlay's list. No other backend
     # installed here serves it.
     "org.freedesktop.impl.portal.Background" = [ "strata" ];
+    # Notification (#295): v2, straight into the attention router with the
+    # app's id; gtk forwarded it to org.freedesktop.Notifications at v1.
+    "org.freedesktop.impl.portal.Notification" = [
+      "strata"
+      "gtk"
+    ];
   }
   // lib.optionalAttrs portals.secret.enable {
     "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ];
@@ -144,7 +150,7 @@ in
       description = ''
         Backends per portal interface, in order of preference, merged over
         strata's own (`default` is `hyprland`, `gtk`; `Wallpaper` is
-        `none`; `Settings` and `Access` are `strata`, `gtk`; `Inhibit` and
+        `none`; `Settings`, `Access` and `Notification` are `strata`, `gtk`; `Inhibit` and
         `Screenshot` are `strata`, and so is `GlobalShortcuts` with
         Hyprland's Lua config; `Secret` is `gnome-keyring` with
         `portals.secret.enable`). A key is an interface's implementation name
