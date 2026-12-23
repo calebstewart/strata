@@ -29,7 +29,8 @@
 // whenever an @mention is begun), matched fuzzily by what follows it up to
 // the caret: file names that start with it first, then names, then paths
 // that contain it, then paths that have its characters in order. Tab or
-// Enter puts the path in place of what was typed, as text (`@path `).
+// Enter puts the path in place of what was typed, as text (`@path `, or
+// `@"a path" ` when it has a space).
 //
 // Design and review notes (#130, #239): while the session's design has
 // unsent notes, or lines of its diff do, they show in a bar (NotesBar) that
@@ -322,7 +323,8 @@ FocusScope {
         if (typedCommand !== null || edit.readOnly)
             return null;
         const at = edit.cursorPosition;
-        const m = /(^|\s)@([^\s@]*)$/.exec(edit.text.slice(0, at));
+        // An opening quote, as a quoted path starts, is not part of it.
+        const m = /(^|\s)@"?([^\s@"]*)$/.exec(edit.text.slice(0, at));
         if (!m)
             return null;
         const after = /^\S*/.exec(edit.text.slice(at))[0];
@@ -432,10 +434,13 @@ FocusScope {
         if (!c)
             return;
         if (fileMode) {
-            // One edit (Ctrl+Z takes it back whole), and a space after it.
+            // One edit (Ctrl+Z takes it back whole), and a space after it;
+            // a path with a space in it is quoted, as Claude Code writes
+            // it, so it reads as one path.
             const mention = typedMention;
             const spaced = edit.text.slice(mention.end).startsWith(" ");
-            const head = "@" + c + (spaced ? "" : " ");
+            const path = /\s/.test(c) ? "\"" + c + "\"" : c;
+            const head = "@" + path + (spaced ? "" : " ");
             edit.remove(mention.start, mention.end);
             edit.insert(mention.start, head);
             edit.cursorPosition = mention.start + head.length + (spaced ? 1 : 0);

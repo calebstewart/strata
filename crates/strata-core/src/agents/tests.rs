@@ -3800,6 +3800,68 @@ async fn files_are_listed_from_the_agents_worktree() {
 }
 
 #[tokio::test]
+async fn a_directory_is_listed_once_at_a_time() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let service = f.service();
+    let scratch = f.db.path().canonicalize().unwrap();
+    // git that waits in ls-files while `hold` is there.
+    let inner = isolated_git(&scratch);
+    let gated = scratch.join("listing-git");
+    let at = scratch.to_str().unwrap();
+    std::fs::write(
+        &gated,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$3\" = ls-files ]; then\n\
+               touch '{at}/entered'\n\
+               while [ -e '{at}/hold' ]; do sleep 0.01; done\n\
+             fi\n\
+             exec '{inner}' \"$@\"\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&gated, std::fs::Permissions::from_mode(0o755)).unwrap();
+    service.use_git(gated.to_str().unwrap().to_owned());
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    project(&f, &service, &[(1, "one")]);
+
+    std::fs::write(scratch.join("hold"), "").unwrap();
+    let registry = Arc::new(registry);
+    let first = tokio::spawn({
+        let registry = registry.clone();
+        async move { registry.call("agent.files", json!({"project": 1})).await }
+    });
+    for _ in 0..500 {
+        if scratch.join("entered").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(scratch.join("entered").exists());
+    // A second call while the first lists is refused; the first answers.
+    let err = registry
+        .call("agent.files", json!({"project": 1}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INTERNAL_ERROR);
+    assert!(
+        err.message.contains("being listed already"),
+        "{}",
+        err.message
+    );
+    std::fs::remove_file(scratch.join("hold")).unwrap();
+    let reply = first.await.unwrap().unwrap();
+    assert_eq!(reply["truncated"], false);
+    // Once it is done, the directory can be listed again.
+    registry
+        .call("agent.files", json!({"project": 1}))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn slash_commands_are_kept_per_agent_and_shared_in_a_project() {
     let f = Fixture::new();
     let service = f.service();

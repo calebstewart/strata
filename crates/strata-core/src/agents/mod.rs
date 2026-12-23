@@ -365,6 +365,9 @@ pub struct AgentService {
     /// Held while a worktree is made or removed, so two spawns cannot pick
     /// the same name.
     worktree_lock: tokio::sync::Mutex<()>,
+    /// The directories `agent.files` is listing now: one listing of each
+    /// at a time ([`files`]).
+    listing: Mutex<HashSet<PathBuf>>,
     /// When each repository's `origin` was last fetched to keep its
     /// checkout current, and why it failed if it did
     /// ([`AgentService::sync_checkout`]). Held across a fetch, so two
@@ -558,6 +561,7 @@ impl AgentService {
             claude: OnceLock::new(),
             terminals: OnceLock::new(),
             worktree_lock: tokio::sync::Mutex::new(()),
+            listing: Mutex::new(Default::default()),
             fetched: tokio::sync::Mutex::new(Default::default()),
             host_build: OnceLock::new(),
             host_wake: tokio::sync::Notify::new(),

@@ -284,6 +284,18 @@ Rectangle {
             keyClick("r");
             verify(c.popupOpen);
             compare(c.matches[0], "README.md");
+
+            // A path with a space is quoted, so it reads as one path.
+            c.files = ["docs/My Notes.md", "docs/agents.md"];
+            c.text = "@notes";
+            edit.cursorPosition = edit.length;
+            compare(c.matches, ["docs/My Notes.md"]);
+            keyClick(Qt.Key_Tab);
+            compare(c.text, "@\"docs/My Notes.md\" ");
+            // A quote typed after the @ is not part of what is matched.
+            c.text = "@\"age";
+            edit.cursorPosition = edit.length;
+            compare(c.matches, ["docs/agents.md"]);
             c.text = "";
             c.files = [];
         }
