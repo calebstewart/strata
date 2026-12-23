@@ -1,8 +1,9 @@
-# The palette's agent sessions and system toggles (shell/palette/
-# entries.js, which Palette.qml ranks with the rest) under qmltestrunner,
-# offscreen: no window opens, and no Quickshell runs. It checks which agents
-# get a "Go to" entry and where it goes, and that each toggle says what it
-# will do, for synthetic agents and devices (never a real one).
+# The palette's agent sessions, system toggles and project actions
+# (shell/palette/entries.js, which Palette.qml ranks with the rest) under
+# qmltestrunner, offscreen: no window opens, and no Quickshell runs. It
+# checks which agents get a "Go to" entry and where it goes, that each
+# toggle says what it will do, and which projects can be renamed or
+# forgotten, for synthetic agents, devices and projects (never a real one).
 {
   pkgs,
   shell,

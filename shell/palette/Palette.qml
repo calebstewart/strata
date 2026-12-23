@@ -141,6 +141,13 @@ PanelWindow {
     property string spawnName: ""
     property bool spawnNameEdited: false
     property bool spawnBusy: false
+    // The project being renamed (#256): while set, the input holds its new
+    // name instead of a search.
+    property var renaming: null
+    property bool renameBusy: false
+    // The input holds text being written (a new agent's prompt or name, a
+    // project's new name) rather than a search: there is no list.
+    readonly property bool typing: spawning !== null || renaming !== null
     // The design list mode: while set, the list is the hosted sessions'
     // designs (agent.design.list) and Enter shows one again.
     property bool listingDesigns: false
@@ -280,7 +287,7 @@ PanelWindow {
     readonly property string toggleLabels: Entries.toggles(toggleState).map(e => e.label).join("\n")
 
     onToggleLabelsChanged: {
-        if (open && !sending && !sharing && !spawning && !listingDesigns && !listingKeys && !clipping && !searchingHistory)
+        if (open && !sending && !sharing && !typing && !listingDesigns && !listingKeys && !clipping && !searchingHistory)
             refresh(false);
     }
 
@@ -354,6 +361,8 @@ PanelWindow {
         status = "";
         spawning = null;
         spawnBusy = false;
+        renaming = null;
+        renameBusy = false;
         focusSeen = false;
         activateWhenRanked = false;
         windows = [];
@@ -495,6 +504,8 @@ PanelWindow {
 
     // The confirming row's hint.
     function confirmHint(entry) {
+        if (entry.confirmHint)
+            return entry.confirmHint;
         const mine = entry.key === endKey;
         return Ending.hint(entry.power?.key ?? "", mine && endAsking, mine ? endAskers : []);
     }
@@ -657,6 +668,9 @@ PanelWindow {
                 intake: p
             });
         }
+        // Rename and forget each project (#256).
+        for (const e of Entries.projectActions(byActive))
+            out.push(e);
         // Hosted agents can be handed over to a terminal (agent.handOff);
         // a project's intake conversation stays in strata.
         for (const a of (StrataState.parts.agents ?? []).filter(a => a.hosted && a.intake !== true)) {
@@ -999,6 +1013,10 @@ PanelWindow {
             }, err => err ? fail("Cannot launch " + app.name + ": " + err.message) : done(entry));
         } else if (entry.spawn) {
             beginSpawn(entry.spawn);
+        } else if (entry.rename) {
+            beginRename(entry.rename);
+        } else if (entry.forget) {
+            StrataState.call("project.forget", { project: entry.forget.id }, err => err ? fail(err.message) : close());
         } else if (entry.intake) {
             // The conversation (opened if it has none), then its tab.
             StrataState.call("project.intake.open", { project: entry.intake.id }, (err, result) => {
@@ -1201,6 +1219,50 @@ PanelWindow {
         });
     }
 
+    // --- rename a project -------------------------------------------------
+
+    function beginRename(project) {
+        renaming = project;
+        renameBusy = false;
+        status = "";
+        input.text = project.name;
+        input.selectAll();
+    }
+
+    function endRename() {
+        renaming = null;
+        status = "";
+        query = "";
+        input.text = "";
+        refresh(true);
+    }
+
+    function submitRename() {
+        if (renameBusy)
+            return;
+        const name = input.text.trim();
+        if (!name) {
+            status = "Type the project's new name first.";
+            return;
+        }
+        if (name === renaming.name) {
+            close();
+            return;
+        }
+        renameBusy = true;
+        status = "";
+        StrataState.call("project.rename", { project: renaming.id, name: name }, err => {
+            renameBusy = false;
+            if (!open || !renaming)
+                return;
+            // Kept open with the text intact, so a name taken can be fixed.
+            if (err)
+                status = err.message;
+            else
+                close();
+        });
+    }
+
     // --- app shortcuts ----------------------------------------------------
 
     // The rows: shortcuts.js's, named by their apps' desktop entries.
@@ -1217,7 +1279,7 @@ PanelWindow {
     // "App shortcuts…" (`from` "palette"), or an app's ConfigureShortcuts
     // (`from` "app", only `app`'s; Esc closes).
     function showKeys(app, from) {
-        if (open && (sending || sharing || spawning || listingDesigns || clipping || searchingHistory))
+        if (open && (sending || sharing || typing || listingDesigns || clipping || searchingHistory))
             close();
         listingKeys = true;
         keysApp = app ?? "";
@@ -1413,7 +1475,7 @@ PanelWindow {
     // search) or `palette conversations` (`from` "bind": Esc closes).
     function showConversations(from) {
         // Over another mode: that one is left the way closing would.
-        if (open && (sending || sharing || spawning || listingDesigns || listingKeys || clipping))
+        if (open && (sending || sharing || typing || listingDesigns || listingKeys || clipping))
             close();
         searchingHistory = true;
         historyFrom = from;
@@ -1565,7 +1627,7 @@ PanelWindow {
 
     function showClipboard(from) {
         // Mod+V over another mode leaves it the way closing would.
-        if (open && (sending || sharing || spawning || listingDesigns || listingKeys || searchingHistory))
+        if (open && (sending || sharing || typing || listingDesigns || listingKeys || searchingHistory))
             close();
         clipping = true;
         clipsFrom = from;
@@ -1647,6 +1709,7 @@ PanelWindow {
             image: params.image ?? ""
         };
         spawning = null;
+        renaming = null;
         listingDesigns = false;
         designs = [];
         endKeysState();
@@ -1960,8 +2023,9 @@ PanelWindow {
                     focus: true
 
                     onTextChanged: {
-                        // Writing an agent's prompt: nothing to search.
-                        if (root.spawning)
+                        // Writing an agent's prompt or a new name: nothing
+                        // to search.
+                        if (root.typing)
                             return;
                         root.query = text;
                         root.status = "";
@@ -2000,6 +2064,13 @@ PanelWindow {
                         // spawn field like any typing.
                         if (ctrl && event.key === Qt.Key_U) {
                             input.remove(0, input.length);
+                        } else if (root.renaming) {
+                            if (event.key === Qt.Key_Escape)
+                                root.endRename();
+                            else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                root.submitRename();
+                            else
+                                return;
                         } else if (root.spawning) {
                             if (event.key === Qt.Key_Escape)
                                 root.endSpawn();
@@ -2062,9 +2133,9 @@ PanelWindow {
             ListView {
                 id: list
 
-                visible: !root.spawning
+                visible: !root.typing
                 width: parent.width
-                height: root.spawning ? 0 : Math.min(count, root.maxRows) * Theme.rowHeight + root.endLines * root.endLineHeight + (count > 0 ? 2 * Theme.spaceXs : 0)
+                height: root.typing ? 0 : Math.min(count, root.maxRows) * Theme.rowHeight + root.endLines * root.endLineHeight + (count > 0 ? 2 * Theme.spaceXs : 0)
                 topMargin: Theme.spaceXs
                 bottomMargin: Theme.spaceXs
                 clip: true
@@ -2291,6 +2362,38 @@ PanelWindow {
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
                     text: root.spawnField === "name" ? "Editing the branch name  -  Tab prompt  -  Enter start  -  Esc back" : "Branch " + (root.spawnNameEdited ? root.spawnName : root.slug(input.text)) + "  -  Tab edit name  -  Enter start  -  Esc back"
+                    color: Theme.text3
+                    font: Theme.hint
+                }
+            }
+
+            // Renaming a project: which one, and the keys.
+            Item {
+                visible: root.renaming !== null
+                width: parent.width
+                height: visible ? 2 * Theme.rowHeight : 0
+
+                Text {
+                    x: Theme.spaceL + Theme.spaceXs
+                    width: parent.width - 2 * x
+                    height: Theme.rowHeight
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: root.renaming ? "Rename " + root.renaming.name + (root.renameBusy ? " - renaming..." : "") : ""
+                    color: Theme.text2
+                    font: Theme.body
+                }
+
+                Text {
+                    y: Theme.rowHeight
+                    x: Theme.spaceL + Theme.spaceXs
+                    width: parent.width - 2 * x
+                    height: Theme.rowHeight
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: "Only the name changes; the workspace stays  -  Enter rename  -  Esc back"
                     color: Theme.text3
                     font: Theme.hint
                 }

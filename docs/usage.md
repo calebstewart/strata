@@ -126,6 +126,7 @@ What strata cannot see: a camera opened and closed again within a fraction of a 
 - power: each power profile you are not on ("Power saver", "Balanced", "Performance"), and the charge limit's actions that apply now: "Charge to 100% once", "Turn off charge limit", "Limit charge to 80%", or "Keep the charge limit" while a full charge is pending. These need strata-core;
 - agent sessions: "Go to …" for every agent, its state beside it, those waiting for you first. A hosted agent opens its project and its tab in the agent window; an agent in a terminal opens its project;
 - agent actions: "New agent in …", "Project intake in …", "Open design for …" and "Hand off … to a terminal";
+- project actions: "Rename …" (type the new name, `Enter`) and "Forget …" for a closed project with no windows left (a second `Enter`, the row saying what it deletes), as [`strata project rename` and `forget`](#projects) do;
 - "Clipboard history" (the same as `Mod+V`; `Esc` comes back to the search) and "Clear clipboard history";
 - "Search conversations…": find a session by what was said in it ([below](#searching-conversations));
 - "App shortcuts…": the keys apps were allowed ([App shortcuts](#app-shortcuts));
@@ -133,7 +134,7 @@ What strata cannot see: a camera opened and closed again within a fraction of a 
 
 With [two monitors](#two-monitors), a project on the other monitor reads "on DP-2" (its monitor's name): choosing it focuses it there. `Shift+Enter` on a project brings it to the monitor you are on instead. "Move project to other monitor" and "Move window to other monitor" do what `Mod+O` and `Mod+Shift+O` do.
 
-Results are ranked by fuzzy match and by what you pick often and recently. Type an absolute path (`/…` or `~/…`) to open it as a project. Reboot, power off and log out ask for a second `Enter`, and first ask your apps: if one wants to finish (a download running), the row says so, "Chromium asked to finish first: 2 downloads", and a second `Enter` goes ahead anyway. Lock runs at once, and so does suspend unless an app is holding it off, when it asks the same way. `↓` `↑` or `Ctrl+N` `Ctrl+P` move through the results. `Ctrl+U` clears the input, also while typing an agent's prompt or name or a design's path. `Esc` or a click outside closes the palette.
+Results are ranked by fuzzy match and by what you pick often and recently. Type an absolute path (`/…` or `~/…`) to open it as a project. Reboot, power off and log out ask for a second `Enter`, and first ask your apps: if one wants to finish (a download running), the row says so, "Chromium asked to finish first: 2 downloads", and a second `Enter` goes ahead anyway. Lock runs at once, and so does suspend unless an app is holding it off, when it asks the same way. `↓` `↑` or `Ctrl+N` `Ctrl+P` move through the results. `Ctrl+U` clears the input, also while typing an agent's prompt or name, a project's new name or a design's path. `Esc` or a click outside closes the palette.
 
 ### Searching conversations
 
@@ -246,10 +247,14 @@ strata project previous               # back to the project this monitor showed 
 strata project move [<project>] [--monitor DP-2]  # to another monitor (default: the next one)
 strata project mode <project> [<mode>]  # default permission mode for new agents, see agents.md
 strata project model <project> [<model>]  # default model for new agents, see agents.md
+strata project rename <project> <name>    # a new name; the workspace stays
+strata project forget <project>           # drop a project whose repository moved or is gone
 ```
 
 - **Closing** a project hides its windows on a special workspace instead of closing them. Opening it again brings them back at once.
 - **Terminals** on a project's workspace are remembered with their working directory and started again after a reboot. Programs in `terminal.restoreCommands` (`nvim`, `less`, `htop`, …) are restarted with the files they had open. Scrollback and other running programs are not kept.
+- **Renaming** changes only the name shown (status line, palette, agents). The workspace keeps the name it was made with, so its windows and terminals are untouched. Home is always Home.
+- **Forgetting** a project drops it from strata with what was kept for it: saved terminals, its intake conversation and ideas, agents' briefs, "always allow" rules. Files on disk are not touched. Close it first, and close its windows, scratch terminal and agent sessions: strata refuses while any are left. If the repository is still there, opening it again makes a new project.
 - **Colours** are given in order and freed when a project closes, so a project can get a different colour next time. Cyan, mauve and the battery colours are never used for projects.
 
 `strata window list` shows every window and its project, and `strata window focus <address>` jumps to one. `strata window move-monitor [--monitor DP-2]` sends the focused window to the project on another monitor, and `strata window to-previous` to the previous project.
@@ -320,6 +325,8 @@ Never start the lock screen's config with `quickshell -p` in your own session: i
 
 `strata --help` lists every command. Add `--json` to any command to print the daemon's reply.
 
+The package installs completions for bash, zsh and fish, so `strata <Tab>` completes commands and options (zsh finds them through your profile's `share/zsh/site-functions`, which Home Manager's `programs.zsh` puts on `fpath`). Elsewhere, `strata completions bash|zsh|fish` prints the script: for example `strata completions zsh > ~/.zfunc/_strata`.
+
 | Command | Does |
 |---|---|
 | `strata ping` | Check that strata-core is running |
@@ -333,3 +340,4 @@ Never start the lock screen's config with `quickshell -p` in your own session: i
 | `strata agent …`, `strata intake start` | [Agents](agents.md#cli) |
 | `strata state [--watch] [--part <name>]` | The state the UI draws, as JSON |
 | `strata call <method> [<json>]` | Call any [protocol](protocol.md) method |
+| `strata completions bash \| zsh \| fish` | Print a shell completion script (the package installs them) |

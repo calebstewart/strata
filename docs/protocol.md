@@ -116,6 +116,14 @@ Params: `{"project": <key>, "mode": string | null}`. Sets the permission mode ne
 
 Params: `{"project": <key>, "model": string | null}`. Sets the model new hosted sessions in the project start on when none is picked for them ([agents.md](agents.md#a-projects-default-model)): an alias Claude Code takes (`sonnet`, `opus[1m]`) or a full id (`claude-opus-5-5`), as `agent.model` takes it. `null`, `"default"` or `"none"` clears it, leaving it to Claude Code's settings. -32602 for a value that is not a model name, and -32001 for an unknown project. It is stored (`projects.default_model`) and published in the `projects` part. Sessions that exist already keep their own model. Returns the `Project`.
 
+### `project.rename`
+
+Params: `{"project": <key>, "name": string}`. Gives the project a new display name, cleaned as a session title is (one line of plain text, at most 60 characters). Only the name changes: the workspace, and with it the windows, saved terminals, scratch terminal and agents, stays as it is. Published in the `projects` part; agents and notifications show the new name from then on. -32602 for Home (always "Home"), for a name that is empty once cleaned, is a number (it would read as an id), or is another project's name, workspace or path; -32001 for an unknown project. Returns the `Project`. `strata project rename` calls it, as does the palette's "Rename …".
+
+### `project.forget`
+
+Params: `{"project": <key>}`. Deletes a project strata no longer needs, such as one whose repository moved or is gone, with everything kept for it: its saved terminals, "always allow" rules, intake conversation, ideas and their archive, and its agents' briefs and transcripts. Nothing on disk is touched, and the repository (if it is still there) becomes a new project, with a new id, the next time it is opened. Its id is never given to another project, so notification history, focus mode and spend that name it are never taken for a new one's. Only a project with nothing left in it is forgotten: -32602 for Home, and for a project that is open, still has windows (hidden ones included) or its scratch terminal, or has agents in the `agents` part, with a message saying which; -32001 for an unknown project. Returns the `Project` as it was. `strata project forget` calls it, as does the palette's "Forget …" (a second `Enter`).
+
 ### `window.list`
 
 No params. Returns every mapped Hyprland window:
