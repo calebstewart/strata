@@ -26,6 +26,12 @@
 //! entries of `subtype` `local_command` (a slash command's output, as
 //! `content`, in `<local-command-stdout>`/`<local-command-stderr>`).
 //!
+//! Also read: a compaction's summary, a user entry marked
+//! `isCompactSummary`, shown as one folded line ([`compact_summary`]).
+//! Claude Code writes a `system` entry of `subtype` `compact_boundary` just
+//! before it; with no marker, the first user entry after a boundary is the
+//! summary if it opens with Claude Code's sentence for one.
+//!
 //! Read: `type`, `uuid`, `timestamp`, `isSidechain`, `isMeta`, and
 //! `message.content`: a string, or blocks of type `text`, `tool_use` (`id`,
 //! `name`, `input`) and `tool_result` (`tool_use_id`, `content`,
@@ -244,6 +250,34 @@ fn notice(origin: &str, text: &str) -> Option<Body> {
     })
 }
 
+/// How Claude Code opens a compaction's summary.
+const COMPACT_OPENING: &str = "This session is being continued from a previous conversation";
+
+/// A compaction's summary: one folded line, opening to the summary as
+/// markdown. The text is not trusted; all that is taken off is Claude
+/// Code's opening paragraph and the `<system-reminder>` it wraps the tools
+/// used in, when they lead.
+fn compact_summary(text: &str) -> Body {
+    let mut rest = text.trim_start();
+    if rest.starts_with(COMPACT_OPENING) {
+        rest = rest.split_once("\n\n").map_or("", |(_, r)| r).trim_start();
+    }
+    if rest.starts_with("<system-reminder>") {
+        if let Some((_, r)) = rest.split_once("</system-reminder>") {
+            rest = r.trim_start();
+        }
+    }
+    let (detail, truncated) = cut_text(rest.trim_end(), TEXT_MAX);
+    let blocks = Some(markdown::render_plain(&detail)).filter(|b| !b.is_empty());
+    Body::Notice {
+        text: "Conversation compacted".to_owned(),
+        status: "compacted",
+        detail: Some(detail).filter(|d| !d.is_empty()),
+        blocks,
+        truncated,
+    }
+}
+
 /// A local command's output: stdout, then stderr, each without its
 /// wrapper. `None` when it printed nothing.
 fn command_output(content: &str) -> Option<Body> {
@@ -296,6 +330,7 @@ fn entry(line: &str) -> Option<Value> {
         && !line.contains("\"assistant\"")
         && !line.contains("local_command")
         && !line.contains("\"queued_command\"")
+        && !line.contains("\"compact_boundary\"")
     {
         return None;
     }
@@ -313,23 +348,29 @@ fn entry(line: &str) -> Option<Value> {
     {
         return None;
     }
-    // A system entry matters only as a local command's output.
-    if kind == "system" && entry.get("subtype").and_then(Value::as_str) != Some("local_command") {
+    // A system entry matters only as a local command's output, or as a
+    // compaction's boundary.
+    if kind == "system"
+        && !matches!(
+            entry.get("subtype").and_then(Value::as_str),
+            Some("local_command" | "compact_boundary")
+        )
+    {
         return None;
     }
     let flag = |f: &str| entry.get(f).and_then(Value::as_bool) == Some(true);
     // Helper agents' threads, and text Claude Code adds for the model,
     // but for a task's notification, a message from another session (or
-    // a subagent's report) and news of a message the agent sent: each of
-    // those begins a turn.
+    // a subagent's report) and news of a message the agent sent, each of
+    // which begins a turn, and a compaction's summary.
     let shown = matches!(
         entry
             .get("origin")
             .and_then(|o| o.get("kind"))
             .and_then(Value::as_str),
         Some("task-notification" | "peer")
-    ) || first_text(&entry)
-        .is_some_and(|t| t.trim_start().starts_with("[Cross-session "));
+    ) || flag("isCompactSummary")
+        || first_text(&entry).is_some_and(|t| t.trim_start().starts_with("[Cross-session "));
     if flag("isSidechain") || (flag("isMeta") && !shown) {
         return None;
     }
@@ -378,6 +419,28 @@ fn parse(line: &str, fallback_id: &str, now: i64, calls: &mut Calls) -> Vec<Item
         .and_then(parse_timestamp)
         .unwrap_or(now);
     let kind = entry.get("type").and_then(Value::as_str);
+    // A compaction: its boundary shows nothing, and its summary one line.
+    if kind == Some("system")
+        && entry.get("subtype").and_then(Value::as_str) == Some("compact_boundary")
+    {
+        calls.after_compaction = true;
+        return Vec::new();
+    }
+    if kind == Some("user") {
+        let after_boundary = std::mem::take(&mut calls.after_compaction);
+        let text = first_text(&entry);
+        let marked = entry.get("isCompactSummary").and_then(Value::as_bool) == Some(true);
+        let unmarked = after_boundary
+            && entry.get("isCompactSummary").is_none()
+            && text.is_some_and(|t| t.trim_start().starts_with(COMPACT_OPENING));
+        if marked || unmarked {
+            return vec![Item {
+                id: format!("{uuid}:0"),
+                at,
+                body: compact_summary(text.unwrap_or("")),
+            }];
+        }
+    }
     let content = if kind == Some("system") {
         entry.get("content")
     } else {

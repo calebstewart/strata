@@ -275,5 +275,20 @@ Item {
             push({ id: "held:m2:closed", at: 0, kind: "peerHeldClosed", key: "m2", from: "x", outcome: "expired" });
             tryVerify(() => has("✗ Message from x expired before it was delivered."));
         }
+
+        // A compaction's summary is one quiet line, opened to its markdown,
+        // and says when it was cut short.
+        function test_compactionSummaryFolds() {
+            const summary = "Summary:\n1. Fix the tests.";
+            push({ id: "k1", at: 0, kind: "notice", text: "Conversation compacted", status: "compacted", detail: summary, blocks: [{ type: "paragraph", markup: "Summary:" }], truncated: true });
+            const has = text => find(list.contentItem, c => c.text === text && c.visible).length > 0;
+            const drawn = () => find(list.contentItem, c => c.blocks !== undefined && c.text === summary && c.visible).length;
+            tryVerify(() => has("Conversation compacted"), 2000, "the summary folds to one line");
+            compare(drawn(), 0);
+            verify(!has("Cut short."));
+            conv.toggle("k1");
+            tryVerify(() => drawn() === 1, 2000, "opened, the summary is markdown");
+            verify(has("Cut short."));
+        }
     }
 }
