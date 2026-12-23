@@ -32,6 +32,8 @@ Rectangle {
     // Small, after the value (spend's "est.").
     property string unit
     property string detail
+    // The detail line's colour (warn for a degraded power profile).
+    property color detailColor: Theme.text3
     // Signal strength bars before the detail, 1 to 4; 0 for none.
     property int bars: 0
     // A bar of shares in place of the detail line: [{ weight, color }], in
@@ -348,7 +350,7 @@ Rectangle {
             textFormat: Text.PlainText
             text: tile.detail
             font: Theme.hint
-            color: Theme.text3
+            color: tile.detailColor
             elide: Text.ElideRight
         }
 

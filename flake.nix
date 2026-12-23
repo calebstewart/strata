@@ -67,6 +67,11 @@
         _file = "${self}/nix/hm-module.nix";
         imports = [ (import ./nix/hm-module.nix { inherit self; }) ];
       };
+
+      nixosModule = {
+        _file = "${self}/nix/nixos-module.nix";
+        imports = [ ./nix/nixos-module.nix ];
+      };
     in
     {
       packages = forAllSystems (
@@ -85,6 +90,9 @@
 
       homeModules.default = homeModule;
       homeManagerModules.default = homeModule;
+
+      # The system half (nix/nixos-module.nix): the battery's charge limit.
+      nixosModules.default = nixosModule;
 
       # Pure helpers (base16 palette -> strata colour roles), for consumers
       # that want the same colours elsewhere.
@@ -109,6 +117,11 @@
           hm-hyprlang = import ./nix/tests/hm.nix {
             inherit pkgs home-manager homeModule;
             configType = "hyprlang";
+          };
+
+          # A NixOS configuration with a charge limit: the hwdb entry.
+          nixos-module = import ./nix/tests/nixos-module.nix {
+            inherit pkgs nixpkgs nixosModule;
           };
 
           # The reply box's highlighting and slash-command popup, offscreen.

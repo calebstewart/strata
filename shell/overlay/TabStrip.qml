@@ -15,6 +15,7 @@
 import QtQuick
 import ".."
 import "../capture.js" as Capture
+import "../power.js" as Power
 
 Item {
     id: root
@@ -55,22 +56,22 @@ Item {
         return parts.length > 0 ? parts.join(" · ") : "idle";
     }
 
-    function duration(secs) {
-        const m = Math.round(secs / 60);
-        return m < 60 ? m + " min" : Math.floor(m / 60) + "h " + (m % 60) + "m";
-    }
+    // strata-core's `power` part, for the profile and the charge limit in
+    // the battery's label (#244); null without strata-core.
+    property var power: StrataState.connected ? (StrataState.parts.power ?? null) : null
 
-    // `78% · 5h 10m`, `8% · 14 min left`, `64% · full in 1h 5m`.
+    // The battery's label (power.js): its charge, time, the charge limit
+    // and a profile other than balanced.
     function batteryLabel() {
-        const pct = Battery.percent + "%";
         const d = Battery.device;
-        if (Battery.full)
-            return pct + " · full";
-        if (Battery.charging)
-            return d.timeToFull > 0 ? pct + " · full in " + duration(d.timeToFull) : pct + " · charging";
-        if (d.timeToEmpty <= 0)
-            return pct;
-        return pct + " · " + duration(d.timeToEmpty) + (d.timeToEmpty < 3600 ? " left" : "");
+        return Power.peekLabel({
+            percent: Battery.percent,
+            full: Battery.full,
+            charging: Battery.charging,
+            pending: Battery.pending,
+            timeToFull: d.timeToFull ?? 0,
+            timeToEmpty: d.timeToEmpty ?? 0
+        }, root.power);
     }
 
     // Room under the labels, the same as above them (labelTop), so they sit

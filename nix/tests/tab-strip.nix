@@ -32,7 +32,7 @@ pkgs.runCommand "strata-tab-strip-test"
     mkdir -p t/overlay t/tests
     sed -e 's/^import Quickshell$//' -e 's/^Singleton {/QtObject {/' \
       ${shell}/share/strata/shell/Theme.qml > t/Theme.qml
-    cp ${shell}/share/strata/shell/StatusLayout.qml ${shell}/share/strata/shell/capture.js t/
+    cp ${shell}/share/strata/shell/StatusLayout.qml ${shell}/share/strata/shell/capture.js ${shell}/share/strata/shell/power.js t/
     cp ${shell}/share/strata/shell/PeekBody.qml ${shell}/share/strata/shell/GlassPanel.qml t/
     cp ${shell}/share/strata/shell/overlay/TabStrip.qml t/overlay/
     cat > t/StatusSegments.qml <<'EOF'
@@ -63,6 +63,7 @@ pkgs.runCommand "strata-tab-strip-test"
         readonly property var device: ({})
         readonly property bool full: false
         readonly property bool charging: false
+        property bool pending: false
         readonly property real charge: 0
         readonly property bool critical: false
         readonly property bool low: false

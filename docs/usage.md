@@ -67,7 +67,7 @@ The status line is the 3px line along the top of each monitor:
 - **Grey**: the battery level.
 - **Red, at the far right**: a camera or microphone is in use, or the screen is shared. It is dimmed while all that is in use is a microphone you have muted. See [Camera, microphone and screen in use](#camera-microphone-and-screen-in-use).
 
-**Hover** the line for a moment and a strip of labels slides down: project names, the battery, what the unread and agent segments mean, and what is in use by whom ("Microphone: Discord"). Click a project's slot or label to switch to it.
+**Hover** the line for a moment and a strip of labels slides down: project names, the battery, with the power profile when it is not Balanced and "held at limit" while the charge limit stops charging, what the unread and agent segments mean, and what is in use by whom ("Microphone: Discord"). Click a project's slot or label to switch to it.
 
 **Hold `Mod`** and a shade pulls down on the focused monitor. It has:
 
@@ -78,6 +78,8 @@ The status line is the 3px line along the top of each monitor:
 - **Wi-Fi.** The round button turns the radio on or off. Click the rest of the tile to list saved networks and join one. On a wired connection the tile shows that instead.
 - **Bluetooth.** Shown only when there is an adapter. The button turns the adapter on or off, and the tile lists paired devices to connect or disconnect.
 - **Keep awake.** The button holds off the [idle chain](#lock-and-idle) until you turn it off. The tile lists 30 minutes, 1, 2 and 4 hours, and counts down the one running. While off, it says what idling does next ("locks after 3 min idle"). When an app is keeping the machine up instead (a copy, a video), the tile is outlined and reads **Held**, naming the app and why ("by Files: copying 3 files"); its list shows each one under **Held by**, with what it stops. The button still turns your own keep awake on; the apps let go when they are done.
+- **Power mode.** Shown with power-profiles-daemon, in a third row. The value is the profile in use (Power saver, Balanced, Performance), and the tile is tinted while it is not Balanced. The button turns Power saver on, and off again to the profile you had before. Click the rest of the tile to pick a profile. It says when Performance is slowed ("degraded · lap detected") or an app is holding a profile ("held by Steam").
+- **Charge limit.** Shown beside Power mode when the battery supports a limit (UPower 1.90 or later), such as on a Framework laptop. The battery stops charging at the limit (80% unless you [set another](configuration.md#power)), which is easier on it. The button charges to 100% once, for a trip: the limit comes back on by itself when you next unplug. Pressing it again cancels that, and with the limit off it turns the limit on. The tile's list has the limit, one full charge, and no limit. UPower remembers your choice across reboots.
 - **Spend · week.** What agents have spent since Monday, as an estimate. Once a hosted agent has run, the tile also shows the 5-hour and weekly [usage limits](agents.md#usage-limits) with their reset times. Click it for each project's share. `strata agent spend` breaks it down.
 - **Screen and camera in use.** While the screen is shared or a camera is in use, a row under the tiles for each: the app, and what is shared (a project, with its colour, a window, a screen or a region) or which camera.
 - **Now playing.** A card under the tiles while a media player (anything speaking MPRIS) is playing or paused: album art, the title and artist, and previous, play/pause and next. A paused player stays until you click its ×, and comes back when it plays again. With several players, dots show how many, and a dot or a sideways scroll switches between them. Click the art or title to bring the player forward.
@@ -110,6 +112,7 @@ What strata cannot see: a camera opened and closed again within a fraction of a 
 
 - projects, windows, desktop apps and system actions;
 - keep awake: "Keep awake", "Keep awake for 1 hour", or "Stop keeping awake" while it is on (with the apps holding it up, if any);
+- power: each power profile you are not on ("Power saver", "Balanced", "Performance"), and the charge limit's actions that apply now: "Charge to 100% once", "Turn off charge limit", "Limit charge to 80%", or "Keep the charge limit" while a full charge is pending. These need strata-core;
 - agent sessions: "Go to …" for every agent, its state beside it, those waiting for you first. A hosted agent opens its project and its tab in the agent window; an agent in a terminal opens its project;
 - agent actions: "New agent in …", "Project intake in …", "Open design for …" and "Hand off … to a terminal";
 - "Clipboard history" (the same as `Mod+V`; `Esc` comes back to the search) and "Clear clipboard history";
@@ -159,6 +162,8 @@ While the drawer is open, new notifications appear in it instead of as toasts. W
 **While you share your screen** (any screencast, a whole monitor or one window), no toast appears, not even a critical or agent one, and a toast already up goes away. Notifications still reach the centre unread and light the status line as usual. Toasts come back when the last share stops. If they stay away after a share ended (the app sharing crashed and Hyprland never said it stopped), `strata notifications end-sharing` brings them back. A share already running when strata-core starts is not noticed.
 
 **Battery warnings** come from strata itself, on battery only: one notification at 20% and a critical one at 10%, which stays until you dismiss it or plug in. Each warns at most once per discharge. strata can also suspend or hibernate a minute after the critical warning if you are still on battery (off by default). The thresholds and the action are [options](configuration.md#lock-and-idle).
+
+**Plugging in and unplugging** show the same small pill as the volume keys, for two seconds: "Charging 64%" (or "Plugged in · held at 80%" above the [charge limit](#status-line-and-overlay)), "On battery 64%", and once per charge "Charged 100%" or "Charged to 80%" when charging stops at the limit. Not while the overlay is up or the screen is locked. Low and critical warnings stay notifications.
 
 ```sh
 strata notifications list [--limit 20]

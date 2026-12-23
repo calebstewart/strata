@@ -12,20 +12,22 @@ import QtQuick
 QtObject {
     id: state
 
-    // What the pill shows: "volume", "brightness" or "mic"; empty before the
-    // first call.
+    // What the pill shows: "volume", "brightness", "mic" or "power" (the
+    // charging pill, #244); empty before the first call.
     property string kind: ""
     property bool shown: false
     // The overlay is open: hide, and ignore calls until it closes.
     property bool suppressed: false
     property int hold: 1200
+    // The charging pill stays longer: nothing the user pressed caused it.
+    property int powerHold: 2000
 
     // Just before `shown` turns true, so the host can pick the screen.
     signal showing
 
     // A key changed `k`'s level. False for an unknown kind.
     function show(k) {
-        if (k !== "volume" && k !== "brightness" && k !== "mic")
+        if (k !== "volume" && k !== "brightness" && k !== "mic" && k !== "power")
             return false;
         if (suppressed)
             return true;
@@ -34,6 +36,7 @@ QtObject {
             showing();
             shown = true;
         }
+        holdTimer.interval = k === "power" ? powerHold : hold;
         holdTimer.restart();
         return true;
     }
@@ -49,7 +52,6 @@ QtObject {
     }
 
     readonly property Timer holdTimer: Timer {
-        interval: state.hold
         onTriggered: state.shown = false
     }
 }

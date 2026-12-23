@@ -171,8 +171,9 @@ PanelWindow {
                 }
 
                 // The control block beside the clock: volume and brightness
-                // over the network, Bluetooth, keep awake and spend, then the
-                // now-playing card (SystemTiles).
+                // over the network, Bluetooth, keep awake and spend, power
+                // mode and the charge limit, then the now-playing card
+                // (SystemTiles).
                 SystemTiles {
                     id: tiles
 
@@ -192,6 +193,8 @@ PanelWindow {
                     capture: StrataState.parts.capture?.uses ?? []
                     projects: StrataState.projects
                     awake: StrataState.connected ? (StrataState.parts.awake ?? null) : null
+                    power: StrataState.connected ? (StrataState.parts.power ?? null) : null
+                    battery: Battery
                     daemon: StrataState
                     now: root.host.now
                     idle: ({

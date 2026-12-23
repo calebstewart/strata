@@ -241,6 +241,7 @@ Rectangle {
         host: host
         daemon: daemon
         now: new Date(2026, 11, 20, 14, 27, 0)
+        power: ({ profiles: null, charge: null })
         projects: [
             { id: 1, name: "strata", color: 0 },
             { id: 2, name: "stewos", color: 1 }
@@ -390,6 +391,8 @@ Rectangle {
             bt.pending = "";
             bt.devices = pairedDevices;
             bt.calls = [];
+            block.power = { profiles: null, charge: null };
+            block.battery = null;
             host.calls = [];
             block.closeList();
             // The lists a test left open close on the next polish.
@@ -1723,8 +1726,191 @@ Rectangle {
             compare(block.openList, "");
         }
 
+
+        // The power row (#244): the profile and the charge limit tiles.
+        function profileTile() {
+            return tiles().find(t => t.eyebrow === "Power mode");
+        }
+
+        function chargeTile() {
+            return tiles().find(t => t.eyebrow === "Charge limit");
+        }
+
+        function profilesPart(fields) {
+            return Object.assign({ active: "balanced", available: ["power-saver", "balanced", "performance"], degraded: "", holds: [], previous: "balanced" }, fields);
+        }
+
+        function chargePart(fields) {
+            return Object.assign({ enabled: true, end: 80, once: false }, fields);
+        }
+
+        // Two rows and the power row, once laid out.
+        function powerRowShown() {
+            tryCompare(block, "height", Theme.sliderHeight + Theme.tileHeight * 2 + Theme.spaceS * 2);
+        }
+
+        function test_no_power_row_without_either_daemon() {
+            block.power = { profiles: null, charge: null };
+            tryCompare(block, "height", Theme.sliderHeight + Theme.spaceS + Theme.tileHeight);
+            verify(!profileTile().visible);
+            verify(!chargeTile().visible);
+        }
+
+        function test_without_strata_core_power_mode_is_disabled() {
+            block.power = null;
+            powerRowShown();
+            const t = profileTile();
+            verify(t.visible);
+            verify(!chargeTile().visible);
+            compare(t.width, block.width);
+            compare(t.value, "--");
+            compare(t.detail, "no strata-core");
+            compare(t.iconKind, "disabled");
+            verify(!t.clickable);
+            mouseClick(find(t, TileIcon, [])[0]);
+            compare(daemon.calls, []);
+        }
+
+        function test_the_power_row_shares_its_width() {
+            block.power = { profiles: profilesPart({}), charge: chargePart({}) };
+            powerRowShown();
+            const half = (block.width - Theme.spaceS) / 2;
+            compare(profileTile().width, half);
+            compare(chargeTile().width, half);
+            verify(chargeTile().x > profileTile().x + half);
+            block.power = { profiles: null, charge: chargePart({}) };
+            tryCompare(chargeTile(), "width", block.width);
+        }
+
+        function test_power_mode_states() {
+            block.power = { profiles: profilesPart({}), charge: null };
+            const t = profileTile();
+            compare(t.value, "Balanced");
+            compare(t.glyph, "gauge");
+            verify(!t.connected);
+            compare(t.detail, "power saver · performance");
+            verify(t.chevron);
+
+            block.power = { profiles: profilesPart({ active: "power-saver", previous: "performance" }), charge: null };
+            compare(t.value, "Power saver");
+            compare(t.glyph, "leaf");
+            verify(t.connected);
+            compare(t.detail, "was performance");
+
+            block.power = { profiles: profilesPart({ active: "performance", previous: "performance", degraded: "lap-detected" }), charge: null };
+            compare(t.value, "Performance");
+            compare(t.detail, "degraded · lap detected");
+            compare(t.detailColor, Theme.warn);
+
+            block.power = { profiles: profilesPart({ active: "performance", previous: "performance", holds: [{ application: "com.valvesoftware.Steam", profile: "performance", reason: "game" }] }), charge: null };
+            compare(t.detail, "held by Steam");
+            compare(t.detailColor, Theme.text3);
+        }
+
+        function test_the_power_mode_button_turns_power_saver_on_and_back() {
+            block.power = { profiles: profilesPart({ active: "performance", previous: "performance" }), charge: null };
+            powerRowShown();
+            const icon = find(profileTile(), TileIcon, [])[0];
+            mouseClick(icon);
+            block.power = { profiles: profilesPart({ active: "power-saver", previous: "performance" }), charge: null };
+            mouseClick(icon);
+            // Back to balanced when the one before is unknown.
+            block.power = { profiles: profilesPart({ active: "power-saver", previous: null }), charge: null };
+            mouseClick(icon);
+            compare(daemon.calls, [["power.setProfile", { profile: "power-saver" }], ["power.setProfile", { profile: "performance" }], ["power.setProfile", { profile: "balanced" }]]);
+            compare(block.openList, "");
+        }
+
+        function test_the_power_mode_list() {
+            block.power = { profiles: profilesPart({}), charge: null };
+            powerRowShown();
+            const t = profileTile();
+            mouseClick(t, t.width / 2, t.height - 4);
+            compare(block.openList, "profile");
+            verify(t.open);
+            compare(host.calls, ["pressed", "released", "pin"]);
+            const list = find(block, ListPanel, [])[0];
+            tryVerify(() => list.visible && list.height > Theme.rowHeight);
+            compare(list.title, "Power mode · balanced");
+            compare(rowsOf(list), ["Performance", "Balanced", "Power saver"]);
+            compare(list.rows.map(r => r.current), [false, true, false]);
+            const row = name => find(list, Text, []).find(x => x.text === name).parent;
+            mouseClick(row("Balanced"));
+            mouseClick(row("Power saver"));
+            compare(daemon.calls, [["power.setProfile", { profile: "power-saver" }]]);
+
+            // Without performance, it is not offered; without the daemon,
+            // the list closes.
+            block.power = { profiles: profilesPart({ available: ["power-saver", "balanced"] }), charge: null };
+            tryCompare(list, "rows", list.rows);
+            compare(list.rows.map(r => r.name), ["Balanced", "Power saver"]);
+            block.power = { profiles: null, charge: null };
+            compare(block.openList, "");
+        }
+
+        function test_charge_limit_states() {
+            block.battery = { present: true, percent: 63, pluggedIn: false };
+            block.power = { profiles: null, charge: chargePart({}) };
+            const t = chargeTile();
+            compare(t.value, "80%");
+            verify(t.connected);
+            compare(t.glyph, "battery-limit");
+            compare(t.detail, "on battery · 63%");
+            block.battery = { present: true, percent: 63, pluggedIn: true };
+            compare(t.detail, "charging to 80%");
+            block.battery = { present: true, percent: 79, pluggedIn: true };
+            compare(t.detail, "held at 80%");
+
+            block.power = { profiles: null, charge: chargePart({ enabled: false, once: true }) };
+            compare(t.value, "To 100% once");
+            verify(t.connected);
+            compare(t.detail, "limit back on unplug");
+
+            block.power = { profiles: null, charge: chargePart({ enabled: false }) };
+            compare(t.value, "Off");
+            verify(!t.connected);
+            compare(t.iconKind, "off");
+            compare(t.detail, "charges to 100%");
+        }
+
+        function test_the_charge_limit_button() {
+            const icon = () => find(chargeTile(), TileIcon, [])[0];
+            block.power = { profiles: null, charge: chargePart({}) };
+            powerRowShown();
+            mouseClick(icon());
+            block.power = { profiles: null, charge: chargePart({ enabled: false, once: true }) };
+            mouseClick(icon());
+            block.power = { profiles: null, charge: chargePart({ enabled: false }) };
+            mouseClick(icon());
+            compare(daemon.calls, [["power.setChargeLimit", { mode: "once" }], ["power.setChargeLimit", { mode: "on" }], ["power.setChargeLimit", { mode: "on" }]]);
+        }
+
+        function test_the_charge_limit_list() {
+            block.power = { profiles: null, charge: chargePart({}) };
+            powerRowShown();
+            const t = chargeTile();
+            mouseClick(t, t.width / 2, t.height - 4);
+            compare(block.openList, "charge");
+            const list = find(block, ListPanel, [])[0];
+            tryVerify(() => list.visible && list.height > Theme.rowHeight);
+            compare(list.title, "Charge limit · 80%");
+            compare(rowsOf(list), ["Limit to 80%", "Charge to 100% once", "No limit"]);
+            compare(list.rows.map(r => r.current), [true, false, false]);
+            const row = name => find(list, Text, []).find(x => x.text === name).parent;
+            mouseClick(row("Limit to 80%"));
+            mouseClick(row("Charge to 100% once"));
+            mouseClick(row("No limit"));
+            compare(daemon.calls, [["power.setChargeLimit", { mode: "once" }], ["power.setChargeLimit", { mode: "off" }]]);
+            block.power = { profiles: null, charge: chargePart({ enabled: false, once: true }) };
+            compare(list.title, "Charge limit · 100% once");
+            tryCompare(list, "rows", list.rows);
+            compare(list.rows.map(r => r.current), [false, true, false]);
+            block.power = { profiles: null, charge: null };
+            compare(block.openList, "");
+        }
+
         function test_a_glyph_draws() {
-            for (const name of ["wifi", "bt", "bt-off", "mouse", "cup", "moon", "clock"]) {
+            for (const name of ["wifi", "bt", "bt-off", "mouse", "cup", "moon", "clock", "bolt", "leaf", "gauge", "battery", "battery-full", "battery-limit", "plug"]) {
                 glyph.name = name;
                 tryVerify(() => {
                     const img = grabImage(canvasHost);

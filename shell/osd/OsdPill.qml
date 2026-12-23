@@ -1,6 +1,8 @@
 // The volume and brightness pill (#251): a glass pill with a glyph, a bar and
-// the percent, or, for the mic-mute key, a glyph and a word. Muted keeps the
-// level but greys the bar and reads "Muted", like the overlay's volume tile.
+// the percent, or, for the mic-mute key, a glyph and a word. The charging
+// pill (#244) is a glyph, a word and the charge, in ok green while plugged
+// in. Muted keeps the level but greys the bar and reads "Muted", like the
+// overlay's volume tile.
 // The bar eases to each new level, so a held key reads as motion.
 //
 // Plain values in, so the tests draw it offscreen (nix/tests/osd.qml); Osd.qml
@@ -12,19 +14,25 @@ import "../overlay"
 GlassPanel {
     id: pill
 
-    // "volume", "brightness" or "mic".
+    // "volume", "brightness", "mic" or "power".
     property string kind: "volume"
     // 0..100 (volume can go past 100 when set elsewhere); -1 when unknown,
     // which for the mic means its mute state is unknown too.
     property int percent: -1
     property bool muted: false
+    // The charging pill's word ("Charging", "On battery", "Charged to"),
+    // and whether the battery is plugged in.
+    property string powerWord: ""
+    property bool plugged: false
 
     readonly property bool hasLevel: percent >= 0
-    // The mic-mute key has no level to show, only on or muted.
-    readonly property bool wordOnly: kind === "mic"
-    readonly property bool dimmed: muted || !hasLevel
+    readonly property bool isPower: kind === "power"
+    // The mic-mute key has no level to show, only on or muted; the charging
+    // pill has its word and figure.
+    readonly property bool wordOnly: kind === "mic" || isPower
+    readonly property bool dimmed: !isPower && (muted || !hasLevel)
 
-    implicitWidth: wordOnly ? 2 * Theme.spaceL + glyph.width + row.spacing + value.implicitWidth : Theme.osdWidth
+    implicitWidth: wordOnly ? 2 * Theme.spaceL + glyph.width + row.spacing + value.implicitWidth + (isPower ? row.spacing + amount.implicitWidth : 0) : Theme.osdWidth
     implicitHeight: Theme.controlHeight
     radius: height / 2
 
@@ -47,7 +55,7 @@ GlassPanel {
             anchors.verticalCenter: parent.verticalCenter
             width: Theme.iconSize * 1.25
             height: width
-            name: pill.kind === "brightness" ? "sun" : pill.kind === "mic" ? (pill.muted ? "mic-off" : "mic") : pill.muted ? "mute" : "volume"
+            name: pill.isPower ? (pill.plugged ? "plug" : "battery") : pill.kind === "brightness" ? "sun" : pill.kind === "mic" ? (pill.muted ? "mic-off" : "mic") : pill.muted ? "mute" : "volume"
             color: pill.dimmed ? Theme.text3 : Theme.foreground
         }
 
@@ -94,7 +102,7 @@ GlassPanel {
             width: pill.wordOnly ? implicitWidth : Math.max(implicitWidth, metrics.advanceWidth)
             horizontalAlignment: pill.wordOnly ? Text.AlignLeft : Text.AlignRight
             textFormat: Text.PlainText
-            text: pill.wordOnly ? (!pill.hasLevel ? "Mic --" : pill.muted ? "Mic muted" : "Mic on") : !pill.hasLevel ? "--" : pill.muted ? "Muted" : pill.percent + "%"
+            text: pill.isPower ? pill.powerWord : pill.wordOnly ? (!pill.hasLevel ? "Mic --" : pill.muted ? "Mic muted" : "Mic on") : !pill.hasLevel ? "--" : pill.muted ? "Muted" : pill.percent + "%"
             color: pill.dimmed ? Theme.text3 : Theme.foreground
             font: Theme.withFont(Theme.label, {
                 weight: pill.dimmed ? Font.Normal : Font.DemiBold,
@@ -107,6 +115,22 @@ GlassPanel {
                 font: value.font
                 text: "Muted"
             }
+        }
+
+        // The charging pill's charge, after its word.
+        Text {
+            id: amount
+
+            objectName: "amount"
+            visible: pill.isPower
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: pill.hasLevel ? pill.percent + "%" : "--"
+            color: pill.plugged ? Theme.ok : Theme.foreground
+            font: Theme.withFont(Theme.label, {
+                weight: Font.DemiBold,
+                features: { "tnum": 1 }
+            })
         }
     }
 }
