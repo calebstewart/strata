@@ -143,6 +143,10 @@ FloatingWindow {
     // can be started in the background while the first still spawns.
     property bool starting: false
     property var startingIssues: ({})
+    // Counts the Starts begun: a Start that ends after another began shows
+    // its session as a background one does, so it does not pull the user
+    // off the list they are starting from.
+    property int startsBegun: 0
 
     // ---- The project tab: open issues (docs/protocol.md, "Open issues") ----
 
@@ -600,10 +604,22 @@ FloatingWindow {
         StrataState.call("project.idea.drop", { id: id }, err => ideaError(err));
     }
 
-    // A session was started without showing it (`background`): the
-    // status line says so, and its tab is in the strip.
-    function startedInBackground(title) {
-        notice = "Started “" + title + "” in the background.";
+    // A Start begins: the status line's last error and notice are about
+    // an earlier one. Returns its number, for `started`.
+    function beginStart() {
+        status = "";
+        notice = "";
+        return ++startsBegun;
+    }
+
+    // Start `begun` made session `agent`: shown, unless `background` or
+    // another Start began since; then the status line says so, and its tab
+    // is in the strip.
+    function started(agent, title, background, begun) {
+        if (background || begun !== startsBegun)
+            notice = "Started “" + title + "” in the background.";
+        else
+            selectTab(agent);
     }
 
     // Start on the proposal card, with the card as edited; shows the new
@@ -613,7 +629,7 @@ FloatingWindow {
             return;
         starting = true;
         card.error = "";
-        notice = "";
+        const begun = beginStart();
         const old = intake.agent;
         const params = {
             project: projectId,
@@ -632,10 +648,7 @@ FloatingWindow {
             }
             fromIntake = Object.assign({}, fromIntake, { [result.agent]: true });
             adoptIntake(old, result.intake);
-            if (background)
-                startedInBackground(title);
-            else
-                selectTab(result.agent);
+            started(result.agent, title, background, begun);
         });
     }
 
@@ -860,7 +873,7 @@ FloatingWindow {
         startingIssues = Object.assign({}, startingIssues, { [issue]: true });
         if (issueCard && issueCard.issue === issue)
             card.error = "";
-        notice = "";
+        const begun = beginStart();
         const params = {
             project: projectId,
             issue: issue,
@@ -889,10 +902,7 @@ FloatingWindow {
             // Its row moves under Taken (strata-core works that out from
             // the open sessions, not GitHub, so no fetch from GitHub).
             fetchIssues(false);
-            if (background)
-                startedInBackground(title);
-            else
-                selectTab(result.agent);
+            started(result.agent, title, background, begun);
         });
     }
 
