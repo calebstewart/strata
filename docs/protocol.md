@@ -238,6 +238,12 @@ The kinds of dialog, each with its `body` and its `results` on a 0 answer:
 
 - **`shortcuts`** (GlobalShortcuts, #293: an app asks for keys that work everywhere; shown on the same card): `body` is `{"persistent": bool, "shortcuts": [{"id": string, "description": string, "preferred": string, "key": string, "display": string, "problem"?: "taken" | "bare" | "modifier" | "unreadable", "takenBy"?: string}]}`. Only the shortcuts the app was not allowed before are listed. `key` is the preferred key as a Hyprland combo (`"CTRL + SHIFT + M"`, `""` for none), `display` as people read it (`"Ctrl+Shift+M"`); `problem` says why the app cannot have it: `taken` by a bind (`takenBy`: a keymap bind's name, `"<app>: <description>"` for another app's shortcut, or a hand-written bind's description), `bare` (a key that types, without Ctrl, Alt or Super), `modifier` or `unreadable`. `persistent` is false for an app with no id, whose shortcuts last only for its session. `description`, `preferred` and `id` come from the app: plain text. Answer 0 with `results` `{"shortcuts": {id: combo, …}}`, the allowed ones (`""` for no key), or 1 to deny all. strata-core checks each key again; one that is taken or unreadable by then is allowed with no key.
 
+- **`background`** (Background, #297: an app the frontend found running with no window; shown on the same card): `body` is `{"name": string}`, the app's display name from the frontend, plain text. Answer 0 with `results` `{"result": 0 | 1 | 2}`: 0 stops the app and forbids it from running in the background (the frontend stores "no" and kills the instance), 1 always allows it, 2 allows this instance only. Any other answer, or none, is 2.
+
+Apps running in the background are listed in the [`background` part](#parts) and stopped with:
+
+- **`background.stop`**: params `{"instance": string}`, an instance in the part. Sends its processes SIGTERM, and SIGKILL to those left 5 seconds later; the row's `stopping` is true until then. It leaves the app's permission alone. Returns `{"stopping": bool}`, false when no process of the instance was found; -32001 for an instance the part doesn't list.
+
 App shortcuts ([design.md](design.md#portals)) are listed in the [`appShortcuts` part](#parts) and managed with:
 
 - **`shortcuts.list`**: no params. The `appShortcuts` part's value.
@@ -1095,6 +1101,14 @@ The design viewer is started by strata-core, through `terminal.launcher` as `app
 
 `name` identifies it to `shortcuts.*`. `key` and `display` are `null` for one allowed with no key. `state` is `bound`, `nokey`, `taken` (another bind has the key now, `takenBy` says which; it is not bound) `failed` (Hyprland refused, or is not there) or `unregistered` (bound, but strata-core is not registered with Hyprland's global shortcuts protocol, so a press reaches no app). `stored` is false for an app with no id (`appId` `""`): its shortcuts go with its session. `live`: a session of the app has bound it, so a press reaches the app.
 
+**`background`**: the apps the portal frontend lists as running in the background, with no window ([Portals](#portals)); Flatpaks only. Empty while the frontend is not on the bus.
+
+```json
+{"apps": [{"appId": "org.gnome.Fractal", "instance": "3792481925", "message": "Syncing 3 rooms", "stopping": false}]}
+```
+
+`instance` is the Flatpak instance's id, for `background.stop`. `message` is what the app set with the portal's `SetStatus`, plain text, or `""`. `stopping`: `background.stop` was called and its 5 seconds have not run out.
+
 **`portalDialogs`**: dialogs the portal backend waits on, oldest first ([Portals](#portals)).
 
 ```json
@@ -1105,7 +1119,7 @@ The design viewer is started by strata-core, through `terminal.launcher` as `app
 
 | Field | Meaning |
 |---|---|
-| `kind` | Which dialog, named by the interface that asks it; `body` is per kind. None is asked yet: the interfaces that ask come after #286. |
+| `kind` | Which dialog, named by the interface that asks it; `body` is per kind: `access`, `shortcuts` or `background`. |
 | `appId` | The asking app's id as the portal frontend gives it; empty for most unsandboxed apps. From the app: show it as plain text. |
 | `parent` | The frontend's `parent_window` (`wayland:<handle>`, or empty). Informational: a layer surface cannot be transient for it. |
 | `monitor` | The monitor to centre the dialog on: the one showing the app's most recently focused window, else the focused one; `null` when Hyprland cannot say (use the focused screen). |

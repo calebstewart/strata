@@ -10,6 +10,10 @@ For keys, the card lists each shortcut with the key the app suggests. A key the 
 
 Allowed keys work in every project, even when the app isn't focused, and strata remembers them, so the app isn't asked again. "App shortcuts…" in the palette lists them all. From there you can give one a new key, or remove it.
 
+## You see what runs in the background
+
+A sandboxed app that stays running after its last window closes is asked about once: always allow it, let it run this time, or stop it. `Enter` and `Esc` both let it run this time, so a stray key never stops an app. The overlay lists the apps running in the background, with what each says it is doing, and a Stop button for each.
+
 ## You see what they use
 
 The far right of the status line turns red while an app has your camera or microphone, or is sharing your screen. Hover the line to see who: "Microphone: Discord", "Screen: Chromium · Mic: Discord". Every app counts, sandboxed or not, and muting the microphone dims the segment.
@@ -21,6 +25,7 @@ strata tells apps whether your palette is light or dark, and gives them its acce
 ## In the documentation
 
 - [App shortcuts](../../docs/usage.md#app-shortcuts): approving, rebinding and removing keys.
+- [Apps in the background](../../docs/usage.md#apps-in-the-background): the card and the list.
 - [Camera, microphone and screen in use](../../docs/usage.md#camera-microphone-and-screen-in-use): what lights the segment, and what can't.
 - [Configuration: Look](../../docs/configuration.md#look) and [Portals](../../docs/configuration.md#portals): the palette, and your own routes.
 - [Design: Portals](../../docs/design.md#portals): which portals strata serves, and why.

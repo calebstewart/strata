@@ -80,6 +80,12 @@ When an app asks through a portal for something it needs your say on (the camera
 
 A change only reaches the app's next request: an app already using the camera keeps it until it asks again. The list updates as apps' answers change while it is open.
 
+### Apps in the background
+
+A sandboxed (Flatpak) app that keeps running after its last window closes is asked about once, on a card: **Always allow**, **This time** or **Stop it**. "Stop it" quits the app and stops it from running in the background again. `Enter` presses the selected button (starting on "This time"), `Tab` moves between them, and `Esc` lets it run this time. An app that asks to run in the background itself gets the usual "may this app…?" card instead.
+
+While apps run in the background, the overlay lists them under Agents and Notifications, with what each says it is doing ("Syncing 3 rooms"). **Stop** quits that app; it can run in the background again next time. To change your answer later, use ["Permissions…"](#permissions) in the palette: the app's "Background" row can be denied, or revoked so it is asked again.
+
 ## Status line and overlay
 
 The status line is the 3px line along the top of each monitor:
@@ -108,6 +114,7 @@ The status line is the 3px line along the top of each monitor:
 - **Now playing.** A card under the tiles while a media player (anything speaking MPRIS) is playing or paused: album art, the title and artist, and previous, play/pause and next. A paused player stays until you click its ×, and comes back when it plays again. With several players, dots show how many, and a dot or a sideways scroll switches between them. Click the art or title to bring the player forward.
 - **Agents.** One chip per agent. Clicking a chip opens its project, and for a hosted agent, its session.
 - **Notifications.** A summary: how many there are, from which apps, and the newest. While [focus mode](#notifications) is on for the focused project, its heading says so and until when ("Focus · until 15:30", "Focus · until turned off"), with "+2" after it if two other projects are in focus mode too. Click it to open the notification centre, or click an app's icon to open the centre at that app.
+- **In the background.** Shown while a sandboxed app runs with no window: each one, with its status, and a Stop button. See [Apps in the background](#apps-in-the-background).
 
 A tile reads `--` when its service is down. strata never scans for new networks or devices or pairs them; use a settings app for that.
 

@@ -5,8 +5,9 @@
 // the work below it stays visible. It is as tall as its content, at most 60%
 // of the screen; past that, the boxes show what fits and say how many more
 // there are. Its top is the status line grown into tabs (TabStrip), lying
-// exactly over the line. Below: the clock and date, the system tiles, and the
-// Agents and Notifications boxes.
+// exactly over the line. Below: the clock and date, the system tiles, the
+// Agents and Notifications boxes, and below them, while an app runs in the
+// background (#297), the "In the background" box across the shade.
 //
 // Unpinned, the layer surface never takes keyboard focus, so Alt chords keep
 // reaching the focused window. Pinned (a tile's list is open), it takes the
@@ -31,7 +32,9 @@ PanelWindow {
     readonly property bool open: host.shown && here
     readonly property real maxShadeHeight: Math.round(modelData.height * 0.6)
     readonly property real topHeight: strip.height + Theme.spaceXl + Math.max(clock.height, tiles.height) + Theme.spaceL
-    readonly property real boxesHeight: Math.max(agentsBox.implicitHeight, notesBox.implicitHeight)
+    readonly property bool hasBackground: backgroundBox.rows.length > 0
+    readonly property real backgroundHeight: hasBackground ? backgroundBox.implicitHeight + Theme.spaceM : 0
+    readonly property real boxesHeight: Math.max(agentsBox.implicitHeight, notesBox.implicitHeight) + backgroundHeight
     readonly property real shadeHeight: Math.min(maxShadeHeight, Math.ceil(topHeight + boxesHeight + Theme.spaceXl))
 
     // 0 hidden .. 1 shown. The shade drops down as it opens and slides back
@@ -206,7 +209,9 @@ PanelWindow {
                         })
                 }
 
-                Row {
+                Item {
+                    id: boxes
+
                     anchors {
                         top: clock.height > tiles.height ? clock.bottom : tiles.bottom
                         topMargin: Theme.spaceL
@@ -214,20 +219,43 @@ PanelWindow {
                         right: parent.right
                         bottom: parent.bottom
                     }
-                    spacing: Theme.spaceM
 
-                    AgentsSection {
-                        id: agentsBox
+                    // All it needs when that fits. Past the shade's height,
+                    // what the boxes above leave, but at least half the room;
+                    // each box then says how many more it has.
+                    readonly property real topNeeds: Math.max(agentsBox.implicitHeight, notesBox.implicitHeight)
+                    readonly property real backgroundRoom: root.hasBackground ? Math.min(backgroundBox.implicitHeight, Math.max((height - Theme.spaceM) / 2, height - Theme.spaceM - topNeeds)) : 0
 
-                        width: (parent.width - parent.spacing) / 2
-                        height: parent.height
+                    Row {
+                        id: topBoxes
+
+                        width: parent.width
+                        height: parent.height - (root.hasBackground ? boxes.backgroundRoom + Theme.spaceM : 0)
+                        spacing: Theme.spaceM
+
+                        AgentsSection {
+                            id: agentsBox
+
+                            width: (parent.width - parent.spacing) / 2
+                            height: parent.height
+                        }
+
+                        NotificationsSection {
+                            id: notesBox
+
+                            width: (parent.width - parent.spacing) / 2
+                            height: parent.height
+                        }
                     }
 
-                    NotificationsSection {
-                        id: notesBox
+                    BackgroundSection {
+                        id: backgroundBox
 
-                        width: (parent.width - parent.spacing) / 2
-                        height: parent.height
+                        visible: root.hasBackground
+                        y: topBoxes.height + Theme.spaceM
+                        width: parent.width
+                        height: boxes.backgroundRoom
+                        host: root.host
                     }
                 }
             }

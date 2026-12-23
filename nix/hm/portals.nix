@@ -84,6 +84,10 @@ let
       "strata"
       "gtk"
     ];
+    # Background (#297): which apps have windows, strata's card for an app
+    # running without one, and the overlay's list. No other backend
+    # installed here serves it.
+    "org.freedesktop.impl.portal.Background" = [ "strata" ];
   }
   // lib.optionalAttrs portals.secret.enable {
     "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ];

@@ -31,6 +31,17 @@
 //
 // While a key is being taken, Hyprland is in an empty submap
 // (`shortcuts.capture`), so Super+Q and the like reach the card.
+//
+// An app running in the background (#297) uses it too: a `background`
+// dialog asks about an app the portal found running with no window, with
+// three buttons (background.js): Always allow, This time, Stop it. It comes
+// unasked, and Stop it kills the app, so "This time" has the keyboard when
+// it appears and Esc picks it:
+//
+//   Enter       the focused button (500 ms after the card appears)
+//   Space       the focused button
+//   Esc         this time
+//   Tab         move between the buttons
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Widgets
@@ -38,6 +49,7 @@ import QtQuick
 import ".."
 import "../agents"
 import "access.js" as Access
+import "background.js" as Background
 import "shortcuts.js" as Shortcuts
 
 PanelWindow {
@@ -54,7 +66,9 @@ PanelWindow {
     readonly property var body: dialog?.body ?? ({})
     // An app's global shortcuts (#293), not an Access dialog.
     readonly property bool isShortcuts: dialog?.kind === "shortcuts"
-    readonly property var choices: isShortcuts ? [] : body.choices ?? []
+    // An app running in the background (#297), not an Access dialog.
+    readonly property bool isBackground: dialog?.kind === "background"
+    readonly property var choices: isShortcuts || isBackground ? [] : body.choices ?? []
     readonly property int dialogId: dialog?.id ?? -1
 
     property var values: ({})
@@ -76,11 +90,13 @@ PanelWindow {
     readonly property int denyIndex: itemCount + 1
 
     readonly property var entry: dialog && dialog.appId ? DesktopEntries.byId(dialog.appId) ?? DesktopEntries.heuristicLookup(dialog.appId) : null
-    readonly property var head: Access.header(entry?.name ?? "", dialog?.appId ?? "")
+    // A background dialog names the app as the frontend does when no
+    // desktop entry does.
+    readonly property var head: Access.header(entry?.name || (isBackground ? body.name ?? "" : ""), dialog?.appId ?? "")
 
-    readonly property string title: isShortcuts ? head.name + " wants keys that work everywhere" : body.title ?? ""
-    readonly property string subtitle: isShortcuts ? "They work in every project, even when " + head.name + " is not focused." : body.subtitle ?? ""
-    readonly property string bodyText: isShortcuts ? (body.persistent === false ? "This app has no id, so these last only until it quits." : "") : body.body ?? ""
+    readonly property string title: isShortcuts ? head.name + " wants keys that work everywhere" : isBackground ? Background.title(head.name) : body.title ?? ""
+    readonly property string subtitle: isShortcuts ? "They work in every project, even when " + head.name + " is not focused." : isBackground ? Background.subtitle : body.subtitle ?? ""
+    readonly property string bodyText: isShortcuts ? (body.persistent === false ? "This app has no id, so these last only until it quits." : "") : isBackground ? "" : body.body ?? ""
     readonly property string grantLabel: isShortcuts ? (Shortcuts.allowed(rows) > 0 ? "Allow " + Shortcuts.allowed(rows) : "Allow none") : body.grantLabel || "Allow"
 
     onDialogIdChanged: reset()
@@ -93,7 +109,7 @@ PanelWindow {
         rows = isShortcuts ? Shortcuts.initialRows(body) : [];
         armed = false;
         answering = false;
-        focusIndex = -1;
+        focusIndex = isBackground ? Background.firstFocus : -1;
         openList = -1;
         if (dialog) {
             arming.restart();
@@ -178,6 +194,31 @@ PanelWindow {
         });
     }
 
+    // A background dialog's answer: Background.forbid, allow or once.
+    function answerBackground(result) {
+        if (!dialog || answering)
+            return;
+        answering = true;
+        StrataState.call("portal.dialog.answer", Background.answer(dialog.id, result), err => {
+            answering = false;
+            if (err)
+                console.warn("strata: portal.dialog.answer failed:", JSON.stringify(err));
+        });
+    }
+
+    function backgroundKey(event) {
+        const key = event.key;
+        const shift = (event.modifiers & Qt.ShiftModifier) !== 0;
+        const name = key === Qt.Key_Escape ? "escape" : key === Qt.Key_Backtab || (key === Qt.Key_Tab && shift) ? "backtab" : key === Qt.Key_Tab ? "tab" : key === Qt.Key_Return || key === Qt.Key_Enter ? "enter" : key === Qt.Key_Space ? "space" : "";
+        if (name === "")
+            return;
+        const r = Background.key(name, focusIndex, armed, event.isAutoRepeat);
+        focusIndex = r.focus;
+        if (r.result !== null)
+            answerBackground(r.result);
+        event.accepted = true;
+    }
+
     function activate(index) {
         if (index === grantIndex)
             answer(true);
@@ -196,6 +237,10 @@ PanelWindow {
 
     function handleKey(event) {
         const key = event.key;
+        if (isBackground) {
+            backgroundKey(event);
+            return;
+        }
         if (capturing >= 0) {
             if (!event.isAutoRepeat)
                 captureKey(event);
@@ -662,7 +707,28 @@ PanelWindow {
                         y: Theme.spaceXs
                         spacing: Theme.spaceS
 
+                        // A background dialog's three.
+                        Repeater {
+                            model: root.isBackground ? Background.buttons : []
+
+                            FocusRing {
+                                required property var modelData
+                                required property int index
+
+                                on: root.focusIndex === index
+                                ChatButton {
+                                    label: modelData.label
+                                    primary: modelData.primary
+                                    tone: modelData.danger ? Theme.error : Theme.accent
+                                    tinted: modelData.danger
+                                    available: !root.answering
+                                    onClicked: root.answerBackground(modelData.result)
+                                }
+                            }
+                        }
+
                         FocusRing {
+                            visible: !root.isBackground
                             on: root.focusIndex === root.grantIndex
                             ChatButton {
                                 label: root.grantLabel
@@ -673,6 +739,7 @@ PanelWindow {
                             }
                         }
                         FocusRing {
+                            visible: !root.isBackground
                             on: root.focusIndex === root.denyIndex
                             ChatButton {
                                 label: root.body.denyLabel || "Deny"
@@ -687,7 +754,7 @@ PanelWindow {
                         anchors.right: parent.right
                         anchors.verticalCenter: buttons.verticalCenter
                         textFormat: Text.PlainText
-                        text: root.capturing >= 0 ? "Press the new key · Esc keeps the old" : root.isShortcuts && root.focusIndex >= 0 && root.focusIndex < root.rows.length ? "Space ticks · Enter changes the key" : "Enter allows · Esc denies"
+                        text: root.isBackground ? "Enter picks · Esc lets it run this time" : root.capturing >= 0 ? "Press the new key · Esc keeps the old" : root.isShortcuts && root.focusIndex >= 0 && root.focusIndex < root.rows.length ? "Space ticks · Enter changes the key" : "Enter allows · Esc denies"
                         color: root.armed ? Theme.text2 : Theme.text3
                         font: Theme.hint
                     }
