@@ -23,6 +23,7 @@
 //!   and the session-state monitor.
 //! - [`screenshot`]: `Screenshot`, apps' screenshots with strata's own
 //!   capture, and PickColor with hyprpicker (#292).
+//! - [`access`]: `Access`, the "may this app…?" card (#291).
 //!
 //! **Owning the name.** As the notification server does: the objects are
 //! served before the name is requested (the frontend may already be waiting
@@ -30,6 +31,7 @@
 //! requested once with `DoNotQueue`. Taken, strata-core logs it, publishes
 //! `server: "taken"` in the `portals` part, and runs without the backend.
 
+pub mod access;
 pub mod dialog;
 pub mod inhibit;
 pub mod request;
@@ -110,6 +112,7 @@ pub async fn start(
     let built = builder
         .serve_at(PATH, settings::Interface(settings.clone()))
         .and_then(|b| b.serve_at(PATH, screenshot::Interface(capture)))
+        .and_then(|b| b.serve_at(PATH, access::Interface(dialogs.clone())))
         .map(|b| b.build());
     let connection = match built {
         Ok(build) => build.await,

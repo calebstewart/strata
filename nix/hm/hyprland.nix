@@ -80,7 +80,7 @@ let
   # at 0.45, and the notification centre's, at 0.35) around it. The glass
   # (0.78) and the overlay's shade (0.82) are above it. The lock screen is
   # deliberately not matched.
-  glassNamespaces = "^strata-(overlay|palette|toasts|peek|inbox|notifications|osd)$";
+  glassNamespaces = "^strata-(overlay|palette|toasts|peek|inbox|notifications|osd|portal)$";
   glassIgnoreAlpha = "0.6";
   luaLayerRules = [
     {

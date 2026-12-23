@@ -172,6 +172,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The Access card (#291): Enter only once armed, Esc denies, Tab
+          # to Deny, choices sent, one dialog at a time, offscreen.
+          access-card = import ./nix/tests/access-card.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The palette's agent sessions and system toggles: which are
           # listed, where they go and what they say they will do, offscreen.
           palette-entries = import ./nix/tests/palette-entries.nix {

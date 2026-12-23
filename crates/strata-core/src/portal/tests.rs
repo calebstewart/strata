@@ -819,3 +819,290 @@ async fn pick_color_returns_the_colour() {
     *capture.color.lock().unwrap() = Err("no hyprpicker".into());
     assert_eq!(shoot(&client, "PickColor", handle, options(&[])).await.0, 2);
 }
+
+// Access (#291).
+
+use super::access::{Choice, Dialog};
+
+type RawChoices = Vec<(String, String, Vec<(String, String)>, String)>;
+
+fn s(v: &str) -> String {
+    v.to_owned()
+}
+
+fn owned(v: zbus::zvariant::Value<'_>) -> OwnedValue {
+    OwnedValue::try_from(v).unwrap()
+}
+
+fn access_options(choices: RawChoices) -> HashMap<String, OwnedValue> {
+    let mut options = HashMap::new();
+    options.insert(s("grant_label"), owned("Allow".into()));
+    options.insert(s("deny_label"), owned("Don't Allow".into()));
+    options.insert(s("icon"), owned("camera-web-symbolic".into()));
+    options.insert(s("modal"), owned(false.into()));
+    options.insert(s("choices"), owned(choices.into()));
+    options
+}
+
+fn remember_and_scope() -> RawChoices {
+    vec![
+        (s("remember"), s("Remember this choice"), vec![], s("true")),
+        (
+            s("scope"),
+            s("Apply to"),
+            vec![
+                (s("session"), s("This session")),
+                (s("always"), s("Always")),
+            ],
+            s("always"),
+        ),
+    ]
+}
+
+#[test]
+fn an_access_dialog_reads_its_options() {
+    let d = Dialog::new(
+        s("Allow?"),
+        s("Sub"),
+        s("Body"),
+        &access_options(remember_and_scope()),
+    );
+    assert_eq!(d.grant_label, "Allow");
+    assert_eq!(d.deny_label, "Don't Allow");
+    assert_eq!(d.icon, "camera-web-symbolic");
+    assert!(!d.modal);
+    assert_eq!(d.choices.len(), 2);
+    assert_eq!(
+        d.view(),
+        json!({
+            "title": "Allow?", "subtitle": "Sub", "body": "Body",
+            "grantLabel": "Allow", "denyLabel": "Don't Allow",
+            "icon": "camera-web-symbolic", "modal": false,
+            "choices": [
+                { "id": "remember", "label": "Remember this choice", "options": [], "initial": "true" },
+                { "id": "scope", "label": "Apply to", "options": [
+                    { "id": "session", "label": "This session" },
+                    { "id": "always", "label": "Always" }
+                ], "initial": "always" }
+            ]
+        })
+    );
+
+    // Without options: the defaults, and no choices.
+    let bare = Dialog::new(s("T"), s(""), s(""), &HashMap::new());
+    assert_eq!(
+        (bare.grant_label.as_str(), bare.deny_label.as_str()),
+        ("Allow", "Deny")
+    );
+    assert!(bare.modal);
+    assert!(bare.choices.is_empty());
+}
+
+#[test]
+fn access_initial_values_are_ones_the_choice_allows() {
+    let d = Dialog::new(
+        s("T"),
+        s(""),
+        s(""),
+        &access_options(vec![
+            (s("a"), s("A"), vec![], s("")),
+            (
+                s("b"),
+                s("B"),
+                vec![(s("x"), s("X")), (s("y"), s("Y"))],
+                s("nope"),
+            ),
+            // The same id again is dropped.
+            (s("a"), s("Again"), vec![], s("true")),
+        ]),
+    );
+    assert_eq!(
+        d.choices,
+        vec![
+            Choice {
+                id: s("a"),
+                label: s("A"),
+                options: vec![],
+                initial: s("false")
+            },
+            Choice {
+                id: s("b"),
+                label: s("B"),
+                options: vec![(s("x"), s("X")), (s("y"), s("Y"))],
+                initial: s("x"),
+            },
+        ]
+    );
+}
+
+#[test]
+fn access_answers_are_checked() {
+    let d = Dialog::new(s("T"), s(""), s(""), &access_options(remember_and_scope()));
+    let results = |v: Value| v.as_object().unwrap().clone();
+    // Unanswered choices keep their initial values.
+    assert_eq!(
+        d.chosen(&Map::new()),
+        vec![(s("remember"), s("true")), (s("scope"), s("always"))]
+    );
+    assert_eq!(
+        d.chosen(&results(
+            json!({ "choices": { "remember": "false", "scope": "session" } })
+        )),
+        vec![(s("remember"), s("false")), (s("scope"), s("session"))]
+    );
+    // Values the choice does not allow, and ids it did not send, are not taken.
+    assert_eq!(
+        d.chosen(&results(
+            json!({ "choices": { "remember": "yes", "scope": "forever", "other": "x" } })
+        )),
+        vec![(s("remember"), s("true")), (s("scope"), s("always"))]
+    );
+
+    let granted = d.response(Answer {
+        response: 0,
+        results: Map::new(),
+    });
+    let Response::Success(r) = granted else {
+        panic!("not granted")
+    };
+    let chosen: Vec<(String, String)> = r["choices"].try_clone().unwrap().try_into().unwrap();
+    assert_eq!(
+        chosen,
+        vec![(s("remember"), s("true")), (s("scope"), s("always"))]
+    );
+    assert_eq!(
+        d.response(Answer {
+            response: 1,
+            results: Map::new()
+        }),
+        Response::Cancelled
+    );
+    assert_eq!(d.response(Answer::other()), Response::Other);
+    // No choices, no `choices` result.
+    let bare = Dialog::new(s("T"), s(""), s(""), &HashMap::new());
+    assert_eq!(
+        bare.response(Answer {
+            response: 0,
+            results: Map::new()
+        }),
+        Response::Success(HashMap::new())
+    );
+}
+
+/// A backend on a private bus, the hub its dialogs are listed in, and a
+/// client connection.
+async fn access_backend(address: &str) -> (Arc<StateHub>, Arc<Dialogs>, Backend, Connection) {
+    let hub = Arc::new(StateHub::new());
+    let dialogs = Dialogs::new(hub.clone(), Arc::new(Fixed(Some("DP-1"))));
+    let builder = zbus::connection::Builder::address(address).unwrap();
+    let backend = start(
+        builder,
+        hub.clone(),
+        dialogs.clone(),
+        Settings::new(PathBuf::new()),
+        None,
+        FakeCapture::new(),
+    )
+    .await
+    .unwrap();
+    (hub, dialogs, backend, connect(address).await)
+}
+
+type Reply = (u32, HashMap<String, OwnedValue>);
+
+/// As [`listed`], for a dialog asked over the bus: waits in time, not
+/// turns, since the call crosses dbus-daemon.
+async fn listed_from_bus(hub: &StateHub) -> u64 {
+    for _ in 0..400 {
+        if let Some(id) = part(hub, "portalDialogs")[0]["id"].as_u64() {
+            return id;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("no dialog listed");
+}
+
+async fn access_dialog(client: Connection, handle: &'static str, choices: RawChoices) -> Reply {
+    let proxy = zbus::Proxy::new_owned(client, NAME, PATH, "org.freedesktop.impl.portal.Access")
+        .await
+        .unwrap();
+    proxy
+        .call(
+            "AccessDialog",
+            &(
+                path(handle),
+                "org.chromium.Chromium",
+                "wayland:abc",
+                "Allow Chromium to Use the Camera?",
+                "Chromium wants to access camera devices.",
+                "",
+                access_options(choices),
+            ),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_access_dialog_is_answered_through_the_shell() {
+    let Some((_dir, _bus, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let (hub, dialogs, _backend, client) = access_backend(&address).await;
+    let handle = "/org/freedesktop/portal/desktop/request/1_1/cam";
+    let call = tokio::spawn(access_dialog(client, handle, remember_and_scope()));
+    let id = listed_from_bus(&hub).await;
+    let view = &part(&hub, "portalDialogs")[0];
+    assert_eq!(view["kind"], "access");
+    assert_eq!(view["appId"], "org.chromium.Chromium");
+    assert_eq!(view["monitor"], "DP-1");
+    assert_eq!(view["body"]["title"], "Allow Chromium to Use the Camera?");
+    assert_eq!(view["body"]["choices"][1]["initial"], "always");
+
+    dialogs.shown(id).unwrap();
+    let results = json!({ "choices": { "remember": "false" } });
+    assert!(dialogs
+        .answer(id, 0, results.as_object().unwrap().clone())
+        .unwrap());
+    let (code, results) = call.await.unwrap();
+    assert_eq!(code, 0);
+    let chosen: Vec<(String, String)> = results["choices"].try_clone().unwrap().try_into().unwrap();
+    assert_eq!(
+        chosen,
+        vec![(s("remember"), s("false")), (s("scope"), s("always"))]
+    );
+    assert_eq!(part(&hub, "portalDialogs"), json!([]));
+}
+
+#[tokio::test]
+async fn a_denied_access_dialog_answers_1() {
+    let Some((_dir, _bus, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let (hub, dialogs, _backend, client) = access_backend(&address).await;
+    let handle = "/org/freedesktop/portal/desktop/request/1_1/deny";
+    let call = tokio::spawn(access_dialog(client, handle, vec![]));
+    let id = listed_from_bus(&hub).await;
+    dialogs.shown(id).unwrap();
+    assert!(dialogs.answer(id, 1, Map::new()).unwrap());
+    assert_eq!(call.await.unwrap(), (1, HashMap::new()));
+}
+
+#[tokio::test]
+async fn closing_an_access_request_takes_the_card_down() {
+    let Some((_dir, _bus, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let (hub, dialogs, backend, client) = access_backend(&address).await;
+    let handle = "/org/freedesktop/portal/desktop/request/1_1/close";
+    let call = tokio::spawn(access_dialog(client.clone(), handle, vec![]));
+    let id = listed_from_bus(&hub).await;
+    dialogs.shown(id).unwrap();
+    close_when_exported(&client, &backend.connection, handle, REQUEST).await;
+    assert_eq!(call.await.unwrap().0, 2);
+    assert_eq!(part(&hub, "portalDialogs"), json!([]));
+    assert!(!dialogs.answer(id, 0, Map::new()).unwrap());
+}
