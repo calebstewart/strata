@@ -117,3 +117,52 @@ function rows(groups, live, expanded, collapsed, perGroup) {
 function selectable(row) {
     return row.kind === "note" || row.kind === "fold";
 }
+
+// --- focus mode and app rules (#248) -------------------------------------
+
+// Minutes as "1 h 42 min", "2 h", "5 min" (the overlay's keep awake tile
+// says its time left the same way).
+function minutesSpan(minutes) {
+    const h = Math.floor(minutes / 60), m = minutes % 60;
+    return h === 0 ? m + " min" : m === 0 ? h + " h" : h + " h " + m + " min";
+}
+
+// The time left on a timed focus mode, from its end and now (unix ms):
+// "42 min", "1 h 5 min", "<1 min".
+function focusLeft(until, now) {
+    const ms = until - now;
+    return ms < 60000 ? "<1 min" : minutesSpan(Math.ceil(ms / 60000));
+}
+
+// When a project's focus mode ends (unix ms), from the notifications part,
+// or null when it is off or on until turned off.
+function focusUntil(notes, project) {
+    const until = (notes?.focusUntil ?? {})[String(project)];
+    return typeof until === "number" ? until : null;
+}
+
+// An app's rule from the part's `rules` ([{app, rule, config}]), matched
+// case-insensitively as strata-core matches it, or null.
+function ruleOf(rules, app) {
+    const name = String(app ?? "").toLowerCase();
+    return (rules ?? []).find(r => String(r.app).toLowerCase() === name) ?? null;
+}
+
+// The rule `m` moves an app to: none, then no toasts, then muted, then none.
+function nextRule(rule) {
+    return rule === null || rule === undefined ? "noToasts" : rule === "noToasts" ? "mute" : null;
+}
+
+// A rule as the group header's chip says it, or "" for none.
+function ruleLabel(rule) {
+    return rule === "mute" ? "muted" : rule === "noToasts" ? "no toasts" : "";
+}
+
+// What the centre says after `m` (or a click on the chip) set a rule.
+function ruleNotice(app, rule) {
+    if (rule === "mute")
+        return app + " muted: history only, marked read · m again: normal";
+    if (rule === "noToasts")
+        return app + ": no toasts, still unread · m again: muted";
+    return app + ": toasts as usual · m again: no toasts";
+}

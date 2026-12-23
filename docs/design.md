@@ -106,11 +106,12 @@ The shell reads and drives PipeWire, NetworkManager, BlueZ and UPower directly t
 
 ## Notifications and attention
 
-`strata-core` is the `org.freedesktop.Notifications` server. App notifications, agent events and system events go through one **attention router**, which weighs urgency, per-project focus mode, the lock state and screen sharing, and stores the history in sqlite (at most 500 notifications).
+`strata-core` is the `org.freedesktop.Notifications` server. App notifications, agent events and system events go through one **attention router**, which weighs urgency, per-project focus mode, per-app rules, the lock state and screen sharing, and stores the history in sqlite (at most 500 notifications).
 
 | Input | Result |
 |---|---|
-| Low urgency, or focus mode | History only |
+| Low urgency, focus mode, or an app set to no toasts | History only |
+| An app muted | History only, already read |
 | Normal | Toast for a few seconds, then the cyan segment until read |
 | Critical | Toast stays until dismissed |
 | Agent needs you | Toast, then the mauve pulse until answered |
@@ -122,6 +123,9 @@ The shell reads and drives PipeWire, NetworkManager, BlueZ and UPower directly t
 - **A notification leaves the history once dealt with**: dismissed, acted on (unless resident), replied to, or closed by its sender. What timed out stays.
 - **While the centre is open, toasts are not shown.** New notifications appear in it live. Nothing is lost, because a critical or agent toast still up when the centre closes shows again.
 - **Focus mode is per project.** Normal toasts go to the history. Critical alerts and the focused project's agents still interrupt, and agents in other projects only light the status line.
+  - **It can run for a while** (#248) and ends by the wall clock, so a suspend does not stretch it, and a restart keeps it. The timer belongs to the project's focus mode, as the switch does. Rejected: one global do-not-disturb timer, a second idea of focus beside the per-project one.
+  - **Starting and ending show the OSD pill**, not a toast: a change of mode is not a notification, and a toast saying focus ended would be the one interruption focus mode was hiding. Not for the centre's own chip, which already shows it.
+- **App rules** (#248) mute an app (history only, already read) or stop its toasts (history, unread), critical notifications included: the app most worth muting is one that sends everything as critical. They match the app's name, which is what the centre groups by and shows, rather than its desktop entry, which many senders leave out. Agents and strata's own notices have no rule. Rules from Nix cannot be changed in the centre, so the config always means what it says.
 - **The share picker is a palette mode** (#289). xdph keeps the capture (PipeWire streams are the compositor's work); only its picker is replaced, through `screencopy:custom_picker_binary`. `strata share-picker` is a thin client: it passes xdph's lists to strata-core in one call (`share.pick`) that is held open until the user chooses, and prints the answer. strata-core tags windows with their projects and announces the pick; the palette says it is showing it, so a missing shell is noticed in 2 seconds rather than never. Rejected: the command talking to the shell directly (Quickshell's IPC returns at once, so the answer would need polling, and the shell cannot map windows to projects alone), and a picker window of its own (a cold start per share, and a second copy of the palette).
   - **Strata down cancels the share**, with a Hyprland notification (strata's toasts may be what is down). Considered: falling back to xdph's own picker, which keeps calls working while strata restarts but brings the unthemed dialog back with no sign of why.
   - **Whole projects are offered**: a project is a named workspace, and xdph 1.5 shares workspaces. Not Home, which is every numbered workspace: sharing one would not follow it. "Don't ask again" is xdph's restore token, so strata stores nothing; it is a footer toggle (`Tab`) rather than Shift+Enter, so its state is seen before committing.

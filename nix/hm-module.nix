@@ -9,7 +9,7 @@
 #   hm/spaces.nix    the comms and research spaces (declares its own options)
 #   hm/lock.nix      the lock screen and its daemon, and the Hyprland setting
 #                    they need
-#   hm/notifications.nix  the focus-mode binding
+#   hm/notifications.nix  the focus-mode binding and per-app rules
 #   hm/palette.nix   the palette key binding
 #   hm/agent-window.nix  the agent window key binding
 #   hm/inbox.nix     the agent inbox key binding

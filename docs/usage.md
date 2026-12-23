@@ -130,7 +130,7 @@ What strata cannot see: a camera opened and closed again within a fraction of a 
 - "Clipboard history" (the same as `Mod+V`; `Esc` comes back to the search) and "Clear clipboard history";
 - "Search conversations…": find a session by what was said in it ([below](#searching-conversations));
 - "App shortcuts…": the keys apps were allowed ([App shortcuts](#app-shortcuts));
-- the overlay's toggles, each named for what it will do: "Turn focus mode on for …" (the focused project), "Turn Wi-Fi off", "Turn Bluetooth on", "Mute output", "Unmute mic". A toggle is absent while there is nothing to switch (no adapter, no device), while it is already switching, and, for Bluetooth, while rfkill blocks it. All but focus mode work with strata-core down.
+- the overlay's toggles, each named for what it will do: "Turn focus mode on for …" (the focused project; while off, also "… for 1 hour" and "… for…", see [focus mode](#notifications)), "Turn Wi-Fi off", "Turn Bluetooth on", "Mute output", "Unmute mic". A toggle is absent while there is nothing to switch (no adapter, no device), while it is already switching, and, for Bluetooth, while rfkill blocks it. All but focus mode work with strata-core down.
 
 With [two monitors](#two-monitors), a project on the other monitor reads "on DP-2" (its monitor's name): choosing it focuses it there. `Shift+Enter` on a project brings it to the monitor you are on instead. "Move project to other monitor" and "Move window to other monitor" do what `Mod+O` and `Mod+Shift+O` do.
 
@@ -165,12 +165,20 @@ strata is the notification server itself. Toasts appear top-right over the focus
 | `Enter` | Open (or show a group's older notifications) |
 | `r` | Reply |
 | `x` or `Delete` | Dismiss |
+| `m` | Change the app's rule: normal, no toasts, muted, normal again |
 | `c` / `C` | Clear this app / clear everything (press twice) |
 | `Esc` or `Mod+N` | Close |
 
 While the drawer is open, new notifications appear in it instead of as toasts. Whatever it showed is marked read when it closes.
 
-**Focus mode** (`Mod+F`, or the chip in the drawer's header) is per project. Normal notifications go straight to the history. Critical ones, and the project's own agents, still interrupt.
+**Focus mode** (`Mod+F`, or the chip in the drawer's header) is per project. Normal notifications go straight to the history. Critical ones, and the project's own agents, still interrupt. It stays on until you turn it off, or for a while: `strata notifications focus --for 1h`, or the palette's "Turn focus mode on for … for 1 hour" and "… for…", which lists durations (type one, such as `45m`, to get exactly that). A timed focus turns itself off when the time is up, also after a suspend or a restart of strata-core; the drawer's chip counts down ("Focus · 42 min"). Turning focus on or off, however you do it, shows a small pill at the bottom of the screen for a moment ("Focus on · until 15:30", "Focus off"), naming the project if it is not the focused one. Not when you use the drawer's chip, whose state is already in front of you, nor while the overlay is up or the screen is locked.
+
+**App rules** quiet one app for good, whatever focus mode says. Critical notifications follow them too. They apply to apps' notifications only, not to agents or strata's own (battery warnings):
+
+- **Muted**: its notifications go only to the history, already read. No toast, and the status line does not light for them.
+- **No toasts**: they go to the history unread, and light the status line, but never toast, and the summary toast on unlocking does not count them.
+
+Press `m` on one of the app's notifications in the drawer to step through the rules; the group's header shows the rule as a chip, and clicking it does the same. `strata notifications rule <app> --mute | --no-toasts | --clear` sets one from a shell, and `strata notifications rule` lists them. Apps are named as the drawer shows them, in any case. Rules can also be [set in Nix](configuration.md#notifications), and those cannot be changed from the drawer or the CLI. A rule applies to notifications that arrive after it is set.
 
 **While you share your screen** (any screencast, a whole monitor or one window), no toast appears, not even a critical or agent one, and a toast already up goes away. Notifications still reach the centre unread and light the status line as usual. Toasts come back when the last share stops. If they stay away after a share ended (the app sharing crashed and Hyprland never said it stopped), `strata notifications end-sharing` brings them back. A share already running when strata-core starts is not noticed.
 
@@ -181,7 +189,8 @@ While the drawer is open, new notifications appear in it instead of as toasts. W
 ```sh
 strata notifications list [--limit 20]
 strata notifications clear [--app <name>]
-strata notifications focus [<project>] [--on | --off]
+strata notifications focus [<project>] [--on | --off | --for 1h]
+strata notifications rule [<app> --mute | --no-toasts | --clear]
 strata notifications end-sharing
 ```
 

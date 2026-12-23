@@ -324,17 +324,25 @@ async fn dismissing_drops_the_history_entry() {
     );
 }
 
+fn on(project: &str) -> FocusChange {
+    FocusChange {
+        project: project.into(),
+        enabled: true,
+        until: None,
+    }
+}
+
 #[tokio::test]
 async fn focus_mode_is_per_project() {
     let mut f = Fixture::new();
     // No project focused: nothing to toggle.
     assert_eq!(
-        f.router.set_focus(None, None).unwrap_err().code,
+        f.router.set_focus(None, None, None).unwrap_err().code,
         strata_ipc::codes::NOT_FOUND
     );
 
     f.focus_project(Some(1));
-    assert_eq!(f.router.set_focus(None, None).unwrap(), ("1".into(), true));
+    assert_eq!(f.router.set_focus(None, None, None).unwrap(), on("1"));
     assert_eq!(f.part()["focus"], json!(["1"]));
 
     f.notify(app("mail", Urgency::Normal));
@@ -371,16 +379,23 @@ async fn focus_mode_is_per_project() {
 
     // By key, explicit, and toggled back off.
     assert_eq!(
-        f.router.set_focus(Some("notes"), Some(true)).unwrap(),
-        ("2".into(), true)
+        f.router.set_focus(Some("notes"), Some(true), None).unwrap(),
+        on("2")
     );
     assert_eq!(f.part()["focus"], json!(["1", "2"]));
     assert_eq!(
-        f.router.set_focus(Some("/src/strata"), None).unwrap(),
-        ("1".into(), false)
+        f.router.set_focus(Some("/src/strata"), None, None).unwrap(),
+        FocusChange {
+            project: "1".into(),
+            enabled: false,
+            until: None
+        }
     );
     assert_eq!(
-        f.router.set_focus(Some("nope"), None).unwrap_err().code,
+        f.router
+            .set_focus(Some("nope"), None, None)
+            .unwrap_err()
+            .code,
         strata_ipc::codes::NOT_FOUND
     );
 }
@@ -389,7 +404,7 @@ async fn focus_mode_is_per_project() {
 async fn focus_mode_survives_a_restart() {
     let store = Store::open_in_memory().unwrap();
     let f = Fixture::with_store(store.clone());
-    f.router.set_focus(Some("2"), Some(true)).unwrap();
+    f.router.set_focus(Some("2"), Some(true), None).unwrap();
     let id = f.notify(app("one", Urgency::Normal));
     drop(f);
 
@@ -399,6 +414,210 @@ async fn focus_mode_survives_a_restart() {
     assert!(f.notify(app("two", Urgency::Normal)) > id);
     // The old notification is history, no longer open.
     assert_eq!(f.part()["history"][1]["open"], json!(false));
+}
+
+/// A wall clock the test moves (unix ms).
+fn fake_clock(f: &Fixture, start: i64) -> Arc<std::sync::atomic::AtomicI64> {
+    let now = Arc::new(std::sync::atomic::AtomicI64::new(start));
+    let read = now.clone();
+    f.router.set_clock(Arc::new(move || {
+        read.load(std::sync::atomic::Ordering::SeqCst)
+    }));
+    now
+}
+
+/// Lets spawned tasks run, with tokio's clock moved on by `ms`.
+async fn run_for(ms: u64) {
+    tokio::time::sleep(Duration::from_millis(ms)).await;
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn timed_focus_ends_on_its_own() {
+    let mut f = Fixture::new();
+    let now = fake_clock(&f, 1_000_000);
+    f.focus_project(Some(1));
+    let change = f.router.set_focus(None, None, Some(60)).unwrap();
+    let until = 1_000_000 + 60 * 60_000;
+    assert_eq!(
+        change,
+        FocusChange {
+            project: "1".into(),
+            enabled: true,
+            until: Some(until)
+        }
+    );
+    assert_eq!(f.part()["focus"], json!(["1"]));
+    assert_eq!(f.part()["focusUntil"], json!({"1": until}));
+    f.notify(app("mail", Urgency::Normal));
+    assert!(f.event().is_none(), "focus mode holds it back");
+
+    // tokio's clock moves an hour but the wall clock does not (a suspend
+    // the other way round): still on.
+    run_for(61 * 60_000).await;
+    assert_eq!(f.part()["focus"], json!(["1"]));
+
+    // The wall clock reaches the end: off within a minute.
+    now.store(until, std::sync::atomic::Ordering::SeqCst);
+    run_for(60_000).await;
+    assert_eq!(f.part()["focus"], json!([]));
+    assert_eq!(f.part()["focusUntil"], json!({}));
+    f.notify(app("mail", Urgency::Normal));
+    assert_eq!(f.event().unwrap().0, "notifications.toast");
+}
+
+#[tokio::test(start_paused = true)]
+async fn focus_timers_restart_and_clear() {
+    let f = Fixture::new();
+    let now = fake_clock(&f, 0);
+    f.focus_project(Some(1));
+    f.router.set_focus(None, None, Some(30)).unwrap();
+    // Again: the clock starts again from now.
+    now.store(20 * 60_000, std::sync::atomic::Ordering::SeqCst);
+    let change = f.router.set_focus(None, Some(true), Some(30)).unwrap();
+    assert_eq!(change.until, Some(50 * 60_000));
+    // Turned on without minutes: the timer is gone, on until turned off.
+    let change = f.router.set_focus(None, Some(true), None).unwrap();
+    assert_eq!(change, on("1"));
+    now.store(i64::MAX / 2, std::sync::atomic::Ordering::SeqCst);
+    run_for(120_000).await;
+    assert_eq!(f.part()["focus"], json!(["1"]));
+    // Timed, then toggled: off, and no timer left to turn it off again.
+    f.router.set_focus(None, None, Some(5)).unwrap();
+    assert!(!f.router.set_focus(None, None, None).unwrap().enabled);
+    // Bad minutes.
+    for (enabled, minutes) in [
+        (Some(false), Some(5)),
+        (None, Some(0)),
+        (None, Some(FOCUS_MAX_MINUTES + 1)),
+    ] {
+        assert_eq!(
+            f.router.set_focus(None, enabled, minutes).unwrap_err().code,
+            strata_ipc::codes::INVALID_PARAMS
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_timed_focus_that_ran_out_while_down_is_off() {
+    let store = Store::open_in_memory().unwrap();
+    {
+        let conn = store.conn();
+        store::set_focus(&conn, "1", Some(Some(1))).unwrap();
+        store::set_focus(&conn, "2", Some(Some(i64::MAX))).unwrap();
+    }
+    let f = Fixture::with_store(store.clone());
+    assert_eq!(f.part()["focus"], json!(["2"]));
+    assert_eq!(f.part()["focusUntil"], json!({"2": i64::MAX}));
+    assert_eq!(
+        store::focus(&store.conn()).unwrap(),
+        [("2".to_owned(), Some(i64::MAX))]
+    );
+}
+
+#[test]
+fn app_rules_route() {
+    let ctx = |rule| Context {
+        rule,
+        ..Context::default()
+    };
+    let mute = ctx(Some(Rule::Mute));
+    let quiet = ctx(Some(Rule::NoToasts));
+    for urgency in [Urgency::Low, Urgency::Normal, Urgency::Critical] {
+        assert_eq!(
+            route(&app("x", urgency), &mute),
+            Route::History { unread: false }
+        );
+        assert_eq!(
+            route(&app("x", urgency), &quiet),
+            Route::History {
+                unread: urgency != Urgency::Low
+            }
+        );
+    }
+    // Muted while locked or shared: still read, so the lock's count
+    // leaves it out.
+    let locked = Context {
+        locked: true,
+        sharing: true,
+        rule: Some(Rule::Mute),
+        ..Context::default()
+    };
+    assert_eq!(
+        route(&app("x", Urgency::Normal), &locked),
+        Route::History { unread: false }
+    );
+    // Agents and strata's own notices follow no app rule.
+    let agent = Incoming::agent(None, None, "needs you", "");
+    assert!(matches!(route(&agent, &mute), Route::Toast { .. }));
+    let system = Incoming {
+        source: Source::System,
+        ..app("battery", Urgency::Critical)
+    };
+    assert_eq!(route(&system, &mute), Route::Toast { timeout_ms: None });
+}
+
+#[tokio::test]
+async fn app_rules_from_the_centre_and_the_config() {
+    let store = Store::open_in_memory().unwrap();
+    let mut f = Fixture::with_store(store.clone());
+    f.router.set_config_rules(
+        &["Spotify".into(), " ".into()],
+        &["Steam".into(), "spotify".into()],
+    );
+    f.router.set_rule("Slack", Some(Rule::NoToasts)).unwrap();
+    assert_eq!(
+        f.part()["rules"],
+        json!([
+            {"app": "Spotify", "rule": "mute", "config": true},
+            {"app": "Steam", "rule": "noToasts", "config": true},
+            {"app": "Slack", "rule": "noToasts", "config": false},
+        ])
+    );
+    // The config's cannot be changed, whatever the case.
+    let err = f.router.set_rule("SPOTIFY", None).unwrap_err();
+    assert_eq!(err.code, strata_ipc::codes::INVALID_PARAMS);
+    assert!(
+        err.message.contains("programs.strata.notifications.mute"),
+        "{}",
+        err.message
+    );
+    assert_eq!(
+        f.router.set_rule("", Some(Rule::Mute)).unwrap_err().code,
+        strata_ipc::codes::INVALID_PARAMS
+    );
+
+    let sent = |f: &Fixture, name: &str, urgency| {
+        f.notify(Incoming {
+            app: name.into(),
+            ..app("hi", urgency)
+        })
+    };
+    // Muted, matched by any case: history, read.
+    let before = f.part()["unread"].clone();
+    sent(&f, "spotify", Urgency::Critical);
+    assert!(f.event().is_none());
+    assert_eq!(f.part()["unread"], before);
+    assert_eq!(f.part()["history"][0]["app"], json!("spotify"));
+    // No toasts: history, unread.
+    sent(&f, "slack", Urgency::Normal);
+    assert!(f.event().is_none());
+    assert_eq!(f.part()["unread"], json!(before.as_u64().unwrap() + 1));
+    // Cleared: toasts again.
+    f.router.set_rule("SLACK", None).unwrap();
+    sent(&f, "Slack", Urgency::Normal);
+    assert_eq!(f.event().unwrap().0, "notifications.toast");
+
+    // A stored rule survives a restart; the config's come from the config.
+    f.router.set_rule("Firefox", Some(Rule::Mute)).unwrap();
+    drop(f);
+    let f = Fixture::with_store(store);
+    assert_eq!(
+        f.part()["rules"],
+        json!([{"app": "Firefox", "rule": "mute", "config": false}])
+    );
 }
 
 #[tokio::test]
@@ -979,13 +1198,27 @@ async fn unlocking_shows_one_summary_toast() {
     while f.event().is_some() {}
     f.router.set_locked(false);
     assert!(f.event().is_none());
+
+    // Muted and no-toast apps are not counted: the summary is a toast.
+    f.router.set_rule("Slack", Some(Rule::NoToasts)).unwrap();
+    f.router.set_rule("Spotify", Some(Rule::Mute)).unwrap();
+    f.router.set_locked(true);
+    while f.event().is_some() {}
+    for name in ["Slack", "Spotify"] {
+        f.notify(Incoming {
+            app: name.into(),
+            ..app("hi", Urgency::Normal)
+        });
+    }
+    f.router.set_locked(false);
+    assert!(f.event().is_none(), "no summary for them");
 }
 
 #[tokio::test]
 async fn the_unlock_summary_reaches_a_focused_project_with_a_waiting_agent() {
     let mut f = Fixture::new();
     f.focus_project(Some(1));
-    f.router.set_focus(None, None).unwrap();
+    f.router.set_focus(None, None, None).unwrap();
     f.router.set_locked(true);
     f.notify(app("mail", Urgency::Normal));
     f.router.set_locked(false);

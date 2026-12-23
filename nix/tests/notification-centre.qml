@@ -100,4 +100,31 @@ TestCase {
     function test_empty() {
         compare(Centre.rows(Centre.groups([]), [], {}, {}, 3), []);
     }
+
+    function test_focus_time_left() {
+        compare(Centre.focusLeft(100 + 42 * 60000, 100), "42 min");
+        compare(Centre.focusLeft(100 + 65 * 60000 - 1, 100), "1 h 5 min");
+        compare(Centre.focusLeft(100 + 2 * 3600000, 100), "2 h");
+        compare(Centre.focusLeft(100 + 59000, 100), "<1 min");
+        const notes = { focus: ["2", "5"], focusUntil: { "2": 1234 } };
+        compare(Centre.focusUntil(notes, 2), 1234);
+        compare(Centre.focusUntil(notes, 5), null);
+        compare(Centre.focusUntil(null, 2), null);
+    }
+
+    function test_app_rules() {
+        const rules = [{ app: "Spotify", rule: "mute", config: true }, { app: "Slack", rule: "noToasts", config: false }];
+        compare(Centre.ruleOf(rules, "spotify").rule, "mute");
+        compare(Centre.ruleOf(rules, "SLACK").config, false);
+        compare(Centre.ruleOf(rules, "Firefox"), null);
+        compare(Centre.ruleOf(undefined, "Firefox"), null);
+        // m: none, no toasts, muted, none.
+        compare(Centre.nextRule(null), "noToasts");
+        compare(Centre.nextRule("noToasts"), "mute");
+        compare(Centre.nextRule("mute"), null);
+        compare(Centre.ruleLabel("mute"), "muted");
+        compare(Centre.ruleLabel("noToasts"), "no toasts");
+        compare(Centre.ruleLabel(undefined), "");
+        verify(Centre.ruleNotice("Spotify", "mute").startsWith("Spotify muted"));
+    }
 }

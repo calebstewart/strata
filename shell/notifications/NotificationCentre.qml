@@ -36,6 +36,16 @@ Singleton {
     // on every request, so asking for the same group again scrolls.
     property string focusGroup: ""
     property int focusRequest: 0
+    // The drawer's Focus chip turned focus mode on or off for this project
+    // (an id as text) at `chipFocusAt` (ms): the OSD's focus pill skips that
+    // one change, since the chip already shows it (#248).
+    property string chipFocusProject: ""
+    property real chipFocusAt: 0
+
+    function markChipFocus(project) {
+        chipFocusProject = project;
+        chipFocusAt = Date.now();
+    }
 
     // Transient toasts up right now, as their `notifications.toast` params.
     // Toasts keeps it, the drawer shows it.
