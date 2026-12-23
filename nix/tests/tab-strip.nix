@@ -58,7 +58,7 @@ pkgs.runCommand "strata-tab-strip-test"
     import QtQuick
 
     QtObject {
-        readonly property bool present: false
+        property bool present: false
         readonly property real percent: 0
         readonly property var device: ({})
         readonly property bool full: false

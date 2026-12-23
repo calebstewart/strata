@@ -231,7 +231,10 @@ impl Inputs {
                 changed
             }
             Input::Sharing(sharing) => {
-                if !sharing {
+                // Only a share that stopped forgets its picks: every
+                // `notifications` update repeats the count, and the pick
+                // comes before Hyprland says the share started.
+                if self.sharing && !sharing {
                     self.picks.clear();
                 }
                 let changed = self.sharing != sharing;
@@ -239,6 +242,11 @@ impl Inputs {
                 changed
             }
             Input::Picked { target, requester } => {
+                // Picked while nothing is shared: an earlier pick that
+                // never became a share is stale.
+                if !self.sharing {
+                    self.picks.clear();
+                }
                 self.picks.push((target, requester));
                 true
             }
@@ -456,7 +464,16 @@ async fn monitor(program: &str, tx: &mpsc::UnboundedSender<Input>) -> std::io::R
         if n == 0 {
             break;
         }
-        if stream.feed(&chunk[..n]) {
+        // Output that cannot be read leaves the graph unknown from there
+        // on (the next read starts mid-array): start again for a whole
+        // dump.
+        let folded = stream.feed(&chunk[..n]).map_err(|e| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("unreadable output ({e}); restarting"),
+            )
+        })?;
+        if folded {
             let found = stream.graph.uses();
             if last.as_ref() != Some(&found) {
                 if tx.send(Input::Pipewire(Some(found.clone()))).is_err() {
@@ -479,8 +496,9 @@ struct Stream {
 }
 
 impl Stream {
-    /// Takes in `bytes`; whether any whole array was folded in.
-    fn feed(&mut self, bytes: &[u8]) -> bool {
+    /// Takes in `bytes`; whether any whole array was folded in. An error
+    /// if they are not JSON: what follows cannot be trusted.
+    fn feed(&mut self, bytes: &[u8]) -> Result<bool, serde_json::Error> {
         self.buf.extend_from_slice(bytes);
         let mut used = 0;
         let mut folded = false;
@@ -495,11 +513,7 @@ impl Stream {
                 }
                 // The rest has not come yet.
                 Some(Err(e)) if e.is_eof() => break,
-                Some(Err(e)) => {
-                    tracing::warn!("capture: unreadable pw-dump output ({e}); skipping it");
-                    used = self.buf.len();
-                    break;
-                }
+                Some(Err(e)) => return Err(e),
                 None => {
                     used = self.buf.len();
                     break;
@@ -507,7 +521,7 @@ impl Stream {
             }
         }
         self.buf.drain(..used);
-        folded
+        Ok(folded)
     }
 }
 

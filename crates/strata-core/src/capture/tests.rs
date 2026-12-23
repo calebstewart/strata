@@ -204,10 +204,10 @@ fn the_stream_folds_arrays_split_across_reads() {
  {"id": 92, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 63, "input-node-id": 91}}]
 "#;
     let (a, b) = second.split_at(40);
-    assert!(stream.feed(first));
+    assert!(stream.feed(first).unwrap());
     assert_eq!(stream.graph.uses(), vec![]);
-    assert!(!stream.feed(a));
-    assert!(stream.feed(b));
+    assert!(!stream.feed(a).unwrap());
+    assert!(stream.feed(b).unwrap());
     let uses = stream.graph.uses();
     assert_eq!(uses.len(), 1);
     assert_eq!(uses[0].app_name.as_deref(), Some("Firefox"));
@@ -215,11 +215,63 @@ fn the_stream_folds_arrays_split_across_reads() {
 }
 
 #[test]
-fn garbage_is_skipped_and_reading_goes_on() {
+fn unreadable_output_is_an_error_so_pw_dump_starts_again() {
     let mut stream = Stream::default();
-    stream.feed(b"not json\n");
-    assert!(stream.buf.is_empty());
-    assert!(stream.feed(br#"[{"id": 1, "info": null}]"#));
+    assert!(stream.feed(b"not json\n").is_err());
+    // Mid-array, after a bad value: never read as if whole.
+    let mut stream = Stream::default();
+    assert!(stream.feed(br#"[{"id": 1, "info": nan}]"#).is_err());
+}
+
+#[tokio::test]
+async fn unreadable_output_ends_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("pw-dump");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\necho '[{\"id\": 1, \"info\": nan}]'\nsleep 30\n",
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&program).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+    std::fs::set_permissions(&program, perms).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        monitor(program.to_str().unwrap(), &tx),
+    )
+    .await
+    .expect("returned without waiting for pw-dump to exit");
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn a_pick_survives_count_repeats_until_the_share_stops() {
+    let mut inputs = Inputs::default();
+    let pick = |inputs: &mut Inputs, what: &str| {
+        inputs.take(Input::Picked {
+            target: json!({ "screen": what }),
+            requester: None,
+        });
+    };
+    pick(&mut inputs, "DP-1");
+    // A notification arrives before Hyprland says the share started.
+    inputs.take(Input::Sharing(false));
+    assert_eq!(inputs.picks.len(), 1);
+    inputs.take(Input::Sharing(true));
+    inputs.take(Input::Sharing(true));
+    assert_eq!(inputs.picks.len(), 1);
+    inputs.take(Input::Sharing(false));
+    assert!(inputs.picks.is_empty());
+
+    // A pick that never became a share is replaced by the next.
+    pick(&mut inputs, "DP-1");
+    pick(&mut inputs, "DP-2");
+    assert_eq!(inputs.picks, vec![(json!({"screen": "DP-2"}), None)]);
+    // While sharing, a second pick adds a second share.
+    inputs.take(Input::Sharing(true));
+    pick(&mut inputs, "DP-3");
+    assert_eq!(inputs.picks.len(), 2);
 }
 
 #[tokio::test]

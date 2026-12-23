@@ -210,6 +210,7 @@ Item {
         }
 
         FixedLabel {
+            visible: root.captureCovers !== "unread"
             color: Theme.text2
             text: StatusSegments.unreadCount + " unread"
         }
@@ -245,12 +246,14 @@ Item {
         FixedLabel {
             id: agentName
 
+            visible: root.captureCovers !== "agent"
             color: Theme.attention
             width: Math.min(implicitWidth, agentTab.width - 2 * Theme.spaceM - needs.implicitWidth)
             text: agentTab.waiting.length === 1 ? (agentTab.waiting[0].title || agentTab.waiting[0].name || "an agent") : agentTab.waiting.length + " agents need you"
         }
 
         FixedLabel {
+            visible: agentName.visible
             anchors.left: agentName.right
             width: Math.min(implicitWidth, agentTab.width - Theme.spaceM - agentName.x - agentName.width)
             color: Theme.attention
@@ -281,15 +284,29 @@ Item {
         }
 
         FixedLabel {
+            visible: root.captureCovers !== "battery"
             color: Battery.critical ? Theme.error : Battery.low ? Theme.warn : Theme.text2
             text: Battery.present ? root.batteryLabel() : ""
         }
     }
 
+    // The fixed segment just left of the capture segment, whose slot the
+    // capture label may take when its own is too narrow: "battery",
+    // "agent", "unread", or "" for none.
+    readonly property string captureNeighbour: Battery.present ? "battery" : StatusSegments.needsYou ? "agent" : StatusSegments.unread ? "unread" : ""
+    // The neighbour whose label the capture label covers right now (it
+    // hides), or "".
+    readonly property string captureCovers: StatusSegments.capturing && captureText.implicitWidth > layout.captureWidth - 2 * Theme.spaceM ? captureNeighbour : ""
+
     // Capture in use: the same red line, and what and who in words
-    // (`Microphone: Discord`), in red.
+    // (`Microphone: Discord`), in red. Who matters most, so a label too
+    // long for its slot grows left over its neighbour's slot (whose label
+    // then hides) rather than lose the second app's name.
     Item {
         id: captureTab
+
+        // Where the label may start, from this segment's left edge.
+        readonly property real labelLeft: Theme.spaceM - (root.captureCovers === "" ? 0 : x - (root.captureCovers === "battery" ? root.layout.batteryX : root.captureCovers === "agent" ? root.layout.agentX : root.layout.unreadX))
 
         visible: StatusSegments.capturing
         x: root.layout.captureX
@@ -304,7 +321,13 @@ Item {
         }
 
         FixedLabel {
+            id: captureText
+
             objectName: "captureLabel"
+            // Left-aligned like the others while it fits; else its right end
+            // stays at the slot's and it reaches left as far as it needs.
+            width: Math.min(implicitWidth, captureTab.width - Theme.spaceM - captureTab.labelLeft)
+            x: Math.max(captureTab.labelLeft, Math.min(Theme.spaceM, captureTab.width - Theme.spaceM - width))
             color: Theme.error
             text: Capture.label(StatusSegments.captureUses)
         }

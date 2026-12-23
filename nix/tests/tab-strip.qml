@@ -19,6 +19,15 @@ Item {
         showAll: true
     }
 
+    // A laptop's line (1280px), where one fixed slot is 128px.
+    TabStrip {
+        id: laptop
+
+        y: 100
+        width: 1280
+        showAll: true
+    }
+
     TestCase {
         name: "TabStrip"
         when: windowShown
@@ -26,6 +35,7 @@ Item {
         function init() {
             StatusSegments.captureUses = [];
             StatusSegments.captureQuiet = false;
+            Battery.present = false;
             StatusSegments.projects = [
                 { id: 1, name: "a", color: 0, active: true, open: true },
                 { id: 2, name: "b", color: 1, active: false, open: true },
@@ -105,8 +115,8 @@ Item {
             compare(Capture.micApps([use("mic", "Discord"), use("mic", null), use("camera", "Zoom")]), "Discord");
         }
 
-        function captureLabel() {
-            for (const child of strip.children) {
+        function captureLabel(on) {
+            for (const child of (on || strip).children) {
                 for (const c of child.children) {
                     if (c.objectName === "captureLabel")
                         return c;
@@ -128,6 +138,53 @@ Item {
             compare(strip.layout.captureX + strip.layout.captureWidth, strip.width);
             compare(strip.layout.captureWidth, strip.layout.fixedWidth);
             verify(strip.layout.projectX(2) + strip.layout.projectWidth <= strip.layout.captureX);
+        }
+
+        // The label of the battery segment: the FixedLabel with a "%".
+        function batteryLabel(on) {
+            for (const child of on.children) {
+                for (const c of child.children) {
+                    if (c instanceof Text && c.text.indexOf("%") >= 0)
+                        return c;
+                }
+            }
+            return null;
+        }
+
+        function test_aLongCaptureLabelTakesTheBatterySlotWhole() {
+            Battery.present = true;
+            StatusSegments.captureUses = [use("screen", "Firefox"), use("mic", "Discord")];
+            const label = captureLabel(laptop);
+            compare(label.text, "Screen: Firefox · Mic: Discord");
+            // Too long for one slot, so not cut short: it reaches left into
+            // the battery's slot, whose label steps aside.
+            verify(label.implicitWidth > laptop.layout.captureWidth - 2 * Theme.spaceM);
+            compare(label.width, label.implicitWidth);
+            verify(!label.truncated);
+            compare(laptop.captureCovers, "battery");
+            verify(!batteryLabel(laptop).visible);
+            // Its right end stays in its own slot; its left in the battery's.
+            const left = label.parent.x + label.x;
+            verify(left >= laptop.layout.batteryX + Theme.spaceM);
+            fuzzyCompare(left + label.width, laptop.layout.captureX + laptop.layout.captureWidth - Theme.spaceM, 1);
+        }
+
+        function test_aShortCaptureLabelLeavesTheBatteryLabel() {
+            Battery.present = true;
+            StatusSegments.captureUses = [use("camera", "Zed")];
+            const label = captureLabel(laptop);
+            verify(label.implicitWidth <= laptop.layout.captureWidth - 2 * Theme.spaceM);
+            compare(label.x, Theme.spaceM);
+            compare(laptop.captureCovers, "");
+            verify(batteryLabel(laptop).visible);
+        }
+
+        function test_withNoNeighbourALongLabelIsCutShort() {
+            StatusSegments.captureUses = [use("camera", "Discord"), use("mic", "Signal")];
+            // No battery, no agent, no unread: nothing to take; cut short.
+            compare(laptop.captureNeighbour, "");
+            compare(laptop.captureCovers, "");
+            verify(captureLabel(laptop).truncated);
         }
 
         function test_gapIsNoProject() {
