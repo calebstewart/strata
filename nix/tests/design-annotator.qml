@@ -18,6 +18,10 @@
 //   drop-down's shown option, no hidden text; and a note quoted the old
 //   way, without those spaces, is placed by its endpoints.
 // - design.note.add's bounds: every anchor field is cut to them.
+// - The background (background.html): a click on html or body itself
+//   picks nothing and dismisses; a full-page wrapper is still an element,
+//   a drag that starts on the background is still text, and saved notes
+//   on html or body are still placed and their pins still open them.
 import QtQuick
 import QtTest
 import QtWebEngine
@@ -53,6 +57,13 @@ Item {
 
         target: page
         signalName: "pinClicked"
+    }
+
+    SignalSpy {
+        id: dismisses
+
+        target: page
+        signalName: "dismissed"
     }
 
     SignalSpy {
@@ -495,6 +506,70 @@ Item {
             tryVerify(() => page.placement.span, 5000, "placed the note across a script and style");
             tryVerify(() => page.placement.cut, 5000, "placed the note cut to the bound");
             compare(page.unplaced, ["other"]);
+            page.notes = [];
+        }
+        function test_8_background() {
+            page.notes = [];
+            page.exploring = false;
+            show("background.html");
+            picks.clear();
+            dismisses.clear();
+
+            // html (below body) and body (beside the box): no anchor, a
+            // dismiss each.
+            for (const [what, x, y] of [["html", 700, 340], ["body", 700, 200]]) {
+                compare(js("document.elementFromPoint(" + x + ", " + y + ").localName"), what, "the point is on " + what);
+                const n = dismisses.count;
+                mouseClick(page.view, x, y);
+                tryVerify(() => dismisses.count === n + 1, 3000, "a click on " + what + " dismisses");
+            }
+            wait(300);
+            compare(picks.count, 0, "a click on the background picks nothing");
+
+            // A wrapper as wide as the page is an element like any other.
+            click(rectOf("#wrap"));
+            tryVerify(() => picks.count === 1, 3000, "the wrapper is picked");
+            compare(lastPick().selector, "#wrap");
+            compare(dismisses.count, 2, "and does not dismiss");
+
+            // A drag that starts on the background is still a text anchor.
+            const t = textRects("#box", "Box text");
+            const y = t.first[1] + t.first[3] / 2;
+            mousePress(page.view, 700, y, Qt.LeftButton);
+            for (let i = 1; i <= 5; i++)
+                mouseMove(page.view, 700 + (t.first[0] + 1 - 700) * i / 5, y, -1, Qt.LeftButton);
+            mouseRelease(page.view, t.first[0] + 1, y, Qt.LeftButton);
+            tryVerify(() => picks.count === 2, 3000, "the drag picked text");
+            compare(lastPick().kind, "text");
+            compare(lastPick().quote, "Box text");
+            wait(300);
+            compare(dismisses.count, 2, "the click that ends the drag does not dismiss");
+
+            // Saved notes on html and body (made before this) are placed
+            // and their pins open them.
+            const saved = (id, n, selector) => ({
+                    id,
+                    n,
+                    kind: "element",
+                    note: "on " + selector,
+                    selector,
+                    tag: selector,
+                    excerpt: "",
+                    box: [0, 0, 0, 0]
+                });
+            page.notes = [saved("root", 1, "html"), saved("body", 2, "body")];
+            tryVerify(() => page.placement.root && page.placement.body, 3000, "placed on html and body");
+            compare(page.unplaced.length, 0);
+            pins.clear();
+            for (const id of ["root", "body"]) {
+                const r = page.placement[id];
+                const n = pins.count;
+                mouseClick(page.view, Math.min(r.x + r.width, top.width - 10), r.y + 3);
+                tryVerify(() => pins.count === n + 1, 3000, "the pin on " + id + " was clicked");
+                compare(pins.signalArguments[n][0], id);
+            }
+            compare(picks.count, 2, "a pin click is not a pick");
+            compare(dismisses.count, 2, "nor a dismiss");
             page.notes = [];
         }
     }
