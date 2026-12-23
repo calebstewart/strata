@@ -33,7 +33,10 @@ PanelWindow {
     // The `portalDialogs` part.
     required property var dialogs
 
-    readonly property var queue: Access.queue(dialogs)
+    // Nothing while strata-core is away: the part keeps its last value
+    // then, and a card left up would hold the keyboard with no way to
+    // answer.
+    readonly property var queue: StrataState.connected ? Access.queue(dialogs) : []
     readonly property var dialog: queue[0] ?? null
     readonly property var body: dialog?.body ?? ({})
     readonly property var choices: body.choices ?? []
@@ -54,7 +57,11 @@ PanelWindow {
     readonly property var entry: dialog && dialog.appId ? DesktopEntries.byId(dialog.appId) ?? DesktopEntries.heuristicLookup(dialog.appId) : null
     readonly property var head: Access.header(entry?.name ?? "", dialog?.appId ?? "")
 
-    onDialogIdChanged: {
+    onDialogIdChanged: reset()
+
+    // A new dialog starts fresh and unarmed. Also after a resync: a
+    // restarted strata-core may list another dialog under an old id.
+    function reset() {
         values = Access.initialValues(body);
         armed = false;
         answering = false;
@@ -63,6 +70,13 @@ PanelWindow {
         if (dialog) {
             arming.restart();
             keys.forceActiveFocus();
+        }
+    }
+
+    Connections {
+        target: StrataState
+        function onResynced() {
+            root.reset();
         }
     }
 

@@ -51,6 +51,7 @@ Item {
         when: windowShown
 
         function init() {
+            StrataState.connected = true;
             StrataState.calls = [];
             card.dialogs = [];
             card.forceActiveFocus();
@@ -117,6 +118,27 @@ Item {
             compare(card.values, { remember: "true" });
             card.dialogs = [];
             verify(!card.visible);
+        }
+
+        function test_a_resync_disarms_the_same_id() {
+            show([camera(9, [top.remember])]);
+            tryCompare(card, "armed", true, 2000);
+            card.values = { remember: "false" };
+            // strata-core restarted: another dialog under the same id.
+            StrataState.resynced();
+            compare(card.armed, false);
+            compare(card.values, { remember: "true" });
+            keyClick(Qt.Key_Return);
+            compare(answers(), []);
+        }
+
+        function test_no_card_while_disconnected() {
+            show([camera(10)]);
+            verify(card.visible);
+            StrataState.connected = false;
+            verify(!card.visible);
+            StrataState.connected = true;
+            verify(card.visible);
         }
 
         function test_the_card_draws() {

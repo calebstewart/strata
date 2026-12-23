@@ -42,6 +42,8 @@ pkgs.runCommand "strata-access-card-test"
     import QtQuick
 
     QtObject {
+        property bool connected: true
+        signal resynced
         property var calls: []
         function call(method, params, callback) {
             calls = calls.concat([{ method: method, params: params }]);
