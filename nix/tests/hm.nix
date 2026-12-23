@@ -359,6 +359,7 @@ let
         ''["namespace"] = "^strata-(overlay|palette|toasts|peek|inbox|notifications|osd|portal)$"''
         ''["active_border"] = "rgba(89b4faff)"''
         ''["allow_session_lock_restore"] = true''
+        ''["focus_on_activate"] = true''
         ''hl.bind("ALT + T", (hl.dsp.exec_cmd("true")), ({ description = "strata:''
         ''hl.bind("ALT + C", (hl.dsp.workspace.toggle_special("comms")), ({ description = "strata:''
         ''hl.dispatch(hl.dsp.exec_cmd("/nix/store/''
@@ -404,6 +405,7 @@ let
         "layerrule=ignore_alpha 0.6, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|notifications|osd|portal)$"
         "col.active_border=rgba(89b4faff)"
         "allow_session_lock_restore=true"
+        "focus_on_activate=true"
         "bind=ALT, T, exec, true"
         "bind=ALT, C, togglespecialworkspace, comms"
         "bind=ALT, R, exec, /nix/store/"

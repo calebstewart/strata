@@ -1,8 +1,8 @@
 //! XDG activation tokens (`xdg_activation_v1`, #339), for the app a
 //! notification click goes to. An app that presents its window with the
 //! token it was given is focused by Hyprland when `misc:focus_on_activate`
-//! is on. Without a token it may not be: the window stays on its workspace,
-//! perhaps marked urgent.
+//! is on (the hm module turns it on). Without a token it may not be: the
+//! window stays on its workspace, perhaps marked urgent.
 //!
 //! The portal passes the token in `platform-data` (`activation-token`, and
 //! `desktop-startup-id` for GTK 3), and the fdo server emits it as
@@ -43,8 +43,10 @@ pub type Tokens = Arc<
 >;
 
 const RETRY: Duration = Duration::from_secs(3);
-/// How long a click waits for its token before going on without one.
-const WAIT: Duration = Duration::from_secs(1);
+/// How long a click waits for its token before going on without one. The
+/// fdo server's signals wait behind it, so it is short: Hyprland answers
+/// in one round trip.
+const WAIT: Duration = Duration::from_millis(200);
 
 /// Where a token's `done` goes.
 type Pending = Mutex<Option<oneshot::Sender<String>>>;
