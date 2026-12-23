@@ -124,15 +124,6 @@ TestCase {
         compare(Background.title("Fractal"), "Fractal is running in the background");
     }
 
-    function test_background_list() {
-        const part = { apps: [{ appId: "org.gnome.Fractal", instance: "1", message: "Syncing", stopping: false }] };
-        compare(Background.apps(part, true).length, 1);
-        compare(Background.apps(part, false), []);
-        compare(Background.apps(undefined, true), []);
-        compare(Background.line("Fractal", "Syncing"), "Fractal · Syncing");
-        compare(Background.line("Fractal", ""), "Fractal");
-    }
-
     readonly property var body: ({
         persistent: true,
         shortcuts: [

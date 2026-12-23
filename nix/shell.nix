@@ -1,10 +1,11 @@
 # The Quickshell configuration: the QML under shell/ plus a generated
 # Theme.qml and ShellConfig.qml (the settings the shell reads: the suspend
-# command, the idle chain's timeouts and the overlay's tiles and sliders).
+# command, the idle chain's timeouts, the overlay's tiles and sliders, and
+# the tray items kept out of the overlay).
 #
 # The palette, scale and font families are override arguments
 # (`themePalette`, `uiScale`, `uiFonts`, `uiReducedMotion`, `suspendCommand`, `idle`,
-# `overlayTiles`, `overlaySliders`; not `palette`, which callPackage
+# `overlayTiles`, `overlaySliders`, `trayHidden`; not `palette`, which callPackage
 # would fill with the nixpkgs package of that name), so the home-manager
 # module recolours the shell with `.override { themePalette = ...; }` and
 # only this runCommand is rebuilt. `uiFonts` holds family names only
@@ -42,6 +43,8 @@
     "mic"
     "brightness"
   ],
+  # programs.strata.tray.hidden (#343): tray items the overlay leaves out.
+  trayHidden ? [ ],
 }:
 let
   theme = import ./theme.nix { inherit lib; };
@@ -93,6 +96,9 @@ runCommand "strata-shell-0.1.0"
           // toggle tiles and sliders, in order.
           readonly property var overlayTiles: ${builtins.toJSON overlayTiles}
           readonly property var overlaySliders: ${builtins.toJSON overlaySliders}
+          // programs.strata.tray.hidden: tray items (by app id or the
+          // item's Id) the overlay leaves out; the palette still lists them.
+          readonly property var trayHidden: ${builtins.toJSON trayHidden}
       }
     '';
     passAsFile = [
@@ -110,6 +116,7 @@ runCommand "strata-shell-0.1.0"
         idle
         overlayTiles
         overlaySliders
+        trayHidden
         ;
     };
 

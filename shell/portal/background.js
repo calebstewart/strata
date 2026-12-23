@@ -9,7 +9,8 @@
 // everything but a deliberate choice is "this time": the focus starts there,
 // and Esc picks it.
 //
-// The list (overlay/BackgroundSection.qml) is the `background` part's apps.
+// The list is the overlay's "In the background" box (overlay/
+// BackgroundSection.qml, with tray.js), beside the tray's items (#343).
 
 var forbid = 0;
 var allow = 1;
@@ -55,14 +56,4 @@ function key(name, focus, armed, autoRepeat) {
         return { focus: at, result: autoRepeat ? null : buttons[at].result };
     }
     return { focus: at, result: null };
-}
-
-// The apps in the list, from the part (none while strata-core is away).
-function apps(part, connected) {
-    return connected ? (part?.apps ?? []) : [];
-}
-
-// A row's text: the app's name, and its status message when it set one.
-function line(name, message) {
-    return message ? name + " · " + message : name;
 }
