@@ -141,6 +141,13 @@ function focusUntil(notes, project) {
     return typeof until === "number" ? until : null;
 }
 
+// How long a project's focus mode lasts, from its end (unix ms, or null for
+// none) and the clock format: "until 15:30", "until turned off". The OSD's
+// focus pill and the overlay's Notifications box say it the same way.
+function focusWhen(until, clockFormat) {
+    return until === null || until === undefined ? "until turned off" : "until " + Qt.formatTime(new Date(until), clockFormat);
+}
+
 // An app's rule from the part's `rules` ([{app, rule, config}]), matched
 // case-insensitively as strata-core matches it, or null.
 function ruleOf(rules, app) {

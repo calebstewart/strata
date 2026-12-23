@@ -293,6 +293,12 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # Focus mode in the overlay's Notifications box, offscreen.
+          overlay-focus = import ./nix/tests/overlay-focus.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The overlay's system tiles in every display state, offscreen.
           system-tiles = import ./nix/tests/system-tiles.nix {
             inherit pkgs;

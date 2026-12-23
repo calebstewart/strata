@@ -15,6 +15,7 @@
 // counts as a start, since its end moves.
 import QtQuick
 import ".."
+import "../notifications/centre.js" as Centre
 
 QtObject {
     id: state
@@ -54,7 +55,7 @@ QtObject {
     // "until 15:30", "until turned off", or for another project its name
     // first: "dotfiles · until 15:30", "dotfiles".
     readonly property string detail: {
-        const when = active ? (until === null ? "until turned off" : "until " + Qt.formatTime(new Date(until), Theme.clockFormat)) : "";
+        const when = active ? Centre.focusWhen(until, Theme.clockFormat) : "";
         if (here)
             return when;
         const name = names[project] || ("project " + project);

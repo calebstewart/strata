@@ -95,7 +95,7 @@ The status line is the 3px line along the top of each monitor:
 - **Screen and camera in use.** While the screen is shared or a camera is in use, a row under the tiles for each: the app, and what is shared (a project, with its colour, a window, a screen or a region) or which camera.
 - **Now playing.** A card under the tiles while a media player (anything speaking MPRIS) is playing or paused: album art, the title and artist, and previous, play/pause and next. A paused player stays until you click its ×, and comes back when it plays again. With several players, dots show how many, and a dot or a sideways scroll switches between them. Click the art or title to bring the player forward.
 - **Agents.** One chip per agent. Clicking a chip opens its project, and for a hosted agent, its session.
-- **Notifications.** A summary: how many there are, from which apps, and the newest. Click it to open the notification centre, or click an app's icon to open the centre at that app.
+- **Notifications.** A summary: how many there are, from which apps, and the newest. While [focus mode](#notifications) is on for the focused project, its heading says so and until when ("Focus · until 15:30", "Focus · until turned off"), with "+2" after it if two other projects are in focus mode too. Click it to open the notification centre, or click an app's icon to open the centre at that app.
 
 A tile reads `--` when its service is down. strata never scans for new networks or devices or pairs them; use a settings app for that.
 

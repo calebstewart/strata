@@ -2,7 +2,7 @@
 // of the history that opens the notification centre, which is where the
 // notifications themselves are read, answered and cleared (#105).
 //
-//   NOTIFICATIONS                          open ›
+//   NOTIFICATIONS  (☾ Focus · until 15:30)  open ›
 //   9  from 4 apps · 3 unread
 //   [bot] 2  [S] 3  [F] 2  [!] 1
 //   Newest:  Dana  are we still on for tomorrow?
@@ -10,7 +10,8 @@
 // One icon and count per app, and per project for agents' notifications
 // (the agent mark; the `notifications` part's `apps`, one per centre
 // group: those with a critical notification first, then by their newest),
-// a critical one's count in red; as many as fit on one line. A click on the
+// a critical one's count in red; as many as fit on one line. The heading
+// says when focus mode is on for the focused project (FocusBadge, #335). A click on the
 // box opens the drawer; a click on an icon opens it scrolled to that group.
 //
 // Text is plain text: the newest line uses the plain `body`, never markup.
@@ -50,6 +51,16 @@ Rectangle {
         color: Theme.text3
         font: Theme.eyebrow
         text: "Notifications"
+    }
+
+    // "☾ Focus · until 15:30 +2", while focus mode is on for the focused
+    // project (#335).
+    FocusBadge {
+        anchors.left: heading.right
+        anchors.leftMargin: Theme.spaceS
+        anchors.verticalCenter: heading.verticalCenter
+        notes: StrataState.connected ? root.notes : null
+        project: StrataState.hyprland?.activeProject ?? null
     }
 
     Text {
