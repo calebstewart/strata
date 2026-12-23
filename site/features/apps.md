@@ -12,7 +12,11 @@ Allowed keys work in every project, even when the app isn't focused, and strata 
 
 ## You see what runs in the background
 
-A sandboxed app that stays running after its last window closes is asked about once: always allow it, let it run this time, or stop it. `Enter` and `Esc` both let it run this time, so a stray key never stops an app. The overlay lists the apps running in the background, with what each says it is doing, and a Stop button for each.
+A sandboxed app that stays running after its last window closes is asked about once: always allow it, let it run this time, or stop it. `Enter` and `Esc` both let it run this time, so a stray key never stops an app. The overlay lists the apps running in the background, with what each says it is doing, and Stop in each one's menu.
+
+## Their tray icons work
+
+strata is the system tray. Discord, Steam, Slack, nm-applet and Syncthing show up in the overlay's "In the background" box, one chip per app: a click brings the app back, a right-click opens its menu in the palette, searchable. Every tray item is in the palette too, so the keyboard reaches them all. An app asking for attention gets a dot, not another notification.
 
 ## You see what they use
 
@@ -26,6 +30,7 @@ strata tells apps whether your palette is light or dark, and gives them its acce
 
 - [App shortcuts](../../docs/usage.md#app-shortcuts): approving, rebinding and removing keys.
 - [Apps in the background](../../docs/usage.md#apps-in-the-background): the card and the list.
+- [The tray](../../docs/usage.md#the-tray): chips, menus, and keeping an item out.
 - [Camera, microphone and screen in use](../../docs/usage.md#camera-microphone-and-screen-in-use): what lights the segment, and what can't.
 - [Configuration: Look](../../docs/configuration.md#look) and [Portals](../../docs/configuration.md#portals): the palette, and your own routes.
 - [Design: Portals](../../docs/design.md#portals): which portals strata serves, and why.

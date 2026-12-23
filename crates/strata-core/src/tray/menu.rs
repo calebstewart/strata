@@ -174,21 +174,21 @@ fn entry(n: &Node) -> Option<Value> {
         return None;
     }
     let separator = n.str("type") == Some("separator");
-    let toggle = match n.str("toggle-type") {
-        Some(t @ ("checkmark" | "radio")) => t,
-        _ => "",
-    };
+    let toggle = n
+        .str("toggle-type")
+        .filter(|t| matches!(*t, "checkmark" | "radio"))
+        .unwrap_or_default();
     let icon = n
         .str("icon-name")
         .and_then(crate::notifications::image::icon_name)
         .map(|i| format!("theme:{i}"))
         .unwrap_or_default();
-    let children: Vec<Value> = if n.str("children-display") == Some("submenu") || !n.children.is_empty()
-    {
-        n.children.iter().filter_map(entry).collect()
-    } else {
-        Vec::new()
-    };
+    let children: Vec<Value> =
+        if n.str("children-display") == Some("submenu") || !n.children.is_empty() {
+            n.children.iter().filter_map(entry).collect()
+        } else {
+            Vec::new()
+        };
     Some(json!({
         "id": n.id,
         "label": if separator { String::new() } else { label(n.str("label").unwrap_or_default()) },

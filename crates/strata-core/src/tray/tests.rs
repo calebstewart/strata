@@ -190,7 +190,10 @@ fn text_is_folded_and_bounded() {
     let cut = text(&long);
     assert_eq!(cut.chars().count(), TEXT_MAX + 1);
     assert!(cut.ends_with('…'));
-    assert_eq!(tooltip("", "<a href=\"x\">link</a> &amp; more"), "link & more");
+    assert_eq!(
+        tooltip("", "<a href=\"x\">link</a> &amp; more"),
+        "link & more"
+    );
     assert_eq!(tooltip("Same", "Same"), "Same");
 }
 
@@ -231,7 +234,11 @@ fn pixmap(side: i32, argb: [u8; 4]) -> Pixmap {
 
 #[test]
 fn the_smallest_pixmap_big_enough_else_the_largest() {
-    let set = [pixmap(16, [255; 4]), pixmap(64, [255; 4]), pixmap(48, [255; 4])];
+    let set = [
+        pixmap(16, [255; 4]),
+        pixmap(64, [255; 4]),
+        pixmap(48, [255; 4]),
+    ];
     assert_eq!(icon::best(&set).unwrap().width, 48);
     let small = [pixmap(16, [255; 4]), pixmap(22, [255; 4])];
     assert_eq!(icon::best(&small).unwrap().width, 22);
@@ -311,7 +318,10 @@ fn icons_by_name_path_theme_path_and_pixels() {
     assert!(c.normal.primary.starts_with("data:"));
     assert_eq!(c.normal.fallback, "");
     // Nothing at all.
-    assert_eq!(icon::choose(&Props::default(), &OneFile), icon::Chosen::default());
+    assert_eq!(
+        icon::choose(&Props::default(), &OneFile),
+        icon::Chosen::default()
+    );
 }
 
 #[test]
@@ -348,7 +358,10 @@ fn the_best_file_in_a_theme_path() {
         icon::best_file(&with_svg),
         Some(Path::new("/t/hicolor/scalable/apps/a.svg"))
     );
-    assert_eq!(icon::best_file(&[f("/t/a.png")]), Some(Path::new("/t/a.png")));
+    assert_eq!(
+        icon::best_file(&[f("/t/a.png")]),
+        Some(Path::new("/t/a.png"))
+    );
     assert_eq!(icon::best_file(&[]), None);
 }
 
@@ -370,9 +383,14 @@ fn the_disk_search_finds_icons_under_the_theme_path() {
 // ---- menus ----
 
 fn entry(id: i32, props: &[(&str, V<'static>)], children: Vec<V<'static>>) -> V<'static> {
-    let dict: HashMap<String, V<'static>> =
-        props.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect();
-    let kids: Vec<V<'static>> = children.into_iter().map(|c| V::Value(Box::new(c))).collect();
+    let dict: HashMap<String, V<'static>> = props
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), v.clone()))
+        .collect();
+    let kids: Vec<V<'static>> = children
+        .into_iter()
+        .map(|c| V::Value(Box::new(c)))
+        .collect();
     V::from((id, dict, kids))
 }
 
@@ -389,7 +407,11 @@ fn sample_layout() -> Vec<V<'static>> {
             vec![],
         ),
         entry(3, &[("type", V::from("separator"))], vec![]),
-        entry(4, &[("label", V::from("Hidden")), ("visible", V::from(false))], vec![]),
+        entry(
+            4,
+            &[("label", V::from("Hidden")), ("visible", V::from(false))],
+            vec![],
+        ),
         entry(
             5,
             &[
@@ -413,7 +435,14 @@ fn sample_layout() -> Vec<V<'static>> {
                 ),
             ],
         ),
-        entry(8, &[("label", V::from("Quit")), ("icon-name", V::from("application-exit"))], vec![]),
+        entry(
+            8,
+            &[
+                ("label", V::from("Quit")),
+                ("icon-name", V::from("application-exit")),
+            ],
+            vec![],
+        ),
     ]
 }
 
@@ -478,7 +507,10 @@ struct FakeCalls {
 
 impl Calls for FakeCalls {
     fn activate(&self, item: &Target, _: i32, _: i32) -> BoxFuture<'_, Result<(), CallError>> {
-        self.log.lock().unwrap().push(format!("activate {}", item.path));
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("activate {}", item.path));
         let r = if self.no_activate {
             Err(CallError::Unsupported)
         } else {
@@ -486,24 +518,44 @@ impl Calls for FakeCalls {
         };
         Box::pin(async move { r })
     }
-    fn secondary_activate(&self, item: &Target, _: i32, _: i32) -> BoxFuture<'_, Result<(), CallError>> {
-        self.log.lock().unwrap().push(format!("secondary {}", item.path));
+    fn secondary_activate(
+        &self,
+        item: &Target,
+        _: i32,
+        _: i32,
+    ) -> BoxFuture<'_, Result<(), CallError>> {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("secondary {}", item.path));
         Box::pin(async { Ok(()) })
     }
     fn context_menu(&self, item: &Target, _: i32, _: i32) -> BoxFuture<'_, Result<(), CallError>> {
-        self.log.lock().unwrap().push(format!("context {}", item.path));
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("context {}", item.path));
         Box::pin(async { Ok(()) })
     }
     fn scroll(&self, item: &Target, delta: i32, o: &str) -> BoxFuture<'_, Result<(), CallError>> {
-        self.log.lock().unwrap().push(format!("scroll {} {delta} {o}", item.path));
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("scroll {} {delta} {o}", item.path));
         Box::pin(async { Ok(()) })
     }
     fn layout(&self, menu: &Target) -> BoxFuture<'_, Result<menu::Node, CallError>> {
-        self.log.lock().unwrap().push(format!("layout {}", menu.path));
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("layout {}", menu.path));
         Box::pin(async { Ok(menu::root(0, &HashMap::new(), &owned(sample_layout()))) })
     }
     fn clicked(&self, menu: &Target, id: i32) -> BoxFuture<'_, Result<(), CallError>> {
-        self.log.lock().unwrap().push(format!("clicked {} {id}", menu.path));
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("clicked {} {id}", menu.path));
         Box::pin(async { Ok(()) })
     }
 }
@@ -597,6 +649,11 @@ struct ItemState {
     calls: Vec<String>,
 }
 
+/// `ToolTip`, `(sa(iiay)ss)`.
+type ToolTip = (String, Vec<(i32, i32, Vec<u8>)>, String, String);
+/// `GetLayout`'s reply.
+type Layout = (u32, (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>));
+
 struct FakeItem(Arc<Mutex<ItemState>>);
 
 #[zbus::interface(name = "org.kde.StatusNotifierItem")]
@@ -622,7 +679,7 @@ impl FakeItem {
         vec![(2, 2, [255u8, 1, 2, 3].repeat(4))]
     }
     #[zbus(property)]
-    fn tool_tip(&self) -> (String, Vec<(i32, i32, Vec<u8>)>, String, String) {
+    fn tool_tip(&self) -> ToolTip {
         ("".into(), vec![], "Fake".into(), "all <i>good</i>".into())
     }
     #[zbus(property)]
@@ -634,7 +691,11 @@ impl FakeItem {
         false
     }
     fn activate(&self, x: i32, y: i32) {
-        self.0.lock().unwrap().calls.push(format!("activate {x} {y}"));
+        self.0
+            .lock()
+            .unwrap()
+            .calls
+            .push(format!("activate {x} {y}"));
     }
     fn scroll(&self, delta: i32, orientation: String) {
         self.0
@@ -651,12 +712,7 @@ struct FakeMenu(Arc<Mutex<ItemState>>);
 
 #[zbus::interface(name = "com.canonical.dbusmenu")]
 impl FakeMenu {
-    fn get_layout(
-        &self,
-        _parent: i32,
-        _depth: i32,
-        _props: Vec<String>,
-    ) -> (u32, (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>)) {
+    fn get_layout(&self, _parent: i32, _depth: i32, _props: Vec<String>) -> Layout {
         (3, (0, HashMap::new(), owned(sample_layout())))
     }
     fn about_to_show(&self, id: i32) -> bool {
@@ -664,11 +720,18 @@ impl FakeMenu {
         false
     }
     fn event(&self, id: i32, event: String, _data: OwnedValue, _timestamp: u32) {
-        self.0.lock().unwrap().calls.push(format!("event {id} {event}"));
+        self.0
+            .lock()
+            .unwrap()
+            .calls
+            .push(format!("event {id} {event}"));
     }
     #[zbus(signal)]
-    async fn layout_updated(emitter: &SignalEmitter<'_>, revision: u32, parent: i32)
-        -> zbus::Result<()>;
+    async fn layout_updated(
+        emitter: &SignalEmitter<'_>,
+        revision: u32,
+        parent: i32,
+    ) -> zbus::Result<()>;
 }
 
 async fn until(what: &str, mut ok: impl FnMut() -> bool) {
@@ -730,7 +793,10 @@ async fn an_item_on_the_bus_is_listed_used_and_dropped() {
     .await
     .unwrap();
     let id = format!("{unique}/StatusNotifierItem");
-    until("the item", || part(&hub)["items"].as_array().unwrap().len() == 1).await;
+    until("the item", || {
+        part(&hub)["items"].as_array().unwrap().len() == 1
+    })
+    .await;
     let item = part(&hub)["items"][0].clone();
     assert_eq!(item["id"], id);
     assert_eq!(item["appId"], "org.example.Fake");
@@ -754,9 +820,7 @@ async fn an_item_on_the_bus_is_listed_used_and_dropped() {
         .unwrap();
     let listed = props
         .get(
-            zbus::names::InterfaceName::from_static_str_unchecked(
-                "org.kde.StatusNotifierWatcher",
-            ),
+            zbus::names::InterfaceName::from_static_str_unchecked("org.kde.StatusNotifierWatcher"),
             "RegisteredStatusNotifierItems",
         )
         .await
@@ -771,17 +835,28 @@ async fn an_item_on_the_bus_is_listed_used_and_dropped() {
     tray.menu_event(&id, 8).await.unwrap();
     assert_eq!(
         state.lock().unwrap().calls,
-        ["activate 0 0", "scroll 3 horizontal", "about 0", "event 8 clicked"]
+        [
+            "activate 0 0",
+            "scroll 3 horizontal",
+            "about 0",
+            "event 8 clicked"
+        ]
     );
 
     // A change is read again; a menu change bumps the open menu.
     state.lock().unwrap().title = "Renamed".into();
     let emitter = SignalEmitter::new(&app, "/StatusNotifierItem").unwrap();
     FakeItem::new_title(&emitter).await.unwrap();
-    until("the new title", || part(&hub)["items"][0]["title"] == "Renamed").await;
+    until("the new title", || {
+        part(&hub)["items"][0]["title"] == "Renamed"
+    })
+    .await;
     let emitter = SignalEmitter::new(&app, "/MenuBar").unwrap();
     FakeMenu::layout_updated(&emitter, 4, 0).await.unwrap();
-    until("the menu revision", || part(&hub)["items"][0]["menuRevision"] == 1).await;
+    until("the menu revision", || {
+        part(&hub)["items"][0]["menuRevision"] == 1
+    })
+    .await;
 
     // The app leaves: so does its item.
     drop(emitter);
@@ -800,8 +875,7 @@ async fn a_taken_watcher_name_is_left_alone() {
     other
         .request_name_with_flags(
             WATCHER_NAME,
-            zbus::fdo::RequestNameFlags::AllowReplacement
-                | zbus::fdo::RequestNameFlags::DoNotQueue,
+            zbus::fdo::RequestNameFlags::AllowReplacement | zbus::fdo::RequestNameFlags::DoNotQueue,
         )
         .await
         .unwrap();

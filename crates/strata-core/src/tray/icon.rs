@@ -53,7 +53,12 @@ pub trait Files: Send + Sync {
 
 pub fn choose(props: &Props, files: &dyn Files) -> Chosen {
     Chosen {
-        normal: pick(&props.icon_name, &props.icon_theme_path, &props.icon_pixmap, files),
+        normal: pick(
+            &props.icon_name,
+            &props.icon_theme_path,
+            &props.icon_pixmap,
+            files,
+        ),
         attention: pick(
             &props.attention_icon_name,
             &props.icon_theme_path,
@@ -74,12 +79,12 @@ fn pick(name: &str, theme_path: &str, pixmaps: &[Pixmap], files: &dyn Files) -> 
             _ => None,
         }
     } else {
-        image::icon_name(name).and_then(|n| {
+        image::icon_name(name).map(|n| {
             let dir = Path::new(theme_path);
             let own = (dir.is_absolute() && !theme_path.is_empty())
                 .then(|| files.find(dir, &n))
                 .flatten();
-            Some(own.unwrap_or_else(|| format!("theme:{n}")))
+            own.unwrap_or_else(|| format!("theme:{n}"))
         })
     };
     match named {
@@ -104,8 +109,10 @@ pub fn pixmap_url(pixmaps: &[Pixmap]) -> Option<String> {
     // ARGB in network order to RGBA.
     let rgba: Vec<u8> = p
         .argb
-        .chunks_exact(4)
-        .flat_map(|px| [px[1], px[2], px[3], px[0]])
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[a, r, g, b]| [r, g, b, a])
         .collect();
     image::data_url(&Pixels {
         width: p.width,
@@ -144,7 +151,7 @@ impl Files for Disk {
         let mut found = Vec::new();
         let mut seen = 0;
         search(dir, name, 0, &mut seen, &mut found);
-        best_file(&found).and_then(|p| image::file_url(p))
+        best_file(&found).and_then(image::file_url)
     }
 }
 
@@ -195,7 +202,8 @@ pub fn best_file(found: &[PathBuf]) -> Option<&Path> {
             (w == h).then(|| w.parse().ok()).flatten()
         })
     };
-    let mut sized: Vec<(i32, &PathBuf)> = found.iter().filter_map(|p| Some((size(p)?, p))).collect();
+    let mut sized: Vec<(i32, &PathBuf)> =
+        found.iter().filter_map(|p| Some((size(p)?, p))).collect();
     sized.sort();
     sized
         .iter()

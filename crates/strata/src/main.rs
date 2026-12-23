@@ -1574,10 +1574,7 @@ fn describe_tray(tray: &Value) -> String {
         lines.push("no tray items".into());
         return lines.join("\n");
     }
-    lines.push(format!(
-        "{:<44} {:<28} {:<15} TITLE",
-        "ID", "APP", "STATUS"
-    ));
+    lines.push(format!("{:<44} {:<28} {:<15} TITLE", "ID", "APP", "STATUS"));
     for r in rows {
         let app = [r["appId"].as_str(), r["itemId"].as_str()]
             .into_iter()
@@ -2215,11 +2212,25 @@ mod tests {
             {"id": ":1.9/org/ayatana/NotificationItem/nm", "appId": "", "itemId": "nm-applet", "title": "Network", "status": "passive"},
             {"id": ":1.10/StatusNotifierItem", "appId": "", "itemId": "x", "title": "network", "status": "active"}
         ]});
-        assert_eq!(tray_item(&tray, ":1.5/StatusNotifierItem").unwrap(), ":1.5/StatusNotifierItem");
-        assert_eq!(tray_item(&tray, "discord").unwrap(), ":1.5/StatusNotifierItem");
-        assert_eq!(tray_item(&tray, "com.discordapp.discord").unwrap(), ":1.5/StatusNotifierItem");
-        assert_eq!(tray_item(&tray, "nm-applet").unwrap(), ":1.9/org/ayatana/NotificationItem/nm");
-        assert!(tray_item(&tray, "Network").unwrap_err().contains("2 tray items"));
+        assert_eq!(
+            tray_item(&tray, ":1.5/StatusNotifierItem").unwrap(),
+            ":1.5/StatusNotifierItem"
+        );
+        assert_eq!(
+            tray_item(&tray, "discord").unwrap(),
+            ":1.5/StatusNotifierItem"
+        );
+        assert_eq!(
+            tray_item(&tray, "com.discordapp.discord").unwrap(),
+            ":1.5/StatusNotifierItem"
+        );
+        assert_eq!(
+            tray_item(&tray, "nm-applet").unwrap(),
+            ":1.9/org/ayatana/NotificationItem/nm"
+        );
+        assert!(tray_item(&tray, "Network")
+            .unwrap_err()
+            .contains("2 tray items"));
         assert!(tray_item(&tray, "steam").is_err());
         let text = describe_tray(&tray);
         assert!(text.lines().next().unwrap().starts_with("ID"));

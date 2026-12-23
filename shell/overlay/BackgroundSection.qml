@@ -86,6 +86,8 @@ Box {
                 required property var modelData
 
                 readonly property var item: modelData.tray
+                // The ⋯ takes the pointer from the chip under it.
+                readonly property bool hovered: area.containsMouse || moreArea.containsMouse
                 // The item's icon, its pixels, the desktop entry's, then a dot.
                 readonly property var sources: [Tray.iconUrl(item?.icon, root.themed), Tray.iconUrl(item?.iconFallback, root.themed), root.entryIcon(modelData)].filter(s => s)
                 property int sourceAt: 0
@@ -95,7 +97,7 @@ Box {
                 width: (line.width - (root.perLine - 1) * line.spacing) / root.perLine
                 height: line.height
                 radius: Theme.radiusRow
-                color: area.containsMouse ? Qt.alpha(Theme.accent, 0.12) : "transparent"
+                color: chip.hovered ? Qt.alpha(Theme.accent, 0.12) : "transparent"
 
                 Image {
                     id: icon
@@ -161,7 +163,7 @@ Box {
                     Text {
                         id: more
 
-                        visible: area.containsMouse
+                        visible: chip.hovered
                         anchors.verticalCenter: parent.verticalCenter
                         color: moreArea.containsMouse ? Theme.foreground : Theme.text3
                         font: Theme.body

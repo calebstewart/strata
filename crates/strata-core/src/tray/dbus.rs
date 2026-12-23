@@ -103,17 +103,24 @@ impl Watcher {
             Err(_) => 0,
         };
         let app_of = self.shared.app_of.clone();
-        let app_id = tokio::task::spawn_blocking(move || if pid > 0 { app_of(pid) } else { String::new() })
-            .await
-            .unwrap_or_default();
+        let app_id =
+            tokio::task::spawn_blocking(move || if pid > 0 { app_of(pid) } else { String::new() })
+                .await
+                .unwrap_or_default();
         if let Err(Refused::TooMany) = self.shared.tray.register(reg.clone(), app_id.clone()) {
             tracing::warn!("tray: too many items; refused {} from {sender}", reg.id);
-            return Err(zbus::fdo::Error::LimitsExceeded("too many tray items".into()));
+            return Err(zbus::fdo::Error::LimitsExceeded(
+                "too many tray items".into(),
+            ));
         }
         tracing::info!(
             "tray: {} registered{}",
             reg.id,
-            if app_id.is_empty() { String::new() } else { format!(" ({app_id})") }
+            if app_id.is_empty() {
+                String::new()
+            } else {
+                format!(" ({app_id})")
+            }
         );
         self.shared.stop_following(&reg.id);
         let task = tokio::spawn(follow_item(
@@ -326,12 +333,16 @@ async fn follow_item(connection: Connection, shared: Arc<Shared>, id: String, it
         Some(b.build())
     };
     let item_signals = match rule(ITEM_INTERFACE, Some(&item.path)) {
-        Some(r) => zbus::MessageStream::for_match_rule(r, &connection, Some(64)).await.ok(),
+        Some(r) => zbus::MessageStream::for_match_rule(r, &connection, Some(64))
+            .await
+            .ok(),
         None => None,
     };
     // Every menu signal of the item's connection: the menu path may change.
     let menu_signals = match rule(MENU_INTERFACE, None) {
-        Some(r) => zbus::MessageStream::for_match_rule(r, &connection, Some(64)).await.ok(),
+        Some(r) => zbus::MessageStream::for_match_rule(r, &connection, Some(64))
+            .await
+            .ok(),
         None => None,
     };
 
@@ -524,7 +535,11 @@ impl Bus {
 impl Calls for Bus {
     fn activate(&self, item: &Target, x: i32, y: i32) -> BoxFuture<'_, Result<(), CallError>> {
         let item = item.clone();
-        Box::pin(async move { self.call(&item, ITEM_INTERFACE, "Activate", &(x, y)).await.map(|_| ()) })
+        Box::pin(async move {
+            self.call(&item, ITEM_INTERFACE, "Activate", &(x, y))
+                .await
+                .map(|_| ())
+        })
     }
 
     fn secondary_activate(
@@ -559,9 +574,14 @@ impl Calls for Bus {
         let item = item.clone();
         let orientation = orientation.to_owned();
         Box::pin(async move {
-            self.call(&item, ITEM_INTERFACE, "Scroll", &(delta, orientation.as_str()))
-                .await
-                .map(|_| ())
+            self.call(
+                &item,
+                ITEM_INTERFACE,
+                "Scroll",
+                &(delta, orientation.as_str()),
+            )
+            .await
+            .map(|_| ())
         })
     }
 
@@ -569,7 +589,10 @@ impl Calls for Bus {
         let menu = menu.clone();
         Box::pin(async move {
             // Some menus fill themselves in on AboutToShow; many have none.
-            match self.call(&menu, MENU_INTERFACE, "AboutToShow", &(0i32,)).await {
+            match self
+                .call(&menu, MENU_INTERFACE, "AboutToShow", &(0i32,))
+                .await
+            {
                 Ok(_) | Err(CallError::Unsupported) | Err(CallError::Failed(_)) => {}
                 Err(CallError::Timeout) => return Err(CallError::Timeout),
             }

@@ -262,12 +262,11 @@ pub fn scope_app_id(cgroup: &str) -> Option<String> {
             return None;
         }
         parts[..parts.len() - 1].to_vec()
-    } else if let Some(base) = unit.strip_suffix(".service") {
+    } else {
         // app[-launcher]-id[@random]
+        let base = unit.strip_suffix(".service")?;
         let base = base.split_once('@').map_or(base, |(b, _)| b);
         base.split('-').collect()
-    } else {
-        return None;
     };
     if parts.first() != Some(&"app") || parts.len() < 2 {
         return None;
@@ -299,8 +298,12 @@ fn unescape(s: &str) -> Option<String> {
 /// session bus in [`dbus`], and by fakes in the tests.
 pub trait Calls: Send + Sync {
     fn activate(&self, item: &Target, x: i32, y: i32) -> BoxFuture<'_, Result<(), CallError>>;
-    fn secondary_activate(&self, item: &Target, x: i32, y: i32)
-        -> BoxFuture<'_, Result<(), CallError>>;
+    fn secondary_activate(
+        &self,
+        item: &Target,
+        x: i32,
+        y: i32,
+    ) -> BoxFuture<'_, Result<(), CallError>>;
     fn context_menu(&self, item: &Target, x: i32, y: i32) -> BoxFuture<'_, Result<(), CallError>>;
     fn scroll(
         &self,
@@ -400,10 +403,8 @@ impl Tray {
         let mut items: Vec<&Item> = inner.items.values().filter(|i| i.props.is_some()).collect();
         items.sort_by_key(|i| i.seq);
         let items: Vec<Value> = items.into_iter().map(item_json).collect();
-        self.hub.set(
-            "tray",
-            json!({ "server": status.as_str(), "items": items }),
-        );
+        self.hub
+            .set("tray", json!({ "server": status.as_str(), "items": items }));
     }
 
     /// Adds (or replaces) a registration. Listed once its properties are
@@ -626,11 +627,15 @@ impl Tray {
 fn item_json(item: &Item) -> Value {
     let props = item.props.as_ref().expect("listed items have props");
     let status = Status::parse(&props.status);
-    let title = [props.title.as_str(), props.tooltip_title.as_str(), props.id.as_str()]
-        .into_iter()
-        .map(text)
-        .find(|t| !t.is_empty())
-        .unwrap_or_default();
+    let title = [
+        props.title.as_str(),
+        props.tooltip_title.as_str(),
+        props.id.as_str(),
+    ]
+    .into_iter()
+    .map(text)
+    .find(|t| !t.is_empty())
+    .unwrap_or_default();
     let attention = status == Status::NeedsAttention;
     let icon = if attention && !item.icon.attention.is_empty() {
         &item.icon.attention
