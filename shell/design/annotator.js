@@ -15,6 +15,9 @@
 //   pick(json)   a click (element anchor) or a drag (text anchor) in
 //                Annotate mode: the anchor's fields, and `rect`, where it
 //                is in the viewport (CSS px).
+//   dismiss()    a click on the page's background (the html or body
+//                element itself) in Annotate mode: no anchor, it closes
+//                the card. Notes on the whole page go in the reply.
 //   pin(id)      a click on a note's pin.
 //   place(json)  where each note is now: {rects: {id: [x, y, w, h]}
 //                (viewport, CSS px), unplaced: [id]}; sent when it changes.
@@ -635,6 +638,11 @@
 
     let hovered = null;
 
+    // The page's background: the html and body elements themselves, never
+    // anchors (a click there dismisses). Only these: a wrapper as big as
+    // the page is still an element of the design.
+    const isBackground = el => el === document.documentElement || el === document.body;
+
     function render() {
         if (!attachLayer())
             return;
@@ -847,16 +855,20 @@
             return;
         }
         const target = e.target instanceof Element ? e.target : null;
-        if (target) {
-            window.getSelection()?.removeAllRanges();
+        if (!target)
+            return;
+        window.getSelection()?.removeAllRanges();
+        if (isBackground(target))
+            bridge.dismiss();
+        else
             bridge.pick(JSON.stringify(elementAnchor(target)));
-        }
     }, opts);
 
     window.addEventListener("mousemove", e => {
         if (!e.isTrusted || exploring)
             return;
-        const target = !onLayer(e) && e.target instanceof Element ? e.target : null;
+        // Not the background: a click there picks nothing to outline.
+        const target = !onLayer(e) && e.target instanceof Element && !isBackground(e.target) ? e.target : null;
         if (target !== hovered) {
             hovered = target;
             scheduleRender();

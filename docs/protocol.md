@@ -503,7 +503,7 @@ A hosted agent can show an HTML design, and the user pins notes to it that go to
 
 A `NoteInput` is one of:
 
-- `{"kind": "element", "note", "selector", "tag", "excerpt"?, "box": [x, y, w, h]}`: a click on an element. `selector` finds it (at most 1024 characters), `tag` is its tag name (letters, digits and `-`, at most 64), `excerpt` its text, `box` where it is in page pixels (`w` and `h` not negative).
+- `{"kind": "element", "note", "selector", "tag", "excerpt"?, "box": [x, y, w, h]}`: a click on an element. `selector` finds it (at most 1024 characters), `tag` is its tag name (letters, digits and `-`, at most 64), `excerpt` its text, `box` where it is in page pixels (`w` and `h` not negative). The viewer never makes one for the `html` or `body` element itself (a click there closes the open card instead), but one is still accepted, and shown, as any other.
 - `{"kind": "text", "note", "quote", "prefix"?, "suffix"?, "start": [selector, offset], "end": [selector, offset]}`: a drag over text. `quote` is the selected text (not blank), `prefix` and `suffix` the text just before and after it, `start` and `end` where it begins and ends (a selector, at most 1024 characters, and an offset).
 
 `note` is the user's text, at most 4096 characters, not blank. Every string is cleaned (no control or bidirectional formatting characters but newline and tab); text from the page is cut to its bound rather than refused: `excerpt` to 200 characters, `quote` to 1000, `prefix` to its last 40 and `suffix` to its first 40. Unknown fields are refused. A `Note` is the input with `"id": int`, `"createdAt"` and `"sentAt"` (unix milliseconds; `sentAt` is `null` until a prompt carried it).
