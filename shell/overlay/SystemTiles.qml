@@ -340,8 +340,11 @@ Column {
     }
 
     // Apps holding the machine up through the portal (#290): the awake
-    // part's holders that hold now (an idle-only one lets go while locked).
-    readonly property var awakeHolders: (awake?.holders ?? []).filter(h => h.held)
+    // part's holders that hold now (an idle-only one lets go while locked)
+    // and stop the lock or suspend. One that only holds off logging out
+    // keeps nothing awake; the palette names it when you log out.
+    // (The same rule as shell/palette/ending.js's awakeHolders.)
+    readonly property var awakeHolders: (awake?.holders ?? []).filter(h => h.held && (h.what ?? []).some(k => k === "idle" || k === "sleep"))
 
     // "Files: copying 3 files", or the app alone.
     function holderText(h) {

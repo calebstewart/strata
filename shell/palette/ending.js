@@ -13,6 +13,12 @@ function queries(key) {
     return key === "logout" || key === "reboot" || key === "poweroff";
 }
 
+// The apps keeping the machine awake now, from the awake part: holding an
+// idle or a sleep inhibitor. One holding off only logging out is not.
+function awakeHolders(awake) {
+    return (awake?.holders ?? []).filter(h => h.held && (h.what ?? []).some(k => k === "idle" || k === "sleep"));
+}
+
 // The apps holding a sleep inhibitor now, from the awake part.
 function sleepHolders(awake) {
     return (awake?.holders ?? []).filter(h => h.held && (h.what ?? []).includes("sleep"));

@@ -76,6 +76,13 @@ pub const QUERY_END_WAIT: Duration = Duration::from_secs(1);
 /// there after (the command failed), it is running again.
 pub const ENDING_FOR: Duration = Duration::from_secs(60);
 
+/// After the last query-end answer, how long the apps' inhibit calls have
+/// to arrive. GTK answers right after starting the logout inhibit it adds in
+/// its handler, without waiting for it, and the frontend forwards that
+/// inhibit only after checking the app's permissions, so the answer can
+/// reach strata first.
+pub const QUERY_END_GRACE: Duration = Duration::from_millis(300);
+
 /// How long after `CreateMonitor` a new monitor is told the state.
 const FIRST_STATE_AFTER: Duration = Duration::from_millis(200);
 
@@ -314,6 +321,7 @@ pub struct Inhibits {
     /// Woken by every query-end answer.
     answers: Notify,
     query_wait: Duration,
+    query_grace: Duration,
     ending_for: Duration,
 }
 
@@ -379,6 +387,7 @@ impl Inhibits {
             }),
             answers: Notify::new(),
             query_wait,
+            query_grace: QUERY_END_GRACE,
             ending_for,
         })
     }
@@ -702,13 +711,27 @@ impl Inhibits {
     }
 
     /// Asks every monitor's app before the session ends, waits for their
-    /// answers (or [`QUERY_END_WAIT`]), and returns the apps that asked to
-    /// finish first: `{ askers: [holder...] }`, the `shutdown` holders.
-    pub async fn query_end(&self) -> Value {
-        {
+    /// answers (or [`QUERY_END_WAIT`]) and then [`QUERY_END_GRACE`] for the
+    /// inhibits they add, and returns the apps that asked to finish first:
+    /// `{ askers: [holder...] }`, the `shutdown` holders. If neither
+    /// [`Self::end`] nor [`Self::cancel_end`] follows within a minute (the
+    /// shell went away), the session is running again.
+    pub async fn query_end(self: &Arc<Self>) -> Value {
+        let asked = {
             let mut inner = self.inner.lock().await;
             inner.generation += 1;
             inner.state = SessionState::QueryEnd;
+            let generation = inner.generation;
+            let this = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(this.ending_for).await;
+                let mut inner = this.inner.lock().await;
+                if inner.generation == generation && inner.state == SessionState::QueryEnd {
+                    tracing::info!("inhibit: nobody went ahead or backed out; running again");
+                    inner.state = SessionState::Running;
+                    this.tell_all(&inner);
+                }
+            });
             for monitor in inner.monitors.values_mut() {
                 monitor.answered = false;
             }
@@ -717,7 +740,8 @@ impl Inhibits {
                 "inhibit: asking {} app(s) before the session ends",
                 inner.monitors.len()
             );
-        }
+            !inner.monitors.is_empty()
+        };
         let deadline = tokio::time::Instant::now() + self.query_wait;
         loop {
             let notified = self.answers.notified();
@@ -730,6 +754,10 @@ impl Inhibits {
                 _ = &mut notified => {}
                 _ = tokio::time::sleep_until(deadline) => break,
             }
+        }
+        // Only apps that were asked can be adding an inhibit.
+        if asked {
+            tokio::time::sleep(self.query_grace).await;
         }
         let inner = self.inner.lock().await;
         let unanswered: Vec<&str> = inner

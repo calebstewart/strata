@@ -37,6 +37,20 @@ TestCase {
         compare(Ending.sleepHolders(null), []);
     }
 
+    // Keeping awake is holding off the lock or suspend, not only logging out.
+    function test_who_keeps_the_machine_awake() {
+        const awake = {
+            holders: [
+                holder("Files", "Copying", ["sleep"], true),
+                holder("Celluloid", "Playing video", ["idle", "shutdown"], true),
+                holder("Chromium", "2 downloads", ["shutdown"], true),
+                holder("Backup", "", ["idle"], false)
+            ]
+        };
+        compare(Ending.awakeHolders(awake).map(h => h.app), ["Files", "Celluloid"]);
+        compare(Ending.awakeHolders(null), []);
+    }
+
     function test_the_row_names_who_asked() {
         compare(Ending.label([holder("Chromium", "2 downloads", ["shutdown"], true)]), "Chromium asked to finish first: 2 downloads");
         compare(Ending.label([holder("Chromium", "", ["shutdown"], true)]), "Chromium asked to finish first");

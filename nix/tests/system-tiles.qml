@@ -1640,6 +1640,17 @@ Rectangle {
             verify(!t.held);
         }
 
+        function test_an_app_holding_off_only_logging_out_keeps_nothing_awake() {
+            block.awake = awakePart({ holders: [holder({ what: ["shutdown"] })] });
+            const t = awakeTile();
+            compare(t.value, "Off");
+            verify(!t.held);
+            block.toggleList("awake");
+            const list = openedList();
+            compare(list.title, "Keep awake · off");
+            verify(!list.rows.some(r => (r.key ?? "").startsWith("held")));
+        }
+
         function test_your_keep_awake_wins_the_tile_and_counts_the_apps() {
             block.awake = awakePart({ on: true, inhibiting: true, holders: [holder({}), holder({ id: "h2", app: "Celluloid" })] });
             const t = awakeTile();

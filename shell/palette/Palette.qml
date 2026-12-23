@@ -355,6 +355,13 @@ PanelWindow {
         return StrataState.connected ? Ending.sleepHolders(StrataState.parts.awake) : [];
     }
 
+    // Whether an entry takes a second Enter now. Suspend's is decided here,
+    // not only when the list was built: an app may have started holding it
+    // off since.
+    function needsConfirm(entry) {
+        return !!entry.confirm || (entry.power?.confirmWhileHeld === true && sleepHolders().length > 0);
+    }
+
     // The first Enter on a power action: who would rather it waited.
     function askBeforeEnding(entry) {
         forgetEnd();
@@ -370,12 +377,30 @@ PanelWindow {
         endAsking = true;
         endQueried = true;
         const seq = endSeq;
+        askTimeout.restart();
         StrataState.call("session.queryEnd", {}, (err, reply) => {
             if (seq !== endSeq)
                 return;
+            askTimeout.stop();
             endAsking = false;
             endAskers = err ? [] : (reply?.askers ?? []);
         });
+    }
+
+    // strata-core takes at most a second and a bit to answer query-end; past
+    // two, it is not answering, and the row falls back to a plain confirm so
+    // the power actions never hang on it.
+    Timer {
+        id: askTimeout
+
+        interval: 2000
+        onTriggered: {
+            if (!root.endAsking)
+                return;
+            root.endSeq++;
+            root.endAsking = false;
+            root.endAskers = [];
+        }
     }
 
     // The second Enter: strata-core lets go of what logind would refuse the
@@ -445,6 +470,10 @@ PanelWindow {
                     console.warn("strata: cannot cancel the share:", err.message);
             });
         }
+        // Closed without going ahead: the apps asked at query-end are told
+        // the session runs on (goAhead clears the query before closing).
+        confirming = -1;
+        forgetEnd();
         open = false;
         clipping = false;
         clips = [];
@@ -621,7 +650,7 @@ PanelWindow {
         // on until turned off or for an hour, or, while on, off.
         const awake = StrataState.connected ? (StrataState.parts.awake ?? null) : null;
         // Apps holding the machine up through the portal, by name.
-        const holding = (awake?.holders ?? []).filter(h => h.held).map(h => h.app);
+        const holding = Ending.awakeHolders(awake).map(h => h.app);
         const heldBy = holding.length > 0 ? "held by " + holding.join(", ") : "";
         if (awake && awake.on) {
             out.push({
@@ -854,12 +883,17 @@ PanelWindow {
 
         // Reboot, power off and log out take a second Enter on the same row
         // (and suspend while an app holds it off); the apps are asked first.
-        if (entry.confirm && confirming !== index) {
+        if (needsConfirm(entry) && confirming !== index) {
             confirming = index;
             if (entry.power)
                 askBeforeEnding(entry);
             return;
         }
+        // Still asking the apps: the second Enter waits for their answer, so
+        // "anyway" is always a choice made knowing who asked (askTimeout
+        // ends the wait if strata-core never answers).
+        if (entry.power && entry.key === endKey && endAsking)
+            return;
 
         if (entry.share) {
             chooseShare(entry.share);

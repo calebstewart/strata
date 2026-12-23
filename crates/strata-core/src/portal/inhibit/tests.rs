@@ -410,7 +410,8 @@ async fn the_query_waits_for_every_answer_then_lists_who_asked() {
     settle().await;
     assert!(!query.is_finished());
     s.core.query_end_response("/s/2", Some(FRONTEND)).await;
-    let reply = tokio::time::timeout(Duration::from_millis(10), query)
+    // Answered: only the grace for late inhibits is left.
+    let reply = tokio::time::timeout(QUERY_END_GRACE + Duration::from_millis(10), query)
         .await
         .expect("answered before the wait ran out")
         .unwrap();
@@ -425,8 +426,63 @@ async fn the_query_stops_waiting_after_a_second() {
         .await;
     let started = tokio::time::Instant::now();
     let reply = s.core.query_end().await;
-    assert_eq!(started.elapsed(), Duration::from_secs(1));
+    assert_eq!(started.elapsed(), Duration::from_secs(1) + QUERY_END_GRACE);
     assert_eq!(reply["askers"], json!([]));
+}
+
+/// GTK answers before its logout inhibit reaches strata (the frontend
+/// forwards it after a permission check): it still counts.
+#[tokio::test(start_paused = true)]
+async fn an_inhibit_that_arrives_after_its_answer_still_counts() {
+    let s = setup();
+    s.core
+        .add_monitor("/s/1".into(), Some(FRONTEND.into()), "a".into())
+        .await;
+    let core = s.core.clone();
+    let query = tokio::spawn(async move { core.query_end().await });
+    settle().await;
+    s.core.query_end_response("/s/1", Some(FRONTEND)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    s.core
+        .inhibit(request(1, "chromium", FLAG_LOGOUT, "2 downloads"))
+        .await
+        .unwrap();
+    let reply = query.await.unwrap();
+    assert_eq!(reply["askers"][0]["app"], "chromium");
+}
+
+/// The shell asked and then went away: the apps are not left in query-end.
+#[tokio::test(start_paused = true)]
+async fn a_query_nobody_follows_up_runs_again_after_a_minute() {
+    let s = setup();
+    s.core
+        .add_monitor("/s/1".into(), Some(FRONTEND.into()), "a".into())
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    s.core.query_end().await;
+    settle().await;
+    assert_eq!(s.told().last().unwrap().2, 2);
+    tokio::time::sleep(Duration::from_secs(61)).await;
+    settle().await;
+    assert_eq!(s.told().last().unwrap().2, 1);
+}
+
+/// A query backed out of and asked again: only the last one's timer counts.
+#[tokio::test(start_paused = true)]
+async fn an_old_querys_timer_leaves_a_new_one_alone() {
+    let s = setup();
+    s.core
+        .add_monitor("/s/1".into(), Some(FRONTEND.into()), "a".into())
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    s.core.query_end().await;
+    s.core.cancel_end().await;
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    s.core.query_end().await;
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    settle().await;
+    // The first query's minute is up; the second's is not.
+    assert_eq!(s.told().last().unwrap().2, 2);
 }
 
 #[tokio::test(start_paused = true)]
@@ -442,7 +498,7 @@ async fn an_answer_from_another_connection_is_ignored() {
     settle().await;
     assert!(!query.is_finished());
     s.core.query_end_response("/s/1", Some(FRONTEND)).await;
-    tokio::time::timeout(Duration::from_millis(10), query)
+    tokio::time::timeout(QUERY_END_GRACE + Duration::from_millis(10), query)
         .await
         .unwrap()
         .unwrap();
@@ -458,7 +514,7 @@ async fn a_monitor_that_goes_counts_as_answered() {
     let query = tokio::spawn(async move { core.query_end().await });
     settle().await;
     s.core.remove_monitor("/s/1").await;
-    tokio::time::timeout(Duration::from_millis(10), query)
+    tokio::time::timeout(QUERY_END_GRACE + Duration::from_millis(10), query)
         .await
         .unwrap()
         .unwrap();
@@ -1010,7 +1066,7 @@ mod bus {
             )
             .await
             .unwrap();
-        let reply = tokio::time::timeout(Duration::from_millis(500), query)
+        let reply = tokio::time::timeout(Duration::from_secs(2), query)
             .await
             .expect("the answer ended the wait")
             .unwrap();

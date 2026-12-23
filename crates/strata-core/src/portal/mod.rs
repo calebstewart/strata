@@ -115,7 +115,10 @@ pub async fn start(
     // on D-Bus activation.
     if let Some(core) = &inhibits {
         if let Err(err) = inhibit::dbus::serve(&connection, core.clone(), sessions.clone()).await {
-            tracing::warn!("portal: cannot serve Inhibit: {err}");
+            // Nobody could close what was carried over from before a
+            // restart: let it go rather than hold it unseen.
+            tracing::warn!("portal: cannot serve Inhibit: {err}; apps' inhibitors are not held");
+            core.abandon().await;
         }
     }
     let status = match connection

@@ -209,7 +209,7 @@ strata-core's portal backend ([design.md](design.md#portals)) asks the user thro
 
 Log out, Reboot and Power off in the palette ask apps first, through the portal's session-state monitor ([design.md](design.md#inhibit-290)); Suspend lets go of apps' sleep inhibitors when the user goes ahead anyway.
 
-- **`session.queryEnd`**: no params. Tells every monitor the session is about to end (query-end) and waits for their answers, at most a second. Returns `{"askers": [holder]}`: the apps holding a `shutdown` inhibitor then (holders as in the [`awake` part](#parts)), which asked to finish first.
+- **`session.queryEnd`**: no params. Tells every monitor the session is about to end (query-end) and waits for their answers, at most a second, then 300 ms for the inhibits apps add as they answer. If neither `session.end` nor `session.cancelEnd` follows within a minute, monitors are told the session is running again. Returns `{"askers": [holder]}`: the apps holding a `shutdown` inhibitor then (holders as in the [`awake` part](#parts)), which asked to finish first.
 - **`session.cancelEnd`**: no params. The user backed out: monitors are told the session is running. Returns `{}`.
 - **`session.end`**: params `{"action": "logout" | "reboot" | "poweroff" | "suspend"}`. The user goes ahead: strata-core lets go of the apps' inhibitors logind would refuse the action for (`shutdown` for reboot and power off, `sleep` for suspend; a holder left with nothing goes), and for the first three tells monitors the session is ending (running again after a minute if it did not end). The shell runs the command itself. Returns `{"released": [app name]}`.
 
