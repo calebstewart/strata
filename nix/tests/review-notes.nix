@@ -3,7 +3,9 @@
 # Quickshell runs. It checks how notes are placed on a diff, the line
 # cursor and its range, the note editor and the calls it makes, the cards
 # and the strip, and that merge asks once while notes wait. The diff and
-# the notes are synthetic.
+# the notes are synthetic. It also checks that a pull request (#246) is
+# offered only when the diff says so, and is written, shown and sent with
+# two presses of o.
 #
 # StrataState and Reviews are stand-ins: StrataState answers agent.diff
 # with the test's diff and records every call, Reviews records each action.
@@ -69,6 +71,19 @@ pkgs.runCommand "strata-review-notes-test"
         function act(action, agent, done) {
             acted = acted.concat([action]);
             return true;
+        }
+
+        // Pull requests: each draft written, answered at once.
+        property int drafted: 0
+
+        function draft(agent, done) {
+            drafted++;
+            done(null, { branch: "strata/fix", base: "main", repo: "o/r", commits: 1, existing: null, title: "Fix it", body: "Why", written: true });
+            return true;
+        }
+
+        function confirmText(d) {
+            return "Push " + d.branch + "?";
         }
     }
     QML

@@ -1151,6 +1151,7 @@ impl AgentService {
             reviewed_at: None,
             closed_at: None,
             closed_with: Default::default(),
+            pull_request: None,
         };
         {
             let mut inner = self.lock();

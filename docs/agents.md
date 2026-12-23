@@ -234,6 +234,7 @@ Terminal agents get read-only toasts.
 |---|---|---|
 | `m` | **Merge** the branch into your checkout's branch (fast-forward when possible), and close the review | `strata agent merge <id>` |
 | `r` | **Rebase** the branch onto your checkout's branch | `strata agent rebase <id>` |
+| `o` twice | **Pull request**: push the branch to origin and open a pull request on GitHub into your checkout's branch, and close the review. Shown only when `gh` is signed in and origin is on github.com | `strata agent pr <id>` |
 | `z` | **Dismiss** the review, keeping the branch, so you can tell the agent what to do next | `strata agent dismiss <id>` |
 | `x` twice | **Discard** the worktree, branch and agent | `strata agent discard <id>` |
 | `j` `k`, `Space`, `Esc` | Next/previous file, scroll, back to the conversation | |
@@ -271,6 +272,18 @@ Merge and rebase never force. They're refused, with nothing changed, if:
 - the result would conflict.
 
 The reason is shown in the window, in the inbox and in the CLI.
+
+#### Pull requests
+
+`o` pushes the agent's branch to origin and opens a pull request from it on GitHub. It goes into the branch your checkout is on, the one merge would go into.
+
+- **When it shows.** Only for a project whose origin is on github.com, and while `gh` is signed in there (`gh auth login`). strata checks once every few minutes, so a new sign-in can take that long to show.
+- **The first `o` writes it.** A model writes the title and the body in a separate call, which leaves the agent's conversation alone. It works from the session's brief, its last reply, the commits and the files changed. A session started from an issue gets `Closes #N`. A card above the buttons shows where the pull request goes, its title and the start of its body. If no text could be written (no agent host, or the call failed), the card uses the session's title and brief, and says so.
+- **The second `o` sends it.** strata pushes the branch (never forced) and opens exactly what the card showed. Esc or any other key closes the card, and nothing is sent. If the agent commits again before you press `o` a second time, nothing is sent and the pull request has to be written again.
+- **Afterwards.** The pull request's URL shows, and opening one closes the review, as a merge does. strata remembers the pull request: Changes shows **PR #N** beside the branch with a button that opens it, the inbox shows its number, and so does `strata agent worktrees`. Later work on the same branch goes to the same pull request: `o` pushes the new commits, while the pull request stays open.
+- **Refused, with nothing changed,** while the agent works, with uncommitted work, when your checkout is not on a branch, when origin has no branch of that name (as your checkout last fetched it), or when there is nothing new to send.
+
+`strata agent pr <id>` shows the same text on the terminal and asks before it sends; `--yes` skips the question (it is needed without a terminal).
 
 ### Hand-off
 
@@ -383,6 +396,7 @@ strata agent requests                 # what hosted agents wait on
 strata agent answer <id> allow|always|deny [--reason …] | --text …
 strata agent rules [revoke <id>]
 strata agent merge | rebase | dismiss | discard <id>
+strata agent pr <id> [--yes]          # push the branch and open a pull request
 strata agent worktrees                # hosted worktrees, including orphaned ones
 strata agent closed [--project <p>]   # closed sessions, and what is left of each
 strata agent reopen <id>              # put a closed session back, in its agent window

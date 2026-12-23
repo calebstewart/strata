@@ -27,6 +27,9 @@
 //   d           a done agent: review its changes in the agent window
 //   m r z       a done agent: merge its branch, rebase it onto the
 //               checkout's branch, dismiss the review (diff review)
+//   o o         a done agent: push its branch and open a pull request;
+//               the first o writes it and says what the second does
+//               (only when gh is signed in)
 //   x x         a done agent: discard its work (worktree and branch)
 //   Esc         close
 //
@@ -71,6 +74,10 @@ PanelWindow {
     property var answering: ({})
     // A done agent waiting for its second `x`.
     property string confirmDiscard: ""
+    // A done agent's pull request, written and waiting for its second `o`:
+    // { id, draft }; and the agent whose one is being written.
+    property var confirmPr: null
+    property string writingPr: ""
     property string status: ""
     // What the last review action did (status says why one was refused).
     property string notice: ""
@@ -513,6 +520,42 @@ PanelWindow {
         return !!row && row.kind === "agent" && row.group === "done" && !!row.agent.worktree;
     }
 
+    // Whether `row` can have a pull request opened (gh signed in, origin
+    // on github.com), as its diff stats say.
+    function pullable(row) {
+        return reviewable(row) && stats[row.agent.id]?.stat?.canPullRequest === true;
+    }
+
+    // `o`: the first writes the pull request and says what the second
+    // does; the second pushes and opens it.
+    function pullRequest(row) {
+        const a = row.agent;
+        if (confirmPr && confirmPr.id === a.id) {
+            confirmPr = null;
+            review(row, "pullRequest");
+            return;
+        }
+        if (writingPr !== "")
+            return;
+        const started = Reviews.draft(a, (err, d) => {
+            if (writingPr !== a.id)
+                return;
+            writingPr = "";
+            notice = "";
+            if (err) {
+                status = err.message;
+                return;
+            }
+            confirmPr = { id: a.id, draft: d };
+            notice = d.existing ? "Press o again to push " + (d.commits === 1 ? "1 commit" : d.commits + " commits") + " to " + d.branch + "'s pull request #" + d.existing.number + "." : "Press o again to push " + d.branch + " and open “" + d.title + "” into " + d.base + ".";
+        });
+        if (started) {
+            writingPr = a.id;
+            status = "";
+            notice = "Writing the pull request…";
+        }
+    }
+
     // `x` twice: the agent's worktree and branch go, and the agent with them.
     function discard(row) {
         const id = row.agent.id;
@@ -576,6 +619,12 @@ PanelWindow {
         const key = event.key;
         if (key !== Qt.Key_X)
             confirmDiscard = "";
+        // Any other key drops a pull request waiting for its second `o`.
+        if (key !== Qt.Key_O && key !== Qt.Key_Shift && (confirmPr || writingPr !== "")) {
+            confirmPr = null;
+            writingPr = "";
+            notice = "";
+        }
         if (key === Qt.Key_Escape && hostPop.open) {
             hostPop.close();
         } else if (key === Qt.Key_Escape) {
@@ -621,6 +670,8 @@ PanelWindow {
             review(row, "rebase");
         } else if (key === Qt.Key_Z && reviewable(row)) {
             review(row, "dismiss");
+        } else if (key === Qt.Key_O && pullable(row)) {
+            pullRequest(row);
         } else {
             return false;
         }

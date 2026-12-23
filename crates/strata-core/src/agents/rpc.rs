@@ -2,7 +2,7 @@
 //! call (`agent.list`, `agent.forget`, `agent.spend`, `agent.window.open`,
 //! and `agent.spawn`, `agent.prompt`, `agent.attachment.*`, `agent.interrupt`, `agent.stop`,
 //! `agent.rename`, `agent.brief`, `agent.model`, `agent.mode`, `agent.discard`, `agent.worktrees`, `agent.diffStat`, `agent.handOff` and `agent.resumeAtReset` for hosted agents,
-//! `agent.diff`, `agent.merge`, `agent.rebase` and `agent.dismiss` for diff review,
+//! `agent.diff`, `agent.merge`, `agent.rebase`, `agent.pullRequest.draft`, `agent.pullRequest` and `agent.dismiss` for diff review,
 //! `agent.request.*` and `agent.rule.*` for what they ask, `agent.commands`
 //! for their slash commands; `agent.closed.list` and `agent.reopen` are in
 //! `reopen`), and what the
@@ -515,7 +515,17 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     let s = service.clone();
     registry.register("agent.diffStat", move |p: IdParams| {
         let s = s.clone();
-        async move { s.diff_stat(&p.id).await }
+        async move {
+            let stat = s.diff_stat(&p.id).await?;
+            let ready = match s.repo_of(&p.id) {
+                Some(repo) => s.pull_request_ready(&repo).await,
+                None => false,
+            };
+            let mut reply = serde_json::to_value(stat)
+                .map_err(|e| RpcError::internal(format!("agent.diffStat failed: {e}")))?;
+            reply["canPullRequest"] = json!(ready);
+            Ok::<_, RpcError>(reply)
+        }
     });
     let s = service.clone();
     registry.register("agent.diff", move |p: IdParams| {
@@ -540,6 +550,16 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     registry.register("agent.rebase", move |p: IdParams| {
         let s = s.clone();
         async move { s.rebase(&p.id).await }
+    });
+    let s = service.clone();
+    registry.register("agent.pullRequest.draft", move |p: IdParams| {
+        let s = s.clone();
+        async move { s.pull_request_draft(&p.id).await }
+    });
+    let s = service.clone();
+    registry.register("agent.pullRequest", move |p: IdParams| {
+        let s = s.clone();
+        async move { s.pull_request(&p.id).await }
     });
     let s = service.clone();
     registry.register("agent.dismiss", move |p: IdParams| {

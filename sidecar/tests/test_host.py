@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 from strata_sidecar import store_path
-from strata_sidecar.core import INVALID_PARAMS, METHOD_NOT_FOUND, NOT_FOUND, RpcError
+from strata_sidecar.core import INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND, NOT_FOUND, RpcError
 from strata_sidecar.host import MAX_QUEUED, Host, track_queued, track_task
 from strata_sidecar.main import run
 
@@ -578,6 +578,19 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         reply = await self.core.call("agent.host.title", params)
         self.assertEqual(reply["result"], {"title": "Fix the flaky test"})
         reply = await self.core.call("agent.host.title", {"session": "s1"})
+        self.assertEqual(reply["error"]["code"], INVALID_PARAMS)
+
+    async def test_pull_request_text_comes_from_the_backend(self) -> None:
+        params = {"session": "s1", "cwd": "/src/x", "brief": "b", "issue": 4, "commits": ["c"], "extra": 1}
+        reply = await self.core.call("agent.host.pullRequestText", params)
+        # None written: an error, and strata-core uses the title and brief.
+        self.assertEqual(reply["error"]["code"], INTERNAL_ERROR)
+        self.backend.the_pull_request = ("Move the footer", "Body")
+        reply = await self.core.call("agent.host.pullRequestText", params)
+        self.assertEqual(reply["result"], {"title": "Move the footer", "body": "Body"})
+        self.assertEqual(self.backend.pr_facts["issue"], 4)
+        self.assertNotIn("extra", self.backend.pr_facts)
+        reply = await self.core.call("agent.host.pullRequestText", {"session": "s1"})
         self.assertEqual(reply["error"]["code"], INVALID_PARAMS)
 
     async def test_a_rename_reaches_the_session_or_its_transcript(self) -> None:
