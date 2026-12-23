@@ -198,6 +198,13 @@ xdg-desktop-portal-hyprland (xdph) captures; when an app asks to share, it runs 
 - **`share.choose`**: params `{"id": int, "remember"?: bool}` and exactly one of `"screen": string`, `"window": int` (xdph's handle), `"workspace": int` (xdph's workspace id) or `"region": true`. The target must be one the pick offered. A region is drawn with slurp (the daemon config's `share.slurp`) once the palette has had time to close; Esc there, or a region on a monitor xdph did not offer, cancels the share. `remember` lets xdph give the app a restore token. Returns `null`; -32001 for a pick that is not waiting or already answered, -32602 for no target, two, or one not offered.
 - **`share.cancel`**: params `{"id": int}`. The picker closed without a choice; the share is cancelled. Returns `null`; -32001 for a pick that is not waiting or already answered.
 
+### Portals
+
+strata-core's portal backend ([design.md](design.md#portals)) asks the user through the shell: each dialog is in the [`portalDialogs` part](#parts) from the call until it is answered or the call ends.
+
+- **`portal.dialog.shown`**: params `{"id": int}`. The shell shows dialog `id`. A dialog no client says it shows within 2 seconds is answered 2. Returns `null`; -32001 for a dialog that is not listed.
+- **`portal.dialog.answer`**: params `{"id": int, "response": 0 | 1 | 2, "results"?: object}`. Answers dialog `id`: 0 done (with the kind's `results`), 1 cancelled by the user, 2 anything else (a shell that does not know the dialog's `kind` answers 2 at once, without `shown`). Returns `{"answered": bool}`: false when it was answered already or is gone, since the first answer wins. -32602 for another `response`.
+
 ### Keep awake
 
 - **`awake.set`**: params `{"on": true, "minutes": 120}`; `minutes` (1 to 10080) is optional and only goes with `on: true`. Turns keep awake on, for `minutes` from now or until turned off, or off. Turning it on again restarts the clock. Returns the [`awake` part](#parts). If logind refuses the inhibitor when turning it on from off, it stays off and the call fails with `-32603`; while it is already on (a refusal after an unlock, being retried), a new duration applies and the retry goes on.
@@ -942,6 +949,27 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 
 The design viewer is started by strata-core, through `terminal.launcher` as `app.launch` starts apps (the daemon config's `design.viewer`; never when it is unset), whenever a design is open and no viewer is attached. One that was started, or that may still run from before a restart of strata-core, gets 10 seconds to attach before another is started. A viewer window maps with the title `strata-design:<agent id>`; strata-core moves it, once, to the agent's project's workspace (or with the project's hidden windows, when it is closed) without focusing it, so the user may move it elsewhere afterwards. The viewer (`shell/design/`) attaches on every connection, shows a window per entry and quits once `designs` is empty; closing a window calls `agent.design.close`.
 
+**`portals`**: strata's portal backend.
+
+```json
+{"server": "owned"}
+```
+
+`server` is `"starting"`, `"owned"` (strata-core serves `org.freedesktop.impl.portal.desktop.strata`), `"taken"` (another process has the name; strata-core runs without the backend until it is restarted) or `"unavailable"` (no session bus).
+
+**`portalDialogs`**: dialogs the portal backend waits on, oldest first ([Portals](#portals)).
+
+```json
+[{"id": 3, "kind": "access", "appId": "org.mozilla.firefox", "parent": "wayland:Y2FmZQ", "monitor": "eDP-1", "since": 1797641899120, "body": {}}]
+```
+
+| Field | Meaning |
+|---|---|
+| `kind` | Which dialog, named by the interface that asks it; `body` is per kind. None is asked yet: the interfaces that ask come after #286. |
+| `appId` | The asking app's id as the portal frontend gives it; empty for most unsandboxed apps. From the app: show it as plain text. |
+| `parent` | The frontend's `parent_window` (`wayland:<handle>`, or empty). Informational: a layer surface cannot be transient for it. |
+| `monitor` | The monitor to centre the dialog on: the one showing the app's most recently focused window, else the focused one; `null` when Hyprland cannot say (use the focused screen). |
+| `since` | When it was asked, unix milliseconds. |
 
 ### Events
 

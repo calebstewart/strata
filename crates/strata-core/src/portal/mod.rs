@@ -1,0 +1,137 @@
+//! strata's xdg-desktop-portal backend (#286):
+//! `org.freedesktop.impl.portal.desktop.strata` on the session bus.
+//!
+//! The portal frontend (`xdg-desktop-portal`) reads `strata.portal` (shipped
+//! in the package's `share/xdg-desktop-portal/portals`) and routes to this
+//! backend whatever `strata-portals.conf` names it for. It reads that file
+//! because the session's `XDG_CURRENT_DESKTOP` is `strata:Hyprland`; see
+//! `docs/design.md`, Portals. This module is what every interface shares:
+//!
+//! - [`request`]: the `impl.portal.Request` object a method call exports at
+//!   the handle the frontend passes, so the frontend can `Close` it, and
+//!   [`Response`], the 0/1/2 a call answers with.
+//! - [`session`]: `impl.portal.Session` objects for the interfaces that
+//!   have sessions, with `Close` and `Closed`.
+//! - [`dialog`]: dialogs the shell shows, through the `portalDialogs` part
+//!   and answered with `portal.dialog.answer`.
+//!
+//! Interfaces (Settings, #287, the first) are served at [`PATH`] on the
+//! connection [`start`] makes, and listed in `strata.portal`'s `Interfaces`.
+//! None is yet: the backend owns its name and answers nothing.
+//!
+//! **Owning the name.** As the notification server does: the objects are
+//! served before the name is requested (the frontend may already be waiting
+//! on D-Bus activation, and a call must not find no object), and the name is
+//! requested once with `DoNotQueue`. Taken, strata-core logs it, publishes
+//! `server: "taken"` in the `portals` part, and runs without the backend.
+
+pub mod dialog;
+pub mod request;
+pub mod session;
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+
+use serde_json::json;
+use zbus::fdo::{RequestNameFlags, RequestNameReply};
+use zbus::Connection;
+
+use crate::state::StateHub;
+// The interfaces to come use these; only the tests do for now.
+#[allow(unused_imports)]
+pub use request::Response;
+
+/// The backend's bus name. `strata.portal` and the D-Bus activation file
+/// carry it too.
+pub const NAME: &str = "org.freedesktop.impl.portal.desktop.strata";
+/// Where the frontend calls every backend interface.
+#[allow(dead_code)] // Interfaces are served here from #287 on.
+pub const PATH: &str = "/org/freedesktop/portal/desktop";
+
+/// The `portals` part's `server`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerStatus {
+    Starting,
+    /// strata-core owns [`NAME`].
+    Owned,
+    /// Something else owns it; strata left it alone.
+    Taken,
+    /// No session bus, or it failed.
+    Unavailable,
+}
+
+impl ServerStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Owned => "owned",
+            Self::Taken => "taken",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// Publishes the `portals` part.
+pub fn publish(hub: &StateHub, status: ServerStatus) {
+    hub.set("portals", json!({ "server": status.as_str() }));
+}
+
+/// What interfaces are served with: the connection (and its object
+/// server), the shell's dialogs and the sessions.
+#[allow(dead_code)] // The interfaces to come hold it; nothing does yet.
+#[derive(Clone)]
+pub struct Backend {
+    pub connection: Connection,
+    pub dialogs: Arc<dialog::Dialogs>,
+    pub sessions: Arc<session::Sessions>,
+}
+
+/// Connects with `builder` (the session bus, or a test bus), serves the
+/// backend and requests [`NAME`] without queueing. Returns the backend
+/// when the name is ours.
+pub async fn start(
+    builder: zbus::connection::Builder<'_>,
+    hub: Arc<StateHub>,
+    dialogs: Arc<dialog::Dialogs>,
+) -> Option<Backend> {
+    publish(&hub, ServerStatus::Starting);
+    // Interfaces go here, `builder.serve_at(PATH, ...)`, before the name.
+    let connection = match builder.build().await {
+        Ok(c) => c,
+        Err(err) => {
+            tracing::warn!("portal: no session bus ({err}); running without the portal backend");
+            publish(&hub, ServerStatus::Unavailable);
+            return None;
+        }
+    };
+    let sessions = session::Sessions::new(connection.clone());
+    let status = match connection
+        .request_name_with_flags(NAME, RequestNameFlags::DoNotQueue.into())
+        .await
+    {
+        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {
+            tracing::info!("portal: serving {NAME}");
+            tokio::spawn(sessions.clone().follow_peers());
+            ServerStatus::Owned
+        }
+        Ok(RequestNameReply::Exists | RequestNameReply::InQueue) | Err(zbus::Error::NameTaken) => {
+            tracing::warn!(
+                "portal: {NAME} is owned by another process; running without the portal backend"
+            );
+            ServerStatus::Taken
+        }
+        Err(err) => {
+            tracing::warn!(
+                "portal: cannot request {NAME} ({err}); running without the portal backend"
+            );
+            ServerStatus::Unavailable
+        }
+    };
+    publish(&hub, status);
+    (status == ServerStatus::Owned).then_some(Backend {
+        connection,
+        dialogs,
+        sessions,
+    })
+}

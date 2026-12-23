@@ -6,6 +6,7 @@
   aws-lc,
   dbus,
   git,
+  coreutils,
 }:
 rustPlatform.buildRustPackage {
   pname = "strata";
@@ -41,6 +42,25 @@ rustPlatform.buildRustPackage {
     dbus
     git
   ];
+
+  # strata-core's portal backend (#286): the frontend finds it by
+  # strata.portal (in NIX_XDG_DESKTOP_PORTAL_DIR, via xdg.portal.extraPortals),
+  # and the bus activates it through strata-core's user unit, never a second
+  # strata-core: dbus-broker uses SystemdService and ignores Exec. The
+  # backend adds interfaces to `Interfaces` as it serves them (#287 on).
+  postInstall = ''
+    install -Dm644 /dev/stdin $out/share/xdg-desktop-portal/portals/strata.portal <<EOF
+    [portal]
+    DBusName=org.freedesktop.impl.portal.desktop.strata
+    Interfaces=
+    EOF
+    install -Dm644 /dev/stdin $out/share/dbus-1/services/org.freedesktop.impl.portal.desktop.strata.service <<EOF
+    [D-BUS Service]
+    Name=org.freedesktop.impl.portal.desktop.strata
+    Exec=${coreutils}/bin/false
+    SystemdService=strata-core.service
+    EOF
+  '';
 
   meta = {
     description = "Daemon (strata-core) and CLI (strata) for the strata desktop";

@@ -123,6 +123,15 @@ Options under `programs.strata.sharePicker`; see [sharing the screen](usage.md#s
 | `rememberByDefault` | `false` | "Let the app share this again without asking" starts on (xdph's `screencopy:allow_token_by_default`) |
 | `extraConfig` | `""` | More xdph settings, in its syntax, after strata's; a value set here wins. Put them here rather than writing `xdph.conf` yourself, which would collide |
 
+## Portals
+
+Options under `programs.strata.portals`; see [Portals](design.md#portals). They set `xdg.portal`, write `~/.config/xdg-desktop-portal/strata-portals.conf`, and set the session's `XDG_CURRENT_DESKTOP` to `strata:Hyprland` (with Hyprland's `misc:disable_xdg_env_checks`, so it does not warn about it). The portal frontend reads its configuration when it starts: a change applies from the next login, or `systemctl --user restart xdg-desktop-portal`. Installs xdg-desktop-portal-gtk and strata's backend; xdg-desktop-portal-hyprland comes with home-manager's Hyprland module.
+
+| Option | Default | |
+|---|---|---|
+| `enable` | `true` | strata's routing and backend. Off: no `strata-portals.conf`, and `XDG_CURRENT_DESKTOP` is Hyprland's own |
+| `routes` | `{}` | Backends per interface, merged over strata's (`default` = `hyprland`, `gtk`; `org.freedesktop.impl.portal.Wallpaper` = `none`). Keys are `org.freedesktop.impl.portal.<Name>` or `default`; values list `.portal` names in order of preference, `none` or `*`. Example: `{ "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ]; }` |
+
 ## Agents
 
 Everything here but `agents.spend.weeklyAlertUsd` defaults to on when `programs.claude-code.enable` is set.

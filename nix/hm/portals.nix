@@ -1,0 +1,113 @@
+# Portals (#286): strata owns the portal routing, and its own backend
+# (strata-core, `org.freedesktop.impl.portal.desktop.strata`) is one of the
+# portals it routes to.
+#
+# xdg-desktop-portal (1.22) reads one `<desktop>-portals.conf` per config
+# directory, trying each entry of XDG_CURRENT_DESKTOP in order, and stacks
+# what it finds: ~/.config first, then the system and data directories, where
+# Hyprland's own hyprland-portals.conf sits. So the session's desktop is
+# `strata:Hyprland`: ~/.config/xdg-desktop-portal/strata-portals.conf comes
+# first, and what it routes to no installed backend falls through to
+# Hyprland's. Hyprland sets XDG_CURRENT_DESKTOP itself; its `env` overrides
+# that for everything it starts, the systemd import home-manager runs at
+# startup included. Hyprland warns about a value other than its own unless
+# misc:disable_xdg_env_checks is set.
+#
+# home-manager's Hyprland module already adds xdph and Hyprland's conf
+# (xdg.portal.extraPortals, .configPackages); this adds gtk and strata.
+# Declares its own options.
+{
+  lib,
+  config,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.programs.strata;
+  portals = cfg.portals;
+  hyprland = config.wayland.windowManager.hyprland;
+  isLua = (hyprland.configType or "hyprlang") == "lua";
+
+  desktop = "strata:Hyprland";
+
+  # Wallpaper: gtk's writes org.gnome.desktop.background, which nothing
+  # reads on Hyprland, so "Set as wallpaper" would do nothing; `none` makes
+  # apps see there is no wallpaper portal instead.
+  routes = {
+    default = [
+      "hyprland"
+      "gtk"
+    ];
+    "org.freedesktop.impl.portal.Wallpaper" = [ "none" ];
+  };
+in
+{
+  options.programs.strata.portals = {
+    enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      example = false;
+      description = ''
+        Route xdg-desktop-portal's interfaces the way strata wants, with
+        strata's own backend among the portals: sets `xdg.portal`, writes
+        `~/.config/xdg-desktop-portal/strata-portals.conf`, and sets the
+        session's `XDG_CURRENT_DESKTOP` to `strata:Hyprland` so the portal
+        frontend reads it. The frontend reads its configuration when it
+        starts: a change applies from the next login (or
+        `systemctl --user restart xdg-desktop-portal`).
+      '';
+    };
+
+    routes = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.listOf lib.types.str);
+      default = { };
+      example = {
+        "org.freedesktop.impl.portal.FileChooser" = [ "gtk" ];
+        "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ];
+      };
+      description = ''
+        Backends per portal interface, in order of preference, merged over
+        strata's own (`default` is `hyprland`, `gtk`; `Wallpaper` is
+        `none`). A key is an interface's implementation name
+        (`org.freedesktop.impl.portal.<Name>`) or `default`; a value lists
+        backends by their `.portal` file's name, and may be `none` (no
+        backend) or `*` (any that has the interface). See portals.conf(5).
+      '';
+    };
+  };
+
+  config = lib.mkIf (cfg.enable && portals.enable) (
+    lib.mkMerge [
+      {
+        xdg.portal = {
+          enable = true;
+          extraPortals = [
+            pkgs.xdg-desktop-portal-gtk
+            cfg.package
+          ];
+          config.strata = lib.mapAttrs (_: lib.mkDefault) routes // portals.routes;
+        };
+      }
+      (lib.mkIf cfg.hyprland.enable {
+        wayland.windowManager.hyprland.settings =
+          if isLua then
+            {
+              env = [
+                {
+                  _args = [
+                    "XDG_CURRENT_DESKTOP"
+                    desktop
+                  ];
+                }
+              ];
+              config.misc.disable_xdg_env_checks = lib.mkDefault true;
+            }
+          else
+            {
+              env = [ "XDG_CURRENT_DESKTOP,${desktop}" ];
+              misc.disable_xdg_env_checks = lib.mkDefault true;
+            };
+      })
+    ]
+  );
+}

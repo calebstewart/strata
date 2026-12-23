@@ -115,6 +115,10 @@ let
               max_fps = 30
             }
           '';
+          programs.strata.portals.routes = {
+            "org.freedesktop.impl.portal.Wallpaper" = [ "gtk" ];
+            "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ];
+          };
         }
       ];
     }).config.home-files;
@@ -126,6 +130,9 @@ let
   noShareFiles =
     (hm.extendModules { modules = [ { programs.strata.sharePicker.enable = false; } ]; })
     .config.home-files;
+  # strata's portal routing turned off: no strata-portals.conf, and
+  # Hyprland's own XDG_CURRENT_DESKTOP.
+  noPortalsHm = hm.extendModules { modules = [ { programs.strata.portals.enable = false; } ]; };
   # The research browser is the build programs.chromium configures, flags
   # included, and plain Chromium without it. Compared by derivation path, so
   # nothing is built.
@@ -523,6 +530,56 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "extraConfig does not reach xdph.conf"; cat ${altFiles}/.config/hypr/xdph.conf; exit 1; }
   test ! -e ${noShareFiles}/.config/hypr/xdph.conf \
     || { echo "sharePicker.enable = false still writes xdph.conf"; exit 1; }
+
+  # Portals (#286): strata's routing, read because the session's desktop is
+  # strata:Hyprland, and strata's backend in the profile, activated through
+  # strata-core's unit.
+  conf=${files}/.config/xdg-desktop-portal/strata-portals.conf
+  test -e "$conf" || { echo "no strata-portals.conf"; exit 1; }
+  grep -qx 'default=hyprland;gtk' "$conf" \
+    && grep -qx 'org.freedesktop.impl.portal.Wallpaper=none' "$conf" \
+    || { echo "strata-portals.conf lacks strata's routes:"; cat "$conf"; exit 1; }
+  altConf=${altFiles}/.config/xdg-desktop-portal/strata-portals.conf
+  grep -qx 'org.freedesktop.impl.portal.Wallpaper=gtk' "$altConf" \
+    && grep -qx 'org.freedesktop.impl.portal.Secret=gnome-keyring' "$altConf" \
+    && grep -qx 'default=hyprland;gtk' "$altConf" \
+    || { echo "portals.routes do not merge over strata's:"; cat "$altConf"; exit 1; }
+  ${
+    if isLua then
+      ''
+        grep -qF 'hl.env("XDG_CURRENT_DESKTOP", "strata:Hyprland")' "$hypr" \
+          || { echo "Hyprland's config does not set XDG_CURRENT_DESKTOP"; exit 1; }
+        grep -qF '["disable_xdg_env_checks"] = true' "$hypr" \
+          || { echo "Hyprland would warn about XDG_CURRENT_DESKTOP"; exit 1; }
+      ''
+    else
+      ''
+        grep -qx 'env=XDG_CURRENT_DESKTOP,strata:Hyprland' "$hypr" \
+          || { echo "Hyprland's config does not set XDG_CURRENT_DESKTOP"; exit 1; }
+        grep -qx '  disable_xdg_env_checks=true' "$hypr" \
+          || { echo "Hyprland would warn about XDG_CURRENT_DESKTOP"; exit 1; }
+      ''
+  }
+  noPortalsHypr=${noPortalsHm.config.home-files}/.config/hypr/${hyprFile}
+  if grep -q 'strata:Hyprland' "$noPortalsHypr"; then
+    echo "portals.enable = false still sets XDG_CURRENT_DESKTOP"; exit 1
+  fi
+  test ! -e ${noPortalsHm.config.home-files}/.config/xdg-desktop-portal/strata-portals.conf \
+    || { echo "portals.enable = false still writes strata-portals.conf"; exit 1; }
+  profile=${hm.config.home.path}
+  portal=$profile/share/xdg-desktop-portal/portals/strata.portal
+  grep -qx 'DBusName=org.freedesktop.impl.portal.desktop.strata' "$portal" \
+    && grep -qx 'Interfaces=' "$portal" \
+    || { echo "strata.portal is missing or wrong:"; cat "$portal"; exit 1; }
+  test -e $profile/share/xdg-desktop-portal/portals/gtk.portal \
+    || { echo "the gtk portal is not installed"; exit 1; }
+  if test -e $profile/share/xdg-desktop-portal/portals/wlr.portal; then
+    echo "the wlr portal is installed"; exit 1
+  fi
+  activation=$profile/share/dbus-1/services/org.freedesktop.impl.portal.desktop.strata.service
+  grep -qx 'Name=org.freedesktop.impl.portal.desktop.strata' "$activation" \
+    && grep -qx 'SystemdService=strata-core.service' "$activation" \
+    || { echo "the portal's D-Bus activation file is missing or wrong:"; cat "$activation"; exit 1; }
 
   grep -q '"scale":1.25' ${files}/.config/strata/theme.json \
     || { echo "theme.json lacks the scale"; cat ${files}/.config/strata/theme.json; exit 1; }

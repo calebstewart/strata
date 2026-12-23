@@ -1,0 +1,42 @@
+// Portal dialogs (#286): what strata's portal backend asks the user,
+// through the `portalDialogs` part. Each kind of dialog is a component of
+// its own, added with the interface that asks it (Access, #291, the
+// first), and listed in `kinds`; until then every dialog is answered 2
+// ("other"), so an app is never left waiting on a dialog nobody shows.
+// The dialog says which monitor to centre on (`monitor`).
+import QtQuick
+import ".."
+import "dialogs.js" as Dialogs
+
+QtObject {
+    id: root
+
+    // The kinds this shell shows.
+    readonly property var kinds: []
+
+    readonly property var dialogs: StrataState.parts.portalDialogs ?? []
+    property var handled: ({})
+
+    function update() {
+        const result = Dialogs.step(dialogs, kinds, handled);
+        handled = result.handled;
+        for (const c of result.calls)
+            StrataState.call(c.method, c.params, (err, _) => {
+                if (err)
+                    console.warn("strata: " + c.method + " failed:", JSON.stringify(err));
+            });
+    }
+
+    onDialogsChanged: update()
+
+    // strata-core restarted, or this client fell behind: its ids may be
+    // new ones under old numbers, so everything listed is acted on again
+    // (a second shown or answer changes nothing).
+    property Connections resync: Connections {
+        target: StrataState
+        function onResynced() {
+            root.handled = {};
+            root.update();
+        }
+    }
+}

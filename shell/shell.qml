@@ -11,6 +11,7 @@ import "osd"
 import "agents"
 import "inbox"
 import "scratch"
+import "portal"
 
 ShellRoot {
     // QML singletons are created on first use. Touch StrataState here so the
@@ -46,6 +47,9 @@ ShellRoot {
     // Remote access's setup dialog (#260): opened by a session's Remote
     // chip or the palette.
     RemoteSetup {}
+
+    // Dialogs strata's portal backend asks (#286).
+    PortalDialogs {}
 
     Variants {
         model: Quickshell.screens
