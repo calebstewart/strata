@@ -44,8 +44,10 @@
 //! id). Any other is `Activate` there, then `ActionInvoked` to the frontend,
 //! with `[target?, platform-data, response?]`. An app whose id is no bus
 //! name (a host app's one-word id, `firefox`) only gets `ActionInvoked`. A reply's text is the
-//! response, after the target. `platform-data` carries no activation token
-//! (#339).
+//! response, after the target. `platform-data` carries an XDG activation
+//! token for the app's id ([`router::activation`]) as `activation-token`,
+//! and as `desktop-startup-id` for GTK 3, so the app's window can come
+//! forward. With no token to be had it is empty.
 //!
 //! **Only the frontend may call.** Any session client could otherwise name
 //! another app's id, and a click would then activate that app's action. A
@@ -63,6 +65,7 @@ use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedValue, Value};
 use zbus::Connection;
 
+use crate::notifications::activation::Tokens;
 use crate::notifications::{self as router, Action, Incoming, Outcome, Reply, Timeout, Urgency};
 
 /// The interface version served.
@@ -143,6 +146,8 @@ pub struct Intake {
     outcomes: Mutex<Option<mpsc::UnboundedReceiver<(u32, Outcome)>>>,
     /// Finds an app's name from its id.
     names: fn(&str) -> String,
+    /// Activation tokens for the apps a click goes to.
+    tokens: Option<Tokens>,
 }
 
 /// What happened, for the app: [`Intake::outcome`]'s answer.
@@ -156,7 +161,11 @@ pub struct Activation {
 }
 
 impl Intake {
-    pub fn new(router: Arc<router::Notifications>, names: fn(&str) -> String) -> Arc<Self> {
+    pub fn new(
+        router: Arc<router::Notifications>,
+        names: fn(&str) -> String,
+        tokens: Option<Tokens>,
+    ) -> Arc<Self> {
         let (sink, outcomes) = mpsc::unbounded_channel();
         Arc::new(Self {
             router,
@@ -164,6 +173,7 @@ impl Intake {
             sink,
             outcomes: Mutex::new(Some(outcomes)),
             names,
+            tokens,
         })
     }
 
@@ -621,8 +631,9 @@ pub async fn follow(connection: Connection, intake: Arc<Intake>) {
         };
         let connection = connection.clone();
         let emitter = emitter.clone();
+        let tokens = intake.tokens.clone();
         // An app slow to answer holds up nobody else's.
-        tokio::spawn(async move { activate(&connection, &emitter, activation).await });
+        tokio::spawn(async move { activate(&connection, &emitter, tokens, activation).await });
     }
 }
 
@@ -651,14 +662,34 @@ where
     }
 }
 
+/// The `platform-data` of an activation: the token under both names apps
+/// read it by, or nothing.
+fn platform_data(token: Option<String>) -> HashMap<&'static str, Value<'static>> {
+    let mut data = HashMap::new();
+    if let Some(token) = token {
+        data.insert("activation-token", Value::from(token.clone()));
+        data.insert("desktop-startup-id", Value::from(token));
+    }
+    data
+}
+
 /// Whether strata can call the app on its id: a well-known bus name (a
 /// host app's id off its scope may be one word, `firefox`, which is not).
 pub fn callable(app_id: &str) -> bool {
     zbus::names::WellKnownName::try_from(app_id).is_ok()
 }
 
-async fn activate(connection: &Connection, emitter: &SignalEmitter<'_>, a: Activation) {
-    let platform_data: HashMap<&str, Value> = HashMap::new();
+async fn activate(
+    connection: &Connection,
+    emitter: &SignalEmitter<'_>,
+    tokens: Option<Tokens>,
+    a: Activation,
+) {
+    let token = match &tokens {
+        Some(tokens) => tokens(Some(a.app_id.clone())).await,
+        None => None,
+    };
+    let platform_data = platform_data(token);
     let callable = callable(&a.app_id);
     let response = a
         .response
@@ -681,8 +712,9 @@ async fn activate(connection: &Connection, emitter: &SignalEmitter<'_>, a: Activ
     }
     let mut parameter: Vec<OwnedValue> = Vec::new();
     parameter.extend(a.act.target);
-    parameter
-        .push(OwnedValue::try_from(Value::from(platform_data)).expect("an empty dict has no fds"));
+    parameter.push(
+        OwnedValue::try_from(Value::from(platform_data)).expect("a dict of strings has no fds"),
+    );
     parameter.extend(response);
     if let Err(err) =
         Interface::action_invoked(emitter, &a.app_id, &a.id, &a.act.name, parameter).await
@@ -893,7 +925,7 @@ mod tests {
     #[tokio::test]
     async fn ids_replace_withdraw_and_act() {
         let (hub, router) = router();
-        let intake = Intake::new(router.clone(), names);
+        let intake = Intake::new(router.clone(), names, None);
         let mut outcomes = intake.outcomes().unwrap();
         let n = dict(vec![
             ("title", v("one".into())),
@@ -975,7 +1007,7 @@ mod tests {
     #[tokio::test]
     async fn no_app_id_is_an_app() {
         let (hub, router) = router();
-        let intake = Intake::new(router, names);
+        let intake = Intake::new(router, names, None);
         intake
             .add("", "1", &dict(vec![("title", v("t".into()))]))
             .unwrap();
@@ -998,23 +1030,49 @@ mod tests {
         assert_eq!(app_path("com.example.my-app"), "/com/example/my_app");
     }
 
+    /// A call to the app: method, action, parameter, activation token.
+    type Call = (String, String, Vec<OwnedValue>, Option<String>);
+
     /// A GApplication's `org.freedesktop.Application`, recording calls.
-    struct App(mpsc::UnboundedSender<(String, String, Vec<OwnedValue>)>);
+    struct App(mpsc::UnboundedSender<Call>);
+
+    /// The token in a `platform-data`, checking both names carry it.
+    fn token_in(platform_data: &HashMap<String, OwnedValue>) -> Option<String> {
+        let get = |key: &str| {
+            platform_data
+                .get(key)
+                .map(|v| String::try_from(v.try_clone().unwrap()).unwrap())
+        };
+        let token = get("activation-token");
+        assert_eq!(get("desktop-startup-id"), token);
+        token
+    }
 
     #[zbus::interface(name = "org.freedesktop.Application")]
     impl App {
-        fn activate(&self, _platform_data: HashMap<String, OwnedValue>) {
-            let _ = self.0.send(("Activate".into(), String::new(), Vec::new()));
+        fn activate(&self, platform_data: HashMap<String, OwnedValue>) {
+            let token = token_in(&platform_data);
+            let _ = self
+                .0
+                .send(("Activate".into(), String::new(), Vec::new(), token));
         }
 
         fn activate_action(
             &self,
             name: String,
             parameter: Vec<OwnedValue>,
-            _platform_data: HashMap<String, OwnedValue>,
+            platform_data: HashMap<String, OwnedValue>,
         ) {
-            let _ = self.0.send(("ActivateAction".into(), name, parameter));
+            let token = token_in(&platform_data);
+            let _ = self
+                .0
+                .send(("ActivateAction".into(), name, parameter, token));
         }
+    }
+
+    #[test]
+    fn no_token_no_platform_data() {
+        assert!(platform_data(None).is_empty());
     }
 
     #[tokio::test]
@@ -1029,7 +1087,13 @@ mod tests {
                 .as_u64()
                 .unwrap() as u32
         };
-        let intake = Intake::new(router.clone(), names);
+        // A token per click, naming the app it was asked for.
+        let count = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let tokens: Tokens = Arc::new(move |app_id| {
+            let n = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Box::pin(async move { Some(format!("{}-{n}", app_id.unwrap_or_default())) })
+        });
+        let intake = Intake::new(router.clone(), names, Some(tokens));
         let hub = Arc::new(StateHub::new());
         let dialogs = super::super::dialog::Dialogs::new(hub.clone(), Arc::new(NoPlace));
         let _backend = super::super::start(
@@ -1113,11 +1177,12 @@ mod tests {
             .unwrap();
         let id = newest();
 
-        // An `app.` button: ActivateAction with the target.
+        // An `app.` button: ActivateAction with the target and a token.
         router.invoke(id, "b0").unwrap();
-        let (method, name, parameter) = calls.recv().await.unwrap();
+        let (method, name, parameter, token) = calls.recv().await.unwrap();
         assert_eq!((method.as_str(), name.as_str()), ("ActivateAction", "read"));
         assert_eq!(parameter, [v("r".into())]);
+        assert_eq!(token.as_deref(), Some("org.example.Chat-0"));
 
         // Any other: Activate, then ActionInvoked with the target and the
         // platform data.
@@ -1127,7 +1192,9 @@ mod tests {
             .unwrap();
         let id = newest();
         router.invoke(id, "default").unwrap();
-        assert_eq!(calls.recv().await.unwrap().0, "Activate");
+        let (method, _, _, token) = calls.recv().await.unwrap();
+        assert_eq!(method, "Activate");
+        assert_eq!(token.as_deref(), Some("org.example.Chat-1"));
         let signal = invoked.next().await.unwrap();
         let (app_id, nid, action, parameter): (String, String, String, Vec<OwnedValue>) =
             signal.body().deserialize().unwrap();
@@ -1139,7 +1206,7 @@ mod tests {
         assert_eq!(parameter[0], v("t".into()));
         let platform =
             HashMap::<String, OwnedValue>::try_from(parameter[1].try_clone().unwrap()).unwrap();
-        assert!(platform.is_empty());
+        assert_eq!(token_in(&platform).as_deref(), Some("org.example.Chat-1"));
 
         // RemoveNotification withdraws.
         portal

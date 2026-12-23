@@ -522,7 +522,13 @@ async fn run(config: Config) -> Result<(), String> {
         .collect(),
     ));
     tokio::spawn(notifications.clone().follow_projects());
-    tokio::spawn(start_notification_server(notifications.clone(), projects));
+    // Both intakes' clicks carry a token, so the app's window comes forward.
+    let tokens = notifications::activation::start(hypr::Locator::Env);
+    tokio::spawn(start_notification_server(
+        notifications.clone(),
+        projects,
+        tokens.clone(),
+    ));
     tokio::spawn(start_permissions(permissions, hub.clone()));
     tokio::spawn(start_tray(tray));
     tokio::spawn(start_portal(
@@ -536,6 +542,7 @@ async fn run(config: Config) -> Result<(), String> {
         portal::notification::Intake::new(
             notifications.clone(),
             portal::inhibit::names::from_desktop_entries,
+            Some(tokens),
         ),
     ));
 
@@ -631,6 +638,7 @@ impl screenshot::Agents for ScreenshotAgents {
 async fn start_notification_server(
     router: Arc<notifications::Notifications>,
     projects: Arc<project::ProjectService>,
+    tokens: notifications::activation::Tokens,
 ) {
     let builder = match zbus::connection::Builder::session() {
         Ok(builder) => builder,
@@ -653,7 +661,7 @@ async fn start_notification_server(
             notifications::dbus::project_for(&windows, &chain)
         })
     });
-    notifications::dbus::start(builder, router, Some(resolver)).await;
+    notifications::dbus::start(builder, router, Some(resolver), Some(tokens)).await;
 }
 
 /// `$XDG_CONFIG_HOME/strata/theme.json`, or `~/.config/strata/theme.json`.

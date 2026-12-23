@@ -1,4 +1,4 @@
-//! The `org.freedesktop.Notifications` server (spec 1.2), a front end to
+//! The `org.freedesktop.Notifications` server (spec 1.3), a front end to
 //! the attention router.
 //!
 //! **Owning the name.** The name is requested once, at startup, with
@@ -31,6 +31,12 @@
 //! **Markup.** `body-markup` is advertised: bodies may use `<b>`, `<i>`,
 //! `<u>` and `<a href>`. The router never publishes them as sent: it
 //! publishes the plain text and a sanitised subset ([`super::markup`]).
+//!
+//! **Activation.** An action is signalled with `ActivationToken` first,
+//! carrying an XDG activation token ([`super::activation`]), so the app can
+//! bring its window forward. The token is asked for without an app id,
+//! because the sender's desktop entry is not known here. If there is no
+//! token, only `ActionInvoked` is sent.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -45,6 +51,7 @@ use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedValue, Value};
 use zbus::Connection;
 
+use super::activation::Tokens;
 use super::image::Named;
 use super::{
     Action, Incoming, Notifications, Outcome, Reply, ServerStatus, Sink, Timeout, Urgency,
@@ -135,7 +142,7 @@ impl Server {
             "strata".into(),
             "strata".into(),
             env!("CARGO_PKG_VERSION").into(),
-            "1.2".into(),
+            "1.3".into(),
         )
     }
 
@@ -153,6 +160,14 @@ impl Server {
         action_key: &str,
     ) -> zbus::Result<()>;
 
+    /// Spec 1.3: sent just before `ActionInvoked`.
+    #[zbus(signal)]
+    async fn activation_token(
+        emitter: &SignalEmitter<'_>,
+        id: u32,
+        activation_token: &str,
+    ) -> zbus::Result<()>;
+
     /// KDE's inline reply.
     #[zbus(signal)]
     async fn notification_replied(
@@ -164,11 +179,13 @@ impl Server {
 
 /// Connects with `builder` (the session bus, or a test bus), serves the
 /// interface and requests the name without queueing. On success the
-/// connection lives on in a task that turns router outcomes into signals.
+/// connection lives on in a task that turns router outcomes into signals,
+/// with activation tokens from `tokens`.
 pub async fn start(
     builder: zbus::connection::Builder<'_>,
     router: Arc<Notifications>,
     resolver: Option<Resolver>,
+    tokens: Option<Tokens>,
 ) -> ServerStatus {
     let (tx, rx) = mpsc::unbounded_channel();
     let server = Server {
@@ -197,7 +214,7 @@ pub async fn start(
     {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {
             tracing::info!("notifications: serving {NAME}");
-            tokio::spawn(signals(connection, rx));
+            tokio::spawn(signals(connection, rx, tokens));
             ServerStatus::Owned
         }
         Ok(RequestNameReply::Exists | RequestNameReply::InQueue) | Err(zbus::Error::NameTaken) => {
@@ -218,7 +235,11 @@ pub async fn start(
 }
 
 /// Emits the signals for router outcomes, for as long as the daemon runs.
-async fn signals(connection: Connection, mut rx: mpsc::UnboundedReceiver<(u32, Outcome)>) {
+async fn signals(
+    connection: Connection,
+    mut rx: mpsc::UnboundedReceiver<(u32, Outcome)>,
+    tokens: Option<Tokens>,
+) {
     let emitter = match SignalEmitter::new(&connection, PATH) {
         Ok(e) => e,
         Err(err) => {
@@ -228,7 +249,20 @@ async fn signals(connection: Connection, mut rx: mpsc::UnboundedReceiver<(u32, O
     };
     while let Some((id, outcome)) = rx.recv().await {
         let result = match &outcome {
-            Outcome::Action(key) => Server::action_invoked(&emitter, id, key).await,
+            Outcome::Action(key) => {
+                // In order: the token goes before the action, and the next
+                // outcome (often the close) after it.
+                let token = match &tokens {
+                    Some(tokens) => tokens(None).await,
+                    None => None,
+                };
+                if let Some(token) = token {
+                    if let Err(err) = Server::activation_token(&emitter, id, &token).await {
+                        tracing::warn!("notifications: cannot signal the token for {id}: {err}");
+                    }
+                }
+                Server::action_invoked(&emitter, id, key).await
+            }
             Outcome::Replied(text) => Server::notification_replied(&emitter, id, text).await,
             Outcome::Closed(reason) => {
                 Server::notification_closed(&emitter, id, *reason as u32).await
