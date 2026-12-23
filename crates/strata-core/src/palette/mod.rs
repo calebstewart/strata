@@ -11,7 +11,7 @@
 //! `palette.frecency` lists the stored scores (debugging, and a client that
 //! wants to rank for itself). See docs/protocol.md.
 
-mod launch;
+pub(crate) mod launch;
 mod rank;
 
 use std::collections::HashMap;
@@ -122,7 +122,7 @@ impl Palette {
         let name = p
             .name
             .as_deref()
-            .unwrap_or(program.first().map_or("", |a| a));
+            .unwrap_or_else(|| launch::fallback_id(program.first().map_or("", |a| a)));
         let argv = launch::command(&self.terminal, &program, name, p.terminal, &suffix)
             .map_err(RpcError::invalid_params)?;
         // A launched app starts where its desktop entry says, else at home:
@@ -154,7 +154,7 @@ pub fn scoped_command(
 
 /// Eight hex digits, unique enough to keep two launches of the same app from
 /// colliding on a unit name.
-fn random_suffix() -> String {
+pub(crate) fn random_suffix() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -376,6 +376,26 @@ mod tests {
         assert_eq!(&ran[0][..3], ["systemd-run", "--user", "--scope"]);
         assert!(ran[0][3].starts_with("--unit=app-strata-firefox-"));
         assert_eq!(&ran[0][4..], ["--", "firefox"]);
+    }
+
+    #[test]
+    fn an_argv_without_a_name_is_named_after_its_program() {
+        let spawner = Arc::new(Recorder::default());
+        let p = palette(spawner.clone());
+        p.launch(LaunchParams {
+            exec: None,
+            argv: Some(vec!["/usr/bin/my-tool".into(), "--x".into()]),
+            name: None,
+            cwd: None,
+            terminal: false,
+        })
+        .unwrap();
+        let ran = spawner.0.lock().unwrap();
+        assert!(
+            ran[0][3].starts_with(r"--unit=app-strata-my\x2dtool-"),
+            "{:?}",
+            ran[0]
+        );
     }
 
     #[test]

@@ -198,6 +198,35 @@ in
         '';
       };
 
+      appId = lib.mkOption {
+        type = lib.types.str;
+        default =
+          let
+            known = {
+              alacritty = "Alacritty";
+              foot = "foot";
+              ghostty = "com.mitchellh.ghostty";
+              kitty = "kitty";
+              wezterm = "org.wezfurlong.wezterm";
+            };
+            pname = lib.getName config.programs.strata.terminal.package;
+          in
+          known.${pname} or pname;
+        defaultText = lib.literalMD ''
+          the desktop id of a known {option}`package` (`Alacritty`, `foot`,
+          `com.mitchellh.ghostty`, `kitty`, `org.wezfurlong.wezterm`), else
+          the package name
+        '';
+        example = "com.mitchellh.ghostty";
+        description = ''
+          The terminal's desktop file id, without `.desktop`. Every terminal
+          strata starts runs in a scope named after it
+          (`app-strata-<id>-<random>.scope`, systemd's convention for
+          desktop apps), so portals and anything else that reads the app id
+          off the cgroup see the terminal's own.
+        '';
+      };
+
       restoreCommands = lib.mkOption {
         type = lib.types.listOf lib.types.str;
         default = [

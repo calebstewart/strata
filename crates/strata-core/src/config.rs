@@ -351,6 +351,12 @@ pub struct TerminalConfig {
     pub command: Vec<String>,
     /// The window class that marks a window as a strata terminal.
     pub class: String,
+    /// The terminal's desktop file id, without `.desktop` (`Alacritty`,
+    /// `foot`, `com.mitchellh.ghostty`). A `systemd-run` launcher names each
+    /// terminal's scope after it (`app-strata-<id>-<random>.scope`), so
+    /// portals and anything else that reads the app id off the cgroup see
+    /// the terminal's.
+    pub app_id: String,
     /// Prefix for everything strata launches, so apps get their own systemd
     /// scope instead of living (and dying) in strata-core's cgroup. Empty to
     /// launch directly.
@@ -368,6 +374,7 @@ impl Default for TerminalConfig {
         Self {
             command: vec!["alacritty".into()],
             class: "Alacritty".into(),
+            app_id: "Alacritty".into(),
             launcher: vec![
                 "systemd-run".into(),
                 "--user".into(),

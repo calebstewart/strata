@@ -283,6 +283,16 @@ pub fn launch_argv(config: &TerminalConfig, cwd: &Path, command: Option<&[String
     }
 }
 
+/// The launcher, naming the terminal's scope after its desktop id
+/// (`terminal.appId`) when it is `systemd-run`.
+pub fn launch_prefix(config: &TerminalConfig) -> Vec<String> {
+    crate::palette::launch::unit_prefix(
+        &config.launcher,
+        &config.app_id,
+        &crate::palette::random_suffix(),
+    )
+}
+
 /// The full command line that starts a terminal in `cwd` running `command`
 /// as given (strata's own commands, such as a hand-off's `claude --resume`,
 /// not saved ones: those go through [`launch_argv`]), then the user's shell.
@@ -293,7 +303,7 @@ pub fn command_argv(config: &TerminalConfig, cwd: &Path, command: &[String]) -> 
 /// The terminal in `cwd`, running `command` through
 /// `sh -c '"$@"; exec "$SHELL"'` (`name` is its `$0`) if there is one.
 fn run_argv(config: &TerminalConfig, cwd: &Path, command: &[String], name: &str) -> Vec<String> {
-    let mut argv: Vec<String> = config.launcher.clone();
+    let mut argv = launch_prefix(config);
     argv.extend(config.command.iter().cloned());
     argv.push("--working-directory".into());
     argv.push(cwd.to_string_lossy().into_owned());
@@ -522,13 +532,17 @@ mod tests {
         };
         let cwd_str = cwd.to_string_lossy().into_owned();
         let cmd = argv(&["nvim", "$(touch pwned)", "main.rs"]);
-        let launched = launch_argv(&config, &cwd, Some(&cmd));
+        let mut launched = launch_argv(&config, &cwd, Some(&cmd));
+        // The scope is named after the terminal's desktop id.
+        let unit = launched.remove(3);
+        assert!(unit.starts_with("--unit=app-strata-Alacritty-"), "{unit}");
         assert_eq!(
             launched,
             [
                 "systemd-run",
                 "--user",
                 "--scope",
+                "--",
                 "alacritty",
                 "--working-directory",
                 cwd_str.as_str(),
@@ -551,6 +565,6 @@ mod tests {
         );
         // A command dropped from the allowlist since it was saved is not run.
         let rm = argv(&["rm", "-rf"]);
-        assert_eq!(launch_argv(&config, &cwd, Some(&rm)).len(), 6);
+        assert_eq!(launch_argv(&config, &cwd, Some(&rm)).len(), 8);
     }
 }

@@ -121,6 +121,27 @@ fn is_systemd_run(program: &str) -> bool {
     program.rsplit('/').next() == Some("systemd-run")
 }
 
+/// The id to name a unit after when the caller has no desktop id: the
+/// program's file name (systemd's convention falls back to the executable
+/// name), escaped like any id by [`unit_name`].
+pub fn fallback_id(program: &str) -> &str {
+    program.rsplit('/').next().unwrap_or(program)
+}
+
+/// `launcher`, then, when it is `systemd-run`, the unit name
+/// `app-strata-<app id>-<suffix>` (systemd's desktop-environment
+/// convention for a scope, `strata` the launcher field) and `--`, since
+/// what follows may start with a dash. Any other launcher (app2unit, or
+/// none) is left as it is: it names the unit itself.
+pub fn unit_prefix(launcher: &[String], app_id: &str, suffix: &str) -> Vec<String> {
+    let mut full = launcher.to_vec();
+    if full.first().is_some_and(|p| is_systemd_run(p)) {
+        full.push(format!("--unit=app-strata-{}-{suffix}", unit_name(app_id)));
+        full.push("--".into());
+    }
+    full
+}
+
 /// The full command for launching `argv`: the configured launcher, a unit
 /// name when the launcher is `systemd-run` (so `systemctl --user status
 /// app-strata-<name>-<suffix>.scope` finds it), then the app, wrapped in the
@@ -137,12 +158,7 @@ pub fn command(
         return Err("empty command".into());
     }
 
-    let mut full = config.launcher.clone();
-    if full.first().is_some_and(|p| is_systemd_run(p)) {
-        full.push(format!("--unit=app-strata-{}-{suffix}", unit_name(name)));
-        // The app's own arguments may start with a dash.
-        full.push("--".into());
-    }
+    let mut full = unit_prefix(&config.launcher, name, suffix);
     if in_terminal {
         full.extend(config.command.iter().cloned());
         full.push("-e".into());
@@ -278,6 +294,40 @@ mod tests {
         let long = unit_name(&"-".repeat(100));
         assert_eq!(long.len(), 200);
         assert!(long.ends_with(r"\x2d"));
+    }
+
+    #[test]
+    fn a_dash_in_the_id_is_escaped_so_it_only_separates_fields() {
+        assert_eq!(unit_name("my-app"), r"my\x2dapp");
+        let cmd = command(&config(), &s(&["my-app"]), "my-app.desktop", false, "ab12").unwrap();
+        assert!(cmd.contains(&r"--unit=app-strata-my\x2dapp-ab12".to_string()));
+    }
+
+    #[test]
+    fn without_a_desktop_id_the_program_name_stands_in() {
+        assert_eq!(fallback_id("/run/current-system/sw/bin/my-tool"), "my-tool");
+        assert_eq!(fallback_id("htop"), "htop");
+        assert_eq!(unit_name(fallback_id("/bin/")), "app");
+    }
+
+    #[test]
+    fn unit_prefix_names_only_systemd_run_units() {
+        let launcher = s(&["systemd-run", "--user", "--scope"]);
+        assert_eq!(
+            unit_prefix(&launcher, "com.mitchellh.ghostty", "01"),
+            s(&[
+                "systemd-run",
+                "--user",
+                "--scope",
+                "--unit=app-strata-com.mitchellh.ghostty-01",
+                "--",
+            ])
+        );
+        assert_eq!(
+            unit_prefix(&s(&["app2unit", "--"]), "foot", "01"),
+            s(&["app2unit", "--"])
+        );
+        assert!(unit_prefix(&[], "foot", "01").is_empty());
     }
 
     #[test]

@@ -1745,7 +1745,8 @@ impl AgentService {
         let argv = match crate::palette::scoped_command(
             &launcher.terminal,
             &launcher.command,
-            "design-viewer",
+            // The viewer's own app id (`//@ pragma AppId strata-design`).
+            "strata-design",
         ) {
             Ok(argv) => argv,
             Err(err) => {

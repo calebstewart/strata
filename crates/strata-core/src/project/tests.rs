@@ -117,9 +117,15 @@ async fn new_project_gets_a_workspace_and_a_terminal() {
     assert_eq!(launches.len(), 1);
     let (argv, cwd) = &launches[0];
     assert_eq!(cwd, &f.repo_path());
-    assert_eq!(argv[..4], ["systemd-run", "--user", "--scope", "alacritty"]);
+    assert_eq!(argv[..3], ["systemd-run", "--user", "--scope"]);
+    // In a scope named for the terminal's desktop id (palette/launch.rs).
+    assert!(
+        argv[3].starts_with("--unit=app-strata-Alacritty-"),
+        "{argv:?}"
+    );
+    assert_eq!(argv[4..6], ["--", "alacritty"]);
     assert_eq!(
-        argv[4..],
+        argv[6..],
         [
             "--working-directory".to_owned(),
             f.repo_path().to_string_lossy().into_owned()
@@ -234,9 +240,9 @@ async fn terminals_are_restored_after_a_reboot() {
     let repo = f.repo_path().to_string_lossy().into_owned();
     let src = f.repo_path().join("src").to_string_lossy().into_owned();
     // In column order, the second with its command.
-    assert_eq!(launches[0].0[4..], ["--working-directory".to_owned(), repo]);
+    assert_eq!(launches[0].0[6..], ["--working-directory".to_owned(), repo]);
     assert_eq!(
-        launches[1].0[4..6],
+        launches[1].0[6..8],
         ["--working-directory".to_owned(), src.clone()]
     );
     assert_eq!(
@@ -685,7 +691,7 @@ async fn a_command_terminal_opens_on_its_project_workspace() {
     let (argv, at) = &launches[0];
     assert_eq!(at, &cwd);
     assert_eq!(
-        argv[3..],
+        argv[5..],
         [
             "alacritty",
             "--working-directory",
@@ -928,9 +934,13 @@ async fn a_scratch_starts_in_the_project_and_toggles_in_and_out_of_hiding() {
     assert_eq!(launches.len(), 1);
     let (argv, cwd) = &launches[0];
     assert_eq!(cwd, &f.repo_path());
+    assert!(
+        argv[3].starts_with("--unit=app-strata-Alacritty-"),
+        "{argv:?}"
+    );
     let root = f.repo_path().to_string_lossy().into_owned();
     assert_eq!(
-        argv[3..],
+        argv[5..],
         [
             "alacritty",
             "--class",

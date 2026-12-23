@@ -80,7 +80,9 @@ let
             "--quiet"
             "--collect"
           ];
-          inherit (cfg.terminal) restoreCommands;
+          # The scope each terminal gets is named after its desktop id
+          # (app-unit.nix), as app.launch names an app's.
+          inherit (cfg.terminal) appId restoreCommands;
         };
         # Activating a notification from one of these apps shows the comms space
         # on its window (crates/strata-core/src/attention/comms.rs).
