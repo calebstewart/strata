@@ -27,6 +27,10 @@ Singleton {
     // Plugged in and not charging: held at the charge limit (#244), or
     // about to charge.
     readonly property bool pending: present && device.state === UPowerDeviceState.PendingCharge
+    // UPower knows the state. The display device passes through Unknown
+    // while it recomputes, which reads as neither charging nor full, so
+    // as unplugged: the charging pill ignores those readings.
+    readonly property bool known: present && device.state !== UPowerDeviceState.Unknown
     // Plugged in: charging or full.
     readonly property bool pluggedIn: charging || full
     readonly property bool low: present && !pluggedIn && charge < warnBelow

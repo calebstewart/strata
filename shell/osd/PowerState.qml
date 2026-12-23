@@ -15,7 +15,10 @@ import "../power.js" as Power
 QtObject {
     id: state
 
-    // The battery: { present, percent, full, charging, pending, pluggedIn }.
+    // The battery: { present, known, percent, full, charging, pending,
+    // pluggedIn }. A reading that is not `known` (UPower's Unknown state,
+    // which the display device passes through while it recomputes) says
+    // nothing about the cable and is skipped.
     property var battery: ({ present: false })
     // strata-core's `power` part, or null.
     property var power: null
@@ -50,7 +53,7 @@ QtObject {
 
     function update() {
         const b = battery;
-        if (!b || !b.present)
+        if (!b || !b.present || b.known === false)
             return;
         const plugged = !!b.pluggedIn;
         if (wasPlugged === null) {

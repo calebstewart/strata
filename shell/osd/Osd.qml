@@ -56,6 +56,7 @@ Scope {
                 full: Battery.full,
                 charging: Battery.charging,
                 pending: Battery.pending,
+                known: Battery.known,
                 pluggedIn: Battery.pluggedIn
             })
         power: StrataState.connected ? (StrataState.parts.power ?? null) : null

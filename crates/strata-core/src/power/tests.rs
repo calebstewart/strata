@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 use zbus::zvariant::{OwnedValue, Value as ZValue};
 
-use super::dbus::{parse_charge, parse_profiles};
+use super::dbus::{after_signal, parse_charge, parse_profiles};
 use super::{Backend, Charge, ChargeMode, PowerService, Profiles, Reply, Source, PART};
 use crate::state::StateHub;
 use crate::store::Store;
@@ -314,4 +314,65 @@ fn parses_a_battery_with_a_threshold_and_nothing_else() {
     assert_eq!(parse_charge(&battery(17, true)), None);
     // UPower before 1.90 has no threshold properties.
     assert_eq!(parse_charge(&dict(&[("Type", ZValue::from(2u32))])), None);
+}
+
+#[tokio::test]
+async fn a_reading_from_before_a_full_charge_does_not_end_it() {
+    let store = Store::open_in_memory().unwrap();
+    let (service, fake, hub) = setup(&store);
+    service.set_charge(charge(true, Source::Plugged)).await;
+    // The follower reads the battery (limit still on), then waits on the
+    // lock while the button's call goes through.
+    let read_at = service.generation();
+    service.set_charge_limit(ChargeMode::Once).await.unwrap();
+    service
+        .set_charge_read(charge(true, Source::Plugged), read_at)
+        .await;
+    assert_eq!(
+        part(&hub)["charge"],
+        json!({"enabled": false, "end": 80, "once": true})
+    );
+
+    // UPower's notice of the change, read afresh; then the unplug.
+    service.set_charge(charge(false, Source::Plugged)).await;
+    fake.take();
+    service.set_charge(charge(false, Source::Battery)).await;
+    assert_eq!(fake.take(), ["limit true"]);
+}
+
+#[tokio::test]
+async fn a_stale_reading_still_brings_the_power_source() {
+    let store = Store::open_in_memory().unwrap();
+    let (service, fake, hub) = setup(&store);
+    service.set_charge(charge(true, Source::Battery)).await;
+    let read_at = service.generation();
+    service.set_charge_limit(ChargeMode::Off).await.unwrap();
+    // Plugged in meanwhile: the source is believed, `enabled` is not.
+    service
+        .set_charge_read(charge(true, Source::Plugged), read_at)
+        .await;
+    assert_eq!(part(&hub)["charge"]["enabled"], false);
+    assert_eq!(fake.take(), ["limit false"]);
+}
+
+#[test]
+fn looks_for_the_battery_again_until_it_has_one() {
+    let bat = "/org/freedesktop/UPower/devices/battery_BAT1";
+    let headset = "/org/freedesktop/UPower/devices/headset_dev_44";
+    // Following a battery: its own changes are read, others ignored.
+    assert_eq!(after_signal(Some(bat), Some(bat)), Some(false));
+    assert_eq!(after_signal(Some(headset), Some(bat)), None);
+    // Without one, any device's change looks again (a battery listed late).
+    assert_eq!(after_signal(Some(bat), None), Some(true));
+    assert_eq!(after_signal(Some(headset), None), Some(true));
+    // UPower's DeviceAdded/Removed and its owner changing look again.
+    assert_eq!(
+        after_signal(Some("/org/freedesktop/UPower"), Some(bat)),
+        Some(true)
+    );
+    assert_eq!(
+        after_signal(Some("/org/freedesktop/DBus"), Some(bat)),
+        Some(true)
+    );
+    assert_eq!(after_signal(None, Some(bat)), Some(true));
 }

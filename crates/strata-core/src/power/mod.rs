@@ -29,6 +29,7 @@ mod tests;
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -159,6 +160,9 @@ pub struct PowerService {
     store: Store,
     backend: Box<dyn Backend>,
     inner: Mutex<Inner>,
+    /// Bumped after each change strata asks UPower for, so a reading taken
+    /// before it (and applied after, behind the lock) is known for stale.
+    generation: AtomicU64,
 }
 
 impl PowerService {
@@ -173,6 +177,7 @@ impl PowerService {
             store,
             backend,
             inner: Mutex::new(inner),
+            generation: AtomicU64::new(0),
         })
     }
 
@@ -195,14 +200,38 @@ impl PowerService {
         self.publish(&inner);
     }
 
+    /// Where the changes strata asked UPower for are: a reader takes it
+    /// before reading the battery and hands it to [`Self::set_charge_read`].
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
     /// The battery's charge limit or state changed (None: no battery that
-    /// supports a limit).
+    /// supports a limit), as read just now.
+    #[cfg(test)]
     pub async fn set_charge(&self, charge: Option<Charge>) {
+        self.set_charge_read(charge, self.generation()).await;
+    }
+
+    /// The battery as read when [`Self::generation`] was `read_at`. A
+    /// reading from before a change strata asked for may still show the
+    /// limit as it was: its `enabled` is not believed, so it can neither
+    /// undo the change nor end a full charge just asked for. UPower's
+    /// notice of the change brings a fresh reading.
+    pub async fn set_charge_read(&self, charge: Option<Charge>, read_at: u64) {
         let mut inner = self.inner.lock().await;
         let was = inner.charge;
+        let stale = read_at != self.generation();
+        let charge = match (charge, was) {
+            (Some(c), Some(w)) if stale => Some(Charge {
+                enabled: w.enabled,
+                ..c
+            }),
+            _ => charge,
+        };
         inner.charge = charge;
         if let (Some(c), Some(once)) = (charge, inner.once) {
-            if c.enabled && was.is_none_or(|w| !w.enabled) {
+            if c.enabled && !stale && was.is_none_or(|w| !w.enabled) {
                 // Turned back on some other way (or never turned off): the
                 // full charge is over.
                 tracing::info!("charge limit on again: one full charge over");
@@ -220,6 +249,7 @@ impl PowerService {
                     {
                         Ok(()) => {
                             tracing::info!("unplugged after a full charge: charge limit on again");
+                            self.generation.fetch_add(1, Ordering::SeqCst);
                             self.end_once(&mut inner);
                             if let Some(c) = &mut inner.charge {
                                 c.enabled = true;
@@ -279,6 +309,9 @@ impl PowerService {
             .enable_charge_limit(enable)
             .await
             .map_err(|e| RpcError::internal(format!("UPower refused: {e}")))?;
+        // After the call, not before: a reading taken once it is bumped
+        // comes after UPower made the change.
+        self.generation.fetch_add(1, Ordering::SeqCst);
         tracing::info!("charge limit: {mode:?}");
         inner.once = (mode == ChargeMode::Once).then_some(Once {
             plugged: charge.power == Source::Plugged,

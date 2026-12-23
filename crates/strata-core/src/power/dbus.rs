@@ -313,6 +313,21 @@ pub async fn follow_charge(
     }
 }
 
+/// What a signal from `path` asks of the charge follower, given the battery
+/// it follows: `Some(true)` to look for the battery again, `Some(false)` to
+/// read it again, `None` to keep waiting.
+///
+/// Another device's change is nothing to a follower with a battery. Without
+/// one, any device's change is a reason to look again: a battery listed late
+/// (hot-added) or that only now reports a threshold. A signal from anywhere
+/// else (UPower's owner changing, its DeviceAdded or DeviceRemoved) is too.
+pub fn after_signal(path: Option<&str>, battery: Option<&str>) -> Option<bool> {
+    match (path, battery) {
+        (Some(p), Some(b)) if p.starts_with(DEVICES) => (p == b).then_some(false),
+        _ => Some(true),
+    }
+}
+
 async fn charge_loop(dbus: &Dbus, service: &super::PowerService) -> zbus::Result<()> {
     let owner = signals(&dbus.connection, owner_changed(UPOWER)?).await?;
     // Every device's changes: the battery's path is only known once found.
@@ -321,8 +336,19 @@ async fn charge_loop(dbus: &Dbus, service: &super::PowerService) -> zbus::Result
         properties_changed(DEVICE)?.path_namespace(DEVICES)?.build(),
     )
     .await?;
-    // An owner change carries the bus's own path, never a device's.
-    let mut events = select_all([owner, changes]);
+    // A device added or removed.
+    let devices = signals(
+        &dbus.connection,
+        MatchRule::builder()
+            .msg_type(MessageType::Signal)
+            .interface(UPOWER)?
+            .path(UPOWER_PATH)?
+            .build(),
+    )
+    .await?;
+    // An owner change carries the bus's own path, and UPower's own signals
+    // its own, never a device's.
+    let mut events = select_all([owner, changes, devices]);
     let mut find = true;
     loop {
         if find {
@@ -332,6 +358,9 @@ async fn charge_loop(dbus: &Dbus, service: &super::PowerService) -> zbus::Result
             });
             *dbus.battery.lock().unwrap_or_else(|e| e.into_inner()) = path;
         }
+        // Before reading: a change strata asks for meanwhile makes this
+        // reading stale (PowerService::set_charge_read).
+        let read_at = service.generation();
         let charge = match dbus.battery() {
             Some(path) => get_all(&dbus.connection, UPOWER, path.as_str(), DEVICE)
                 .await
@@ -339,25 +368,16 @@ async fn charge_loop(dbus: &Dbus, service: &super::PowerService) -> zbus::Result
                 .and_then(|p| parse_charge(&p)),
             None => None,
         };
-        service.set_charge(charge).await;
+        service.set_charge_read(charge, read_at).await;
         // Wait for a change to the battery, or to UPower itself.
-        loop {
+        find = loop {
             let Some(path) = events.next().await else {
                 return Ok(());
             };
             let battery = dbus.battery().map(|p| p.to_string());
-            match path {
-                Some(p) if p.starts_with(DEVICES) => {
-                    if battery.as_deref() == Some(p.as_str()) {
-                        find = false;
-                        break;
-                    }
-                }
-                _ => {
-                    find = true;
-                    break;
-                }
+            if let Some(find) = after_signal(path.as_deref(), battery.as_deref()) {
+                break find;
             }
-        }
+        };
     }
 }

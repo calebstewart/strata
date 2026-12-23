@@ -197,7 +197,7 @@ Rectangle {
         name: "PowerState"
 
         function reading(fields) {
-            return Object.assign({ present: true, percent: 64, full: false, charging: false, pending: false, pluggedIn: false }, fields);
+            return Object.assign({ present: true, known: true, percent: 64, full: false, charging: false, pending: false, pluggedIn: false }, fields);
         }
 
         function charging(percent) {
@@ -272,6 +272,23 @@ Rectangle {
             compare(power.percent, 80);
             power.battery = reading({ percent: 84, charging: true, pending: true, pluggedIn: true });
             compare(powerChanged.count, 1);
+        }
+
+        function test_an_unknown_state_is_not_an_unplug() {
+            power.battery = charging(64);
+            // UPower's display device recomputing: state 0, neither
+            // charging nor full.
+            power.battery = reading({ known: false });
+            power.battery = charging(64);
+            compare(powerChanged.count, 0);
+            // Nor is it a first reading.
+            power.wasPlugged = null;
+            power.battery = reading({ known: false });
+            compare(power.wasPlugged, null);
+            power.battery = charging(64);
+            power.battery = reading({});
+            compare(powerChanged.count, 1);
+            compare(power.event, "unplugged");
         }
 
         function test_no_battery_no_pill() {
