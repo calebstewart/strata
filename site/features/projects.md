@@ -27,6 +27,8 @@ strata has no bar. Along the top of each monitor is a 3px line of colour, and it
 
 Terminals on a project's workspace are remembered with their working directory and started again after a reboot. Programs such as `nvim` and `less` come back with the files they had open. Scrollback and other running programs aren't kept.
 
+`strata project rename` gives a project a new name, and `strata project forget` drops one whose repository moved or is gone. Both are in the palette too.
+
 ## Home is where you start
 
 Your home directory is a project of its own, Home, and it owns every numbered workspace, so each monitor starts in it and you are never outside a project. It gets a grey slot in the status line only while it has windows or you are on it. Home is never closed, and its terminals come back at the next login. It has no agents, so `Mod+Shift+A` there opens the inbox.
@@ -37,7 +39,7 @@ Projects get their colours in order, and a colour is freed when its project clos
 
 ## In the documentation
 
-- [Projects](../../docs/usage.md#projects): the commands, closing, restored terminals and colours.
+- [Projects](../../docs/usage.md#projects): the commands, closing, renaming, forgetting, restored terminals and colours.
 - [Status line and overlay](../../docs/usage.md#status-line-and-overlay): what each segment means.
 - [Keys](../../docs/usage.md#keys): the full keymap, and how to rebind it.
 - [Terminals](../../docs/configuration.md#terminals): which programs are restarted after a reboot.

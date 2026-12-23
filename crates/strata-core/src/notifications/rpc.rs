@@ -73,6 +73,16 @@ struct FocusParams {
     project: Option<ProjectKey>,
     /// Defaults to toggling.
     enabled: Option<bool>,
+    /// Turns it on for this long, then off by itself.
+    minutes: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleParams {
+    app: String,
+    /// `"mute"`, `"noToasts"`, or `null` to clear it.
+    rule: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -144,9 +154,35 @@ pub fn register(registry: &mut Registry, service: Arc<Notifications>) {
         let s = s.clone();
         async move {
             let key = p.project.map(ProjectKey::into_string);
-            let (project, enabled) = s.set_focus(key.as_deref(), p.enabled)?;
-            Ok::<_, RpcError>(json!({ "project": project, "enabled": enabled }))
+            let change = s.set_focus(key.as_deref(), p.enabled, p.minutes)?;
+            Ok::<_, RpcError>(json!({
+                "project": change.project,
+                "enabled": change.enabled,
+                "until": change.until,
+            }))
         }
+    });
+
+    let s = service.clone();
+    registry.register("notifications.rule", move |p: RuleParams| {
+        let s = s.clone();
+        async move {
+            let rule = match p.rule.as_deref() {
+                None => None,
+                Some(text) => Some(super::Rule::parse(text).ok_or_else(|| {
+                    RpcError::invalid_params(format!(
+                        "unknown rule {text:?}: \"mute\", \"noToasts\" or null"
+                    ))
+                })?),
+            };
+            s.set_rule(&p.app, rule)
+        }
+    });
+
+    let s = service.clone();
+    registry.register("notifications.rules", move |_: NoParams| {
+        let s = s.clone();
+        async move { Ok::<_, RpcError>(s.rules()) }
     });
 
     let s = service.clone();

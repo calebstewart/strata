@@ -11,7 +11,8 @@
 //! - `state`: the state stream. A feature owns one or more named parts and
 //!   publishes them with `StateHub::set`.
 //! - `hypr`: Hyprland's sockets. `project` consumes its events.
-//! - `project`: projects, their workspaces and terminals.
+//! - `project`: projects, their workspaces and terminals, and how long
+//!   each had focus (`project::time`).
 //! - `notifications`: the D-Bus notification server, the attention router
 //!   (toasts, focus mode, history) that agents will also go through.
 //! - `palette`: palette ranking, frecency and app launching.
@@ -163,6 +164,7 @@ async fn run(config: Config) -> Result<(), String> {
     tokio::spawn(hypr::events::run(hypr.locator().clone(), hypr_tx));
 
     let notifications = notifications::Notifications::new(store.clone(), hub.clone())?;
+    notifications.set_config_rules(&config.notifications.mute, &config.notifications.no_toasts);
     let battery = config.battery;
     // Hyprland's events pass the screencast watch on their way to the
     // project service: no toasts while the screen is shared.
@@ -301,6 +303,14 @@ async fn run(config: Config) -> Result<(), String> {
         project::terminal::ProcFs::default(),
     );
     tokio::spawn(projects.clone().run(signals_rx));
+    // Focused time per project (#247), with Hyprland's input idle
+    // notification.
+    let focus_time = projects.focus_time();
+    tokio::spawn(
+        focus_time
+            .clone()
+            .run(project::idle::start(hypr::Locator::Env)),
+    );
     {
         let (tx, rx) = mpsc::unbounded_channel();
         let windows: capture::Windows = {
@@ -494,6 +504,7 @@ async fn run(config: Config) -> Result<(), String> {
             logind::notifications(notifications.clone()),
             awake.lock_sink(),
             inhibits.lock_sink(),
+            focus_time.lock_sink(),
             remote_lock,
         ]
         .into_iter()

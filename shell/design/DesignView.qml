@@ -23,7 +23,9 @@
 // annotator takes the clicks, in Explore they reach the page.
 //
 // Notes (#129). A click or a drag in Annotate mode opens a NoteCard at the
-// anchor; saving it adds the note (`design.note.add`, the anchor's fields
+// anchor (a click on the page's background, html or body itself, opens
+// none: it closes the card, unless that would lose words; see
+// dismissDraft); saving it adds the note (`design.note.add`, the anchor's fields
 // cut to their bounds). A click on a note's pin opens its card again, to
 // edit it (the note is added again with the new text and the old one
 // removed: strata-core has no edit) or remove it (`design.note.remove`).
@@ -82,11 +84,13 @@ Item {
     onRemoteChanged: settle.restart()
     Component.onCompleted: reload()
 
+    readonly property string keepDraft: "Save or cancel the note you are writing first."
+
     // Opens the card on `anchor` (a new note, id 0) or a saved note, unless
     // another card has words in it.
     function openDraft(anchor, id, text) {
         if (draft && card.text.trim() !== "" && !(draft.id !== 0 && draft.id === id)) {
-            noteStatus = "Save or cancel the note you are writing first.";
+            noteStatus = keepDraft;
             card.focusText();
             return;
         }
@@ -102,10 +106,31 @@ Item {
     }
 
     function closeDraft() {
+        // The hint about this card goes with it (a failed removal's line
+        // stays).
+        if (noteStatus === keepDraft)
+            noteStatus = "";
         draft = null;
         card.text = "";
         card.error = "";
         card.busy = false;
+    }
+
+    // A click on the page's background: closes the card if nothing in it
+    // would be lost (a new note with no words, a saved note as it was);
+    // else keeps it, as openDraft does, so a stray click never loses
+    // typing. With no card open it does nothing.
+    function dismissDraft() {
+        if (!draft)
+            return;
+        const unchanged = draft.id === 0 ? card.text.trim() === "" : card.text === draft.anchor.note;
+        if (!unchanged) {
+            noteStatus = keepDraft;
+            card.focusText();
+            return;
+        }
+        noteStatus = "";
+        closeDraft();
     }
 
     // The card for saved note `id` (a pin, or the footer's unplaced list).
@@ -236,6 +261,7 @@ Item {
                 })] : [])
 
         onPicked: anchor => root.openDraft(anchor, 0, "")
+        onDismissed: root.dismissDraft()
         onPinClicked: id => root.openNote(Number(id))
 
         onLoadFailed: error => root.problem = "Cannot load " + (root.design?.path ?? "the design") + ": " + error

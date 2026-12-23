@@ -8,7 +8,7 @@ Design mode is part of [hosted agents](hosted-agents.md). (The [Design](../../do
 
 1. **Ask for a design**, or let the [intake](hosted-agents.md#talk-it-through-first-project-intake) orchestrator suggest one in the brief.
 2. **The agent writes one HTML file**, `.strata/design/<name>.html` in its worktree, and opens it itself. Its tool for that is allowed without asking, as it only shows you a file in the agent's own worktree.
-3. **Pin notes.** In **Annotate** mode, click an element or select some text and write what should change. **Explore** mode passes clicks through to the page.
+3. **Pin notes.** In **Annotate** mode, click an element or select some text and write what should change. A click on the page's background pins nothing: it closes an empty note card, and keeps one you've typed in. **Explore** mode passes clicks through to the page.
 4. **Send them.** Unsent notes wait above the reply box. `Enter` sends them with your reply, or on their own when the box is empty.
 5. **The agent revises the same file** and opens it again. The view reloads as a new revision, and notes you haven't sent yet stay.
 

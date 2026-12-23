@@ -14,7 +14,7 @@ import "../overlay"
 GlassPanel {
     id: pill
 
-    // "volume", "brightness", "mic" or "power".
+    // "volume", "brightness", "mic", "power" or "focus".
     property string kind: "volume"
     // 0..100 (volume can go past 100 when set elsewhere); -1 when unknown,
     // which for the mic means its mute state is unknown too.
@@ -24,15 +24,22 @@ GlassPanel {
     // and whether the battery is plugged in.
     property string powerWord: ""
     property bool plugged: false
+    // The focus pill's word ("Focus on", "Focus off"), its detail ("until
+    // 15:30", a project's name) and whether focus is on now.
+    property string focusWord: ""
+    property string focusDetail: ""
+    property bool focusOn: false
 
     readonly property bool hasLevel: percent >= 0
     readonly property bool isPower: kind === "power"
+    readonly property bool isFocus: kind === "focus"
     // The mic-mute key has no level to show, only on or muted; the charging
-    // pill has its word and figure.
-    readonly property bool wordOnly: kind === "mic" || isPower
-    readonly property bool dimmed: !isPower && (muted || !hasLevel)
+    // pill has its word and figure; the focus pill its word and detail.
+    readonly property bool wordOnly: kind === "mic" || isPower || isFocus
+    readonly property bool hasAmount: isPower || (isFocus && focusDetail !== "")
+    readonly property bool dimmed: isFocus ? !focusOn : !isPower && (muted || !hasLevel)
 
-    implicitWidth: wordOnly ? 2 * Theme.spaceL + glyph.width + row.spacing + value.implicitWidth + (isPower ? row.spacing + amount.implicitWidth : 0) : Theme.osdWidth
+    implicitWidth: wordOnly ? 2 * Theme.spaceL + glyph.width + row.spacing + value.implicitWidth + (hasAmount ? row.spacing + amount.implicitWidth : 0) : Theme.osdWidth
     implicitHeight: Theme.controlHeight
     radius: height / 2
 
@@ -55,7 +62,7 @@ GlassPanel {
             anchors.verticalCenter: parent.verticalCenter
             width: Theme.iconSize * 1.25
             height: width
-            name: pill.isPower ? (pill.plugged ? "plug" : "battery") : pill.kind === "brightness" ? "sun" : pill.kind === "mic" ? (pill.muted ? "mic-off" : "mic") : pill.muted ? "mute" : "volume"
+            name: pill.isFocus ? (pill.focusOn ? "moon" : "moon-off") : pill.isPower ? (pill.plugged ? "plug" : "battery") : pill.kind === "brightness" ? "sun" : pill.kind === "mic" ? (pill.muted ? "mic-off" : "mic") : pill.muted ? "mute" : "volume"
             color: pill.dimmed ? Theme.text3 : Theme.foreground
         }
 
@@ -102,7 +109,7 @@ GlassPanel {
             width: pill.wordOnly ? implicitWidth : Math.max(implicitWidth, metrics.advanceWidth)
             horizontalAlignment: pill.wordOnly ? Text.AlignLeft : Text.AlignRight
             textFormat: Text.PlainText
-            text: pill.isPower ? pill.powerWord : pill.wordOnly ? (!pill.hasLevel ? "Mic --" : pill.muted ? "Mic muted" : "Mic on") : !pill.hasLevel ? "--" : pill.muted ? "Muted" : pill.percent + "%"
+            text: pill.isFocus ? pill.focusWord : pill.isPower ? pill.powerWord : pill.wordOnly ? (!pill.hasLevel ? "Mic --" : pill.muted ? "Mic muted" : "Mic on") : !pill.hasLevel ? "--" : pill.muted ? "Muted" : pill.percent + "%"
             color: pill.dimmed ? Theme.text3 : Theme.foreground
             font: Theme.withFont(Theme.label, {
                 weight: pill.dimmed ? Font.Normal : Font.DemiBold,
@@ -117,17 +124,18 @@ GlassPanel {
             }
         }
 
-        // The charging pill's charge, after its word.
+        // The charging pill's charge, or the focus pill's detail, after
+        // its word.
         Text {
             id: amount
 
             objectName: "amount"
-            visible: pill.isPower
+            visible: pill.hasAmount
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: pill.hasLevel ? pill.percent + "%" : "--"
-            color: pill.plugged ? Theme.ok : Theme.foreground
-            font: Theme.withFont(Theme.label, {
+            text: pill.isFocus ? pill.focusDetail : pill.hasLevel ? pill.percent + "%" : "--"
+            color: pill.isFocus ? (pill.focusOn ? Theme.text2 : Theme.text3) : pill.plugged ? Theme.ok : Theme.foreground
+            font: pill.isFocus ? Theme.hint : Theme.withFont(Theme.label, {
                 weight: Font.DemiBold,
                 features: { "tnum": 1 }
             })

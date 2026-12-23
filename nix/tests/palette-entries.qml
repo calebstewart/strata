@@ -1,4 +1,5 @@
-// The palette's agent sessions and system toggles (shell/palette/entries.js);
+// The palette's agent sessions, system toggles and project actions
+// (shell/palette/entries.js);
 // run by nix/tests/palette-entries.nix. The agents and devices are synthetic.
 import QtQuick
 import QtTest
@@ -110,5 +111,78 @@ TestCase {
         compare(list[0].powerCall.params, { mode: "on" });
         list = Entries.power({ profiles: null, charge: { enabled: false, end: 85, once: false } });
         compare(list.map(e => e.label), ["Limit charge to 85%"]);
+    }
+
+    // Every project can be renamed; only a closed one with no windows can be
+    // forgotten, after a second Enter. Home is neither.
+    function test_project_actions() {
+        const list = Entries.projectActions([
+            { id: 1, name: "strata", path: "/src/strata", open: true, windows: 2 },
+            { id: 2, name: "gone", path: "/src/gone", open: false, windows: 0 },
+            { id: 3, name: "parked", path: "/src/parked", open: false, windows: 1 },
+            { id: 4, name: "Home", path: "/home/me", open: true, windows: 0, home: true }
+        ]);
+        compare(keys(list), ["rename:/src/strata", "rename:/src/gone", "forget:/src/gone", "rename:/src/parked"]);
+        compare(list[0].label, "Rename strata…");
+        compare(list[0].rename.id, 1);
+        compare(list[2].label, "Forget gone");
+        compare(list[2].confirm, true);
+        verify(list[2].confirmHint.indexOf("delete") >= 0);
+        compare(list[2].forget.id, 2);
+        compare(Entries.projectActions(null), []);
+    }
+
+    // Timed focus mode (#248).
+    function clock(ms) {
+        return "@" + ms;
+    }
+
+    function test_a_timed_focus_says_when_it_ends() {
+        const f = { project: 2, name: "stewos", on: true, untilHint: "on until 15:30 · 42 min left" };
+        compare(Entries.toggles({ focus: f })[0].hint, "on until 15:30 · 42 min left");
+        compare(Entries.toggles({ focus: Object.assign({}, f, { untilHint: "" }) })[0].hint, "focus mode on");
+        // While on, no timed entries: the toggle turns it off.
+        compare(Entries.focusTimed(f, 0, clock), []);
+        compare(Entries.focusTimed(null, 0, clock), []);
+    }
+
+    function test_focus_for_an_hour_or_a_while() {
+        const t = Entries.focusTimed({ project: 2, name: "stewos", on: false }, 1000, clock);
+        compare(labels(t), ["Turn focus mode on for stewos for 1 hour", "Turn focus mode on for stewos for…"]);
+        compare(t[0].focusCall, { project: 2, minutes: 60 });
+        compare(t[0].hint, "until @3601000");
+        compare(t[1].focusFor, { project: 2, name: "stewos" });
+    }
+
+    function test_focus_durations() {
+        const target = { project: 2, name: "stewos" };
+        const rows = q => Entries.focusDurations(target, q, 0, clock).map(r => r.entry);
+        compare(labels(rows("")), ["For 15 min", "For 30 min", "For 1 hour", "For 2 hours", "For 4 hours", "For 8 hours"]);
+        compare(rows("")[2].focusCall, { project: 2, minutes: 60 });
+        compare(rows("")[0].hint, "until @900000");
+        // A typed duration first, the presets below it.
+        compare(labels(rows("45m")), ["For 45 min", "For 15 min", "For 30 min", "For 1 hour", "For 2 hours", "For 4 hours", "For 8 hours"]);
+        compare(labels(rows("1h30m")).slice(0, 2), ["For 1 h 30 min", "For 15 min"]);
+        // A preset typed is not listed twice.
+        compare(labels(rows("2h")), ["For 2 hours", "For 15 min", "For 30 min", "For 1 hour", "For 4 hours", "For 8 hours"]);
+        // Other text filters the presets.
+        compare(labels(rows("hour")), ["For 1 hour", "For 2 hours", "For 4 hours", "For 8 hours"]);
+        compare(rows("tomorrow"), []);
+    }
+
+    function test_durations_parse_as_the_cli_does() {
+        compare(Entries.parseMinutes("90"), 90);
+        compare(Entries.parseMinutes("90m"), 90);
+        compare(Entries.parseMinutes(" 2H "), 120);
+        compare(Entries.parseMinutes("1h30m"), 90);
+        compare(Entries.parseMinutes("30m1h"), 90);
+        compare(Entries.parseMinutes("1h30"), null);
+        compare(Entries.parseMinutes("2x"), null);
+        compare(Entries.parseMinutes("0"), null);
+        compare(Entries.parseMinutes("h"), null);
+        compare(Entries.parseMinutes("1d"), null);
+        compare(Entries.parseMinutes(""), null);
+        compare(Entries.parseMinutes(String(7 * 24 * 60)), 7 * 24 * 60);
+        compare(Entries.parseMinutes(String(7 * 24 * 60 + 1)), null);
     }
 }

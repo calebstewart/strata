@@ -92,6 +92,12 @@ enum Command {
         /// JSON params.
         params: Option<String>,
     },
+    /// Print a completion script for a shell: `strata completions zsh`.
+    /// The package installs them already; this is for other installs.
+    Completions {
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
 }
 
 #[derive(Subcommand)]
@@ -141,6 +147,32 @@ enum ProjectCommand {
         project: String,
         /// The model; without one, shows the current default.
         model: Option<String>,
+    },
+    /// Give a project a new name. Only the name changes: its workspace,
+    /// windows, terminals and agents stay as they are. Home keeps its name.
+    Rename {
+        /// A project's name, id or path (see `strata project list`).
+        project: String,
+        /// The new name.
+        name: String,
+    },
+    /// Forget a project, for one whose repository moved or is gone: strata
+    /// drops it and everything kept for it (saved terminals, intake
+    /// conversation, ideas, agents' briefs, "always allow" rules). Nothing
+    /// on disk is touched. It must be closed, with no windows or agents
+    /// left; opening its directory again makes a new project.
+    Forget {
+        /// A project's name, id or path (see `strata project list`).
+        project: String,
+    },
+    /// How long each project had focus this week (or since a day), by
+    /// project and day. Idle time (2 minutes without input, even with a
+    /// video playing) and locked time are left out.
+    Time {
+        /// The first day to count, YYYY-MM-DD; default this week's Monday.
+        /// Past 7 days, the columns are weeks.
+        #[arg(long)]
+        since: Option<String>,
     },
 }
 
@@ -197,6 +229,24 @@ enum NotificationsCommand {
         on: bool,
         #[arg(long)]
         off: bool,
+        /// Turn it on for a while, then off by itself: `90` or `90m`
+        /// (minutes), `2h`, `1h30m`; a week at most.
+        #[arg(long = "for", value_name = "DURATION", conflicts_with = "off")]
+        duration: Option<String>,
+    },
+    /// Set an app's rule: --mute (its notifications go only to the history,
+    /// already read), --no-toasts (to the history, unread, never a toast)
+    /// or --clear. Without an app, list the rules. Rules from
+    /// programs.strata.notifications cannot be changed here.
+    Rule {
+        /// The application name, as `list` shows it (any case).
+        app: Option<String>,
+        #[arg(long, requires = "app", conflicts_with_all = ["no_toasts", "clear"])]
+        mute: bool,
+        #[arg(long, requires = "app", conflicts_with = "clear")]
+        no_toasts: bool,
+        #[arg(long, requires = "app")]
+        clear: bool,
     },
     /// Count every screen share as ended, so toasts show again. For when a
     /// share ended without Hyprland saying so (the capturing app died).
@@ -500,6 +550,17 @@ fn main() -> ExitCode {
     if let Command::SharePicker { allow_token } = &cli.command {
         return share_picker::run(*allow_token);
     }
+    // Completions need no daemon.
+    if let Command::Completions { shell } = &cli.command {
+        use clap::CommandFactory;
+        clap_complete::generate(
+            *shell,
+            &mut Cli::command(),
+            "strata",
+            &mut std::io::stdout(),
+        );
+        return ExitCode::SUCCESS;
+    }
     // So must the idle check: any error means "not awake".
     if let Command::Awake {
         command: Some(AwakeCommand::Check),
@@ -665,6 +726,30 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             });
         }
+        Command::Project(ProjectCommand::Rename { project, name }) => {
+            let reply = call(
+                &mut client,
+                "project.rename",
+                json!({ "project": project, "name": name }),
+            )?;
+            print_or(json_out, &reply, || {
+                format!(
+                    "renamed {} to {}",
+                    clean(&project),
+                    clean(reply["name"].as_str().unwrap_or("?"))
+                )
+            });
+        }
+        Command::Project(ProjectCommand::Forget { project }) => {
+            let reply = call(&mut client, "project.forget", json!({ "project": project }))?;
+            print_or(json_out, &reply, || {
+                format!(
+                    "forgot {} ({})",
+                    clean(reply["name"].as_str().unwrap_or("?")),
+                    clean(reply["path"].as_str().unwrap_or("?"))
+                )
+            });
+        }
         Command::Window(WindowCommand::List) => {
             let reply = call(&mut client, "window.list", Value::Null)?;
             let windows: Vec<WindowInfo> = parse(&reply)?;
@@ -726,6 +811,7 @@ fn run(cli: Cli) -> Result<(), String> {
             });
         }
         Command::SharePicker { .. } => unreachable!("handled in main"),
+        Command::Completions { .. } => unreachable!("handled in main"),
         Command::Screenshot { target } => {
             call(
                 &mut client,
@@ -791,7 +877,12 @@ fn run(cli: Cli) -> Result<(), String> {
                 format!("removed {}", reply["removed"].as_u64().unwrap_or(0))
             });
         }
-        Command::Notifications(NotificationsCommand::Focus { project, on, off }) => {
+        Command::Notifications(NotificationsCommand::Focus {
+            project,
+            on,
+            off,
+            duration,
+        }) => {
             let mut params = serde_json::Map::new();
             if let Some(project) = project {
                 params.insert("project".into(), json!(project));
@@ -799,16 +890,43 @@ fn run(cli: Cli) -> Result<(), String> {
             if on || off {
                 params.insert("enabled".into(), json!(on));
             }
+            if let Some(duration) = duration {
+                params.insert("minutes".into(), json!(focus_minutes(&duration)?));
+            }
             let reply = call(&mut client, "notifications.focus", Value::Object(params))?;
-            print_or(json_out, &reply, || {
-                let state = if reply["enabled"] == json!(true) {
-                    "on"
-                } else {
-                    "off"
-                };
-                format!("focus mode {state} for project {}", reply["project"])
-            });
+            print_or(json_out, &reply, || describe_focus(&reply, now_ms()));
         }
+        Command::Notifications(NotificationsCommand::Rule {
+            app,
+            mute,
+            no_toasts,
+            clear,
+        }) => match app {
+            None => {
+                let reply = call(&mut client, "notifications.rules", json!({}))?;
+                print_or(json_out, &reply, || describe_rules(&reply));
+            }
+            Some(app) => {
+                let rule = match (mute, no_toasts, clear) {
+                    (true, _, _) => json!("mute"),
+                    (_, true, _) => json!("noToasts"),
+                    (_, _, true) => Value::Null,
+                    _ => return Err("give --mute, --no-toasts or --clear".into()),
+                };
+                let reply = call(
+                    &mut client,
+                    "notifications.rule",
+                    json!({ "app": app, "rule": rule }),
+                )?;
+                print_or(json_out, &reply, || {
+                    format!(
+                        "{}: {}",
+                        clean(reply["app"].as_str().unwrap_or_default()),
+                        describe_rule(reply["rule"].as_str())
+                    )
+                });
+            }
+        },
         Command::Notifications(NotificationsCommand::EndSharing) => {
             let reply = call(&mut client, "notifications.endSharing", json!({}))?;
             print_or(json_out, &reply, || "toasts show again".to_owned());
@@ -1154,6 +1272,14 @@ fn run(cli: Cli) -> Result<(), String> {
                     .unwrap_or_default()
             });
         }
+        Command::Project(ProjectCommand::Time { since }) => {
+            let params = match since {
+                Some(since) => json!({ "since": since }),
+                None => Value::Null,
+            };
+            let reply = call(&mut client, "project.time", params)?;
+            print_or(json_out, &reply, || time_lines(&reply));
+        }
         Command::Agent(AgentCommand::Spend { since }) => {
             let params = match since {
                 Some(since) => json!({ "since": since }),
@@ -1356,10 +1482,27 @@ fn sleep_holders(part: &Value) -> Vec<&Value> {
         .unwrap_or_default()
 }
 
-/// `90`, `90m`, `2h` or `1h30m` as minutes.
+/// The longest a timed focus mode may run: a week (strata-core's limit).
+const FOCUS_MAX_MINUTES: u64 = 7 * 24 * 60;
+
+/// `--for` for focus mode, checked against strata-core's limit here so the
+/// error says so rather than how the number failed to fit.
+fn focus_minutes(text: &str) -> Result<u64, String> {
+    let minutes = parse_minutes(text)?;
+    if minutes == 0 || minutes > FOCUS_MAX_MINUTES {
+        return Err(format!(
+            "focus mode runs for 1 minute to a week ({FOCUS_MAX_MINUTES} minutes), not {minutes}"
+        ));
+    }
+    Ok(minutes)
+}
+
+/// `90`, `90m`, `2h`, `1h30m` or `30m1h` (any case) as minutes. The
+/// palette's "for…" list reads them the same way (shell/palette/entries.js).
 fn parse_minutes(text: &str) -> Result<u64, String> {
     let bad = || format!("cannot read {text:?} as a duration: try 90, 90m or 2h");
-    let text = text.trim();
+    let lower = text.trim().to_ascii_lowercase();
+    let text = lower.as_str();
     if let Ok(minutes) = text.parse::<u64>() {
         return Ok(minutes);
     }
@@ -1470,6 +1613,66 @@ fn describe_switch(part: &Value) -> String {
         line.push_str(" (locked: the screens may go off, the machine stays up)");
     }
     line
+}
+
+/// `notifications.focus`'s reply: "focus mode on for project 2 for 1 h",
+/// "... until turned off", "focus mode off for project 2".
+fn describe_focus(reply: &Value, now: i64) -> String {
+    let project = clean(reply["project"].as_str().unwrap_or_default());
+    if reply["enabled"] != json!(true) {
+        return format!("focus mode off for project {project}");
+    }
+    match reply["until"].as_i64() {
+        Some(until) => {
+            let minutes = ((until - now).max(0) + 59_999) / 60_000;
+            format!(
+                "focus mode on for project {project} for {}",
+                format_minutes(minutes)
+            )
+        }
+        None => format!("focus mode on for project {project} until turned off"),
+    }
+}
+
+/// What a rule does, in words.
+fn describe_rule(rule: Option<&str>) -> &'static str {
+    match rule {
+        Some("mute") => "muted (history only, already read)",
+        Some("noToasts") => "no toasts (history, unread)",
+        Some(_) => "a rule this strata does not know",
+        None => "no rule (routed as usual)",
+    }
+}
+
+/// `notifications.rules`: one line per app, with where its rule comes from.
+fn describe_rules(reply: &Value) -> String {
+    let rules = reply.as_array().map(Vec::as_slice).unwrap_or_default();
+    if rules.is_empty() {
+        return "no app rules".into();
+    }
+    let apps: Vec<String> = rules
+        .iter()
+        .map(|r| clean(r["app"].as_str().unwrap_or_default()))
+        .collect();
+    let width = apps.iter().map(|a| a.chars().count()).max().unwrap_or(0);
+    rules
+        .iter()
+        .zip(&apps)
+        .map(|(r, app)| {
+            let rule = r["rule"].as_str().unwrap_or_default();
+            let config = r["config"] == json!(true);
+            let (word, from) = match (rule, config) {
+                ("mute", true) => ("mute", "programs.strata.notifications.mute"),
+                ("noToasts", true) => ("no toasts", "programs.strata.notifications.noToasts"),
+                ("mute", false) => ("mute", "set in the centre or the CLI"),
+                ("noToasts", false) => ("no toasts", "set in the centre or the CLI"),
+                (_, true) => ("unknown", "the daemon config"),
+                (_, false) => ("unknown", "set in the centre or the CLI"),
+            };
+            format!("{app:<width$}  {word:<9}  {from}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn format_minutes(minutes: i64) -> String {
@@ -1767,6 +1970,118 @@ fn pr_summary(draft: &Value) -> String {
     lines.join("\n")
 }
 
+/// A duration as `3h 05m`, or `42m` under an hour.
+fn duration(seconds: i64) -> String {
+    let (h, m) = (seconds / 3600, seconds % 3600 / 60);
+    if h > 0 {
+        format!("{h}h {m:02}m")
+    } else {
+        format!("{m}m")
+    }
+}
+
+/// Days since 1970-01-01 of a YYYY-MM-DD date (Howard Hinnant's
+/// `days_from_civil`).
+fn civil_days(date: &str) -> Option<i64> {
+    let mut parts = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
+    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+/// Mon, Tue, ... for a YYYY-MM-DD date.
+fn weekday(date: &str) -> &'static str {
+    const NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    // 1970-01-01 was a Thursday.
+    civil_days(date).map_or("?", |d| NAMES[(d + 3).rem_euclid(7) as usize])
+}
+
+/// `strata project time`: the total, then a row per project with a column
+/// per day, or per week past 7 days.
+fn time_lines(reply: &Value) -> String {
+    let since = clean(reply["since"].as_str().unwrap_or("?"));
+    let mut lines = vec![format!(
+        "{} focused since {} {since} (idle and locked time left out)",
+        duration(reply["seconds"].as_i64().unwrap_or(0)),
+        weekday(&since),
+    )];
+    let dates: Vec<String> = reply["dates"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|d| d.as_str()).map(clean).collect())
+        .unwrap_or_default();
+    // Columns: each a label and its days. A week starts on a Monday, or on
+    // `since`.
+    let by_week = dates.len() > 7;
+    let mut columns: Vec<(String, Vec<String>)> = Vec::new();
+    for date in &dates {
+        let starts = !by_week || columns.is_empty() || weekday(date) == "Mon";
+        if starts {
+            let label = if by_week {
+                date.get(5..).unwrap_or(date).to_owned()
+            } else {
+                weekday(date).to_owned()
+            };
+            columns.push((label, Vec::new()));
+        }
+        if let Some(c) = columns.last_mut() {
+            c.1.push(date.clone());
+        }
+    }
+    let projects: Vec<&Value> = reply["projects"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|p| p["seconds"].as_i64().unwrap_or(0) >= 60)
+                .collect()
+        })
+        .unwrap_or_default();
+    if projects.is_empty() {
+        return lines.join("\n");
+    }
+    let names: Vec<String> = projects
+        .iter()
+        .map(|p| {
+            clean(p["projectName"].as_str().unwrap_or("(no project)"))
+                .chars()
+                .take(24)
+                .collect()
+        })
+        .collect();
+    let width = names
+        .iter()
+        .map(|n| n.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(12);
+    let cell = if by_week { 8 } else { 7 };
+    lines.push(String::new());
+    let mut header = format!("{:<width$}", if by_week { "week of" } else { "" });
+    for (label, _) in &columns {
+        header.push_str(&format!(" {label:>cell$}"));
+    }
+    header.push_str(&format!("  {:>8}", "total"));
+    lines.push(header.trim_end().to_owned());
+    for (p, name) in projects.iter().zip(&names) {
+        let mut row = format!("{name:<width$}");
+        for (_, days) in &columns {
+            let s: i64 = days.iter().filter_map(|d| p["days"][d].as_i64()).sum();
+            let text = if s >= 60 { duration(s) } else { String::new() };
+            row.push_str(&format!(" {text:>cell$}"));
+        }
+        row.push_str(&format!(
+            "  {:>8}",
+            duration(p["seconds"].as_i64().unwrap_or(0))
+        ));
+        lines.push(row);
+    }
+    lines.join("\n")
+}
+
 /// One field of someone else's text on one line: each unsafe character
 /// (newlines too) becomes a space.
 fn clean(text: &str) -> String {
@@ -1798,6 +2113,89 @@ fn print_or(json_out: bool, reply: &Value, human: impl FnOnce() -> String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_lines() {
+        let now = 1_000_000;
+        assert_eq!(
+            describe_focus(
+                &json!({"project": "2", "enabled": true, "until": now + 90 * 60_000}),
+                now
+            ),
+            "focus mode on for project 2 for 1 h 30 min"
+        );
+        assert_eq!(
+            describe_focus(
+                &json!({"project": "2", "enabled": true, "until": null}),
+                now
+            ),
+            "focus mode on for project 2 until turned off"
+        );
+        assert_eq!(
+            describe_focus(
+                &json!({"project": "2", "enabled": false, "until": null}),
+                now
+            ),
+            "focus mode off for project 2"
+        );
+    }
+
+    #[test]
+    fn rule_lines() {
+        assert_eq!(describe_rules(&json!([])), "no app rules");
+        assert_eq!(
+            describe_rules(&json!([
+                {"app": "Spotify", "rule": "mute", "config": true},
+                {"app": "Slack", "rule": "noToasts", "config": false},
+            ])),
+            "Spotify  mute       programs.strata.notifications.mute\n\
+             Slack    no toasts  set in the centre or the CLI"
+        );
+        assert_eq!(describe_rule(None), "no rule (routed as usual)");
+        // A rule this CLI does not know is not passed off as another.
+        assert_eq!(
+            describe_rules(&json!([{"app": "X", "rule": "later", "config": false}])),
+            "X  unknown    set in the centre or the CLI"
+        );
+    }
+
+    #[test]
+    fn focus_durations_are_checked_here() {
+        assert_eq!(focus_minutes("1h"), Ok(60));
+        assert_eq!(focus_minutes("2H"), Ok(120));
+        assert_eq!(focus_minutes("30m1h"), Ok(90));
+        assert_eq!(focus_minutes("10080"), Ok(10080));
+        for bad in ["10081", "9999999999", "0"] {
+            let err = focus_minutes(bad).unwrap_err();
+            assert!(err.contains("1 minute to a week"), "{bad}: {err}");
+        }
+        assert!(focus_minutes("1d").unwrap_err().contains("cannot read"));
+    }
+
+    #[test]
+    fn focus_and_rule_args() {
+        use clap::Parser;
+        assert!(
+            Cli::try_parse_from(["strata", "notifications", "focus", "--for", "1h", "--off"])
+                .is_err()
+        );
+        assert!(Cli::try_parse_from(["strata", "notifications", "focus", "--for", "1h"]).is_ok());
+        assert!(Cli::try_parse_from(["strata", "notifications", "rule", "--mute"]).is_err());
+        assert!(Cli::try_parse_from([
+            "strata",
+            "notifications",
+            "rule",
+            "Slack",
+            "--mute",
+            "--clear"
+        ])
+        .is_err());
+        assert!(
+            Cli::try_parse_from(["strata", "notifications", "rule", "Slack", "--no-toasts"])
+                .is_ok()
+        );
+        assert!(Cli::try_parse_from(["strata", "notifications", "rule"]).is_ok());
+    }
 
     #[test]
     fn awake_durations() {
@@ -1883,6 +2281,23 @@ mod tests {
     }
 
     #[test]
+    fn completions_cover_every_command() {
+        use clap::CommandFactory;
+        for shell in [
+            clap_complete::Shell::Bash,
+            clap_complete::Shell::Zsh,
+            clap_complete::Shell::Fish,
+        ] {
+            let mut out = Vec::new();
+            clap_complete::generate(shell, &mut Cli::command(), "strata", &mut out);
+            let script = String::from_utf8(out).unwrap();
+            for word in ["project", "rename", "forget", "completions", "agent"] {
+                assert!(script.contains(word), "{shell:?} lacks {word}");
+            }
+        }
+    }
+
+    #[test]
     fn cli_parses() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
@@ -1905,6 +2320,25 @@ mod tests {
         ));
         assert!(Cli::try_parse_from(["strata", "project", "model", "strata"]).is_ok());
         assert!(Cli::try_parse_from(["strata", "project", "model"]).is_err());
+        let cli =
+            Cli::try_parse_from(["strata", "project", "rename", "strata", "My repo"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Project(ProjectCommand::Rename { ref project, ref name })
+                if project == "strata" && name == "My repo"
+        ));
+        assert!(Cli::try_parse_from(["strata", "project", "rename", "strata"]).is_err());
+        assert!(Cli::try_parse_from(["strata", "project", "forget", "strata"]).is_ok());
+        assert!(Cli::try_parse_from(["strata", "project", "forget"]).is_err());
+        assert!(Cli::try_parse_from(["strata", "completions", "zsh"]).is_ok());
+        assert!(Cli::try_parse_from(["strata", "completions", "tcsh"]).is_err());
+        let cli =
+            Cli::try_parse_from(["strata", "project", "time", "--since", "2026-12-01"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Project(ProjectCommand::Time { since: Some(ref s) }) if s == "2026-12-01"
+        ));
+        assert!(Cli::try_parse_from(["strata", "project", "time"]).is_ok());
         let cli = Cli::try_parse_from(["strata", "agent", "hook"]).unwrap();
         assert!(matches!(
             cli.command,
@@ -1977,7 +2411,8 @@ mod tests {
             Command::Notifications(NotificationsCommand::Focus {
                 project: Some(_),
                 on: false,
-                off: true
+                off: true,
+                duration: None
             })
         ));
     }
@@ -2065,6 +2500,73 @@ mod tests {
         );
         assert!(Cli::try_parse_from(["strata", "agent", "reopen", "claude-code:s1"]).is_ok());
         assert!(Cli::try_parse_from(["strata", "agent", "closed", "--project", "x"]).is_ok());
+    }
+
+    #[test]
+    fn time_lines_by_day() {
+        let reply = json!({
+            "since": "2026-12-21", "seconds": 35_100,
+            "dates": ["2026-12-21", "2026-12-22", "2026-12-23"],
+            "projects": [
+                {"project": 1, "projectName": "strata", "seconds": 34_620,
+                 "days": {"2026-12-21": 15_000, "2026-12-22": 14_100, "2026-12-23": 5_520}},
+                {"project": null, "projectName": null, "seconds": 450,
+                 "days": {"2026-12-21": 30, "2026-12-23": 420}},
+                {"project": 3, "projectName": "brief", "seconds": 30,
+                 "days": {"2026-12-21": 30}},
+            ],
+        });
+        let text = time_lines(&reply);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "9h 45m focused since Mon 2026-12-21 (idle and locked time left out)",
+                "",
+                "                 Mon     Tue     Wed     total",
+                "strata        4h 10m  3h 55m  1h 32m    9h 37m",
+                // Under a minute on a day is blank; under a minute in all,
+                // no row.
+                "(no project)                      7m        7m",
+            ]
+        );
+    }
+
+    #[test]
+    fn time_lines_by_week_past_seven_days() {
+        let dates: Vec<String> = (25..=30)
+            .map(|d| format!("2026-11-{d}"))
+            .chain((1..=8).map(|d| format!("2026-12-{d:02}")))
+            .collect();
+        let reply = json!({
+            "since": "2026-11-25", "seconds": 7_200, "dates": dates,
+            "projects": [{"project": 1, "projectName": "site", "seconds": 7_200,
+                          "days": {"2026-11-26": 3_600, "2026-12-01": 1_800,
+                                   "2026-12-02": 1_200, "2026-12-08": 600}}],
+        });
+        let text = time_lines(&reply);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines[0].starts_with("2h 00m focused since Wed 2026-11-25"),
+            "{text}"
+        );
+        assert_eq!(
+            lines[2],
+            "week of         11-25    11-30    12-07     total"
+        );
+        assert_eq!(
+            lines[3],
+            "site           1h 00m      50m      10m    2h 00m"
+        );
+    }
+
+    #[test]
+    fn weekdays_of_dates() {
+        assert_eq!(weekday("2026-12-21"), "Mon");
+        assert_eq!(weekday("2026-12-27"), "Sun");
+        assert_eq!(weekday("2000-02-29"), "Tue");
+        assert_eq!(weekday("1970-01-01"), "Thu");
+        assert_eq!(weekday("nonsense"), "?");
     }
 
     #[test]

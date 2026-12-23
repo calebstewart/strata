@@ -141,6 +141,22 @@ Taking a tile out of the shade leaves its palette actions ("Turn Bluetooth off")
 | `battery.critical` | `10` | Battery percentage for a critical notification that stays until dismissed (or the battery charges). `0`: off |
 | `battery.criticalAction` | `"none"` | `"suspend"` or `"hibernate"` a minute after the critical notification, if still on battery. Never while charging |
 
+## Notifications
+
+| Option | Default | |
+|---|---|---|
+| `notifications.mute` | `[]` | Apps whose notifications go only to the history, already read: no toast, nothing unread, critical ones included. Named as the notification centre and `strata notifications list` show them, in any case. An app in both lists is muted |
+| `notifications.noToasts` | `[]` | Apps whose notifications never toast, critical ones included: they go to the history unread |
+
+These [app rules](usage.md#notifications) cannot be changed from the notification centre or the CLI; rules set there are kept by strata-core and give way to these.
+
+```nix
+programs.strata.notifications = {
+  mute = [ "Spotify" ];
+  noToasts = [ "Slack" ];
+};
+```
+
 ## Power
 
 The [Power mode and Charge limit tiles](usage.md#status-line-and-overlay) need no options: Power mode appears with power-profiles-daemon (`services.power-profiles-daemon.enable` on NixOS), and Charge limit with a battery that has `charge_control_end_threshold` and UPower 1.90 or later. Both daemons run as root and do the privileged part themselves; their polkit policies let the active session switch the profile and turn the limit on and off without a password.

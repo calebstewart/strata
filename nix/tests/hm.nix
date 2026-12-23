@@ -71,6 +71,8 @@ let
           lock.fingerprint.enable = true;
           lock.gnomeKeyring.enable = true;
           terminal.restoreCommands = [ "nvim" ];
+          notifications.mute = [ "Spotify" ];
+          notifications.noToasts = [ "Slack" ];
           binds.test = {
             key = "T";
             lua = ''hl.dsp.exec_cmd("true")'';
@@ -462,6 +464,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .terminal.appId == "Alacritty"
     and .terminal.restoreCommands == ["nvim"]
     and .comms.classes == ["signal", "vesktop", "equibop", "legcord", "discord"]
+    and .notifications == {"mute": ["Spotify"], "noToasts": ["Slack"]}
     and (.git | endswith("/bin/git"))
     and .theme == "/home/strata/.config/strata/theme.json"
     and (has("claude") | not)

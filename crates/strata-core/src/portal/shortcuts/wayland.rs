@@ -185,8 +185,9 @@ fn run(shared: Arc<Mutex<Shared>>, tx: mpsc::UnboundedSender<Event>, locator: Lo
     }
 }
 
-/// `WAYLAND_DISPLAY`'s socket, or else Hyprland's own.
-fn open(locator: &Locator) -> Result<Connection, String> {
+/// `WAYLAND_DISPLAY`'s socket, or else Hyprland's own. Project time's idle
+/// watcher (`project::idle`) connects the same way.
+pub(crate) fn open(locator: &Locator) -> Result<Connection, String> {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         return Connection::connect_to_env().map_err(|e| e.to_string());
     }

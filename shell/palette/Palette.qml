@@ -71,6 +71,12 @@
 // parked idea in its project's intake tab (project.idea.resume); a
 // discarded session is refused (conversations.js).
 //
+// Timed focus mode (#248): beside the focus toggle, "for 1 hour" and
+// "for…", which lists durations (entries.js's focusDurations) until Esc goes
+// back to the search. A duration typed as the CLI takes it ("45m", "2h")
+// comes first. Enter turns the project's focus mode on for it
+// (notifications.focus with `minutes`).
+//
 // App shortcuts (#293) are one more: "App shortcuts…", or an app's
 // ConfigureShortcuts (the `shortcuts.configure` event: only that app's),
 // lists the keys apps were allowed through the portal, from the
@@ -93,6 +99,7 @@ import "designs.js" as Designs
 import "conversations.js" as Conversations
 import "share.js" as Share
 import "../portal/shortcuts.js" as Shortcuts
+import "../notifications/centre.js" as Centre
 
 PanelWindow {
     id: root
@@ -141,6 +148,13 @@ PanelWindow {
     property string spawnName: ""
     property bool spawnNameEdited: false
     property bool spawnBusy: false
+    // The project being renamed (#256): while set, the input holds its new
+    // name instead of a search.
+    property var renaming: null
+    property bool renameBusy: false
+    // The input holds text being written (a new agent's prompt or name, a
+    // project's new name) rather than a search: there is no list.
+    readonly property bool typing: spawning !== null || renaming !== null
     // The design list mode: while set, the list is the hosted sessions'
     // designs (agent.design.list) and Enter shows one again.
     property bool listingDesigns: false
@@ -149,6 +163,8 @@ PanelWindow {
     // ("palette": Esc goes back to the search; "app": Esc closes).
     // `keysTaking` is the shortcut whose new key is being taken.
     property bool listingKeys: false
+    // The focus duration list ("for…"): { project, name } while it is up.
+    property var focusFor: null
     property string keysApp: ""
     property string keysFrom: "palette"
     property var keysTaking: null
@@ -265,7 +281,8 @@ PanelWindow {
             focus: notes && typeof project === "number" ? {
                 project: project,
                 name: projectName(project) || String(project),
-                on: (notes.focus ?? []).indexOf(String(project)) >= 0
+                on: (notes.focus ?? []).indexOf(String(project)) >= 0,
+                untilHint: focusHint(Centre.focusUntil(notes, project))
             } : null,
             wifi: { present: system.hasNetworkManager && system.hasWifi, enabled: system.wifiEnabled, pending: system.wifiPending },
             bluetooth: { present: bt.present, enabled: bt.enabled, pending: bt.pending ?? "", blocked: bt.power === "blocked" },
@@ -274,13 +291,24 @@ PanelWindow {
         };
     }
 
+    // A timed focus mode's hint: "on until 15:30 · 42 min left"; "" for
+    // none.
+    function focusHint(until) {
+        return until === null ? "" : "on until " + Qt.formatTime(new Date(until), Theme.clockFormat) + " · " + Centre.focusLeft(until, Date.now()) + " left";
+    }
+
+    // A time of day, as the palette's hints say it.
+    function clockText(ms) {
+        return Qt.formatTime(new Date(ms), Theme.clockFormat);
+    }
+
     // A toggle that changes (or arrives) while the list is up is ranked in,
     // keeping the selection. By label: `toggleState` is new on every change
     // of the state parts, which is far more often than a toggle's.
     readonly property string toggleLabels: Entries.toggles(toggleState).map(e => e.label).join("\n")
 
     onToggleLabelsChanged: {
-        if (open && !sending && !sharing && !spawning && !listingDesigns && !listingKeys && !clipping && !searchingHistory)
+        if (open && !sending && !sharing && !typing && !listingDesigns && !listingKeys && !clipping && !searchingHistory && !focusFor)
             refresh(false);
     }
 
@@ -354,6 +382,8 @@ PanelWindow {
         status = "";
         spawning = null;
         spawnBusy = false;
+        renaming = null;
+        renameBusy = false;
         focusSeen = false;
         activateWhenRanked = false;
         windows = [];
@@ -495,6 +525,8 @@ PanelWindow {
 
     // The confirming row's hint.
     function confirmHint(entry) {
+        if (entry.confirmHint)
+            return entry.confirmHint;
         const mine = entry.key === endKey;
         return Ending.hint(entry.power?.key ?? "", mine && endAsking, mine ? endAskers : []);
     }
@@ -529,6 +561,7 @@ PanelWindow {
         listingDesigns = false;
         designs = [];
         endKeysState();
+        focusFor = null;
         muteWait = null;
         muteTimeout.stop();
         rankSeq++;
@@ -657,6 +690,9 @@ PanelWindow {
                 intake: p
             });
         }
+        // Rename and forget each project (#256).
+        for (const e of Entries.projectActions(byActive))
+            out.push(e);
         // Hosted agents can be handed over to a terminal (agent.handOff);
         // a project's intake conversation stays in strata.
         for (const a of (StrataState.parts.agents ?? []).filter(a => a.hosted && a.intake !== true)) {
@@ -808,6 +844,9 @@ PanelWindow {
         // The overlay's toggles, labelled by what they will do.
         for (const e of Entries.toggles(toggleState))
             out.push(e);
+        // Focus mode for a while (#248): an hour, or "for…".
+        for (const e of Entries.focusTimed(toggleState.focus, Date.now(), clockText))
+            out.push(e);
         // Power profiles and the charge limit (power.*), while strata-core
         // is there to change them.
         for (const e of Entries.power(StrataState.connected ? (StrataState.parts.power ?? null) : null))
@@ -890,6 +929,10 @@ PanelWindow {
         }
         if (searchingHistory) {
             refreshHistory(resetSelection);
+            return;
+        }
+        if (focusFor && !clipping && !listingDesigns && !listingKeys) {
+            refreshFocus(resetSelection);
             return;
         }
         const all = clipping ? Clips.entries(clips, Date.now()) : listingDesigns ? designEntries() : listingKeys ? keyEntries() : entries();
@@ -999,6 +1042,10 @@ PanelWindow {
             }, err => err ? fail("Cannot launch " + app.name + ": " + err.message) : done(entry));
         } else if (entry.spawn) {
             beginSpawn(entry.spawn);
+        } else if (entry.rename) {
+            beginRename(entry.rename);
+        } else if (entry.forget) {
+            StrataState.call("project.forget", { project: entry.forget.id }, err => err ? fail(err.message) : close());
         } else if (entry.intake) {
             // The conversation (opened if it has none), then its tab.
             StrataState.call("project.intake.open", { project: entry.intake.id }, (err, result) => {
@@ -1035,6 +1082,10 @@ PanelWindow {
             StrataState.call("project.moveToMonitor", {}, err => err ? fail(err.message) : done(entry));
         } else if (entry.moveWindow) {
             StrataState.call("window.moveToMonitor", {}, err => err ? fail(err.message) : done(entry));
+        } else if (entry.focusFor) {
+            showFocusDurations(entry.focusFor);
+        } else if (entry.focusCall) {
+            StrataState.call("notifications.focus", { project: String(entry.focusCall.project), minutes: entry.focusCall.minutes }, err => err ? fail(err.message) : done(entry));
         } else if (entry.toggle) {
             runToggle(entry);
         } else if (entry.awake) {
@@ -1201,6 +1252,50 @@ PanelWindow {
         });
     }
 
+    // --- rename a project -------------------------------------------------
+
+    function beginRename(project) {
+        renaming = project;
+        renameBusy = false;
+        status = "";
+        input.text = project.name;
+        input.selectAll();
+    }
+
+    function endRename() {
+        renaming = null;
+        status = "";
+        query = "";
+        input.text = "";
+        refresh(true);
+    }
+
+    function submitRename() {
+        if (renameBusy)
+            return;
+        const name = input.text.trim();
+        if (!name) {
+            status = "Type the project's new name first.";
+            return;
+        }
+        if (name === renaming.name) {
+            close();
+            return;
+        }
+        renameBusy = true;
+        status = "";
+        StrataState.call("project.rename", { project: renaming.id, name: name }, err => {
+            renameBusy = false;
+            if (!open || !renaming)
+                return;
+            // Kept open with the text intact, so a name taken can be fixed.
+            if (err)
+                status = err.message;
+            else
+                close();
+        });
+    }
+
     // --- app shortcuts ----------------------------------------------------
 
     // The rows: shortcuts.js's, named by their apps' desktop entries.
@@ -1217,7 +1312,7 @@ PanelWindow {
     // "App shortcuts…" (`from` "palette"), or an app's ConfigureShortcuts
     // (`from` "app", only `app`'s; Esc closes).
     function showKeys(app, from) {
-        if (open && (sending || sharing || spawning || listingDesigns || clipping || searchingHistory))
+        if (open && (sending || sharing || typing || listingDesigns || clipping || searchingHistory || focusFor))
             close();
         listingKeys = true;
         keysApp = app ?? "";
@@ -1329,6 +1424,7 @@ PanelWindow {
 
     // "Open design…": the list replaces the search until Esc.
     function showDesigns() {
+        focusFor = null;
         listingDesigns = true;
         designs = [];
         designsLoading = true;
@@ -1413,7 +1509,7 @@ PanelWindow {
     // search) or `palette conversations` (`from` "bind": Esc closes).
     function showConversations(from) {
         // Over another mode: that one is left the way closing would.
-        if (open && (sending || sharing || spawning || listingDesigns || listingKeys || clipping))
+        if (open && (sending || sharing || typing || listingDesigns || listingKeys || clipping || focusFor))
             close();
         searchingHistory = true;
         historyFrom = from;
@@ -1565,7 +1661,7 @@ PanelWindow {
 
     function showClipboard(from) {
         // Mod+V over another mode leaves it the way closing would.
-        if (open && (sending || sharing || spawning || listingDesigns || listingKeys || searchingHistory))
+        if (open && (sending || sharing || typing || listingDesigns || listingKeys || searchingHistory || focusFor))
             close();
         clipping = true;
         clipsFrom = from;
@@ -1647,9 +1743,11 @@ PanelWindow {
             image: params.image ?? ""
         };
         spawning = null;
+        renaming = null;
         listingDesigns = false;
         designs = [];
         endKeysState();
+        focusFor = null;
         // Over the clipboard history: the pick replaces it, keys and all.
         clipping = false;
         clips = [];
@@ -1766,6 +1864,43 @@ PanelWindow {
             if (err)
                 console.warn("strata: share not chosen:", err.message);
         });
+    }
+
+    // --- focus mode for a while (#248) -------------------------------------
+
+    // "Turn focus mode on for … for…": the durations replace the search
+    // until Esc.
+    function showFocusDurations(target) {
+        focusFor = { project: target.project, name: target.name };
+        query = "";
+        input.text = "";
+        status = "";
+        confirming = -1;
+        refresh(true);
+        input.forceActiveFocus();
+    }
+
+    // Esc: back to the search.
+    function endFocusDurations() {
+        focusFor = null;
+        status = "";
+        query = "";
+        input.text = "";
+        refresh(true);
+    }
+
+    // The durations are not ranked: a typed one comes first, and other text
+    // filters them by label (entries.js).
+    function refreshFocus(resetSelection) {
+        rankSeq++;
+        rankPending = false;
+        activateWhenRanked = false;
+        resetOnRank = false;
+        confirming = -1;
+        const selected = results[current] ? results[current].entry.key : null;
+        results = Entries.focusDurations(focusFor, query, Date.now(), clockText);
+        const kept = resetSelection || !selected ? -1 : results.findIndex(r => r.entry.key === selected);
+        current = Math.max(kept, 0);
     }
 
     function refreshShare(resetSelection) {
@@ -1960,8 +2095,9 @@ PanelWindow {
                     focus: true
 
                     onTextChanged: {
-                        // Writing an agent's prompt: nothing to search.
-                        if (root.spawning)
+                        // Writing an agent's prompt or a new name: nothing
+                        // to search.
+                        if (root.typing)
                             return;
                         root.query = text;
                         root.status = "";
@@ -1972,9 +2108,9 @@ PanelWindow {
                     }
 
                     Text {
-                        visible: (!!root.sending || !!root.sharing || root.clipping || root.listingDesigns || root.listingKeys || root.searchingHistory) && input.text === ""
+                        visible: (!!root.sending || !!root.sharing || root.clipping || root.listingDesigns || root.listingKeys || root.searchingHistory || !!root.focusFor) && input.text === ""
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.sending ? "Send screenshot to…" : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
+                        text: root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? "Send screenshot to…" : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
                         color: Theme.text3
                         font: parent.font
                     }
@@ -2000,6 +2136,13 @@ PanelWindow {
                         // spawn field like any typing.
                         if (ctrl && event.key === Qt.Key_U) {
                             input.remove(0, input.length);
+                        } else if (root.renaming) {
+                            if (event.key === Qt.Key_Escape)
+                                root.endRename();
+                            else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                root.submitRename();
+                            else
+                                return;
                         } else if (root.spawning) {
                             if (event.key === Qt.Key_Escape)
                                 root.endSpawn();
@@ -2023,6 +2166,8 @@ PanelWindow {
                                 root.endDesigns();
                             else if (root.listingKeys)
                                 root.endKeys();
+                            else if (root.focusFor)
+                                root.endFocusDurations();
                             else if (root.searchingHistory)
                                 root.endHistory();
                             else
@@ -2062,9 +2207,9 @@ PanelWindow {
             ListView {
                 id: list
 
-                visible: !root.spawning
+                visible: !root.typing
                 width: parent.width
-                height: root.spawning ? 0 : Math.min(count, root.maxRows) * Theme.rowHeight + root.endLines * root.endLineHeight + (count > 0 ? 2 * Theme.spaceXs : 0)
+                height: root.typing ? 0 : Math.min(count, root.maxRows) * Theme.rowHeight + root.endLines * root.endLineHeight + (count > 0 ? 2 * Theme.spaceXs : 0)
                 topMargin: Theme.spaceXs
                 bottomMargin: Theme.spaceXs
                 clip: true
@@ -2296,6 +2441,38 @@ PanelWindow {
                 }
             }
 
+            // Renaming a project: which one, and the keys.
+            Item {
+                visible: root.renaming !== null
+                width: parent.width
+                height: visible ? 2 * Theme.rowHeight : 0
+
+                Text {
+                    x: Theme.spaceL + Theme.spaceXs
+                    width: parent.width - 2 * x
+                    height: Theme.rowHeight
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: root.renaming ? "Rename " + root.renaming.name + (root.renameBusy ? " - renaming..." : "") : ""
+                    color: Theme.text2
+                    font: Theme.body
+                }
+
+                Text {
+                    y: Theme.rowHeight
+                    x: Theme.spaceL + Theme.spaceXs
+                    width: parent.width - 2 * x
+                    height: Theme.rowHeight
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: "Only the name changes; the workspace stays  -  Enter rename  -  Esc back"
+                    color: Theme.text3
+                    font: Theme.hint
+                }
+            }
+
             // Picking an agent: the keys.
             Text {
                 visible: !!root.sending && root.results.length > 0
@@ -2310,7 +2487,7 @@ PanelWindow {
             }
 
             Text {
-                readonly property string emptyText: root.clipping ? Clips.emptyText({
+                readonly property string emptyText: root.focusFor ? "Not a duration: try 45, 45m, 2h or 1h30m (a week at most)" : root.clipping ? Clips.emptyText({
                     error: root.clipsError,
                     enabled: root.clipsEnabled,
                     loading: root.clipsLoading,
@@ -2327,7 +2504,7 @@ PanelWindow {
                     all: root.historyAll
                 }) : root.sharing ? (root.query === "" ? "Nothing to share" : "No matches") : root.query === "" ? "No agents or open projects" : "No matches"
 
-                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || !!root.sharing || root.clipping || root.listingDesigns || root.listingKeys || root.searchingHistory) && emptyText !== "")
+                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || !!root.sharing || root.clipping || root.listingDesigns || root.listingKeys || root.searchingHistory || !!root.focusFor) && emptyText !== "")
                 width: parent.width
                 height: visible ? Theme.rowHeight - Theme.spaceXs : 0
                 leftPadding: Theme.spaceL + Theme.spaceXs
