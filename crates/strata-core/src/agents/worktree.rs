@@ -16,8 +16,10 @@
 //! (`agent.worktrees`, and in the log when the daemon starts), never
 //! deleted on its own.
 
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use rusqlite::{params, Connection};
 use serde::Serialize;
@@ -596,6 +598,249 @@ pub(super) fn text_lines(path: &Path) -> u64 {
     }
     let newlines = bytes.iter().filter(|&&b| b == b'\n').count() as u64;
     newlines + u64::from(bytes.last().is_some_and(|&b| b != b'\n'))
+}
+
+// ---- Keeping the checkout current ----
+
+/// How long [`fetch_origin`] waits for `git fetch origin` before giving up.
+pub const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What [`sync_checkout`] did with a repository's main checkout.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckoutSync {
+    /// `origin`'s default branch (`main`), from `origin/HEAD`; `None`
+    /// without an `origin` or when git cannot say.
+    pub default: Option<String>,
+    pub outcome: SyncOutcome,
+    /// Why fetching failed, when it did (no network, a timeout): the
+    /// outcome is then as of the last fetch that worked.
+    pub fetch_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SyncOutcome {
+    /// Fast-forwarded by this many commits.
+    Updated { commits: u64 },
+    /// Nothing to take in.
+    Current,
+    /// Left alone. `behind`: how many of the default branch's commits the
+    /// checkout's `HEAD` lacks, when git can say.
+    Skipped {
+        reason: SkipReason,
+        behind: Option<u64>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "why", rename_all = "camelCase")]
+pub enum SkipReason {
+    /// The repository has no `origin` remote.
+    NoOrigin,
+    /// `origin/HEAD` is not set, so there is no default branch to follow.
+    NoDefault,
+    /// The checkout is not on a branch (detached, or mid-rebase).
+    Detached,
+    /// The checkout is on another branch than the default one.
+    OtherBranch { branch: String },
+    /// Tracked files have uncommitted changes.
+    Dirty,
+    /// A merge, rebase, cherry-pick or revert is under way.
+    OperationUnderWay { what: String },
+    /// The checkout's branch has commits `origin` does not.
+    Diverged { ahead: u64 },
+    /// git refused the fast-forward (an untracked file in the way).
+    Failed { error: String },
+}
+
+impl CheckoutSync {
+    /// Whether the checkout is behind the default branch after all.
+    pub fn stale(&self) -> bool {
+        matches!(&self.outcome, SyncOutcome::Skipped { behind: Some(n), .. } if *n > 0)
+    }
+}
+
+/// Fetches `origin` in `repo`, giving up after `timeout`. A repository
+/// without an `origin` is not an error: there is nothing to fetch. Never
+/// asks for credentials.
+pub fn fetch_origin(program: &str, repo: &Path, timeout: Duration) -> Result<(), String> {
+    if !has_origin(program, repo) {
+        return Ok(());
+    }
+    let mut child = command(program, repo)
+        .args(["fetch", "--quiet", "--no-write-fetch-head", "origin"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        // Its own group, so a timeout also stops the ssh it runs.
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("cannot run {program}: {e}"))?;
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
+                    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+                }
+                let _ = child.wait();
+                return Err(format!("git fetch origin took over {}s", timeout.as_secs()));
+            }
+            Err(e) => return Err(format!("cannot wait for git fetch: {e}")),
+        }
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let mut err = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        use std::io::Read;
+        let _ = stderr.read_to_string(&mut err);
+    }
+    // The last line says why ("Could not resolve host", ...).
+    Err(err
+        .lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| "git fetch origin failed".into()))
+}
+
+fn has_origin(program: &str, repo: &Path) -> bool {
+    git(program, repo, &["config", "--get", "remote.origin.url"]).is_ok_and(|u| !u.is_empty())
+}
+
+/// `origin`'s default branch, from `origin/HEAD` (`main`).
+fn default_branch(program: &str, repo: &Path) -> Option<String> {
+    let head = git(
+        program,
+        repo,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+    )
+    .ok()?;
+    head.strip_prefix("refs/remotes/origin/")
+        .filter(|b| !b.is_empty())
+        .map(str::to_owned)
+}
+
+fn count(program: &str, repo: &Path, range: &str) -> Option<u64> {
+    git(
+        program,
+        repo,
+        &["rev-list", "--count", "--end-of-options", range],
+    )
+    .ok()?
+    .parse()
+    .ok()
+}
+
+/// Fast-forwards `repo`'s main checkout to `origin/<default>` as last
+/// fetched, and only when that is safe: the checkout is on the default
+/// branch, its tracked files have no changes, no operation is under way,
+/// and the branch has no commits of its own. Anything else is left as it
+/// is and reported. Never resets, forces or rewrites a commit; untracked
+/// files git would overwrite make the fast-forward fail, untouched.
+pub fn fast_forward(program: &str, repo: &Path) -> (Option<String>, SyncOutcome) {
+    let skip = |reason, behind| SyncOutcome::Skipped { reason, behind };
+    if !has_origin(program, repo) {
+        return (None, skip(SkipReason::NoOrigin, None));
+    }
+    let Some(default) = default_branch(program, repo) else {
+        return (None, skip(SkipReason::NoDefault, None));
+    };
+    let target = format!("refs/remotes/origin/{default}");
+    if git(
+        program,
+        repo,
+        &["rev-parse", "--verify", "--quiet", &target],
+    )
+    .is_err()
+    {
+        return (Some(default), skip(SkipReason::NoDefault, None));
+    }
+    let behind = count(program, repo, &format!("HEAD..{target}"));
+    let outcome = (|| {
+        let Ok(branch) = git(program, repo, &["symbolic-ref", "--quiet", "HEAD"]) else {
+            return skip(SkipReason::Detached, behind);
+        };
+        if branch != format!("refs/heads/{default}") {
+            let branch = branch
+                .strip_prefix("refs/heads/")
+                .unwrap_or(&branch)
+                .to_owned();
+            return skip(SkipReason::OtherBranch { branch }, behind);
+        }
+        let Some(n) = behind else {
+            return skip(
+                SkipReason::Failed {
+                    error: format!("cannot compare {default} with origin/{default}"),
+                },
+                None,
+            );
+        };
+        if n == 0 {
+            return SyncOutcome::Current;
+        }
+        match count(program, repo, &format!("{target}..HEAD")) {
+            Some(0) => {}
+            ahead => {
+                return skip(
+                    SkipReason::Diverged {
+                        ahead: ahead.unwrap_or(0),
+                    },
+                    behind,
+                )
+            }
+        }
+        match super::review::operation_under_way(program, repo) {
+            Ok(None) => {}
+            Ok(Some(what)) => {
+                return skip(SkipReason::OperationUnderWay { what: what.into() }, behind)
+            }
+            Err(error) => return skip(SkipReason::Failed { error }, behind),
+        }
+        match super::review::changes(program, repo, false) {
+            Ok(dirty) if dirty.is_empty() => {}
+            Ok(_) => return skip(SkipReason::Dirty, behind),
+            Err(error) => return skip(SkipReason::Failed { error }, behind),
+        }
+        let merged = git(
+            program,
+            repo,
+            &[
+                "merge",
+                "--ff-only",
+                "--quiet",
+                "--no-autostash",
+                "--end-of-options",
+                &target,
+            ],
+        );
+        match merged {
+            Ok(_) => SyncOutcome::Updated { commits: n },
+            Err(error) => skip(SkipReason::Failed { error }, behind),
+        }
+    })();
+    (Some(default), outcome)
+}
+
+/// Brings `repo`'s main checkout up to `origin`'s default branch: fetches
+/// `origin` (within `timeout`; failing to is reported, not an error), then
+/// [`fast_forward`]s. The service splits the two around its worktree lock
+/// ([`super::AgentService::sync_checkout`]).
+#[cfg(test)]
+pub fn sync_checkout(program: &str, repo: &Path, timeout: Duration) -> CheckoutSync {
+    let fetch_error = fetch_origin(program, repo, timeout).err();
+    let (default, outcome) = fast_forward(program, repo);
+    CheckoutSync {
+        default,
+        outcome,
+        fetch_error,
+    }
 }
 
 #[cfg(test)]

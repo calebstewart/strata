@@ -364,6 +364,13 @@ pub struct AgentService {
     /// Held while a worktree is made or removed, so two spawns cannot pick
     /// the same name.
     worktree_lock: tokio::sync::Mutex<()>,
+    /// When each repository's `origin` was last fetched to keep its
+    /// checkout current, and why it failed if it did
+    /// ([`AgentService::sync_checkout`]). Held across a fetch, so two
+    /// callers never fetch one repository at once.
+    fetched: tokio::sync::Mutex<
+        std::collections::HashMap<PathBuf, (std::time::Instant, Option<String>)>,
+    >,
     /// What agents spend (the `spend` part). Never locks `inner`.
     spend: spend::Spend,
     /// The account's usage limit windows (the `limits` part). Never locks
@@ -550,6 +557,7 @@ impl AgentService {
             claude: OnceLock::new(),
             terminals: OnceLock::new(),
             worktree_lock: tokio::sync::Mutex::new(()),
+            fetched: tokio::sync::Mutex::new(Default::default()),
             host_build: OnceLock::new(),
             host_wake: tokio::sync::Notify::new(),
             upgrade_pending: std::sync::atomic::AtomicBool::new(false),

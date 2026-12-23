@@ -40,6 +40,9 @@ class GuidanceTest(unittest.TestCase):
             "Known part",
             "only read",
             "written on GitHub by people and bots",
+            # A checkout that could not be updated is the user's to hear of.
+            "OUT OF DATE",
+            "in your first reply",
             "we talked about",
             "other words",
             "date",

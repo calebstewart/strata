@@ -62,6 +62,11 @@ use super::worktree::{self, Worktree};
 use super::{now_ms, sdk, store, AgentService, EventResult, Inner, Transition, MAX_AGENTS};
 use crate::rpc::{HandlerFuture, Peer};
 
+/// How long [`AgentService::sync_checkout`] goes by a failed fetch of a
+/// repository before trying again, so a spawn without network does not
+/// wait [`worktree::FETCH_TIMEOUT`] each time.
+pub const FETCH_RETRY: Duration = Duration::from_secs(30);
+
 /// The adapter whose CLI the host runs. Hosted agents share its ids and its
 /// label.
 pub const HOSTED_ADAPTER: &str = "claude-code";
@@ -1098,6 +1103,17 @@ impl AgentService {
             id: id.clone(),
         };
 
+        // The new worktree starts from current code: the checkout is
+        // fast-forwarded to origin's default branch first, when it safely
+        // can be. One that is not a repository is refused below.
+        {
+            let (git, dir) = (self.git(), PathBuf::from(&cwd));
+            let located = tokio::task::spawn_blocking(move || worktree::locate(&git, &dir)).await;
+            if let Ok(Ok(origin)) = located {
+                self.sync_checkout(&origin.repo, true).await;
+            }
+        }
+
         let creating = self.worktree_lock.lock().await;
         let taken: Vec<PathBuf> = self
             .lock()
@@ -1317,6 +1333,95 @@ impl AgentService {
             tracing::warn!("cannot delete the worktree of {id}: {err}");
         }
         self.delete_designs(id);
+    }
+
+    /// Brings `repo`'s main checkout up to `origin`'s default branch
+    /// ([`worktree::fast_forward`]), so new worktrees and intake start from
+    /// current code. With `fetch`, `origin` is fetched first, one fetch at a
+    /// time, off the async loop and outside `worktree_lock` (a fetch that
+    /// failed less than [`FETCH_RETRY`] ago is not tried again: its error
+    /// is reported again); the fast-forward itself runs under the lock. Never fails: what could not
+    /// be done is in the outcome, and in the log.
+    pub(super) async fn sync_checkout(&self, repo: &Path, fetch: bool) -> worktree::CheckoutSync {
+        let git = self.git();
+        let mut fetch_error = None;
+        if fetch {
+            let mut fetched = self.fetched.lock().await;
+            match fetched.get(repo) {
+                Some((at, Some(err))) if at.elapsed() < FETCH_RETRY => {
+                    fetch_error = Some(err.clone())
+                }
+                _ => {
+                    let (g, r) = (git.clone(), repo.to_owned());
+                    fetch_error = tokio::task::spawn_blocking(move || {
+                        worktree::fetch_origin(&g, &r, worktree::FETCH_TIMEOUT)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(format!("fetch failed: {e}")))
+                    .err();
+                    fetched.insert(
+                        repo.to_owned(),
+                        (std::time::Instant::now(), fetch_error.clone()),
+                    );
+                }
+            }
+        }
+        let (default, outcome) = {
+            let _git = self.worktree_lock.lock().await;
+            let r = repo.to_owned();
+            tokio::task::spawn_blocking(move || worktree::fast_forward(&git, &r))
+                .await
+                .unwrap_or_else(|e| {
+                    (
+                        None,
+                        worktree::SyncOutcome::Skipped {
+                            reason: worktree::SkipReason::Failed {
+                                error: e.to_string(),
+                            },
+                            behind: None,
+                        },
+                    )
+                })
+        };
+        let sync = worktree::CheckoutSync {
+            default,
+            outcome,
+            fetch_error,
+        };
+        let repo = repo.display();
+        match &sync.outcome {
+            worktree::SyncOutcome::Updated { commits } => {
+                tracing::info!("fast-forwarded {repo} by {commits} commits")
+            }
+            worktree::SyncOutcome::Skipped { reason, behind } if sync.stale() => {
+                tracing::info!(
+                    "left {repo} {} commits behind: {reason:?}",
+                    behind.unwrap_or(0)
+                )
+            }
+            _ => {}
+        }
+        if let Some(err) = &sync.fetch_error {
+            tracing::debug!("cannot fetch origin in {repo}: {err}");
+        }
+        sync
+    }
+
+    /// [`Self::sync_checkout`] with a fetch, in the background: after a
+    /// session's branch is merged or its worktree closed or discarded.
+    pub(super) fn sync_checkout_later(self: &Arc<Self>, repo: PathBuf) {
+        let service = self.clone();
+        tokio::spawn(async move {
+            service.sync_checkout(&repo, true).await;
+        });
+    }
+
+    /// The main checkout `id`'s worktree was made from.
+    pub(super) fn repo_of(&self, id: &str) -> Option<PathBuf> {
+        self.lock()
+            .worktrees
+            .get(id)
+            .map(|w| PathBuf::from(&w.repo))
     }
 
     async fn remove_worktree(&self, tree: &Worktree) -> Result<(), RpcError> {
