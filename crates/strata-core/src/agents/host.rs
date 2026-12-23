@@ -1907,16 +1907,25 @@ impl AgentService {
     /// can be reopened (`agent.reopen`); one handed off to a terminal
     /// cannot: its `claude --resume` may still run there.
     pub async fn forget_agent(&self, id: &str) -> Result<(), RpcError> {
-        let (loaded, reopenable) = self.lock().agents.get(id).map_or((false, false), |a| {
-            (
-                a.hosted && a.loaded,
-                a.hosted && a.handed_off_at.is_none() && a.intake.is_none(),
-            )
-        });
+        let (loaded, reopenable, transcript) = {
+            let inner = self.lock();
+            inner.agents.get(id).map_or((false, false, None), |a| {
+                (
+                    a.hosted && a.loaded,
+                    a.hosted && a.handed_off_at.is_none() && a.intake.is_none(),
+                    (a.hosted && a.intake.is_none())
+                        .then(|| self.messages.locator(id, &a.session, a.cwd.as_deref())),
+                )
+            })
+        };
         if loaded {
             if let Err(err) = self.stop(id).await {
                 tracing::warn!("cannot stop {id} before forgetting it: {}", err.message);
             }
+        }
+        // What it said last, for search (`conversations`).
+        if let Some(locator) = transcript {
+            self.index_in_background(id.to_owned(), locator);
         }
         let mut inner = self.lock();
         if !self.forget_locked(&mut inner, id) {

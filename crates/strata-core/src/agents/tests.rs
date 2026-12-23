@@ -9094,3 +9094,202 @@ async fn a_limit_that_ended_a_turn_while_strata_core_was_away_is_kept() {
     assert_eq!(info.detail.as_deref(), Some("5-hour limit reached"));
     assert_eq!(info.limit.unwrap().resets_at, Some(resets * 1000));
 }
+
+// ---- Searching sessions' conversations (#253) ----
+
+/// `agent.history.search`'s hits for `params`, once `want` of them are
+/// there (indexing runs in the background), else whatever there is.
+async fn history_hits(registry: &Registry, params: Value, want: usize) -> Vec<Value> {
+    let mut hits = Vec::new();
+    for _ in 0..200 {
+        hits = registry
+            .call("agent.history.search", params.clone())
+            .await
+            .unwrap()["hits"]
+            .as_array()
+            .unwrap()
+            .clone();
+        if hits.len() >= want {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    hits
+}
+
+#[tokio::test]
+async fn a_phrase_from_a_sessions_conversation_finds_it_open_closed_and_after_a_restart() {
+    let f = Fixture::new();
+    let config = tempfile::tempdir().unwrap();
+    let service = f.service();
+    service
+        .messages
+        .use_config_dirs(vec![config.path().to_owned()]);
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let (_host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let spawned = registry
+        .call(
+            "agent.spawn",
+            json!({"cwd": repo, "prompt": "fix the login", "title": "Fix login"}),
+        )
+        .await
+        .unwrap();
+    let id = spawned["agent"].as_str().unwrap().to_owned();
+    let session = spawned["session"].as_str().unwrap().to_owned();
+    let tree = spawned["worktree"].as_str().unwrap().to_owned();
+    let folder: String = tree
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let dir = config.path().join("projects").join(folder);
+    std::fs::create_dir_all(&dir).unwrap();
+    let transcript = dir.join(format!("{session}.jsonl"));
+    append(
+        &transcript,
+        &[
+            asked("p1", "fix the login"),
+            json!({"type": "assistant", "uuid": "a1", "message": {"content": [
+                {"type": "tool_use", "id": "toolu_1", "name": "Grep",
+                 "input": {"pattern": "toolinput"}}]}}),
+            json!({"type": "user", "uuid": "u1", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": "tooloutput"}]}}),
+            said("a2", "The session cookie expires too early."),
+            asked("p2", "and the redirect?"),
+            said("a3", "It loops through the zebracorn handler."),
+        ],
+    );
+
+    // The turn's end indexes what it said; a tool's input and output are
+    // not searched.
+    let result = json!({"type": "result", "subtype": "success", "is_error": false,
+        "result": "Done.", "uuid": "r1"});
+    registry
+        .call(
+            "agent.host.message",
+            json!({"session": session, "message": result}),
+        )
+        .await
+        .unwrap();
+    let hits = history_hits(&registry, json!({"query": "zebracorn"}), 1).await;
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    let hit = &hits[0];
+    assert_eq!(
+        (&hit["kind"], &hit["agent"], &hit["state"], &hit["matched"]),
+        (
+            &json!("session"),
+            &json!(id),
+            &json!("open"),
+            &json!("transcript")
+        )
+    );
+    assert_eq!(hit["title"], "Fix login");
+    let excerpt = hit["excerpt"].as_str().unwrap();
+    let [start, len] = [
+        hit["marks"][0][0].as_u64().unwrap(),
+        hit["marks"][0][1].as_u64().unwrap(),
+    ];
+    let marked: String = excerpt
+        .encode_utf16()
+        .skip(start as usize)
+        .take(len as usize)
+        .map(|u| char::from_u32(u as u32).unwrap())
+        .collect();
+    assert_eq!(marked, "zebracorn");
+    for word in ["toolinput", "tooloutput"] {
+        assert!(history_hits(&registry, json!({"query": word}), 1)
+            .await
+            .is_empty());
+    }
+    // Found by its brief and its conversation: one hit.
+    assert_eq!(
+        history_hits(&registry, json!({"query": "login"}), 2)
+            .await
+            .len(),
+        1
+    );
+    // Another project's search does not find it.
+    assert!(
+        history_hits(&registry, json!({"query": "zebracorn", "project": 99}), 1)
+            .await
+            .is_empty()
+    );
+    // An empty query lists it, as the most recent.
+    let recent = history_hits(&registry, json!({}), 1).await;
+    assert_eq!(
+        (&recent[0]["agent"], &recent[0]["matched"]),
+        (&json!(id), &json!("recent"))
+    );
+
+    // What it said before it was closed is found too, and it is closed:
+    // `agent.reopen` can bring it back.
+    append(&transcript, &[said("a4", "Fixed the quokka timeout.")]);
+    registry
+        .call("agent.forget", json!({"id": id}))
+        .await
+        .unwrap();
+    let hits = history_hits(&registry, json!({"query": "quokka"}), 1).await;
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["state"], "closed");
+
+    // Its row gone (a session from before #253), the startup backfill
+    // finds its transcript again.
+    service
+        .store
+        .conn()
+        .execute("DELETE FROM session_transcripts", [])
+        .unwrap();
+    assert!(history_hits(&registry, json!({"query": "zebracorn"}), 1)
+        .await
+        .is_empty());
+    service.backfill().await;
+    let hits = history_hits(&registry, json!({"query": "zebracorn quokka"}), 1).await;
+    assert_eq!(hits.len(), 1);
+    let row = conversations::get(&service.store.conn(), &id)
+        .unwrap()
+        .unwrap();
+    assert!(row.head.contains("> and the redirect?") && row.head.contains("quokka"));
+    assert_eq!(row.read_to, std::fs::metadata(&transcript).unwrap().len());
+}
+
+#[test]
+fn the_cap_drops_the_sessions_active_longest_ago() {
+    let store = crate::store::Store::open_in_memory().unwrap();
+    let conn = store.conn();
+    for (agent, at) in [
+        ("claude-code:a", 1),
+        ("claude-code:b", 2),
+        ("claude-code:c", 3),
+    ] {
+        conn.execute(
+            "INSERT INTO session_briefs (agent, project, branch, title, brief, created_at)
+             VALUES (?1, NULL, 'b', NULL, '', 0)",
+            [agent],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_transcripts (agent, project, started_at, active_at, read_to, head, tail)
+             VALUES (?1, NULL, 0, ?2, 0, ?3, '')",
+            rusqlite::params![agent, at, "x".repeat(100)],
+        )
+        .unwrap();
+    }
+    assert_eq!(conversations::enforce_cap(&conn, 250).unwrap(), 1);
+    let left: Vec<String> = conn
+        .prepare("SELECT agent FROM session_transcripts ORDER BY agent")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(left, ["claude-code:b", "claude-code:c"]);
+    let indexed: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM history_index WHERE kind = 'transcript'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(indexed, 2);
+}

@@ -12,7 +12,9 @@
 //!   that never started has nothing to archive.
 //! - **The index** (`history_index`, an FTS5 table): the archive, session
 //!   briefs (title and brief) and project ideas (title and brief), one row
-//!   each, kept in step by triggers on the three tables. Briefs outlive
+//!   each, kept in step by triggers on the three tables; and hosted
+//!   sessions' conversations (#253, [`super::conversations`]), which
+//!   `search_history` counts as hits on their session. Briefs outlive
 //!   their agents and ideas are never deleted, so a forgotten session or a
 //!   dropped idea is still found.
 //! - **`search_history`** (the orchestrator's tool, through
@@ -286,7 +288,7 @@ pub struct Hit {
 
 /// The query's words, each quoted, any of them: FTS5's syntax never
 /// reaches it from the agent.
-fn match_expr(query: &str) -> Option<String> {
+pub(super) fn match_expr(query: &str) -> Option<String> {
     let terms: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -354,7 +356,7 @@ pub fn search(conn: &Connection, project: i64, s: &Search) -> Result<Vec<Hit>, R
              WHERE history_index MATCH ?1 AND project = ?2
                AND (?3 IS NULL OR ended >= ?3)
                AND (?4 IS NULL OR started < ?4)
-               AND (?5 IS NULL OR kind = ?5)
+               AND (?5 IS NULL OR kind = ?5 OR (?5 = 'session' AND kind = 'transcript'))
              ORDER BY bm25(history_index, 3.0, 1.0), ended DESC
              LIMIT ?7",
         )
@@ -368,7 +370,9 @@ pub fn search(conn: &Connection, project: i64, s: &Search) -> Result<Vec<Hit>, R
                 until,
                 kind.map(Kind::as_str),
                 SNIPPET_TOKENS,
-                MAX_HITS as i64
+                // A session may be found twice: by its brief and by its
+                // conversation.
+                (2 * MAX_HITS) as i64
             ],
             |r| {
                 Ok((
@@ -385,13 +389,22 @@ pub fn search(conn: &Connection, project: i64, s: &Search) -> Result<Vec<Hit>, R
             },
         )
         .map_err(failed)?;
-    let mut hits = Vec::new();
+    let mut hits: Vec<Hit> = Vec::new();
     for row in rows {
+        if hits.len() >= MAX_HITS {
+            break;
+        }
         let (kind, id, raw_title, snippet, body, started_at, ended_at, started, ended) =
             row.map_err(failed)?;
-        let Some(kind) = Kind::parse(&kind) else {
+        // A session's conversation (`conversations`) is a hit on the
+        // session, once.
+        let Some(kind) = Kind::parse(&kind).or((kind == "transcript").then_some(Kind::Session))
+        else {
             continue;
         };
+        if kind == Kind::Session && hits.iter().any(|h| h.kind == kind && h.id == id) {
+            continue;
+        }
         let excerpt = title::clean_line(&snippet, EXCERPT_CHARS)
             .or_else(|| title::clean_line(&body, EXCERPT_CHARS))
             .unwrap_or_default();
@@ -428,8 +441,12 @@ pub fn search(conn: &Connection, project: i64, s: &Search) -> Result<Vec<Hit>, R
             Kind::Session => {
                 if let Ok(Some(b)) = brief::get(conn, &hit.id) {
                     if hit.title.is_empty() {
-                        hit.title =
-                            title::clean_line(&b.branch, MAX_TITLE_CHARS).unwrap_or_default();
+                        hit.title = b
+                            .title
+                            .as_deref()
+                            .and_then(|t| title::clean_line(t, MAX_TITLE_CHARS))
+                            .or_else(|| title::clean_line(&b.branch, MAX_TITLE_CHARS))
+                            .unwrap_or_default();
                     }
                     hit.branch = title::clean_line(&b.branch, MAX_TITLE_CHARS);
                 }

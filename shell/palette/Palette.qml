@@ -58,6 +58,18 @@
 // (`agent.design.open` with its id); a design whose file is gone is
 // refused, and Shift+Delete forgets the selected one
 // (`agent.design.forget`; the file stays). Esc goes back to the search.
+//
+// The conversation search (#253) is another: "Search conversations…" or
+// `palette conversations` over IPC lists strata-core's
+// `agent.history.search` hits for what is typed (asked 120 ms after the
+// last key): sessions found by their title, brief or conversation, and
+// parked ideas by theirs, best first; with nothing typed, the most
+// recently active. It searches the focused project's, and Tab switches to
+// every project's and back (from home, every project's, and Tab does
+// nothing). The selected hit's excerpt is shown under the list. Enter goes
+// to an open session, reopens a closed one (agent.reopen), or resumes a
+// parked idea in its project's intake tab (project.idea.resume); a
+// discarded session is refused (conversations.js).
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -70,6 +82,7 @@ import "entries.js" as Entries
 import "ending.js" as Ending
 import "clips.js" as Clips
 import "designs.js" as Designs
+import "conversations.js" as Conversations
 import "share.js" as Share
 
 PanelWindow {
@@ -125,6 +138,18 @@ PanelWindow {
     property var designs: []
     property bool designsLoading: false
     property bool designsError: false
+    // The conversation search mode: while set, the list is
+    // agent.history.search's hits and Enter opens one. `historyScope` is
+    // the focused project's ({ project, name }), or null from home;
+    // `historyAll` searches every project instead (Tab). `historyFrom` is
+    // how it was entered, as `clipsFrom`.
+    property bool searchingHistory: false
+    property string historyFrom: "palette"
+    property var historyScope: null
+    property bool historyAll: false
+    property var historyHits: []
+    property bool historyLoading: false
+    property bool historyError: false
     // The screenshot an agent is being picked for (`screenshot.pick`):
     // { shot, project, image }. While set, the list is the agents to send
     // it to, and closing without a choice cancels.
@@ -237,7 +262,7 @@ PanelWindow {
     readonly property string toggleLabels: Entries.toggles(toggleState).map(e => e.label).join("\n")
 
     onToggleLabelsChanged: {
-        if (open && !sending && !sharing && !spawning && !listingDesigns && !clipping)
+        if (open && !sending && !sharing && !spawning && !listingDesigns && !clipping && !searchingHistory)
             refresh(false);
     }
 
@@ -294,6 +319,11 @@ PanelWindow {
         function clipboard(): void {
             root.open && root.clipping ? root.close() : root.showClipboard("bind");
         }
+
+        // The conversation search, or closed if it is what is open.
+        function conversations(): void {
+            root.open && root.searchingHistory ? root.close() : root.showConversations("bind");
+        }
     }
 
     function show() {
@@ -320,7 +350,7 @@ PanelWindow {
         // Windows are fetched fresh: they change far more often than
         // anything else the palette lists. Picking an agent or a clip
         // needs neither.
-        if (!sending && !sharing && !clipping && !listingDesigns) {
+        if (!sending && !sharing && !clipping && !listingDesigns && !searchingHistory) {
             StrataState.call("window.list", {}, (err, list) => {
                 if (!err && open) {
                     windows = list;
@@ -477,6 +507,7 @@ PanelWindow {
         open = false;
         clipping = false;
         clips = [];
+        endHistoryState();
         listingDesigns = false;
         designs = [];
         muteWait = null;
@@ -646,6 +677,18 @@ PanelWindow {
                 designList: true
             });
         }
+        // What was said in any session (agent.history.search), next.
+        if (StrataState.connected) {
+            out.push({
+                kind: "action",
+                key: "history-search",
+                glyph: "⌕",
+                label: "Search conversations…",
+                extra: "search conversations history sessions transcripts said find past ideas",
+                hint: "agent.history.search",
+                historyMode: true
+            });
+        }
         // Keep awake (awake.set), while strata-core is there to hold it:
         // on until turned off or for an hour, or, while on, off.
         const awake = StrataState.connected ? (StrataState.parts.awake ?? null) : null;
@@ -809,6 +852,10 @@ PanelWindow {
             refreshShare(resetSelection);
             return;
         }
+        if (searchingHistory) {
+            refreshHistory(resetSelection);
+            return;
+        }
         const all = clipping ? Clips.entries(clips, Date.now()) : listingDesigns ? designEntries() : entries();
         const seq = ++rankSeq;
         // A reset requested by an earlier, still pending request still stands.
@@ -925,6 +972,10 @@ PanelWindow {
                 }
                 StrataState.call("agent.window.open", { agent: result.agent }, openErr => openErr ? fail(openErr.message) : done(entry));
             });
+        } else if (entry.historyHit) {
+            openHistoryHit(entry.historyHit);
+        } else if (entry.historyMode) {
+            showConversations("palette");
         } else if (entry.designList) {
             showDesigns();
         } else if (entry.designRecord) {
@@ -1200,11 +1251,165 @@ PanelWindow {
         confirming = -1;
     }
 
+    // --- the conversation search ------------------------------------------
+
+    // "Search conversations…" (`from` "palette": Esc goes back to the
+    // search) or `palette conversations` (`from` "bind": Esc closes).
+    function showConversations(from) {
+        // Over another mode: that one is left the way closing would.
+        if (open && (sending || sharing || spawning || listingDesigns || clipping))
+            close();
+        searchingHistory = true;
+        historyFrom = from;
+        historyScope = Conversations.startScope(StrataState.projects.find(p => p.id === StrataState.hyprland?.activeProject) ?? null);
+        historyAll = false;
+        historyHits = [];
+        historyLoading = true;
+        historyError = false;
+        if (open) {
+            query = "";
+            input.text = "";
+            status = "";
+            confirming = -1;
+            refresh(true);
+            input.forceActiveFocus();
+        } else {
+            show();
+        }
+    }
+
+    // What leaving the mode clears.
+    function endHistoryState() {
+        searchingHistory = false;
+        historyHits = [];
+        historyLoading = false;
+        historyTimer.stop();
+    }
+
+    // Esc: back to the search, or closed when the IPC call opened it.
+    function endHistory() {
+        if (historyFrom !== "palette") {
+            close();
+            return;
+        }
+        endHistoryState();
+        status = "";
+        query = "";
+        input.text = "";
+        refresh(true);
+    }
+
+    // Tab: the focused project's sessions, or every project's.
+    function switchHistoryScope() {
+        if (!historyScope)
+            return;
+        historyAll = !historyAll;
+        status = "";
+        refresh(true);
+    }
+
+    // A search after the typing stops; Enter meanwhile waits for it.
+    function refreshHistory(resetSelection) {
+        const seq = ++rankSeq;
+        resetOnRank = resetOnRank || resetSelection;
+        rankPending = true;
+        historyTimer.seq = seq;
+        historyTimer.restart();
+    }
+
+    Timer {
+        id: historyTimer
+
+        property int seq: 0
+
+        interval: 120
+        onTriggered: root.searchHistory(seq)
+    }
+
+    function searchHistory(seq) {
+        if (seq !== rankSeq || !open || !searchingHistory)
+            return;
+        historyLoading = true;
+        StrataState.call("agent.history.search", Conversations.params(query, historyScope, historyAll), (err, result) => {
+            if (seq !== rankSeq || !open || !searchingHistory)
+                return;
+            historyLoading = false;
+            historyError = !!err;
+            historyHits = err ? [] : (result?.hits ?? []);
+            showHistoryHits();
+        });
+    }
+
+    // The hits as rows: an open session's dot coloured by its state, as
+    // the session entries are; a closed one's faint, a discarded one's
+    // fainter; a parked idea has its glyph.
+    function showHistoryHits() {
+        rankPending = false;
+        const reset = resetOnRank;
+        resetOnRank = false;
+        const selected = results[current] ? results[current].entry : null;
+        const agents = StrataState.parts.agents ?? [];
+        const list = Conversations.entries(historyHits, query, historyAll || !historyScope, Date.now());
+        for (const e of list) {
+            const h = e.historyHit;
+            if (h.kind === "idea")
+                continue;
+            const live = h.state === "open" ? agents.find(a => a.id === h.agent) : null;
+            e.swatch = live ? stateColour(live) : h.state === "closed" ? Theme.subtle : Qt.alpha(Theme.subtle, 0.4);
+        }
+        results = list.map(e => ({ entry: e, positions: e.positions }));
+        let at = -1;
+        if (!reset && selected)
+            at = results.findIndex(r => r.entry.key === selected.key);
+        current = Math.max(at, 0);
+        confirming = -1;
+        if (activateWhenRanked) {
+            activateWhenRanked = false;
+            activate(current);
+        }
+    }
+
+    // Enter on a hit: an open session's tab, a closed session reopened in
+    // its tab, a parked idea resumed in its project's intake tab.
+    function openHistoryHit(h) {
+        const refusal = Conversations.refusal(h);
+        if (refusal) {
+            fail(refusal);
+            return;
+        }
+        const openTab = agent => StrataState.call("agent.window.open", { agent: agent }, err => err ? fail(err.message) : close());
+        if (h.kind === "idea") {
+            StrataState.call("project.idea.resume", { id: h.idea }, (err, result) => {
+                if (err)
+                    fail(err.message);
+                else
+                    openTab(result.intake.agent);
+            });
+        } else if (h.state === "open") {
+            const live = (StrataState.parts.agents ?? []).find(a => a.id === h.agent);
+            if (live && live.hosted && typeof live.projectId === "number") {
+                AgentWindows.open(live.projectId, live.id);
+                close();
+            } else {
+                openTab(h.agent);
+            }
+        } else {
+            StrataState.call("agent.reopen", { id: h.agent }, (err, result) => {
+                if (err)
+                    fail(err.message);
+                else if (typeof result.project !== "number")
+                    close();
+                else
+                    openTab(h.agent);
+            });
+        }
+    }
+
     // --- clipboard history -------------------------------------------------
 
     function showClipboard(from) {
         // Mod+V over another mode leaves it the way closing would.
-        if (open && (sending || sharing || spawning || listingDesigns))
+        if (open && (sending || sharing || spawning || listingDesigns || searchingHistory))
             close();
         clipping = true;
         clipsFrom = from;
@@ -1241,6 +1446,7 @@ PanelWindow {
     function endClipboard() {
         clipping = false;
         clips = [];
+        endHistoryState();
         status = "";
         query = "";
         input.text = "";
@@ -1290,6 +1496,7 @@ PanelWindow {
         // Over the clipboard history: the pick replaces it, keys and all.
         clipping = false;
         clips = [];
+        endHistoryState();
         status = "";
         if (open) {
             query = "";
@@ -1539,12 +1746,36 @@ PanelWindow {
                     }
                 }
 
+                // Searching conversations: where, where the › would be.
+                Rectangle {
+                    id: historyChip
+
+                    visible: root.searchingHistory
+                    anchors.left: parent.left
+                    anchors.leftMargin: Theme.spaceL
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: historyLabel.implicitWidth + 2 * Theme.spaceS
+                    height: historyLabel.implicitHeight + Theme.spaceXs
+                    radius: Theme.radiusChip
+                    color: Theme.accent
+
+                    Text {
+                        id: historyLabel
+
+                        anchors.centerIn: parent
+                        textFormat: Text.PlainText
+                        text: "Conversations · " + Conversations.scopeLabel(root.historyScope, root.historyAll)
+                        color: Theme.background
+                        font: Theme.eyebrow
+                    }
+                }
+
                 Text {
                     id: prompt
                     anchors.left: parent.left
-                    anchors.leftMargin: Theme.spaceL + (root.sending ? thumb.width + Theme.spaceS : root.sharing ? shareChip.width + Theme.spaceS : 0)
+                    anchors.leftMargin: Theme.spaceL + (root.sending ? thumb.width + Theme.spaceS : root.sharing ? shareChip.width + Theme.spaceS : root.searchingHistory ? historyChip.width + Theme.spaceS : 0)
                     anchors.verticalCenter: parent.verticalCenter
-                    text: root.sending || root.sharing ? "" : "›"
+                    text: root.sending || root.sharing || root.searchingHistory ? "" : "›"
                     color: Theme.accent
                     font: Theme.withFont(Theme.title, { weight: Font.Normal })
                 }
@@ -1577,9 +1808,9 @@ PanelWindow {
                     }
 
                     Text {
-                        visible: (!!root.sending || !!root.sharing || root.clipping || root.listingDesigns) && input.text === ""
+                        visible: (!!root.sending || !!root.sharing || root.clipping || root.listingDesigns || root.searchingHistory) && input.text === ""
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.sending ? "Send screenshot to…" : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : "Search clipboard history…"
+                        text: root.sending ? "Send screenshot to…" : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
                         color: Theme.text3
                         font: parent.font
                     }
@@ -1609,6 +1840,8 @@ PanelWindow {
                                 return;
                         } else if (root.sharing && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
                             root.shareRemember = !root.shareRemember;
+                        } else if (root.searchingHistory && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
+                            root.switchHistoryScope();
                         } else if (root.sharing && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
                             // Shift+Enter is "bring here" elsewhere: here, Enter.
                             root.activate(root.current);
@@ -1617,13 +1850,15 @@ PanelWindow {
                                 root.endClipboard();
                             else if (root.listingDesigns)
                                 root.endDesigns();
+                            else if (root.searchingHistory)
+                                root.endHistory();
                             else
                                 root.close();
                         } else if (root.clipping && event.key === Qt.Key_Delete && (event.modifiers & Qt.ShiftModifier)) {
                             root.forgetSelected();
                         } else if (root.listingDesigns && event.key === Qt.Key_Delete && (event.modifiers & Qt.ShiftModifier)) {
                             root.forgetDesign();
-                        } else if (!root.clipping && !root.listingDesigns && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
+                        } else if (!root.clipping && !root.listingDesigns && !root.searchingHistory && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
                             root.bringHere(root.current);
                         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             root.activate(root.current);
@@ -1909,9 +2144,15 @@ PanelWindow {
                     error: root.designsError,
                     loading: root.designsLoading,
                     query: root.query
+                }) : root.searchingHistory ? Conversations.emptyText({
+                    error: root.historyError,
+                    loading: root.historyLoading || root.rankPending,
+                    query: root.query,
+                    scope: root.historyScope,
+                    all: root.historyAll
                 }) : root.sharing ? (root.query === "" ? "Nothing to share" : "No matches") : root.query === "" ? "No agents or open projects" : "No matches"
 
-                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || !!root.sharing || root.clipping || root.listingDesigns) && emptyText !== "")
+                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || !!root.sharing || root.clipping || root.listingDesigns || root.searchingHistory) && emptyText !== "")
                 width: parent.width
                 height: visible ? Theme.rowHeight - Theme.spaceXs : 0
                 leftPadding: Theme.spaceL + Theme.spaceXs
@@ -2156,6 +2397,63 @@ PanelWindow {
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
                 text: (root.results.length > 0 ? "↑↓ choose  -  Enter copy  -  Shift+Del forget  -  " : "") + "Esc " + (root.clipsFrom === "palette" ? "back" : "close")
+                color: Theme.text3
+                font: Theme.hint
+            }
+
+            // The conversation search: the selected hit's excerpt, always
+            // three lines tall, whatever is selected.
+            Item {
+                visible: root.searchingHistory && root.results.length > 0
+                width: parent.width
+                height: visible ? historyPreview.height + Theme.spaceXs : 0
+
+                FontMetrics {
+                    id: historyMetrics
+
+                    font: Theme.label
+                }
+
+                Rectangle {
+                    id: historyPreview
+
+                    readonly property var hit: root.searchingHistory ? (root.results[root.current]?.entry.historyHit ?? null) : null
+
+                    x: Theme.spaceS
+                    width: parent.width - 2 * Theme.spaceS
+                    height: historyMetrics.lineSpacing * 3 + 2 * Theme.spaceS
+                    radius: Theme.radiusRow
+                    color: Theme.surface
+
+                    Text {
+                        x: Theme.spaceM
+                        y: Theme.spaceS
+                        width: parent.width - 2 * Theme.spaceM
+                        height: parent.height - 2 * Theme.spaceS
+                        // Escaped in conversations.js: only its own marks
+                        // are markup.
+                        textFormat: Text.StyledText
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 3
+                        elide: Text.ElideRight
+                        text: historyPreview.hit ? Conversations.excerptHtml(historyPreview.hit, Theme.accent) : ""
+                        color: Theme.text2
+                        font: Theme.label
+                    }
+                }
+            }
+
+            // The conversation search: the keys.
+            Text {
+                readonly property string tab: Conversations.tabHint(root.historyScope, root.historyAll)
+
+                visible: root.searchingHistory
+                width: parent.width
+                height: visible ? Theme.rowHeight - Theme.spaceXs : 0
+                leftPadding: Theme.spaceL + Theme.spaceXs
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                text: (root.results.length > 0 ? "↑↓ choose  -  Enter open  -  " : "") + (tab ? tab + "  -  " : "") + "Esc " + (root.historyFrom === "palette" ? "back" : "close")
                 color: Theme.text3
                 font: Theme.hint
             }

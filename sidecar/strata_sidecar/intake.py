@@ -27,7 +27,8 @@ creates, starts or removes anything (a parked idea can be resumed).
 - `get_brief`, `get_diff_stat`: one session's full brief, and what it has
   changed so far.
 - `search_history`: searches the project's archived intake conversations,
-  session briefs and ideas (#148), when the user asks about the past.
+  session briefs and conversations, and ideas (#148, #253), when the user
+  asks about the past.
 - `github_search`, `github_get`: the project's GitHub issues and pull
   requests (the repository `origin` points to), read by strata-core with
   GETs only: a search, or the latest updated, and one issue or pull request
@@ -137,8 +138,8 @@ they are worded.
 is in your context. When the user refers to something from before \
 ("earlier", "last week", "a few days ago", "we talked about", "that idea \
 about ..."), call `{SEARCH}` before answering: it searches this project's \
-earlier intake conversations, session briefs (also of sessions that have \
-ended) and ideas (parked, started or dropped). Turn the question into a few \
+earlier intake conversations, sessions' briefs and conversations (also of \
+sessions that have ended) and ideas (parked, started or dropped). Turn the question into a few \
 distinctive words (features, files, names; not "talked" or "idea") and, if \
 they gave a time, dates (`since` and `until`, YYYY-MM-DD, inclusive; your \
 environment has today's date). If nothing matches, try again with other words \
@@ -273,8 +274,8 @@ def server(intake_tool: IntakeTool) -> McpSdkServerConfig:
     @tool(
         "search_history",
         "Search this project's past: earlier intake conversations (what the user and the "
-        "orchestrator said, not tool output), session briefs (also of sessions that ended) "
-        "and ideas (parked, started or dropped). Matches any of the query's words, best "
+        "orchestrator said, not tool output), sessions' briefs and conversations (also of "
+        "sessions that ended) and ideas (parked, started or dropped). Matches any of the query's words, best "
         "first, at most 8 hits, each with its kind, dates, title, an excerpt and an id. "
         "Use it when the user refers to something from before.",
         {
