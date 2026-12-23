@@ -54,14 +54,21 @@ impl Interface {
         let owner = header.sender().map(|s| s.to_string());
         tracing::info!("background: {app_id} runs with no window; asking");
         let dialogs = self.dialogs.clone();
-        request::run(server, handle, owner, async move {
+        let (code, mut results) = request::run(server, handle, owner, async move {
             let result = super::notify(&dialogs, app_id, name).await;
             let mut results = HashMap::new();
             results.insert("result".to_owned(), OwnedValue::from(result));
             Response::Success(results)
         })
         .await
-        .into_reply()
+        .into_reply();
+        // Every reply says "this time" unless a choice was made, even one
+        // for a request that was closed or could not be exported: the
+        // frontend reads only `result`.
+        results
+            .entry("result".to_owned())
+            .or_insert_with(|| OwnedValue::from(super::ALLOW_ONCE));
+        (code, results)
     }
 
     #[zbus(signal)]

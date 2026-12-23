@@ -112,6 +112,10 @@ pub struct Client {
     pub initial_title: String,
     #[serde(default)]
     pub pid: i64,
+    /// An X11 window: `pid` is then the one the app gave (`_NET_WM_PID`),
+    /// which in a sandbox is its pid there.
+    #[serde(default)]
+    pub xwayland: bool,
     #[serde(default)]
     pub at: [i32; 2],
     #[serde(default)]

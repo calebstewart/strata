@@ -19,7 +19,11 @@
 //! `[Application] name` of `/proc/<pid>/root/.flatpak-info`, as the
 //! frontend identifies apps), else its class. Matching by class alone would
 //! miss a Flatpak whose class is not its app id, and the frontend would then
-//! take an open app for one in the background, and could kill it.
+//! take an open app for one in the background, and could kill it. An X11
+//! window's pid is the one the app gave, which in a sandbox is its pid
+//! there: such a window counts for its class and for every Flatpak with a
+//! process of that pid in its sandbox. An app counted that never had the
+//! window is only not asked about; one missed could be killed.
 //!
 //! **The card** ([`KIND`]) answers with `result`: 0 forbids (the frontend
 //! stores "no" and kills the instance), 1 allows, 2 allows this instance.
@@ -87,6 +91,8 @@ pub struct Window {
     pub pid: i64,
     pub class: String,
     pub focused: bool,
+    /// X11: `pid` may be a pid in the app's sandbox.
+    pub xwayland: bool,
 }
 
 /// The windows on screen (Hyprland's clients in the daemon).
@@ -98,6 +104,9 @@ pub trait Windows: Send + Sync {
 pub trait Sandbox: Send + Sync {
     /// The Flatpak app `pid` runs in, if any.
     fn app_of(&self, pid: i64) -> Option<String>;
+    /// The Flatpak apps with a process whose pid in its own sandbox is
+    /// `pid`.
+    fn apps_with_inner_pid(&self, pid: i64) -> Vec<String>;
     /// The processes of the instance `instance`.
     fn processes(&self, instance: &str) -> Vec<i32>;
     /// Sends `signal` to `pid`; false when it is gone or not ours.
@@ -181,20 +190,28 @@ impl Background {
         let windows = self.windows.list().await?;
         let mut states = BTreeMap::new();
         for w in windows {
-            let id = self
-                .sandbox
-                .app_of(w.pid)
-                .unwrap_or_else(|| w.class.trim().to_owned());
-            if id.is_empty() {
-                continue;
+            let mut ids = Vec::new();
+            if w.xwayland {
+                ids.push(w.class.trim().to_owned());
+                if w.pid > 0 {
+                    ids.extend(self.sandbox.apps_with_inner_pid(w.pid));
+                }
+            } else {
+                ids.push(
+                    self.sandbox
+                        .app_of(w.pid)
+                        .unwrap_or_else(|| w.class.trim().to_owned()),
+                );
             }
             let state = if w.focused {
                 STATE_ACTIVE
             } else {
                 STATE_RUNNING
             };
-            let entry = states.entry(id).or_insert(STATE_BACKGROUND);
-            *entry = (*entry).max(state);
+            for id in ids.into_iter().filter(|id| !id.is_empty()) {
+                let entry = states.entry(id).or_insert(STATE_BACKGROUND);
+                *entry = (*entry).max(state);
+            }
         }
         Ok(states)
     }
@@ -356,10 +373,28 @@ pub fn flatpak_info(text: &str) -> (Option<String>, Option<String>) {
     (name, instance)
 }
 
+/// A process's pid in its innermost pid namespace, from `/proc/<pid>/status`
+/// (`NSpid:`, outermost first), only when it is in a namespace of its own.
+pub fn inner_pid(status: &str) -> Option<i64> {
+    let line = status.lines().find_map(|l| l.strip_prefix("NSpid:"))?;
+    let pids: Vec<&str> = line.split_whitespace().collect();
+    if pids.len() < 2 {
+        return None;
+    }
+    pids.last()?.parse().ok()
+}
+
 /// The daemon's [`Sandbox`]: `/proc`.
 pub struct Proc;
 
 impl Proc {
+    fn pids() -> impl Iterator<Item = i32> {
+        std::fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok())
+    }
+
     fn info(pid: i64) -> Option<String> {
         std::fs::read_to_string(format!("/proc/{pid}/root/.flatpak-info")).ok()
     }
@@ -373,11 +408,21 @@ impl Sandbox for Proc {
         flatpak_info(&Self::info(pid)?).0
     }
 
+    fn apps_with_inner_pid(&self, pid: i64) -> Vec<String> {
+        let mut apps: Vec<String> = Self::pids()
+            .filter(|p| {
+                std::fs::read_to_string(format!("/proc/{p}/status"))
+                    .is_ok_and(|s| inner_pid(&s) == Some(pid))
+            })
+            .filter_map(|p| flatpak_info(&Self::info(i64::from(p))?).0)
+            .collect();
+        apps.sort();
+        apps.dedup();
+        apps
+    }
+
     fn processes(&self, instance: &str) -> Vec<i32> {
-        let Ok(dir) = std::fs::read_dir("/proc") else {
-            return Vec::new();
-        };
-        dir.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok())
+        Self::pids()
             .filter(|pid| {
                 Self::info(i64::from(*pid))
                     .is_some_and(|t| flatpak_info(&t).1.as_deref() == Some(instance))
@@ -405,6 +450,7 @@ impl Windows for Hyprland {
                     pid: c.pid,
                     class: c.class,
                     focused: c.focus_history == 0,
+                    xwayland: c.xwayland,
                 })
                 .collect())
         })

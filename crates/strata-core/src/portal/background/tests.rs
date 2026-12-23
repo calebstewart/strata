@@ -29,12 +29,24 @@ struct FakeSandbox {
     procs: Mutex<BTreeMap<i32, (String, String)>>,
     sent: Mutex<Vec<(i32, i32)>>,
     quit_on_term: Mutex<Vec<i32>>,
+    /// (pid in the sandbox, app).
+    inner: Mutex<Vec<(i64, String)>>,
 }
 
 impl Sandbox for FakeSandbox {
     fn app_of(&self, pid: i64) -> Option<String> {
         let pid = i32::try_from(pid).ok()?;
         self.procs.lock().unwrap().get(&pid).map(|(a, _)| a.clone())
+    }
+
+    fn apps_with_inner_pid(&self, pid: i64) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(p, _)| *p == pid)
+            .map(|(_, a)| a.clone())
+            .collect()
     }
 
     fn processes(&self, instance: &str) -> Vec<i32> {
@@ -75,6 +87,14 @@ fn window(pid: i64, class: &str, focused: bool) -> Window {
         pid,
         class: class.into(),
         focused,
+        xwayland: false,
+    }
+}
+
+fn x11(pid: i64, class: &str, focused: bool) -> Window {
+    Window {
+        xwayland: true,
+        ..window(pid, class, focused)
     }
 }
 
@@ -135,6 +155,41 @@ async fn windows_map_to_their_flatpak_else_their_class() {
             ("org.gnome.Fractal".to_owned(), STATE_ACTIVE),
         ])
     );
+}
+
+#[tokio::test]
+async fn an_x11_window_counts_for_its_class_and_the_flatpaks_with_its_pid() {
+    // Its pid is the app's own in its sandbox (2), not the host's, and
+    // host pid 2 is not in a Flatpak.
+    let (_hub, b, _w, s) = core(vec![x11(2, "discord", true)]);
+    {
+        let mut p = s.procs.lock().unwrap();
+        p.insert(2, ("org.unrelated.App".into(), "8".into()));
+        let mut inner = s.inner.lock().unwrap();
+        inner.push((2, "com.discordapp.Discord".into()));
+        // Another sandbox with a pid 2 counts too: missing an app could get
+        // it killed, counting one only spares it a question.
+        inner.push((2, "org.gnome.Fractal".into()));
+        inner.push((3, "org.other.App".into()));
+    }
+    let states = b.app_states().await.unwrap();
+    assert_eq!(
+        states,
+        BTreeMap::from([
+            ("com.discordapp.Discord".to_owned(), STATE_ACTIVE),
+            ("discord".to_owned(), STATE_ACTIVE),
+            ("org.gnome.Fractal".to_owned(), STATE_ACTIVE),
+        ])
+    );
+}
+
+#[test]
+fn the_inner_pid_is_the_last_of_nspid() {
+    assert_eq!(inner_pid("Name:\tdiscord\nNSpid:\t48211\t2\n"), Some(2));
+    assert_eq!(inner_pid("NSpid:\t48211\t9\t3\n"), Some(3));
+    // Not in a namespace of its own.
+    assert_eq!(inner_pid("NSpid:\t48211\n"), None);
+    assert_eq!(inner_pid("Name:\tx\n"), None);
 }
 
 #[tokio::test]
@@ -476,6 +531,41 @@ async fn notify_background_asks_with_the_card() {
     assert!(dialogs.answer(id, 1, Map::new()).unwrap());
     let (code, results) = call.await.unwrap();
     assert_eq!(code, 0);
+    assert_eq!(u32::try_from(&*results["result"]).unwrap(), ALLOW_ONCE);
+}
+
+#[tokio::test]
+async fn a_closed_request_still_says_this_time() {
+    let Some((_dir, _bus, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let (hub, _dialogs, _b, _backend) = backend(&address, vec![]).await;
+    let client = connect(&address).await;
+    let proxy = zbus::Proxy::new(&client, NAME, PATH, BACKGROUND)
+        .await
+        .unwrap();
+    let handle = "/org/freedesktop/portal/desktop/notify/background2";
+    let call = tokio::spawn(async move {
+        proxy
+            .call::<_, _, (u32, HashMap<String, OwnedValue>)>(
+                "NotifyBackground",
+                &(
+                    OwnedObjectPath::try_from(handle).unwrap(),
+                    "org.gnome.Fractal",
+                    "Fractal",
+                ),
+            )
+            .await
+            .unwrap()
+    });
+    listed(&hub).await;
+    let request = zbus::Proxy::new(&client, NAME, handle, "org.freedesktop.impl.portal.Request")
+        .await
+        .unwrap();
+    request.call::<_, _, ()>("Close", &()).await.unwrap();
+    let (code, results) = call.await.unwrap();
+    assert_eq!(code, 2);
     assert_eq!(u32::try_from(&*results["result"]).unwrap(), ALLOW_ONCE);
 }
 
