@@ -117,6 +117,7 @@ Each name can appear once.
 | `spend` | Spend · week | never |
 | `power-mode` | Power mode | power-profiles-daemon is missing |
 | `charge-limit` | Charge limit | the battery has no limit |
+| `vpn` | VPN (not in the default) | NetworkManager has no saved VPN or WireGuard connection (`--` without NetworkManager or strata-core) |
 
 Tiles fill rows of four in list order. The last row never holds a tile alone: five tiles are laid out 3 + 2. The tiles in a row share its width. When a tile's device is missing, the next tile in the list takes its place. The shade shows at most 8 tiles (two rows), so you can list more than that: on a machine that lacks some of the devices, the extra names fill in.
 

@@ -11,7 +11,7 @@ Canvas {
     // headphones, mouse, sun, coin, chevron, check, lock, cup, moon,
     // moon-off, clock,
     // play, pause, prev, next, note, close, bolt, leaf, gauge, battery,
-    // battery-full, battery-limit, plug.
+    // battery-full, battery-limit, plug, shield, shield-off.
     // Anything else draws nothing.
     property string name
     property color color: Theme.text2
@@ -69,6 +69,9 @@ Canvas {
             "battery-full": [{ d: battery }, { d: "M5.5 9.5h11v5h-11z", fill: true }],
             "battery-limit": [{ d: battery }, { d: "M5.5 9.5h7.5v5h-7.5z", fill: true }, { d: "M15.5 6v12", width: 1.6 }],
             "plug": [{ d: "M9 3.5v4M15 3.5v4M6.5 7.5h11v3a5.5 5.5 0 0 1 -11 0zM12 16v4.5" }],
+            // VPN: a shield, ticked while one is up.
+            "shield": [{ d: "M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.9c-4.3-1.6-7.5-5.3-7.5-9.9V6z" }, { d: "M8.8 12.2l2.2 2.2l4.2-4.4", width: 2 }],
+            "shield-off": [{ d: "M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.9c-4.3-1.6-7.5-5.3-7.5-9.9V6z" }],
             "close": [{ d: "M6 6l12 12M18 6L6 18", width: 3 }]
         };
     }

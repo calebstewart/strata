@@ -24,6 +24,8 @@
 //! - `awake`: keep awake, an idle inhibitor held on request.
 //! - `power`: the power profile and the battery's charge limit, through
 //!   power-profiles-daemon and UPower.
+//! - `vpn`: NetworkManager's saved VPN and WireGuard connections, brought
+//!   up and down.
 //! - `clipboard`: clipboard history for the palette, in memory, cleared on
 //!   lock.
 //! - `portal`: strata's xdg-desktop-portal backend, and the portal dialogs
@@ -54,6 +56,7 @@ mod spawn;
 mod state;
 mod store;
 mod tray;
+mod vpn;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -456,6 +459,20 @@ async fn run(config: Config) -> Result<(), String> {
         }
     };
 
+    // Saved VPNs (#255), through NetworkManager on the system bus.
+    let vpn = match zbus::Connection::system().await {
+        Ok(connection) => {
+            let dbus = Arc::new(vpn::dbus::Dbus::new(connection));
+            let service = vpn::VpnService::new(hub.clone(), Box::new(dbus.clone()));
+            tokio::spawn(vpn::dbus::follow(dbus, service.clone()));
+            service
+        }
+        Err(err) => {
+            tracing::warn!("no system bus ({err}); no VPN");
+            vpn::VpnService::new(hub.clone(), Box::new(vpn::dbus::Unavailable))
+        }
+    };
+
     let mut registry = Registry::new();
     register_core(&mut registry, hub.clone());
     attention::register(&mut registry, hub.clone());
@@ -470,6 +487,7 @@ async fn run(config: Config) -> Result<(), String> {
     awake::rpc::register(&mut registry, awake.clone());
     portal::inhibit::rpc::register(&mut registry, inhibits.clone());
     power::rpc::register(&mut registry, power);
+    vpn::rpc::register(&mut registry, vpn);
     share::register(
         &mut registry,
         shares,
