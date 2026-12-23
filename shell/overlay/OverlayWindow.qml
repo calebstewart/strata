@@ -198,6 +198,7 @@ PanelWindow {
                     projects: StrataState.projects
                     awake: StrataState.connected ? (StrataState.parts.awake ?? null) : null
                     power: StrataState.connected ? (StrataState.parts.power ?? null) : null
+                    vpn: StrataState.connected ? (StrataState.parts.vpn ?? null) : null
                     battery: Battery
                     daemon: StrataState
                     now: root.host.now
