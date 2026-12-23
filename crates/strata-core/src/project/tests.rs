@@ -2045,3 +2045,48 @@ async fn panels_with_a_placeholder_serial_are_told_apart() {
     assert_eq!(f.hypr.shown("DP-2"), b.workspace);
     assert_eq!(f.hypr.shown("mock-1"), a.workspace);
 }
+
+#[tokio::test]
+async fn a_project_has_a_default_model() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let project = service.open_path(&f.repo_path()).await.unwrap().project;
+    assert_eq!(project.default_model, None);
+    let key = project.workspace.clone();
+
+    let set = service
+        .set_default_model(&key, Some("opus[1m]"))
+        .await
+        .unwrap();
+    assert_eq!(set.default_model.as_deref(), Some("opus[1m]"));
+    // Published, and kept across a restart.
+    let part = &f.hub.snapshot().parts["projects"];
+    assert_eq!(part[0]["defaultModel"], "opus[1m]");
+    let service = f.service();
+    let listed = service.list().await.unwrap();
+    assert_eq!(listed[0].default_model.as_deref(), Some("opus[1m]"));
+
+    // Not a model name, or no such project: refused, and left as it was.
+    let err = service
+        .set_default_model(&key, Some("two words"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, strata_ipc::codes::INVALID_PARAMS);
+    let err = service
+        .set_default_model("nope", Some("sonnet"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, strata_ipc::codes::NOT_FOUND);
+    let listed = service.list().await.unwrap();
+    assert_eq!(listed[0].default_model.as_deref(), Some("opus[1m]"));
+
+    // Cleared, by null, `none` or `default`.
+    for clear in [None, Some("none"), Some("default")] {
+        service
+            .set_default_model(&key, Some("sonnet"))
+            .await
+            .unwrap();
+        let cleared = service.set_default_model(&key, clear).await.unwrap();
+        assert_eq!(cleared.default_model, None);
+    }
+}

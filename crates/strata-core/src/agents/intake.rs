@@ -117,7 +117,8 @@ pub struct Proposal {
     pub title: String,
     pub branch: String,
     pub brief: String,
-    /// `None`: Claude Code's default.
+    /// `None`: not picked, so the project's default model, else Claude
+    /// Code's. `default`: Claude Code's, picked over the project's.
     pub model: Option<String>,
     /// Unix milliseconds.
     pub proposed_at: i64,
@@ -140,7 +141,10 @@ impl Proposal {
         if brief.is_empty() {
             return Err(RpcError::invalid_params("the brief is empty"));
         }
-        let model = match model {
+        // Claude Code's default stays as picked: it wins over the
+        // project's default model (`Start::model_picked`).
+        let model = match model.map(str::trim) {
+            Some("default") => Some("default".to_owned()),
             Some(m) => check_model(m)?,
             None => None,
         };
@@ -1406,10 +1410,7 @@ impl AgentService {
             service: self,
             project,
         };
-        let start = Start {
-            model: card.model.clone(),
-            mode: None,
-        };
+        let start = Start::new(card.model.as_deref(), None, false)?;
         let spawned = self
             .spawn_from(
                 cwd,

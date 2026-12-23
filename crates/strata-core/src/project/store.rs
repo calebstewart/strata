@@ -1,6 +1,7 @@
 //! Queries on the `projects` and `project_terminals` tables
 //! (`store/migrations/0001_projects.sql`, `0005_project_colours.sql`,
-//! `0023_project_default_mode.sql`, `0026_project_monitor.sql`), and
+//! `0023_project_default_mode.sql`, `0026_project_monitor.sql`,
+//! `0035_project_default_model.sql`), and
 //! `monitors_seen` (`0026_project_monitor.sql`).
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -20,6 +21,10 @@ pub struct ProjectRow {
     /// picked for them (#175); never `bypassPermissions`. `None`: Claude
     /// Code's settings decide.
     pub default_permission_mode: Option<String>,
+    /// The model new hosted sessions in it start on, when none is picked
+    /// for them (#257): an alias or a full id. `None`: Claude Code's
+    /// settings decide.
+    pub default_model: Option<String>,
     /// The monitor it belongs to (#240), by its key (see
     /// `project::monitors`); kept while that monitor is unplugged.
     pub monitor: Option<String>,
@@ -69,7 +74,8 @@ pub struct TerminalRow {
 }
 
 const PROJECT_COLUMNS: &str =
-    "id, path, name, workspace, is_open, last_opened_at, color, default_permission_mode, monitor";
+    "id, path, name, workspace, is_open, last_opened_at, color, default_permission_mode, monitor, \
+     default_model";
 const TERMINAL_COLUMNS: &str = "id, project_id, window_address, cwd, command, position";
 
 fn project(row: &Row) -> rusqlite::Result<ProjectRow> {
@@ -83,6 +89,7 @@ fn project(row: &Row) -> rusqlite::Result<ProjectRow> {
         color: row.get::<_, Option<u32>>(6)?,
         default_permission_mode: row.get(7)?,
         monitor: row.get(8)?,
+        default_model: row.get(9)?,
     })
 }
 
@@ -327,6 +334,31 @@ pub fn default_mode(conn: &Connection, id: i64) -> rusqlite::Result<Option<Strin
     .map(Option::flatten)
 }
 
+/// Sets (or, with `None`, clears) the model new hosted sessions in the
+/// project start on. The caller checks the model.
+pub fn set_default_model(
+    conn: &Connection,
+    id: i64,
+    model: Option<&str>,
+) -> rusqlite::Result<bool> {
+    let changed = conn.execute(
+        "UPDATE projects SET default_model = ?2 WHERE id = ?1",
+        params![id, model],
+    )?;
+    Ok(changed > 0)
+}
+
+/// The model new hosted sessions in project `id` start on.
+pub fn default_model(conn: &Connection, id: i64) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT default_model FROM projects WHERE id = ?1",
+        [id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map(Option::flatten)
+}
+
 /// Brings colours in line with the open flag, at startup: closed projects
 /// hold none (databases from before colours were freed on close have them),
 /// and open projects without one get the lowest free index, in the order
@@ -488,7 +520,7 @@ mod tests {
     /// Adds the columns later migrations give `projects` (0023, 0026),
     /// which the queries read, to a database migrated only part of the way.
     fn later_project_columns(conn: &Connection) {
-        for version in [23, 26] {
+        for version in [23, 26, 35] {
             let m = crate::store::MIGRATIONS
                 .iter()
                 .find(|m| m.version == version)

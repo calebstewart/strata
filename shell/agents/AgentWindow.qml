@@ -66,9 +66,10 @@
 // The status strip shows the session's model and permission mode as two
 // controls; a click opens a menu of models (Claude Code's aliases, or
 // "Other…" for a full id) or of modes. Bypass asks first (BypassConfirm).
-// The + new tab has the same controls for the agent it starts; its mode
-// starts as the project's default (project.defaultMode), which the link
-// beside them shows and changes (any mode but Bypass).
+// The + new tab has the same controls for the agent it starts; its model
+// and mode start as the project's defaults (project.defaultModel,
+// project.defaultMode), which the link beside them shows and changes: a
+// menu of the two, each opening its own (any model; any mode but Bypass).
 //
 // Each tab has a menu (SessionMenu: ⋯ on the selected tab, or a right-click)
 // with those and Delete…, which confirms first (DeleteConfirm). × on the other
@@ -360,19 +361,23 @@ FloatingWindow {
     // The session whose title is being edited in the header, or "".
     property string renaming: ""
     // The model and mode the + new tab's agent starts with, as picked there
-    // ("": not picked; the mode then is the project's default, else Claude
-    // Code's settings decide).
+    // ("": not picked; each then is the project's default, else Claude
+    // Code's settings decide). "default" as the model is Claude Code's
+    // default picked over the project's.
     property string newModel: ""
     property string newMode: ""
     // The project's default mode for new sessions (project.defaultMode, #175;
     // "": none). Never bypass.
     readonly property string projectMode: project ? (project.defaultPermissionMode ?? "") : ""
+    // The project's default model for new sessions (project.defaultModel,
+    // #257; "": none).
+    readonly property string projectModel: project ? (project.defaultModel ?? "") : ""
     // The tab the model or mode menu (or the Bypass confirm) is for.
     property string pickFor: ""
     // The session the design path is asked for.
     property string designFor: ""
     // A menu, confirm or rename has the keyboard: the session keys wait.
-    readonly property bool modal: menu.open || hostPop.open || deleteConfirm.open || renaming !== "" || modelMenu.open || modeMenu.open || bypassConfirm.open || designMenu.open || issueMenu.open
+    readonly property bool modal: menu.open || hostPop.open || deleteConfirm.open || renaming !== "" || modelMenu.open || modeMenu.open || defaultsMenu.open || bypassConfirm.open || designMenu.open || issueMenu.open
 
     onSelectedIdChanged: {
         if (draftFor !== "") {
@@ -637,7 +642,8 @@ FloatingWindow {
             branch: branch,
             brief: brief
         };
-        if (model !== "" && model !== "default")
+        // "default" is Claude Code's, picked over the project's default.
+        if (model !== "")
             params.model = model;
         StrataState.call("project.intake.start", params, (err, result) => {
             starting = false;
@@ -881,7 +887,8 @@ FloatingWindow {
             branch: branch,
             brief: brief
         };
-        if (model !== "" && model !== "default")
+        // "default" is Claude Code's, picked over the project's default.
+        if (model !== "")
             params.model = model;
         StrataState.call("project.issue.start", params, (err, result) => {
             const left = Object.assign({}, startingIssues);
@@ -1454,9 +1461,11 @@ FloatingWindow {
 
     function modelOf(tab) {
         if (tab === "new")
-            return newModel;
+            return newModel || projectModel;
+        if (tab === "project")
+            return projectModel || "none";
         if (tab === "proposal")
-            return card.model;
+            return card.model || projectModel;
         const a = agentFor(tab);
         return a ? (a.model ?? "") : "";
     }
@@ -1474,6 +1483,7 @@ FloatingWindow {
     // selected tab's.
     function openModelMenu(chip, forTab) {
         pickFor = forTab ?? selectedId;
+        modelMenu.heading = "";
         modelMenu.items = chips.models.map(m => ({
                     value: m,
                     label: chips.modelLabel(m),
@@ -1508,6 +1518,62 @@ FloatingWindow {
         modeMenu.show(chip.mapToItem(modeMenu, 0, chip.height + Theme.spaceXs));
     }
 
+    // The project's default model: Claude Code's default (none), an alias
+    // or a full id.
+    function openProjectModelMenu(chip) {
+        pickFor = "project";
+        modelMenu.heading = "New sessions in " + (project ? project.name : "this project") + " start on, unless you pick a model for one:";
+        modelMenu.items = [
+            {
+                value: "none",
+                label: "Claude Code's default",
+                about: "No project default: your settings decide."
+            }
+        ].concat(chips.models.filter(m => m !== "default").map(m => ({
+                        value: m,
+                        label: chips.modelLabel(m),
+                        about: m
+                    })));
+        modelMenu.current = modelOf("project");
+        modelMenu.show(chip.mapToItem(modelMenu, 0, chip.height + Theme.spaceXs));
+    }
+
+    // The + new tab's link: the project's two defaults, each opening its
+    // own menu at the same place.
+    function openProjectDefaultsMenu(chip) {
+        defaultsMenu.from = chip;
+        defaultsMenu.heading = "New sessions in " + (project ? project.name : "this project") + " start with, unless you pick for one:";
+        defaultsMenu.items = [
+            {
+                value: "model",
+                label: "Model",
+                about: projectModel === "" ? "Claude Code's default" : chips.modelLabel(projectModel)
+            },
+            {
+                value: "mode",
+                label: "Permission mode",
+                about: projectMode === "" ? "Claude Code's settings" : chips.modeLabel(projectMode)
+            }
+        ];
+        defaultsMenu.current = "";
+        defaultsMenu.show(chip.mapToItem(defaultsMenu, 0, chip.height + Theme.spaceXs));
+    }
+
+    // What the + new tab's link says about the project's defaults.
+    function projectDefaultsText() {
+        if (projectModel === "" && projectMode === "")
+            return "· set project defaults";
+        const picked = (projectModel !== "" && newModel !== "") || (projectMode !== "" && newMode !== "");
+        if (!picked)
+            return projectModel !== "" && projectMode !== "" ? "· the project's defaults · change" : "· the project's default · change";
+        const set = [];
+        if (projectModel !== "")
+            set.push(chips.modelLabel(projectModel));
+        if (projectMode !== "")
+            set.push(chips.modeLabel(projectMode));
+        return (set.length > 1 ? "· project defaults: " : "· project default: ") + set.join(", ");
+    }
+
     // Where a change that a session takes at its next start is said.
     function applied(tab, what, result) {
         if (selectedId === tab && result && result.applied === "nextStart")
@@ -1516,11 +1582,21 @@ FloatingWindow {
 
     function setModel(tab, value) {
         if (tab === "new") {
-            newModel = value === "default" ? "" : value;
+            // The project's default (or, without one, Claude Code's) is "not
+            // picked": anything else, Default in a project with a default
+            // included, is sent, and wins over the default.
+            newModel = value === (projectModel || "default") ? "" : value;
+            return;
+        }
+        if (tab === "project") {
+            StrataState.call("project.defaultModel", {
+                project: projectId,
+                model: value === "none" ? null : value
+            }, err => report(err));
             return;
         }
         if (tab === "proposal") {
-            card.model = value === "default" ? "" : value;
+            card.model = value === (projectModel || "default") ? "" : value;
             return;
         }
         const a = agentFor(tab);
@@ -2250,7 +2326,8 @@ FloatingWindow {
             issue: !win.proposal && win.issueCard ? win.issueCard.issue : 0
             issueUrl: !win.proposal && win.issueCard ? win.issueCard.url : ""
             starting: win.proposal ? win.starting : win.startingIssues[issue] === true
-            modelLabel: m => chips.modelLabel(m === "" ? "default" : m)
+            // Not picked: Start takes the project's default model.
+            modelLabel: m => chips.modelLabel(m === "" ? (win.projectModel || "default") : m)
             onStart: (title, branch, brief, model) => startCard(title, branch, brief, model, false)
             onStartInBackground: (title, branch, brief, model) => startCard(title, branch, brief, model, true)
 
@@ -2326,29 +2403,30 @@ FloatingWindow {
                     id: chips
 
                     anchors.verticalCenter: parent.verticalCenter
-                    model: win.newModel
+                    model: win.modelOf("new")
                     mode: win.modeOf("new")
                     onModelClicked: chip => win.openModelMenu(chip)
                     onModeClicked: chip => win.openModeMenu(chip)
                 }
 
-                // The project's default mode, and where it is changed.
+                // The project's default model and mode, and where they are
+                // changed.
                 Text {
-                    id: projectModeLink
+                    id: projectDefaultsLink
 
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: win.projectMode === "" ? "· set a project default" : win.newMode === "" ? "· the project's default · change" : "· project default: " + chips.modeLabel(win.projectMode)
-                    color: projectModeArea.containsMouse ? Theme.foreground : Theme.text3
+                    text: win.projectDefaultsText()
+                    color: projectDefaultsArea.containsMouse ? Theme.foreground : Theme.text3
                     font: Theme.hint
 
                     MouseArea {
-                        id: projectModeArea
+                        id: projectDefaultsArea
 
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: win.openProjectModeMenu(projectModeLink)
+                        onClicked: win.openProjectDefaultsMenu(projectDefaultsLink)
                     }
                 }
             }
@@ -2536,6 +2614,23 @@ FloatingWindow {
 
             other: "A full model id, e.g. claude-opus-5-5"
             onPicked: value => win.setModel(win.pickFor, value)
+            onClosed: (win.reviewing ? review : reply).forceActiveFocus()
+        }
+
+        // The + new tab's project defaults: Model or Permission mode, each
+        // opening its menu where this one was.
+        PickMenu {
+            id: defaultsMenu
+
+            // The link it hangs from, where the next menu hangs too.
+            property Item from: null
+
+            onPicked: value => {
+                if (value === "model")
+                    win.openProjectModelMenu(from);
+                else
+                    win.openProjectModeMenu(from);
+            }
             onClosed: (win.reviewing ? review : reply).forceActiveFocus()
         }
 

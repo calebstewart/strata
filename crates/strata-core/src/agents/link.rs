@@ -80,6 +80,7 @@ mod tests {
             last_opened_at: None,
             color: None,
             default_permission_mode: None,
+            default_model: None,
             home: false,
         }
     }

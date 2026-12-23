@@ -182,6 +182,10 @@ A running session switches at once. Unset, your Claude Code settings decide.
 
 A project can have a default mode for new sessions, for example Auto. Set it from the **+ new** tab or the intake tab, or with `strata project mode <project> <mode>` (`none` clears it). Bypass can't be a project default. A mode you pick for a session wins over the default. Changing the default doesn't affect existing agents.
 
+#### A project's default model
+
+A project can also have a default model for new sessions, for example Sonnet for a docs project. Set it from the **+ new** tab, or with `strata project model <project> <model>`, which takes an alias or a full model id (`none` clears it; without a model it shows the current one). On the **+ new** tab, the link after the model and mode controls opens a short menu of the two defaults, and each one opens its own menu. A model you pick for a session wins over the default. That includes **Default model** (`--model default`), which gives you Claude Code's default instead. The sessions that follow it are the same ones that follow the default mode. An intake proposal card's model chip shows the default as well, and Start uses it unless you pick another model on the card. Changing the default doesn't affect existing agents.
+
 ### Permission requests
 
 A hosted agent's permission requests and questions wait in strata until you answer them. You can answer:

@@ -606,10 +606,7 @@ impl AgentService {
                 .map(|p| p.path.clone())
                 .ok_or_else(|| RpcError::not_found(format!("no project {project}")))?
         };
-        let start = Start {
-            model: card.model.clone(),
-            mode: None,
-        };
+        let start = Start::new(card.model.as_deref(), None, false)?;
         let spawned = self
             .spawn_from(
                 cwd,

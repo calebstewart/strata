@@ -11,6 +11,9 @@
 //!   without either, Claude Code's settings decide). It is stored as the
 //!   agent's own mode at the spawn, so changing the default later leaves
 //!   existing agents alone. It is never bypass ([`check_default_mode`]).
+//! - **A project's default model** (#257, `project.defaultModel`): the same
+//!   for the model. A model picked for the session wins, `default` (Claude
+//!   Code's default) included ([`Start::model_picked`]).
 //! - **Changing** (`agent.model`, `agent.mode`): stored at once, and sent to
 //!   the running session (`agent.host.model`, `agent.host.mode`, the SDK's
 //!   `set_model` and `set_permission_mode`); a session that is not running
@@ -110,16 +113,29 @@ pub fn check_model(model: &str) -> Result<Option<String>, RpcError> {
     Ok(Some(model.to_owned()))
 }
 
+/// A project's default model (`project.defaultModel`): a model name, or
+/// `None` (empty, `default` or `none`) to clear it.
+pub fn check_default_model(model: Option<&str>) -> Result<Option<String>, RpcError> {
+    match model.map(str::trim) {
+        None | Some("none") => Ok(None),
+        Some(model) => check_model(model),
+    }
+}
+
 /// What a hosted agent starts with.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Start {
     pub model: Option<String>,
     pub mode: Option<String>,
+    /// A model was picked for it, `default` included (so `model` may be
+    /// `None`): the project's default model does not apply.
+    pub model_picked: bool,
 }
 
 impl Start {
     /// Checked: a known mode, a model name, and bypass only with `confirm`.
     pub fn new(model: Option<&str>, mode: Option<&str>, confirm: bool) -> Result<Self, RpcError> {
+        let model_picked = model_picked(model);
         let model = match model {
             Some(m) => check_model(m)?,
             None => None,
@@ -131,7 +147,11 @@ impl Start {
         if mode.as_deref() == Some(BYPASS) && !confirm {
             return Err(bypass_unconfirmed());
         }
-        Ok(Self { model, mode })
+        Ok(Self {
+            model,
+            mode,
+            model_picked,
+        })
     }
 
     /// Without a mode of its own, the project's default (`default`, as
@@ -147,6 +167,15 @@ impl Start {
         self
     }
 
+    /// Without a model picked for it, the project's default (`default`, as
+    /// stored; checked again).
+    pub(super) fn or_default_model(mut self, default: Option<String>) -> Self {
+        if !self.model_picked && self.model.is_none() {
+            self.model = check_default_model(default.as_deref()).ok().flatten();
+        }
+        self
+    }
+
     /// Adds them to `agent.host.spawn`'s params, where set.
     pub(super) fn add_to(&self, params: &mut Value) {
         if let Some(model) = &self.model {
@@ -156,6 +185,12 @@ impl Start {
             params["permissionMode"] = json!(mode);
         }
     }
+}
+
+/// Whether `model`, as `agent.spawn` was given it, picks one: any value,
+/// `default` included, but not an empty one.
+fn model_picked(model: Option<&str>) -> bool {
+    model.is_some_and(|m| !m.trim().is_empty())
 }
 
 fn bypass_unconfirmed() -> RpcError {
@@ -229,6 +264,15 @@ impl AgentService {
     pub(super) fn project_default_mode(&self, project: i64) -> Option<String> {
         crate::project::store::default_mode(&self.store.conn(), project).unwrap_or_else(|err| {
             tracing::warn!("cannot read project {project}'s default mode: {err}");
+            None
+        })
+    }
+
+    /// The model new sessions in `project` start on, if it has one
+    /// (`projects.default_model`).
+    pub(super) fn project_default_model(&self, project: i64) -> Option<String> {
+        crate::project::store::default_model(&self.store.conn(), project).unwrap_or_else(|err| {
+            tracing::warn!("cannot read project {project}'s default model: {err}");
             None
         })
     }
@@ -458,6 +502,45 @@ mod tests {
         assert_eq!(Start::default().or_default_mode(None).mode, None);
         let start = Start::default().or_default_mode(Some(BYPASS.into()));
         assert_eq!(start.mode, None);
+    }
+
+    #[test]
+    fn a_project_default_model_is_any_model_name() {
+        assert_eq!(
+            check_default_model(Some("sonnet")).unwrap().as_deref(),
+            Some("sonnet")
+        );
+        assert_eq!(check_default_model(None).unwrap(), None);
+        assert_eq!(check_default_model(Some("none")).unwrap(), None);
+        assert_eq!(check_default_model(Some("default")).unwrap(), None);
+        assert_eq!(check_default_model(Some(" ")).unwrap(), None);
+        assert!(check_default_model(Some("not a model")).is_err());
+
+        // A model picked wins, Claude Code's default included; without
+        // one, the project's default.
+        let sonnet = || Some("sonnet".to_owned());
+        let start = Start::new(Some("opus"), None, false).unwrap();
+        assert_eq!(
+            start.or_default_model(sonnet()).model.as_deref(),
+            Some("opus")
+        );
+        let start = Start::new(Some("default"), None, false).unwrap();
+        assert_eq!(start.model, None);
+        assert_eq!(start.or_default_model(sonnet()).model, None);
+        let start = Start::new(None, None, false).unwrap();
+        assert_eq!(
+            start.or_default_model(sonnet()).model.as_deref(),
+            Some("sonnet")
+        );
+        let start = Start::new(Some(""), None, false).unwrap();
+        assert_eq!(
+            start.or_default_model(sonnet()).model.as_deref(),
+            Some("sonnet")
+        );
+        assert_eq!(Start::default().or_default_model(None).model, None);
+        // A stored value that is not a model name is not used.
+        let start = Start::default().or_default_model(Some("rm -rf".into()));
+        assert_eq!(start.model, None);
     }
 
     #[test]
