@@ -20,7 +20,7 @@ Focus mode, Wi-Fi, Bluetooth and muting the output or the mic are in the palette
 
 ## Clipboard history
 
-`Mod+V` opens the palette on what you have copied since you last unlocked: text, images and files, newest first, with a preview of the one selected. `Enter` puts it back on the clipboard, and `Shift+Delete` forgets it. The history is kept in memory only and dropped when the screen locks. Copies from password managers are never kept, including LastPass, Bitwarden and 1Password in Chromium.
+`Mod+V` opens the palette on what you have copied since you last unlocked, with a preview of the one selected. Copies from password managers are never kept, and the history is dropped when the screen locks: see [Clipboard history](clipboard.md).
 
 ## Power actions that ask first
 
@@ -29,6 +29,5 @@ Reboot, power off and log out ask for a second `Enter`. Lock and suspend happen 
 ## In the documentation
 
 - [Palette](../../docs/usage.md#palette): what it searches and how it ranks.
-- [Clipboard history](../../docs/usage.md#clipboard-history): what is kept, and what never is.
 - [Starting an agent](../../docs/agents.md#starting-one): every way to start a hosted agent.
 - [Design: Principles](../../docs/design.md#principles): "One search for everything".

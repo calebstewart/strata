@@ -1,0 +1,18 @@
+<div class="desk scr-stage" role="img" aria-label="Illustration: the scratch terminal dropped over a project">
+  <div class="sline abs"><i class="on" style="--c:var(--project-1)"></i><i style="--c:var(--project-2)"></i><i style="--c:var(--project-3)"></i><i class="gp"></i><i class="fx" style="--c:var(--notify)"></i><i class="fx" style="--c:var(--text-3)"></i></div>
+  <div class="scr-under wins"><div class="win"><span class="k">fn</span> <span class="f">route</span>(n: &amp;Notification) -&gt; Route {
+    <span class="k">if</span> focus.is_on(n.project) {
+        <span class="k">return</span> Route::History;
+    }
+    <span class="c">// critical and the project's agents interrupt</span>
+    Route::Toast
+}</div><div class="win br"><div class="tb"><span class="url">docs.rs/zbus</span></div><div class="pg"><div class="h"></div><div class="l"></div><div class="l" style="width:80%"></div><div class="l" style="width:65%"></div></div></div></div>
+  <div class="scr-dim"></div>
+  <div class="scr"><span class="p">~/src/strata</span> <span class="b">main</span> ❯ cargo test -p strata-core
+<span class="d">   Compiling strata-core v0.1.0</span>
+<span class="d">    Finished `test` profile in 8.41s</span>
+<span class="d">     Running unittests src/lib.rs</span>
+test result: <span class="p">ok</span>. 412 passed; 0 failed
+<span class="p">~/src/strata</span> <span class="b">main</span> ❯ <span class="cur"></span></div>
+  <div class="note">Mod+` again, or a click outside, hides it: the shell keeps running</div>
+</div>

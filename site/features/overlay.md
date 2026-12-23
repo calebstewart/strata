@@ -6,12 +6,19 @@ Hold `Mod` and a shade pulls down from the status line on the focused monitor. L
 
 - **The tab strip.** The status line's project slots with their names, and what the unread and agent segments mean.
 - **The clock and date**, in large type.
-- **Volume and brightness**, as wide sliders. Drag or scroll them, 5% a step. Click the volume icon to mute. With more than one output, a chevron opens a list to choose one.
+- **Volume, mic and brightness**, as wide sliders. Drag or scroll them, 5% a step. Click the icon to mute. With more than one output or input, a chevron opens a list to choose one. While an app is listening, the mic slider names it in red.
 - **Wi-Fi and Bluetooth.** A button turns the radio or adapter on and off. The rest of the tile lists saved networks or paired devices to join or connect.
+- **Keep awake.** Holds off locking and suspend, until you turn it off or for a set time, and names any app that's holding the machine up: see [Lock and keep awake](lock.md).
 - **Spend · week.** What agents have cost since Monday, as an estimate, and the 5-hour and weekly usage limits with their reset times.
+- **Power mode and Charge limit**, on a laptop that has them: see [Battery and power](power.md).
+- **Screen and camera in use.** A row for each app sharing the screen or using a camera, and what it has.
 - **Now playing**, while music or a video plays or is paused: the art, the track, and previous, play/pause and next. With several players, one card switches between them.
 - **Agents.** One chip per agent, and a click opens its project and session.
 - **Notifications.** How many there are, from which apps, and the newest. A click opens the [notification centre](notifications.md).
+
+## Choose what it shows
+
+Which sliders and tiles the shade shows, and in what order, is an option. By default it shows all of them, and a tile that's left out keeps its actions in the [palette](palette.md).
 
 ## Lists keep it open
 
@@ -28,5 +35,6 @@ The overlay only shows saved networks and paired devices. It never scans, pairs 
 ## In the documentation
 
 - [Status line and overlay](../../docs/usage.md#status-line-and-overlay): every tile and when the shade pins.
+- [Configuration: Overlay](../../docs/configuration.md#overlay): choosing the sliders and tiles.
 - [Spend](../../docs/agents.md#spend): how agent costs are estimated.
 - [Design: Overlay](../../docs/design.md#overlay): the layout and the choices behind it.

@@ -14,6 +14,8 @@ Each agent works in `<repo>-wt/<name>` on a new branch, never in your checkout. 
 
 `Mod+Shift+A` opens the project's agent window: one tab per session, with a dot that turns mauve when the session needs you. The status strip under the tabs shows what the session is doing, the turn's time and cost, and its model and mode. Requests appear inline, where the agent asked them.
 
+An agent stopped by a usage limit reads **Limited**, not Failed, with the limit and when it resets. Choose **Resume at** in the status strip, `r` in the inbox or the button on its notification, and strata prompts it to carry on a minute after the reset.
+
 ## The inbox
 
 `Mod+A` opens one panel with every project's hosted agents, grouped as **needs you**, **running**, **done**, **failed** and **idle**. It's made for the keyboard:
@@ -26,6 +28,10 @@ Each agent works in `<repo>-wt/<name>` on a new branch, never in your checkout. 
 | `Space` | On a failed agent: show its last 50 lines |
 
 You can also answer a request on its [toast](notifications.md), in the agent window or from the CLI. The first answer wins, and the request disappears everywhere else.
+
+## From your phone
+
+Away from the desk, you can answer from your phone through a private Discord server and a bot of your own. Each session you turn it on for gets its own channel, and a request is posted there after 30 seconds at the desk, or at once while the screen is locked. **Allow** is offered only when the card shows the whole command. Anything it can't show whole gets **Deny** and **Open at desk**. It's off until you set it up. The setup dialog walks you through making the bot, keeps its token in your login keyring, and the bot answers only you.
 
 ## Review, then merge
 
@@ -41,5 +47,7 @@ Agents you run with `claude` in a terminal show up in the status line and overla
 - [Project intake](../../docs/agents.md#project-intake): the orchestrator, proposals, parking and search.
 - [Agent window](../../docs/agents.md#agent-window) and [Inbox](../../docs/agents.md#inbox): every key.
 - [Permission requests](../../docs/agents.md#permission-requests): Always allow, and where you can answer.
+- [Remote access](../../docs/agents.md#remote-access): setting up the bot, and what Discord can see.
+- [Usage limits](../../docs/agents.md#usage-limits): the bars, Limited, and resuming at the reset.
 - [Diff review](../../docs/agents.md#diff-review): notes on lines, merge, rebase, dismiss and discard.
 - [Design: Hosted agents](../../docs/design.md#hosted-agents): why it works this way.
