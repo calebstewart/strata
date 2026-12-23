@@ -38,7 +38,7 @@ use strata_ipc::RpcError;
 
 use super::design::{quote, split_tagged, tagged_note_text, tagged_unnote, unquote, unquote_all};
 use super::messages::text::clean_input;
-use super::{now_ms, AgentService, Inner};
+use super::{now_ms, worktree, AgentService, Inner};
 use crate::rpc::Registry;
 
 /// The user's text in a note, at most this many characters.
@@ -658,16 +658,35 @@ impl AgentService {
     /// `None` without any. The notes it carries are on their way from now
     /// (out of the part, and unchangeable) under the prompt `uuid`, until
     /// [`Self::handed_review_notes`] or [`Self::restore_review_notes`].
-    pub(super) fn take_review_notes_block(
+    pub(super) async fn take_review_notes_block(
         &self,
         id: &str,
         uuid: &str,
     ) -> Option<(String, Vec<i64>)> {
+        // The base the review diff showed ([`worktree::diff_base`]), asked
+        // of git without the lock held, and only with notes to send.
+        let tree = {
+            let inner = self.lock();
+            let waiting = inner
+                .review_notes
+                .get(id)
+                .is_some_and(|notes| notes.iter().any(ReviewNote::unsent));
+            waiting.then(|| inner.worktrees.get(id).cloned()).flatten()
+        };
+        let resolved = match tree {
+            Some(w) => {
+                let git = self.git();
+                tokio::task::spawn_blocking(move || worktree::diff_base(&git, &w))
+                    .await
+                    .ok()
+            }
+            None => None,
+        };
         let mut inner = self.lock();
         let (branch, base) = inner
             .worktrees
             .get(id)
-            .map(|w| (w.branch.clone(), w.base.clone()))
+            .map(|w| (w.branch.clone(), resolved.unwrap_or_else(|| w.base.clone())))
             .unwrap_or_default();
         let notes = inner.review_notes.get_mut(id)?;
         let unsent: Vec<&ReviewNote> = notes.iter().filter(|n| n.unsent()).collect();

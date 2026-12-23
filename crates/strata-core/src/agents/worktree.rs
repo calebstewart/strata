@@ -440,10 +440,83 @@ const UNTRACKED_COUNTED: usize = 1000;
 /// Untracked files larger than this are counted as a file with no lines.
 const UNTRACKED_BYTES: u64 = 1 << 20;
 
-/// The worktree's changes against the commit it was made from: what the
-/// agent committed, what it left uncommitted, and new files it has not
-/// added (untracked, not ignored), as `git diff --stat` would count them.
-/// Binary files count as files with no lines.
+/// The commit the agent's own work starts from, which [`diff_stat`], the
+/// review diff and review notes go by. (The closed sessions' list still
+/// counts from `w.base`: it needs a merged branch's commits to say
+/// "merged".)
+///
+/// `w.base`, the commit the worktree was made from, goes stale as soon as
+/// the branch takes in its target's newer commits by any way but
+/// `agent.rebase` (a merge or rebase onto `origin/main` the agent ran
+/// itself, a fast-forward): diffing against it then counts everything the
+/// target gained since. So this is the newest of the merge-bases of
+/// `HEAD` with the upstream of the branch the repository's checkout is on
+/// (that branch may lag the remote the agent pulled from), that branch,
+/// and `w.base`. A branch with no commits of its own gives its `HEAD`.
+/// Falls back to `w.base` when git cannot say.
+///
+/// When two merge-bases are unrelated (the checkout's branch diverged from
+/// its upstream and the agent took in both), no one commit leaves both
+/// out: the first in that order is kept, so the stale `w.base` never wins
+/// over a live ref, and only the checkout's own unpushed commits count.
+pub fn diff_base(program: &str, w: &Worktree) -> String {
+    base_of(program, Path::new(&w.path), "HEAD", w)
+}
+
+fn base_of(program: &str, dir: &Path, head: &str, w: &Worktree) -> String {
+    let repo = Path::new(&w.repo);
+    let mut candidates = Vec::new();
+    if let Ok(branch) = git(program, repo, &["symbolic-ref", "--quiet", "HEAD"]) {
+        let upstream = git(
+            program,
+            repo,
+            &["for-each-ref", "--format=%(upstream)", "--", &branch],
+        );
+        if let Some(upstream) = upstream.ok().filter(|u| !u.is_empty()) {
+            candidates.push(upstream);
+        }
+        // The checkout on the agent's own branch is no target.
+        if branch != format!("refs/heads/{}", w.branch) {
+            candidates.push(branch);
+        }
+    }
+    candidates.push(w.base.clone());
+    let mut best: Option<String> = None;
+    for candidate in &candidates {
+        let Ok(found) = git(
+            program,
+            dir,
+            &["merge-base", "--end-of-options", head, candidate],
+        ) else {
+            continue;
+        };
+        best = match best {
+            Some(b) if !is_ancestor(program, dir, &b, &found) => Some(b),
+            _ => Some(found),
+        };
+    }
+    best.unwrap_or_else(|| w.base.clone())
+}
+
+fn is_ancestor(program: &str, dir: &Path, ancestor: &str, of: &str) -> bool {
+    git(
+        program,
+        dir,
+        &[
+            "merge-base",
+            "--is-ancestor",
+            "--end-of-options",
+            ancestor,
+            of,
+        ],
+    )
+    .is_ok()
+}
+
+/// The worktree's changes against [`diff_base`]: what the agent committed,
+/// what it left uncommitted, and new files it has not added (untracked,
+/// not ignored), as `git diff --stat` would count them. Binary files count
+/// as files with no lines.
 pub fn diff_stat(program: &str, w: &Worktree) -> Result<DiffStat, RpcError> {
     let dir = Path::new(&w.path);
     if !dir.is_dir() {
@@ -452,12 +525,26 @@ pub fn diff_stat(program: &str, w: &Worktree) -> Result<DiffStat, RpcError> {
             w.path
         )));
     }
+    diff_stat_against(program, w, &diff_base(program, w))
+}
+
+/// [`diff_stat`] against a base already resolved by [`diff_base`].
+pub fn diff_stat_against(program: &str, w: &Worktree, base: &str) -> Result<DiffStat, RpcError> {
+    let dir = Path::new(&w.path);
     let failed = |e: String| RpcError::internal(format!("cannot diff {}: {e}", w.path));
     let mut stat = DiffStat::default();
     let numstat = git(
         program,
         dir,
-        &["diff", "--numstat", "-z", "--find-renames", &w.base, "--"],
+        &[
+            "diff",
+            "--numstat",
+            "-z",
+            "--find-renames",
+            "--end-of-options",
+            base,
+            "--",
+        ],
     )
     .map_err(failed)?;
     // `-z`: "added\tdeleted\tpath\0", or for a rename
