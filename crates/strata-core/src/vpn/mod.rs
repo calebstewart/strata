@@ -19,7 +19,7 @@ pub mod rpc;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -128,7 +128,17 @@ enum Pending {
 struct Tracked {
     uuid: String,
     state: State,
+    /// Readings since strata brought it up that did not list it.
+    misses: u8,
 }
+
+/// Readings that may leave out a connection strata just brought up (one
+/// taken before the call, say) before it is taken to have failed unseen.
+const MISSES: u8 = 2;
+
+/// How many ends of active connections not known yet are kept, for
+/// `vpn.up` to claim: NetworkManager can end one before its call returns.
+const UNCLAIMED: usize = 16;
 
 #[derive(Default)]
 struct Inner {
@@ -138,6 +148,9 @@ struct Inner {
     /// Why the last attempt on each connection failed, by uuid.
     errors: HashMap<String, String>,
     tracked: HashMap<String, Tracked>,
+    /// Ends of active connections strata did not know of, with the
+    /// reason, newest last.
+    unclaimed: VecDeque<(String, u32)>,
 }
 
 impl Inner {
@@ -199,18 +212,36 @@ impl VpnService {
         let mut inner = self.inner.lock().await;
         match &reading {
             Some(r) => {
-                // Forget the ones gone without a word, but keep those
-                // strata just brought up and NetworkManager has not listed
-                // yet.
+                // Forget the ones gone without a word. One strata just
+                // brought up may not be listed yet: it gets a reading or
+                // two, then counts as failed.
+                let mut unseen = Vec::new();
                 inner.tracked.retain(|path, t| {
-                    t.state == State::Activating && !r.active.iter().any(|a| a.path == *path)
+                    if r.active.iter().any(|a| a.path == *path) || t.state != State::Activating {
+                        return false;
+                    }
+                    t.misses += 1;
+                    if t.misses < MISSES {
+                        return true;
+                    }
+                    unseen.push(t.uuid.clone());
+                    false
                 });
+                for uuid in unseen {
+                    if !r.active.iter().any(|a| a.uuid == uuid) {
+                        inner
+                            .errors
+                            .entry(uuid)
+                            .or_insert_with(|| "couldn't connect".to_owned());
+                    }
+                }
                 for a in &r.active {
                     inner.tracked.insert(
                         a.path.clone(),
                         Tracked {
                             uuid: a.uuid.clone(),
                             state: a.state,
+                            misses: 0,
                         },
                     );
                     // Up: its error is over.
@@ -239,6 +270,13 @@ impl VpnService {
         let mut inner = self.inner.lock().await;
         let state = State::from_nm(state);
         let Some(tracked) = inner.tracked.get(path).cloned() else {
+            // Perhaps one `vpn.up` has yet to hear of.
+            if state == State::Off {
+                inner.unclaimed.push_back((path.to_owned(), reason));
+                if inner.unclaimed.len() > UNCLAIMED {
+                    inner.unclaimed.pop_front();
+                }
+            }
             return;
         };
         if state != State::Off {
@@ -247,24 +285,13 @@ impl VpnService {
                 Tracked {
                     uuid: tracked.uuid,
                     state,
+                    misses: 0,
                 },
             );
             return;
         }
         inner.tracked.remove(path);
-        let error = end_text(tracked.state, reason);
-        match error {
-            Some(e) => {
-                tracing::info!("vpn {}: {e} (reason {reason})", tracked.uuid);
-                inner.errors.insert(tracked.uuid.clone(), e.to_owned());
-            }
-            None => {
-                inner.errors.remove(&tracked.uuid);
-            }
-        }
-        if let Some(r) = &mut inner.reading {
-            r.active.retain(|a| a.path != path);
-        }
+        ended(&mut inner, path, &tracked.uuid, tracked.state, reason);
         self.publish(&inner);
     }
 
@@ -285,16 +312,24 @@ impl VpnService {
         let result = self.backend.activate(&saved.path).await;
         let mut inner = self.inner.lock().await;
         inner.pending.remove(uuid);
-        let reply = match result {
-            Ok(path) => {
+        // Over before the call returned: NetworkManager can end it first.
+        let early = match &result {
+            Ok(path) => claim(&mut inner, path).map(|reason| (path.clone(), reason)),
+            Err(_) => None,
+        };
+        let reply = match (result, early) {
+            (Ok(_), Some((path, reason))) => {
+                ended(&mut inner, &path, uuid, State::Activating, reason);
+                Ok(())
+            }
+            (Ok(path), None) => {
                 tracing::info!("vpn up: {}", saved.name);
-                inner.tracked.insert(
-                    path.clone(),
-                    Tracked {
-                        uuid: uuid.to_owned(),
-                        state: State::Activating,
-                    },
-                );
+                // The follower may have seen it come up already.
+                inner.tracked.entry(path.clone()).or_insert(Tracked {
+                    uuid: uuid.to_owned(),
+                    state: State::Activating,
+                    misses: 0,
+                });
                 // NetworkManager's change notice follows; until then, show
                 // it on its way.
                 if let Some(r) = &mut inner.reading {
@@ -308,7 +343,7 @@ impl VpnService {
                 }
                 Ok(())
             }
-            Err(err) => {
+            (Err(err), _) => {
                 tracing::warn!("vpn {} refused: {err}", saved.name);
                 inner
                     .errors
@@ -367,6 +402,30 @@ impl VpnService {
 
     fn publish(&self, inner: &Inner) {
         self.hub.set(PART, inner.to_json());
+    }
+}
+
+/// Takes the reason an active connection strata did not know of ended,
+/// if it has.
+fn claim(inner: &mut Inner, path: &str) -> Option<u32> {
+    let i = inner.unclaimed.iter().position(|(p, _)| p == path)?;
+    inner.unclaimed.remove(i).map(|(_, reason)| reason)
+}
+
+/// Puts an active connection's end down to its saved one: the reason, or
+/// no error for an end that is no failure.
+fn ended(inner: &mut Inner, path: &str, uuid: &str, was: State, reason: u32) {
+    match end_text(was, reason) {
+        Some(e) => {
+            tracing::info!("vpn {uuid}: {e} (reason {reason})");
+            inner.errors.insert(uuid.to_owned(), e.to_owned());
+        }
+        None => {
+            inner.errors.remove(uuid);
+        }
+    }
+    if let Some(r) = &mut inner.reading {
+        r.active.retain(|a| a.path != path);
     }
 }
 

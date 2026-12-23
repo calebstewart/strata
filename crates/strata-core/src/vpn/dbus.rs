@@ -220,7 +220,9 @@ async fn read_active(connection: &Connection, saved: &[Saved]) -> zbus::Result<V
             continue;
         };
         if let Some(a) = parse_active(path.as_str(), &props) {
-            if saved.iter().any(|s| s.uuid == a.uuid) {
+            // One that has ended (NetworkManager lists it a moment longer)
+            // is not up: a new one for the same connection may be.
+            if a.state != State::Off && saved.iter().any(|s| s.uuid == a.uuid) {
                 active.push(a);
             }
         }
@@ -283,9 +285,16 @@ pub async fn follow(dbus: Arc<Dbus>, service: Arc<VpnService>) {
 }
 
 /// What a notice asks the follower to read again: the saved connections'
-/// settings too (true), or only the active ones (false).
-async fn handle(service: &VpnService, message: &Message) -> bool {
+/// settings too (`Some(true)`), only the active ones (`Some(false)`), or
+/// nothing (`None`: not from NetworkManager, whose unique name is
+/// `owner`).
+async fn handle(service: &VpnService, message: &Message, owner: Option<&str>) -> Option<bool> {
     let header = message.header();
+    let sender = header.sender().map(|s| s.to_string());
+    let from_bus = sender.as_deref() == Some("org.freedesktop.DBus");
+    if !from_bus && (owner.is_none() || sender.as_deref() != owner) {
+        return None;
+    }
     let iface = header
         .interface()
         .map(|i| i.to_string())
@@ -297,9 +306,24 @@ async fn handle(service: &VpnService, message: &Message) -> bool {
         {
             service.active_changed(path.as_str(), state, reason).await;
         }
-        return true;
+        return Some(true);
     }
-    iface != "org.freedesktop.DBus.Properties"
+    Some(iface != "org.freedesktop.DBus.Properties")
+}
+
+/// NetworkManager's unique name on the bus, or None while it is not there.
+async fn owner(connection: &Connection) -> Option<String> {
+    let reply = connection
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "GetNameOwner",
+            &(NM,),
+        )
+        .await
+        .ok()?;
+    reply.body().deserialize::<String>().ok()
 }
 
 async fn follow_loop(connection: &Connection, service: &VpnService) -> zbus::Result<()> {
@@ -311,6 +335,8 @@ async fn follow_loop(connection: &Connection, service: &VpnService) -> zbus::Res
     let mut saved: Option<Vec<Saved>> = None;
     let mut read_saved_again = true;
     loop {
+        // Before reading, so a notice after it is from the owner read.
+        let nm = owner(connection).await;
         if read_saved_again || saved.is_none() {
             saved = read_saved(connection).await.ok();
         }
@@ -329,13 +355,20 @@ async fn follow_loop(connection: &Connection, service: &VpnService) -> zbus::Res
         }
         service.set_reading(reading).await;
 
-        let Some(first) = events.next().await else {
-            return Ok(());
+        // Wait for a notice from NetworkManager (or the bus).
+        read_saved_again = loop {
+            let Some(message) = events.next().await else {
+                return Ok(());
+            };
+            if let Some(again) = handle(service, &message, nm.as_deref()).await {
+                break again;
+            }
         };
-        read_saved_again = handle(service, &first).await;
         tokio::time::sleep(SETTLE).await;
         while let Some(Some(message)) = events.next().now_or_never() {
-            read_saved_again |= handle(service, &message).await;
+            read_saved_again |= handle(service, &message, nm.as_deref())
+                .await
+                .unwrap_or(false);
         }
     }
 }

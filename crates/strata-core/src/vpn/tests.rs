@@ -181,6 +181,37 @@ async fn an_end_before_it_is_listed_is_still_put_down_to_it() {
 }
 
 #[tokio::test]
+async fn an_end_before_the_call_returns_is_claimed_by_it() {
+    let (service, _, hub) = setup();
+    service.set_reading(reading(vec![])).await;
+    // NetworkManager ends it (no secrets) before ActivateConnection's
+    // reply is in.
+    service
+        .active_changed("/org/freedesktop/NetworkManager/ActiveConnection/7", 4, 9)
+        .await;
+    service.up("h").await.unwrap();
+    let h = connection(&part(&hub), "h").clone();
+    assert_eq!(h["error"], "needs a password");
+    assert_eq!(h["state"], "off");
+}
+
+#[tokio::test]
+async fn one_brought_up_and_never_listed_fails_after_two_readings() {
+    let (service, _, hub) = setup();
+    service.set_reading(reading(vec![])).await;
+    service.up("w").await.unwrap();
+    service.set_reading(reading(vec![])).await;
+    assert_eq!(connection(&part(&hub), "w")["error"], "");
+    service.set_reading(reading(vec![])).await;
+    assert_eq!(connection(&part(&hub), "w")["error"], "couldn't connect");
+    // Forgotten: a late end changes nothing.
+    service
+        .active_changed("/org/freedesktop/NetworkManager/ActiveConnection/7", 4, 9)
+        .await;
+    assert_eq!(connection(&part(&hub), "w")["error"], "couldn't connect");
+}
+
+#[tokio::test]
 async fn a_refused_call_says_why() {
     let (service, fake, hub) = setup();
     service.set_reading(reading(vec![])).await;
