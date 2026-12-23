@@ -13,7 +13,8 @@
 # the home-manager module rebuilds only this runCommand:
 #
 #   themePalette, uiScale,  as for strata-shell: the lock screen gets the
-#   uiFonts                 same Theme.qml, generated from the same tokens.
+#   uiFonts,                same Theme.qml, generated from the same tokens.
+#   uiReducedMotion
 #   fingerprintPamModule    path to pam_fprintd.so, or null for no
 #                           fingerprint unlock.
 #   keyringPamModule        path to pam_gnome_keyring.so, or null. When set,
@@ -30,6 +31,7 @@
   themePalette ? (import ./theme.nix { inherit lib; }).defaultPalette,
   uiScale ? 1.0,
   uiFonts ? (import ./theme.nix { inherit lib; }).defaultFonts,
+  uiReducedMotion ? false,
   fingerprintPamModule ? null,
   keyringPamModule ? null,
   systemStatus ? true,
@@ -102,6 +104,7 @@ runCommand "strata-lock-0.1.0"
       palette = themePalette;
       scale = uiScale;
       fonts = uiFonts;
+      reducedMotion = uiReducedMotion;
     };
     inherit lockConfigQml passwordPam;
     fingerprintPam = lib.optionalString (fingerprintPamModule != null) fingerprintPam;
@@ -117,6 +120,7 @@ runCommand "strata-lock-0.1.0"
         themePalette
         uiScale
         uiFonts
+        uiReducedMotion
         fingerprintPamModule
         keyringPamModule
         systemStatus

@@ -273,7 +273,7 @@ WlSessionLockSurface {
             anchors.left: parent.left
             spacing: Theme.spaceXs
             transform: Translate {
-                y: (1 - content.entered) * Theme.spaceM
+                y: (1 - Theme.moved(content.entered)) * Theme.spaceM
             }
 
             Text {
@@ -302,7 +302,7 @@ WlSessionLockSurface {
             spacing: Theme.spaceS
             // A transform, not `y`, so the centring above is unaffected.
             transform: Translate {
-                y: (1 - content.entered) * Theme.spaceM
+                y: (1 - Theme.moved(content.entered)) * Theme.spaceM
             }
 
             // The password field: a dot per character typed, and the cursor.

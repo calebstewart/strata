@@ -297,6 +297,12 @@ struct Pending {
     screens: Vec<Screen>,
     windows: Vec<OfferedWindow>,
     workspaces: Vec<OfferedWorkspace>,
+    /// Each offered window's project, by handle, and each project's
+    /// workspace, by xdph's id: to say what was shared.
+    window_projects: Vec<(u32, Option<i64>)>,
+    workspace_projects: Vec<(u64, i64)>,
+    /// The class of the app most likely asking (the focused window).
+    requester: Option<String>,
     /// Taken by `share.shown`.
     shown: Option<oneshot::Sender<()>>,
     /// Taken by the answer. A region being drawn has taken it.
@@ -309,10 +315,15 @@ pub trait Regions: Send + Sync {
     fn draw(&self) -> BoxFuture<'_, Result<Option<Target>, String>>;
 }
 
+/// Told of each choice: what is shared (see [`Shares::on_pick`]) and the
+/// class of the app most likely asking.
+pub type PickListener = Arc<dyn Fn(Value, Option<String>) + Send + Sync>;
+
 pub struct Shares {
     hub: Arc<StateHub>,
     regions: Arc<dyn Regions>,
     inner: Mutex<Inner>,
+    listener: Mutex<Option<PickListener>>,
 }
 
 #[derive(Default)]
@@ -343,6 +354,7 @@ impl Shares {
             hub,
             regions,
             inner: Mutex::new(Inner::default()),
+            listener: Mutex::new(None),
         })
     }
 
@@ -402,6 +414,15 @@ impl Shares {
             .as_ref()
             .filter(|(class, _)| !class.is_empty() && !OWN_CLASSES.contains(&class.as_str()));
 
+        let window_projects = windows.iter().map(|w| (w.handle, project_of(w))).collect();
+        let workspace_projects = workspaces
+            .iter()
+            .filter_map(|ws| {
+                let (project, _) = context.projects.iter().find(|(_, name)| *name == ws.name)?;
+                Some((ws.id, *project))
+            })
+            .collect();
+
         let (shown_tx, shown_rx) = oneshot::channel();
         let (answer_tx, answer_rx) = oneshot::channel();
         let id = {
@@ -416,6 +437,9 @@ impl Shares {
                 screens: screens.clone(),
                 windows: windows.clone(),
                 workspaces: workspaces.clone(),
+                window_projects,
+                workspace_projects,
+                requester: focused.map(|(class, _)| class.clone()),
                 shown: Some(shown_tx),
                 answer: Some(answer_tx),
             });
@@ -527,6 +551,7 @@ impl Shares {
         match target {
             Some(target) => {
                 let answer = self.answer_for(id, Some(&target))?;
+                self.picked(id, &target);
                 let _ = answer.send(Some(selection(&target, remember)));
             }
             None => {
@@ -535,9 +560,10 @@ impl Shares {
                 tokio::spawn(async move {
                     tokio::time::sleep(PALETTE_FADE).await;
                     let line = match shares.regions.draw().await {
-                        Ok(Some(region)) => shares
-                            .region_offered(id, &region)
-                            .then(|| selection(&region, remember)),
+                        Ok(Some(region)) => shares.region_offered(id, &region).then(|| {
+                            shares.picked(id, &region);
+                            selection(&region, remember)
+                        }),
                         Ok(None) => None,
                         Err(err) => {
                             tracing::warn!("cannot draw a region to share: {err}");
@@ -549,6 +575,50 @@ impl Shares {
             }
         }
         Ok(())
+    }
+
+    /// Tells `listener` of each choice from now on (crate::capture names
+    /// the share with it).
+    pub fn on_pick(&self, listener: PickListener) {
+        *self.listener.lock().unwrap_or_else(|e| e.into_inner()) = Some(listener);
+    }
+
+    /// What `target` of pick `id` shares, for people: `{"screen": NAME}`,
+    /// `{"window": TITLE, "class": CLASS, "project": ID|null}`,
+    /// `{"project": ID}` or `{"region": OUTPUT}`; and the requester.
+    fn describe(&self, id: u64, target: &Target) -> Option<(Value, Option<String>)> {
+        let inner = self.inner();
+        let p = inner.pending.as_ref().filter(|p| p.id == id)?;
+        let what = match target {
+            Target::Screen(name) => json!({ "screen": name }),
+            Target::Window(handle) => {
+                let w = p.windows.iter().find(|w| w.handle == *handle)?;
+                let project = p
+                    .window_projects
+                    .iter()
+                    .find(|(h, _)| h == handle)
+                    .and_then(|(_, project)| *project);
+                json!({ "window": w.title, "class": w.class, "project": project })
+            }
+            Target::Workspace(ws) => {
+                let (_, project) = p.workspace_projects.iter().find(|(w, _)| w == ws)?;
+                json!({ "project": project })
+            }
+            Target::Region { output, .. } => json!({ "region": output }),
+        };
+        Some((what, p.requester.clone()))
+    }
+
+    /// Tells the listener what pick `id` chose.
+    fn picked(&self, id: u64, target: &Target) {
+        let listener = self
+            .listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let (Some(listener), Some((what, requester))) = (listener, self.describe(id, target)) {
+            listener(what, requester);
+        }
     }
 
     /// Whether a drawn region is on a monitor pick `id` offered.

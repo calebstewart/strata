@@ -4,6 +4,7 @@ import QtQuick
 import QtTest
 import "../overlay"
 import ".."
+import "../capture.js" as Capture
 
 Item {
     id: top
@@ -18,11 +19,23 @@ Item {
         showAll: true
     }
 
+    // A laptop's line (1280px), where one fixed slot is 128px.
+    TabStrip {
+        id: laptop
+
+        y: 100
+        width: 1280
+        showAll: true
+    }
+
     TestCase {
         name: "TabStrip"
         when: windowShown
 
         function init() {
+            StatusSegments.captureUses = [];
+            StatusSegments.captureQuiet = false;
+            Battery.present = false;
             StatusSegments.projects = [
                 { id: 1, name: "a", color: 0, active: true, open: true },
                 { id: 2, name: "b", color: 1, active: false, open: true },
@@ -49,6 +62,129 @@ Item {
             // Off the strip: cleared.
             mouseMove(top, -5, -5);
             compare(strip.hotProject, "");
+        }
+
+        function use(kind, app, extra) {
+            return Object.assign({
+                kind: kind,
+                app: app,
+                class: null,
+                project: null,
+                device: null,
+                muted: false,
+                target: null
+            }, extra || {});
+        }
+
+        function test_captureLabels() {
+            compare(Capture.label([use("mic", "Discord")]), "Microphone: Discord");
+            compare(Capture.label([use("mic", "Discord"), use("camera", "Discord")]), "Camera, mic: Discord");
+            compare(Capture.label([use("mic", "Discord"), use("screen", "Firefox")]), "Screen: Firefox · Mic: Discord");
+            compare(Capture.label([use("mic", "Discord"), use("mic", "OBS")]), "Microphone: Discord, OBS");
+            compare(Capture.label([use("screen", null)]), "Screen shared");
+            compare(Capture.label([use("screen", null), use("mic", "Discord")]), "Screen shared · Mic: Discord");
+            compare(Capture.label([use("mic", "Discord", { muted: true })]), "Microphone (muted): Discord");
+            // One of two mics live: not muted.
+            compare(Capture.label([use("mic", "Discord", { muted: true }), use("mic", "Discord")]), "Microphone: Discord");
+            compare(Capture.label([use("mic", "Discord", { muted: true }), use("camera", "Discord")]), "Camera, mic (muted): Discord");
+            compare(Capture.label([]), "");
+        }
+
+        function test_captureQuietOnlyForMutedMics() {
+            verify(!Capture.quiet([]));
+            verify(Capture.quiet([use("mic", "a", { muted: true })]));
+            verify(!Capture.quiet([use("mic", "a", { muted: true }), use("camera", "a")]));
+            verify(!Capture.quiet([use("mic", "a")]));
+        }
+
+        function test_shareRowsNameWhatIsShared() {
+            const projects = [{ id: 1, name: "strata", color: 0 }];
+            const rows = Capture.rows([
+                use("mic", "Discord"),
+                use("camera", "Discord", { device: "Webcam" }),
+                use("screen", "Firefox", { target: { project: 1 } })
+            ], projects);
+            compare(rows.map(r => [r.kind, r.app, r.detail]), [["Screen", "Firefox", "strata"], ["Camera", "Discord", "Webcam"]]);
+            compare(rows[0].project.id, 1);
+            const target = t => Capture.target(t, projects).text;
+            compare(target({ window: "Notes", class: "obsidian", project: null }), "Notes");
+            compare(target({ screen: "DP-2" }), "DP-2");
+            compare(target({ region: "eDP-1" }), "a region of eDP-1");
+            compare(target(null), "");
+            compare(Capture.rows([use("screen", null)], projects)[0].app, "An app");
+            compare(Capture.micApps([use("mic", "Discord"), use("mic", null), use("camera", "Zoom")]), "Discord");
+        }
+
+        function captureLabel(on) {
+            for (const child of (on || strip).children) {
+                for (const c of child.children) {
+                    if (c.objectName === "captureLabel")
+                        return c;
+                }
+            }
+            return null;
+        }
+
+        function test_captureSegmentIsLastWithItsLabel() {
+            verify(!captureLabel().parent.visible);
+            compare(strip.layout.captureWidth, 0);
+            StatusSegments.captureUses = [use("mic", "Discord")];
+            const label = captureLabel();
+            verify(label.parent.visible);
+            compare(label.text, "Microphone: Discord");
+            compare(label.color, Theme.error);
+            // Flush against the right edge, as wide as the other fixed
+            // segments, and the projects make room.
+            compare(strip.layout.captureX + strip.layout.captureWidth, strip.width);
+            compare(strip.layout.captureWidth, strip.layout.fixedWidth);
+            verify(strip.layout.projectX(2) + strip.layout.projectWidth <= strip.layout.captureX);
+        }
+
+        // The label of the battery segment: the FixedLabel with a "%".
+        function batteryLabel(on) {
+            for (const child of on.children) {
+                for (const c of child.children) {
+                    if (c instanceof Text && c.text.indexOf("%") >= 0)
+                        return c;
+                }
+            }
+            return null;
+        }
+
+        function test_aLongCaptureLabelTakesTheBatterySlotWhole() {
+            Battery.present = true;
+            StatusSegments.captureUses = [use("screen", "Firefox"), use("mic", "Discord")];
+            const label = captureLabel(laptop);
+            compare(label.text, "Screen: Firefox · Mic: Discord");
+            // Too long for one slot, so not cut short: it reaches left into
+            // the battery's slot, whose label steps aside.
+            verify(label.implicitWidth > laptop.layout.captureWidth - 2 * Theme.spaceM);
+            compare(label.width, label.implicitWidth);
+            verify(!label.truncated);
+            compare(laptop.captureCovers, "battery");
+            verify(!batteryLabel(laptop).visible);
+            // Its right end stays in its own slot; its left in the battery's.
+            const left = label.parent.x + label.x;
+            verify(left >= laptop.layout.batteryX + Theme.spaceM);
+            fuzzyCompare(left + label.width, laptop.layout.captureX + laptop.layout.captureWidth - Theme.spaceM, 1);
+        }
+
+        function test_aShortCaptureLabelLeavesTheBatteryLabel() {
+            Battery.present = true;
+            StatusSegments.captureUses = [use("camera", "Zed")];
+            const label = captureLabel(laptop);
+            verify(label.implicitWidth <= laptop.layout.captureWidth - 2 * Theme.spaceM);
+            compare(label.x, Theme.spaceM);
+            compare(laptop.captureCovers, "");
+            verify(batteryLabel(laptop).visible);
+        }
+
+        function test_withNoNeighbourALongLabelIsCutShort() {
+            StatusSegments.captureUses = [use("camera", "Discord"), use("mic", "Signal")];
+            // No battery, no agent, no unread: nothing to take; cut short.
+            compare(laptop.captureNeighbour, "");
+            compare(laptop.captureCovers, "");
+            verify(captureLabel(laptop).truncated);
         }
 
         function test_gapIsNoProject() {

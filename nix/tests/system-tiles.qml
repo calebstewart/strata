@@ -358,6 +358,7 @@ Rectangle {
         when: windowShown
 
         function init() {
+            block.capture = [];
             sys.hasNetworkManager = true;
             sys.hasWifi = true;
             sys.wifiEnabled = true;
@@ -908,6 +909,36 @@ Rectangle {
             verify(m.muted);
             // Volume is not muted with it.
             verify(!sliders()[0].muted);
+        }
+
+        function test_the_mic_names_the_apps_reading_it() {
+            block.capture = [{ kind: "mic", app: "Discord", class: "discord", project: null, device: "Digital Microphone", muted: false, target: null }];
+            const m = micTile();
+            compare(texts(m, []), ["Mic", " · Digital Microphone", " · Discord", "70%"]);
+            compare(m.iconKind, "live");
+            // Muted, the button says so first; the app is still named.
+            sys.micMuted = true;
+            compare(m.iconKind, "off");
+            compare(texts(m, []), ["Mic", " · Digital Microphone", " · Discord", "Muted", "70%"]);
+        }
+
+        function shareRows() {
+            return find(block, Rectangle, []).filter(r => r.objectName === "shareRow" && r.visible);
+        }
+
+        function test_share_rows_list_shares_and_cameras_only_while_in_use() {
+            compare(shareRows().length, 0);
+            block.capture = [
+                { kind: "mic", app: "Discord", class: "discord", project: null, device: null, muted: false, target: null },
+                { kind: "camera", app: "Discord", class: "discord", project: null, device: "Laptop Webcam Module", muted: false, target: null },
+                { kind: "screen", app: "Firefox", class: "firefox", project: null, device: null, muted: false, target: { project: 1 } }
+            ];
+            const rows = shareRows();
+            compare(rows.length, 2);
+            compare(texts(rows[0], []), ["Screen", "Firefox", "strata"]);
+            compare(texts(rows[1], []), ["Camera", "Discord", "Laptop Webcam Module"]);
+            block.capture = [];
+            compare(shareRows().length, 0);
         }
 
         function test_no_input_device_drops_the_mic() {

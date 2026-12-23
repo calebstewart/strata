@@ -60,12 +60,13 @@ const MAX_NEW_FILE_BYTES: u64 = 1 << 20;
 /// limit, a few seconds of hostile code at worst.
 pub const MAX_HIGHLIGHT: usize = 64 * 1024;
 
-/// An agent's work: its worktree against the commit it was made from.
+/// An agent's work: its worktree against [`worktree::diff_base`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Diff {
     pub agent: String,
     pub branch: String,
+    /// Where the agent's own work starts ([`worktree::diff_base`]).
     pub base: String,
     /// The branch the repository's checkout is on: what merge goes into
     /// and rebase goes onto. `None` when the checkout is not on a branch.
@@ -829,8 +830,9 @@ fn untracked_file(dir: &Path, path: &[u8], budget: &mut Budget) -> FileDiff {
     file
 }
 
-/// The agent's work in its worktree against `w.base`: committed,
-/// uncommitted and new files, as [`worktree::diff_stat`] counts them.
+/// The agent's work in its worktree against [`worktree::diff_base`]:
+/// committed, uncommitted and new files, as [`worktree::diff_stat`] counts
+/// them.
 pub fn diff(program: &str, w: &Worktree) -> Result<Diff, RpcError> {
     let dir = Path::new(&w.path);
     if !dir.is_dir() {
@@ -840,8 +842,9 @@ pub fn diff(program: &str, w: &Worktree) -> Result<Diff, RpcError> {
         )));
     }
     let failed = |e: String| RpcError::internal(format!("cannot diff {}: {e}", w.path));
-    let stat = worktree::diff_stat(program, w)?;
-    let base = w.base.as_str();
+    let base = worktree::diff_base(program, w);
+    let stat = worktree::diff_stat_against(program, w, &base)?;
+    let base = base.as_str();
     let names = run_ok(
         program,
         dir,
@@ -971,7 +974,7 @@ pub fn diff(program: &str, w: &Worktree) -> Result<Diff, RpcError> {
     Ok(Diff {
         agent: w.agent.clone(),
         branch: w.branch.clone(),
-        base: w.base.clone(),
+        base: base.to_owned(),
         target: target.as_deref().map(short),
         commits,
         unmerged,

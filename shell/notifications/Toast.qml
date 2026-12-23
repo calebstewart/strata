@@ -208,7 +208,7 @@ GlassPanel {
             target: slide
             property: "x"
             to: 0
-            duration: Theme.motionNormal
+            duration: Theme.motionMove(Theme.motionNormal)
             easing.type: Theme.motionEasing
         }
     }

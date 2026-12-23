@@ -1656,6 +1656,7 @@ dependencies = [
  "oo7",
  "pulldown-cmark",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "strata-ipc",

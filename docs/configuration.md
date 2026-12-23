@@ -23,6 +23,7 @@ programs.strata = {
 | `modifier` | `"SUPER"` | `SUPER`, `ALT`, `CTRL` or `SHIFT`; the `Mod` of every strata key |
 | `layout` | `"scrolling"` | `scrolling` (full-height columns, for laptops) or `zones` (for a large monitor; Hyprland's master layout until strata places windows into zones itself) |
 | `ui.scale` | `1.0` | Scale of strata's own UI, on top of the monitor scale |
+| `ui.reducedMotion` | `false` | Nothing in strata moves (no slides, scaling or growth; the agent pulse and spinner stand still), though it still fades. Apps are told too, through the Settings portal's `reduced-motion` |
 | `systemd.autostart` | `true` | Start `strata.target` with the graphical session; off to start it by hand |
 | `hyprland.enable` | Hyprland's `enable` | Write strata's gaps, borders, layout, colours and binds into home-manager's Hyprland config |
 | `screenshots.dir` | `~/Pictures/Screenshots` | Where a [screenshot](usage.md#screenshots)'s Save puts it; made if missing, never overwriting a file |
@@ -34,6 +35,8 @@ programs.strata = {
 | `palette` | Catppuccin Mocha | base16 palette (`base00`–`base0F`, hex without `#`). Every colour comes from it: the shell, lock screen, Hyprland borders and Alacritty |
 | `fonts.sans.family` / `.package` | `"Inter"` / `pkgs.inter` | UI font. A `package` of `null` installs nothing |
 | `fonts.mono.family` / `.package` | `"JetBrains Mono"` / `pkgs.jetbrains-mono` | Monospace font |
+
+Apps follow the palette through the Settings portal ([Portals](design.md#portals)): light or dark (light when `base00` is brighter than `base05`) and the accent (`base0D`). A home-manager switch tells open apps, without restarting them.
 
 With `programs.alacritty.enable`, strata sets Alacritty's colours and font as defaults. Your own `colors.*` and `font.*` settings win. strata does not turn Alacritty on itself.
 
@@ -130,7 +133,7 @@ Options under `programs.strata.portals`; see [Portals](design.md#portals). They 
 | Option | Default | |
 |---|---|---|
 | `enable` | `true` | strata's routing and backend. Off: no `strata-portals.conf`, and `XDG_CURRENT_DESKTOP` is Hyprland's own |
-| `routes` | `{}` | Backends per interface, merged over strata's (`default` = `hyprland`, `gtk`; `org.freedesktop.impl.portal.Wallpaper` = `none`; `org.freedesktop.impl.portal.Inhibit` = `strata`). Keys are `org.freedesktop.impl.portal.<Name>` or `default`; values list `.portal` names in order of preference, `none` or `*`. Example: `{ "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ]; }` |
+| `routes` | `{}` | Backends per interface, merged over strata's (`default` = `hyprland`, `gtk`; `org.freedesktop.impl.portal.Settings` = `strata`, `gtk`; `org.freedesktop.impl.portal.Wallpaper` = `none`; `org.freedesktop.impl.portal.Inhibit` = `strata`). Keys are `org.freedesktop.impl.portal.<Name>` or `default`; values list `.portal` names in order of preference, `none` or `*`. Example: `{ "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ]; }` |
 
 ## Agents
 

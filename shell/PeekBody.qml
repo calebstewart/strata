@@ -65,7 +65,7 @@ Item {
         // The peek at its open position, moved up by all of its height
         // (shadow included) while closed.
         Item {
-            y: -Theme.statusLineHeight - (1 - root.reveal) * root.height
+            y: -Theme.statusLineHeight - (1 - Theme.moved(root.reveal)) * root.height
             width: parent.width
             height: root.height
 

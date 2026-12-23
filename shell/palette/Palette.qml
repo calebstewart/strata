@@ -1482,7 +1482,7 @@ PanelWindow {
         y: parent.height * 0.09
         opacity: root.reveal
         radius: Theme.radiusPalette
-        scale: 0.97 + 0.03 * root.reveal
+        scale: 0.97 + 0.03 * Theme.moved(root.reveal)
 
         // Swallow clicks so the click-outside area behind does not see them.
         MouseArea {

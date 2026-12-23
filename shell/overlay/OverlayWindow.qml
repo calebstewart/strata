@@ -137,7 +137,7 @@ PanelWindow {
             id: shade
 
             x: -Theme.hairline
-            y: -radius - strip.height - (1 - root.reveal) * (root.shadeHeight + shadowRoom)
+            y: -radius - strip.height - (1 - Theme.moved(root.reveal)) * (root.shadeHeight + shadowRoom)
             width: parent.width + 2 * Theme.hairline
             height: root.shadeHeight + radius
 
@@ -189,6 +189,7 @@ PanelWindow {
                     shown: root.visible
                     spend: StrataState.parts.spend ?? null
                     limits: StrataState.parts.limits ?? null
+                    capture: StrataState.parts.capture?.uses ?? []
                     projects: StrataState.projects
                     awake: StrataState.connected ? (StrataState.parts.awake ?? null) : null
                     daemon: StrataState

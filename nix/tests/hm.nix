@@ -133,6 +133,34 @@ let
   # strata's portal routing turned off: no strata-portals.conf, and
   # Hyprland's own XDG_CURRENT_DESKTOP.
   noPortalsHm = hm.extendModules { modules = [ { programs.strata.portals.enable = false; } ]; };
+  # A light palette (Catppuccin Latte) and reduced motion: what the Settings
+  # portal serves (#287), and the shell and lock screen standing still.
+  lightFiles =
+    (hm.extendModules {
+      modules = [
+        {
+          programs.strata.palette = {
+            base00 = "eff1f5";
+            base01 = "e6e9ef";
+            base02 = "ccd0da";
+            base03 = "bcc0cc";
+            base04 = "acb0be";
+            base05 = "4c4f69";
+            base06 = "dc8a78";
+            base07 = "7287fd";
+            base08 = "d20f39";
+            base09 = "fe640b";
+            base0A = "df8e1d";
+            base0B = "40a02b";
+            base0C = "179299";
+            base0D = "1e66f5";
+            base0E = "8839ef";
+            base0F = "dd7878";
+          };
+          programs.strata.ui.reducedMotion = true;
+        }
+      ];
+    }).config.home-files;
   # The research browser is the build programs.chromium configures, flags
   # included, and plain Chromium without it. Compared by derivation path, so
   # nothing is built.
@@ -403,6 +431,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .terminal.restoreCommands == ["nvim"]
     and .comms.classes == ["signal", "vesktop", "equibop", "legcord", "discord"]
     and (.git | endswith("/bin/git"))
+    and .theme == "/home/strata/.config/strata/theme.json"
     and (has("claude") | not)
     and (.agentHost.build | test("^/nix/store/[^/]*-strata-sidecar-[^/]*$"))
     and (.agentHost.restart | .[0] | endswith("/bin/systemctl"))
@@ -415,6 +444,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .clipboardHistory.maxTotalBytes == 67108864
     and (.clipboardHistory.excludeSources | index("chrome-extension://hdokiejnpimakedhajhdlcegeplioahd/") != null)
     and (.share.slurp | endswith("/bin/slurp"))
+    and (.capture.pwDump | endswith("/bin/pw-dump"))
     and (has("remote") | not)
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
 
@@ -579,13 +609,16 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   profile=${hm.config.home.path}
   portal=$profile/share/xdg-desktop-portal/portals/strata.portal
   grep -qx 'DBusName=org.freedesktop.impl.portal.desktop.strata' "$portal" \
-    && grep -qx 'Interfaces=org.freedesktop.impl.portal.Inhibit' "$portal" \
+    && grep -qx 'Interfaces=org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Inhibit' "$portal" \
     || { echo "strata.portal is missing or wrong:"; cat "$portal"; exit 1; }
   test -e $profile/share/xdg-desktop-portal/portals/gtk.portal \
     || { echo "the gtk portal is not installed"; exit 1; }
   if test -e $profile/share/xdg-desktop-portal/portals/wlr.portal; then
     echo "the wlr portal is installed"; exit 1
   fi
+  # Settings (#287): routed to strata, then gtk for GTK's own keys.
+  grep -qx 'org.freedesktop.impl.portal.Settings=strata;gtk' "$conf" \
+    || { echo "strata-portals.conf does not route Settings to strata:"; cat "$conf"; exit 1; }
   activation=$profile/share/dbus-1/services/org.freedesktop.impl.portal.desktop.strata.service
   grep -qx 'Name=org.freedesktop.impl.portal.desktop.strata' "$activation" \
     && grep -qx 'SystemdService=strata-core.service' "$activation" \
@@ -600,6 +633,26 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .tokens.motion.fast == 120
   ' ${files}/.config/strata/theme.json >/dev/null \
     || { echo "theme.json lacks the fonts or tokens"; cat ${files}/.config/strata/theme.json; exit 1; }
+
+  # What the Settings portal serves (#287): dark from Mocha, light from
+  # Latte, the accent role, and reduced motion when asked for.
+  ${pkgs.lib.getExe pkgs.jq} -e '
+    .appearance == { colorScheme: "dark", accent: "#89b4fa", contrast: "normal", reducedMotion: false }
+  ' ${files}/.config/strata/theme.json >/dev/null \
+    || { echo "theme.json's appearance is wrong for Mocha"; cat ${files}/.config/strata/theme.json; exit 1; }
+  ${pkgs.lib.getExe pkgs.jq} -e '
+    .appearance == { colorScheme: "light", accent: "#1e66f5", contrast: "normal", reducedMotion: true }
+  ' ${lightFiles}/.config/strata/theme.json >/dev/null \
+    || { echo "theme.json's appearance is wrong for Latte"; cat ${lightFiles}/.config/strata/theme.json; exit 1; }
+  # strata-core reads the theme from ~/.config, not the store: apart from
+  # design mode's viewer, which carries the palette itself, a palette
+  # change leaves its config alone.
+  lightCore=$(grep -o -- '--config /nix/store/[^ ]*' ${lightFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
+  test "$(${pkgs.lib.getExe pkgs.jq} -S 'del(.design)' "$lightCore")" = "$(${pkgs.lib.getExe pkgs.jq} -S 'del(.design)' "$core")" \
+    || { echo "a palette change changes strata-core's config"; exit 1; }
+  # The switch asks a running strata-core to read theme.json again.
+  grep -qF 'call theme.reload' ${pkgs.writeText "activation" hm.config.home.activation.strataThemeReload.data} \
+    || { echo "the switch does not reload the theme"; exit 1; }
   ${if fontsInstalled then "" else ''echo "the UI fonts are not installed"; exit 1''}
 
   # Alacritty's colours come from the palette (Catppuccin Mocha here), and the
@@ -694,6 +747,18 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "strata-lockd drives a different config than strata-lock runs"; exit 1; }
   grep -q 'property real scale: 1.25' "$lock/Theme.qml" \
     || { echo "the lock screen's Theme.qml lacks the scale"; exit 1; }
+
+  # ui.reducedMotion reaches the shell's and the lock screen's Theme.qml.
+  lightShell=$(grep -o '/nix/store/[^ ]*/share/strata/shell' ${lightFiles}/.config/systemd/user/strata-shell.service | head -n1)
+  lightLock=$(grep -o -- '--config /nix/store/[^ ]*/share/strata/lock' ${lightFiles}/.config/systemd/user/strata-lockd.service | cut -d' ' -f2)
+  for theme in "$shell/Theme.qml" "$lock/Theme.qml"; do
+    grep -qF 'readonly property bool reducedMotion: false' "$theme" \
+      || { echo "$theme reduces motion by default"; exit 1; }
+  done
+  for theme in "$lightShell/Theme.qml" "$lightLock/Theme.qml"; do
+    grep -qF 'readonly property bool reducedMotion: true' "$theme" \
+      || { echo "ui.reducedMotion does not reach $theme"; exit 1; }
+  done
 
   # Both instances get the same design tokens, with this home's fonts and
   # the derived text tones.

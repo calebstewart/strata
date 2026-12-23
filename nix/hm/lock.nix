@@ -25,6 +25,7 @@ let
       themePalette = cfg.palette;
       uiScale = cfg.ui.scale;
       uiFonts = lib.mapAttrs (_: font: font.family) cfg.fonts;
+      uiReducedMotion = cfg.ui.reducedMotion;
       fingerprintPamModule =
         if lockCfg.fingerprint.enable then
           "${lockCfg.fingerprint.package}/lib/security/pam_fprintd.so"

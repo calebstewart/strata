@@ -33,6 +33,7 @@
 mod agents;
 mod attention;
 mod awake;
+mod capture;
 mod clipboard;
 mod config;
 mod fdstore;
@@ -103,6 +104,9 @@ fn main() {
     // The Home project is the user's home directory unless set.
     if config.home.is_none() {
         config.home = std::env::var("HOME").ok().filter(|h| h.starts_with('/'));
+    }
+    if config.theme.is_none() {
+        config.theme = default_theme_path();
     }
 
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -263,10 +267,17 @@ async fn run(config: Config) -> Result<(), String> {
         }),
     );
     let share_hypr = hypr.clone();
+    // Capture in use (#288): read once the project service exists, below.
+    let capture_program = config.capture.pw_dump.clone();
+    let capture_terminals = vec![config.terminal.class.clone(), config.scratch.class.clone()];
 
     // Portal dialogs (#286) are centred on the asking app's monitor.
     let portal_dialogs =
         portal::dialog::Dialogs::new(hub.clone(), Arc::new(PortalPlacer { hypr: hypr.clone() }));
+    // The Settings portal's appearance (#287), from theme.json.
+    let portal_settings = portal::settings::Settings::new(
+        config.theme.clone().map(PathBuf::from).unwrap_or_default(),
+    );
 
     let projects = project::ProjectService::new(
         config,
@@ -277,6 +288,23 @@ async fn run(config: Config) -> Result<(), String> {
         project::terminal::ProcFs::default(),
     );
     tokio::spawn(projects.clone().run(signals_rx));
+    {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let windows: capture::Windows = {
+            let projects = projects.clone();
+            Arc::new(move || {
+                let projects = projects.clone();
+                Box::pin(async move { projects.all_windows().await.unwrap_or_default() })
+            })
+        };
+        tokio::spawn(capture::run(hub.clone(), rx, windows, capture_terminals));
+        tokio::spawn(capture::follow_pipewire(capture_program, tx.clone()));
+        tokio::spawn(capture::follow_cameras(tx.clone()));
+        tokio::spawn(capture::follow_state(hub.clone(), tx.clone()));
+        shares.on_pick(Arc::new(move |target, requester| {
+            let _ = tx.send(capture::Input::Picked { target, requester });
+        }));
+    }
     agents.use_terminals(Arc::new(HandOffTerminals(projects.clone())));
 
     // Agents that need the user go through the attention router; a click
@@ -408,6 +436,7 @@ async fn run(config: Config) -> Result<(), String> {
         }),
     );
     portal::dialog::register(&mut registry, portal_dialogs.clone());
+    portal::settings::register(&mut registry, portal_settings.clone());
 
     let listener = rpc::server::bind(&socket)
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
@@ -440,7 +469,12 @@ async fn run(config: Config) -> Result<(), String> {
     ));
     tokio::spawn(notifications.clone().follow_projects());
     tokio::spawn(start_notification_server(notifications, projects));
-    tokio::spawn(start_portal(hub.clone(), portal_dialogs, inhibits));
+    tokio::spawn(start_portal(
+        hub.clone(),
+        portal_dialogs,
+        portal_settings,
+        inhibits,
+    ));
 
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|e| format!("cannot handle SIGTERM: {e}"))?;
@@ -559,11 +593,26 @@ async fn start_notification_server(
     notifications::dbus::start(builder, router, Some(resolver)).await;
 }
 
+/// `$XDG_CONFIG_HOME/strata/theme.json`, or `~/.config/strata/theme.json`.
+fn default_theme_path() -> Option<String> {
+    let config = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|d| d.starts_with('/'))
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .filter(|h| h.starts_with('/'))
+                .map(|h| format!("{h}/.config"))
+        })?;
+    Some(format!("{config}/strata/theme.json"))
+}
+
 /// Serves strata's portal backend on the session bus for as long as
 /// strata-core runs, if the name is free (see portal).
 async fn start_portal(
     hub: Arc<StateHub>,
     dialogs: Arc<portal::dialog::Dialogs>,
+    settings: Arc<portal::settings::Settings>,
     inhibits: Arc<portal::inhibit::Inhibits>,
 ) {
     let builder = match zbus::connection::Builder::session() {
@@ -575,7 +624,7 @@ async fn start_portal(
             return;
         }
     };
-    if let Some(backend) = portal::start(builder, hub, dialogs, Some(inhibits)).await {
+    if let Some(backend) = portal::start(builder, hub, dialogs, settings, Some(inhibits)).await {
         // The connection holds the name: keep it.
         std::future::pending::<()>().await;
         drop(backend);

@@ -32,7 +32,7 @@ pkgs.runCommand "strata-tab-strip-test"
     mkdir -p t/overlay t/tests
     sed -e 's/^import Quickshell$//' -e 's/^Singleton {/QtObject {/' \
       ${shell}/share/strata/shell/Theme.qml > t/Theme.qml
-    cp ${shell}/share/strata/shell/StatusLayout.qml t/
+    cp ${shell}/share/strata/shell/StatusLayout.qml ${shell}/share/strata/shell/capture.js t/
     cp ${shell}/share/strata/shell/PeekBody.qml ${shell}/share/strata/shell/GlassPanel.qml t/
     cp ${shell}/share/strata/shell/overlay/TabStrip.qml t/overlay/
     cat > t/StatusSegments.qml <<'EOF'
@@ -45,6 +45,9 @@ pkgs.runCommand "strata-tab-strip-test"
         readonly property bool needsYou: false
         readonly property var waitingAgents: []
         readonly property int unreadCount: 0
+        property var captureUses: []
+        readonly property bool capturing: captureUses.length > 0
+        property bool captureQuiet: false
         function projectColor(p) {
             return Theme.projectColor(p.color);
         }
@@ -55,7 +58,7 @@ pkgs.runCommand "strata-tab-strip-test"
     import QtQuick
 
     QtObject {
-        readonly property bool present: false
+        property bool present: false
         readonly property real percent: 0
         readonly property var device: ({})
         readonly property bool full: false

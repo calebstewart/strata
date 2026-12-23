@@ -127,7 +127,7 @@ Scope {
             }
             Behavior on y {
                 NumberAnimation {
-                    duration: Theme.motionFast
+                    duration: Theme.motionMove(Theme.motionFast)
                     easing.type: Theme.motionEasing
                 }
             }

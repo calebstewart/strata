@@ -47,12 +47,12 @@ rustPlatform.buildRustPackage {
   # strata.portal (in NIX_XDG_DESKTOP_PORTAL_DIR, via xdg.portal.extraPortals),
   # and the bus activates it through strata-core's user unit, never a second
   # strata-core: dbus-broker uses SystemdService and ignores Exec.
-  # `Interfaces` lists what the backend serves: Inhibit (#290).
+  # `Interfaces` lists what the backend serves (crates/strata-core/src/portal).
   postInstall = ''
     install -Dm644 /dev/stdin $out/share/xdg-desktop-portal/portals/strata.portal <<EOF
     [portal]
     DBusName=org.freedesktop.impl.portal.desktop.strata
-    Interfaces=org.freedesktop.impl.portal.Inhibit
+    Interfaces=org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Inhibit
     EOF
     install -Dm644 /dev/stdin $out/share/dbus-1/services/org.freedesktop.impl.portal.desktop.strata.service <<EOF
     [D-BUS Service]

@@ -14,6 +14,7 @@
 // drives them with a stand-in for SystemInfo and the overlay.
 import QtQuick
 import ".."
+import "../capture.js" as Capture
 
 Column {
     id: block
@@ -24,6 +25,9 @@ Column {
     property var spend: null
     // The `limits` part (usage limit windows), or null.
     property var limits: null
+    // The `capture` part's uses (#288): the mic tile names the apps reading
+    // it, and the share row lists screen shares and cameras in use.
+    property var capture: []
     // The `projects` part, for the spend bar's hues.
     property var projects: []
     // The `awake` part (keep awake), or null while strata-core is down.
@@ -655,8 +659,9 @@ Column {
             visible: block.hasMicTile
             width: sliders.cellWidth
             glyph: block.system.micMuted ? "mic-off" : "mic"
-            iconKind: !available ? "disabled" : block.system.micMuted ? "off" : "neutral"
+            iconKind: !available ? "disabled" : block.system.micMuted ? "off" : user !== "" ? "live" : "neutral"
             eyebrow: "Mic"
+            user: Capture.micApps(block.capture)
             detail: !block.system.pipewireReady ? "no PipeWire" : !block.system.hasSource ? "no default input" : block.system.micNoLevelControl ? block.system.sourceName + " · no level control" : block.system.sourceName
             level: available ? block.system.micPercent / 100 : -1
             muted: available && block.system.micMuted
@@ -793,6 +798,93 @@ Column {
             open: block.openList === "spend"
             host: block.host
             onClicked: block.toggleList("spend")
+        }
+    }
+
+    // Screen shares and cameras in use (#288), one line each: the app, and
+    // what is shared (a project with its colour) or which camera. Only
+    // there while something is; information only, as strata cannot stop
+    // another app's capture.
+    Column {
+        id: shareRows
+
+        readonly property var rows: Capture.rows(block.capture, block.projects)
+
+        visible: rows.length > 0
+        width: block.width
+        spacing: Theme.spaceXs
+
+        Repeater {
+            model: shareRows.rows
+
+            Rectangle {
+                id: shareRow
+
+                required property var modelData
+
+                objectName: "shareRow"
+                width: shareRows.width
+                implicitHeight: shareLine.implicitHeight + 2 * Theme.spaceS
+                radius: Theme.radiusCard
+                color: Qt.alpha(Theme.surfaceHigh, 0.6)
+
+                Row {
+                    id: shareLine
+
+                    anchors {
+                        left: parent.left
+                        right: parent.right
+                        leftMargin: Theme.spaceM
+                        rightMargin: Theme.spaceM
+                        verticalCenter: parent.verticalCenter
+                    }
+                    spacing: Theme.spaceS
+
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Theme.dotSize
+                        height: Theme.dotSize
+                        radius: Theme.radiusPill
+                        color: Theme.error
+                    }
+                    Text {
+                        anchors.baseline: appText.baseline
+                        width: 4 * Theme.spaceL
+                        textFormat: Text.PlainText
+                        text: shareRow.modelData.kind
+                        font: Theme.eyebrow
+                        color: Theme.text3
+                    }
+                    Text {
+                        id: appText
+
+                        width: Math.min(implicitWidth, shareLine.width / 2)
+                        textFormat: Text.PlainText
+                        text: shareRow.modelData.app
+                        font: Theme.body
+                        color: Theme.foreground
+                        elide: Text.ElideRight
+                    }
+                    Rectangle {
+                        visible: shareRow.modelData.project !== null
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Theme.dotSize
+                        height: Theme.dotSize
+                        radius: Theme.radiusChip / 2
+                        color: block.projectColour(shareRow.modelData.project?.id)
+                    }
+                    Text {
+                        visible: shareRow.modelData.detail !== ""
+                        anchors.baseline: appText.baseline
+                        width: Math.max(0, Math.min(implicitWidth, shareLine.width - x))
+                        textFormat: Text.PlainText
+                        text: shareRow.modelData.detail
+                        font: Theme.body
+                        color: Theme.text2
+                        elide: Text.ElideRight
+                    }
+                }
+            }
         }
     }
 

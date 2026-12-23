@@ -43,6 +43,14 @@ let
       "gtk"
     ];
     "org.freedesktop.impl.portal.Wallpaper" = [ "none" ];
+    # Settings (#287): the frontend asks every backend listed and merges
+    # their answers, earlier ones winning per key. strata answers only
+    # org.freedesktop.appearance; gtk still gives GTK's org.gnome.* keys
+    # (fonts, cursor).
+    "org.freedesktop.impl.portal.Settings" = [
+      "strata"
+      "gtk"
+    ];
     "org.freedesktop.impl.portal.Inhibit" = [ "strata" ];
   };
 in
@@ -73,7 +81,7 @@ in
       description = ''
         Backends per portal interface, in order of preference, merged over
         strata's own (`default` is `hyprland`, `gtk`; `Wallpaper` is
-        `none`; `Inhibit` is `strata`). A key is an interface's implementation name
+        `none`; `Settings` is `strata`, `gtk`; `Inhibit` is `strata`). A key is an interface's implementation name
         (`org.freedesktop.impl.portal.<Name>`) or `default`; a value lists
         backends by their `.portal` file's name, and may be `none` (no
         backend) or `*` (any that has the interface). See portals.conf(5).

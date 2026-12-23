@@ -1356,7 +1356,7 @@ impl AgentService {
         let notes = self.design_notes_block(id);
         // Review notes are on their way from here: they come back if the
         // prompt does not reach the host.
-        let reviewed = self.take_review_notes_block(id, &uuid);
+        let reviewed = self.take_review_notes_block(id, &uuid).await;
         let mut on_the_way = OnTheWay {
             service: self,
             id,

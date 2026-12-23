@@ -451,7 +451,7 @@ PanelWindow {
         readonly property real inner: width - 2 * border.width
 
         width: root.drawerWidth
-        x: parent.width - width - Theme.spaceS + (1 - root.reveal) * (width + Theme.spaceL)
+        x: parent.width - width - Theme.spaceS + (1 - Theme.moved(root.reveal)) * (width + Theme.spaceL)
         y: Theme.statusLineHeight + Theme.spaceS
         height: parent.height - y - Theme.spaceS
         opacity: root.reveal

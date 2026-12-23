@@ -16,8 +16,9 @@
 //!   and answered with `portal.dialog.answer`.
 //!
 //! Interfaces are served at [`PATH`] on the connection [`start`] makes, and
-//! listed in `strata.portal`'s `Interfaces`:
+//! listed in `strata.portal`'s `Interfaces` (nix/package.nix):
 //!
+//! - [`settings`]: `Settings`, strata's palette for apps (#287).
 //! - [`inhibit`]: `Inhibit` (#290), apps' inhibitors held through logind,
 //!   and the session-state monitor.
 //!
@@ -31,6 +32,7 @@ pub mod dialog;
 pub mod inhibit;
 pub mod request;
 pub mod session;
+pub mod settings;
 #[cfg(test)]
 mod tests;
 
@@ -96,10 +98,19 @@ pub async fn start(
     builder: zbus::connection::Builder<'_>,
     hub: Arc<StateHub>,
     dialogs: Arc<dialog::Dialogs>,
+    settings: Arc<settings::Settings>,
     inhibits: Option<Arc<inhibit::Inhibits>>,
 ) -> Option<Backend> {
     publish(&hub, ServerStatus::Starting);
-    let connection = match builder.build().await {
+    // The interfaces, before the name.
+    let built = builder
+        .serve_at(PATH, settings::Interface(settings.clone()))
+        .map(|b| b.build());
+    let connection = match built {
+        Ok(build) => build.await,
+        Err(err) => Err(err),
+    };
+    let connection = match connection {
         Ok(c) => c,
         Err(err) => {
             tracing::warn!("portal: no session bus ({err}); running without the portal backend");
@@ -128,6 +139,7 @@ pub async fn start(
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {
             tracing::info!("portal: serving {NAME}");
             tokio::spawn(sessions.clone().follow_peers());
+            settings.attach(connection.clone());
             ServerStatus::Owned
         }
         Ok(RequestNameReply::Exists | RequestNameReply::InQueue) | Err(zbus::Error::NameTaken) => {

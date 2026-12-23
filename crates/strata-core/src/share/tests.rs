@@ -316,6 +316,62 @@ async fn a_project_is_shared_as_its_workspace() {
     );
 }
 
+/// What the picker told its listener: each target and requester.
+type Heard = Arc<std::sync::Mutex<Vec<(Value, Option<String>)>>>;
+
+/// Records what the picker tells its listener (crate::capture).
+fn listen(s: &Shares) -> Heard {
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let h = heard.clone();
+    s.on_pick(Arc::new(move |what, requester| {
+        h.lock().unwrap().push((what, requester))
+    }));
+    heard
+}
+
+#[tokio::test]
+async fn each_choice_says_what_is_shared_and_who_asked() {
+    let choices = [
+        (Target::Workspace(7), json!({"project": 1})),
+        (
+            Target::Window(13),
+            json!({"window": "cargo test", "class": "Alacritty", "project": 1}),
+        ),
+        (
+            Target::Window(14),
+            json!({"window": "Slack", "class": "Slack", "project": null}),
+        ),
+        (Target::Screen("DP-3".into()), json!({"screen": "DP-3"})),
+    ];
+    for (target, expected) in choices {
+        let (s, mut events) = shares(None);
+        let heard = listen(&s);
+        let (_gone_tx, gone) = oneshot::channel();
+        let (picking, offer) = start(&s, &mut events, request(), context(), gone).await;
+        let id = offer["id"].as_u64().unwrap();
+        s.shown(id).unwrap();
+        s.choose(id, Some(target), false).unwrap();
+        picking.await.unwrap().unwrap();
+        assert_eq!(
+            *heard.lock().unwrap(),
+            vec![(expected, Some("chromium".to_owned()))]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_share_tells_the_listener_nothing() {
+    let (s, mut events) = shares(None);
+    let heard = listen(&s);
+    let (_gone_tx, gone) = oneshot::channel();
+    let (picking, offer) = start(&s, &mut events, request(), context(), gone).await;
+    let id = offer["id"].as_u64().unwrap();
+    s.shown(id).unwrap();
+    s.cancel(id).unwrap();
+    picking.await.unwrap().unwrap();
+    assert!(heard.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn what_was_not_offered_is_refused() {
     let (s, mut events) = shares(None);
@@ -399,6 +455,7 @@ async fn a_region_is_drawn_after_the_palette_closes() {
         height: 80,
     };
     let (s, mut events) = shares(Some(region));
+    let heard = listen(&s);
     let (_gone_tx, gone) = oneshot::channel();
     let (picking, offer) = start(&s, &mut events, request(), context(), gone).await;
     let id = offer["id"].as_u64().unwrap();
@@ -409,6 +466,10 @@ async fn a_region_is_drawn_after_the_palette_closes() {
     assert_eq!(
         picking.await.unwrap().unwrap().as_deref(),
         Some("[SELECTION]r/region:DP-3@5,6,70,80")
+    );
+    assert_eq!(
+        *heard.lock().unwrap(),
+        vec![(json!({"region": "DP-3"}), Some("chromium".to_owned()))]
     );
 }
 
