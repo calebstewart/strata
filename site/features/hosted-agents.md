@@ -6,7 +6,7 @@ strata runs Claude Code sessions itself, each in a git worktree of its own, and 
 
 The first tab of each project's agent window is its intake conversation: a place to work out what to do before any worktree exists. It runs an orchestrator in your main checkout with read-only tools. It sees a snapshot of the project: the sessions already running, parked ideas and recent commits.
 
-When the idea is clear, the orchestrator fills a **proposal card** with a title, a branch, a brief and a model. You can edit all of it. **Start** (`Ctrl+Enter`) spawns the session with the brief as its first prompt. The orchestrator can't start anything itself. **Park** keeps the conversation as an idea to come back to.
+When the idea is clear, the orchestrator fills a **proposal card** with a title, a branch, a brief and a model. You can edit all of it. **Start** (`Ctrl+Enter`) spawns the session with the brief as its first prompt. **In background** (`Ctrl+Shift+Enter`) spawns it without leaving the project tab, so you can start several issues in a row. The orchestrator can't start anything itself. **Park** keeps the conversation as an idea to come back to.
 
 ## A worktree each, nothing allowed on its own
 

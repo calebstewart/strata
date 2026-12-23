@@ -96,6 +96,7 @@ Rectangle {
     SignalSpy { id: resumes; target: snap; signalName: "resumeIdea" }
     SignalSpy { id: drops; target: snap; signalName: "dropIdea" }
     SignalSpy { id: starts; target: card; signalName: "start" }
+    SignalSpy { id: backgroundStarts; target: card; signalName: "startInBackground" }
     SignalSpy { id: talks; target: card; signalName: "keepTalking" }
     SignalSpy { id: parks; target: card; signalName: "park" }
     SignalSpy { id: modeClicks; target: card; signalName: "modeClicked" }
@@ -225,6 +226,7 @@ Rectangle {
             resumes.clear();
             drops.clear();
             starts.clear();
+            backgroundStarts.clear();
             talks.clear();
             parks.clear();
             modeClicks.clear();
@@ -479,6 +481,64 @@ Rectangle {
             find(card, "start").clicked();
             compare(starts.count, 1);
             card.starting = false;
+        }
+
+        function test_in_background_sends_the_card_as_edited() {
+            card.issue = 0;
+            card.proposal = proposal({ proposedAt: 30 });
+            const title = find(card, "title");
+            title.text = "Drawer: in the background";
+            card.model = "sonnet";
+            const button = find(card, "startInBackground");
+            compare(button.label, "In background  Ctrl+Shift+Enter");
+            button.clicked();
+            compare(starts.count, 0);
+            compare(backgroundStarts.count, 1);
+            compare(Array.from(backgroundStarts.signalArguments[0]), ["Drawer: in the background", "drawer-group-by-project", "Goal: group.\nKnown: Drawer.qml.\nWatch: toasts.\nFirst: propose.", "sonnet"]);
+            // Ctrl+Shift+Enter in any field does the same; Ctrl+Enter alone
+            // is still Start.
+            find(card, "brief").forceActiveFocus();
+            keyClick(Qt.Key_Return, Qt.ControlModifier | Qt.ShiftModifier);
+            compare(backgroundStarts.count, 2);
+            compare(starts.count, 0);
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
+            compare(starts.count, 1);
+            compare(backgroundStarts.count, 2);
+            // Not with a field empty, nor while a start is under way.
+            title.text = "";
+            button.clicked();
+            keyClick(Qt.Key_Return, Qt.ControlModifier | Qt.ShiftModifier);
+            compare(backgroundStarts.count, 2);
+            title.text = "x";
+            card.starting = true;
+            button.clicked();
+            compare(backgroundStarts.count, 2);
+            card.starting = false;
+            // An issue's card has it too.
+            card.issue = 257;
+            card.proposal = proposal({ proposedAt: 31, title: "Projects: default model" });
+            find(card, "startInBackground").clicked();
+            compare(backgroundStarts.signalArguments[2][0], "Projects: default model");
+            card.issue = 0;
+        }
+
+        function test_a_narrow_card_drops_the_keys_from_its_buttons() {
+            card.issue = 257;
+            card.proposal = proposal({ proposedAt: 32 });
+            const start = find(card, "start");
+            const background = find(card, "startInBackground");
+            const park = find(card, "park");
+            compare(start.label, "Start  Ctrl+Enter");
+            card.width = 420;
+            compare(start.label, "Start");
+            compare(background.label, "In background");
+            waitForRendering(card);
+            // The buttons still fit inside the card.
+            const right = park.mapToItem(card, park.width, 0).x;
+            verify(right <= card.width - Theme.spaceL, right + " in " + card.width);
+            card.width = 900;
+            compare(background.label, "In background  Ctrl+Shift+Enter");
+            card.issue = 0;
         }
 
         function test_keep_talking_park_and_the_error() {

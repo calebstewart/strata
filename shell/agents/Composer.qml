@@ -84,12 +84,13 @@ FocusScope {
     property bool sendsEmpty: false
     // More keys for the hint line, after its own: [{key, label}].
     property var moreKeys: []
-    // Ctrl+Enter is the window's (`ctrlSubmit`: the project tab's Start)
-    // rather than a send.
+    // Ctrl+Enter is the window's (`ctrlSubmit`: the project tab's Start;
+    // with Shift, `background`: its start in the background) rather than a
+    // send.
     property bool ctrlSubmits: false
 
     signal submit
-    signal ctrlSubmit
+    signal ctrlSubmit(bool background)
     signal stop
     signal cycle(int delta)
     // Shift+Tab: the next permission mode (Default → Accept edits → Plan).
@@ -559,7 +560,7 @@ FocusScope {
                     } else if (root.picking && edit.text === "" && event.key === Qt.Key_Delete) {
                         root.pickDelete();
                     } else if (enter && ctrl && root.ctrlSubmits) {
-                        root.ctrlSubmit();
+                        root.ctrlSubmit(!!shift);
                     } else if (enter && !shift) {
                         root.submit();
                     } else if (ctrl && !shift && event.key === Qt.Key_V && !root.readOnly) {
