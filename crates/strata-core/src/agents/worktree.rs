@@ -440,10 +440,72 @@ const UNTRACKED_COUNTED: usize = 1000;
 /// Untracked files larger than this are counted as a file with no lines.
 const UNTRACKED_BYTES: u64 = 1 << 20;
 
-/// The worktree's changes against the commit it was made from: what the
-/// agent committed, what it left uncommitted, and new files it has not
-/// added (untracked, not ignored), as `git diff --stat` would count them.
-/// Binary files count as files with no lines.
+/// The commit the agent's own work starts from, which [`diff_stat`] and the
+/// review diff count against.
+///
+/// `w.base`, the commit the worktree was made from, goes stale as soon as
+/// the branch takes in its target's newer commits by any way but
+/// `agent.rebase` (a merge or rebase onto `origin/main` the agent ran
+/// itself, a fast-forward): diffing against it then counts everything the
+/// target gained since. So this is the newest of the merge-bases of
+/// `HEAD` with `w.base`, the branch the repository's checkout is on, and
+/// that branch's upstream (the checkout's branch may lag the remote the
+/// agent pulled from). A branch with no commits of its own gives its
+/// `HEAD`. Falls back to `w.base` when git cannot say. When the checkout's
+/// branch has diverged from its upstream and the agent took in both, no
+/// one commit leaves both out: the upstream's merge-base is kept, so the
+/// checkout's own new commits count.
+pub fn diff_base(program: &str, w: &Worktree) -> String {
+    let dir = Path::new(&w.path);
+    let repo = Path::new(&w.repo);
+    let mut candidates = vec![w.base.clone()];
+    if let Ok(branch) = git(program, repo, &["symbolic-ref", "--quiet", "HEAD"]) {
+        let upstream = git(
+            program,
+            repo,
+            &["for-each-ref", "--format=%(upstream)", "--", &branch],
+        );
+        if let Some(upstream) = upstream.ok().filter(|u| !u.is_empty()) {
+            candidates.push(upstream);
+        }
+        candidates.push(branch);
+    }
+    let mut best: Option<String> = None;
+    for candidate in &candidates {
+        let Ok(found) = git(
+            program,
+            dir,
+            &["merge-base", "--end-of-options", "HEAD", candidate],
+        ) else {
+            continue;
+        };
+        best = match best {
+            Some(b) if !is_ancestor(program, dir, &b, &found) => Some(b),
+            _ => Some(found),
+        };
+    }
+    best.unwrap_or_else(|| w.base.clone())
+}
+
+fn is_ancestor(program: &str, dir: &Path, ancestor: &str, of: &str) -> bool {
+    git(
+        program,
+        dir,
+        &[
+            "merge-base",
+            "--is-ancestor",
+            "--end-of-options",
+            ancestor,
+            of,
+        ],
+    )
+    .is_ok()
+}
+
+/// The worktree's changes against [`diff_base`]: what the agent committed,
+/// what it left uncommitted, and new files it has not added (untracked,
+/// not ignored), as `git diff --stat` would count them. Binary files count
+/// as files with no lines.
 pub fn diff_stat(program: &str, w: &Worktree) -> Result<DiffStat, RpcError> {
     let dir = Path::new(&w.path);
     if !dir.is_dir() {
@@ -452,12 +514,26 @@ pub fn diff_stat(program: &str, w: &Worktree) -> Result<DiffStat, RpcError> {
             w.path
         )));
     }
+    diff_stat_against(program, w, &diff_base(program, w))
+}
+
+/// [`diff_stat`] against a base already resolved by [`diff_base`].
+pub fn diff_stat_against(program: &str, w: &Worktree, base: &str) -> Result<DiffStat, RpcError> {
+    let dir = Path::new(&w.path);
     let failed = |e: String| RpcError::internal(format!("cannot diff {}: {e}", w.path));
     let mut stat = DiffStat::default();
     let numstat = git(
         program,
         dir,
-        &["diff", "--numstat", "-z", "--find-renames", &w.base, "--"],
+        &[
+            "diff",
+            "--numstat",
+            "-z",
+            "--find-renames",
+            "--end-of-options",
+            base,
+            "--",
+        ],
     )
     .map_err(failed)?;
     // `-z`: "added\tdeleted\tpath\0", or for a rename
