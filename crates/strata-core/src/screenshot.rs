@@ -526,6 +526,27 @@ impl Screenshots {
     }
 }
 
+/// grimblast's process group while it runs. Dropped before grimblast has
+/// exited, the whole group gets SIGTERM: SIGKILL to grimblast alone would
+/// skip its exit trap and leave slurp and the frozen screen (hyprpicker)
+/// up, and grim writing. The group is not reaped until it is waited for,
+/// so its id cannot have been reused.
+struct Group(Option<u32>);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        let Some(pid) = self
+            .0
+            .and_then(|id| rustix::process::Pid::from_raw(id as i32))
+        else {
+            return;
+        };
+        if let Err(err) = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM) {
+            tracing::debug!("cannot stop grimblast's group {pid:?}: {err}");
+        }
+    }
+}
+
 /// Clears the busy flag when a portal capture ends, however it ends.
 struct Busy<'a>(&'a AtomicBool);
 
@@ -771,16 +792,25 @@ impl Tools for Programs {
             if target == Target::Region {
                 cmd.arg("--freeze");
             }
+            // Its own process group, so a capture dropped half-way (a
+            // portal request closed during the pick) stops slurp, grim and
+            // the freeze too: see `Group`.
             cmd.args(["save", target.grimblast()])
                 .arg(path)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .kill_on_drop(true);
+                .stderr(Stdio::piped())
+                .process_group(0);
             self.session_env(&mut cmd);
-            let out = cmd
-                .output()
+            let child = cmd
+                .spawn()
+                .map_err(|e| format!("Cannot run grimblast: {e}"))?;
+            let mut group = Group(child.id());
+            let out = child
+                .wait_with_output()
                 .await
                 .map_err(|e| format!("Cannot run grimblast: {e}"))?;
+            group.0 = None;
             match out.status.code() {
                 Some(0) => Ok(Captured::Taken),
                 Some(1) if cancelled(&out.stderr) => Ok(Captured::Cancelled),

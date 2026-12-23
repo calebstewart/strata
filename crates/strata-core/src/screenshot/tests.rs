@@ -667,3 +667,57 @@ async fn an_apps_capture_waits_for_none_already_under_way() {
     // It did not take the flag from the capture under way.
     assert!(f.service.busy.load(Ordering::SeqCst));
 }
+
+#[tokio::test]
+async fn a_dropped_capture_stops_grimblasts_children() {
+    // A grimblast whose pick (here a sleep) runs as a child, as slurp and
+    // the freeze do.
+    let dir = tempfile::tempdir().unwrap();
+    let pidfile = dir.path().join("child.pid");
+    let script = dir.path().join("grimblast");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n",
+            pidfile.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let programs = Programs {
+        grimblast: script.to_string_lossy().into_owned(),
+        copy: "true".into(),
+        open: "true".into(),
+        launcher: Vec::new(),
+        hypr: crate::hypr::Locator::Dir("/nonexistent".into()),
+    };
+    let out = dir.path().join("shot.png");
+    let capture = programs.capture(Target::Region, &out);
+    let started = async {
+        for _ in 0..200 {
+            if let Ok(pid) = std::fs::read_to_string(&pidfile) {
+                if !pid.trim().is_empty() {
+                    return pid.trim().to_owned();
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the fake grimblast never started its child");
+    };
+    let pid = tokio::select! {
+        _ = capture => panic!("the capture ended by itself"),
+        pid = started => pid,
+    };
+    // The capture is dropped: the child goes with it.
+    let alive = || {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|stat| !stat.contains(") Z "))
+    };
+    for _ in 0..200 {
+        if !alive() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("grimblast's child outlived the dropped capture");
+}
