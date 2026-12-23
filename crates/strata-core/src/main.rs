@@ -53,6 +53,7 @@ mod share;
 mod spawn;
 mod state;
 mod store;
+mod tray;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -486,6 +487,9 @@ async fn run(config: Config) -> Result<(), String> {
     let permissions = portal::permissions::Permissions::new();
     portal::permissions::rpc::register(&mut registry, permissions.clone());
     portal::background::rpc::register(&mut registry, background.clone());
+    // The system tray (#343).
+    let tray = tray::Tray::new(hub.clone(), Arc::new(tray::icon::Disk));
+    tray::rpc::register(&mut registry, tray.clone());
 
     let listener = rpc::server::bind(&socket)
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
@@ -520,6 +524,7 @@ async fn run(config: Config) -> Result<(), String> {
     tokio::spawn(notifications.clone().follow_projects());
     tokio::spawn(start_notification_server(notifications.clone(), projects));
     tokio::spawn(start_permissions(permissions, hub.clone()));
+    tokio::spawn(start_tray(tray));
     tokio::spawn(start_portal(
         hub.clone(),
         portal_dialogs,
@@ -776,6 +781,25 @@ fn start_background(hub: Arc<StateHub>, hypr: hypr::Hypr) -> Arc<portal::backgro
     tokio::spawn(hypr::events::run(events, tx));
     tokio::spawn(background.clone().follow(rx));
     background
+}
+
+/// Serves the tray's watcher on a session bus connection of its own, for
+/// as long as strata-core runs, if no other tray has it (see tray).
+async fn start_tray(tray: Arc<tray::Tray>) {
+    let builder = match zbus::connection::Builder::session() {
+        Ok(builder) => builder,
+        Err(err) => {
+            tracing::warn!("tray: no session bus ({err})");
+            tray.set_status(tray::ServerStatus::Unavailable);
+            return;
+        }
+    };
+    let app_of = tray::dbus::proc_app_of(Arc::new(portal::background::Proc));
+    if let Some(connection) = tray::dbus::start(builder, tray, app_of).await {
+        // The connection holds the name: keep it.
+        std::future::pending::<()>().await;
+        drop(connection);
+    }
 }
 
 /// systemd's fd store when strata-core runs under it, else nothing.
