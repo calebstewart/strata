@@ -124,7 +124,8 @@
             inherit pkgs nixpkgs nixosModule;
           };
 
-          # The reply box's highlighting and slash-command popup, offscreen.
+          # The reply box's highlighting and slash-command and file popup,
+          # offscreen.
           composer = import ./nix/tests/composer.nix {
             inherit pkgs;
             shell = (mkPackages pkgs).strata-shell;

@@ -41,6 +41,8 @@
 //   Shift+Enter    a new line
 //   /              at the start: the session's slash commands (Up/Down
 //                  choose, Tab or Enter complete, Esc dismisses)
+//   @              at the start or after a space: the worktree's files,
+//                  matched fuzzily; Tab or Enter inserts the path
 //   Esc            interrupt the turn (the button in the box too)
 //   Ctrl+Tab       next tab (Ctrl+Shift+Tab the previous one)
 //   Ctrl+1…9       the first to ninth tab (Ctrl+1: the project)
@@ -358,6 +360,9 @@ FloatingWindow {
     // they come from when it is another one ("" for its own).
     property var commands: []
     property string commandsFrom: ""
+    // The selected tab's worktree files (agent.files), for @mentions.
+    property var files: []
+    property bool filesTruncated: false
     // The session whose title is being edited in the header, or "".
     property string renaming: ""
     // The model and mode the + new tab's agent starts with, as picked there
@@ -392,6 +397,8 @@ FloatingWindow {
         Qt.callLater(restoreUnsent);
         commands = [];
         commandsFrom = "";
+        files = [];
+        filesTruncated = false;
         renaming = "";
         askBrief();
         // The + new tab's closed sessions, asked afresh each time it shows.
@@ -1204,6 +1211,25 @@ FloatingWindow {
             const borrowed = !!result.agent && result.agent !== tab;
             const from = borrowed ? sessions.find(a => a.id === result.agent) : null;
             commandsFrom = !borrowed ? "" : from ? (from.title || from.name) : "another session";
+        });
+    }
+
+    // Fetches the files of the selected tab's worktree (its directory; for
+    // + new, the project's checkout), for @mentions.
+    function loadFiles() {
+        const tab = selectedId;
+        if (handedOff || (tab !== "new" && !agent))
+            return;
+        const params = tab === "new" ? {
+            project: projectId
+        } : {
+            id: agent.id
+        };
+        StrataState.call("agent.files", params, (err, result) => {
+            if (err || selectedId !== tab)
+                return;
+            files = result.files ?? [];
+            filesTruncated = !!result.truncated;
         });
     }
 
@@ -2529,6 +2555,8 @@ FloatingWindow {
             statusIsError: win.status !== ""
             commands: win.commands
             commandsFrom: win.commandsFrom
+            files: win.files
+            filesTruncated: win.filesTruncated
             suggestion: win.agent && win.selectedId !== "new" && !win.handedOff ? (win.agent.suggestion ?? "") : ""
             placeholder: {
                 if (win.selectedId === "new")
@@ -2554,6 +2582,7 @@ FloatingWindow {
             onCycle: delta => win.cycle(delta)
             onCycleMode: win.cycleMode()
             onCommandsWanted: win.loadCommands()
+            onFilesWanted: win.loadFiles()
             onRemoveNote: id => StrataState.call("design.note.remove", {
                     agent: win.agent.id,
                     id: id
