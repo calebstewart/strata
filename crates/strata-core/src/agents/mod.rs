@@ -61,6 +61,7 @@ pub mod claude_code;
 pub mod commands;
 pub mod conversations;
 pub mod design;
+pub mod files;
 pub mod github;
 pub mod host;
 pub mod idea;

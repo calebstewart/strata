@@ -3750,6 +3750,56 @@ async fn dismissing_closes_the_review_until_the_agent_is_done_again() {
 }
 
 #[tokio::test]
+async fn files_are_listed_from_the_agents_worktree() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let paths = project(&f, &service, &[(1, "one")]);
+    let repo = Path::new(&paths[0]);
+    std::fs::create_dir_all(repo.join("shell/overlay")).unwrap();
+    std::fs::write(repo.join("shell/overlay/Tile.qml"), "Item {}").unwrap();
+    std::fs::write(repo.join(".gitignore"), "build/\n").unwrap();
+    run_git(repo, &["add", "."]);
+    run_git(repo, &["commit", "--quiet", "--message", "files"]);
+    let (_host, _, _) = attach(&service, vec![]);
+    let a = spawn_in(&service, &paths[0]).await;
+    let tree = service.lock().worktrees[&a.agent].path.clone();
+    let tree = Path::new(&tree);
+    // Untracked files are listed, ignored ones are not.
+    std::fs::write(tree.join("NEW.md"), "").unwrap();
+    std::fs::create_dir(tree.join("build")).unwrap();
+    std::fs::write(tree.join("build/out.o"), "").unwrap();
+
+    let reply = registry
+        .call("agent.files", json!({"id": a.agent}))
+        .await
+        .unwrap();
+    assert_eq!(
+        reply,
+        json!({"files": [".gitignore", "NEW.md", "shell/overlay/Tile.qml"], "truncated": false})
+    );
+    // The + new tab lists the project's checkout.
+    let reply = registry
+        .call("agent.files", json!({"project": 1}))
+        .await
+        .unwrap();
+    assert_eq!(
+        reply["files"],
+        json!([".gitignore", "shell/overlay/Tile.qml"])
+    );
+
+    for params in [json!({}), json!({"id": a.agent, "project": 1})] {
+        let err = registry.call("agent.files", params).await.unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS);
+    }
+    for params in [json!({"id": "claude-code:nope"}), json!({"project": 9})] {
+        let err = registry.call("agent.files", params).await.unwrap_err();
+        assert_eq!(err.code, codes::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
 async fn slash_commands_are_kept_per_agent_and_shared_in_a_project() {
     let f = Fixture::new();
     let service = f.service();

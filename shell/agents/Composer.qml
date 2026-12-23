@@ -24,6 +24,13 @@
 // Up/Down choose, Tab or Enter complete, Esc dismisses. The window supplies
 // the list (agent.commands), fetched afresh whenever a /command is begun.
 //
+// File mentions (#250): an @ at the start or after a space opens the same
+// popup on the worktree's files (`files`, agent.files, fetched afresh
+// whenever an @mention is begun), matched fuzzily by what follows it up to
+// the caret: file names that start with it first, then names, then paths
+// that contain it, then paths that have its characters in order. Tab or
+// Enter puts the path in place of what was typed, as text (`@path `).
+//
 // Design and review notes (#130, #239): while the session's design has
 // unsent notes, or lines of its diff do, they show in a bar (NotesBar) that
 // the box joins from below. Enter sends them with the text, or alone from
@@ -65,6 +72,10 @@ FocusScope {
     // session's own, or the session they were borrowed from.
     property var commands: []
     property string commandsFrom: ""
+    // The worktree's files, relative to it (agent.files), and whether there
+    // were more than were listed.
+    property var files: []
+    property bool filesTruncated: false
     // The agent's suggested next reply (untrusted plain text, cleaned by
     // strata-core), shown dimmed in the empty box: Tab or Right takes it into
     // the box (it is not sent); typing anything hides it.
@@ -97,6 +108,8 @@ FocusScope {
     signal cycleMode
     // A /command is being typed: time to refresh `commands`.
     signal commandsWanted
+    // An @mention is being typed: time to refresh `files`.
+    signal filesWanted
     // The suggestion was taken into the box.
     signal suggestionTaken
     // × on a design note (its id), and clear on its group.
@@ -302,14 +315,74 @@ FocusScope {
             return null;
         return m[1];
     }
+    // The @mention the caret is in or just after, outside a /token: where
+    // it starts (its @) and ends, and what was typed of it before the caret;
+    // null otherwise.
+    readonly property var typedMention: {
+        if (typedCommand !== null || edit.readOnly)
+            return null;
+        const at = edit.cursorPosition;
+        const m = /(^|\s)@([^\s@]*)$/.exec(edit.text.slice(0, at));
+        if (!m)
+            return null;
+        const after = /^\S*/.exec(edit.text.slice(at))[0];
+        return {
+            start: m.index + m[1].length,
+            end: at + after.length,
+            query: m[2]
+        };
+    }
+    readonly property bool fileMode: typedMention !== null
+    // What Esc dismisses the popup for: the token and what was typed of it.
+    readonly property string popupKey: fileMode ? "@" + typedMention.start + ":" + typedMention.query : typedCommand !== null ? "/" + typedCommand : ""
     // Esc closed the popup for this token; typing past it opens it again.
     property string dismissedAt: ""
     // Open while a /token is typed and something matches it, or, on a bare
-    // /, to say there is no list yet.
-    readonly property bool popupOpen: typedCommand !== null && dismissedAt !== "/" + typedCommand && edit.activeFocus && (matches.length > 0 || typedCommand === "")
+    // /, to say there is no list yet; or while an @mention is typed and a
+    // file matches it.
+    readonly property bool popupOpen: popupKey !== "" && dismissedAt !== popupKey && edit.activeFocus && (matches.length > 0 || typedCommand === "")
+    // The most files offered at once.
+    readonly property int maxFileMatches: 50
+
+    // Files matching `query`, best first: file names that start with it,
+    // file names that contain it, paths that contain it, then paths with
+    // its characters in order; shorter paths first within each.
+    function fileMatches(query) {
+        const q = query.toLowerCase();
+        if (q === "")
+            return files.slice(0, maxFileMatches);
+        const ranked = [];
+        for (const path of files) {
+            const p = path.toLowerCase();
+            const name = p.slice(p.lastIndexOf("/") + 1);
+            let rank = -1;
+            if (name.startsWith(q))
+                rank = 0;
+            else if (name.indexOf(q) >= 0)
+                rank = 1;
+            else if (p.indexOf(q) >= 0)
+                rank = 2;
+            else {
+                let i = 0;
+                for (let j = 0; j < p.length && i < q.length; j++) {
+                    if (p[j] === q[i])
+                        i++;
+                }
+                if (i === q.length)
+                    rank = 3;
+            }
+            if (rank >= 0)
+                ranked.push([rank, path]);
+        }
+        ranked.sort((a, b) => a[0] - b[0] || a[1].length - b[1].length || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+        return ranked.slice(0, maxFileMatches).map(r => r[1]);
+    }
+
     // Matching commands: names that start with what was typed, then names
-    // that contain it.
+    // that contain it. For an @mention, matching files (their paths).
     readonly property var matches: {
+        if (fileMode)
+            return fileMatches(typedMention.query);
         if (typedCommand === null)
             return [];
         const q = typedCommand.toLowerCase();
@@ -337,6 +410,20 @@ FocusScope {
             commandsWanted();
         }
     }
+    // An @mention was started: the files are listed afresh.
+    property bool filesAsked: false
+    onFileModeChanged: {
+        if (!fileMode) {
+            filesAsked = false;
+        } else if (!filesAsked) {
+            filesAsked = true;
+            filesWanted();
+        }
+    }
+    onPopupKeyChanged: {
+        if (popupKey === "")
+            dismissedAt = "";
+    }
     onPopupOpenChanged: chosen = 0
     onMatchesChanged: chosen = Math.min(chosen, Math.max(0, matches.length - 1))
 
@@ -344,6 +431,16 @@ FocusScope {
         const c = matches[chosen];
         if (!c)
             return;
+        if (fileMode) {
+            // One edit (Ctrl+Z takes it back whole), and a space after it.
+            const mention = typedMention;
+            const spaced = edit.text.slice(mention.end).startsWith(" ");
+            const head = "@" + c + (spaced ? "" : " ");
+            edit.remove(mention.start, mention.end);
+            edit.insert(mention.start, head);
+            edit.cursorPosition = mention.start + head.length + (spaced ? 1 : 0);
+            return;
+        }
         const m = /^\/\S*/.exec(edit.text);
         const rest = edit.text.slice(m[0].length);
         const head = "/" + c.name + (rest.startsWith(" ") ? "" : " ");
@@ -554,7 +651,7 @@ FocusScope {
                     } else if (root.popupOpen && !ctrl && root.matches.length > 0 && (event.key === Qt.Key_Tab || (enter && !shift))) {
                         root.complete();
                     } else if (root.popupOpen && event.key === Qt.Key_Escape) {
-                        root.dismissedAt = "/" + root.typedCommand;
+                        root.dismissedAt = root.popupKey;
                     } else if (root.picking && edit.text === "" && !ctrl && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
                         root.pick(event.key === Qt.Key_Up ? -1 : 1);
                     } else if (root.picking && edit.text === "" && event.key === Qt.Key_Delete) {
@@ -698,6 +795,10 @@ FocusScope {
                     label: "commands"
                 },
                 {
+                    key: "@",
+                    label: "files"
+                },
+                {
                     key: "Shift+Tab",
                     label: "mode"
                 }
@@ -760,7 +861,7 @@ FocusScope {
         }
     }
 
-    // ---- The slash-command popup ----
+    // ---- The slash-command (and file) popup ----
 
     Rectangle {
         id: popup
@@ -808,17 +909,19 @@ FocusScope {
 
                     anchors.verticalCenter: parent.verticalCenter
                     x: Theme.spaceM
-                    width: Math.min(implicitWidth, parent.width * 0.3)
-                    elide: Text.ElideRight
+                    // A file's path takes the row, cut at its start.
+                    width: root.fileMode ? parent.width - 2 * x : Math.min(implicitWidth, parent.width * 0.3)
+                    elide: root.fileMode ? Text.ElideLeft : Text.ElideRight
                     textFormat: Text.PlainText
-                    text: "/" + row.modelData.name + (row.modelData.hint ? " " + row.modelData.hint : "")
-                    color: Theme.attention
+                    text: root.fileMode ? row.modelData : "/" + row.modelData.name + (row.modelData.hint ? " " + row.modelData.hint : "")
+                    color: root.fileMode ? Theme.foreground : Theme.attention
                     font: Theme.withFont(Theme.body, {
                         family: Theme.mono
                     })
                 }
 
                 Text {
+                    visible: !root.fileMode
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.left: parent.left
                     anchors.leftMargin: Math.max(parent.width * 0.2, rowName.x + rowName.width + Theme.spaceL)
@@ -826,7 +929,7 @@ FocusScope {
                     anchors.rightMargin: Theme.spaceL
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
-                    text: row.modelData.description
+                    text: root.fileMode ? "" : row.modelData.description
                     color: Theme.text2
                     font: Theme.body
                 }
@@ -838,7 +941,7 @@ FocusScope {
                     anchors.right: parent.right
                     anchors.rightMargin: Theme.spaceM
                     textFormat: Text.PlainText
-                    text: root.kindLabel(row.modelData.kind)
+                    text: root.fileMode ? "" : root.kindLabel(row.modelData.kind)
                     color: Theme.text3
                     font: Theme.hint
                 }
@@ -890,7 +993,7 @@ FocusScope {
             bottomPadding: Theme.spaceXs
             elide: Text.ElideRight
             textFormat: Text.PlainText
-            text: root.commands.length === 0 ? "Esc dismiss" : "↑↓ choose · Tab complete · Esc dismiss · " + (root.commandsFrom === "" ? "from this session's command list" : "from " + root.commandsFrom + "'s command list")
+            text: root.fileMode ? "↑↓ choose · Tab insert path · Esc dismiss · " + (root.filesTruncated ? "from the first " + root.files.length + " files in the worktree" : "from the worktree's " + root.files.length + " files") : root.commands.length === 0 ? "Esc dismiss" : "↑↓ choose · Tab complete · Esc dismiss · " + (root.commandsFrom === "" ? "from this session's command list" : "from " + root.commandsFrom + "'s command list")
             color: Theme.text3
             font: Theme.hint
         }
