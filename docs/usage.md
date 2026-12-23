@@ -245,6 +245,7 @@ strata project close [<project>]      # hide its windows (default: the focused p
 strata project previous               # back to the project this monitor showed before
 strata project move [<project>] [--monitor DP-2]  # to another monitor (default: the next one)
 strata project mode <project> [<mode>]  # default permission mode for new agents, see agents.md
+strata project model <project> [<model>]  # default model for new agents, see agents.md
 ```
 
 - **Closing** a project hides its windows on a special workspace instead of closing them. Opening it again brings them back at once.

@@ -192,6 +192,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "app_shortcuts",
         sql: include_str!("migrations/0034_app_shortcuts.sql"),
     },
+    Migration {
+        version: 35,
+        name: "project_default_model",
+        sql: include_str!("migrations/0035_project_default_model.sql"),
+    },
 ];
 
 /// A shared handle to the database. The daemon's queries are few and tiny,

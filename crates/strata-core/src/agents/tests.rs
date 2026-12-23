@@ -4087,6 +4087,93 @@ fn spawned_mode(host: &FakeHost) -> Value {
 }
 
 #[tokio::test]
+async fn a_new_session_starts_on_its_projects_default_model() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let dirs = project(&f, &service, &[(1, "strata"), (2, "other")]);
+    let (host, _, _) = attach(&service, vec![]);
+    let set = |model: Option<&str>| {
+        crate::project::store::set_default_model(&service.store.conn(), 1, model).unwrap();
+    };
+    let spawned_model = || {
+        let (method, params) = host.calls().remove(0);
+        assert_eq!(method, "agent.host.spawn");
+        params["model"].clone()
+    };
+
+    // No default: Claude Code's settings decide, as before.
+    let before = spawn_in(&service, &dirs[0]).await;
+    assert_eq!(spawned_model(), Value::Null);
+
+    // With one, a spawn without a model starts on it, and keeps it.
+    set(Some("sonnet"));
+    let sonnet = spawn_in(&service, &dirs[0]).await;
+    assert_eq!(spawned_model(), "sonnet");
+    assert_eq!(part_of(&f, &sonnet.agent)["model"], "sonnet");
+
+    // A model picked wins, Claude Code's default included.
+    for (model, sent) in [("opus", json!("opus")), ("default", Value::Null)] {
+        let spawned = registry
+            .call(
+                "agent.spawn",
+                json!({"cwd": dirs[0], "prompt": "go", "model": model}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(spawned_model(), sent);
+        assert_eq!(
+            part_of(&f, spawned["agent"].as_str().unwrap())["model"],
+            sent
+        );
+    }
+
+    // Another project's default is its own.
+    spawn_in(&service, &dirs[1]).await;
+    assert_eq!(spawned_model(), Value::Null);
+
+    // A session its intake conversation starts follows it too.
+    let opened = service.open_intake(1).await.unwrap();
+    tool(
+        &registry,
+        &intake_session(&opened.agent),
+        "propose_session",
+        json!({"title": "Drawer", "branch": "drawer", "brief": "Goal: x"}),
+    )
+    .await
+    .unwrap();
+    host.calls();
+    registry
+        .call(
+            "project.intake.start",
+            json!({"project": 1, "title": "Drawer", "branch": "drawer", "brief": "Goal: x"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(spawned_model(), "sonnet");
+
+    // Changing the default leaves existing agents, and their resumes, alone.
+    set(Some("haiku"));
+    assert_eq!(part_of(&f, &before.agent)["model"], Value::Null);
+    assert_eq!(part_of(&f, &sonnet.agent)["model"], "sonnet");
+    service.stop(&before.agent).await.unwrap();
+    host.calls();
+    service.prompt(&before.agent, "more".into()).await.unwrap();
+    let (method, params) = host.calls().remove(0);
+    assert_eq!(
+        (method.as_str(), params["resume"].clone()),
+        ("agent.host.spawn", json!(true))
+    );
+    assert_eq!(params["model"], Value::Null);
+
+    // Cleared: back to Claude Code's settings.
+    set(None);
+    spawn_in(&service, &dirs[0]).await;
+    assert_eq!(spawned_model(), Value::Null);
+}
+
+#[tokio::test]
 async fn a_new_session_starts_in_its_projects_default_mode() {
     let f = Fixture::new();
     let service = f.service();
@@ -8258,6 +8345,7 @@ async fn home_claims_no_agents_and_has_no_agent_window() {
         last_opened_at: None,
         color: None,
         default_permission_mode: None,
+        default_model: None,
         home: true,
     });
     service.set_projects(Some(&serde_json::to_value(&list).unwrap()));

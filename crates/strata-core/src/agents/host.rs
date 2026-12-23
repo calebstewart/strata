@@ -1014,7 +1014,9 @@ impl AgentService {
     /// after the first turn. `start` is the model and permission mode its
     /// session starts with ([`super::model`]); without a mode of its own, it
     /// starts in its project's default mode, if the project has one
-    /// (`project.defaultMode`). The prompt is kept as its brief ([`brief`]).
+    /// (`project.defaultMode`), and without a model picked for it (Claude
+    /// Code's `default` counts as picked), on the project's default model
+    /// (`project.defaultModel`). The prompt is kept as its brief ([`brief`]).
     /// `attachments` are staged attachments' ids ([`super::attachment`]),
     /// sent with the first prompt; with them, its text may be empty.
     pub async fn spawn_with(
@@ -1155,12 +1157,16 @@ impl AgentService {
             if let Err(err) = worktree::save(&self.store.conn(), &tree) {
                 tracing::warn!("cannot save the worktree {}: {err}", tree.path);
             }
-            // The project's default mode, unless one was picked: read from
-            // the store, so a default set a moment ago counts.
-            if start.mode.is_none() {
-                let default = link::project_for(Path::new(&tree.path), &inner.projects)
-                    .and_then(|p| self.project_default_mode(p));
-                start = start.or_default_mode(default);
+            // The project's default mode and model, unless they were
+            // picked: read from the store, so a default set a moment ago
+            // counts.
+            if let Some(p) = link::project_for(Path::new(&tree.path), &inner.projects) {
+                if start.mode.is_none() {
+                    start = start.or_default_mode(self.project_default_mode(p));
+                }
+                if !start.model_picked && start.model.is_none() {
+                    start = start.or_default_model(self.project_default_model(p));
+                }
             }
             inner.worktrees.insert(id.clone(), tree.clone());
             let mut agent = Agent::new(HOSTED_ADAPTER, &session, now);
@@ -1523,6 +1529,7 @@ impl AgentService {
             let start = Start {
                 model: agent.model.clone(),
                 mode: agent.permission_mode.clone(),
+                model_picked: true,
             };
             // Sent while a turn runs, it waits behind it; sent to an idle
             // agent, it is taken at once and never shown as waiting.

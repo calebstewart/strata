@@ -1409,6 +1409,7 @@ impl AgentService {
         let start = Start {
             model: card.model.clone(),
             mode: None,
+            model_picked: false,
         };
         let spawned = self
             .spawn_from(

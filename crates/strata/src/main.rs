@@ -130,6 +130,18 @@ enum ProjectCommand {
         /// The mode; without one, shows the current default.
         mode: Option<String>,
     },
+    /// Show or set the model new hosted sessions in a project start on when
+    /// none is picked for them: an alias (sonnet, opus, haiku, fable, best,
+    /// opusplan, opus[1m], ...) or a full model id (see `strata agent
+    /// model`), or none to leave it to Claude Code's settings. A model
+    /// picked for a session wins, `--model default` included. Existing
+    /// sessions keep their own model.
+    Model {
+        /// A project's name, id or path (see `strata project list`).
+        project: String,
+        /// The model; without one, shows the current default.
+        model: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -607,21 +619,37 @@ fn run(cli: Cli) -> Result<(), String> {
                         json!({ "project": project, "mode": mode }),
                     )?
                 }
-                None => {
-                    let projects = call(&mut client, "project.list", Value::Null)?;
-                    let id = project_id(&projects, &project)?;
-                    projects
-                        .as_array()
-                        .and_then(|l| l.iter().find(|p| p["id"] == id))
-                        .cloned()
-                        .unwrap_or_default()
-                }
+                None => project_info(&mut client, &project)?,
             };
             print_or(json_out, &reply, || {
                 let name = clean(reply["name"].as_str().unwrap_or("?"));
                 match reply["defaultPermissionMode"].as_str() {
                     Some(mode) => format!("new sessions in {name} start in {}", clean(mode)),
                     None => format!("new sessions in {name} start in Claude Code's default mode"),
+                }
+            });
+        }
+        Command::Project(ProjectCommand::Model { project, model }) => {
+            let reply = match model {
+                Some(model) => {
+                    let model = if model == "none" {
+                        Value::Null
+                    } else {
+                        json!(model)
+                    };
+                    call(
+                        &mut client,
+                        "project.defaultModel",
+                        json!({ "project": project, "model": model }),
+                    )?
+                }
+                None => project_info(&mut client, &project)?,
+            };
+            print_or(json_out, &reply, || {
+                let name = clean(reply["name"].as_str().unwrap_or("?"));
+                match reply["defaultModel"].as_str() {
+                    Some(model) => format!("new sessions in {name} start on {}", clean(model)),
+                    None => format!("new sessions in {name} start on Claude Code's default model"),
                 }
             });
         }
@@ -1434,6 +1462,17 @@ fn project_dir(projects: &Value, target: &str) -> Result<String, String> {
 
 /// The id of the project `target` names (its name, id or path), from a
 /// `project.list` reply.
+/// The `Project` that `target` (a name, id or path) names, from `project.list`.
+fn project_info(client: &mut Client, target: &str) -> Result<Value, String> {
+    let projects = call(client, "project.list", Value::Null)?;
+    let id = project_id(&projects, target)?;
+    Ok(projects
+        .as_array()
+        .and_then(|l| l.iter().find(|p| p["id"] == id))
+        .cloned()
+        .unwrap_or_default())
+}
+
 fn project_id(projects: &Value, target: &str) -> Result<i64, String> {
     let list = projects.as_array().map(Vec::as_slice).unwrap_or_default();
     list.iter()
@@ -1769,6 +1808,15 @@ mod tests {
         ));
         assert!(Cli::try_parse_from(["strata", "project", "mode", "strata"]).is_ok());
         assert!(Cli::try_parse_from(["strata", "project", "mode"]).is_err());
+        let cli =
+            Cli::try_parse_from(["strata", "project", "model", "strata", "opus[1m]"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Project(ProjectCommand::Model { ref project, model: Some(ref m) })
+                if project == "strata" && m == "opus[1m]"
+        ));
+        assert!(Cli::try_parse_from(["strata", "project", "model", "strata"]).is_ok());
+        assert!(Cli::try_parse_from(["strata", "project", "model"]).is_err());
         let cli = Cli::try_parse_from(["strata", "agent", "hook"]).unwrap();
         assert!(matches!(
             cli.command,

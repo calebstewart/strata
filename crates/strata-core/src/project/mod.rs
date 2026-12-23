@@ -1181,6 +1181,32 @@ impl ProjectService {
             .ok_or_else(|| RpcError::internal("project vanished"))
     }
 
+    /// `project.defaultModel`: sets (or, with `None`, `default` or `none`,
+    /// clears) the model new hosted sessions in the project start on when
+    /// none is picked for them (#257): an alias or a full id, as
+    /// `agent.model` takes it. Sessions that exist already keep their own.
+    pub async fn set_default_model(
+        &self,
+        key: &str,
+        model: Option<&str>,
+    ) -> Result<ProjectInfo, RpcError> {
+        let model = crate::agents::model::check_default_model(model)?;
+        let project = self.resolve(Some(key)).await?;
+        store::set_default_model(&self.store.conn(), project.id, model.as_deref())
+            .map_err(db_err)?;
+        tracing::info!(
+            "project {} starts new sessions on {}",
+            project.name,
+            model.as_deref().unwrap_or("Claude Code's default model")
+        );
+        let inner = self.inner.lock().await;
+        self.publish(&inner);
+        self.infos(&inner)?
+            .into_iter()
+            .find(|p| p.id == project.id)
+            .ok_or_else(|| RpcError::internal("project vanished"))
+    }
+
     pub async fn list(&self) -> Result<Vec<ProjectInfo>, RpcError> {
         let inner = self.inner.lock().await;
         self.infos(&inner)
@@ -1328,6 +1354,7 @@ fn project_infos(
                 last_opened_at: p.last_opened_at,
                 color: p.color,
                 default_permission_mode: p.default_permission_mode.clone(),
+                default_model: p.default_model.clone(),
                 home: p.is_home(),
             }
         })
