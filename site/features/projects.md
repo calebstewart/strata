@@ -13,9 +13,11 @@ A project is a git repository with its own Hyprland workspace, terminals and age
 | `Mod+Enter` | A terminal in the project's directory |
 | `Mod+Space` | The palette, to find any project by name |
 
+With two monitors, each shows its own project, and a project remembers its monitor, so it goes back there when you dock again. [Two monitors](../../docs/usage.md#two-monitors) has the details.
+
 ## The status line is the tab bar
 
-strata has no bar. Along the top of each monitor is a 3px line of colour, and its left part is a slot for each open project, in that project's colour. The current project's slot is wider and bright, and the others are dim. The right end has the signals: cyan for unread notifications, a pulsing mauve when an agent needs you, and grey for the battery.
+strata has no bar. Along the top of each monitor is a 3px line of colour, and its left part is a slot for each open project, in that project's colour. The current project's slot is wider and bright, and the others are dim. The right end has the signals: cyan for unread notifications, a pulsing mauve when an agent needs you, grey for the battery, and red while an app [uses your camera, microphone or screen](apps.md#you-see-what-they-use).
 
 **Hover** the line for a moment and a strip of labels slides down under it with every project's name, so you can see which slot is which. Click a slot or a label to switch to that project. **Hold `Mod`** and the same strip is the top of the [system overlay](overlay.md).
 

@@ -156,6 +156,16 @@ after = "The inbox"
 name = "inbox"
 caption = "The inbox: every project's hosted agents, what needs you first, answered from the keyboard."
 
+[[feature.figure]]
+after = "From your phone"
+name = "remote-setup"
+caption = "Setting it up: the steps for making the bot, the token (kept in your login keyring, never in a file) and the settings, all off but the desk delay."
+
+[[feature.figure]]
+after = "From your phone"
+name = "phone"
+caption = "A request on the phone: the bot's card in the session's own channel, with Allow because the whole command fits. Discord's look, drawn loosely."
+
 [[feature]]
 source = "design-mode.md"
 title = "Design mode"
@@ -165,3 +175,82 @@ summary = "An agent shows you an HTML design beside its window. Pin notes to wha
 after = "Design mode"
 name = "design-mode"
 caption = "A design beside its agent window: two notes pinned, one being written, and the unsent note above the reply box."
+
+[[feature]]
+source = "screenshots.md"
+title = "Screenshots and sharing"
+key = "Mod+Shift+R"
+summary = "A screenshot waits on a toast to go to an agent, a file or the clipboard. Share a whole project on a call, and toasts hold off while you do."
+
+[[feature.figure]]
+after = "Screenshots and sharing"
+name = "screenshot-toast"
+caption = "A screenshot's toast, hovered: send it to the project's agent, pick an agent, save it or copy it."
+
+[[feature.figure]]
+after = "Share a project, not only a window"
+name = "share-picker"
+caption = "The palette as the share picker: a monitor, a whole project, a window under its project, or a region."
+
+[[feature]]
+source = "spaces.md"
+title = "Spaces"
+key = "Mod+C · Mod+R · Mod+`"
+summary = "Comms, research and a scratch terminal, each one key away, over any project. The same key puts them away."
+
+[[feature.figure]]
+after = "Spaces"
+name = "scratch"
+caption = "The scratch terminal over its project: a glass box where the palette opens, on the palette's dim."
+
+[[feature]]
+source = "clipboard.md"
+title = "Clipboard history"
+key = "Mod+V"
+summary = "What you copied since you unlocked, with a preview. Password managers' copies are never kept, and nothing reaches the disk."
+
+[[feature.figure]]
+after = "Clipboard history"
+name = "clipboard"
+caption = "Mod+V: text, an image and copied files, newest first, with the selected clip previewed under the list."
+
+[[feature]]
+source = "lock.md"
+title = "Lock and keep awake"
+key = "Mod+Backspace"
+summary = "A lock screen that fails closed and shows counts, never content. Keep awake holds off the idle chain, and names the app that is holding it up."
+
+[[feature.figure]]
+after = "Lock and keep awake"
+name = "lock"
+caption = "The lock screen with fingerprint unlock: the clock, the password field, and counts of agents and notifications."
+
+[[feature.figure]]
+after = "Keep awake, and who else is holding it"
+name = "keep-awake"
+caption = "The Keep awake tile held by an app, outlined because its button can't release that, and turned on by you, with its timer."
+
+[[feature]]
+source = "power.md"
+title = "Battery and power"
+summary = "Power profiles, a charge limit with one full charge for a trip, a pill when you plug in, and warnings before the battery runs out."
+
+[[feature.figure]]
+after = "Battery and power"
+name = "power"
+caption = "The Power mode and Charge limit tiles with the limit's list open, and the pill shown on plugging in."
+
+[[feature]]
+source = "apps.md"
+title = "Apps fit in"
+summary = "Apps take your palette, ask for the camera or global keys on one card, and the status line shows when they use your camera, mic or screen."
+
+[[feature.figure]]
+after = "Apps fit in"
+name = "access-card"
+caption = "Discord asking for push to talk: its shortcut and suggested key, allowed with Enter."
+
+[[feature.figure]]
+after = "You see what they use"
+name = "in-use"
+caption = "The status line's red segment, hovered: Chromium is sharing the screen and Discord has the microphone."

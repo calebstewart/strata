@@ -1,0 +1,22 @@
+# Spaces
+
+Some things belong to no project: your chats, the browser you read in, a quick shell. strata gives each a key that drops it over whatever you're working on, and the same key puts it away again.
+
+## Comms and research
+
+- **Comms** (`Mod+C`) holds your Signal and Discord windows side by side. The apps you list can start at login.
+- **Research** (`Mod+R`) is Chromium with a profile of its own, kept across reboots. If you closed it, the key starts it again.
+
+A space slides over the current project on the focused monitor. `Esc` closes it and takes you back to where you were. Everywhere else, `Esc` reaches the app as usual.
+
+## A scratch terminal per project
+
+``Mod+` `` drops a terminal over the project, the way the palette opens: a glass box near the top of the screen over a dimmed desktop. Press it again, or click outside it, to hide it.
+
+Hiding it doesn't close it. The shell, its history and anything running in it are still there next time. Each project has its own, started in the project's root, and outside a project (or over comms and research) one shared scratch opens in your home directory. `Esc` goes to the terminal, so vim and fzf work as usual, and `exit` closes it for good.
+
+## In the documentation
+
+- [Comms and research](../../docs/usage.md#comms-and-research) and [Scratch terminal](../../docs/usage.md#scratch-terminal): what each key does.
+- [Configuration: Spaces](../../docs/configuration.md#spaces) and [Scratch terminal](../../docs/configuration.md#scratch-terminal): the apps and classes.
+- [Design: Principles](../../docs/design.md#principles): "Projects, plus two fixed spaces".
