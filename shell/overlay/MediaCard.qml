@@ -147,7 +147,8 @@ Item {
             NumberAnimation {
                 target: page
                 property: "x"
-                to: -card.slideDir * Theme.spaceXxl
+                // Reduced motion: the page only fades.
+                to: Theme.reducedMotion ? 0 : -card.slideDir * Theme.spaceXxl
                 duration: Theme.motionFast
                 easing.type: Easing.InCubic
             }
@@ -164,7 +165,7 @@ Item {
         PropertyAction {
             target: page
             property: "x"
-            value: card.slideDir * Theme.spaceXxl
+            value: Theme.reducedMotion ? 0 : card.slideDir * Theme.spaceXxl
         }
         ParallelAnimation {
             NumberAnimation {

@@ -164,6 +164,10 @@ pub struct Settings {
     current: Mutex<Option<Appearance>>,
     /// Set once the backend owns its name: signals go out on it.
     connection: OnceLock<Connection>,
+    /// Held through a whole reload (read, swap, signals), so reloads run
+    /// one at a time: a slower one that read an older file can't finish
+    /// last and leave apps on stale values.
+    reloading: tokio::sync::Mutex<()>,
 }
 
 impl Settings {
@@ -181,6 +185,7 @@ impl Settings {
             path,
             current: Mutex::new(current),
             connection: OnceLock::new(),
+            reloading: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -197,6 +202,7 @@ impl Settings {
     /// changed. Returns the keys. A file that cannot be read leaves the
     /// values as they were.
     pub async fn reload(&self) -> Result<Vec<&'static str>, String> {
+        let _one_at_a_time = self.reloading.lock().await;
         let path = self.path.clone();
         let next = tokio::task::spawn_blocking(move || Appearance::load(&path))
             .await
