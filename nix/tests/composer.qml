@@ -40,6 +40,7 @@ Rectangle {
     SignalSpy { id: scales; target: c; signalName: "scaleWanted" }
     SignalSpy { id: picks; target: c; signalName: "pick" }
     SignalSpy { id: pickDeletes; target: c; signalName: "pickDelete" }
+    SignalSpy { id: ctrlSubmits; target: c; signalName: "ctrlSubmit" }
 
     function find(item, test) {
         for (const child of item.children) {
@@ -120,6 +121,23 @@ Rectangle {
             compare(modes.count, 1);
             compare(cycles.count, before + 1);
             c.text = "";
+        }
+
+        function test_ctrl_enter_is_the_windows_with_shift_for_the_background() {
+            c.ctrlSubmits = true;
+            c.text = "a reply";
+            c.forceActiveFocus();
+            const sent = submits.count;
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
+            keyClick(Qt.Key_Return, Qt.ControlModifier | Qt.ShiftModifier);
+            compare(ctrlSubmits.count, 2);
+            compare(ctrlSubmits.signalArguments[0][0], false);
+            compare(ctrlSubmits.signalArguments[1][0], true);
+            compare(submits.count, sent);
+            compare(c.text, "a reply");
+            c.ctrlSubmits = false;
+            c.text = "";
+            ctrlSubmits.clear();
         }
 
         function test_up_down_and_delete_pick_from_a_list_while_the_box_is_empty() {

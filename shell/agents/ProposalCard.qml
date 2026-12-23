@@ -9,7 +9,7 @@
 //           [Known: …                            ]
 //   model   [Default]
 //   mode    [Auto]  the project's default for new sessions · not this conversation
-//   [Start Ctrl+Enter] [Keep talking] [Park]
+//   [Start Ctrl+Enter] [In background Ctrl+Shift+Enter] [Keep talking] [Park]
 //   <the spawn's error, if it failed>
 //
 // The mode is not the card's own: a session started from it takes the
@@ -24,8 +24,12 @@
 // in place of Keep talking and Park; Esc closes it.
 //
 // Start sends the card as edited (the window calls project.intake.start,
-// or project.issue.start for an issue's);
-// Ctrl+Enter in any field does the same. A new proposal replaces the edits.
+// or project.issue.start for an issue's) and the window shows the new
+// session; Ctrl+Enter in any field does the same. In background
+// (`startInBackground`, Ctrl+Shift+Enter) starts it the same way but
+// leaves the project tab shown, so several issues can be started one after
+// another; the status line says it started. On a narrow card its label
+// drops the keys. A new proposal replaces the edits.
 // Everything on it was written by the orchestrator: plain text only, never
 // markup.
 import QtQuick
@@ -54,8 +58,11 @@ Rectangle {
     readonly property string branch: branchField.text.trim()
     readonly property string brief: briefField.text.trim()
     readonly property bool ready: title !== "" && branch !== "" && brief !== "" && !starting
+    // Too narrow for the buttons with their keys: the labels drop them.
+    readonly property bool narrow: wideButtons.advanceWidth + 8 * Theme.spaceM + 3 * Theme.spaceS > body.width
 
     signal start(string title, string branch, string brief, string model)
+    signal startInBackground(string title, string branch, string brief, string model)
     signal keepTalking
     signal park
     signal talkItThrough
@@ -85,16 +92,22 @@ Rectangle {
     onProposalChanged: load()
     Component.onCompleted: load()
 
-    function submit() {
-        if (ready)
+    // Start, or (`background`) start without leaving the project tab.
+    function submit(background) {
+        if (!ready)
+            return;
+        if (background)
+            startInBackground(title, branch, brief, model);
+        else
             start(title, branch, brief, model);
     }
 
-    // Ctrl+Enter in a field starts; Esc gives the keyboard back.
+    // Ctrl+Enter in a field starts, Ctrl+Shift+Enter in the background;
+    // Esc gives the keyboard back.
     function fieldKey(event) {
         const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
         if (enter && (event.modifiers & Qt.ControlModifier)) {
-            submit();
+            submit((event.modifiers & Qt.ShiftModifier) !== 0);
             event.accepted = true;
         } else if (event.key === Qt.Key_Escape) {
             if (issue > 0)
@@ -388,11 +401,18 @@ Rectangle {
 
                 ChatButton {
                     objectName: "start"
-                    label: card.starting ? "Starting…" : "Start  Ctrl+Enter"
+                    label: card.starting ? "Starting…" : card.narrow ? "Start" : "Start  Ctrl+Enter"
                     primary: true
                     tone: Theme.accent
                     available: card.ready
-                    onClicked: card.submit()
+                    onClicked: card.submit(false)
+                }
+
+                ChatButton {
+                    objectName: "startInBackground"
+                    label: card.narrow ? "In background" : "In background  Ctrl+Shift+Enter"
+                    available: card.ready
+                    onClicked: card.submit(true)
                 }
 
                 ChatButton {
@@ -431,6 +451,15 @@ Rectangle {
             color: Theme.error
             font: Theme.label
         }
+    }
+
+    // The buttons' labels with their keys, measured in the bolder of the
+    // two weights, to tell whether they fit.
+    TextMetrics {
+        id: wideButtons
+
+        font: Theme.withFont(Theme.label, { weight: Font.DemiBold })
+        text: "Start  Ctrl+Enter" + "In background  Ctrl+Shift+Enter" + (card.issue > 0 ? "Talk it throughClose" : "Keep talkingPark")
     }
 
     // The widest field label, so the fields line up.

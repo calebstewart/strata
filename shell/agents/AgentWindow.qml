@@ -48,6 +48,8 @@
 //   Up / Down      on the + new tab, with the box empty: choose a closed
 //                  session (Enter reopens it, Delete discards it)
 //   Ctrl+Enter     on the project tab, Start the proposed session
+//                  (Ctrl+Shift+Enter: start it in the background, staying
+//                  on the project tab)
 //   Ctrl+.         stop the session (its tab stays; the next prompt resumes it)
 //   Ctrl+W         close the session: stop it and remove its tab
 //   F2             rename the session (in strata and in Claude Code)
@@ -136,8 +138,11 @@ FloatingWindow {
     // A conversation could not be opened (a project outside a repository).
     property string intakeError: ""
     property bool intakeOpening: false
-    // A Start is under way.
+    // A Start of the orchestrator's proposal is under way; the issues
+    // whose Start is (by number: true), each on its own, so a second issue
+    // can be started in the background while the first still spawns.
     property bool starting: false
+    property var startingIssues: ({})
 
     // ---- The project tab: open issues (docs/protocol.md, "Open issues") ----
 
@@ -341,6 +346,9 @@ FloatingWindow {
     property var attachedDrafts: ({})
     property string status: ""
     property bool sending: false
+    // Said in the status line, not as an error, until the tab changes: a
+    // session started in the background.
+    property string notice: ""
     // The selected tab's slash commands (agent.commands), and the session
     // they come from when it is another one ("" for its own).
     property var commands: []
@@ -371,6 +379,7 @@ FloatingWindow {
         attached = attachedDrafts[selectedId] ?? [];
         draftFor = selectedId;
         status = "";
+        notice = "";
         Qt.callLater(restoreUnsent);
         commands = [];
         commandsFrom = "";
@@ -591,12 +600,20 @@ FloatingWindow {
         StrataState.call("project.idea.drop", { id: id }, err => ideaError(err));
     }
 
-    // Start on the proposal card, with the card as edited.
-    function startProposal(title, branch, brief, model) {
+    // A session was started without showing it (`background`): the
+    // status line says so, and its tab is in the strip.
+    function startedInBackground(title) {
+        notice = "Started “" + title + "” in the background.";
+    }
+
+    // Start on the proposal card, with the card as edited; shows the new
+    // session unless `background`.
+    function startProposal(title, branch, brief, model, background) {
         if (starting || !intake)
             return;
         starting = true;
         card.error = "";
+        notice = "";
         const old = intake.agent;
         const params = {
             project: projectId,
@@ -615,7 +632,10 @@ FloatingWindow {
             }
             fromIntake = Object.assign({}, fromIntake, { [result.agent]: true });
             adoptIntake(old, result.intake);
-            selectTab(result.agent);
+            if (background)
+                startedInBackground(title);
+            else
+                selectTab(result.agent);
         });
     }
 
@@ -779,7 +799,7 @@ FloatingWindow {
 
     // Fetches issue `n`'s card: shown, or handed to `then`.
     function openIssueCard(n, then) {
-        if (issueLoading !== 0 || starting)
+        if (issueLoading !== 0 || starting || startingIssues[n])
             return;
         issueLoading = n;
         const params = {
@@ -829,14 +849,18 @@ FloatingWindow {
             card.submit();
             return;
         }
-        openIssueCard(n, c => startIssue(c.issue, c.title, c.branch, c.brief, ""));
+        openIssueCard(n, c => startIssue(c.issue, c.title, c.branch, c.brief, "", false));
     }
 
-    function startIssue(issue, title, branch, brief, model) {
-        if (starting)
+    // Starts issue `issue`'s card; shows the new session unless
+    // `background`, which leaves the issue list in view for the next.
+    function startIssue(issue, title, branch, brief, model, background) {
+        if (startingIssues[issue])
             return;
-        starting = true;
-        card.error = "";
+        startingIssues = Object.assign({}, startingIssues, { [issue]: true });
+        if (issueCard && issueCard.issue === issue)
+            card.error = "";
+        notice = "";
         const params = {
             project: projectId,
             issue: issue,
@@ -847,7 +871,9 @@ FloatingWindow {
         if (model !== "" && model !== "default")
             params.model = model;
         StrataState.call("project.issue.start", params, (err, result) => {
-            starting = false;
+            const left = Object.assign({}, startingIssues);
+            delete left[issue];
+            startingIssues = left;
             if (err) {
                 // The card stays, to fix and try again.
                 if (issueCard && issueCard.issue === issue)
@@ -860,7 +886,13 @@ FloatingWindow {
             // Another issue's card, open meanwhile, stays with its edits.
             if (issueCard && issueCard.issue === issue)
                 issueCard = null;
-            selectTab(result.agent);
+            // Its row moves under Taken (strata-core works that out from
+            // the open sessions, not GitHub, so no fetch from GitHub).
+            fetchIssues(false);
+            if (background)
+                startedInBackground(title);
+            else
+                selectTab(result.agent);
         });
     }
 
@@ -2207,13 +2239,16 @@ FloatingWindow {
             proposal: win.cardProposal
             issue: !win.proposal && win.issueCard ? win.issueCard.issue : 0
             issueUrl: !win.proposal && win.issueCard ? win.issueCard.url : ""
-            starting: win.starting
+            starting: win.proposal ? win.starting : win.startingIssues[issue] === true
             modelLabel: m => chips.modelLabel(m === "" ? "default" : m)
-            onStart: (title, branch, brief, model) => {
+            onStart: (title, branch, brief, model) => startCard(title, branch, brief, model, false)
+            onStartInBackground: (title, branch, brief, model) => startCard(title, branch, brief, model, true)
+
+            function startCard(title, branch, brief, model, background) {
                 if (card.issue > 0)
-                    win.startIssue(card.issue, title, branch, brief, model);
+                    win.startIssue(card.issue, title, branch, brief, model, background);
                 else
-                    win.startProposal(title, branch, brief, model);
+                    win.startProposal(title, branch, brief, model, background);
             }
             onKeepTalking: reply.forceActiveFocus()
             onPark: win.park()
@@ -2393,7 +2428,7 @@ FloatingWindow {
                 return out;
             }
             ctrlSubmits: win.intakeShown && !!win.cardProposal
-            onCtrlSubmit: card.submit()
+            onCtrlSubmit: background => card.submit(background)
             sendLabel: win.selectedId === "new" ? (win.closedChosen >= 0 && reply.text.trim() === "" ? "reopen" : "start") : win.question ? "answer" : win.noteCount > 0 ? "send with " + win.noteCount + (win.noteCount === 1 ? " note" : " notes") : "send"
             notes: win.handedOff ? [] : win.notes
             reviewNotes: win.handedOff ? [] : win.reviewNotes
@@ -2402,7 +2437,7 @@ FloatingWindow {
             attachments: win.handedOff ? [] : win.attached
             notesPath: win.design ? win.design.path : ""
             sendsEmpty: (win.notesAlone || win.attachedAlone) && !win.handedOff
-            status: win.status !== "" ? win.status : win.sending ? "Sending…" : ""
+            status: win.status !== "" ? win.status : win.sending ? "Sending…" : win.notice
             statusIsError: win.status !== ""
             commands: win.commands
             commandsFrom: win.commandsFrom

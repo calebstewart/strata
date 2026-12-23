@@ -2,7 +2,8 @@
 # window opens, no Quickshell runs, and no session starts. It checks the
 # pieces with synthetic data: the project tab (a tab without a close), the
 # blank tab's sessions in flight and parked ideas, the proposal card (edits
-# kept, Start sending them, plain text), the project's default mode on the
+# kept, Start and Start in the background sending them, keys dropped on a
+# narrow card, plain text), the project's default mode on the
 # blank tab and the card (#175), the open issues (rows, hover Start and
 # Open, taken, labels, stale lists and errors) and an issue's card, a brief
 # from intake folding, and the tab's menu.
