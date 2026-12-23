@@ -492,6 +492,24 @@ in
           the lock screen accepts only the password while the keyring is
           locked (after login, or after anything else locked it) and says so'';
 
+        lockOnSleep = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = ''
+            Lock the login keyring before every sleep (suspend, hibernate,
+            suspend-then-hibernate), so a closed lid never carries readable
+            secrets. The first unlock after a resume then needs the password,
+            not a fingerprint, and that password unlocks the keyring again.
+            Screen locks and idle leave the keyring unlocked. Only applies
+            with {option}`programs.strata.lock.gnomeKeyring.enable`, the one
+            case where the lock screen's password can unlock it again.
+
+            Until then, apps that read the keyring on every call (`gh`, which
+            keeps its token there) fail. Apps that read it once at startup,
+            such as Chromium, keep working.
+          '';
+        };
+
         package = lib.mkOption {
           type = lib.types.package;
           default = pkgs.gnome-keyring;

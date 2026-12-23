@@ -137,6 +137,10 @@ in
           ]
           # Keyring state only matters when there is a fingerprint to refuse.
           ++ lib.optional (lockCfg.gnomeKeyring.enable && lockCfg.fingerprint.enable) "--keyring"
+          # Only with the keyring PAM module: the password must unlock it again.
+          ++ lib.optional (
+            lockCfg.gnomeKeyring.enable && lockCfg.gnomeKeyring.lockOnSleep
+          ) "--keyring-lock-on-sleep"
         );
         Install.WantedBy = [ "strata.target" ];
       };

@@ -128,6 +128,7 @@ Taking a tile out of the shade leaves its palette actions ("Turn Bluetooth off")
 | `lock.enable` | `true` | strata's lock screen. Turn it off if another locker answers logind |
 | `lock.fingerprint.enable` | `false` | fprintd through PAM; the host must run fprintd |
 | `lock.gnomeKeyring.enable` | `false` | Unlock the login keyring with the typed password |
+| `lock.gnomeKeyring.lockOnSleep` | `true` | Lock the login keyring before every sleep. The first unlock after a resume needs the password, not a fingerprint. Applies only with `lock.gnomeKeyring.enable` |
 | `lock.systemStatus.enable` | `true` | Battery and network in the lock screen's footer |
 | `lock.desktopFade.enable` | `false` | Fade the lock screen in from the live desktop and back out. Sets Hyprland's `misc:session_lock_xray`: the desktop can show wherever there is no lock surface, e.g. after a lock screen crash |
 | `lock.command` | (read-only) | Locks now. Pass it as Hyprland's `--locked-cmd` to start locked |
