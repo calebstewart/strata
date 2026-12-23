@@ -140,7 +140,9 @@ Under the header, a strip shows what the selected session is doing:
 - **State.** Working, Waiting on you, Idle, Done (or Done · review), Failed or Handed off, followed by the current tool call or the session's last line.
 - **The turn.** Elapsed time, output tokens and estimated cost, for example `turn 1m 42s · 18.4k tokens · $0.21`.
 - **Model and mode** controls.
+- **Context.** A bar and a figure, for example `62%`, for how full the session's context is. 100% is the point where Claude Code compacts the conversation by itself, or the model's whole window if auto-compact is off. The figure turns yellow from 80% and red from 95%. It appears once the session's first turn ends, and after a restart of strata it comes back when the next turn ends. Where the session compacted, the conversation shows a "Conversation compacted" line.
 - **Stop turn.** Shown while the session works or waits on you.
+- **Todos.** The session's todo list, one line each: done, in progress (shown as it's being done, "Running the tests") and still to do. When there are more than four, it collapses to a count such as `Todos · 3 of 7 done · Running the tests`; click it to open the list. A list whose items are all done goes when the next turn begins.
 - **Sub-agents and background tasks.** One line each, collapsed to a count when there are more than four.
 
 ### Reopening a closed session

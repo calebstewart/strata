@@ -406,5 +406,76 @@ Rectangle {
             verify(t.indexOf("Task t5") >= 0);
             s.expanded = false;
         }
+
+        function todo(text, status, active) {
+            return { text: text, activeForm: active ?? null, status: status };
+        }
+
+        function test_the_context_leads_the_stats_once_known() {
+            const live = (context, extra) => Object.assign({ tool: null, turnStartedAt: 1000, turnEndedAt: 13000, tokens: 900, costUsd: 0, tasks: [], context: context }, extra ?? {});
+            // Not known yet: no figure.
+            s.agent = agent("done", live(null));
+            compare(texts(s, []).slice(-1), ["turn 12s · 900 tokens"]);
+            // Against where Claude Code compacts.
+            s.agent = agent("done", live({ tokens: 62000, limit: 100000 }));
+            compare(texts(s, []).slice(-2), ["62%", "· turn 12s · 900 tokens"]);
+            compare(s.contextColor, Theme.text3);
+            s.agent = agent("done", live({ tokens: 84000, limit: 100000 }));
+            compare(s.contextColor, Theme.warn);
+            s.agent = agent("done", live({ tokens: 101000, limit: 100000 }));
+            compare(texts(s, []).slice(-2), ["101%", "· turn 12s · 900 tokens"]);
+            compare(s.contextColor, Theme.error);
+            // Before any turn: the figure alone.
+            s.agent = agent("idle", live({ tokens: 31000, limit: 100000 }, { turnStartedAt: null, turnEndedAt: null }));
+            compare(texts(s, []).slice(-1), ["31%"]);
+        }
+
+        function test_one_line_per_todo_above_the_tasks() {
+            s.agent = agent("running", {
+                tool: null, turnStartedAt: 1000, turnEndedAt: null, tokens: 0, costUsd: 0,
+                tasks: [task("a", "agent", "Explore", "running")],
+                todos: [
+                    todo("Read the strip", "completed", "Reading the strip"),
+                    todo("Run the tests", "in_progress", "Running the tests"),
+                    todo("Write it", "pending")
+                ]
+            });
+            s.now = 39000;
+            const t = texts(s, []);
+            compare(t.slice(5), ["Read the strip", "Running the tests", "Write it", "sub-agent · Explore", "Task a", "0:38"]);
+            // The strip's spinner, the todo in progress, the task.
+            compare(spinners(s, []).length, 3);
+        }
+
+        function test_todo_lines_outlive_live_updates() {
+            failOnWarning(/.*/);
+            const live = todos => ({ tool: null, turnStartedAt: 1000, turnEndedAt: null, tokens: 0, costUsd: 0, tasks: [], todos: todos });
+            s.agent = agent("running", live([todo("a", "completed"), todo("b", "in_progress", "Doing b")]));
+            const before = spinners(s, []);
+            compare(before.length, 2);
+            s.agent = agent("running", live([todo("a", "completed"), todo("b", "in_progress", "Doing b"), todo("c", "pending")]));
+            compare(spinners(s, []), before);
+            compare(texts(s, []).slice(-3), ["a", "Doing b", "c"]);
+        }
+
+        function test_many_todos_collapse_to_a_count() {
+            const todos = [];
+            for (let i = 0; i < 7; i++)
+                todos.push(todo("Item " + i, i < 3 ? "completed" : i === 3 ? "in_progress" : "pending", "Doing item " + i));
+            s.agent = agent("running", { tool: null, turnStartedAt: null, turnEndedAt: null, tokens: 0, costUsd: 0, tasks: [], todos: todos });
+            s.todosExpanded = false;
+            let t = texts(s, []);
+            compare(t[t.length - 1], "▸ Todos · 3 of 7 done · Doing item 3");
+            verify(t.indexOf("Item 0") < 0);
+            s.todosExpanded = true;
+            t = texts(s, []);
+            compare(t.slice(-8), ["▾ Todos · 3 of 7 done · Doing item 3", "Item 0", "Item 1", "Item 2", "Doing item 3", "Item 4", "Item 5", "Item 6"]);
+            s.todosExpanded = false;
+            // Nothing in progress: the count alone.
+            const waiting = todos.map(t => todo(t.text, t.status === "in_progress" ? "pending" : t.status, t.activeForm));
+            s.agent = agent("idle", { tool: null, turnStartedAt: null, turnEndedAt: null, tokens: 0, costUsd: 0, tasks: [], todos: waiting });
+            t = texts(s, []);
+            compare(t[t.length - 1], "▸ Todos · 3 of 7 done");
+        }
     }
 }

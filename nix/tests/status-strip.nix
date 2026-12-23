@@ -1,7 +1,8 @@
 # The agent window's status strip (shell/agents/StatusStrip.qml) under
 # qmltestrunner, offscreen: no window opens, and no Quickshell runs. It
 # checks what the strip says for synthetic agents (never a real session):
-# the state, tool and turn, the task lines and their collapse to a count,
+# the state, tool and turn, the context meter, the todo and task lines and
+# their collapse to a count,
 # the model and mode controls, and their menu and Bypass confirm.
 #
 # The strip uses QtQuick alone, besides the Theme; the generated Theme is a

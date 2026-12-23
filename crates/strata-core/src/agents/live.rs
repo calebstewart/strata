@@ -18,6 +18,20 @@
 //!   `task_notification` and `task_updated` (a background task can end with
 //!   that alone). A task that ended stays until the next turn begins.
 //!
+//! - **The context** (#245): how full the session's context is, against the
+//!   point Claude Code compacts it at (its window, while auto-compact is
+//!   off). The host asks Claude Code (`get_context_usage`) after each turn's
+//!   result and each compaction, and sends the answer on as a
+//!   `strata_context` message; between asks, each main-loop response's
+//!   usage (its input, cache reads and cache writes) is the fill. A
+//!   compaction's boundary clears it until the next answer. Unknown until the
+//!   first answer.
+//! - **Todos** (#245): the session's todo list, from the main loop's calls of
+//!   either todo tool Claude Code may give it: `TodoWrite` (the whole list,
+//!   each call) or `TaskCreate` and `TaskUpdate` (one item per call; a
+//!   created item's id is in its result, `Task #3 created successfully`).
+//!   A list whose items are all completed goes when the next turn begins.
+//!
 //! - **Queued prompts**: prompts sent (`agent.prompt`) that the session has
 //!   not finished with: waiting behind the running turn, or taken
 //!   (`taken`), until the turn that took them ends. Each is sent with a uuid
@@ -73,6 +87,8 @@ const MAX_COUNTED: usize = 4096;
 /// At most this many queued (and unsent) prompts are kept; past it the
 /// oldest goes.
 pub const MAX_QUEUED: usize = 32;
+/// At most this many todo items are kept.
+pub const MAX_TODOS: usize = 32;
 /// How much of a queued prompt is shown, in characters.
 pub const MAX_QUEUED_TEXT: usize = 2048;
 /// At most this many held messages are kept; past it the oldest goes.
@@ -103,6 +119,11 @@ pub struct Live {
     pub cost_usd: f64,
     /// Its sub-agents and background tasks, oldest first.
     pub tasks: Vec<Task>,
+    /// How full its context is; `null` until Claude Code has said, and
+    /// from a compaction until it says again.
+    pub context: Option<Context>,
+    /// Its todo list, in the agent's order.
+    pub todos: Vec<Todo>,
     /// Prompts sent that the session is not done with, oldest first.
     pub queued: Vec<Queued>,
     /// Queued prompts the session ended without taking, oldest first.
@@ -116,6 +137,12 @@ pub struct Live {
     /// The responses counted this turn: (output tokens, cost) by id.
     #[serde(skip)]
     counted: HashMap<String, (u64, f64)>,
+    /// The context's limit, as Claude Code last said it.
+    #[serde(skip)]
+    context_limit: Option<u64>,
+    /// `TaskCreate` calls without a result yet: (call id, the item).
+    #[serde(skip)]
+    creating: Vec<(String, Todo)>,
     /// Prompts that left the queue without the session taking them
     /// (withdrawn, cancelled, or the session ended first), by uuid, until
     /// the review notes they carried are put back ([`Self::was_untaken`]).
@@ -125,6 +152,86 @@ pub struct Live {
 
 /// Untaken prompts remembered, at most.
 const MAX_UNTAKEN: usize = 64;
+
+/// How full a session's context is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Context {
+    /// The tokens in it.
+    pub tokens: u64,
+    /// Where Claude Code compacts it (`autoCompactThreshold`), or its whole
+    /// window while auto-compact is off.
+    pub limit: u64,
+}
+
+/// One item of a session's todo list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Todo {
+    /// `TaskCreate`'s id for it; `None` for a `TodoWrite` item.
+    #[serde(skip)]
+    pub id: Option<String>,
+    /// What is to be done ("Run the tests").
+    pub text: String,
+    /// The same, as it is being done ("Running the tests"), where given.
+    pub active_form: Option<String>,
+    pub status: TodoStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+impl TodoStatus {
+    fn read(status: &str) -> Option<Self> {
+        match status {
+            "pending" => Some(Self::Pending),
+            "in_progress" => Some(Self::InProgress),
+            "completed" => Some(Self::Completed),
+            _ => None,
+        }
+    }
+}
+
+/// `TodoWrite`'s list: its `todos`, `{content, status, activeForm}` each.
+fn todo_list(input: &Value) -> Vec<Todo> {
+    let Some(items) = input.get("todos").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            Some(Todo {
+                id: None,
+                text: text_field(item, "content")?,
+                active_form: text_field(item, "activeForm"),
+                status: str_field(item, "status")
+                    .and_then(TodoStatus::read)
+                    .unwrap_or(TodoStatus::Pending),
+            })
+        })
+        .take(MAX_TODOS)
+        .collect()
+}
+
+/// The id in `TaskCreate`'s result: `Task #3 created successfully: ...`.
+fn created_id(result: &Value) -> Option<String> {
+    let text = match result.get("content") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => return None,
+    };
+    let rest = &text[text.find("Task #")? + "Task #".len()..];
+    let id: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    (!id.is_empty() && rest[id.len()..].starts_with(" created")).then_some(id)
+}
 
 /// A message from another session that the session holds rather than
 /// gives to Claude.
@@ -373,6 +480,10 @@ impl Live {
         self.calls.clear();
         self.tool = None;
         self.tasks.retain(|t| t.status == TaskStatus::Running);
+        self.creating.clear();
+        if self.todos.iter().all(|t| t.status == TodoStatus::Completed) {
+            self.todos.clear();
+        }
     }
 
     /// A held message's news: held (again, perhaps for another cause), or
@@ -678,9 +789,14 @@ impl Live {
                     if str_field(block, "type") == Some("tool_result") {
                         if let Some(id) = str_field(block, "tool_use_id") {
                             self.calls.retain(|(call, _)| call != id);
+                            self.created(id, block);
                         }
                     }
                 }
+            }
+            Some("strata_context") => self.context_said(message),
+            Some("system") if str_field(message, "subtype") == Some("compact_boundary") => {
+                self.context = None;
             }
             Some("system") => {
                 self.task(message, now);
@@ -695,9 +811,116 @@ impl Live {
         *self != before
     }
 
+    /// The host's `strata_context`: what Claude Code says of the context.
+    fn context_said(&mut self, message: &Value) {
+        let int = |name| message.get(name).and_then(Value::as_u64);
+        let (Some(tokens), Some(window)) = (int("total_tokens"), int("raw_max_tokens")) else {
+            return;
+        };
+        let limit = int("auto_compact_threshold").unwrap_or(window);
+        if limit == 0 {
+            return;
+        }
+        self.context_limit = Some(limit);
+        self.context = Some(Context { tokens, limit });
+    }
+
+    /// A main-loop todo tool call.
+    fn todo_call(&mut self, id: &str, name: &str, input: &Value) {
+        match name {
+            "TodoWrite" => self.todos = todo_list(input),
+            "TaskCreate" => {
+                let Some(text) = text_field(input, "subject") else {
+                    return;
+                };
+                let todo = Todo {
+                    id: None,
+                    text,
+                    active_form: text_field(input, "activeForm"),
+                    status: TodoStatus::Pending,
+                };
+                self.creating.retain(|(call, _)| call != id);
+                self.creating.push((id.to_owned(), todo));
+                if self.creating.len() > MAX_TODOS {
+                    self.creating.remove(0);
+                }
+            }
+            "TaskUpdate" => {
+                let task = match input.get("taskId") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(Value::Number(n)) => n.to_string(),
+                    _ => return,
+                };
+                let Some(at) = self
+                    .todos
+                    .iter()
+                    .position(|t| t.id.as_deref() == Some(task.as_str()))
+                else {
+                    return;
+                };
+                let status = str_field(input, "status");
+                if status == Some("deleted") {
+                    self.todos.remove(at);
+                    return;
+                }
+                let todo = &mut self.todos[at];
+                if let Some(status) = status.and_then(TodoStatus::read) {
+                    todo.status = status;
+                }
+                if let Some(text) = text_field(input, "subject") {
+                    todo.text = text;
+                }
+                if let Some(form) = text_field(input, "activeForm") {
+                    todo.active_form = Some(form);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A main-loop tool result: a `TaskCreate`'s adds its item, under the
+    /// id it reports.
+    fn created(&mut self, call: &str, result: &Value) {
+        let Some(at) = self.creating.iter().position(|(c, _)| c == call) else {
+            return;
+        };
+        let (_, mut todo) = self.creating.remove(at);
+        if result.get("is_error").and_then(Value::as_bool) == Some(true) {
+            return;
+        }
+        let Some(id) = created_id(result) else {
+            return;
+        };
+        self.todos.retain(|t| t.id.as_deref() != Some(id.as_str()));
+        if self.todos.len() >= MAX_TODOS {
+            match self
+                .todos
+                .iter()
+                .position(|t| t.status == TodoStatus::Completed)
+            {
+                Some(done) => {
+                    self.todos.remove(done);
+                }
+                None => return,
+            }
+        }
+        todo.id = Some(id);
+        self.todos.push(todo);
+    }
+
     fn assistant(&mut self, message: &Value) {
-        if let Some(usage) = message.get("usage").filter(|u| u.is_object()) {
-            let usage = prices::Usage::from_json(usage);
+        let usage = message
+            .get("usage")
+            .filter(|u| u.is_object())
+            .map(prices::Usage::from_json);
+        // The main loop's response is what the context now holds.
+        if let (Some(u), Some(limit), false) = (&usage, self.context_limit, is_subagent(message)) {
+            let tokens = u.input + u.cache_read + u.cache_write;
+            if tokens > 0 {
+                self.context = Some(Context { tokens, limit });
+            }
+        }
+        if let Some(usage) = usage {
             let cost = str_field(message, "model")
                 .and_then(prices::lookup)
                 .map(|p| prices::cost(p, &usage))
@@ -730,6 +953,7 @@ impl Live {
                 continue;
             };
             let input = block.get("input").unwrap_or(&Value::Null);
+            self.todo_call(id, name, input);
             let summary = clean_line(&summarize_tool(name, input), MAX_LABEL)
                 .unwrap_or_else(|| "tool".into());
             self.calls.retain(|(call, _)| call != id);
@@ -945,6 +1169,216 @@ mod tests {
                 live.turn_ended_at
             ),
             (None, Some(1), Some(8))
+        );
+    }
+
+    #[test]
+    fn the_context_is_what_claude_code_said_then_the_newest_response() {
+        let mut live = Live::default();
+        live.begin_turn(1);
+        let response = |input: u64, read: u64, write: u64| {
+            json!({"type": "assistant", "model": "claude-opus-5-5", "message_id": format!("m{input}"),
+                "usage": {"input_tokens": input, "output_tokens": 5,
+                    "cache_read_input_tokens": read, "cache_creation_input_tokens": write},
+                "content": [{"type": "text", "text": "hi"}]})
+        };
+        // Unknown until Claude Code says where it compacts.
+        live.observe(&response(10, 20_000, 30), 2);
+        assert_eq!(live.context, None);
+        let said = json!({"type": "strata_context", "total_tokens": 62_000,
+            "raw_max_tokens": 200_000, "auto_compact_threshold": 100_000});
+        assert!(live.observe(&said, 3));
+        assert_eq!(
+            live.context,
+            Some(Context {
+                tokens: 62_000,
+                limit: 100_000
+            })
+        );
+        // A main-loop response: all it sent; a sub-agent's has its own context.
+        live.observe(&response(100, 70_000, 900), 4);
+        assert_eq!(
+            live.context,
+            Some(Context {
+                tokens: 71_000,
+                limit: 100_000
+            })
+        );
+        let mut sub = response(5, 1_000, 0);
+        sub["parent_tool_use_id"] = json!("t9");
+        live.observe(&sub, 5);
+        assert_eq!(live.context.unwrap().tokens, 71_000);
+        // It stays between turns.
+        live.end_turn(6);
+        live.begin_turn(7);
+        assert_eq!(live.context.unwrap().tokens, 71_000);
+        // A compaction clears it until Claude Code says again.
+        live.observe(
+            &json!({"type": "system", "subtype": "compact_boundary", "data": {}}),
+            8,
+        );
+        assert_eq!(live.context, None);
+        // Without auto-compact, the limit is the window.
+        let off = json!({"type": "strata_context", "total_tokens": 9_000,
+            "raw_max_tokens": 200_000, "auto_compact_threshold": null});
+        live.observe(&off, 9);
+        assert_eq!(
+            live.context,
+            Some(Context {
+                tokens: 9_000,
+                limit: 200_000
+            })
+        );
+        let json = serde_json::to_value(&live).unwrap();
+        assert_eq!(json["context"], json!({"tokens": 9_000, "limit": 200_000}));
+    }
+
+    fn call(id: &str, name: &str, input: Value) -> Value {
+        json!({"type": "assistant", "model": "claude-opus-5-5", "content": [
+            {"type": "tool_use", "id": id, "name": name, "input": input}]})
+    }
+
+    #[test]
+    fn todo_write_replaces_the_list() {
+        let mut live = Live::default();
+        live.begin_turn(1);
+        let list = json!({"todos": [
+            {"content": "Read the strip", "status": "completed", "activeForm": "Reading the strip"},
+            {"content": "Run the tests\n\u{202e}now", "status": "in_progress", "activeForm": "Running the tests"},
+            {"content": "Write it", "status": "pending"},
+            {"content": "", "status": "pending"}]});
+        assert!(live.observe(&call("t1", "TodoWrite", list), 2));
+        let json = serde_json::to_value(&live).unwrap();
+        assert_eq!(
+            json["todos"],
+            json!([
+                {"text": "Read the strip", "activeForm": "Reading the strip", "status": "completed"},
+                {"text": "Run the tests now", "activeForm": "Running the tests", "status": "in_progress"},
+                {"text": "Write it", "activeForm": null, "status": "pending"}])
+        );
+        // A sub-agent's list is its own.
+        let mut sub = call("t2", "TodoWrite", json!({"todos": []}));
+        sub["parent_tool_use_id"] = json!("t9");
+        live.observe(&sub, 3);
+        assert_eq!(live.todos.len(), 3);
+        // Bounded.
+        let many: Vec<Value> = (0..40)
+            .map(|i| json!({"content": format!("item {i}"), "status": "pending"}))
+            .collect();
+        live.observe(&call("t3", "TodoWrite", json!({"todos": many})), 4);
+        assert_eq!(live.todos.len(), MAX_TODOS);
+        // An empty list clears it at once.
+        live.observe(&call("t4", "TodoWrite", json!({"todos": []})), 5);
+        assert!(live.todos.is_empty());
+    }
+
+    #[test]
+    fn a_list_all_done_goes_when_the_next_turn_begins() {
+        let mut live = Live::default();
+        live.begin_turn(1);
+        let list = |status: &str| {
+            json!({"todos": [
+            {"content": "a", "status": "completed"}, {"content": "b", "status": status}]})
+        };
+        live.observe(&call("t1", "TodoWrite", list("in_progress")), 2);
+        live.end_turn(3);
+        live.begin_turn(4);
+        assert_eq!(live.todos.len(), 2);
+        live.observe(&call("t2", "TodoWrite", list("completed")), 5);
+        live.end_turn(6);
+        assert_eq!(live.todos.len(), 2);
+        live.begin_turn(7);
+        assert!(live.todos.is_empty());
+    }
+
+    #[test]
+    fn task_tools_add_and_update_items_by_id() {
+        let mut live = Live::default();
+        live.begin_turn(1);
+        let result = |id: &str, content: Value, error: bool| {
+            json!({"type": "user", "content": [
+                {"type": "tool_result", "tool_use_id": id, "content": content, "is_error": error}]})
+        };
+        let create = |subject: &str| json!({"subject": subject, "description": "x", "activeForm": format!("{subject}ing")});
+        live.observe(&call("c1", "TaskCreate", create("Test")), 2);
+        // Not there until its result gives its id.
+        assert!(live.todos.is_empty());
+        live.observe(
+            &result("c1", json!("Task #1 created successfully: Test"), false),
+            3,
+        );
+        live.observe(&call("c2", "TaskCreate", create("Build")), 4);
+        live.observe(
+            &result(
+                "c2",
+                json!([{"type": "text", "text": "Task #2 created successfully: Build"}]),
+                false,
+            ),
+            5,
+        );
+        // One refused is not added.
+        live.observe(&call("c3", "TaskCreate", create("Nope")), 6);
+        live.observe(
+            &result("c3", json!("Task #3 created successfully"), true),
+            7,
+        );
+        let texts = |live: &Live| {
+            live.todos
+                .iter()
+                .map(|t| (t.text.clone(), t.status))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            texts(&live),
+            [
+                ("Test".into(), TodoStatus::Pending),
+                ("Build".into(), TodoStatus::Pending)
+            ]
+        );
+        assert_eq!(live.todos[0].active_form.as_deref(), Some("Testing"));
+        live.observe(
+            &call(
+                "u1",
+                "TaskUpdate",
+                json!({"taskId": "1", "status": "in_progress"}),
+            ),
+            8,
+        );
+        live.observe(
+            &call(
+                "u2",
+                "TaskUpdate",
+                json!({"taskId": "2", "subject": "Build it"}),
+            ),
+            9,
+        );
+        live.observe(
+            &call(
+                "u3",
+                "TaskUpdate",
+                json!({"taskId": "7", "status": "completed"}),
+            ),
+            10,
+        );
+        assert_eq!(
+            texts(&live),
+            [
+                ("Test".into(), TodoStatus::InProgress),
+                ("Build it".into(), TodoStatus::Pending)
+            ]
+        );
+        live.observe(
+            &call(
+                "u4",
+                "TaskUpdate",
+                json!({"taskId": "1", "status": "deleted"}),
+            ),
+            11,
+        );
+        assert_eq!(texts(&live), [("Build it".into(), TodoStatus::Pending)]);
+        assert_eq!(
+            created_id(&json!({"content": "Updated task #2 status"})),
+            None
         );
     }
 
