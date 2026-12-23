@@ -34,6 +34,9 @@ let
   # Wallpaper: gtk's writes org.gnome.desktop.background, which nothing
   # reads on Hyprland, so "Set as wallpaper" would do nothing; `none` makes
   # apps see there is no wallpaper portal instead.
+  # Inhibit (#290): strata-core holds apps' idle, sleep and shutdown
+  # inhibitors through logind and names them on the keep-awake tile; gtk's
+  # passed only idle on, to hypridle's org.freedesktop.ScreenSaver.
   routes = {
     default = [
       "hyprland"
@@ -48,6 +51,7 @@ let
       "strata"
       "gtk"
     ];
+    "org.freedesktop.impl.portal.Inhibit" = [ "strata" ];
   };
 in
 {
@@ -77,7 +81,7 @@ in
       description = ''
         Backends per portal interface, in order of preference, merged over
         strata's own (`default` is `hyprland`, `gtk`; `Wallpaper` is
-        `none`; `Settings` is `strata`, `gtk`). A key is an interface's implementation name
+        `none`; `Settings` is `strata`, `gtk`; `Inhibit` is `strata`). A key is an interface's implementation name
         (`org.freedesktop.impl.portal.<Name>`) or `default`; a value lists
         backends by their `.portal` file's name, and may be `none` (no
         backend) or `*` (any that has the interface). See portals.conf(5).

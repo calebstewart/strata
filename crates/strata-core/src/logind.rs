@@ -3,9 +3,11 @@
 //! The lock screen (strata-lockd) mirrors its state in logind's
 //! `LockedHint`, so the daemon only has to watch that property: the
 //! notification router hides toasts while locked, and keep awake (`awake`)
-//! lets the screens go off. Keep awake also takes its idle inhibitor here.
+//! lets the screens go off. Keep awake takes its idle inhibitor here, and
+//! the portal's Inhibit (`inhibit`) its apps' idle, sleep and shutdown ones.
 
 use std::future::Future;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -78,35 +80,74 @@ async fn follow(sinks: &[LockSink]) -> zbus::Result<()> {
     Ok(())
 }
 
-/// What an inhibitor is held by: dropping it releases the inhibitor.
-pub type Held = Box<dyn Send + Sync>;
+/// Something an inhibitor is held by: dropping it releases the inhibitor.
+/// A real one is logind's file descriptor, which `fd` lends so systemd's
+/// file descriptor store can keep it across a restart (`fdstore`).
+pub trait Hold: Send + Sync {
+    fn fd(&self) -> Option<BorrowedFd<'_>> {
+        None
+    }
+}
+
+impl Hold for std::os::fd::OwnedFd {
+    fn fd(&self) -> Option<BorrowedFd<'_>> {
+        Some(self.as_fd())
+    }
+}
+
+/// What an inhibitor is held by.
+pub type Held = Box<dyn Hold>;
+
+/// Takes logind block inhibitors. The inhibitor is a file descriptor, so it
+/// is released when the daemon exits however it exits (unless systemd's
+/// store keeps a copy, see `fdstore`).
+#[derive(Default)]
+pub struct Inhibitors {
+    manager: OnceCell<ManagerProxy<'static>>,
+}
+
+impl Inhibitors {
+    /// A block inhibitor for `what` (`idle`, `sleep`, `shutdown`), shown in
+    /// `systemd-inhibit --list` as held by `who` for `why`.
+    pub async fn take(&self, what: &str, who: &str, why: &str) -> Result<Held, String> {
+        let manager = self
+            .manager
+            .get_or_try_init(|| async {
+                let connection = zbus::Connection::system().await?;
+                ManagerProxy::new(&connection).await
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        let fd = manager
+            .inhibit(what, who, why, "block")
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(Box::new(std::os::fd::OwnedFd::from(fd)) as Held)
+    }
+}
 
 /// Takes logind `idle` block inhibitors (keep awake). hypridle honours them
 /// (`ignore_systemd_inhibit = false`): it watches the manager's
-/// `BlockInhibited` for `idle`. The inhibitor is a file descriptor, so it is
-/// released when the daemon exits however it exits.
+/// `BlockInhibited` for `idle`.
 #[derive(Default)]
 pub struct IdleInhibitor {
-    manager: OnceCell<ManagerProxy<'static>>,
+    inhibitors: Inhibitors,
 }
 
 impl crate::awake::Inhibitor for IdleInhibitor {
     fn take(&self) -> Pin<Box<dyn Future<Output = Result<Held, String>> + Send + '_>> {
-        Box::pin(async move {
-            let manager = self
-                .manager
-                .get_or_try_init(|| async {
-                    let connection = zbus::Connection::system().await?;
-                    ManagerProxy::new(&connection).await
-                })
-                .await
-                .map_err(|e| e.to_string())?;
-            let fd = manager
-                .inhibit("idle", "strata", "Keep awake", "block")
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(Box::new(fd) as Held)
-        })
+        Box::pin(self.inhibitors.take("idle", "strata", "Keep awake"))
+    }
+}
+
+impl crate::portal::inhibit::Logind for Inhibitors {
+    fn take<'a>(
+        &'a self,
+        what: crate::portal::inhibit::Kind,
+        who: &'a str,
+        why: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Held, String>> + Send + 'a>> {
+        Box::pin(Inhibitors::take(self, what.as_str(), who, why))
     }
 }
 

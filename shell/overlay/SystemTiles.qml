@@ -343,20 +343,54 @@ Column {
         return minutesSpan(Math.ceil(ms / 60000)) + " left";
     }
 
+    // Apps holding the machine up through the portal (#290): the awake
+    // part's holders that hold now (an idle-only one lets go while locked)
+    // and stop the lock or suspend. One that only holds off logging out
+    // keeps nothing awake; the palette names it when you log out.
+    // (The same rule as shell/palette/ending.js's awakeHolders.)
+    readonly property var awakeHolders: (awake?.holders ?? []).filter(h => h.held && (h.what ?? []).some(k => k === "idle" || k === "sleep"))
+
+    // "Files: copying 3 files", or the app alone.
+    function holderText(h) {
+        return h.reason ? h.app + ": " + h.reason : h.app;
+    }
+
+    // What a holder stops, in the words the list uses.
+    function holderStops(h) {
+        const words = { idle: "lock", sleep: "suspend", shutdown: "log out" };
+        return (h.what ?? []).map(k => words[k] ?? k).join(", ");
+    }
+
+    // How long ago, from a unix ms: "12 min", "2 h".
+    function holderFor(since) {
+        return minutesSpan(Math.max(1, Math.floor((now.getTime() - since) / 60000)));
+    }
+
     readonly property var awakeState: {
         const a = awake;
         if (!a)
             return { iconKind: "disabled", value: "--", valueColor: Theme.text3, detail: "no strata-core" };
+        const holders = awakeHolders;
+        if (!a.on && holders.length > 0) {
+            // Kept up, but not by the switch: outlined, the button off.
+            return {
+                iconKind: "off",
+                value: "Held",
+                held: true,
+                detail: holders.length === 1 ? "by " + holderText(holders[0]) : "by " + holders.length + " apps · " + holders.map(h => h.app).join(", ")
+            };
+        }
         if (!a.on)
             return { iconKind: "off", value: "Off", valueColor: Theme.text3, detail: a.error ? "logind refused: " + a.error : idleNext };
         if (a.error)
             return { iconKind: "on", value: "Awake", connected: true, detail: "logind refused: " + a.error };
         const until = typeof a.until === "number" ? a.until : null;
+        const more = holders.length === 0 ? "" : " · +" + holders.length + (holders.length === 1 ? " app" : " apps");
         return {
             iconKind: "on",
             value: "Awake",
             connected: true,
-            detail: until === null ? "until turned off" : awakeLeft(until) + " · until " + Qt.formatTime(new Date(until), Theme.clockFormat)
+            detail: (until === null ? "until turned off" : awakeLeft(until) + " · until " + Qt.formatTime(new Date(until), Theme.clockFormat)) + more
         };
     }
 
@@ -387,7 +421,27 @@ Column {
         });
         if (on)
             rows.push({ key: "off", glyph: "moon", name: "Turn off", meta: "idle again" });
-        return { title: "Keep awake · " + (on ? "on" : "off"), rows: rows };
+        // Who else keeps it up, and what each stops. Only says so: an app's
+        // inhibitor is the app's to let go.
+        const holders = awakeHolders;
+        if (holders.length > 0) {
+            if (rows.length % 2 === 1)
+                rows.push({ key: "held-pad", spacer: true });
+            rows.push({ key: "held-heading", heading: true, name: "Held by" });
+            rows.push({ key: "held-spacer", spacer: true });
+            for (const h of holders) {
+                const what = h.what ?? [];
+                rows.push({
+                    key: "holder-" + h.id,
+                    glyph: what.includes("shutdown") ? "lock" : what.includes("sleep") ? "moon" : "sun",
+                    name: holderText(h),
+                    meta: holderStops(h) + " · " + holderFor(h.since),
+                    inert: true
+                });
+            }
+        }
+        const by = holders.length === 0 ? "" : " · held by " + (holders.length === 1 ? holders[0].app : holders.length + " apps");
+        return { title: "Keep awake · " + (on ? "on" : "off") + by, rows: rows };
     }
 
     // The network tile, from the most to the least connected state. A
@@ -711,6 +765,7 @@ Column {
             valueColor: block.awakeState.valueColor ?? Theme.foreground
             detail: block.awakeState.detail
             connected: block.awakeState.connected ?? false
+            held: block.awakeState.held ?? false
             chevron: block.hasAwake
             clickable: block.hasAwake
             open: block.openList === "awake"

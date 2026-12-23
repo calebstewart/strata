@@ -348,13 +348,20 @@ async fn the_name_is_owned_once() {
     let dialogs = Dialogs::new(hub.clone(), Arc::new(Fixed(None)));
     let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
     let settings = settings::Settings::new(PathBuf::new());
-    let first = start(builder, hub.clone(), dialogs.clone(), settings.clone()).await;
+    let first = start(
+        builder,
+        hub.clone(),
+        dialogs.clone(),
+        settings.clone(),
+        None,
+    )
+    .await;
     assert!(first.is_some());
     assert_eq!(part(&hub, "portals"), json!({ "server": "owned" }));
 
     let other = Arc::new(StateHub::new());
     let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
-    assert!(start(builder, other.clone(), dialogs, settings)
+    assert!(start(builder, other.clone(), dialogs, settings, None)
         .await
         .is_none());
     assert_eq!(part(&other, "portals"), json!({ "server": "taken" }));
@@ -453,7 +460,7 @@ async fn settings_backend(
     let hub = Arc::new(StateHub::new());
     let dialogs = Dialogs::new(hub.clone(), Arc::new(Fixed(None)));
     let builder = zbus::connection::Builder::address(address).unwrap();
-    let backend = start(builder, hub, dialogs, settings.clone())
+    let backend = start(builder, hub, dialogs, settings.clone(), None)
         .await
         .unwrap();
     let client = connect(address).await;

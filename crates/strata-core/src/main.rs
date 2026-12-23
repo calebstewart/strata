@@ -24,7 +24,9 @@
 //! - `clipboard`: clipboard history for the palette, in memory, cleared on
 //!   lock.
 //! - `portal`: strata's xdg-desktop-portal backend, and the portal dialogs
-//!   the shell shows.
+//!   the shell shows; its Inhibit holds logind inhibitors for apps.
+//! - `fdstore`: systemd's fd store, which keeps keep awake's and the apps'
+//!   inhibitors across a restart.
 //!
 //! The wire protocol is documented in docs/protocol.md.
 
@@ -34,6 +36,7 @@ mod awake;
 mod capture;
 mod clipboard;
 mod config;
+mod fdstore;
 mod hypr;
 mod logind;
 mod notifications;
@@ -139,6 +142,9 @@ async fn run(config: Config) -> Result<(), String> {
         .map_err(|e| format!("cannot open {}: {e}", db_path.display()))?;
     tracing::info!("database {}", db_path.display());
 
+    // Inhibitors systemd kept across a restart (fdstore). Claimed first,
+    // before anything else could take the descriptors' numbers.
+    let mut passed = fdstore::take_passed();
     let hub = Arc::new(StateHub::new());
     hub.set(
         "core",
@@ -347,19 +353,66 @@ async fn run(config: Config) -> Result<(), String> {
         notifications.clone(),
         weekly_alert_usd,
     ));
-    // Low and critical battery warnings, from UPower.
+    let awake = awake::Awake::new(
+        hub.clone(),
+        Box::<logind::IdleInhibitor>::default(),
+        fd_store(),
+        portal::inhibit::recover::path("awake"),
+    );
+    let awake_fd = passed
+        .remove("awake")
+        .and_then(|mut fds| fds.pop())
+        .map(|fd| Box::new(fd) as logind::Held);
+    // Apps' inhibitors, held for them through the portal (#290), listed on
+    // the awake part.
+    let inhibits = portal::inhibit::Inhibits::new(portal::inhibit::Parts {
+        logind: Box::<logind::Inhibitors>::default(),
+        store: fd_store(),
+        keep: portal::inhibit::recover::path("inhibit"),
+        names: Arc::new(portal::inhibit::names::from_desktop_entries),
+        publish: {
+            let awake = awake.clone();
+            Box::new(move |holders| awake.set_holders(holders))
+        },
+    });
+    {
+        let saved = portal::inhibit::recover::path("inhibit")
+            .and_then(|p| portal::inhibit::recover::load(&p))
+            .unwrap_or_default();
+        let (ours, stray): (Vec<_>, Vec<_>) = passed
+            .drain()
+            .partition(|(name, _)| name.starts_with("inhibit-"));
+        // Nothing stands for the rest: out of the store.
+        let store = fd_store();
+        for (name, _) in stray {
+            tracing::debug!("fdstore: dropping {name}, which nothing stands for");
+            store.remove(&name);
+        }
+        inhibits.carry_over(saved, ours.into_iter().collect());
+    }
+
+    // Low and critical battery warnings, from UPower. Apps' sleep
+    // inhibitors would make logind refuse the critical action, so they go
+    // first.
     {
         let (tx, rx) = mpsc::channel(16);
         tokio::spawn(attention::battery::follow_upower(tx));
+        let sleeper_inhibits = inhibits.clone();
         tokio::spawn(attention::battery::run(
             battery,
             notifications.clone(),
             rx,
-            Arc::new(|action| Box::pin(logind::sleep(action))),
+            Arc::new(move |action| {
+                let inhibits = sleeper_inhibits.clone();
+                Box::pin(async move {
+                    if action != config::CriticalAction::None {
+                        inhibits.release_for_battery().await;
+                    }
+                    logind::sleep(action).await;
+                })
+            }),
         ));
     }
-
-    let awake = awake::Awake::new(hub.clone(), Box::<logind::IdleInhibitor>::default());
 
     let mut registry = Registry::new();
     register_core(&mut registry, hub.clone());
@@ -373,6 +426,7 @@ async fn run(config: Config) -> Result<(), String> {
         screenshot::register(&mut registry, screenshots);
     }
     awake::rpc::register(&mut registry, awake.clone());
+    portal::inhibit::rpc::register(&mut registry, inhibits.clone());
     share::register(
         &mut registry,
         shares,
@@ -389,6 +443,10 @@ async fn run(config: Config) -> Result<(), String> {
     let _guard = rpc::server::SocketGuard(socket.clone());
     tracing::info!("listening on {}", socket.display());
 
+    // Only once the socket is ours, so a second strata-core about to fail
+    // takes no inhibitor.
+    awake.recover(awake_fd).await;
+
     // Only once the socket is ours: starting empties the images' directory,
     // which a second strata-core about to fail must leave to the first.
     let clipboard_history = clipboard_setup.start();
@@ -402,6 +460,7 @@ async fn run(config: Config) -> Result<(), String> {
         vec![
             logind::notifications(notifications.clone()),
             awake.lock_sink(),
+            inhibits.lock_sink(),
             remote_lock,
         ]
         .into_iter()
@@ -410,7 +469,12 @@ async fn run(config: Config) -> Result<(), String> {
     ));
     tokio::spawn(notifications.clone().follow_projects());
     tokio::spawn(start_notification_server(notifications, projects));
-    tokio::spawn(start_portal(hub.clone(), portal_dialogs, portal_settings));
+    tokio::spawn(start_portal(
+        hub.clone(),
+        portal_dialogs,
+        portal_settings,
+        inhibits,
+    ));
 
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|e| format!("cannot handle SIGTERM: {e}"))?;
@@ -549,19 +613,29 @@ async fn start_portal(
     hub: Arc<StateHub>,
     dialogs: Arc<portal::dialog::Dialogs>,
     settings: Arc<portal::settings::Settings>,
+    inhibits: Arc<portal::inhibit::Inhibits>,
 ) {
     let builder = match zbus::connection::Builder::session() {
         Ok(builder) => builder,
         Err(err) => {
             tracing::warn!("portal: no session bus ({err})");
             portal::publish(&hub, portal::ServerStatus::Unavailable);
+            inhibits.abandon().await;
             return;
         }
     };
-    if let Some(backend) = portal::start(builder, hub, dialogs, settings).await {
+    if let Some(backend) = portal::start(builder, hub, dialogs, settings, Some(inhibits)).await {
         // The connection holds the name: keep it.
         std::future::pending::<()>().await;
         drop(backend);
+    }
+}
+
+/// systemd's fd store when strata-core runs under it, else nothing.
+fn fd_store() -> Box<dyn fdstore::FdStore> {
+    match fdstore::Systemd::from_env() {
+        Some(store) => Box::new(store),
+        None => Box::new(fdstore::NoStore),
     }
 }
 

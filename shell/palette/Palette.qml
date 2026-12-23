@@ -67,6 +67,7 @@ import "../agents"
 import "../overlay"
 import "send.js" as Send
 import "entries.js" as Entries
+import "ending.js" as Ending
 import "clips.js" as Clips
 import "designs.js" as Designs
 import "share.js" as Share
@@ -84,6 +85,27 @@ PanelWindow {
     property int current: 0
     // Index in `results` of an entry waiting for its second Enter.
     property int confirming: -1
+    // Before Log out, Reboot or Power off, apps are asked through the portal
+    // (session.queryEnd, #290); before Suspend, the apps holding a sleep
+    // inhibitor are read off the awake part. For the confirming row whose
+    // entry key is `endKey`: `endAsking` while the answer is pending, then
+    // `endAskers`, the apps that asked to finish first (awake holders).
+    // `endQueried`: monitors were told query-end, so backing out (the
+    // confirm cleared for any reason) tells them the session runs on.
+    property string endKey: ""
+    property bool endAsking: false
+    property var endAskers: []
+    property bool endQueried: false
+    property int endSeq: 0
+    // A confirming row lists its askers under it, past the first.
+    readonly property int endLines: endAskers.length > 1 && confirming >= 0 ? endAskers.length : 0
+    readonly property int endLineHeight: Theme.spaceXl - Theme.spaceXs
+
+    onConfirmingChanged: {
+        const entry = results[confirming]?.entry ?? null;
+        if (endKey !== "" && (!entry || entry.key !== endKey))
+            forgetEnd();
+    }
     property string status: ""
     property var windows: []
     // Closed sessions (agent.closed.list), fetched when the palette opens:
@@ -316,6 +338,119 @@ PanelWindow {
         input.forceActiveFocus();
     }
 
+    // The confirm went away without going ahead: apps asked at query-end
+    // are told the session runs on.
+    function forgetEnd() {
+        endSeq++;
+        if (endQueried)
+            StrataState.call("session.cancelEnd", {});
+        endKey = "";
+        endAsking = false;
+        endAskers = [];
+        endQueried = false;
+    }
+
+    // The apps holding a sleep inhibitor (the awake part's holders).
+    function sleepHolders() {
+        return StrataState.connected ? Ending.sleepHolders(StrataState.parts.awake) : [];
+    }
+
+    // Whether an entry takes a second Enter now. Suspend's is decided here,
+    // not only when the list was built: an app may have started holding it
+    // off since.
+    function needsConfirm(entry) {
+        return !!entry.confirm || (entry.power?.confirmWhileHeld === true && sleepHolders().length > 0);
+    }
+
+    // The first Enter on a power action: who would rather it waited.
+    function askBeforeEnding(entry) {
+        forgetEnd();
+        const key = entry.power.key;
+        if (key === "suspend") {
+            endKey = entry.key;
+            endAskers = sleepHolders();
+            return;
+        }
+        if (!StrataState.connected || !Ending.queries(key))
+            return;
+        endKey = entry.key;
+        endAsking = true;
+        endQueried = true;
+        const seq = endSeq;
+        askTimeout.restart();
+        StrataState.call("session.queryEnd", {}, (err, reply) => {
+            if (seq !== endSeq)
+                return;
+            askTimeout.stop();
+            endAsking = false;
+            endAskers = err ? [] : (reply?.askers ?? []);
+        });
+    }
+
+    // strata-core takes at most a second and a bit to answer query-end; past
+    // two, it is not answering, and the row falls back to a plain confirm so
+    // the power actions never hang on it.
+    Timer {
+        id: askTimeout
+
+        interval: 2000
+        onTriggered: {
+            if (!root.endAsking)
+                return;
+            root.endSeq++;
+            root.endAsking = false;
+            root.endAskers = [];
+        }
+    }
+
+    // The second Enter: strata-core lets go of what logind would refuse the
+    // action for (session.end), then the command runs. It runs after a
+    // second whatever strata-core does: the power actions must work with
+    // it down.
+    function goAhead(entry) {
+        const command = entry.power.command;
+        const action = Ending.action(entry.power.key);
+        // Going ahead: closing must not tell the apps the session runs on.
+        endSeq++;
+        endQueried = false;
+        endKey = "";
+        // Record first: after this the machine may be going away.
+        done(entry);
+        if (!action || !StrataState.connected) {
+            Quickshell.execDetached(command);
+            return;
+        }
+        const run = { ran: false };
+        const once = () => {
+            if (run.ran)
+                return;
+            run.ran = true;
+            Quickshell.execDetached(command);
+        };
+        StrataState.call("session.end", { action: action }, () => once());
+        endFallback.run = once;
+        endFallback.restart();
+    }
+
+    Timer {
+        id: endFallback
+
+        property var run: null
+
+        interval: 1000
+        onTriggered: {
+            if (run)
+                run();
+            run = null;
+        }
+    }
+
+    // The confirming row's hint.
+    function confirmHint(entry) {
+        const mine = entry.key === endKey;
+        return Ending.hint(entry.power?.key ?? "", mine && endAsking, mine ? endAskers : []);
+    }
+
     function close() {
         // Closed without a choice: the screenshot's toast comes back.
         if (sending) {
@@ -335,6 +470,10 @@ PanelWindow {
                     console.warn("strata: cannot cancel the share:", err.message);
             });
         }
+        // Closed without going ahead: the apps asked at query-end are told
+        // the session runs on (goAhead clears the query before closing).
+        confirming = -1;
+        forgetEnd();
         open = false;
         clipping = false;
         clips = [];
@@ -510,6 +649,9 @@ PanelWindow {
         // Keep awake (awake.set), while strata-core is there to hold it:
         // on until turned off or for an hour, or, while on, off.
         const awake = StrataState.connected ? (StrataState.parts.awake ?? null) : null;
+        // Apps holding the machine up through the portal, by name.
+        const holding = Ending.awakeHolders(awake).map(h => h.app);
+        const heldBy = holding.length > 0 ? "held by " + holding.join(", ") : "";
         if (awake && awake.on) {
             out.push({
                 kind: "action",
@@ -517,7 +659,7 @@ PanelWindow {
                 glyph: "◌",
                 label: "Stop keeping awake",
                 extra: "awake idle sleep lock screen inhibit caffeine",
-                hint: typeof awake.until === "number" ? "on until " + Qt.formatTime(new Date(awake.until), Theme.clockFormat) : "on until turned off",
+                hint: (typeof awake.until === "number" ? "on until " + Qt.formatTime(new Date(awake.until), Theme.clockFormat) : "on until turned off") + (heldBy ? " · " + heldBy : ""),
                 awake: { on: false }
             });
         } else if (awake) {
@@ -527,7 +669,7 @@ PanelWindow {
                 glyph: "◐",
                 label: "Keep awake",
                 extra: "awake idle sleep lock screen inhibit caffeine",
-                hint: "until turned off",
+                hint: heldBy || "until turned off",
                 awake: { on: true }
             });
             out.push({
@@ -616,6 +758,9 @@ PanelWindow {
                     remote: "forget"
                 });
         }
+        // Suspend asks first only while an app holds it off (logind would
+        // refuse it otherwise; "anyway" lets the app's inhibitor go).
+        const sleepHeld = sleepHolders().length > 0;
         for (const a of Actions.power) {
             out.push({
                 kind: "action",
@@ -624,7 +769,7 @@ PanelWindow {
                 label: a.label,
                 extra: a.extra,
                 hint: a.hint,
-                confirm: a.confirm,
+                confirm: a.confirm || (a.confirmWhileHeld === true && sleepHeld),
                 power: a
             });
         }
@@ -736,11 +881,19 @@ PanelWindow {
         if (entry.header)
             return;
 
-        // Reboot, power off and log out take a second Enter on the same row.
-        if (entry.confirm && confirming !== index) {
+        // Reboot, power off and log out take a second Enter on the same row
+        // (and suspend while an app holds it off); the apps are asked first.
+        if (needsConfirm(entry) && confirming !== index) {
             confirming = index;
+            if (entry.power)
+                askBeforeEnding(entry);
             return;
         }
+        // Still asking the apps: the second Enter waits for their answer, so
+        // "anyway" is always a choice made knowing who asked (askTimeout
+        // ends the wait if strata-core never answers).
+        if (entry.power && entry.key === endKey && endAsking)
+            return;
 
         if (entry.share) {
             chooseShare(entry.share);
@@ -752,9 +905,7 @@ PanelWindow {
         } else if (entry.clearClips) {
             StrataState.call("clipboard.clear", {}, err => err ? fail(err.message) : done(entry));
         } else if (entry.power) {
-            // Record first: after this the machine may be going away.
-            done(entry);
-            Quickshell.execDetached(entry.power.command);
+            goAhead(entry);
         } else if (entry.app) {
             const app = entry.app;
             StrataState.call("app.launch", {
@@ -1503,7 +1654,7 @@ PanelWindow {
 
                 visible: !root.spawning
                 width: parent.width
-                height: root.spawning ? 0 : Math.min(count, root.maxRows) * Theme.rowHeight + (count > 0 ? 2 * Theme.spaceXs : 0)
+                height: root.spawning ? 0 : Math.min(count, root.maxRows) * Theme.rowHeight + root.endLines * root.endLineHeight + (count > 0 ? 2 * Theme.spaceXs : 0)
                 topMargin: Theme.spaceXs
                 bottomMargin: Theme.spaceXs
                 clip: true
@@ -1523,139 +1674,182 @@ PanelWindow {
                     readonly property bool confirming: index === root.confirming
                     // A project's name over its agents (picking an agent).
                     readonly property bool header: !!modelData.entry.header
+                    // The apps that asked to finish first, listed under it.
+                    readonly property var askers: confirming && modelData.entry.key === root.endKey && root.endAskers.length > 1 ? root.endAskers : []
+                    readonly property bool asked: confirming && modelData.entry.key === root.endKey && root.endAskers.length > 0
 
                     width: list.width
-                    height: Theme.rowHeight
+                    height: Theme.rowHeight + askers.length * root.endLineHeight
 
-                    Rectangle {
-                        anchors.fill: parent
-                        anchors.leftMargin: Theme.spaceS
-                        anchors.rightMargin: Theme.spaceS
-                        radius: Theme.radiusRow
-                        color: row.confirming ? Theme.error : row.selected && !row.header ? Theme.surfaceHigh : "transparent"
+                    Column {
+                        y: Theme.rowHeight
+                        x: Theme.spaceL + Theme.spaceXs + Theme.spaceXl + Theme.spaceM
+                        width: parent.width - x - Theme.spaceL
+
+                        Repeater {
+                            model: row.askers
+
+                            Row {
+                                id: asker
+
+                                required property var modelData
+
+                                height: root.endLineHeight
+                                spacing: Theme.spaceS
+
+                                Rectangle {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: Theme.spaceXs + 2
+                                    height: width
+                                    radius: width / 2
+                                    color: Theme.error
+                                }
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
+                                    text: asker.modelData.app + (asker.modelData.reason ? ": " + asker.modelData.reason : "")
+                                    color: Theme.text2
+                                    font: Theme.hint
+                                }
+                            }
+                        }
                     }
 
-                    Row {
-                        visible: row.header
-                        x: Theme.spaceL + Theme.spaceXs
-                        anchors.bottom: parent.bottom
-                        anchors.bottomMargin: Theme.spaceS
-                        spacing: Theme.spaceS
+                    // The row itself.
+                    Item {
+                        width: parent.width
+                        height: Theme.rowHeight
 
                         Rectangle {
+                            anchors.fill: parent
+                            anchors.leftMargin: Theme.spaceS
+                            anchors.rightMargin: Theme.spaceS
+                            radius: Theme.radiusRow
+                            color: row.confirming ? Theme.error : row.selected && !row.header ? Theme.surfaceHigh : "transparent"
+                        }
+
+                        Row {
+                            visible: row.header
+                            x: Theme.spaceL + Theme.spaceXs
+                            anchors.bottom: parent.bottom
+                            anchors.bottomMargin: Theme.spaceS
+                            spacing: Theme.spaceS
+
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: Theme.dotSize
+                                height: Theme.dotSize
+                                radius: Theme.radiusPill
+                                color: row.modelData.entry.swatch ?? "transparent"
+                            }
+
+                            Text {
+                                textFormat: Text.PlainText
+                                text: row.header ? row.modelData.entry.label : ""
+                                color: Theme.text3
+                                font: Theme.eyebrow
+                            }
+                        }
+
+                        // The entry's icon: the app's for apps and windows, the
+                        // project's colour for projects, a glyph for actions.
+                        Rectangle {
+                            id: icon
+
+                            readonly property var entry: row.modelData.entry
+
+                            visible: !row.header
+                            x: Theme.spaceL + Theme.spaceXs
                             anchors.verticalCenter: parent.verticalCenter
-                            width: Theme.dotSize
-                            height: Theme.dotSize
-                            radius: Theme.radiusPill
-                            color: row.modelData.entry.swatch ?? "transparent"
+                            width: Theme.spaceXl
+                            height: Theme.spaceXl
+                            radius: Theme.radiusChip
+                            color: entry.swatch ? Qt.alpha(entry.swatch, 0.18) : appIcon.visible ? "transparent" : Theme.surfaceHigh
+
+                            Rectangle {
+                                visible: !!icon.entry.swatch
+                                anchors.centerIn: parent
+                                width: Theme.dotSize
+                                height: Theme.dotSize
+                                radius: Theme.radiusPill
+                                color: icon.entry.swatch ?? "transparent"
+                            }
+
+                            Image {
+                                id: appIcon
+
+                                anchors.fill: parent
+                                visible: !!icon.entry.icon && status === Image.Ready
+                                source: icon.entry.icon ?? ""
+                                sourceSize.width: width
+                                sourceSize.height: height
+                                fillMode: Image.PreserveAspectFit
+                                asynchronous: true
+                            }
+
+                            // Actions: the glyph. Apps and windows with no icon in
+                            // the theme: their first letter.
+                            Text {
+                                anchors.centerIn: parent
+                                visible: !icon.entry.swatch && !appIcon.visible
+                                text: icon.entry.glyph ?? (icon.entry.label ?? "").charAt(0).toUpperCase()
+                                color: Theme.text2
+                                font: icon.entry.glyph ? Theme.body : Theme.label
+                            }
                         }
 
                         Text {
-                            textFormat: Text.PlainText
-                            text: row.header ? row.modelData.entry.label : ""
-                            color: Theme.text3
+                            id: kind
+
+                            visible: !row.header
+                            x: icon.x + icon.width + Theme.spaceM
+                            width: 2 * Theme.spaceXxl + Theme.spaceS
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: row.modelData.entry.kind
+                            color: row.confirming ? Theme.background : Theme.text3
                             font: Theme.eyebrow
                         }
-                    }
 
-                    // The entry's icon: the app's for apps and windows, the
-                    // project's colour for projects, a glyph for actions.
-                    Rectangle {
-                        id: icon
-
-                        readonly property var entry: row.modelData.entry
-
-                        visible: !row.header
-                        x: Theme.spaceL + Theme.spaceXs
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: Theme.spaceXl
-                        height: Theme.spaceXl
-                        radius: Theme.radiusChip
-                        color: entry.swatch ? Qt.alpha(entry.swatch, 0.18) : appIcon.visible ? "transparent" : Theme.surfaceHigh
-
-                        Rectangle {
-                            visible: !!icon.entry.swatch
-                            anchors.centerIn: parent
-                            width: Theme.dotSize
-                            height: Theme.dotSize
-                            radius: Theme.radiusPill
-                            color: icon.entry.swatch ?? "transparent"
-                        }
-
-                        Image {
-                            id: appIcon
-
-                            anchors.fill: parent
-                            visible: !!icon.entry.icon && status === Image.Ready
-                            source: icon.entry.icon ?? ""
-                            sourceSize.width: width
-                            sourceSize.height: height
-                            fillMode: Image.PreserveAspectFit
-                            asynchronous: true
-                        }
-
-                        // Actions: the glyph. Apps and windows with no icon in
-                        // the theme: their first letter.
                         Text {
-                            anchors.centerIn: parent
-                            visible: !icon.entry.swatch && !appIcon.visible
-                            text: icon.entry.glyph ?? (icon.entry.label ?? "").charAt(0).toUpperCase()
-                            color: Theme.text2
-                            font: icon.entry.glyph ? Theme.body : Theme.label
+                            id: hint
+
+                            visible: !row.header
+                            anchors.right: parent.right
+                            anchors.rightMargin: Theme.spaceL + Theme.spaceXs
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.min(implicitWidth, row.width * 0.3)
+                            elide: Text.ElideRight
+                            horizontalAlignment: Text.AlignRight
+                            textFormat: Text.PlainText
+                            text: row.confirming ? root.confirmHint(row.modelData.entry) : row.selected && root.canBringHere(row.modelData.entry) ? row.modelData.entry.hint + "  -  Shift+Enter here" : (row.modelData.entry.hint || "")
+                            color: row.confirming ? Theme.background : Theme.text3
+                            font: Theme.hint
                         }
-                    }
 
-                    Text {
-                        id: kind
-
-                        visible: !row.header
-                        x: icon.x + icon.width + Theme.spaceM
-                        width: 2 * Theme.spaceXxl + Theme.spaceS
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: row.modelData.entry.kind
-                        color: row.confirming ? Theme.background : Theme.text3
-                        font: Theme.eyebrow
-                    }
-
-                    Text {
-                        id: hint
-
-                        visible: !row.header
-                        anchors.right: parent.right
-                        anchors.rightMargin: Theme.spaceL + Theme.spaceXs
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: Math.min(implicitWidth, row.width * 0.3)
-                        elide: Text.ElideRight
-                        horizontalAlignment: Text.AlignRight
-                        textFormat: Text.PlainText
-                        text: row.confirming ? "Enter again to confirm" : row.selected && root.canBringHere(row.modelData.entry) ? row.modelData.entry.hint + "  -  Shift+Enter here" : (row.modelData.entry.hint || "")
-                        color: row.confirming ? Theme.background : Theme.text3
-                        font: Theme.hint
-                    }
-
-                    Text {
-                        visible: !row.header
-                        anchors.left: kind.right
-                        anchors.leftMargin: Theme.spaceM
-                        anchors.right: hint.left
-                        anchors.rightMargin: Theme.spaceM
-                        anchors.verticalCenter: parent.verticalCenter
-                        elide: Text.ElideRight
-                        textFormat: Text.StyledText
-                        text: root.highlighted(row.modelData.entry.label, row.confirming ? [] : row.modelData.positions)
-                        color: row.confirming ? Theme.background : Theme.foreground
-                        font: Theme.body
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        enabled: !row.header
-                        onEntered: {
-                            root.current = row.index;
-                            root.confirming = -1;
+                        Text {
+                            visible: !row.header
+                            anchors.left: kind.right
+                            anchors.leftMargin: Theme.spaceM
+                            anchors.right: hint.left
+                            anchors.rightMargin: Theme.spaceM
+                            anchors.verticalCenter: parent.verticalCenter
+                            elide: Text.ElideRight
+                            textFormat: Text.StyledText
+                            text: row.asked ? root.highlighted(Ending.label(root.endAskers), []) : root.highlighted(row.modelData.entry.label, row.confirming ? [] : row.modelData.positions)
+                            color: row.confirming ? Theme.background : Theme.foreground
+                            font: Theme.body
                         }
-                        onClicked: root.activate(row.index)
+
+                        MouseArea {
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            enabled: !row.header
+                            onEntered: {
+                                root.current = row.index;
+                                root.confirming = -1;
+                            }
+                            onClicked: root.activate(row.index)
+                        }
                     }
                 }
             }

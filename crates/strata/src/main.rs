@@ -403,8 +403,9 @@ enum AwakeCommand {
     /// Keep awake for a while: `90` or `90m` (minutes), `2h`.
     For { duration: String },
     /// For hypridle's suspend `condition_cmd`: exits 1 while keep awake is
-    /// on, and 0 otherwise, also when strata-core does not answer within a
-    /// second, so a stuck daemon never keeps the machine up. Prints nothing.
+    /// on or an app holds off suspend (through the portal), and 0 otherwise,
+    /// also when strata-core does not answer within a second, so a stuck
+    /// daemon never keeps the machine up. Prints nothing.
     Check,
 }
 
@@ -1186,8 +1187,8 @@ fn run(cli: Cli) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether keep awake is on, asking with a one-second timeout; false on
-/// any error.
+/// Whether keep awake is on or an app holds off suspend, asking with a
+/// one-second timeout; false on any error.
 fn awake_on() -> bool {
     let Ok(mut client) = Client::connect_default() else {
         return false;
@@ -1200,7 +1201,33 @@ fn awake_on() -> bool {
     }
     client
         .call("awake.get", Value::Null)
-        .is_ok_and(|reply| reply["on"] == json!(true))
+        .is_ok_and(|reply| stays_up(&reply))
+}
+
+/// Keep awake is on, or an app holds a `sleep` inhibitor (`holders`): the
+/// suspend step waits. hypridle tries to suspend once per idle stretch,
+/// but asks this every minute, so the machine suspends soon after the app
+/// lets go.
+fn stays_up(part: &Value) -> bool {
+    part["on"] == json!(true) || !sleep_holders(part).is_empty()
+}
+
+/// The apps holding a `sleep` inhibitor right now.
+fn sleep_holders(part: &Value) -> Vec<&Value> {
+    part["holders"]
+        .as_array()
+        .map(|holders| {
+            holders
+                .iter()
+                .filter(|h| {
+                    h["held"] == json!(true)
+                        && h["what"]
+                            .as_array()
+                            .is_some_and(|w| w.iter().any(|k| k == "sleep"))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// `90`, `90m`, `2h` or `1h30m` as minutes.
@@ -1231,6 +1258,35 @@ fn parse_minutes(text: &str) -> Result<u64, String> {
 
 /// The `awake` part as a line.
 fn describe_awake(part: &Value) -> String {
+    let mut text = describe_switch(part);
+    for holder in part["holders"].as_array().into_iter().flatten() {
+        let app = holder["app"].as_str().unwrap_or("An app");
+        let reason = holder["reason"].as_str().unwrap_or("");
+        let what: Vec<&str> = holder["what"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|k| match k {
+                "idle" => "lock",
+                "sleep" => "suspend",
+                "shutdown" => "log out",
+                other => other,
+            })
+            .collect();
+        text.push_str(&format!("\nheld by {app}"));
+        if !reason.is_empty() {
+            text.push_str(&format!(": {reason}"));
+        }
+        text.push_str(&format!(" (stops {})", what.join(", ")));
+        if holder["held"] != json!(true) {
+            text.push_str(" [not held while locked]");
+        }
+    }
+    text
+}
+
+fn describe_switch(part: &Value) -> String {
     if part["on"] != json!(true) {
         return "keep awake is off".into();
     }
@@ -1546,6 +1602,18 @@ mod tests {
     }
 
     #[test]
+    fn an_apps_sleep_inhibitor_holds_off_suspend() {
+        assert!(!stays_up(&json!({"on": false})));
+        assert!(stays_up(&json!({"on": true})));
+        let held = |what: Value, held: bool| json!({"on": false, "holders": [{"what": what, "held": held}]});
+        assert!(stays_up(&held(json!(["sleep"]), true)));
+        assert!(stays_up(&held(json!(["idle", "sleep"]), true)));
+        // Idle only lets the suspend step through; so does a holder not held.
+        assert!(!stays_up(&held(json!(["idle"]), true)));
+        assert!(!stays_up(&held(json!(["sleep"]), false)));
+    }
+
+    #[test]
     fn awake_lines() {
         assert_eq!(describe_awake(&json!({"on": false})), "keep awake is off");
         assert_eq!(
@@ -1555,6 +1623,14 @@ mod tests {
         assert!(
             describe_awake(&json!({"on": true, "until": null, "locked": true}))
                 .ends_with("(locked: the screens may go off, the machine stays up)")
+        );
+        assert_eq!(
+            describe_awake(&json!({"on": false, "holders": [
+                {"app": "Files", "reason": "Copying 3 files", "what": ["sleep", "shutdown"], "held": true},
+                {"app": "Celluloid", "reason": "", "what": ["idle"], "held": false},
+            ]})),
+            "keep awake is off\nheld by Files: Copying 3 files (stops suspend, log out)\n\
+             held by Celluloid (stops lock) [not held while locked]"
         );
         assert_eq!(format_minutes(102), "1 h 42 min");
         assert_eq!(format_minutes(120), "2 h");

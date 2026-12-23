@@ -209,12 +209,20 @@ The Settings portal serves theme.json's `appearance`:
 
 - **`theme.reload`**: no params. Reads theme.json's `appearance` again (the Settings portal's values) and emits `SettingChanged` for each key that changed. The home-manager switch calls it. Returns `{"changed": [key, …]}` (`color-scheme`, `accent-color`, `contrast`, `reduced-motion`); -32603 when the file cannot be read, leaving the values as they were.
 
+### Session end
+
+Log out, Reboot and Power off in the palette ask apps first, through the portal's session-state monitor ([design.md](design.md#inhibit-290)); Suspend lets go of apps' sleep inhibitors when the user goes ahead anyway.
+
+- **`session.queryEnd`**: no params. Tells every monitor the session is about to end (query-end) and waits for their answers, at most a second, then 300 ms for the inhibits apps add as they answer. If neither `session.end` nor `session.cancelEnd` follows within a minute, monitors are told the session is running again. Returns `{"askers": [holder]}`: the apps holding a `shutdown` inhibitor then (holders as in the [`awake` part](#parts)), which asked to finish first.
+- **`session.cancelEnd`**: no params. The user backed out: monitors are told the session is running. Returns `{}`.
+- **`session.end`**: params `{"action": "logout" | "reboot" | "poweroff" | "suspend"}`. The user goes ahead: strata-core lets go of the apps' inhibitors logind would refuse the action for (`shutdown` for reboot and power off, `sleep` for suspend; a holder left with nothing goes), and for the first three tells monitors the session is ending (running again after a minute if it did not end). The shell runs the command itself. Returns `{"released": [app name]}`.
+
 ### Keep awake
 
 - **`awake.set`**: params `{"on": true, "minutes": 120}`; `minutes` (1 to 10080) is optional and only goes with `on: true`. Turns keep awake on, for `minutes` from now or until turned off, or off. Turning it on again restarts the clock. Returns the [`awake` part](#parts). If logind refuses the inhibitor when turning it on from off, it stays off and the call fails with `-32603`; while it is already on (a refusal after an unlock, being retried), a new duration applies and the retry goes on.
 - **`awake.get`**: no params. Returns the `awake` part.
 
-While keep awake is on and the session is unlocked, strata-core holds a logind `idle` block inhibitor (`systemd-inhibit --list` shows `strata`, "Keep awake"), which hypridle honours. While the session is locked (logind's `LockedHint`) it holds none: hypridle turns the screens off as usual, and its suspend listener's `condition_cmd` (`strata awake check`, which exits 1 while keep awake is on) keeps the machine up. Locking never turns keep awake off. A timed keep awake runs out by the wall clock, checked at least once a minute, so a suspend (a lid close) does not stretch it. `awake.get` answers from the last published state and never waits on logind. Nothing is persisted: a daemon restart starts with keep awake off, and the inhibitor goes with the daemon's process.
+While keep awake is on and the session is unlocked, strata-core holds a logind `idle` block inhibitor (`systemd-inhibit --list` shows `strata`, "Keep awake"), which hypridle honours. While the session is locked (logind's `LockedHint`) it holds none: hypridle turns the screens off as usual, and its suspend listener's `condition_cmd` (`strata awake check`, which exits 1 while keep awake is on or an app holds a `sleep` inhibitor) keeps the machine up. Locking never turns keep awake off. A timed keep awake runs out by the wall clock, checked at least once a minute, so a suspend (a lid close) does not stretch it. `awake.get` answers from the last published state and never waits on logind. It survives a restart of strata-core: the inhibitor through systemd's fd store, the switch through `$XDG_RUNTIME_DIR/strata/awake.json`; a timer that ran out meanwhile comes back off. Logging out or stopping strata-core ends it.
 
 ### Clipboard history
 
@@ -604,10 +612,14 @@ With more than one monitor, each shows its own project (#240). A project remembe
 **`awake`**: keep awake (`awake.set`).
 
 ```json
-{"on": true, "until": 1797000000000, "minutes": 120, "locked": false, "inhibiting": true, "error": null}
+{"on": true, "until": 1797000000000, "minutes": 120, "locked": false, "inhibiting": true, "error": null,
+ "holders": [{"id": "h4", "app": "Files", "appId": "org.gnome.Nautilus", "reason": "Copying 3 files",
+              "what": ["sleep"], "since": 1796999700000, "held": true}]}
 ```
 
 `until` is when a timed keep awake runs out (unix ms), and `minutes` how long it was turned on for; both `null` until turned off (and while off). `inhibiting`: the idle inhibitor is held (on and unlocked). `error` is why logind last refused the inhibitor (on `awake.set`, which then leaves it off, or on an unlock, which leaves it on and tries again after 5 s, backing off to once a minute), until it is taken or no longer wanted; else `null`.
+
+`holders`: the apps holding logind inhibitors through the portal's Inhibit, oldest first. `what` is what each stops (`idle`, `sleep`, `shutdown`), `since` when it asked (unix ms), `app` its desktop entry's name (its id without one; "An app" with no id) and `held` whether its inhibitors are held now: an idle-only holder lets go while locked. `app`, `appId` and `reason` come from the app: show them as plain text.
 
 **`notifications`**: notification history, unread count and focus mode.
 

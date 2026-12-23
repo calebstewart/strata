@@ -19,6 +19,8 @@
 //! listed in `strata.portal`'s `Interfaces` (nix/package.nix):
 //!
 //! - [`settings`]: `Settings`, strata's palette for apps (#287).
+//! - [`inhibit`]: `Inhibit` (#290), apps' inhibitors held through logind,
+//!   and the session-state monitor.
 //!
 //! **Owning the name.** As the notification server does: the objects are
 //! served before the name is requested (the frontend may already be waiting
@@ -27,6 +29,7 @@
 //! `server: "taken"` in the `portals` part, and runs without the backend.
 
 pub mod dialog;
+pub mod inhibit;
 pub mod request;
 pub mod session;
 pub mod settings;
@@ -89,13 +92,14 @@ pub struct Backend {
 }
 
 /// Connects with `builder` (the session bus, or a test bus), serves the
-/// backend and requests [`NAME`] without queueing. Returns the backend
-/// when the name is ours.
+/// backend's interfaces and requests [`NAME`] without queueing. Returns the
+/// backend when the name is ours.
 pub async fn start(
     builder: zbus::connection::Builder<'_>,
     hub: Arc<StateHub>,
     dialogs: Arc<dialog::Dialogs>,
     settings: Arc<settings::Settings>,
+    inhibits: Option<Arc<inhibit::Inhibits>>,
 ) -> Option<Backend> {
     publish(&hub, ServerStatus::Starting);
     // The interfaces, before the name.
@@ -111,10 +115,23 @@ pub async fn start(
         Err(err) => {
             tracing::warn!("portal: no session bus ({err}); running without the portal backend");
             publish(&hub, ServerStatus::Unavailable);
+            if let Some(core) = &inhibits {
+                core.abandon().await;
+            }
             return None;
         }
     };
     let sessions = session::Sessions::new(connection.clone());
+    // The interfaces, before the name: the frontend may already be waiting
+    // on D-Bus activation.
+    if let Some(core) = &inhibits {
+        if let Err(err) = inhibit::dbus::serve(&connection, core.clone(), sessions.clone()).await {
+            // Nobody could close what was carried over from before a
+            // restart: let it go rather than hold it unseen.
+            tracing::warn!("portal: cannot serve Inhibit: {err}; apps' inhibitors are not held");
+            core.abandon().await;
+        }
+    }
     let status = match connection
         .request_name_with_flags(NAME, RequestNameFlags::DoNotQueue.into())
         .await
@@ -138,6 +155,11 @@ pub async fn start(
             ServerStatus::Unavailable
         }
     };
+    if status != ServerStatus::Owned {
+        if let Some(core) = &inhibits {
+            core.abandon().await;
+        }
+    }
     publish(&hub, status);
     (status == ServerStatus::Owned).then_some(Backend {
         connection,

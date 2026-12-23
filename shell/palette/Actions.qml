@@ -9,8 +9,12 @@ pragma Singleton
 // strata-core is down (a power menu that dies with the daemon is a trap).
 //
 // `confirm` marks the actions that cannot be taken back, or that destroy
-// unsaved work: the palette makes the user press Enter a second time.
-// Locking and suspending are harmless to repeat, so they run at once.
+// unsaved work: the palette makes the user press Enter a second time, and
+// with strata-core up it first asks apps through the portal (#290), naming
+// those that asked to finish first. Locking and suspending are harmless to
+// repeat, so they run at once; but suspend takes a confirm too while an app
+// holds it off (`confirmWhileHeld`), since logind would refuse it until
+// "anyway" lets the app's inhibitor go.
 //
 // Suspend runs programs.strata.idle.suspendCommand (ShellConfig), the same
 // command the idle timeout uses.
@@ -35,6 +39,7 @@ Singleton {
             extra: "sleep",
             hint: ShellConfig.suspendCommand,
             confirm: false,
+            confirmWhileHeld: true,
             // A command line from the module option, so it goes through sh.
             command: ["sh", "-c", ShellConfig.suspendCommand]
         },

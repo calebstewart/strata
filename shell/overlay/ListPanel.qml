@@ -17,6 +17,8 @@
 //   metaColor  meta's colour, instead of text3 (a limit past its warning)
 //   swatch     a dot of this colour in place of the glyph (a project's hue)
 //   spacer     an empty cell, so the next row starts a new line (a group)
+//   heading    a group's name in eyebrow type over the rows after it (with
+//              a spacer after it); takes no click
 // A click on any other row emits `activated(row)`. `host` is the overlay
 // (Overlay.qml) or null: a press holds the shade through a release of the key.
 import QtQuick
@@ -66,7 +68,7 @@ Rectangle {
 
                     required property var modelData
 
-                    readonly property bool clickable: !modelData.dim && !modelData.pending && !modelData.inert && !modelData.spacer
+                    readonly property bool clickable: !modelData.dim && !modelData.pending && !modelData.inert && !modelData.spacer && !modelData.heading
                     readonly property bool hovered: clickable && area.containsMouse
                     readonly property string meta: {
                         const d = modelData;
@@ -108,16 +110,17 @@ Rectangle {
 
                     Text {
                         anchors {
-                            left: rowIcon.right
+                            left: row.modelData.heading ? parent.left : rowIcon.right
                             leftMargin: Theme.spaceS
                             right: rowBars.visible ? rowBars.left : metaText.left
                             rightMargin: Theme.spaceS
                             verticalCenter: parent.verticalCenter
+                            verticalCenterOffset: row.modelData.heading ? Theme.spaceXs : 0
                         }
                         textFormat: Text.PlainText
                         text: row.modelData.name ?? ""
-                        font: Theme.body
-                        color: row.modelData.dim ? Theme.text3 : Theme.foreground
+                        font: row.modelData.heading ? Theme.eyebrow : Theme.body
+                        color: row.modelData.dim || row.modelData.heading ? Theme.text3 : Theme.foreground
                         elide: Text.ElideRight
                     }
 

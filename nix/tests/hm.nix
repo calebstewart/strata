@@ -416,6 +416,11 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   # syntax for the Hyprland config format, the terminal it restores, the
   # comms apps whose notifications open the comms space, the git that
   # makes hosted agents' worktrees, and the agent host build it expects.
+  # Inhibitors outlive a restart of strata-core (#290).
+  grep -qx 'FileDescriptorStoreMax=128' "$units/strata-core.service" \
+    && grep -qx 'FileDescriptorStorePreserve=restart' "$units/strata-core.service" \
+    && grep -qx 'NotifyAccess=main' "$units/strata-core.service" \
+    || { echo "strata-core.service keeps no fd store"; cat "$units/strata-core.service"; exit 1; }
   core=$(grep -o -- '--config /nix/store/[^ ]*' "$units/strata-core.service" | cut -d' ' -f2)
   test -n "$core" || { echo "strata-core.service has no --config"; cat "$units/strata-core.service"; exit 1; }
   ${pkgs.lib.getExe pkgs.jq} -e '
@@ -568,6 +573,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   test -e "$conf" || { echo "no strata-portals.conf"; exit 1; }
   grep -qx 'default=hyprland;gtk' "$conf" \
     && grep -qx 'org.freedesktop.impl.portal.Wallpaper=none' "$conf" \
+    && grep -qx 'org.freedesktop.impl.portal.Inhibit=strata' "$conf" \
     || { echo "strata-portals.conf lacks strata's routes:"; cat "$conf"; exit 1; }
   altConf=${altFiles}/.config/xdg-desktop-portal/strata-portals.conf
   grep -qx 'org.freedesktop.impl.portal.Wallpaper=gtk' "$altConf" \
@@ -603,7 +609,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   profile=${hm.config.home.path}
   portal=$profile/share/xdg-desktop-portal/portals/strata.portal
   grep -qx 'DBusName=org.freedesktop.impl.portal.desktop.strata' "$portal" \
-    && grep -qx 'Interfaces=org.freedesktop.impl.portal.Settings' "$portal" \
+    && grep -qx 'Interfaces=org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Inhibit' "$portal" \
     || { echo "strata.portal is missing or wrong:"; cat "$portal"; exit 1; }
   test -e $profile/share/xdg-desktop-portal/portals/gtk.portal \
     || { echo "the gtk portal is not installed"; exit 1; }
