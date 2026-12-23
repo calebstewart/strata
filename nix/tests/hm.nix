@@ -403,6 +403,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .clipboardHistory.maxTotalBytes == 67108864
     and (.clipboardHistory.excludeSources | index("chrome-extension://hdokiejnpimakedhajhdlcegeplioahd/") != null)
     and (.share.slurp | endswith("/bin/slurp"))
+    and (.capture.pwDump | endswith("/bin/pw-dump"))
     and (has("remote") | not)
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
 

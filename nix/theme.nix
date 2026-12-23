@@ -105,7 +105,7 @@ rec {
   # first: base16 palettes are often pastel (Catppuccin is), and there the
   # pale variants sit too close to their base hue and to each other (Mocha's
   # lavender and pale blue are about 2.5 apart in OKLab, x100) to tell apart
-  # on a 3px line. With up to 10 projects open, no pale colour is used. Never cyan (unread), mauve (agent), yellow or red (battery).
+  # on a 3px line. With up to 10 projects open, no pale colour is used. Never cyan (unread), mauve (agent), yellow or red (battery; red is also capture in use, #288).
   # QML wraps an index past the end back to the start.
   projectHues = [
     "base0D"

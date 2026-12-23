@@ -1,7 +1,8 @@
 // A peek at the status line's labels on one screen: when the pointer rests on
 // the line for Theme.motionDwell, the overlay's tab strip (TabStrip) slides
 // down under it on glass, with every name in full, the battery and what the
-// unread and agent segments mean. Clicking a project's label switches to it.
+// unread, agent and capture segments mean. Clicking a project's label
+// switches to it.
 // StatusLine owns one and decides when it is open.
 //
 // Input: while open, the surface takes the pointer over the strip, the line

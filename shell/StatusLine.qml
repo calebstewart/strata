@@ -9,8 +9,11 @@
 //   - attention (pulsing): an agent is blocked on you (needs permission or
 //     input);
 //   - subtle: battery, its width the charge left; warn below 20%, error
-//     below 10%, ok while charging (see Battery.qml).
-// The three fixed segments are flush right and never cover a project slot:
+//     below 10%, ok while charging (see Battery.qml);
+//   - error, steady, at the far end: a camera or mic is in use or the
+//     screen is shared (#288), dimmed to projectDimOpacity while all that
+//     is captured is a muted mic. The peek says what and who.
+// The fixed segments are flush right and never cover a project slot:
 // project slots share the width that is left, with a statusLineGap between
 // every pair. A segment that is absent takes no space; every input is
 // optional, so a missing `notifications` or `agents` part is never an error.
@@ -80,6 +83,7 @@ PanelWindow {
     readonly property bool needsYou: StatusSegments.needsYou
 
     readonly property bool hasBattery: Battery.present
+    readonly property bool capturing: StatusSegments.capturing
 
     // Where every segment sits; see StatusLayout.qml. Anything that should
     // line up with the line (the overlay's tabs, #31) can build its own
@@ -91,6 +95,7 @@ PanelWindow {
         showUnread: root.unread
         showAgent: root.needsYou
         showBattery: root.hasBattery
+        showCapture: root.capturing
     }
 
     Repeater {
@@ -191,5 +196,15 @@ PanelWindow {
             width: parent.width * Battery.charge
             color: Battery.color(Theme.subtle)
         }
+    }
+
+    // Capture in use: steady, never pulsing (that is an agent needing you).
+    Rectangle {
+        visible: root.capturing
+        x: root.layout.captureX
+        width: root.layout.captureWidth
+        height: parent.height
+        color: Theme.error
+        opacity: StatusSegments.captureQuiet ? Theme.projectDimOpacity : 1
     }
 }

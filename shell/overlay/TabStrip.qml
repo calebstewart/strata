@@ -14,6 +14,7 @@
 // the shade.
 import QtQuick
 import ".."
+import "../capture.js" as Capture
 
 Item {
     id: root
@@ -42,6 +43,7 @@ Item {
         showUnread: StatusSegments.unread
         showAgent: StatusSegments.needsYou
         showBattery: Battery.present
+        showCapture: StatusSegments.capturing
     }
 
     function counts(p) {
@@ -281,6 +283,30 @@ Item {
         FixedLabel {
             color: Battery.critical ? Theme.error : Battery.low ? Theme.warn : Theme.text2
             text: Battery.present ? root.batteryLabel() : ""
+        }
+    }
+
+    // Capture in use: the same red line, and what and who in words
+    // (`Microphone: Discord`), in red.
+    Item {
+        id: captureTab
+
+        visible: StatusSegments.capturing
+        x: root.layout.captureX
+        width: root.layout.captureWidth
+        height: root.height
+
+        Rectangle {
+            width: parent.width
+            height: Theme.statusLineHeight
+            color: Theme.error
+            opacity: StatusSegments.captureQuiet ? Theme.projectDimOpacity : 1
+        }
+
+        FixedLabel {
+            objectName: "captureLabel"
+            color: Theme.error
+            text: Capture.label(StatusSegments.captureUses)
         }
     }
 

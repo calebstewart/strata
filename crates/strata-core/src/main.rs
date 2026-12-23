@@ -29,6 +29,7 @@
 mod agents;
 mod attention;
 mod awake;
+mod capture;
 mod clipboard;
 mod config;
 mod hypr;
@@ -254,6 +255,9 @@ async fn run(config: Config) -> Result<(), String> {
         }),
     );
     let share_hypr = hypr.clone();
+    // Capture in use (#288): read once the project service exists, below.
+    let capture_program = config.capture.pw_dump.clone();
+    let capture_terminals = vec![config.terminal.class.clone(), config.scratch.class.clone()];
 
     let projects = project::ProjectService::new(
         config,
@@ -264,6 +268,23 @@ async fn run(config: Config) -> Result<(), String> {
         project::terminal::ProcFs::default(),
     );
     tokio::spawn(projects.clone().run(signals_rx));
+    {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let windows: capture::Windows = {
+            let projects = projects.clone();
+            Arc::new(move || {
+                let projects = projects.clone();
+                Box::pin(async move { projects.all_windows().await.unwrap_or_default() })
+            })
+        };
+        tokio::spawn(capture::run(hub.clone(), rx, windows, capture_terminals));
+        tokio::spawn(capture::follow_pipewire(capture_program, tx.clone()));
+        tokio::spawn(capture::follow_cameras(tx.clone()));
+        tokio::spawn(capture::follow_state(hub.clone(), tx.clone()));
+        shares.on_pick(Arc::new(move |target, requester| {
+            let _ = tx.send(capture::Input::Picked { target, requester });
+        }));
+    }
     agents.use_terminals(Arc::new(HandOffTerminals(projects.clone())));
 
     // Agents that need the user go through the attention router; a click

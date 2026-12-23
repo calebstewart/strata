@@ -667,6 +667,27 @@ Text is plain text, never markup (UIs must render it as such), except `bodyMarku
 
 A D-Bus notification's `project` is that of the window its sender runs in: the sender's PID, or one of its ancestors, is a window's PID on a project's workspace (`notify-send` in a project terminal, a build tool, an editor). Others belong to no project. The focused project at arrival is not used: a chat message arriving while you work is not about your work.
 
+**`capture`**: apps reading a microphone or a camera, or sharing the screen, for the status line's privacy mark (#288). Always present while the daemon runs.
+
+```json
+{"uses": [{"kind": "screen", "app": "Firefox", "class": "firefox", "project": null, "device": null, "muted": false, "target": {"project": 1}},
+          {"kind": "mic", "app": "Discord", "class": "discord", "project": 4, "device": "Noise Canceling Source", "muted": false, "target": null}],
+ "sources": {"pipewire": true, "cameras": true}}
+```
+
+| Field | Meaning |
+|---|---|
+| `uses` | Screen first, then camera, then mic; by `app` within each. One entry per kind, app and project. `[]` when nothing is captured. |
+| `uses[].kind` | `screen` (a screencast is read, or Hyprland reports one running), `camera` or `mic`. |
+| `uses[].app` | For people, from the window of the capturing process or its nearest parent with one (a terminal's program by its binary), else PipeWire's `application.name` or the binary. `null` when nothing names it: a share Hyprland reports that PipeWire shows no reader of, with no single pick to guess from. |
+| `uses[].class`, `project` | The class of that window, and the project it is in; `null` without one. For an unnamed share, `class` is the share picker's guess. |
+| `uses[].device` | The source read, for people (`Laptop Webcam Module`, a filter's `Noise Canceling Source`), or `null`. |
+| `uses[].muted` | A mic only: every source it reads is muted in PipeWire, on the way through filters too. An app's own mute is not seen. |
+| `uses[].target` | A screen only, when the share picker chose it and it is the only share running: `{"project": id}`, `{"window": title, "class": class, "project": id \| null}`, `{"screen": name}` or `{"region": output}`; else `null`. |
+| `sources` | Whether each input is being read: `pipewire` (`pw-dump --monitor` runs; restarted with backoff when it exits) and `cameras` (inotify on `/dev/video*`). Without one, its captures are not listed. |
+
+A mic is a running `Stream/Input/Audio` node reading an `Audio/Source`, looking through filter chains (nodes with a `node.link-group`, such as rnnoise), which never count themselves. Streams that read a sink (desktop audio) or are `stream.monitor` (level meters) do not count. A camera is a running `Stream/Input/Video` node reading a camera source (`media.role` Camera, or `device.api` v4l2 or libcamera), or any process but PipeWire's own holding `/dev/video*` open (found from `/proc/*/fd` on each inotify open or close). A screen use is a running `Stream/Input/Video` node reading any other video source (xdg-desktop-portal-hyprland's screencast), or the `notifications` part's `sharing`.
+
 **`agents`**: `[Agent]`, coding agents known from their hooks or run by the agent host ([agents.md](agents.md)), oldest first. Always present (`[]` with no agents) while the daemon runs.
 
 ```json

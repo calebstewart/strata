@@ -7,6 +7,7 @@ pragma Singleton
 // StatusLayout's job.
 import Quickshell
 import QtQuick
+import "capture.js" as Capture
 
 Singleton {
     // Open projects (and those shown on a monitor), in colour order: an open
@@ -34,6 +35,13 @@ Singleton {
     // a message from another session for them to deliver.
     readonly property var waitingAgents: (StrataState.parts.agents ?? []).filter(a => a.state === "needs_permission" || a.state === "waiting_input" || (a.live?.held?.length ?? 0) > 0)
     readonly property bool needsYou: waitingAgents.length > 0
+
+    // Capture in use (#288): apps reading a camera or a mic, or sharing the
+    // screen (the `capture` part's uses). `captureQuiet`: only a muted mic,
+    // so the mark is dimmed.
+    readonly property var captureUses: Capture.uses(StrataState.parts.capture)
+    readonly property bool capturing: captureUses.length > 0
+    readonly property bool captureQuiet: Capture.quiet(captureUses)
 
     function colourIndex(p) {
         return typeof p.color === "number" ? p.color : Number.MAX_SAFE_INTEGER;

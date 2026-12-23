@@ -22,6 +22,9 @@ Rectangle {
     property string iconKind: "label"
     property string eyebrow
     property string detail
+    // Who is using it, after the detail in red (the mic: the apps reading
+    // it, #288). Kept whole before the detail is cut short.
+    property string user: ""
     // 0..1; below 0 there is no level (its service is down): no fill, no
     // track, the value is "--", and the tile takes no input.
     property real level: -1
@@ -251,12 +254,34 @@ Rectangle {
                 id: detailText
 
                 visible: tile.detail !== ""
-                width: Math.max(0, Math.min(implicitWidth, parent.width - eyebrowText.width))
+                width: Math.max(0, Math.min(implicitWidth, parent.width - eyebrowText.width - userText.width))
                 textFormat: Text.PlainText
                 text: " · " + tile.detail
                 font: Theme.hint
                 color: Theme.text3
                 elide: Text.ElideRight
+            }
+            Text {
+                id: userText
+
+                objectName: "user"
+                visible: tile.user !== ""
+                // Measured apart: an elided Text's own implicitWidth moves
+                // as its width is set, a binding loop when the name changes.
+                width: tile.user !== "" ? Math.max(0, Math.min(Math.ceil(userMetrics.advanceWidth), parent.width - eyebrowText.width)) : 0
+                anchors.baseline: detailText.baseline
+                textFormat: Text.PlainText
+                text: " · " + tile.user
+                font: Theme.hint
+                color: Theme.error
+                elide: Text.ElideRight
+
+                TextMetrics {
+                    id: userMetrics
+
+                    font: Theme.hint
+                    text: " · " + tile.user
+                }
             }
         }
 
