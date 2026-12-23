@@ -23,6 +23,8 @@
 //! - `awake`: keep awake, an idle inhibitor held on request.
 //! - `clipboard`: clipboard history for the palette, in memory, cleared on
 //!   lock.
+//! - `portal`: strata's xdg-desktop-portal backend, and the portal dialogs
+//!   the shell shows.
 //!
 //! The wire protocol is documented in docs/protocol.md.
 
@@ -35,6 +37,7 @@ mod hypr;
 mod logind;
 mod notifications;
 mod palette;
+mod portal;
 mod project;
 mod rpc;
 mod screenshot;
@@ -255,6 +258,10 @@ async fn run(config: Config) -> Result<(), String> {
     );
     let share_hypr = hypr.clone();
 
+    // Portal dialogs (#286) are centred on the asking app's monitor.
+    let portal_dialogs =
+        portal::dialog::Dialogs::new(hub.clone(), Arc::new(PortalPlacer { hypr: hypr.clone() }));
+
     let projects = project::ProjectService::new(
         config,
         store,
@@ -346,6 +353,7 @@ async fn run(config: Config) -> Result<(), String> {
             hypr: share_hypr,
         }),
     );
+    portal::dialog::register(&mut registry, portal_dialogs.clone());
 
     let listener = rpc::server::bind(&socket)
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
@@ -373,6 +381,7 @@ async fn run(config: Config) -> Result<(), String> {
     ));
     tokio::spawn(notifications.clone().follow_projects());
     tokio::spawn(start_notification_server(notifications, projects));
+    tokio::spawn(start_portal(hub.clone(), portal_dialogs));
 
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|e| format!("cannot handle SIGTERM: {e}"))?;
@@ -489,6 +498,61 @@ async fn start_notification_server(
         })
     });
     notifications::dbus::start(builder, router, Some(resolver)).await;
+}
+
+/// Serves strata's portal backend on the session bus for as long as
+/// strata-core runs, if the name is free (see portal).
+async fn start_portal(hub: Arc<StateHub>, dialogs: Arc<portal::dialog::Dialogs>) {
+    let builder = match zbus::connection::Builder::session() {
+        Ok(builder) => builder,
+        Err(err) => {
+            tracing::warn!("portal: no session bus ({err})");
+            portal::publish(&hub, portal::ServerStatus::Unavailable);
+            return;
+        }
+    };
+    if let Some(backend) = portal::start(builder, hub, dialogs).await {
+        // The connection holds the name: keep it.
+        std::future::pending::<()>().await;
+        drop(backend);
+    }
+}
+
+/// Picks a portal dialog's monitor: the one showing the most recently
+/// focused window of the asking app, else the focused one.
+struct PortalPlacer {
+    hypr: hypr::Hypr,
+}
+
+impl portal::dialog::Placer for PortalPlacer {
+    fn monitor<'a>(&'a self, app_id: &'a str) -> portal::dialog::BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            if let Some(workspace) = self.app_workspace(app_id).await {
+                let workspaces = self.hypr.workspaces().await.unwrap_or_default();
+                if let Some(w) = workspaces.iter().find(|w| w.workspace.key() == workspace) {
+                    return Some(w.monitor.clone());
+                }
+            }
+            let monitors = self.hypr.monitors().await.ok()?;
+            monitors.into_iter().find(|m| m.focused).map(|m| m.name)
+        })
+    }
+}
+
+impl PortalPlacer {
+    /// The workspace of the app's most recently focused window. An app id
+    /// is a desktop file name (`org.mozilla.firefox`), which Wayland apps
+    /// mostly use as their class too.
+    async fn app_workspace(&self, app_id: &str) -> Option<String> {
+        let app_id = app_id.trim().trim_end_matches(".desktop");
+        if app_id.is_empty() {
+            return None;
+        }
+        let mut clients = self.hypr.clients().await.ok()?;
+        clients.retain(|c| c.class.eq_ignore_ascii_case(app_id));
+        clients.sort_by_key(|c| (c.focus_history < 0, c.focus_history));
+        clients.first().map(|c| c.workspace.key().to_owned())
+    }
 }
 
 /// Methods that belong to the daemon itself rather than a feature.

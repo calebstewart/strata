@@ -27,6 +27,9 @@
 #   hm/alacritty.nix  Alacritty's colours from the palette
 #   hm/share.nix     the screen-share picker: xdph's xdph.conf (declares its
 #                    own options)
+#   hm/portals.nix   portal routing (xdg.portal, strata-portals.conf,
+#                    XDG_CURRENT_DESKTOP) with strata's own backend among
+#                    the portals (declares its own options)
 #
 # A feature that needs a key binding contributes it through
 # `programs.strata.binds.<name>`, not by writing Hyprland's `bind` itself.
@@ -57,5 +60,6 @@
     ./hm/idle.nix
     ./hm/alacritty.nix
     ./hm/share.nix
+    ./hm/portals.nix
   ];
 }

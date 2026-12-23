@@ -693,7 +693,7 @@ async fn the_oldest_open_notifications_are_closed_past_the_limit() {
 /// a system session.conf), or None where there is no dbus-daemon: the test
 /// is then skipped. The nix package build provides one. Locally:
 /// `nix shell nixpkgs#dbus -c cargo test`.
-async fn private_bus() -> Option<(tempfile::TempDir, tokio::process::Child, String)> {
+pub(crate) async fn private_bus() -> Option<(tempfile::TempDir, tokio::process::Child, String)> {
     use tokio::io::AsyncBufReadExt;
     let dir = tempfile::tempdir().ok()?;
     let config = dir.path().join("bus.conf");
@@ -736,7 +736,7 @@ async fn private_bus() -> Option<(tempfile::TempDir, tokio::process::Child, Stri
     Some((dir, child, address))
 }
 
-async fn connect(address: &str) -> zbus::Connection {
+pub(crate) async fn connect(address: &str) -> zbus::Connection {
     zbus::connection::Builder::address(address)
         .unwrap()
         .build()
