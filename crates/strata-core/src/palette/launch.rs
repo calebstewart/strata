@@ -82,24 +82,38 @@ pub fn parse_exec(exec: &str) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
-/// A unit-name-safe form of an application name.
+/// The longest application id kept in a unit name, escaped. A unit name
+/// may be 255 bytes; this leaves room for `app-strata-`, the suffix and
+/// `.scope`.
+const MAX_ESCAPED: usize = 200;
+
+/// An application id (the desktop id, without `.desktop`) escaped for a
+/// unit name the way `systemd-escape` does: ASCII letters, digits, `_`
+/// and `.` stay (a leading `.` does not), everything else becomes `\xNN`
+/// per byte, `-` included. The portal frontend unescapes it again and reads
+/// the app id from the scope's name (`app-<launcher>-<id>-<random>.scope`,
+/// systemd's desktop-environment convention), so apps launched here reach
+/// portals with their real id. Cut at a whole escape past
+/// [`MAX_ESCAPED`]; "app" when nothing is left.
 pub fn unit_name(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .take(48)
-        .collect();
-    let cleaned = cleaned.trim_matches('-');
-    if cleaned.is_empty() {
+    let id = name.trim();
+    let id = id.strip_suffix(".desktop").unwrap_or(id);
+    let mut escaped = String::new();
+    for (i, byte) in id.bytes().enumerate() {
+        let piece = if byte.is_ascii_alphanumeric() || byte == b'_' || (byte == b'.' && i > 0) {
+            (byte as char).to_string()
+        } else {
+            format!("\\x{byte:02x}")
+        };
+        if escaped.len() + piece.len() > MAX_ESCAPED {
+            break;
+        }
+        escaped.push_str(&piece);
+    }
+    if escaped.is_empty() {
         "app".to_owned()
     } else {
-        cleaned.to_owned()
+        escaped
     }
 }
 
@@ -218,7 +232,7 @@ mod tests {
                 "--user",
                 "--scope",
                 "--quiet",
-                "--unit=app-strata-org-mozilla-firefox-ab12",
+                "--unit=app-strata-org.mozilla.firefox-ab12",
                 "--",
                 "firefox",
                 "--new-window",
@@ -237,13 +251,33 @@ mod tests {
         )
         .unwrap();
         assert!(cmd.contains(&"echo hi; rm -rf ~ #".to_string()));
-        // The name is flattened into a single safe unit-name fragment.
+        // The name is escaped into a single safe unit-name fragment.
         let unit = cmd.iter().find(|a| a.starts_with("--unit=")).unwrap();
-        assert!(
-            unit.starts_with("--unit=app-strata-unit-evil-name"),
-            "{unit}"
+        assert_eq!(
+            unit,
+            r"--unit=app-strata-\x2d\x2dunit\x3devil\x20name\x2f..\x2fx-ab12"
         );
         assert!(!unit.contains('/') && !unit.contains(' '));
+    }
+
+    /// The portal frontend reads the app id back out of the scope's name
+    /// (xdg-desktop-portal 1.22.1, `xdp-app-info-host.c`): its pattern is
+    /// `app-(launcher-)?(.+?)-[alnum]*\.scope`, then `\xNN` unescaped.
+    #[test]
+    fn unit_names_carry_the_desktop_id_as_systemd_escapes_it() {
+        assert_eq!(unit_name("org.gnome.Nautilus"), "org.gnome.Nautilus");
+        assert_eq!(unit_name("firefox.desktop"), "firefox");
+        assert_eq!(
+            unit_name("org.gnome.Evolution-alarm-notify"),
+            r"org.gnome.Evolution\x2dalarm\x2dnotify"
+        );
+        assert_eq!(unit_name(".hidden"), r"\x2ehidden");
+        assert_eq!(unit_name("café"), r"caf\xc3\xa9");
+        assert_eq!(unit_name(""), "app");
+        assert_eq!(unit_name("-"), r"\x2d");
+        let long = unit_name(&"-".repeat(100));
+        assert_eq!(long.len(), 200);
+        assert!(long.ends_with(r"\x2d"));
     }
 
     #[test]

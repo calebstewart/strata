@@ -1606,6 +1606,73 @@ Rectangle {
             compare(list.rows.map(r => r.current ?? false), [false, false, false, false, true, false]);
         }
 
+        // Apps holding the machine up through the portal (#290).
+        function holder(fields) {
+            return Object.assign({ id: "h1", app: "Files", appId: "org.gnome.Nautilus", reason: "Copying 3 files", what: ["sleep"], since: block.now.getTime() - 12 * 60000, held: true }, fields);
+        }
+
+        function test_an_apps_hold_is_outlined_not_tinted() {
+            block.awake = awakePart({ holders: [holder({})] });
+            const t = awakeTile();
+            compare(t.value, "Held");
+            compare(t.detail, "by Files: Copying 3 files");
+            // The outline, without the fill: the button is not what keeps it up.
+            verify(t.held);
+            verify(!t.connected);
+            verify(!t.gradient);
+            compare(t.border.width, Theme.hairline);
+            compare(t.iconKind, "off");
+            // The button still turns your own keep awake on.
+            mouseClick(find(t, TileIcon, [])[0]);
+            compare(daemon.calls, [["awake.set", { on: true }]]);
+        }
+
+        function test_several_holders_are_counted_and_named() {
+            block.awake = awakePart({ holders: [holder({}), holder({ id: "h2", app: "Celluloid", reason: "Playing video", what: ["idle"] })] });
+            compare(awakeTile().detail, "by 2 apps · Files, Celluloid");
+        }
+
+        function test_a_holder_not_holding_is_left_out() {
+            // Idle only, behind the lock: it lets go, so it keeps nothing up.
+            block.awake = awakePart({ locked: true, holders: [holder({ what: ["idle"], held: false })] });
+            const t = awakeTile();
+            compare(t.value, "Off");
+            verify(!t.held);
+        }
+
+        function test_your_keep_awake_wins_the_tile_and_counts_the_apps() {
+            block.awake = awakePart({ on: true, inhibiting: true, holders: [holder({}), holder({ id: "h2", app: "Celluloid" })] });
+            const t = awakeTile();
+            compare(t.value, "Awake");
+            verify(t.connected);
+            compare(t.detail, "until turned off · +2 apps");
+            block.awake = awakePart({ on: true, inhibiting: true, holders: [holder({})] });
+            compare(t.detail, "until turned off · +1 app");
+        }
+
+        function test_the_list_names_who_holds_it() {
+            block.awake = awakePart({ holders: [holder({}), holder({ id: "h2", app: "Celluloid", reason: "", what: ["idle", "shutdown"], since: block.now.getTime() - 2 * 3600000 })] });
+            block.toggleList("awake");
+            const list = openedList();
+            compare(list.title, "Keep awake · off · held by 2 apps");
+            const rows = list.rows;
+            // Five durations, a pad to finish the line, the heading on its own.
+            compare(rows.map(r => r.key), ["m30", "m60", "m120", "m240", "forever", "held-pad", "held-heading", "held-spacer", "holder-h1", "holder-h2"]);
+            compare(rows[6].name, "Held by");
+            compare(rows[8].name, "Files: Copying 3 files");
+            compare(rows[8].meta, "suspend · 12 min");
+            compare(rows[8].glyph, "moon");
+            compare(rows[9].name, "Celluloid");
+            compare(rows[9].meta, "lock, log out · 2 h");
+            compare(rows[9].glyph, "lock");
+            verify(rows[8].inert && rows[9].inert);
+            // Only says so: a click on a holder does nothing.
+            const row = name => find(list, Text, []).find(x => x.text === name).parent;
+            mouseClick(row("Files: Copying 3 files"));
+            mouseClick(row("Held by"));
+            compare(daemon.calls, []);
+        }
+
         function test_the_keep_awake_list_closes_without_strata_core() {
             block.awake = awakePart({});
             block.toggleList("awake");

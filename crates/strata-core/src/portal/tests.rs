@@ -346,12 +346,12 @@ async fn the_name_is_owned_once() {
     let hub = Arc::new(StateHub::new());
     let dialogs = Dialogs::new(hub.clone(), Arc::new(Fixed(None)));
     let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
-    let first = start(builder, hub.clone(), dialogs.clone()).await;
+    let first = start(builder, hub.clone(), dialogs.clone(), None).await;
     assert!(first.is_some());
     assert_eq!(part(&hub, "portals"), json!({ "server": "owned" }));
 
     let other = Arc::new(StateHub::new());
     let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
-    assert!(start(builder, other.clone(), dialogs).await.is_none());
+    assert!(start(builder, other.clone(), dialogs, None).await.is_none());
     assert_eq!(part(&other, "portals"), json!({ "server": "taken" }));
 }

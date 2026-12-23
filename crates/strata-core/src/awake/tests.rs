@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::{Awake, Inhibitor, PART};
-use crate::logind::Held;
+use crate::logind::{Held, Hold};
 use crate::state::StateHub;
 
 /// Counts the inhibitors held; refuses while `refuse` is set, and takes
@@ -20,6 +20,8 @@ struct Fake {
 }
 
 struct Guard(Arc<AtomicUsize>);
+
+impl Hold for Guard {}
 
 impl Drop for Guard {
     fn drop(&mut self) {
@@ -333,4 +335,174 @@ async fn rejects_bad_durations() {
     assert!(awake.set(true, Some(0)).await.is_err());
     assert!(awake.set(true, Some(super::MAX_MINUTES + 1)).await.is_err());
     assert!(awake.set(false, Some(30)).await.is_err());
+}
+
+// ---- holders, and surviving a restart ----
+
+#[tokio::test]
+async fn the_part_lists_the_apps_holding_the_machine_up() {
+    let (awake, _fake, hub) = setup();
+    assert_eq!(part(&hub)["holders"], serde_json::json!([]));
+    let holders = serde_json::json!([{ "app": "Files", "what": ["sleep"], "held": true }]);
+    awake.set_holders(holders.clone());
+    assert_eq!(part(&hub)["holders"], holders);
+    assert_eq!(awake.get()["holders"], holders);
+    // A switch keeps them.
+    awake.set(true, None).await.unwrap();
+    assert_eq!(part(&hub)["holders"], holders);
+}
+
+/// The fd store: what was stored and removed, by name.
+#[derive(Clone, Default)]
+struct Store {
+    stored: Arc<std::sync::Mutex<Vec<String>>>,
+    removed: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl crate::fdstore::FdStore for Store {
+    fn store(&self, name: &str, _: &Held) {
+        self.stored.lock().unwrap().push(name.to_owned());
+    }
+    fn remove(&self, name: &str) {
+        self.removed.lock().unwrap().push(name.to_owned());
+    }
+}
+
+struct Kept {
+    awake: Arc<Awake>,
+    fake: Fake,
+    hub: Arc<StateHub>,
+    wall: Arc<AtomicI64>,
+    store: Store,
+    dir: std::path::PathBuf,
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Keep awake as the daemon runs it: a store, and a file in a fresh
+/// directory, holding `saved` from before the "restart" when given.
+fn kept(name: &str, saved: Option<Value>) -> Kept {
+    let dir = std::env::temp_dir().join(format!("strata-awake-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("awake.json");
+    if let Some(saved) = saved {
+        std::fs::write(&path, saved.to_string()).unwrap();
+    }
+    let hub = Arc::new(StateHub::new());
+    let fake = Fake::default();
+    let wall = Arc::new(AtomicI64::new(START));
+    let clock = {
+        let wall = wall.clone();
+        Arc::new(move || wall.load(Ordering::SeqCst))
+    };
+    let store = Store::default();
+    let awake = Awake::build(
+        hub.clone(),
+        Box::new(fake.clone()),
+        clock,
+        Box::new(store.clone()),
+        Some(path),
+    );
+    Kept {
+        awake,
+        fake,
+        hub,
+        wall,
+        store,
+        dir,
+    }
+}
+
+/// An inhibitor systemd kept: counted by the fake, as if just taken.
+fn kept_fd(fake: &Fake) -> Held {
+    fake.held.fetch_add(1, Ordering::SeqCst);
+    Box::new(Guard(fake.held.clone()))
+}
+
+#[tokio::test]
+async fn the_inhibitor_goes_to_the_store_and_the_switch_to_the_file() {
+    let k = kept("store", None);
+    k.awake.set(true, Some(30)).await.unwrap();
+    assert_eq!(*k.store.stored.lock().unwrap(), vec!["awake".to_owned()]);
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(k.dir.join("awake.json")).unwrap()).unwrap();
+    assert_eq!(saved["on"], true);
+    assert_eq!(saved["minutes"], 30);
+    assert_eq!(saved["until"], START + 30 * 60_000);
+
+    k.awake.set_locked(true).await;
+    assert_eq!(*k.store.removed.lock().unwrap(), vec!["awake".to_owned()]);
+    k.awake.set(false, None).await.unwrap();
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(k.dir.join("awake.json")).unwrap()).unwrap();
+    assert_eq!(saved["on"], false);
+}
+
+#[tokio::test]
+async fn after_a_restart_it_is_on_again_with_the_kept_inhibitor() {
+    let k = kept(
+        "forever",
+        Some(serde_json::json!({ "on": true, "until": null, "minutes": null })),
+    );
+    let fd = kept_fd(&k.fake);
+    k.awake.recover(Some(fd)).await;
+    assert_eq!(part(&k.hub)["on"], true);
+    assert_eq!(part(&k.hub)["inhibiting"], true);
+    // The kept one, not a new one.
+    assert_eq!(held(&k.fake), 1);
+    assert!(k.store.stored.lock().unwrap().is_empty());
+    k.awake.set(false, None).await.unwrap();
+    assert_eq!(held(&k.fake), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_restart_a_timer_goes_on_with_the_time_left() {
+    let k = kept(
+        "timed",
+        Some(serde_json::json!({ "on": true, "until": START + 10 * 60_000, "minutes": 30 })),
+    );
+    // No inhibitor was kept (strata-core ran by hand): taken again.
+    k.awake.recover(None).await;
+    assert_eq!(part(&k.hub)["on"], true);
+    assert_eq!(part(&k.hub)["minutes"], 30);
+    assert_eq!(held(&k.fake), 1);
+    assert_eq!(*k.store.stored.lock().unwrap(), vec!["awake".to_owned()]);
+
+    for _ in 0..9 {
+        k.wall.fetch_add(60_000, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+    assert_eq!(part(&k.hub)["on"], true);
+    k.wall.fetch_add(60_000, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(61)).await;
+    assert_eq!(part(&k.hub)["on"], false);
+    assert_eq!(held(&k.fake), 0);
+}
+
+#[tokio::test]
+async fn after_a_restart_a_timer_that_ran_out_meanwhile_is_off() {
+    let k = kept(
+        "ran-out",
+        Some(serde_json::json!({ "on": true, "until": START - 1, "minutes": 30 })),
+    );
+    let fd = kept_fd(&k.fake);
+    k.awake.recover(Some(fd)).await;
+    assert_eq!(part(&k.hub)["on"], false);
+    assert_eq!(held(&k.fake), 0);
+    assert_eq!(*k.store.removed.lock().unwrap(), vec!["awake".to_owned()]);
+}
+
+#[tokio::test]
+async fn after_a_restart_with_nothing_saved_it_stays_off() {
+    let k = kept("nothing", None);
+    let fd = kept_fd(&k.fake);
+    k.awake.recover(Some(fd)).await;
+    assert_eq!(part(&k.hub)["on"], false);
+    assert_eq!(held(&k.fake), 0);
+    assert_eq!(*k.store.removed.lock().unwrap(), vec!["awake".to_owned()]);
 }

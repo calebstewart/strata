@@ -15,9 +15,11 @@
 //! - [`dialog`]: dialogs the shell shows, through the `portalDialogs` part
 //!   and answered with `portal.dialog.answer`.
 //!
-//! Interfaces (Settings, #287, the first) are served at [`PATH`] on the
-//! connection [`start`] makes, and listed in `strata.portal`'s `Interfaces`.
-//! None is yet: the backend owns its name and answers nothing.
+//! Interfaces are served at [`PATH`] on the connection [`start`] makes, and
+//! listed in `strata.portal`'s `Interfaces`:
+//!
+//! - [`inhibit`]: `Inhibit` (#290), apps' inhibitors held through logind,
+//!   and the session-state monitor.
 //!
 //! **Owning the name.** As the notification server does: the objects are
 //! served before the name is requested (the frontend may already be waiting
@@ -26,6 +28,7 @@
 //! `server: "taken"` in the `portals` part, and runs without the backend.
 
 pub mod dialog;
+pub mod inhibit;
 pub mod request;
 pub mod session;
 #[cfg(test)]
@@ -46,7 +49,6 @@ pub use request::Response;
 /// carry it too.
 pub const NAME: &str = "org.freedesktop.impl.portal.desktop.strata";
 /// Where the frontend calls every backend interface.
-#[allow(dead_code)] // Interfaces are served here from #287 on.
 pub const PATH: &str = "/org/freedesktop/portal/desktop";
 
 /// The `portals` part's `server`.
@@ -88,24 +90,34 @@ pub struct Backend {
 }
 
 /// Connects with `builder` (the session bus, or a test bus), serves the
-/// backend and requests [`NAME`] without queueing. Returns the backend
-/// when the name is ours.
+/// backend's interfaces and requests [`NAME`] without queueing. Returns the
+/// backend when the name is ours.
 pub async fn start(
     builder: zbus::connection::Builder<'_>,
     hub: Arc<StateHub>,
     dialogs: Arc<dialog::Dialogs>,
+    inhibits: Option<Arc<inhibit::Inhibits>>,
 ) -> Option<Backend> {
     publish(&hub, ServerStatus::Starting);
-    // Interfaces go here, `builder.serve_at(PATH, ...)`, before the name.
     let connection = match builder.build().await {
         Ok(c) => c,
         Err(err) => {
             tracing::warn!("portal: no session bus ({err}); running without the portal backend");
             publish(&hub, ServerStatus::Unavailable);
+            if let Some(core) = &inhibits {
+                core.abandon().await;
+            }
             return None;
         }
     };
     let sessions = session::Sessions::new(connection.clone());
+    // The interfaces, before the name: the frontend may already be waiting
+    // on D-Bus activation.
+    if let Some(core) = &inhibits {
+        if let Err(err) = inhibit::dbus::serve(&connection, core.clone(), sessions.clone()).await {
+            tracing::warn!("portal: cannot serve Inhibit: {err}");
+        }
+    }
     let status = match connection
         .request_name_with_flags(NAME, RequestNameFlags::DoNotQueue.into())
         .await
@@ -128,6 +140,11 @@ pub async fn start(
             ServerStatus::Unavailable
         }
     };
+    if status != ServerStatus::Owned {
+        if let Some(core) = &inhibits {
+            core.abandon().await;
+        }
+    }
     publish(&hub, status);
     (status == ServerStatus::Owned).then_some(Backend {
         connection,

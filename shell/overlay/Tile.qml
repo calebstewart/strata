@@ -2,7 +2,10 @@
 // Bluetooth, keep awake, spend): an icon and a mono eyebrow over a value in
 // title type and a detail line in hint type, or a bar of shares in its
 // place. A connected tile (or keep awake while on) is tinted with the
-// accent; a disabled one (its service is down) shows its value in text3.
+// accent; a `held` one (keep awake while only apps hold the machine up,
+// #290) has the tint's outline without its fill, since its round button
+// is not what keeps it up; a disabled one (its service is down) shows its
+// value in text3.
 //
 // With `meters` (spend's usage limit windows), the value and detail give
 // way to one labelled bar per meter, and `aside` (the dollar figure) moves
@@ -45,6 +48,8 @@ Rectangle {
     readonly property bool metered: (meters ?? []).length > 0
     // Tinted with the accent: on a network, or a device connected.
     property bool connected: false
+    // Outlined with the accent, not filled: kept up by someone else.
+    property bool held: false
     // A hint that the tile opens a list, and whether that list is open.
     property bool chevron: false
     property bool open: false
@@ -65,7 +70,7 @@ Rectangle {
     radius: Theme.radiusCard
     color: hovered || pressed ? Qt.alpha(Theme.muted, 0.75) : Qt.alpha(Theme.surfaceHigh, 0.6)
     gradient: connected && !hovered && !pressed ? tint : null
-    border.width: open || connected ? Theme.hairline : 0
+    border.width: open || connected || held ? Theme.hairline : 0
     border.color: open ? Theme.accent : Qt.alpha(Theme.accent, 0.32)
 
     HoverHandler {
@@ -135,7 +140,7 @@ Rectangle {
             textFormat: Text.PlainText
             text: tile.eyebrow
             font: Theme.eyebrow
-            color: tile.connected ? Qt.tint(Theme.text3, Qt.alpha(Theme.accent, 0.6)) : Theme.text3
+            color: tile.connected || tile.held ? Qt.tint(Theme.text3, Qt.alpha(Theme.accent, 0.6)) : Theme.text3
             elide: Text.ElideRight
         }
 

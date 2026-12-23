@@ -179,6 +179,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The palette's power actions asking apps first (#290): which
+          # ask, who holds off suspend, what the confirm row says, offscreen.
+          palette-ending = import ./nix/tests/palette-ending.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The palette's clipboard history rows and preview footer,
           # offscreen.
           palette-clips = import ./nix/tests/palette-clips.nix {

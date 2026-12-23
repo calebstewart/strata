@@ -76,7 +76,7 @@ The status line is the 3px line along the top of each monitor:
 - **Brightness.** A slider like volume, shown only when there is a backlight. It names the display it dims, such as "Built-in display · eDP-1".
 - **Wi-Fi.** The round button turns the radio on or off. Click the rest of the tile to list saved networks and join one. On a wired connection the tile shows that instead.
 - **Bluetooth.** Shown only when there is an adapter. The button turns the adapter on or off, and the tile lists paired devices to connect or disconnect.
-- **Keep awake.** The button holds off the [idle chain](#lock-and-idle) until you turn it off. The tile lists 30 minutes, 1, 2 and 4 hours, and counts down the one running. While off, it says what idling does next ("locks after 3 min idle").
+- **Keep awake.** The button holds off the [idle chain](#lock-and-idle) until you turn it off. The tile lists 30 minutes, 1, 2 and 4 hours, and counts down the one running. While off, it says what idling does next ("locks after 3 min idle"). When an app is keeping the machine up instead (a download, a copy, a video), the tile is outlined and reads **Held**, naming the app and why ("by Files: copying 3 files"); its list shows each one under **Held by**, with what it stops. The button still turns your own keep awake on; the apps let go when they are done.
 - **Spend · week.** What agents have spent since Monday, as an estimate. Once a hosted agent has run, the tile also shows the 5-hour and weekly [usage limits](agents.md#usage-limits) with their reset times. Click it for each project's share. `strata agent spend` breaks it down.
 - **Now playing.** A card under the tiles while a media player (anything speaking MPRIS) is playing or paused: album art, the title and artist, and previous, play/pause and next. A paused player stays until you click its ×, and comes back when it plays again. With several players, dots show how many, and a dot or a sideways scroll switches between them. Click the art or title to bring the player forward.
 - **Agents.** One chip per agent. Clicking a chip opens its project, and for a hosted agent, its session.
@@ -96,7 +96,7 @@ If your own Hyprland config binds `Mod` with a mouse button (`bindm = SUPER, mou
 `Mod+Space` opens one search over:
 
 - projects, windows, desktop apps and system actions;
-- keep awake: "Keep awake", "Keep awake for 1 hour", or "Stop keeping awake" while it is on;
+- keep awake: "Keep awake", "Keep awake for 1 hour", or "Stop keeping awake" while it is on (with the apps holding it up, if any);
 - agent sessions: "Go to …" for every agent, its state beside it, those waiting for you first. A hosted agent opens its project and its tab in the agent window; an agent in a terminal opens its project;
 - agent actions: "New agent in …", "Project intake in …", "Open design for …" and "Hand off … to a terminal";
 - "Clipboard history" (the same as `Mod+V`; `Esc` comes back to the search) and "Clear clipboard history";
@@ -104,7 +104,7 @@ If your own Hyprland config binds `Mod` with a mouse button (`bindm = SUPER, mou
 
 With [two monitors](#two-monitors), a project on the other monitor reads "on DP-2" (its monitor's name): choosing it focuses it there. `Shift+Enter` on a project brings it to the monitor you are on instead. "Move project to other monitor" and "Move window to other monitor" do what `Mod+O` and `Mod+Shift+O` do.
 
-Results are ranked by fuzzy match and by what you pick often and recently. Type an absolute path (`/…` or `~/…`) to open it as a project. Reboot, power off and log out ask for a second `Enter`; lock and suspend run at once. `↓` `↑` or `Ctrl+N` `Ctrl+P` move through the results. `Ctrl+U` clears the input, also while typing an agent's prompt or name or a design's path. `Esc` or a click outside closes the palette.
+Results are ranked by fuzzy match and by what you pick often and recently. Type an absolute path (`/…` or `~/…`) to open it as a project. Reboot, power off and log out ask for a second `Enter`, and first ask your apps: if one wants to finish (a download running), the row says so, "Chromium asked to finish first: 2 downloads", and a second `Enter` goes ahead anyway. Lock runs at once, and so does suspend unless an app is holding it off, when it asks the same way. `↓` `↑` or `Ctrl+N` `Ctrl+P` move through the results. `Ctrl+U` clears the input, also while typing an agent's prompt or name or a design's path. `Esc` or a click outside closes the palette.
 
 ## Notifications
 
@@ -258,13 +258,13 @@ While a space is shown, `Esc` closes it and returns you to where you were. Every
 - **Unlock.** Unlocking needs PAM. `lock.fingerprint.enable` adds fprintd, and `lock.gnomeKeyring.enable` unlocks the login keyring with the same password.
 - **Crashes.** If the lock screen crashes, the session stays locked, and the lock screen takes the lock back when it restarts.
 
-The idle chain locks the session after 3 minutes, turns the screens off after 5 and suspends after 10. Each step is an `idle.*` option, and `null` skips it. Idle inhibitors are honoured, so a playing video keeps the screen on.
+The idle chain locks the session after 3 minutes, turns the screens off after 5 and suspends after 10. Each step is an `idle.*` option, and `null` skips it. Idle inhibitors are honoured, so a playing video keeps the screen on. Apps that ask through the portal not to be interrupted (a video, a copy, a download) are held for by strata-core: `systemd-inhibit --list` names them, and the [keep awake](#status-line-and-overlay) tile shows who they are. One holding off suspend keeps the machine up until it is done, then it suspends within a minute; one holding off the lock lets the screens go off once you lock by hand.
 
 **Keep awake** holds the chain off by hand: the overlay's tile, the palette, or `strata awake on`, `off` or `for 2h`. While it is on, nothing locks, blanks or suspends, and `systemd-inhibit --list` shows strata's inhibitor.
 
 - **Locking by hand** leaves keep awake on. Behind the lock the screens still turn off, but the machine does not suspend. If a timed keep awake runs out while locked, the machine suspends within a minute.
-- **Closing the lid** still suspends.
-- **It never sticks.** Keep awake ends when you log out or strata-core stops or crashes, and it is off after a restart.
+- **Closing the lid** still suspends, whoever holds it off.
+- **It never sticks.** Keep awake ends when you log out or stop strata-core. An update or a crash restarts strata-core without turning it off: a timed one carries on with the time it had left.
 - **With `idle.enable = false`** it still works while unlocked. To keep the machine up while locked too, add `condition_cmd = strata awake check` and a `condition_retry` to your own suspend listener.
 
 Never start the lock screen's config with `quickshell -p` in your own session: it locks it.
@@ -281,7 +281,7 @@ Never start the lock screen's config with `quickshell -p` in your own session: i
 | `strata notifications …` | [Notifications](#notifications) |
 | `strata screenshot region \| screen \| window` | [Screenshots](#screenshots) |
 | `strata share-picker` | Run by the screen-share portal, not by hand: [Sharing the screen](#sharing-the-screen) |
-| `strata awake [on \| off \| for 2h]` | [Keep awake](#lock-and-idle); `strata awake check` exits 1 while it is on |
+| `strata awake [on \| off \| for 2h]` | [Keep awake](#lock-and-idle), and the apps holding the machine up; `strata awake check` exits 1 while it is on or an app holds off suspend |
 | `strata agent …`, `strata intake start` | [Agents](agents.md#cli) |
 | `strata state [--watch] [--part <name>]` | The state the UI draws, as JSON |
 | `strata call <method> [<json>]` | Call any [protocol](protocol.md) method |

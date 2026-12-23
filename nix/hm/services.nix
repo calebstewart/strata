@@ -228,6 +228,13 @@ in
         Service = {
           ExecStart = "${lib.getExe' cfg.package "strata-core"} --config ${coreConfig}";
           Restart = "on-failure";
+          # Keep awake's and apps' logind inhibitors outlive a restart (a
+          # switch, a crash): strata-core hands each fd to systemd, which
+          # keeps them while the unit restarts and passes them back. A stop
+          # or logging out lets them go (crates/strata-core/src/fdstore.rs).
+          NotifyAccess = "main";
+          FileDescriptorStoreMax = 128;
+          FileDescriptorStorePreserve = "restart";
         };
         Install.WantedBy = [ "strata.target" ];
       };

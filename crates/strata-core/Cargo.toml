@@ -13,6 +13,9 @@ futures-util = { version = "0.3", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # Agent replies are markdown: parsed here and sent as a safe subset
 # (agents/messages/markdown.rs). No HTML writer, no command-line tool.
+# sd_notify with an fd attached (SCM_RIGHTS), for systemd's fd store
+# (fdstore.rs): already in the build through tokio.
+libc = "0.2"
 pulldown-cmark = { version = "0.13", default-features = false }
 rusqlite = "0.37"
 serde.workspace = true
