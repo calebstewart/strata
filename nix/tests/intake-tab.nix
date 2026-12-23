@@ -3,7 +3,9 @@
 # pieces with synthetic data: the project tab (a tab without a close), the
 # blank tab's sessions in flight and parked ideas, the proposal card (edits
 # kept, Start and Start in the background sending them, keys dropped on a
-# narrow card, plain text), the project's default mode on the
+# narrow card, plain text), the GitHub write card (edits sent with Approve,
+# an edit's diff, a duplicate's close, the receipt), the project's default
+# mode on the
 # blank tab and the card (#175), the open issues (rows, hover Start and
 # Open, taken, labels, stale lists and errors) and an issue's card, a brief
 # from intake folding, and the tab's menu.
@@ -43,7 +45,7 @@ pkgs.runCommand "strata-intake-tab-test"
       echo 'singleton Theme 1.0 Theme.qml'
       echo 'singleton Modifiers 1.0 Modifiers.qml'
     } > t/qmldir
-    cp ${shell}/share/strata/shell/agents/{Tab,Spinner,KeyedModel,IntakeSnapshot,IssueList,ChatButton,ProposalCard,BriefBubble,SelectableText,SessionMenu}.qml \
+    cp ${shell}/share/strata/shell/agents/{Tab,Spinner,KeyedModel,IntakeSnapshot,IssueList,ChatButton,ProposalCard,GithubWriteCard,BriefBubble,SelectableText,SessionMenu}.qml \
       ${shell}/share/strata/shell/agents/{syntax,links}.js t/agents/
     cp ${./intake-tab.qml} t/tests/tst_intake_tab.qml
     qmltestrunner -input t/tests

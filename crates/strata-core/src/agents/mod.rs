@@ -66,6 +66,7 @@ pub mod github;
 pub mod host;
 pub mod idea;
 pub mod intake;
+pub mod intake_github;
 pub mod issues;
 pub mod limits;
 mod link;

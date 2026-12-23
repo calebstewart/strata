@@ -624,6 +624,7 @@ impl AgentService {
                 snapshot_due: true,
                 first_prompt: None,
                 park: None,
+                github: Default::default(),
             };
             self.install_intake_locked(
                 &mut inner,
@@ -723,7 +724,7 @@ impl AgentService {
         self.park(p.project, p.title, p.brief, PARK_PROMPT).await
     }
 
-    fn user_only(&self, peer: &Arc<Peer>, method: &str) -> Result<(), RpcError> {
+    pub(super) fn user_only(&self, peer: &Arc<Peer>, method: &str) -> Result<(), RpcError> {
         if self.is_host(peer) {
             return Err(RpcError::invalid_params(format!(
                 "{method} is the user's: the agent host cannot call it"

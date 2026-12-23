@@ -1519,7 +1519,8 @@ impl AgentService {
         // An intake conversation's session starts (or resumes) with its
         // snapshot and read-only tools.
         let intake = self.intake_launch(id).await?;
-        // A resumed idea's first new prompt carries a fresh snapshot.
+        // A resumed idea's first new prompt carries a fresh snapshot, and
+        // a prompt after a GitHub write was answered says how it ended.
         if let Some(append) = intake.as_ref().and_then(|l| l.append.as_deref()) {
             prompt = format!("{}\n\n{append}", prompt.trim_end());
         }
@@ -1629,7 +1630,8 @@ impl AgentService {
                     self.handed_review_notes(id, &uuid);
                 }
                 if intake.is_some() {
-                    self.note_intake_prompt(id, &text, now_ms());
+                    let notes = intake.as_ref().map_or(0, |l| l.notes);
+                    self.note_intake_prompt(id, &text, notes, now_ms());
                 }
                 self.note_prompt_model(id, &text);
                 Ok(())

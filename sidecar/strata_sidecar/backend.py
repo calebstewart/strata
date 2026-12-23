@@ -32,12 +32,17 @@ Design = Callable[[str, str | None], Awaitable[Any]]
 # An intake session's tools reach strata-core (project intake):
 # `intake_tool(action, args)`, `action` one of `refresh_snapshot`,
 # `get_brief`, `get_diff_stat`, `search_history`, `github_search`,
-# `github_get`, `propose_session` or `park_idea` with its arguments.
-# Returns strata-core's answer; raises `core.RpcError` when it refuses.
+# `github_get`, `github_create_issue`, `github_update_issue`,
+# `github_close_duplicate`, `propose_session` or `park_idea` with its
+# arguments. Returns strata-core's answer; raises `core.RpcError` when it
+# refuses.
 IntakeTool = Callable[[str, dict[str, Any]], Awaitable[Any]]
-# The intake actions that only read GitHub: they order nothing, so the host
-# sends them beside its reports rather than between them (`Host._intake`).
-GITHUB_ACTIONS = frozenset({"github_search", "github_get"})
+# The intake actions that read GitHub (the writes only read it, and show
+# the user a card): they take seconds and order nothing, so the host sends
+# them beside its reports rather than between them (`Host._intake`).
+GITHUB_ACTIONS = frozenset(
+    {"github_search", "github_get", "github_create_issue", "github_update_issue", "github_close_duplicate"}
+)
 
 
 class Session(Protocol):

@@ -10230,3 +10230,425 @@ async fn the_intake_snapshot_says_when_the_checkout_could_not_be_updated() {
     assert_eq!(part["outcome"]["reason"]["why"], "dirty");
     assert_eq!(part["outcome"]["behind"], 2);
 }
+
+// ---- The orchestrator's GitHub writes: proposed, approved by the user ----
+
+/// Issue #40 was edited on GitHub after its card was made.
+static ISSUE_40_EDITED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn writes_route(target: &str) -> (u16, &'static str, String) {
+    let path = target.split(['?', ' ']).next().unwrap();
+    let write = target.contains(" {");
+    let ok = |v: Value| (200, "", v.to_string());
+    let issue = |n: u64, state: &str, pull: bool, updated: &str| {
+        let mut v = json!({"id": n * 100, "number": n, "title": format!("Issue {n}"),
+                           "state": state, "body": "Old body.", "labels": [{"name": "ui"}],
+                           "updated_at": updated});
+        if pull {
+            v["pull_request"] = json!({"merged_at": null});
+        }
+        ok(v)
+    };
+    match path {
+        "/repos/o/r/labels" => ok(json!([{"name": "ui"}, {"name": "size: S"}])),
+        "/repos/o/r/issues" if write => (
+            201,
+            "",
+            json!({"number": 352, "title": "Drawer: group rows", "labels": [{"name": "ui"}]})
+                .to_string(),
+        ),
+        "/repos/o/r/issues/40" if write => ok(json!({"number": 40, "title": "Issue 40 edited",
+                                                     "labels": [{"name": "ui"}]})),
+        "/repos/o/r/issues/40" => issue(
+            40,
+            "open",
+            false,
+            if ISSUE_40_EDITED.load(std::sync::atomic::Ordering::SeqCst) {
+                "2026-12-22T00:00:00Z"
+            } else {
+                "2026-12-21T00:00:00Z"
+            },
+        ),
+        "/repos/o/r/issues/41" if write => ok(json!({"number": 41})),
+        "/repos/o/r/issues/41/comments" if write => (201, "", "{}".into()),
+        "/repos/o/r/issues/41" => issue(41, "open", false, "2026-12-21T00:00:00Z"),
+        "/repos/o/r/issues/42" => issue(42, "closed", false, "2026-12-21T00:00:00Z"),
+        "/repos/o/r/issues/43" => issue(43, "open", true, "2026-12-21T00:00:00Z"),
+        _ => (404, "", r#"{"message":"Not Found"}"#.into()),
+    }
+}
+
+/// A project with a GitHub origin, its intake open, and the fake GitHub's
+/// log.
+async fn github_intake(f: &Fixture, service: &Arc<AgentService>) -> (String, github::fake::Seen) {
+    let dirs = project(f, service, &[(1, "strata")]);
+    run_git(
+        Path::new(&dirs[0]),
+        &["remote", "add", "origin", "git@github.com:o/r.git"],
+    );
+    let (api, seen) = github::fake::fake_github(writes_route);
+    service.use_github(github::Github {
+        gh: fake_gh(f),
+        api,
+    });
+    let opened = service.open_intake(1).await.unwrap();
+    (intake_session(&opened.agent), seen)
+}
+
+/// The fake GitHub's requests other than GETs.
+fn writes(seen: &github::fake::Seen) -> Vec<String> {
+    seen.lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, _, _)| m != "GET")
+        .map(|(m, t, _)| format!("{m} {t}"))
+        .collect()
+}
+
+#[tokio::test]
+async fn github_writes_wait_for_the_users_approve() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let (session, seen) = github_intake(&f, &service).await;
+    // The agent host: every tool call comes through it.
+    let host_peer = Arc::new(crate::rpc::Peer::detached());
+    let (generation, _, _) = service
+        .host_attach(
+            Arc::new(host::PeerHost(host_peer.clone())),
+            vec![],
+            None,
+            now_ms(),
+        )
+        .unwrap();
+
+    // A proposal card is up; the write closes it.
+    tool(
+        &registry,
+        &session,
+        "propose_session",
+        json!({"title": "Drawer", "branch": "drawer", "brief": "Goal: x"}),
+    )
+    .await
+    .unwrap();
+    let shown = tool(
+        &registry,
+        &session,
+        "github_create_issue",
+        json!({"title": "Drawer:\u{202E} group\nrows", "body": "Goal: group.\u{200B}",
+               "labels": ["UI"]}),
+    )
+    .await
+    .unwrap();
+    let text = shown["text"].as_str().unwrap();
+    assert!(text.contains("Nothing is posted"), "{text}");
+    assert!(text.contains("proposal card was closed"), "{text}");
+    let part = &intake_part(&f)[0];
+    assert_eq!(part["proposal"], Value::Null);
+    let card = part["githubWrite"].clone();
+    assert_eq!(card["kind"], "create");
+    assert_eq!(card["repo"], "o/r");
+    assert_eq!(card["title"], "Drawer: group rows");
+    assert_eq!(card["body"], "Goal: group.");
+    // The repository's own name for the label.
+    assert_eq!(card["labels"], json!(["ui"]));
+    let id = card["id"].as_u64().unwrap();
+    // Proposing read GitHub, and wrote nothing.
+    assert!(writes(&seen).is_empty(), "{:?}", writes(&seen));
+    // No session can be proposed while it waits.
+    let err = tool(
+        &registry,
+        &session,
+        "propose_session",
+        json!({"title": "Drawer", "branch": "drawer", "brief": "Goal: x"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.message.contains("GitHub write waits"),
+        "{}",
+        err.message
+    );
+
+    // The agent host cannot approve or decline it.
+    for method in [
+        "project.intake.github.approve",
+        "project.intake.github.decline",
+    ] {
+        let err = registry
+            .call_from(method, json!({"project": 1, "id": id}), host_peer.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS);
+        assert!(err.message.contains("agent host"), "{}", err.message);
+    }
+    assert!(writes(&seen).is_empty());
+    // Nor can a card that is not the one waiting.
+    let err = registry
+        .call(
+            "project.intake.github.approve",
+            json!({"project": 1, "id": id + 1}),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.message.contains("not the one waiting"),
+        "{}",
+        err.message
+    );
+    assert!(writes(&seen).is_empty());
+    // An edit on the card is checked as the orchestrator's was.
+    let err = registry
+        .call(
+            "project.intake.github.approve",
+            json!({"project": 1, "id": id, "labels": ["bug"]}),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("no label \"bug\""), "{}", err.message);
+    assert!(writes(&seen).is_empty());
+
+    // The user approves, with the card as edited: one write.
+    let receipt = registry
+        .call(
+            "project.intake.github.approve",
+            json!({"project": 1, "id": id, "title": "Drawer: group rows by project"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt["ok"], true);
+    assert_eq!(receipt["number"], 352);
+    assert_eq!(receipt["url"], "https://github.com/o/r/issues/352");
+    let w = writes(&seen);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].starts_with("POST /repos/o/r/issues {"), "{}", w[0]);
+    assert!(
+        w[0].contains("\"title\":\"Drawer: group rows by project\""),
+        "{}",
+        w[0]
+    );
+    let part = &intake_part(&f)[0];
+    assert_eq!(part["githubWrite"], Value::Null);
+    assert_eq!(part["githubReceipt"], receipt);
+    // Approved once: again is refused, and writes nothing.
+    assert!(registry
+        .call(
+            "project.intake.github.approve",
+            json!({"project": 1, "id": id})
+        )
+        .await
+        .is_err());
+    assert_eq!(writes(&seen).len(), 1);
+
+    // A duplicate's close, declined: nothing written.
+    let card = tool(
+        &registry,
+        &session,
+        "github_close_duplicate",
+        json!({"number": 41, "duplicate_of": 43}),
+    )
+    .await
+    .unwrap()["write"]
+        .clone();
+    assert_eq!(card["kind"], "close_duplicate");
+    assert_eq!(card["target"]["number"], 41);
+    assert_eq!(card["original"]["pull"], true);
+    assert_eq!(card["comment"], "Duplicate of #43");
+    registry
+        .call(
+            "project.intake.github.decline",
+            json!({"project": 1, "id": card["id"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(intake_part(&f)[0]["githubWrite"], Value::Null);
+    assert_eq!(writes(&seen).len(), 1);
+
+    // The next prompt tells the orchestrator how both ended, once.
+    service.host_detach(generation, now_ms());
+    let (host, _, _) = attach(&service, vec![]);
+    let agent = format!("claude-code:{session}");
+    service.prompt(&agent, "next".into()).await.unwrap();
+    let calls = host.calls();
+    let prompt = calls
+        .iter()
+        .find(|(m, _)| m == "agent.host.spawn")
+        .map(|(_, p)| p["prompt"].as_str().unwrap().to_owned())
+        .unwrap();
+    assert!(
+        prompt.starts_with("next\n\n[strata] The user approved"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("Filed #352"), "{prompt}");
+    assert!(
+        prompt.contains(
+            "[strata] The user declined your GitHub write (closing #41 as a duplicate of #43)"
+        ),
+        "{prompt}"
+    );
+    assert_eq!(intake_part(&f)[0]["githubReceipt"], Value::Null);
+    service.prompt(&agent, "again".into()).await.unwrap();
+    let calls = host.calls();
+    assert!(calls.iter().all(|(_, p)| !p["prompt"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("[strata]")));
+}
+
+#[tokio::test]
+async fn github_writes_are_checked_before_the_card_and_on_approve() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let (session, seen) = github_intake(&f, &service).await;
+    let refused = |args: Value, action: &'static str| {
+        let registry = &registry;
+        let session = session.clone();
+        async move {
+            tool(registry, &session, action, args)
+                .await
+                .unwrap_err()
+                .message
+        }
+    };
+    let close = "github_close_duplicate";
+    let update = "github_update_issue";
+    for (args, action, want) in [
+        (
+            json!({"number": 41, "duplicate_of": 41}),
+            close,
+            "duplicate of itself",
+        ),
+        (
+            json!({"number": 42, "duplicate_of": 41}),
+            close,
+            "closed (completed) already",
+        ),
+        (json!({"number": 41, "duplicate_of": 99}), close, "#99"),
+        (json!({"number": 41}), close, "needs duplicate_of"),
+        (
+            json!({"number": 43, "title": "T"}),
+            update,
+            "only issues can be edited",
+        ),
+        (
+            json!({"number": 40}),
+            update,
+            "needs a title, a body or labels",
+        ),
+        (
+            json!({"number": 40, "title": "Issue 40", "labels": ["UI"]}),
+            update,
+            "nothing would change",
+        ),
+        (
+            json!({"title": "T", "body": " "}),
+            "github_create_issue",
+            "body is empty",
+        ),
+        (
+            json!({"title": "T", "body": "b", "labels": ["bug"]}),
+            "github_create_issue",
+            "no label",
+        ),
+    ] {
+        let message = refused(args.clone(), action).await;
+        assert!(message.contains(want), "{args}: {message}");
+    }
+    assert_eq!(intake_part(&f)[0]["githubWrite"], Value::Null);
+
+    // An edit shows only what changes; it is refused if the issue changed
+    // on GitHub since.
+    let card = tool(
+        &registry,
+        &session,
+        update,
+        json!({"number": 40, "title": "Issue 40", "body": "New body.", "labels": ["ui", "size: S"]}),
+    )
+    .await
+    .unwrap()["write"]
+        .clone();
+    assert_eq!(card["kind"], "update");
+    assert_eq!(card["title"], Value::Null);
+    assert_eq!(card["body"], "New body.");
+    assert_eq!(card["labels"], json!(["ui", "size: S"]));
+    assert_eq!(card["issue"]["body"], "Old body.");
+    assert_eq!(card["issue"]["labels"], json!(["ui"]));
+    ISSUE_40_EDITED.store(true, std::sync::atomic::Ordering::SeqCst);
+    let err = registry
+        .call(
+            "project.intake.github.approve",
+            json!({"project": 1, "id": card["id"]}),
+        )
+        .await
+        .unwrap_err();
+    ISSUE_40_EDITED.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        err.message.contains("changed on GitHub since"),
+        "{}",
+        err.message
+    );
+    assert!(writes(&seen).is_empty());
+    // The card stays, to try again; this time the edit is sent, with only
+    // what changes.
+    assert_eq!(intake_part(&f)[0]["githubWrite"]["id"], card["id"]);
+    let receipt = registry
+        .call(
+            "project.intake.github.approve",
+            json!({"project": 1, "id": card["id"]}),
+        )
+        .await
+        .unwrap();
+    // GitHub kept "ui" only: the dropped label is said.
+    assert_eq!(receipt["ok"], false);
+    assert!(receipt["text"]
+        .as_str()
+        .unwrap()
+        .contains("dropped the labels \"size: S\""));
+    let w = writes(&seen);
+    assert_eq!(w.len(), 1);
+    let body: Value =
+        serde_json::from_str(w[0].split_once(' ').unwrap().1.split_once(' ').unwrap().1).unwrap();
+    assert_eq!(
+        body,
+        json!({"body": "New body.", "labels": ["ui", "size: S"]})
+    );
+
+    // A duplicate's close: the comment, then the close.
+    let card = tool(
+        &registry,
+        &session,
+        close,
+        json!({"number": 41, "duplicate_of": 40}),
+    )
+    .await
+    .unwrap()["write"]
+        .clone();
+    // Nothing to edit on it.
+    let err = registry
+        .call(
+            "project.intake.github.approve",
+            json!({"project": 1, "id": card["id"], "title": "x"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("nothing to edit"), "{}", err.message);
+    let receipt = registry
+        .call(
+            "project.intake.github.approve",
+            json!({"project": 1, "id": card["id"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt["text"], "Closed #41 as a duplicate of #40");
+    let w = writes(&seen);
+    assert_eq!(
+        w[1..],
+        [
+            "POST /repos/o/r/issues/41/comments {\"body\":\"Duplicate of #40\"}".to_owned(),
+            "PATCH /repos/o/r/issues/41 {\"duplicate_issue_id\":4000,\"state\":\"closed\",\"state_reason\":\"duplicate\"}".to_owned(),
+        ]
+    );
+}
