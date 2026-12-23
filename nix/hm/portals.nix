@@ -130,8 +130,12 @@ in
 
     secret.enable = lib.mkOption {
       type = lib.types.bool;
-      default = osConfig != null && (osConfig.services.gnome.gnome-keyring.enable or false);
-      defaultText = lib.literalExpression "osConfig.services.gnome.gnome-keyring.enable, or false without osConfig";
+      # lock.gnomeKeyring is the home's own sign of gnome-keyring, so it
+      # holds with standalone home-manager, where osConfig is absent (#348).
+      default =
+        cfg.lock.gnomeKeyring.enable
+        || (osConfig != null && (osConfig.services.gnome.gnome-keyring.enable or false));
+      defaultText = lib.literalExpression "config.programs.strata.lock.gnomeKeyring.enable || osConfig.services.gnome.gnome-keyring.enable (the latter only where osConfig exists)";
       example = true;
       description = ''
         Serve the Secret portal (`org.freedesktop.portal.Secret`, which
@@ -141,8 +145,10 @@ in
         Secret Service (`org.freedesktop.secrets`) is gnome-keyring's: the
         portal file points at that name, so with another provider there
         (KeePassXC, KWallet) apps would get a Secret portal that always
-        fails. Off by default unless home-manager runs as a NixOS module
-        with `services.gnome.gnome-keyring.enable`.
+        fails. On by default with
+        {option}`programs.strata.lock.gnomeKeyring.enable`, or when
+        home-manager runs as a NixOS module with
+        `services.gnome.gnome-keyring.enable`; off otherwise.
       '';
     };
 

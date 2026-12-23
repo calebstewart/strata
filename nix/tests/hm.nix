@@ -169,10 +169,13 @@ let
   # strata's portal routing turned off: no strata-portals.conf, and
   # Hyprland's own XDG_CURRENT_DESKTOP.
   noPortalsHm = hm.extendModules { modules = [ { programs.strata.portals.enable = false; } ]; };
-  # Secret (#298): on when the system runs gnome-keyring (osConfig, as
-  # home-manager's NixOS module passes it), off without osConfig (the
-  # standalone hm above).
-  keyringHm = hm.extendModules {
+  # Secret (#298, #348): on with lock.gnomeKeyring (the standalone hm
+  # above has it), or when the system runs gnome-keyring (osConfig, as
+  # home-manager's NixOS module passes it); off with neither.
+  noKeyringHm = hm.extendModules {
+    modules = [ { programs.strata.lock.gnomeKeyring.enable = pkgs.lib.mkForce false; } ];
+  };
+  osKeyringHm = noKeyringHm.extendModules {
     specialArgs.osConfig.services.gnome.gnome-keyring.enable = true;
   };
   # A light palette (Catppuccin Latte) and reduced motion: what the Settings
@@ -672,20 +675,24 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "strata.portal is missing or wrong:"; cat "$portal"; exit 1; }
   test -e $profile/share/xdg-desktop-portal/portals/gtk.portal \
     || { echo "the gtk portal is not installed"; exit 1; }
-  # Secret (#298): with the system's gnome-keyring, the route and
-  # gnome-keyring's portal file where the frontend reads, and not the rest
-  # of the package (its daemon and D-Bus services stay the system's).
-  # Without it, neither.
-  keyringProfile=${keyringHm.config.home.path}
-  grep -qx 'org.freedesktop.impl.portal.Secret=gnome-keyring' ${keyringHm.config.home-files}/.config/xdg-desktop-portal/strata-portals.conf \
-    || { echo "the system's gnome-keyring does not route Secret to it"; exit 1; }
-  grep -qx 'Interfaces=org.freedesktop.impl.portal.Secret' $keyringProfile/share/xdg-desktop-portal/portals/gnome-keyring.portal \
+  # Secret (#298, #348): with lock.gnomeKeyring (standalone, no osConfig),
+  # the route and gnome-keyring's portal file where the frontend reads, and
+  # not the rest of the package (its daemon and D-Bus services stay the
+  # system's). The same with only the system's gnome-keyring; with
+  # neither, no route and no file.
+  grep -qx 'org.freedesktop.impl.portal.Secret=gnome-keyring' "$conf" \
+    || { echo "lock.gnomeKeyring does not route Secret to gnome-keyring:"; cat "$conf"; exit 1; }
+  grep -qx 'Interfaces=org.freedesktop.impl.portal.Secret' $profile/share/xdg-desktop-portal/portals/gnome-keyring.portal \
     || { echo "gnome-keyring.portal is not installed"; exit 1; }
-  if test -e $keyringProfile/bin/gnome-keyring-daemon; then
+  if test -e $profile/bin/gnome-keyring-daemon; then
     echo "the whole gnome-keyring package is in the profile"; exit 1
   fi
-  if grep -q 'Secret=gnome-keyring' "$conf" || test -e $profile/share/xdg-desktop-portal/portals/gnome-keyring.portal; then
-    echo "Secret goes to gnome-keyring without the system's gnome-keyring"; exit 1
+  grep -qx 'org.freedesktop.impl.portal.Secret=gnome-keyring' ${osKeyringHm.config.home-files}/.config/xdg-desktop-portal/strata-portals.conf \
+    && test -e ${osKeyringHm.config.home.path}/share/xdg-desktop-portal/portals/gnome-keyring.portal \
+    || { echo "the system's gnome-keyring does not route Secret to it"; exit 1; }
+  if grep -q 'Secret=gnome-keyring' ${noKeyringHm.config.home-files}/.config/xdg-desktop-portal/strata-portals.conf \
+    || test -e ${noKeyringHm.config.home.path}/share/xdg-desktop-portal/portals/gnome-keyring.portal; then
+    echo "Secret goes to gnome-keyring with no sign of gnome-keyring"; exit 1
   fi
   if test -e $profile/share/xdg-desktop-portal/portals/wlr.portal; then
     echo "the wlr portal is installed"; exit 1
