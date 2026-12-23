@@ -29,6 +29,23 @@ Rectangle {
         function init() {
             badge.notes = null;
             badge.project = null;
+            badge.maxWidth = Infinity;
+        }
+
+        function test_a_narrow_heading_elides_the_label() {
+            badge.project = 3;
+            badge.notes = { focus: ["3", "5"], focusUntil: {} };
+            const full = badge.implicitWidth;
+            compare(badge.width, full);
+            badge.maxWidth = full - 30;
+            compare(badge.width, full - 30);
+            const label = child("label");
+            verify(label.truncated);
+            verify(label.width < label.implicitWidth);
+            // The count stays, inside the pill.
+            const others = child("others");
+            verify(others.visible);
+            verify(others.mapToItem(badge, others.width, 0).x <= badge.width);
         }
 
         function test_timed_focus_says_until_when() {

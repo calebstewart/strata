@@ -59,11 +59,14 @@ Rectangle {
         anchors.left: heading.right
         anchors.leftMargin: Theme.spaceS
         anchors.verticalCenter: heading.verticalCenter
+        maxWidth: openHint.x - x - Theme.spaceS
         notes: StrataState.connected ? root.notes : null
         project: StrataState.hyprland?.activeProject ?? null
     }
 
     Text {
+        id: openHint
+
         anchors.right: parent.right
         anchors.rightMargin: Theme.spaceM
         anchors.baseline: heading.baseline

@@ -30,8 +30,16 @@ Rectangle {
     readonly property int others: on ? projects.length - 1 : 0
     readonly property string label: "Focus · " + Centre.focusWhen(until, Theme.clockFormat)
 
+    // The room it has: past this the label elides ("Focus · until tu…"),
+    // so it never runs into the heading's "open ›".
+    property real maxWidth: Infinity
+
+    // Everything but the label, which is the part that gives way.
+    readonly property real chrome: Theme.spaceS + Theme.spaceXs + moon.width + row.spacing + (others > 0 ? row.spacing + othersText.implicitWidth : 0)
+
     visible: on
-    implicitWidth: row.implicitWidth + Theme.spaceS + Theme.spaceXs
+    implicitWidth: chrome + labelText.implicitWidth
+    width: Math.min(implicitWidth, maxWidth)
     implicitHeight: row.implicitHeight + 2
     radius: height / 2
     color: Qt.alpha(Theme.attention, 0.16)
@@ -44,6 +52,8 @@ Rectangle {
         spacing: Theme.spaceXs
 
         Glyph {
+            id: moon
+
             anchors.verticalCenter: parent.verticalCenter
             width: labelText.implicitHeight * 0.85
             height: width
@@ -55,6 +65,9 @@ Rectangle {
             id: labelText
 
             objectName: "label"
+            width: Math.max(0, Math.min(implicitWidth, badge.width - badge.chrome))
+            elide: Text.ElideRight
+            maximumLineCount: 1
             textFormat: Text.PlainText
             color: Theme.attention
             font: Theme.hint
@@ -62,6 +75,8 @@ Rectangle {
         }
 
         Text {
+            id: othersText
+
             objectName: "others"
             visible: badge.others > 0
             textFormat: Text.PlainText
