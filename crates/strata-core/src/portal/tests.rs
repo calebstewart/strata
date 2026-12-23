@@ -358,6 +358,7 @@ async fn the_name_is_owned_once() {
         capture.clone(),
         None,
         None,
+        None,
     )
     .await;
     assert!(first.is_some());
@@ -372,6 +373,7 @@ async fn the_name_is_owned_once() {
         settings,
         None,
         capture,
+        None,
         None,
         None
     )
@@ -480,6 +482,7 @@ async fn settings_backend(
         settings.clone(),
         None,
         FakeCapture::new(),
+        None,
         None,
         None,
     )
@@ -726,6 +729,7 @@ async fn screenshot_backend(address: &str, capture: Arc<FakeCapture>) -> (Backen
         Settings::new(PathBuf::new()),
         None,
         capture,
+        None,
         None,
         None,
     )
@@ -1028,6 +1032,7 @@ async fn access_backend(address: &str) -> (Arc<StateHub>, Arc<Dialogs>, Backend,
         FakeCapture::new(),
         None,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -1189,6 +1194,7 @@ async fn global_shortcuts_are_bound_and_activated_over_the_bus() {
         None,
         FakeCapture::new(),
         Some(core.clone()),
+        None,
         None,
     )
     .await

@@ -91,6 +91,14 @@ pub fn exists(conn: &Connection, id: u32) -> rusqlite::Result<bool> {
     )
 }
 
+/// Whether a row is read; `None` when there is no such row.
+pub fn is_read(conn: &Connection, id: u32) -> rusqlite::Result<Option<bool>> {
+    conn.query_row("SELECT read FROM notifications WHERE id = ?1", [id], |r| {
+        r.get(0)
+    })
+    .optional()
+}
+
 /// The newest `limit` rows, newest first.
 pub fn recent(conn: &Connection, limit: usize) -> rusqlite::Result<Vec<HistoryRow>> {
     let mut stmt = conn.prepare(&format!(

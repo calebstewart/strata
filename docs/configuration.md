@@ -145,7 +145,7 @@ Taking a tile out of the shade leaves its palette actions ("Turn Bluetooth off")
 
 | Option | Default | |
 |---|---|---|
-| `notifications.mute` | `[]` | Apps whose notifications go only to the history, already read: no toast, nothing unread, critical ones included. Named as the notification centre and `strata notifications list` show them, in any case. An app in both lists is muted |
+| `notifications.mute` | `[]` | Apps whose notifications go only to the history, already read: no toast, nothing unread, critical ones included. Named as the notification centre and `strata notifications list` show them, or by desktop entry id (a portal app's id, `org.gnome.Fractal`), in any case. An app in both lists is muted |
 | `notifications.noToasts` | `[]` | Apps whose notifications never toast, critical ones included: they go to the history unread |
 
 These [app rules](usage.md#notifications) cannot be changed from the notification centre or the CLI; rules set there are kept by strata-core and give way to these.
@@ -206,7 +206,7 @@ Options under `programs.strata.portals`; see [Portals](design.md#portals). They 
 | Option | Default | |
 |---|---|---|
 | `enable` | `true` | strata's routing and backend. Off: no `strata-portals.conf`, and `XDG_CURRENT_DESKTOP` is Hyprland's own |
-| `routes` | `{}` | Backends per interface, merged over strata's (`default` = `hyprland`, `gtk`; `org.freedesktop.impl.portal.Settings` and `org.freedesktop.impl.portal.Access` = `strata`, `gtk`; `org.freedesktop.impl.portal.Wallpaper` = `none`; `org.freedesktop.impl.portal.Inhibit` = `strata`; `org.freedesktop.impl.portal.Screenshot` = `strata`; with Hyprland's Lua config, `org.freedesktop.impl.portal.GlobalShortcuts` = `strata`). Keys are `org.freedesktop.impl.portal.<Name>` or `default`; values list `.portal` names in order of preference, `none` or `*`. Example: `{ "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ]; }` |
+| `routes` | `{}` | Backends per interface, merged over strata's (`default` = `hyprland`, `gtk`; `org.freedesktop.impl.portal.Settings`, `org.freedesktop.impl.portal.Access` and `org.freedesktop.impl.portal.Notification` = `strata`, `gtk`; `org.freedesktop.impl.portal.Wallpaper` = `none`; `org.freedesktop.impl.portal.Inhibit` = `strata`; `org.freedesktop.impl.portal.Screenshot` = `strata`; with Hyprland's Lua config, `org.freedesktop.impl.portal.GlobalShortcuts` = `strata`). Keys are `org.freedesktop.impl.portal.<Name>` or `default`; values list `.portal` names in order of preference, `none` or `*`. Example: `{ "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ]; }` |
 
 ## Agents
 

@@ -31,7 +31,8 @@ in
       description = ''
         Apps whose notifications go only to the history, already read: no
         toast, nothing unread, critical ones included. By the app name the
-        notification centre and `strata notifications list` show, in any
+        notification centre and `strata notifications list` show, or by its
+        desktop entry id (a portal app's id, `org.gnome.Fractal`), in any
         case. The centre (`m`) and `strata notifications rule` cannot change
         these; an app in both lists is muted.
       '';

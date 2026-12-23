@@ -166,6 +166,38 @@ pub fn data_url(p: &Pixels) -> Option<String> {
     ))
 }
 
+/// An encoded PNG or JPEG (a portal notification's icon) as a small PNG
+/// `data:` URL, as [`data_url`] makes one from pixels. Anything else (SVG
+/// included: nothing here renders it), or anything malformed or larger than
+/// `image-data` may be, is `None`.
+pub fn encoded_data_url(bytes: &[u8]) -> Option<String> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    if !matches!(
+        reader.format(),
+        Some(image::ImageFormat::Png | image::ImageFormat::Jpeg)
+    ) {
+        return None;
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(DATA_DIM_MAX as u32);
+    limits.max_image_height = Some(DATA_DIM_MAX as u32);
+    limits.max_alloc = Some(4 * (DATA_DIM_MAX as u64).pow(2));
+    reader.limits(limits);
+    let rgba = reader.decode().ok()?.into_rgba8();
+    let (width, height) = rgba.dimensions();
+    data_url(&Pixels {
+        width: width as i32,
+        height: height as i32,
+        rowstride: width as i32 * 4,
+        has_alpha: true,
+        bits_per_sample: 8,
+        channels: 4,
+        data: rgba.as_raw(),
+    })
+}
+
 /// An RGBA PNG, stored (uncompressed): the images are tiny.
 fn png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     let mut raw = Vec::with_capacity(rgba.len() + height as usize);

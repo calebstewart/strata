@@ -430,6 +430,7 @@ async fn backend(
         crate::portal::tests::FakeCapture::new(),
         None,
         Some(b.clone()),
+        None,
     )
     .await
     .unwrap();

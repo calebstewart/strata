@@ -1616,3 +1616,143 @@ async fn clear_takes_an_optional_app_over_rpc() {
         .unwrap();
     assert_eq!(reply, json!({"removed": 1}));
 }
+
+#[test]
+fn tray_and_through_focus_routing() {
+    let free = Context {
+        current: Some("1"),
+        ..Context::default()
+    };
+    let focus = Context {
+        focus_mode: true,
+        ..free
+    };
+    let locked = Context {
+        locked: true,
+        ..focus
+    };
+    let tray = |urgency| Incoming {
+        tray: true,
+        ..app("t", urgency)
+    };
+    // Never a toast, critical included; low is read.
+    assert_eq!(
+        route(&tray(Urgency::Normal), &free),
+        Route::History { unread: true }
+    );
+    assert_eq!(
+        route(&tray(Urgency::Critical), &free),
+        Route::History { unread: true }
+    );
+    assert_eq!(
+        route(&tray(Urgency::Low), &free),
+        Route::History { unread: false }
+    );
+
+    let high = Incoming {
+        through_focus: true,
+        ..app("h", Urgency::Normal)
+    };
+    assert_eq!(
+        route(&high, &focus),
+        Route::Toast {
+            timeout_ms: Some(TOAST_MS)
+        }
+    );
+    assert_eq!(
+        route(&app("n", Urgency::Normal), &focus),
+        Route::History { unread: true }
+    );
+    // Not through the lock, nor a rule.
+    assert_eq!(route(&high, &locked), Route::History { unread: true });
+    let muted = Context {
+        rule: Some(Rule::Mute),
+        ..focus
+    };
+    assert_eq!(route(&high, &muted), Route::History { unread: false });
+}
+
+#[tokio::test(start_paused = true)]
+async fn quiet_updates_toast_only_while_the_toast_is_up() {
+    let mut f = Fixture::new();
+    let id = f.notify(app("1%", Urgency::Normal));
+    assert_eq!(f.event().unwrap().0, "notifications.toast");
+    let quiet = |summary: &str| Incoming {
+        replaces: Some(id),
+        quiet_update: true,
+        ..app(summary, Urgency::Normal)
+    };
+
+    // Up: updated in place, as any replacement.
+    assert_eq!(f.notify(quiet("2%")), id);
+    let (method, params) = f.event().unwrap();
+    assert_eq!(method, "notifications.toast");
+    assert_eq!(params["summary"], json!("2%"));
+
+    // Gone (expired, still open) and read: the row changes, nothing toasts,
+    // and it stays read.
+    tokio::time::sleep(Duration::from_millis(u64::from(TOAST_MS) + 10)).await;
+    assert_eq!(f.event().unwrap().0, "notifications.closed");
+    f.router.mark_read(Some(id)).unwrap();
+    assert_eq!(f.notify(quiet("3%")), id);
+    assert!(f.event().is_none());
+    let part = f.part();
+    assert_eq!(part["unread"], json!(0));
+    assert_eq!(part["history"][0]["summary"], json!("3%"));
+    assert!(f.router.is_open(id));
+
+    // Unread stays unread.
+    {
+        let conn = f.router.store.conn();
+        let row = store::recent(&conn, 1).unwrap().remove(0);
+        let row = HistoryRow { read: false, ..row };
+        store::put(&conn, &row, HISTORY_KEEP).unwrap();
+    }
+    f.router.publish();
+    f.notify(quiet("4%"));
+    assert!(f.event().is_none());
+    assert_eq!(f.part()["unread"], json!(1));
+
+    // Not quiet: routed afresh, so it toasts again.
+    f.notify(Incoming {
+        replaces: Some(id),
+        ..app("5%", Urgency::Normal)
+    });
+    assert_eq!(f.event().unwrap().0, "notifications.toast");
+}
+
+#[tokio::test]
+async fn rules_match_the_desktop_entry_too() {
+    let mut f = Fixture::new();
+    f.router.set_config_rules(&["org.example.Chat".into()], &[]);
+    f.router
+        .set_rule("org.example.quiet", Some(Rule::NoToasts))
+        .unwrap();
+    let from = |entry: &str| Incoming {
+        app: "Chat".into(),
+        desktop_entry: Some(entry.into()),
+        ..app("hi", Urgency::Critical)
+    };
+    f.notify(from("org.example.Chat"));
+    assert!(f.event().is_none());
+    assert_eq!(f.part()["unread"], json!(0));
+    f.notify(from("ORG.EXAMPLE.QUIET"));
+    assert!(f.event().is_none());
+    assert_eq!(f.part()["unread"], json!(1));
+    // Another app of the same name and no rule toasts.
+    f.notify(from("org.other.Chat"));
+    assert_eq!(f.event().unwrap().0, "notifications.toast");
+}
+
+#[tokio::test]
+async fn tray_notifications_are_not_missed_while_locked() {
+    let f = Fixture::new();
+    f.router.set_locked(true);
+    f.notify(Incoming {
+        tray: true,
+        ..app("ongoing call", Urgency::Normal)
+    });
+    assert!(f.router.lock().missed.is_empty());
+    f.notify(app("message", Urgency::Normal));
+    assert_eq!(f.router.lock().missed.len(), 1);
+}

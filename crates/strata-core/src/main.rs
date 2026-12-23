@@ -518,7 +518,7 @@ async fn run(config: Config) -> Result<(), String> {
         .collect(),
     ));
     tokio::spawn(notifications.clone().follow_projects());
-    tokio::spawn(start_notification_server(notifications, projects));
+    tokio::spawn(start_notification_server(notifications.clone(), projects));
     tokio::spawn(start_permissions(permissions, hub.clone()));
     tokio::spawn(start_portal(
         hub.clone(),
@@ -528,6 +528,10 @@ async fn run(config: Config) -> Result<(), String> {
         portal_capture,
         app_shortcuts,
         background,
+        portal::notification::Intake::new(
+            notifications.clone(),
+            portal::inhibit::names::from_desktop_entries,
+        ),
     ));
 
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -673,6 +677,7 @@ async fn start_permissions(permissions: Arc<portal::permissions::Permissions>, h
 
 /// Serves strata's portal backend on the session bus for as long as
 /// strata-core runs, if the name is free (see portal).
+#[allow(clippy::too_many_arguments)] // One per interface.
 async fn start_portal(
     hub: Arc<StateHub>,
     dialogs: Arc<portal::dialog::Dialogs>,
@@ -681,6 +686,7 @@ async fn start_portal(
     capture: Arc<portal::screenshot::Programs>,
     shortcuts: Option<Arc<portal::shortcuts::Shortcuts>>,
     background: Arc<portal::background::Background>,
+    notifications: Arc<portal::notification::Intake>,
 ) {
     let builder = match zbus::connection::Builder::session() {
         Ok(builder) => builder,
@@ -700,6 +706,7 @@ async fn start_portal(
         capture,
         shortcuts,
         Some(background),
+        Some(notifications),
     )
     .await
     {
