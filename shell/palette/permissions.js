@@ -114,8 +114,17 @@ function key(g) {
     return "permission:" + g.table + "/" + g.id + "/" + g.app;
 }
 
+// "" is every unsandboxed app, but a restore token is one app's: the one
+// it was given to.
 function appName(g, appNames) {
-    return g.app === "" ? "Unsandboxed apps" : (appNames && appNames[g.app]) || g.app;
+    if (g.app === "")
+        return token(g) ? "Unsandboxed app" : "Unsandboxed apps";
+    return (appNames && appNames[g.app]) || g.app;
+}
+
+// Whether the grant is every unsandboxed app's.
+function everyHostApp(g) {
+    return g.app === "" && !token(g);
 }
 
 // The rows: "Firefox · Camera", with allowed, denied or ask in the kind
@@ -134,7 +143,7 @@ function entries(grants, appNames, icons) {
             label: app + " · " + what(g),
             extra: [g.app, state(g), d, token(g) ? g.table + " restore token" : "", "permission access portal"].filter(s => s).join(" "),
             hint: d,
-            selectedHint: g.app === "" ? [d, "every app not in a sandbox"].filter(s => s).join(" · ") : "",
+            selectedHint: everyHostApp(g) ? [d, "every app not in a sandbox"].filter(s => s).join(" · ") : "",
             grant: g,
             appName: app,
             sortApp: g.app === "" ? "" : app.toLowerCase(),
@@ -152,7 +161,7 @@ function footer(g) {
         const n = next(g);
         if (n)
             keys.push("Tab " + (n === "no" ? "deny" : "ask every time"));
-        keys.push("Shift+Del revoke" + (g.app === "" ? " for every unsandboxed app" : ""));
+        keys.push("Shift+Del revoke" + (everyHostApp(g) ? " for every unsandboxed app" : ""));
     }
     keys.push("Esc back");
     return keys.join("  -  ");

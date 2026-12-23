@@ -23,13 +23,25 @@
 //! the app's entry makes its next share ask again; one already running
 //! goes on until it ends. What was shared is read from the data when xdph
 //! wrote it ([`detail`]); otherwise a token says only which table it is in.
+//!
+//! A screen cast's token is saved again, under the same id, when its
+//! session closes (`screen_cast_session_close`), so revoking it during
+//! the share would last only until the share ends. strata remembers the
+//! screen-cast tokens it revoked and deletes one again when the store
+//! says it is back ([`Permissions::resaved`]). That is safe: a token the
+//! store no longer has is dropped when an app passes it, and its next
+//! share gets a new id. Remote desktop and input capture save nothing on
+//! close. A share started from its token is not listed while it runs: the
+//! frontend takes the token out of the store at the start and puts it back
+//! at the end.
 
 pub mod dbus;
 pub mod rpc;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use strata_ipc::{codes, RpcError};
@@ -58,6 +70,10 @@ const fn table(name: &'static str, tristate: bool, ask: bool) -> Table {
         ask,
     }
 }
+
+/// The tables whose tokens the frontend saves again when the session
+/// closes.
+const RESAVED: [&str; 1] = ["screencast"];
 
 /// The tables the frontend keeps answers in. `location` holds an accuracy
 /// and a time, `inhibit` the kinds allowed (written by GNOME Settings):
@@ -130,8 +146,12 @@ pub fn detail(data: &Variant<'_>) -> Option<Detail> {
         Variant::Str(s) if !s.is_empty() => Some(s.to_string()),
         _ => None,
     };
+    // A window with no class is still a window share; xdph writes no
+    // output with it.
     let (kind, name) = if let Some(c) = string("windowClass") {
         ("window", c)
+    } else if get("windowHandle").is_some() {
+        ("window", String::new())
     } else if let Some(w) = string("workspace") {
         ("workspace", w)
     } else {
@@ -193,12 +213,17 @@ pub trait Store: Send + Sync {
 /// briefly at startup rather than fail.
 pub struct Permissions {
     store: OnceCell<Arc<dyn Store>>,
+    /// The `(table, id, app)` of each screen-cast token revoked while
+    /// strata-core runs. Tokens are random, so these stay small and are
+    /// never handed out again.
+    revoked: Mutex<HashSet<(String, String, String)>>,
 }
 
 impl Permissions {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             store: OnceCell::new(),
+            revoked: Mutex::new(HashSet::new()),
         })
     }
 
@@ -259,7 +284,37 @@ impl Permissions {
         checked(table)?;
         let store = self.store()?;
         present(store, table, id, app).await?;
+        if RESAVED.contains(&table) {
+            // Before the delete, so its `Changed` cannot overtake it.
+            self.revoked
+                .lock()
+                .unwrap()
+                .insert((table.to_owned(), id.to_owned(), app.to_owned()));
+        }
         store.remove(table, id, app).await.map_err(unreachable)
+    }
+
+    /// The store changed `table/id`, which now has entries for `apps`.
+    /// Deletes again each one strata revoked: the frontend saved it back
+    /// as the share that was running when it was revoked ended.
+    pub async fn resaved<'a>(&self, table: &str, id: &str, apps: impl Iterator<Item = &'a str>) {
+        let again: Vec<String> = {
+            let revoked = self.revoked.lock().unwrap();
+            apps.filter(|app| {
+                revoked.contains(&(table.to_owned(), id.to_owned(), (*app).to_owned()))
+            })
+            .map(str::to_owned)
+            .collect()
+        };
+        let Ok(store) = self.store() else { return };
+        for app in again {
+            tracing::info!(
+                "permissions: {table}/{id} was saved again for {app:?}; revoking it again"
+            );
+            if let Err(err) = store.remove(table, id, &app).await {
+                tracing::warn!("permissions: cannot revoke {table}/{id} again ({err})");
+            }
+        }
     }
 }
 
@@ -318,5 +373,5 @@ pub async fn follow(
         }
     };
     permissions.attach(store.clone());
-    store.follow(&hub).await;
+    store.follow(&hub, &permissions).await;
 }

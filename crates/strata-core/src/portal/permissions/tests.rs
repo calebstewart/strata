@@ -174,7 +174,7 @@ fn seeded() -> Tables {
 struct Fixture {
     _dir: tempfile::TempDir,
     _bus: tokio::process::Child,
-    _server: zbus::Connection,
+    server: zbus::Connection,
     tables: Arc<Mutex<Tables>>,
     hub: Arc<StateHub>,
     permissions: Arc<Permissions>,
@@ -208,7 +208,7 @@ async fn fixture() -> Option<Fixture> {
     Some(Fixture {
         _dir: dir,
         _bus: bus,
-        _server: server,
+        server,
         tables,
         hub,
         permissions,
@@ -290,6 +290,77 @@ async fn revoking_a_restore_token_deletes_it_and_announces_it() {
     );
 }
 
+/// Saves `app`'s `["yes"]` under `table/id` as the frontend does, and says
+/// so in `Changed`.
+async fn save(f: &Fixture, table: &str, id: &str, app: &str) {
+    let apps = {
+        let mut tables = f.tables.lock().unwrap();
+        let entry = tables
+            .entry(table.into())
+            .or_default()
+            .entry(id.into())
+            .or_default();
+        entry.insert(app.into(), vec!["yes".into()]);
+        entry.clone()
+    };
+    let iface = f
+        .server
+        .object_server()
+        .interface::<_, Fake>(PATH)
+        .await
+        .unwrap();
+    Fake::changed(iface.signal_emitter(), table, id, false, nothing(), apps)
+        .await
+        .unwrap();
+}
+
+async fn has(f: &Fixture, table: &str, id: &str, app: &str) -> bool {
+    f.tables.lock().unwrap()[table][id].contains_key(app)
+}
+
+#[tokio::test]
+async fn a_revoked_screen_share_saved_back_as_it_ends_is_revoked_again() {
+    let Some(f) = fixture().await else { return };
+    let mut events = f.hub.events();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    f.permissions
+        .remove("screencast", "token", "org.mozilla.firefox")
+        .await
+        .unwrap();
+    // The share that was running ends: the frontend saves its token again.
+    save(&f, "screencast", "token", "org.mozilla.firefox").await;
+    let mut gone = false;
+    for _ in 0..200 {
+        if !has(&f, "screencast", "token", "org.mozilla.firefox").await {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The delete, the save, the delete again: each announced.
+    for _ in 0..3 {
+        let e = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("no event")
+            .unwrap();
+        assert_eq!(e.params, json!({ "table": "screencast", "id": "token" }));
+    }
+    assert!(gone, "the token was saved back and left");
+    assert!(!has(&f, "screencast", "token", "org.mozilla.firefox").await);
+
+    // Remote desktop saves nothing on close: a token it saves is the app's
+    // new answer, not one to revoke. Neither is a token never revoked.
+    f.permissions
+        .remove("remote-desktop", "rd-token", "com.example.Remote")
+        .await
+        .unwrap();
+    save(&f, "remote-desktop", "rd-token", "com.example.Remote").await;
+    save(&f, "screencast", "other", "org.mozilla.firefox").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(has(&f, "remote-desktop", "rd-token", "com.example.Remote").await);
+    assert!(has(&f, "screencast", "other", "org.mozilla.firefox").await);
+}
+
 #[test]
 fn restore_data_says_what_was_shared() {
     let d = |v: Variant<'_>| detail(&v).map(|d| (d.kind, d.name));
@@ -319,6 +390,17 @@ fn restore_data_says_what_was_shared() {
             ]
         )),
         Some(("region", "DP-1".into()))
+    );
+    // A window with no class.
+    assert_eq!(
+        d(xdph(
+            "hyprland",
+            vec![
+                ("windowHandle", Variant::from(42u64)),
+                ("windowClass", Variant::from("")),
+            ]
+        )),
+        Some(("window", String::new()))
     );
     assert_eq!(
         d(xdph("hyprland", vec![("workspace", Variant::from("3"))])),

@@ -95,6 +95,16 @@ TestCase {
         compare(Permissions.next(window), null);
         compare(Permissions.footer(window), "↑↓ choose  -  Shift+Del revoke  -  Esc back");
         compare(Permissions.note(window, "remove", names), "Revoked. Firefox keeps what it already has open until it asks again.");
+        // An unsandboxed app's token is that one app's, not every one's.
+        const host = grant("screencast", "i9j0", "", ["yes"], { detail: { kind: "screen", name: "DP-1" } });
+        const row = Permissions.entries([host], names, {})[0];
+        compare(row.label, "Unsandboxed app · Screen share, without asking");
+        compare(row.selectedHint, "");
+        compare(row.glyph, "◇");
+        compare(Permissions.footer(host), "↑↓ choose  -  Shift+Del revoke  -  Esc back");
+        compare(Permissions.note(host, "remove", names), "Revoked. An unsandboxed app keeps what it already has open until it asks again.");
+        // A window with no class: no name beside it.
+        compare(Permissions.detail(grant("screencast", "k1", "a", ["yes"], { detail: { kind: "window", name: "" } })), "");
     }
 
     function test_empty_text() {

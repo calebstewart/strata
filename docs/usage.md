@@ -75,7 +75,7 @@ When an app asks through a portal for something it needs your say on (the camera
 "Permissions…" in the palette lists every answer it remembers, one row per app and permission: "Firefox · Camera", with allowed, denied or ask beside it. Apps outside a sandbox share one answer, listed as "Unsandboxed apps". A share you let an app repeat without asking ([sharing the screen](#sharing-the-screen)) is listed too: "Firefox · Window share, without asking", with the window, screen or workspace beside it ("Screen share, without asking" when strata can't tell what it shares); likewise "Remote desktop" and "Input capture".
 
 - `Shift+Delete` revokes the selected one: the app is asked again next time. On "Unsandboxed apps" that is every unsandboxed app.
-- `Tab` denies it, or sets a denied one to ask every time. Notifications have no "ask": the portal never asks about them, so `Tab` only denies. A share without asking can only be revoked: the app's next share brings the picker back.
+- `Tab` denies it, or sets a denied one to ask every time. Notifications have no "ask": the portal never asks about them, so `Tab` only denies. A share without asking can only be revoked: the app's next share brings the picker back. One that is running goes on until it ends; strata keeps it revoked when it does. While an app shares something it started without asking, that share is not listed: it comes back to the list when the share ends.
 - There is no key to allow: let the app ask, and allow it on the card.
 
 A change only reaches the app's next request: an app already using the camera keeps it until it asks again. The list updates as apps' answers change while it is open.
