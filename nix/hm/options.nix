@@ -396,6 +396,20 @@ in
       '';
     };
 
+    systemd.xdgAutostart = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Start `xdg-desktop-autostart.target` with `strata.target`, as GNOME
+        and KDE do with their sessions, so XDG autostart entries
+        (`~/.config/autostart`, `/etc/xdg/autostart`) run at login. That
+        is every entry on the machine, not only the ones xdg-desktop-portal
+        writes when a sandboxed app asks to start at login, so it is off:
+        strata's own services are systemd user units from nix, and with
+        this off an app's request to start at login has no effect.
+      '';
+    };
+
     modifier = lib.mkOption {
       type = lib.types.enum [
         "SUPER"

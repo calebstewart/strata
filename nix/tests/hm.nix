@@ -168,6 +168,9 @@ let
     .config.home-files;
   # strata's portal routing turned off: no strata-portals.conf, and
   # Hyprland's own XDG_CURRENT_DESKTOP.
+  xdgAutostartFiles =
+    (hm.extendModules { modules = [ { programs.strata.systemd.xdgAutostart = true; } ]; })
+    .config.home-files;
   noPortalsHm = hm.extendModules { modules = [ { programs.strata.portals.enable = false; } ]; };
   # Secret (#298, #348): on with lock.gnomeKeyring (the standalone hm
   # above has it), or when the system runs gnome-keyring (osConfig, as
@@ -448,6 +451,11 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "strata.target is not wanted by graphical-session.target"; exit 1; }
   grep -qx 'BindsTo=graphical-session.target' "$units/strata.target" \
     || { echo "strata.target is not bound to graphical-session.target"; exit 1; }
+  # XDG autostart entries run only when asked for (#338).
+  ! grep -q 'xdg-desktop-autostart.target' "$units/strata.target" \
+    || { echo "strata.target starts XDG autostart entries by default"; exit 1; }
+  grep -qx 'Wants=xdg-desktop-autostart.target' ${xdgAutostartFiles}/.config/systemd/user/strata.target \
+    || { echo "systemd.xdgAutostart does not start xdg-desktop-autostart.target"; exit 1; }
   for unit in strata-core.service strata-shell.service strata-sidecar.service strata-lock.service strata-lockd.service; do
     grep -qx 'PartOf=strata.target' "$units/$unit" \
       || { echo "$unit is not PartOf strata.target"; exit 1; }
