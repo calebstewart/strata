@@ -121,16 +121,19 @@ let
   };
 
   luaCombo = bind: lib.concatStringsSep " + " (bind.mods ++ [ bind.key ]);
+  # Each bind is described as `strata:<name>`, so `hyprctl binds` and the
+  # GlobalShortcuts approval card (#293) can say which named bind has a key.
   luaBind = bind: {
     _args = [
       (luaCombo bind)
       (lib.generators.mkLuaInline bind.lua)
-    ]
-    ++ lib.optional ((lib.unique bind.flags) != [ ]) (
-      lib.generators.mkLuaInline "{ ${
-        lib.concatMapStringsSep ", " (flag: "${luaOptionNames.${flag}} = true") (lib.unique bind.flags)
-      } }"
-    );
+      (lib.generators.mkLuaInline "{ ${
+        lib.concatStringsSep ", " (
+          map (flag: "${luaOptionNames.${flag}} = true") (lib.unique bind.flags)
+          ++ [ "description = ${builtins.toJSON "strata:${bind.name}"}" ]
+        )
+      } }")
+    ];
   };
   hyprlangBind =
     bind:

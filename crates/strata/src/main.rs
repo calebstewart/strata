@@ -70,6 +70,10 @@ enum Command {
         #[command(subcommand)]
         command: Option<AwakeCommand>,
     },
+    /// Apps' global shortcuts: the keys apps were allowed (through the
+    /// portal), which work in every project.
+    #[command(subcommand)]
+    Shortcuts(ShortcutsCommand),
     /// Print the state the UI draws (and follow it with --watch).
     State {
         /// Keep printing updates, one JSON object per line.
@@ -391,6 +395,20 @@ enum RulesCommand {
     List,
     /// Revoke a rule: that tool asks again.
     Revoke { id: i64 },
+}
+
+#[derive(Subcommand)]
+enum ShortcutsCommand {
+    /// Every app shortcut, its app and its key.
+    List,
+    /// Take back one of an app's shortcuts, or all of them: the key is
+    /// unbound, and the app asks again the next time it wants it.
+    Remove {
+        /// The app id, as `list` shows it (`""` for apps with no id).
+        app: String,
+        /// The shortcut's id; without it, all of the app's.
+        id: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1140,6 +1158,33 @@ fn run(cli: Cli) -> Result<(), String> {
         },
         // Handled in main.
         Command::Agent(AgentCommand::Hook { .. }) => {}
+        Command::Shortcuts(ShortcutsCommand::List) => {
+            let reply = call(&mut client, "shortcuts.list", Value::Null)?;
+            print_or(json_out, &reply, || describe_shortcuts(&reply));
+        }
+        Command::Shortcuts(ShortcutsCommand::Remove { app, id }) => {
+            let mut params = json!({ "app": app });
+            if let Some(id) = &id {
+                params["id"] = json!(id);
+            }
+            let reply = call(&mut client, "shortcuts.remove", params)?;
+            print_or(json_out, &reply, || {
+                let n = reply["removed"].as_u64().unwrap_or(0);
+                let app = if app.is_empty() {
+                    "the app with no id"
+                } else {
+                    app.as_str()
+                };
+                match &id {
+                    Some(id) => format!("removed {} from {}", clean(id), clean(app)),
+                    None => format!(
+                        "removed {n} shortcut{} from {}",
+                        if n == 1 { "" } else { "s" },
+                        clean(app)
+                    ),
+                }
+            });
+        }
         Command::Awake { command } => {
             let reply = match command {
                 None | Some(AwakeCommand::Check) => call(&mut client, "awake.get", Value::Null)?,
@@ -1257,6 +1302,43 @@ fn parse_minutes(text: &str) -> Result<u64, String> {
 }
 
 /// The `awake` part as a line.
+/// `shortcuts list`: one line per shortcut, under a header.
+fn describe_shortcuts(list: &Value) -> String {
+    let rows: Vec<&Value> = list.as_array().into_iter().flatten().collect();
+    if rows.is_empty() {
+        return "no app shortcuts".into();
+    }
+    let mut lines = vec![format!(
+        "{:<28} {:<20} {:<16} {:<8} LIVE",
+        "APP", "SHORTCUT", "KEY", "STATE"
+    )];
+    for r in rows {
+        let app = r["appId"]
+            .as_str()
+            .filter(|a| !a.is_empty())
+            .unwrap_or("(no id)");
+        let key = r["display"].as_str().unwrap_or("-");
+        let state = match r["state"].as_str().unwrap_or("") {
+            "taken" => format!("taken by {}", clean(r["takenBy"].as_str().unwrap_or("?"))),
+            "nokey" => "no key".into(),
+            s => s.to_owned(),
+        };
+        lines.push(format!(
+            "{:<28} {:<20} {:<16} {:<8} {}",
+            clean(app),
+            clean(r["id"].as_str().unwrap_or("")),
+            clean(key),
+            state,
+            if r["live"] == json!(true) {
+                "yes"
+            } else {
+                "no"
+            }
+        ));
+    }
+    lines.join("\n")
+}
+
 fn describe_awake(part: &Value) -> String {
     let mut text = describe_switch(part);
     for holder in part["holders"].as_array().into_iter().flatten() {

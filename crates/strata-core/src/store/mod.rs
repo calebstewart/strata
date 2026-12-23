@@ -187,6 +187,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "power",
         sql: include_str!("migrations/0033_power.sql"),
     },
+    Migration {
+        version: 34,
+        name: "app_shortcuts",
+        sql: include_str!("migrations/0034_app_shortcuts.sql"),
+    },
 ];
 
 /// A shared handle to the database. The daemon's queries are few and tiny,

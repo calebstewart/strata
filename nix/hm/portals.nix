@@ -62,6 +62,12 @@ let
       "strata"
       "gtk"
     ];
+  }
+  # GlobalShortcuts (#293): strata's approval card, and runtime Hyprland
+  # binds kept apart from the nix keymap. Those need Hyprland's Lua config
+  # (`eval`); with hyprlang the interface stays with xdph.
+  // lib.optionalAttrs isLua {
+    "org.freedesktop.impl.portal.GlobalShortcuts" = [ "strata" ];
   };
 in
 {
@@ -92,7 +98,8 @@ in
         Backends per portal interface, in order of preference, merged over
         strata's own (`default` is `hyprland`, `gtk`; `Wallpaper` is
         `none`; `Settings` and `Access` are `strata`, `gtk`; `Inhibit` and
-        `Screenshot` are `strata`). A key is an interface's implementation name
+        `Screenshot` are `strata`, and so is `GlobalShortcuts` with
+        Hyprland's Lua config). A key is an interface's implementation name
         (`org.freedesktop.impl.portal.<Name>`) or `default`; a value lists
         backends by their `.portal` file's name, and may be `none` (no
         backend) or `*` (any that has the interface). See portals.conf(5).

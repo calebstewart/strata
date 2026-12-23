@@ -19,6 +19,18 @@
 //
 // Choices (access.js): a checkbox, a segmented row of up to four options,
 // or a list that opens in the card for more.
+//
+// App shortcuts (#293) use the same card: a `shortcuts` dialog lists the
+// shortcuts an app asks for (shortcuts.js), each with a checkbox, its
+// description and its key. A key some bind already has is shown as taken
+// and cannot be ticked. On a shortcut:
+//
+//   Space       tick or untick it
+//   Enter       change its key: the next key pressed (with its modifiers)
+//               is the new one, checked with strata-core; Esc keeps the old
+//
+// While a key is being taken, Hyprland is in an empty submap
+// (`shortcuts.capture`), so Super+Q and the like reach the card.
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Widgets
@@ -26,6 +38,7 @@ import QtQuick
 import ".."
 import "../agents"
 import "access.js" as Access
+import "shortcuts.js" as Shortcuts
 
 PanelWindow {
     id: root
@@ -39,30 +52,45 @@ PanelWindow {
     readonly property var queue: StrataState.connected ? Access.queue(dialogs) : []
     readonly property var dialog: queue[0] ?? null
     readonly property var body: dialog?.body ?? ({})
-    readonly property var choices: body.choices ?? []
+    // An app's global shortcuts (#293), not an Access dialog.
+    readonly property bool isShortcuts: dialog?.kind === "shortcuts"
+    readonly property var choices: isShortcuts ? [] : body.choices ?? []
     readonly property int dialogId: dialog?.id ?? -1
 
     property var values: ({})
+    // A shortcuts dialog's rows (shortcuts.js).
+    property var rows: []
     property bool armed: false
     property bool answering: false
-    // Which control has the keyboard: a choice's index, then Allow
-    // (choices.length) and Deny (choices.length + 1); -1 is none.
+    // Which control has the keyboard: a choice's (or shortcut's) index,
+    // then Allow and Deny; -1 is none.
     property int focusIndex: -1
     // The list choice that is open, or -1.
     property int openList: -1
+    // The shortcut whose new key is being taken, or -1, and what is held.
+    property int capturing: -1
+    property int heldMods: 0
 
-    readonly property int grantIndex: choices.length
-    readonly property int denyIndex: choices.length + 1
+    readonly property int itemCount: isShortcuts ? rows.length : choices.length
+    readonly property int grantIndex: itemCount
+    readonly property int denyIndex: itemCount + 1
 
     readonly property var entry: dialog && dialog.appId ? DesktopEntries.byId(dialog.appId) ?? DesktopEntries.heuristicLookup(dialog.appId) : null
     readonly property var head: Access.header(entry?.name ?? "", dialog?.appId ?? "")
+
+    readonly property string title: isShortcuts ? head.name + " wants keys that work everywhere" : body.title ?? ""
+    readonly property string subtitle: isShortcuts ? "They work in every project, even when " + head.name + " is not focused." : body.subtitle ?? ""
+    readonly property string bodyText: isShortcuts ? (body.persistent === false ? "This app has no id, so these last only until it quits." : "") : body.body ?? ""
+    readonly property string grantLabel: isShortcuts ? (Shortcuts.allowed(rows) > 0 ? "Allow " + Shortcuts.allowed(rows) : "Allow none") : body.grantLabel || "Allow"
 
     onDialogIdChanged: reset()
 
     // A new dialog starts fresh and unarmed. Also after a resync: a
     // restarted strata-core may list another dialog under an old id.
     function reset() {
+        endCapture();
         values = Access.initialValues(body);
+        rows = isShortcuts ? Shortcuts.initialRows(body) : [];
         armed = false;
         answering = false;
         focusIndex = -1;
@@ -71,6 +99,55 @@ PanelWindow {
             arming.restart();
             keys.forceActiveFocus();
         }
+    }
+
+    function startCapture(index) {
+        if (index < 0 || index >= rows.length || answering)
+            return;
+        capturing = index;
+        heldMods = 0;
+        focusIndex = index;
+        StrataState.call("shortcuts.capture", { on: true }, err => {
+            if (err)
+                console.warn("strata: shortcuts.capture failed:", JSON.stringify(err));
+        });
+    }
+
+    function endCapture() {
+        if (capturing < 0)
+            return;
+        capturing = -1;
+        heldMods = 0;
+        StrataState.call("shortcuts.capture", { on: false }, err => {
+            if (err)
+                console.warn("strata: shortcuts.capture failed:", JSON.stringify(err));
+        });
+    }
+
+    // A key while one is being taken: modifiers are shown as they are held,
+    // Esc keeps the old key, anything else is checked with strata-core.
+    function captureKey(event) {
+        const c = Shortcuts.captured(event.key, event.modifiers);
+        if (c.cancel) {
+            endCapture();
+            return;
+        }
+        if (!c.done) {
+            heldMods = event.modifiers;
+            return;
+        }
+        const index = capturing;
+        const id = dialogId;
+        endCapture();
+        if (!c.key) {
+            rows = Shortcuts.withKey(rows, index, { problem: "unreadable" });
+            return;
+        }
+        StrataState.call("shortcuts.check", { key: c.key }, (err, checked) => {
+            if (err || id !== root.dialogId)
+                return;
+            root.rows = Shortcuts.withKey(root.rows, index, checked);
+        });
     }
 
     Connections {
@@ -83,8 +160,9 @@ PanelWindow {
     function answer(granted) {
         if (!dialog || answering)
             return;
+        endCapture();
         answering = true;
-        const params = Access.answer(dialog.id, granted, values);
+        const params = isShortcuts ? Shortcuts.answer(dialog.id, granted, rows) : Access.answer(dialog.id, granted, values);
         StrataState.call("portal.dialog.answer", params, err => {
             answering = false;
             if (err)
@@ -97,6 +175,8 @@ PanelWindow {
             answer(true);
         else if (index === denyIndex)
             answer(false);
+        else if (isShortcuts && index >= 0 && index < rows.length)
+            rows = Shortcuts.toggled(rows, index);
         else if (index >= 0 && index < choices.length) {
             const c = choices[index];
             if (Access.kindOf(c) === "list")
@@ -108,6 +188,18 @@ PanelWindow {
 
     function handleKey(event) {
         const key = event.key;
+        if (capturing >= 0) {
+            if (!event.isAutoRepeat)
+                captureKey(event);
+            event.accepted = true;
+            return;
+        }
+        if (isShortcuts && (key === Qt.Key_Return || key === Qt.Key_Enter) && focusIndex >= 0 && focusIndex < rows.length) {
+            if (!event.isAutoRepeat)
+                startCapture(focusIndex);
+            event.accepted = true;
+            return;
+        }
         if (key === Qt.Key_Escape) {
             if (openList >= 0)
                 openList = -1;
@@ -121,7 +213,7 @@ PanelWindow {
             else if (armed && !event.isAutoRepeat)
                 answer(true);
         } else if (key === Qt.Key_Tab || key === Qt.Key_Backtab) {
-            const n = choices.length + 2;
+            const n = itemCount + 2;
             const step = key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier) ? -1 : 1;
             openList = -1;
             focusIndex = focusIndex < 0 ? (step > 0 ? 0 : n - 1) : (focusIndex + step + n) % n;
@@ -235,7 +327,7 @@ PanelWindow {
                     width: parent.width
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
-                    text: root.body.title ?? ""
+                    text: root.title
                     color: Theme.foreground
                     font: Theme.withFont(Theme.body, { weight: Font.DemiBold })
                 }
@@ -244,7 +336,7 @@ PanelWindow {
                     width: parent.width
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
-                    text: root.body.subtitle ?? ""
+                    text: root.subtitle
                     color: Theme.text2
                     font: Theme.label
                 }
@@ -253,9 +345,117 @@ PanelWindow {
                     width: parent.width
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
-                    text: root.body.body ?? ""
+                    text: root.bodyText
                     color: Theme.text3
                     font: Theme.hint
+                }
+
+                // A shortcuts dialog: a row per shortcut.
+                Repeater {
+                    model: root.isShortcuts ? root.rows : []
+
+                    Rectangle {
+                        id: shortcut
+
+                        required property var modelData
+                        required property int index
+                        readonly property bool focused: root.focusIndex === index
+                        readonly property bool taking: root.capturing === index
+                        readonly property bool blocked: modelData.problem !== ""
+
+                        width: content.width
+                        height: Math.max(Theme.rowHeight, shortcutText.implicitHeight + 2 * Theme.spaceXs)
+                        radius: Theme.radiusRow
+                        color: focused ? Theme.surfaceHigh : "transparent"
+
+                        Rectangle {
+                            id: tick
+
+                            anchors.left: parent.left
+                            anchors.leftMargin: Theme.spaceS
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Theme.iconSize
+                            height: width
+                            radius: Theme.radiusChip
+                            color: shortcut.modelData.on ? Theme.accent : "transparent"
+                            opacity: shortcut.blocked ? 0.5 : 1
+                            border.width: Theme.hairline
+                            border.color: shortcut.modelData.on ? Theme.accent : Theme.subtle
+
+                            Text {
+                                anchors.centerIn: parent
+                                visible: shortcut.modelData.on
+                                text: "✓"
+                                color: Theme.background
+                                font: Theme.hint
+                            }
+
+                            TapHandler {
+                                onTapped: {
+                                    root.focusIndex = shortcut.index;
+                                    root.rows = Shortcuts.toggled(root.rows, shortcut.index);
+                                }
+                            }
+                        }
+
+                        Column {
+                            id: shortcutText
+
+                            anchors.left: tick.right
+                            anchors.leftMargin: Theme.spaceS
+                            anchors.right: keyChip.left
+                            anchors.rightMargin: Theme.spaceS
+                            anchors.verticalCenter: parent.verticalCenter
+
+                            Text {
+                                width: parent.width
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                text: shortcut.modelData.description
+                                color: Theme.foreground
+                                font: Theme.label
+                            }
+                            Text {
+                                visible: text !== ""
+                                width: parent.width
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                text: shortcut.taking ? "Press the new key · Esc keeps the old" : Shortcuts.note(shortcut.modelData)
+                                color: shortcut.blocked && !shortcut.taking ? Theme.error : Theme.text3
+                                font: Theme.hint
+                            }
+                        }
+
+                        // The key: the one it will have, what is held while
+                        // one is taken, or "no key".
+                        Rectangle {
+                            id: keyChip
+
+                            anchors.right: parent.right
+                            anchors.rightMargin: Theme.spaceS
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: keyText.implicitWidth + 2 * Theme.spaceS
+                            height: keyText.implicitHeight + 2 * Theme.spaceXs
+                            radius: Theme.radiusChip
+                            color: Theme.background
+                            border.width: shortcut.taking ? 2 * Theme.hairline : Theme.hairline
+                            border.color: shortcut.taking ? Theme.accent : shortcut.blocked ? Theme.error : Theme.muted
+
+                            Text {
+                                id: keyText
+
+                                anchors.centerIn: parent
+                                textFormat: Text.PlainText
+                                text: shortcut.taking ? Shortcuts.held(root.heldMods) : shortcut.modelData.display || "no key"
+                                color: shortcut.taking ? Theme.accent : shortcut.blocked ? Theme.error : shortcut.modelData.display ? Theme.foreground : Theme.text3
+                                font: Theme.hint
+                            }
+
+                            TapHandler {
+                                onTapped: root.startCapture(shortcut.index)
+                            }
+                        }
+                    }
                 }
 
                 Repeater {
@@ -457,7 +657,7 @@ PanelWindow {
                         FocusRing {
                             on: root.focusIndex === root.grantIndex
                             ChatButton {
-                                label: root.body.grantLabel || "Allow"
+                                label: root.grantLabel
                                 primary: true
                                 tone: Theme.accent
                                 available: !root.answering
@@ -479,7 +679,7 @@ PanelWindow {
                         anchors.right: parent.right
                         anchors.verticalCenter: buttons.verticalCenter
                         textFormat: Text.PlainText
-                        text: "Enter allows · Esc denies"
+                        text: root.capturing >= 0 ? "Press the new key · Esc keeps the old" : root.isShortcuts && root.focusIndex >= 0 && root.focusIndex < root.rows.length ? "Space ticks · Enter changes the key" : "Enter allows · Esc denies"
                         color: root.armed ? Theme.text2 : Theme.text3
                         font: Theme.hint
                     }

@@ -43,6 +43,25 @@ Item {
         };
     }
 
+    function shortcuts(id, persistent) {
+        return {
+            id: id,
+            kind: "shortcuts",
+            appId: "org.chromium.Chromium",
+            parent: "",
+            monitor: "eDP-1",
+            since: 0,
+            body: {
+                persistent: persistent !== false,
+                shortcuts: [
+                    { id: "ptt", description: "Push to talk", preferred: "CTRL+SHIFT+m", key: "CTRL + SHIFT + M", display: "Ctrl+Shift+M" },
+                    { id: "mute", description: "Toggle mute", preferred: "LOGO+m", key: "SUPER + M", display: "Super+M", problem: "taken", takenBy: "toggle-mic" },
+                    { id: "answer", description: "Answer call", preferred: "", key: "", display: "" }
+                ]
+            }
+        };
+    }
+
     readonly property var remember: ({ id: "remember", label: "Remember this choice", options: [], initial: "true" })
     readonly property var scope: ({ id: "scope", label: "Apply to", options: [{ id: "session", label: "This session" }, { id: "always", label: "Always" }], initial: "always" })
 
@@ -53,6 +72,7 @@ Item {
         function init() {
             StrataState.connected = true;
             StrataState.calls = [];
+            StrataState.replies = {};
             card.dialogs = [];
             card.forceActiveFocus();
         }
@@ -139,6 +159,75 @@ Item {
             verify(!card.visible);
             StrataState.connected = true;
             verify(card.visible);
+        }
+
+        function calls(method) {
+            return StrataState.calls.filter(c => c.method === method).map(c => c.params);
+        }
+
+        function test_shortcuts_are_listed_with_what_is_taken() {
+            show([shortcuts(20)]);
+            compare(card.isShortcuts, true);
+            compare(card.title, "Chromium wants keys that work everywhere");
+            compare(card.rows.map(r => r.on), [true, false, false]);
+            compare(card.grantLabel, "Allow 1");
+            // The taken one cannot be ticked; the keyless one can.
+            keyClick(Qt.Key_Tab);
+            keyClick(Qt.Key_Tab);
+            keyClick(Qt.Key_Space);
+            keyClick(Qt.Key_Tab);
+            keyClick(Qt.Key_Space);
+            compare(card.rows.map(r => r.on), [true, false, true]);
+            tryCompare(card, "armed", true, 2000);
+            keyClick(Qt.Key_Tab);
+            compare(card.focusIndex, card.grantIndex);
+            keyClick(Qt.Key_Return);
+            compare(answers(), [{ id: 20, response: 0, results: { shortcuts: { ptt: "CTRL + SHIFT + M", answer: "" } } }]);
+        }
+
+        function test_enter_on_a_shortcut_takes_a_new_key() {
+            show([shortcuts(21)]);
+            StrataState.replies = { "shortcuts.check": { key: "CTRL + ALT + M", display: "Ctrl+Alt+M" } };
+            keyClick(Qt.Key_Tab);
+            keyClick(Qt.Key_Tab);
+            keyClick(Qt.Key_Return);
+            compare(card.capturing, 1);
+            compare(calls("shortcuts.capture"), [{ on: true }]);
+            // Enter while taking a key is the key, not Allow.
+            keyClick(Qt.Key_M, Qt.ControlModifier | Qt.AltModifier);
+            compare(card.capturing, -1);
+            compare(calls("shortcuts.capture"), [{ on: true }, { on: false }]);
+            compare(calls("shortcuts.check"), [{ key: "CTRL + ALT + M" }]);
+            compare(card.rows[1].on, true);
+            compare(card.rows[1].display, "Ctrl+Alt+M");
+            compare(answers(), []);
+        }
+
+        function test_esc_while_taking_a_key_keeps_the_old_one() {
+            show([shortcuts(22)]);
+            keyClick(Qt.Key_Tab);
+            keyClick(Qt.Key_Return);
+            compare(card.capturing, 0);
+            keyClick(Qt.Key_Escape);
+            compare(card.capturing, -1);
+            compare(card.rows[0].display, "Ctrl+Shift+M");
+            compare(answers(), []);
+            // Esc again denies, and ends nothing twice.
+            keyClick(Qt.Key_Escape);
+            compare(answers(), [{ id: 22, response: 1 }]);
+            compare(calls("shortcuts.capture"), [{ on: true }, { on: false }]);
+        }
+
+        function test_an_app_with_no_id_is_told_so() {
+            show([shortcuts(23, false)]);
+            compare(card.bodyText, "This app has no id, so these last only until it quits.");
+        }
+
+        function test_the_shortcuts_card_draws() {
+            show([shortcuts(24)]);
+            tryCompare(card, "armed", true, 2000);
+            wait(100);
+            grabImage(top).save(Out.dir + "/shortcuts.png");
         }
 
         function test_the_card_draws() {

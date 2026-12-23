@@ -209,6 +209,18 @@ The kinds of dialog, each with its `body` and its `results` on a 0 answer:
 
 - **`access`** (the Access portal, #291: "may this app…?", the camera's among others): `body` is `{"title": string, "subtitle": string, "body": string, "grantLabel": string, "denyLabel": string, "icon": string, "modal": bool, "choices": [{"id": string, "label": string, "options": [{"id": string, "label": string}], "initial": string}]}`, all plain text. A choice with no `options` is a checkbox, valued `"true"` or `"false"`; one with options takes one of their ids. `initial` is always a value the choice allows. Answer 0 to grant, 1 to deny, with `results` `{"choices": {id: value, …}}`. A choice left out, or given a value it does not allow, keeps `initial`; an id the dialog did not send is ignored. The app gets every choice back (`choices`, `a(ss)`).
 
+- **`shortcuts`** (GlobalShortcuts, #293: an app asks for keys that work everywhere; shown on the same card): `body` is `{"persistent": bool, "shortcuts": [{"id": string, "description": string, "preferred": string, "key": string, "display": string, "problem"?: "taken" | "bare" | "modifier" | "unreadable", "takenBy"?: string}]}`. Only the shortcuts the app was not allowed before are listed. `key` is the preferred key as a Hyprland combo (`"CTRL + SHIFT + M"`, `""` for none), `display` as people read it (`"Ctrl+Shift+M"`); `problem` says why the app cannot have it: `taken` by a bind (`takenBy`: a keymap bind's name, `"<app>: <description>"` for another app's shortcut, or a hand-written bind's description), `bare` (a key that types, without Ctrl, Alt or Super), `modifier` or `unreadable`. `persistent` is false for an app with no id, whose shortcuts last only for its session. `description`, `preferred` and `id` come from the app: plain text. Answer 0 with `results` `{"shortcuts": {id: combo, …}}`, the allowed ones (`""` for no key), or 1 to deny all. strata-core checks each key again; one that is taken or unreadable by then is allowed with no key.
+
+App shortcuts ([design.md](design.md#portals)) are listed in the [`appShortcuts` part](#parts) and managed with:
+
+- **`shortcuts.list`**: no params. The `appShortcuts` part's value.
+- **`shortcuts.remove`**: params `{"name": int}`, or `{"app": string, "id"?: string}` (without `id`, all of the app's; `""` is apps with no id). Unbinds them, forgets the approval, and sends `ShortcutsChanged` to the app's sessions: the app is asked again the next time it binds them. Returns `{"removed": int}`; -32001 when nothing matches.
+- **`shortcuts.rebind`**: params `{"name": int, "key": string | null}` (or `app` and `id` for `name`). Gives the shortcut another key (a combo in either spelling, `"CTRL + ALT + P"` or `"CTRL+ALT+p"`), or none. Returns its row as in the part; -32602 for a key that cannot be a shortcut or is taken (the message says by what), -32001 for an unknown shortcut, -32002 when Hyprland is not there.
+- **`shortcuts.check`**: params `{"key": string, "name"?: int}`. Whether the key could be the shortcut `name`'s (its own key is no conflict), or a new one's: `{"key": combo, "display": string}`, with `problem` and `takenBy` as in the dialog when it cannot. Changes nothing.
+- **`shortcuts.capture`**: params `{"on": bool}`. Puts Hyprland in the `strata-capture` submap (no binds but Escape, which leaves it) while the shell takes a key, or back. strata-core leaves it on its own after 10 seconds. Returns `{}`; -32003 when Hyprland refuses.
+
+They exist only with Hyprland's Lua config (strata-core's config `hyprland.dispatchSyntax` is `lua`, as the home-manager module sets it); otherwise -32601.
+
 The Settings portal serves theme.json's `appearance`:
 
 - **`theme.reload`**: no params. Reads theme.json's `appearance` again (the Settings portal's values) and emits `SettingChanged` for each key that changed. The home-manager switch calls it. Returns `{"changed": [key, …]}` (`color-scheme`, `accent-color`, `contrast`, `reduced-motion`); -32603 when the file cannot be read, leaving the values as they were.
@@ -1018,6 +1030,14 @@ The design viewer is started by strata-core, through `terminal.launcher` as `app
 
 `server` is `"starting"`, `"owned"` (strata-core serves `org.freedesktop.impl.portal.desktop.strata`), `"taken"` (another process has the name; strata-core runs without the backend until it is restarted) or `"unavailable"` (no session bus).
 
+**`appShortcuts`**: the keys apps were allowed through the GlobalShortcuts portal ([Portals](#portals)), oldest first; only with Hyprland's Lua config.
+
+```json
+[{"name": 1, "appId": "signal", "id": "ptt", "description": "Push to talk", "key": "CTRL + SHIFT + M", "display": "Ctrl+Shift+M", "state": "bound", "stored": true, "live": true}]
+```
+
+`name` identifies it to `shortcuts.*`. `key` and `display` are `null` for one allowed with no key. `state` is `bound`, `nokey`, `taken` (another bind has the key now, `takenBy` says which; it is not bound) or `failed` (Hyprland refused, or is not there). `stored` is false for an app with no id (`appId` `""`): its shortcuts go with its session. `live`: a session of the app has bound it, so a press reaches the app.
+
 **`portalDialogs`**: dialogs the portal backend waits on, oldest first ([Portals](#portals)).
 
 ```json
@@ -1042,6 +1062,7 @@ One-off messages to every subscribed connection, whatever its part filter, as JS
 - **`notifications.closed`** `{"id"}`: remove the toast (expired, dismissed, invoked, withdrawn by its sender, or the screen locked).
 - **`screenshot.pick`** `{"shot": int, "project": int | null, "image": string | null}`: a screenshot's Send to… was chosen. `shot` is its notification's id, to answer with `screenshot.send` or `screenshot.cancel`; `project` the project focused now, else the one focused when it was taken; `image` the file's `file://` URL, for a thumbnail. Only the shell acts on it: the palette opens as the agent picker.
 - **`share.pick`** `{"id": int, "allowToken": bool, "requester": {"class": string} | null, "screens": [{"name", "x", "y", "width", "height"}], "projects": [{"workspace": int, "name": string, "project": int}], "windows": [{"handle": int, "class": string, "title": string, "address": string | null, "project": int | null, "requester": bool}]}`: an app asks to share the screen (see [Sharing the screen](#sharing-the-screen)). `requester` is the focused window's class when the share was asked for, a best guess at the app asking (`null` when nothing, or one of strata's own windows, is focused), and `windows[].requester` marks that window. `projects` are the workspaces xdph can share that are a project's, Home excepted (it spans every numbered workspace, and sharing one would not follow it); none when Hyprland offers no ext-workspace. `windows` come most recently focused first; `address` is Hyprland's, `null` when xdph could not map the window. Window titles and classes come from the apps: show them as plain text. Only the shell acts on it: the palette opens as the share picker and answers `share.shown`, then `share.choose` or `share.cancel`.
+- **`shortcuts.configure`** `{"appId": string}`: an app asked to configure its global shortcuts (`ConfigureShortcuts`). The shell's palette opens on that app's shortcuts.
 - **`share.closed`** `{"id": int}`: pick `id` is over (answered, or the caller went away). A palette still showing it closes, without cancelling.
 - **`agent.window.open`** `{"project": int, "agent": string | null, "attachments"?: [attachment]}`: open that project's agent window, on the agent's session if `agent` is set (see [`agent.window.open`](#agentwindowopen)), with `attachments` (a screenshot sent to the agent) in its reply box. Only the shell acts on it.
 

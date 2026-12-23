@@ -70,6 +70,14 @@
 // to an open session, reopens a closed one (agent.reopen), or resumes a
 // parked idea in its project's intake tab (project.idea.resume); a
 // discarded session is refused (conversations.js).
+//
+// App shortcuts (#293) are one more: "App shortcuts…", or an app's
+// ConfigureShortcuts (the `shortcuts.configure` event: only that app's),
+// lists the keys apps were allowed through the portal, from the
+// `appShortcuts` part (shortcuts.js). Enter takes a new key for the
+// selected one (the next key pressed, in Hyprland's empty capture submap;
+// Esc keeps the old), and Shift+Delete removes it: the key is unbound and
+// the app asks again next time.
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -84,6 +92,7 @@ import "clips.js" as Clips
 import "designs.js" as Designs
 import "conversations.js" as Conversations
 import "share.js" as Share
+import "../portal/shortcuts.js" as Shortcuts
 
 PanelWindow {
     id: root
@@ -135,6 +144,15 @@ PanelWindow {
     // The design list mode: while set, the list is the hosted sessions'
     // designs (agent.design.list) and Enter shows one again.
     property bool listingDesigns: false
+    // The app shortcuts mode: while set, the list is the `appShortcuts`
+    // part (only `keysApp`'s, when set). `keysFrom` is how it was entered
+    // ("palette": Esc goes back to the search; "app": Esc closes).
+    // `keysTaking` is the shortcut whose new key is being taken.
+    property bool listingKeys: false
+    property string keysApp: ""
+    property string keysFrom: "palette"
+    property var keysTaking: null
+    property int keysHeld: 0
     property var designs: []
     property bool designsLoading: false
     property bool designsError: false
@@ -262,7 +280,7 @@ PanelWindow {
     readonly property string toggleLabels: Entries.toggles(toggleState).map(e => e.label).join("\n")
 
     onToggleLabelsChanged: {
-        if (open && !sending && !sharing && !spawning && !listingDesigns && !clipping && !searchingHistory)
+        if (open && !sending && !sharing && !spawning && !listingDesigns && !listingKeys && !clipping && !searchingHistory)
             refresh(false);
     }
 
@@ -350,7 +368,7 @@ PanelWindow {
         // Windows are fetched fresh: they change far more often than
         // anything else the palette lists. Picking an agent or a clip
         // needs neither.
-        if (!sending && !sharing && !clipping && !listingDesigns && !searchingHistory) {
+        if (!sending && !sharing && !clipping && !listingDesigns && !listingKeys && !searchingHistory) {
             StrataState.call("window.list", {}, (err, list) => {
                 if (!err && open) {
                     windows = list;
@@ -510,6 +528,7 @@ PanelWindow {
         endHistoryState();
         listingDesigns = false;
         designs = [];
+        endKeysState();
         muteWait = null;
         muteTimeout.stop();
         rankSeq++;
@@ -663,6 +682,19 @@ PanelWindow {
                 extra: [c.branch, c.projectName, "closed session resume restore history"].filter(s => s).join(" "),
                 hint: "agent.reopen",
                 reopen: c
+            });
+        }
+        // Apps' global shortcuts (#293), while strata-core serves them.
+        if (StrataState.connected && Array.isArray(StrataState.parts.appShortcuts)) {
+            const n = StrataState.parts.appShortcuts.length;
+            out.push({
+                kind: "action",
+                key: "app-shortcuts",
+                glyph: "⌨",
+                label: "App shortcuts…",
+                extra: "keys shortcuts global hotkeys bind portal",
+                hint: n === 0 ? "none yet" : n + " allowed",
+                keysList: true
             });
         }
         // The hosted sessions' designs, listed next (agent.design.list).
@@ -860,7 +892,7 @@ PanelWindow {
             refreshHistory(resetSelection);
             return;
         }
-        const all = clipping ? Clips.entries(clips, Date.now()) : listingDesigns ? designEntries() : entries();
+        const all = clipping ? Clips.entries(clips, Date.now()) : listingDesigns ? designEntries() : listingKeys ? keyEntries() : entries();
         const seq = ++rankSeq;
         // A reset requested by an earlier, still pending request still stands.
         resetOnRank = resetOnRank || resetSelection;
@@ -868,13 +900,13 @@ PanelWindow {
         const wasConfirming = confirming === current;
         const selected = results[current] ? results[current].entry : null;
         const head = [];
-        const path = clipping || listingDesigns ? "" : pathQuery();
+        const path = clipping || listingDesigns || listingKeys ? "" : pathQuery();
         if (path)
             head.push({ entry: { kind: "action", glyph: "+", key: "open-project", label: "Open project " + path, hint: "project.open", path: path }, positions: [] });
 
         const items = all.map(e => ({ kind: e.kind, key: e.key, label: e.label, extra: e.extra || "" }));
         // Every clip can be listed (strata-core keeps 100 by default).
-        const limit = clipping || listingDesigns ? 200 : 50;
+        const limit = clipping || listingDesigns || listingKeys ? 200 : 50;
         StrataState.call("palette.rank", { query: query, items: items, limit: limit }, (err, ranked) => {
             if (seq !== rankSeq)
                 return;
@@ -982,6 +1014,10 @@ PanelWindow {
             showConversations("palette");
         } else if (entry.designList) {
             showDesigns();
+        } else if (entry.keysList) {
+            showKeys("", "palette");
+        } else if (entry.shortcut) {
+            takeKey(entry.shortcut);
         } else if (entry.designRecord) {
             openDesignRecord(entry.designRecord);
         } else if (entry.goTo) {
@@ -1165,6 +1201,120 @@ PanelWindow {
         });
     }
 
+    // --- app shortcuts ----------------------------------------------------
+
+    // The rows: shortcuts.js's, named by their apps' desktop entries.
+    function keyEntries() {
+        const all = StrataState.parts.appShortcuts ?? [];
+        const list = keysApp ? Shortcuts.forApp(all, keysApp) : all;
+        const names = {};
+        for (const s of list)
+            if (s.appId && !(s.appId in names))
+                names[s.appId] = (DesktopEntries.byId(s.appId) ?? DesktopEntries.heuristicLookup(s.appId))?.name ?? "";
+        return Shortcuts.entries(list, names);
+    }
+
+    // "App shortcuts…" (`from` "palette"), or an app's ConfigureShortcuts
+    // (`from` "app", only `app`'s; Esc closes).
+    function showKeys(app, from) {
+        if (open && (sending || sharing || spawning || listingDesigns || clipping || searchingHistory))
+            close();
+        listingKeys = true;
+        keysApp = app ?? "";
+        keysFrom = from;
+        if (open) {
+            query = "";
+            input.text = "";
+            status = "";
+            confirming = -1;
+            refresh(true);
+            input.forceActiveFocus();
+        } else {
+            show();
+        }
+    }
+
+    // What leaving the mode clears; a key being taken is let go.
+    function endKeysState() {
+        endTaking();
+        listingKeys = false;
+        keysApp = "";
+    }
+
+    // Esc: back to the search, or closed.
+    function endKeys() {
+        if (keysFrom !== "palette") {
+            close();
+            return;
+        }
+        endKeysState();
+        status = "";
+        query = "";
+        input.text = "";
+        refresh(true);
+    }
+
+    // Enter: the next key pressed is the shortcut's new one.
+    function takeKey(s) {
+        keysTaking = s;
+        keysHeld = 0;
+        status = "";
+        StrataState.call("shortcuts.capture", { on: true }, err => {
+            if (err)
+                fail("Cannot take a key: " + err.message);
+        });
+    }
+
+    function endTaking() {
+        if (!keysTaking)
+            return;
+        keysTaking = null;
+        keysHeld = 0;
+        StrataState.call("shortcuts.capture", { on: false }, err => {
+            if (err)
+                console.warn("strata: shortcuts.capture failed:", JSON.stringify(err));
+        });
+    }
+
+    // A key while one is being taken: modifiers show as they are held, Esc
+    // keeps the old key, anything else becomes the shortcut's.
+    function takeKeyEvent(event) {
+        const c = Shortcuts.captured(event.key, event.modifiers);
+        if (c.cancel) {
+            endTaking();
+            return;
+        }
+        if (!c.done) {
+            keysHeld = event.modifiers;
+            return;
+        }
+        const s = keysTaking;
+        endTaking();
+        if (!c.key) {
+            fail("That key can't be a shortcut");
+            return;
+        }
+        StrataState.call("shortcuts.rebind", { name: s.name, key: c.key }, err => {
+            if (err)
+                fail(err.message);
+        });
+    }
+
+    // Shift+Delete: the selected shortcut is removed; the row after it is
+    // selected once the part says it is gone.
+    function removeShortcut() {
+        const item = results[current];
+        if (!item || !item.entry.shortcut || rankPending)
+            return;
+        const s = item.entry.shortcut;
+        StrataState.call("shortcuts.remove", { name: s.name }, err => {
+            if (err)
+                fail(err.message);
+            else
+                status = "";
+        });
+    }
+
     // --- the design list --------------------------------------------------
 
     // The rows: designs.js's, with their project's colour.
@@ -1263,7 +1413,7 @@ PanelWindow {
     // search) or `palette conversations` (`from` "bind": Esc closes).
     function showConversations(from) {
         // Over another mode: that one is left the way closing would.
-        if (open && (sending || sharing || spawning || listingDesigns || clipping))
+        if (open && (sending || sharing || spawning || listingDesigns || listingKeys || clipping))
             close();
         searchingHistory = true;
         historyFrom = from;
@@ -1415,7 +1565,7 @@ PanelWindow {
 
     function showClipboard(from) {
         // Mod+V over another mode leaves it the way closing would.
-        if (open && (sending || sharing || spawning || listingDesigns || searchingHistory))
+        if (open && (sending || sharing || spawning || listingDesigns || listingKeys || searchingHistory))
             close();
         clipping = true;
         clipsFrom = from;
@@ -1499,6 +1649,7 @@ PanelWindow {
         spawning = null;
         listingDesigns = false;
         designs = [];
+        endKeysState();
         // Over the clipboard history: the pick replaces it, keys and all.
         clipping = false;
         clips = [];
@@ -1650,10 +1801,12 @@ PanelWindow {
                 root.beginShare(params);
             else if (method === "share.closed")
                 root.endShare(params);
+            else if (method === "shortcuts.configure")
+                root.showKeys(params.appId ?? "", "app");
         }
 
         function onPartsChanged() {
-            if (root.open && (root.sending || root.sharing))
+            if (root.open && (root.sending || root.sharing || root.listingKeys))
                 root.refresh(false);
         }
     }
@@ -1814,9 +1967,9 @@ PanelWindow {
                     }
 
                     Text {
-                        visible: (!!root.sending || !!root.sharing || root.clipping || root.listingDesigns || root.searchingHistory) && input.text === ""
+                        visible: (!!root.sending || !!root.sharing || root.clipping || root.listingDesigns || root.listingKeys || root.searchingHistory) && input.text === ""
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.sending ? "Send screenshot to…" : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
+                        text: root.sending ? "Send screenshot to…" : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
                         color: Theme.text3
                         font: parent.font
                     }
@@ -1830,6 +1983,13 @@ PanelWindow {
 
                     Keys.onPressed: event => {
                         const ctrl = event.modifiers & Qt.ControlModifier;
+                        // Taking a shortcut's new key: every key is that.
+                        if (root.keysTaking) {
+                            if (!event.isAutoRepeat)
+                                root.takeKeyEvent(event);
+                            event.accepted = true;
+                            return;
+                        }
                         // Ctrl+U clears the line, as in a terminal, in every
                         // mode; the text change refilters or is stored as the
                         // spawn field like any typing.
@@ -1856,6 +2016,8 @@ PanelWindow {
                                 root.endClipboard();
                             else if (root.listingDesigns)
                                 root.endDesigns();
+                            else if (root.listingKeys)
+                                root.endKeys();
                             else if (root.searchingHistory)
                                 root.endHistory();
                             else
@@ -1864,7 +2026,9 @@ PanelWindow {
                             root.forgetSelected();
                         } else if (root.listingDesigns && event.key === Qt.Key_Delete && (event.modifiers & Qt.ShiftModifier)) {
                             root.forgetDesign();
-                        } else if (!root.clipping && !root.listingDesigns && !root.searchingHistory && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
+                        } else if (root.listingKeys && event.key === Qt.Key_Delete && (event.modifiers & Qt.ShiftModifier)) {
+                            root.removeShortcut();
+                        } else if (!root.clipping && !root.listingDesigns && !root.listingKeys && !root.searchingHistory && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
                             root.bringHere(root.current);
                         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             root.activate(root.current);
@@ -2150,7 +2314,7 @@ PanelWindow {
                     error: root.designsError,
                     loading: root.designsLoading,
                     query: root.query
-                }) : root.searchingHistory ? Conversations.emptyText({
+                }) : root.listingKeys ? (root.query !== "" ? "No matches" : root.keysApp ? "This app has no shortcuts" : "No app has asked for a shortcut") : root.searchingHistory ? Conversations.emptyText({
                     error: root.historyError,
                     loading: root.historyLoading || root.rankPending,
                     query: root.query,
@@ -2158,7 +2322,7 @@ PanelWindow {
                     all: root.historyAll
                 }) : root.sharing ? (root.query === "" ? "Nothing to share" : "No matches") : root.query === "" ? "No agents or open projects" : "No matches"
 
-                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || !!root.sharing || root.clipping || root.listingDesigns || root.searchingHistory) && emptyText !== "")
+                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || !!root.sharing || root.clipping || root.listingDesigns || root.listingKeys || root.searchingHistory) && emptyText !== "")
                 width: parent.width
                 height: visible ? Theme.rowHeight - Theme.spaceXs : 0
                 leftPadding: Theme.spaceL + Theme.spaceXs
@@ -2474,6 +2638,19 @@ PanelWindow {
                 textFormat: Text.PlainText
                 text: (root.results.length > 0 ? "↑↓ choose  -  Enter open  -  Shift+Del forget  -  " : "") + "Esc back"
                 color: Theme.text3
+                font: Theme.hint
+            }
+
+            // App shortcuts: the keys, or the key being taken.
+            Text {
+                visible: root.listingKeys
+                width: parent.width
+                height: visible ? Theme.rowHeight - Theme.spaceXs : 0
+                leftPadding: Theme.spaceL + Theme.spaceXs
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                text: root.keysTaking ? "Press the new key for " + (root.keysTaking.description || root.keysTaking.id) + ": " + Shortcuts.held(root.keysHeld) + "  -  Esc keeps " + (root.keysTaking.display || "no key") : (root.results.length > 0 ? "↑↓ choose  -  Enter change key  -  Shift+Del remove  -  " : "") + "Esc " + (root.keysFrom === "palette" ? "back" : "close")
+                color: root.keysTaking ? Theme.accent : Theme.text3
                 font: Theme.hint
             }
         }

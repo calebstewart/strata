@@ -287,6 +287,9 @@ async fn run(config: Config) -> Result<(), String> {
     let portal_settings = portal::settings::Settings::new(
         config.theme.clone().map(PathBuf::from).unwrap_or_default(),
     );
+    // Apps' global shortcuts (#293): runtime binds need Hyprland's Lua.
+    let app_shortcuts = (config.hyprland.dispatch_syntax == config::DispatchSyntax::Lua)
+        .then(|| start_shortcuts(store.clone(), hub.clone(), hypr.clone()));
 
     let power_store = store.clone();
     let projects = project::ProjectService::new(
@@ -464,6 +467,9 @@ async fn run(config: Config) -> Result<(), String> {
     );
     portal::dialog::register(&mut registry, portal_dialogs.clone());
     portal::settings::register(&mut registry, portal_settings.clone());
+    if let Some(s) = &app_shortcuts {
+        portal::shortcuts::rpc::register(&mut registry, s.clone());
+    }
 
     let listener = rpc::server::bind(&socket)
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
@@ -502,6 +508,7 @@ async fn run(config: Config) -> Result<(), String> {
         portal_settings,
         inhibits,
         portal_capture,
+        app_shortcuts,
     ));
 
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -643,6 +650,7 @@ async fn start_portal(
     settings: Arc<portal::settings::Settings>,
     inhibits: Arc<portal::inhibit::Inhibits>,
     capture: Arc<portal::screenshot::Programs>,
+    shortcuts: Option<Arc<portal::shortcuts::Shortcuts>>,
 ) {
     let builder = match zbus::connection::Builder::session() {
         Ok(builder) => builder,
@@ -653,13 +661,60 @@ async fn start_portal(
             return;
         }
     };
-    if let Some(backend) =
-        portal::start(builder, hub, dialogs, settings, Some(inhibits), capture).await
+    if let Some(backend) = portal::start(
+        builder,
+        hub,
+        dialogs,
+        settings,
+        Some(inhibits),
+        capture,
+        shortcuts,
+    )
+    .await
     {
         // The connection holds the name: keep it.
         std::future::pending::<()>().await;
         drop(backend);
     }
+}
+
+/// Apps' global shortcuts (#293): what was approved, registered with
+/// Hyprland's global shortcuts protocol and bound again whenever Hyprland
+/// (re)loads its config or its socket comes back.
+fn start_shortcuts(
+    store: store::Store,
+    hub: Arc<StateHub>,
+    hypr: hypr::Hypr,
+) -> Arc<portal::shortcuts::Shortcuts> {
+    let (keys, mut presses) = portal::shortcuts::wayland::Wayland::start();
+    let events = hypr.locator().clone();
+    let shortcuts = portal::shortcuts::Shortcuts::new(
+        Some(store),
+        hub,
+        Arc::new(portal::shortcuts::hypr::Hyprland(hypr)),
+        keys,
+    );
+    let s = shortcuts.clone();
+    tokio::spawn(async move {
+        while let Some((name, down, timestamp)) = presses.recv().await {
+            s.key(name, down, timestamp).await;
+        }
+    });
+    // A connection of its own to the event socket: `configreloaded` drops
+    // every runtime bind.
+    let (tx, mut rx) = mpsc::channel(64);
+    tokio::spawn(hypr::events::run(events, tx));
+    let s = shortcuts.clone();
+    tokio::spawn(async move {
+        while let Some(signal) = rx.recv().await {
+            match signal {
+                hypr::events::Signal::Connected => s.sync().await,
+                hypr::events::Signal::Event(e) if e.name == "configreloaded" => s.sync().await,
+                _ => {}
+            }
+        }
+    });
+    shortcuts
 }
 
 /// systemd's fd store when strata-core runs under it, else nothing.

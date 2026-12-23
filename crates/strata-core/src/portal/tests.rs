@@ -356,6 +356,7 @@ async fn the_name_is_owned_once() {
         settings.clone(),
         None,
         capture.clone(),
+        None,
     )
     .await;
     assert!(first.is_some());
@@ -363,11 +364,17 @@ async fn the_name_is_owned_once() {
 
     let other = Arc::new(StateHub::new());
     let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
-    assert!(
-        start(builder, other.clone(), dialogs, settings, None, capture)
-            .await
-            .is_none()
-    );
+    assert!(start(
+        builder,
+        other.clone(),
+        dialogs,
+        settings,
+        None,
+        capture,
+        None
+    )
+    .await
+    .is_none());
     assert_eq!(part(&other, "portals"), json!({ "server": "taken" }));
 }
 
@@ -471,6 +478,7 @@ async fn settings_backend(
         settings.clone(),
         None,
         FakeCapture::new(),
+        None,
     )
     .await
     .unwrap();
@@ -715,6 +723,7 @@ async fn screenshot_backend(address: &str, capture: Arc<FakeCapture>) -> (Backen
         Settings::new(PathBuf::new()),
         None,
         capture,
+        None,
     )
     .await
     .unwrap();
@@ -1013,6 +1022,7 @@ async fn access_backend(address: &str) -> (Arc<StateHub>, Arc<Dialogs>, Backend,
         Settings::new(PathBuf::new()),
         None,
         FakeCapture::new(),
+        None,
     )
     .await
     .unwrap();
@@ -1116,4 +1126,158 @@ async fn closing_an_access_request_takes_the_card_down() {
     assert_eq!(call.await.unwrap().0, 2);
     assert_eq!(part(&hub, "portalDialogs"), json!([]));
     assert!(!dialogs.answer(id, 0, Map::new()).unwrap());
+}
+
+// --- GlobalShortcuts (#293), over the bus ---------------------------------
+
+struct NoBinds;
+
+impl shortcuts::Binder for NoBinds {
+    fn binds(&self) -> shortcuts::BoxFuture<'_, Result<Vec<shortcuts::LiveBind>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn bind<'a>(
+        &'a self,
+        _name: u64,
+        _trigger: &'a shortcuts::keys::Trigger,
+        _description: &'a str,
+    ) -> shortcuts::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn unbind<'a>(
+        &'a self,
+        _trigger: &'a shortcuts::keys::Trigger,
+    ) -> shortcuts::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn capture(&self, _on: bool) -> shortcuts::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct NoKeys;
+
+impl shortcuts::Keys for NoKeys {
+    fn register(&self, _name: u64, _description: &str, _trigger: &str) {}
+    fn unregister(&self, _name: u64) {}
+}
+
+#[tokio::test]
+async fn global_shortcuts_are_bound_and_activated_over_the_bus() {
+    let Some((_dir, _bus, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let hub = Arc::new(StateHub::new());
+    let dialogs = Dialogs::new(hub.clone(), Arc::new(Fixed(None)));
+    let core = shortcuts::Shortcuts::new(None, hub.clone(), Arc::new(NoBinds), Arc::new(NoKeys));
+    let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
+    let _backend = start(
+        builder,
+        hub.clone(),
+        dialogs.clone(),
+        Settings::new(PathBuf::new()),
+        None,
+        FakeCapture::new(),
+        Some(core.clone()),
+    )
+    .await
+    .unwrap();
+    let client = connect(&address).await;
+    let proxy = zbus::Proxy::new_owned(
+        client.clone(),
+        NAME,
+        PATH,
+        "org.freedesktop.impl.portal.GlobalShortcuts",
+    )
+    .await
+    .unwrap();
+    assert_eq!(proxy.get_property::<u32>("version").await.unwrap(), 2);
+
+    let session = "/org/freedesktop/portal/desktop/session/1_1/gs";
+    let created: Reply = proxy
+        .call(
+            "CreateSession",
+            &(
+                path("/org/freedesktop/portal/desktop/request/1_1/c"),
+                path(session),
+                "",
+                HashMap::<String, OwnedValue>::new(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.0, 0);
+
+    let mut options: HashMap<String, OwnedValue> = HashMap::new();
+    options.insert(
+        "description".into(),
+        OwnedValue::try_from(zbus::zvariant::Value::from("Push to talk")).unwrap(),
+    );
+    options.insert(
+        "preferred_trigger".into(),
+        OwnedValue::try_from(zbus::zvariant::Value::from("CTRL+SHIFT+m")).unwrap(),
+    );
+    let shortcuts_arg = vec![("ptt".to_owned(), options)];
+    let p = proxy.clone();
+    let call = tokio::spawn(async move {
+        let reply: Reply = p
+            .call(
+                "BindShortcuts",
+                &(
+                    path("/org/freedesktop/portal/desktop/request/1_1/b"),
+                    path(session),
+                    shortcuts_arg,
+                    "",
+                    HashMap::<String, OwnedValue>::new(),
+                ),
+            )
+            .await
+            .unwrap();
+        reply
+    });
+    let id = listed_from_bus(&hub).await;
+    assert_eq!(part(&hub, "portalDialogs")[0]["kind"], "shortcuts");
+    dialogs.shown(id).unwrap();
+    let mut results = Map::new();
+    results.insert("shortcuts".into(), json!({ "ptt": "CTRL + SHIFT + M" }));
+    dialogs.answer(id, 0, results).unwrap();
+    let (response, results) = call.await.unwrap();
+    assert_eq!(response, 0);
+    let bound: Vec<(String, HashMap<String, OwnedValue>)> = results["shortcuts"]
+        .try_clone()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(bound[0].0, "ptt");
+    let trigger: String = bound[0].1["trigger_description"]
+        .try_clone()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(trigger, "Ctrl+Shift+M");
+
+    let listed: Reply = proxy
+        .call(
+            "ListShortcuts",
+            &(
+                path("/org/freedesktop/portal/desktop/request/1_1/l"),
+                path(session),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed.0, 0);
+
+    // A press: Activated, to the client listening.
+    let mut activated = proxy.receive_signal("Activated").await.unwrap();
+    let name = core.find("", Some("ptt"))[0];
+    core.key(name, true, 42).await;
+    let msg = tokio::time::timeout(Duration::from_secs(5), activated.next())
+        .await
+        .unwrap()
+        .unwrap();
+    let (s, id, ts, _): (OwnedObjectPath, String, u64, HashMap<String, OwnedValue>) =
+        msg.body().deserialize().unwrap();
+    assert_eq!((s.as_str(), id.as_str(), ts), (session, "ptt", 42));
 }
