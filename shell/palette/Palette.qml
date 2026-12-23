@@ -504,6 +504,8 @@ PanelWindow {
 
     // The confirming row's hint.
     function confirmHint(entry) {
+        if (entry.confirmHint)
+            return entry.confirmHint;
         const mine = entry.key === endKey;
         return Ending.hint(entry.power?.key ?? "", mine && endAsking, mine ? endAskers : []);
     }

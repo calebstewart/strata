@@ -2153,9 +2153,26 @@ async fn forget_deletes_a_closed_project_with_nothing_left() {
     f.hub.set("agents", serde_json::json!([]));
     // Home never.
     invalid(service.forget("Home").await.unwrap_err());
+    // Its scratch terminal is still running, hidden: refused, so the next
+    // project on this workspace does not take it.
+    add_scratch(&f, "0x5c", &ws, scratch::SCRATCH_WORKSPACE);
+    service.refresh_logged().await;
+    let err = service.forget(&ws).await.unwrap_err();
+    assert!(err.message.contains("scratch"), "{}", err.message);
+    f.hypr.remove_client("0x5c");
+    service.refresh_logged().await;
+    // A monitor unplugged while showing it remembers its workspace; that
+    // goes with the project.
+    service
+        .inner
+        .lock()
+        .await
+        .shown_at_removal
+        .insert("mock-gone".into(), ws.clone());
 
     let forgotten = service.forget(&ws).await.unwrap();
     assert_eq!(forgotten.id, opened.id);
+    assert!(service.inner.lock().await.shown_at_removal.is_empty());
     {
         let conn = service.store.conn();
         assert_eq!(store::get(&conn, opened.id).unwrap(), None);

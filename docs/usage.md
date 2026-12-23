@@ -126,7 +126,7 @@ What strata cannot see: a camera opened and closed again within a fraction of a 
 - power: each power profile you are not on ("Power saver", "Balanced", "Performance"), and the charge limit's actions that apply now: "Charge to 100% once", "Turn off charge limit", "Limit charge to 80%", or "Keep the charge limit" while a full charge is pending. These need strata-core;
 - agent sessions: "Go to …" for every agent, its state beside it, those waiting for you first. A hosted agent opens its project and its tab in the agent window; an agent in a terminal opens its project;
 - agent actions: "New agent in …", "Project intake in …", "Open design for …" and "Hand off … to a terminal";
-- project actions: "Rename …" (type the new name, `Enter`) and "Forget …" for a closed project with no windows left (a second `Enter`), as [`strata project rename` and `forget`](#projects) do;
+- project actions: "Rename …" (type the new name, `Enter`) and "Forget …" for a closed project with no windows left (a second `Enter`, the row saying what it deletes), as [`strata project rename` and `forget`](#projects) do;
 - "Clipboard history" (the same as `Mod+V`; `Esc` comes back to the search) and "Clear clipboard history";
 - "Search conversations…": find a session by what was said in it ([below](#searching-conversations));
 - "App shortcuts…": the keys apps were allowed ([App shortcuts](#app-shortcuts));
@@ -254,7 +254,7 @@ strata project forget <project>           # drop a project whose repository move
 - **Closing** a project hides its windows on a special workspace instead of closing them. Opening it again brings them back at once.
 - **Terminals** on a project's workspace are remembered with their working directory and started again after a reboot. Programs in `terminal.restoreCommands` (`nvim`, `less`, `htop`, …) are restarted with the files they had open. Scrollback and other running programs are not kept.
 - **Renaming** changes only the name shown (status line, palette, agents). The workspace keeps the name it was made with, so its windows and terminals are untouched. Home is always Home.
-- **Forgetting** a project drops it from strata with what was kept for it: saved terminals, its intake conversation and ideas, agents' briefs, "always allow" rules. Files on disk are not touched. Close it first, and close its windows and agent sessions: strata refuses while any are left. If the repository is still there, opening it again makes a new project.
+- **Forgetting** a project drops it from strata with what was kept for it: saved terminals, its intake conversation and ideas, agents' briefs, "always allow" rules. Files on disk are not touched. Close it first, and close its windows, scratch terminal and agent sessions: strata refuses while any are left. If the repository is still there, opening it again makes a new project.
 - **Colours** are given in order and freed when a project closes, so a project can get a different colour next time. Cyan, mauve and the battery colours are never used for projects.
 
 `strata window list` shows every window and its project, and `strata window focus <address>` jumps to one. `strata window move-monitor [--monitor DP-2]` sends the focused window to the project on another monitor, and `strata window to-previous` to the previous project.

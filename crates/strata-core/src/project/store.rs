@@ -154,11 +154,13 @@ pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<ProjectRow>> {
 }
 
 /// Finds a project by path, workspace name or display name, in that order.
+/// Two projects can share a display name (two `strata` checkouts): the
+/// older one is found.
 pub fn find(conn: &Connection, key: &str) -> rusqlite::Result<Option<ProjectRow>> {
     for column in ["path", "workspace", "name"] {
         let found = conn
             .query_row(
-                &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE {column} = ?1 LIMIT 1"),
+                &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE {column} = ?1 ORDER BY id LIMIT 1"),
                 [key],
                 project,
             )
@@ -186,8 +188,11 @@ pub fn upsert(conn: &Connection, path: &str, name: &str) -> rusqlite::Result<Pro
     let base = slug(name);
     let mut workspace = base.clone();
     let mut n = 2;
+    // Not another project's workspace, nor its name: `find` looks a key up
+    // by workspace before name, so a renamed project's name taken as a
+    // workspace would make that name find the new project instead.
     while conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM projects WHERE workspace = ?1)",
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE workspace = ?1 OR name = ?1)",
         [&workspace],
         |r| r.get::<_, bool>(0),
     )? {
@@ -734,6 +739,18 @@ mod tests {
         assert_eq!(colour_of(&conn, "/p17"), Some(2));
         conn.execute("DELETE FROM projects", []).unwrap();
         conn.execute_batch(compact.sql).unwrap();
+    }
+
+    #[test]
+    fn a_new_workspace_never_takes_a_renamed_projects_name() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let a = upsert(&conn, "/src/a", "a").unwrap();
+        rename(&conn, a.id, "tools").unwrap();
+        let tools = upsert(&conn, "/src/tools", "tools").unwrap();
+        assert_eq!(tools.workspace, "tools-2");
+        assert_eq!(find(&conn, "tools").unwrap().unwrap().id, a.id);
+        assert_eq!(find(&conn, "tools-2").unwrap().unwrap().id, tools.id);
     }
 
     #[test]

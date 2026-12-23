@@ -152,7 +152,8 @@ function power(part) {
 
 // "Rename <project>…" for each project (project.rename: Palette.qml then
 // takes the new name in the input), and "Forget <project>" for a closed one
-// with no windows left (project.forget, on a second Enter): one whose
+// with no windows left (project.forget, on a second Enter, whose row says
+// what goes with it): one whose
 // repository moved or is gone. Home is neither: leave it out of `projects`.
 // strata-core refuses a project that still has agents, and says so.
 function projectActions(projects) {
@@ -178,6 +179,8 @@ function projectActions(projects) {
                 extra: "forget remove delete project moved gone " + p.path,
                 hint: "project.forget",
                 confirm: true,
+                // What a second Enter deletes, for good.
+                confirmHint: "Enter again: delete its terminals, intake, ideas and transcripts",
                 forget: p
             });
     }

@@ -183,6 +183,20 @@ impl ProjectService {
         })
     }
 
+    /// Whether the scratch `key` (a project's workspace) has a window, or
+    /// one on its way: `project.forget` must not leave it behind, for the
+    /// next project to take that workspace would take the scratch too.
+    pub(super) fn has_scratch(&self, inner: &Inner, key: &str) -> bool {
+        inner
+            .windows
+            .values()
+            .any(|c| scratch_key(&self.config, c) == Some(key))
+            || inner
+                .scratch_launches
+                .iter()
+                .any(|l| l.key == key && l.pending(&self.proc))
+    }
+
     /// `scratch.hide`: hides the shown scratch, if any (the shell's
     /// click-outside, and the palette opening).
     pub async fn hide_scratch(&self) -> Result<(), RpcError> {

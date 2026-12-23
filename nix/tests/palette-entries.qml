@@ -127,6 +127,7 @@ TestCase {
         compare(list[0].rename.id, 1);
         compare(list[2].label, "Forget gone");
         compare(list[2].confirm, true);
+        verify(list[2].confirmHint.indexOf("delete") >= 0);
         compare(list[2].forget.id, 2);
         compare(Entries.projectActions(null), []);
     }

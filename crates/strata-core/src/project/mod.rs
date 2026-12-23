@@ -1249,8 +1249,8 @@ impl ProjectService {
     /// such as one whose repository moved or is gone, with everything kept
     /// for it (see [`store::forget`]). Nothing on disk is touched. Only a
     /// project with nothing left running is forgotten: Home is refused, as
-    /// is a project that is open, has windows (parked ones included), or
-    /// has agents. Returns the project as it was.
+    /// is a project that is open, has windows (parked ones included), a
+    /// scratch terminal, or agents. Returns the project as it was.
     pub async fn forget(&self, key: &str) -> Result<ProjectInfo, RpcError> {
         let project = self.resolve(Some(key)).await?;
         if project.is_home() {
@@ -1275,6 +1275,12 @@ impl ProjectService {
                 info.name, info.windows
             )));
         }
+        if self.has_scratch(&inner, &project.workspace) {
+            return Err(RpcError::invalid_params(format!(
+                "{} still has its scratch terminal: open it and exit the scratch first",
+                info.name
+            )));
+        }
         let agents = self.agents_in(project.id);
         if agents > 0 {
             return Err(RpcError::invalid_params(format!(
@@ -1282,10 +1288,31 @@ impl ProjectService {
                 info.name
             )));
         }
-        store::forget(&self.store.conn(), project.id).map_err(db_err)?;
+        let terminals: Vec<i64> = {
+            let conn = self.store.conn();
+            let ids = store::terminals(&conn)
+                .map_err(db_err)?
+                .into_iter()
+                .filter(|r| r.project_id == project.id)
+                .map(|r| r.id)
+                .collect();
+            store::forget(&conn, project.id).map_err(db_err)?;
+            ids
+        };
+        // Nothing kept in memory may name it, or its workspace, which the
+        // next project of that name takes.
         inner.launches.retain(|l| l.project_id != project.id);
+        for id in terminals {
+            inner.removals.remove(&id);
+        }
         for list in inner.history.values_mut() {
             list.retain(|&id| id != project.id);
+        }
+        inner
+            .shown_at_removal
+            .retain(|_, ws| *ws != project.workspace);
+        if inner.active_project == Some(project.id) {
+            inner.active_project = None;
         }
         tracing::info!("project {} ({}) forgotten", info.name, info.path);
         self.publish(&inner);
