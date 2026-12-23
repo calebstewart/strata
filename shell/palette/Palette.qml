@@ -220,9 +220,10 @@ PanelWindow {
     // A tray item's menu (#343): { id, name, from, stop, entries, path,
     // loading, error, revision } while it is up. `from` is "palette" (Esc
     // at the top goes back to the search) or "overlay" (Esc closes);
-    // `path` the entry ids of the open submenus; `stop` the background
-    // app's { instance, stopping }, or null; `revision` the menu's
-    // `menuRevision` when read (-1 before).
+    // `path` the open submenus ([{ id, label }]); `entries` the level
+    // shown, read from the app for that submenu (`tray.menu` with
+    // `parent`); `stop` the background app's { instance, stopping }, or
+    // null; `revision` the menu's `menuRevision` when read (-1 before).
     property var trayMenu: null
     property int trayMenuSeq: 0
     property bool designsLoading: false
@@ -1470,17 +1471,20 @@ PanelWindow {
         fetchTrayMenu(true);
     }
 
-    // Asked on opening, and again when the app changes it.
+    // The level shown, asked on opening, on entering or leaving a submenu,
+    // and again when the app changes it.
     function fetchTrayMenu(resetSelection) {
         const m = trayMenu;
         if (!m || !m.id)
             return;
         const seq = ++trayMenuSeq;
-        StrataState.call("tray.menu", { id: m.id }, (err, result) => {
+        const parent = m.path.length > 0 ? m.path[m.path.length - 1].id : 0;
+        StrataState.call("tray.menu", { id: m.id, parent: parent }, (err, result) => {
             if (!open || !trayMenu || trayMenu.id !== m.id || seq !== trayMenuSeq)
                 return;
-            // No dbusmenu: the app was asked to show its own.
-            if (!err && !result) {
+            // No dbusmenu: the app was asked to show its own. An app in the
+            // background still has Stop, so the mode stays for it.
+            if (!err && !result && !trayMenu.stop) {
                 close();
                 return;
             }
@@ -1489,13 +1493,22 @@ PanelWindow {
                 next.error = "Cannot read the menu: " + err.message;
             } else {
                 next.error = "";
-                next.entries = result.entries ?? [];
-                next.revision = result.revision ?? 0;
-                next.path = Tray.level(next.entries, next.path).path;
+                next.entries = result?.entries ?? [];
+                next.revision = result ? (result.revision ?? 0) : -1;
             }
             trayMenu = next;
             refresh(resetSelection);
         });
+    }
+
+    // Shows another level: `path` its submenus.
+    function goTrayLevel(path) {
+        trayMenu = Object.assign({}, trayMenu, { path: path, entries: [], loading: true, error: "" });
+        query = "";
+        input.text = "";
+        status = "";
+        refresh(true);
+        fetchTrayMenu(true);
     }
 
     function refreshTrayMenu(resetSelection) {
@@ -1505,8 +1518,7 @@ PanelWindow {
         resetOnRank = false;
         confirming = -1;
         const selected = results[current] ? results[current].entry.key : null;
-        const at = Tray.level(trayMenu.entries, trayMenu.path);
-        results = Tray.menuRows(at.entries, query, at.path.length === 0 ? trayMenu.stop : null);
+        results = Tray.menuRows(trayMenu.entries, query, trayMenu.path.length === 0 ? trayMenu.stop : null);
         const kept = resetSelection || !selected ? -1 : results.findIndex(r => r.entry.key === selected);
         current = Math.max(kept, 0);
     }
@@ -1518,10 +1530,7 @@ PanelWindow {
             return;
         switch (Tray.choice(entry)) {
         case "open":
-            trayMenu = Object.assign({}, m, { path: m.path.concat([entry.menuEntry.id]) });
-            query = "";
-            input.text = "";
-            refresh(true);
+            goTrayLevel(m.path.concat([{ id: entry.menuEntry.id, label: entry.menuEntry.label }]));
             break;
         case "choose":
             StrataState.call("tray.menuEvent", { id: m.id, entry: entry.menuEntry.id }, err => err ? fail(err.message) : close());
@@ -1540,11 +1549,7 @@ PanelWindow {
         if (!m)
             return;
         if (m.path.length > 0) {
-            trayMenu = Object.assign({}, m, { path: m.path.slice(0, -1) });
-            query = "";
-            input.text = "";
-            status = "";
-            refresh(true);
+            goTrayLevel(m.path.slice(0, -1));
         } else if (m.from === "palette") {
             endTrayMenuState();
             status = "";
@@ -1556,12 +1561,13 @@ PanelWindow {
         }
     }
 
-    // What leaving the mode clears: strata-core stops counting its changes.
+    // What leaving the mode clears: strata-core stops counting its changes,
+    // a read still on its way included.
     function endTrayMenuState() {
         const m = trayMenu;
         trayMenu = null;
         trayMenuSeq++;
-        if (m && m.id && m.revision >= 0)
+        if (m && m.id)
             StrataState.call("tray.menuClosed", { id: m.id }, () => {});
     }
 
@@ -2624,7 +2630,7 @@ PanelWindow {
                         textFormat: Text.PlainText
                         visible: (!!root.sending || !!root.sharing || !!root.choosing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor || !!root.trayMenu) && input.text === ""
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.trayMenu ? "Search " + Tray.crumbs(root.trayMenu.name, root.trayMenu.entries, root.trayMenu.path) + "…" : root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? "Send screenshot to…" : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
+                        text: root.trayMenu ? "Search " + Tray.crumbs(root.trayMenu.name, root.trayMenu.path) + "…" : root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? "Send screenshot to…" : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
                         color: Theme.text3
                         font: parent.font
                     }

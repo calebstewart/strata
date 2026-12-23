@@ -311,8 +311,8 @@ pub trait Calls: Send + Sync {
         delta: i32,
         orientation: &str,
     ) -> BoxFuture<'_, Result<(), CallError>>;
-    /// `AboutToShow` for entry `id`, then `GetLayout` from the root.
-    fn layout(&self, menu: &Target) -> BoxFuture<'_, Result<menu::Node, CallError>>;
+    /// `AboutToShow` for entry `parent`, then `GetLayout` from it.
+    fn layout(&self, menu: &Target, parent: i32) -> BoxFuture<'_, Result<menu::Node, CallError>>;
     /// `Event(id, "clicked", …)`.
     fn clicked(&self, menu: &Target, id: i32) -> BoxFuture<'_, Result<(), CallError>>;
 }
@@ -350,6 +350,9 @@ struct Item {
     /// Bumped while a menu is open and the app changes it.
     menu_revision: u64,
     menu_open: bool,
+    /// Bumped by each `tray.menuClosed`: a read that started before one
+    /// does not open the menu again when it ends.
+    menu_epoch: u64,
 }
 
 #[derive(Default)]
@@ -364,6 +367,13 @@ pub struct Tray {
     calls: OnceLock<Arc<dyn Calls>>,
     status: Mutex<ServerStatus>,
     inner: Mutex<Inner>,
+}
+
+/// See [`Tray::prepare`].
+pub enum Prepared {
+    Unchanged,
+    Icon(icon::Chosen),
+    Choose,
 }
 
 /// Why a registration was refused.
@@ -429,12 +439,14 @@ impl Tray {
             Item {
                 reg,
                 app_id,
-                // A re-registration keeps its place and what was read.
+                // A re-registration keeps its place, what was read, and its
+                // open menu's state, so an open menu still follows changes.
                 seq: old.as_ref().map_or(seq, |o| o.seq),
                 props: old.as_ref().and_then(|o| o.props.clone()),
+                menu_revision: old.as_ref().map_or(0, |o| o.menu_revision),
+                menu_open: old.as_ref().is_some_and(|o| o.menu_open),
+                menu_epoch: old.as_ref().map_or(0, |o| o.menu_epoch),
                 icon: old.map(|o| o.icon).unwrap_or_default(),
-                menu_revision: 0,
-                menu_open: false,
             },
         );
         Ok(())
@@ -452,8 +464,39 @@ impl Tray {
         self.lock().items.get(id).map(|i| i.reg.clone())
     }
 
-    /// The item's properties were read.
+    /// The item's properties were read, the icon worked out here with no
+    /// lock held. The daemon ([`dbus`]) calls [`Tray::prepare`] and
+    /// [`Tray::store_props`] instead, to work it out off the executor.
+    #[cfg(test)]
     pub fn set_props(&self, id: &str, props: Props) {
+        let icon = match self.prepare(id, &props) {
+            Prepared::Unchanged => return,
+            Prepared::Icon(icon) => icon,
+            Prepared::Choose => icon::choose(&props, self.files.as_ref()),
+        };
+        self.store_props(id, props, icon);
+    }
+
+    /// What storing `props` takes: nothing (the same as stored, or no such
+    /// item), the stored icon (no icon property changed), or a new choice.
+    pub fn prepare(&self, id: &str, props: &Props) -> Prepared {
+        let inner = self.lock();
+        let Some(item) = inner.items.get(id) else {
+            return Prepared::Unchanged;
+        };
+        match &item.props {
+            Some(old) if old == props => Prepared::Unchanged,
+            Some(old) if icon::same_icon(old, props) => Prepared::Icon(item.icon.clone()),
+            _ => Prepared::Choose,
+        }
+    }
+
+    pub fn files(&self) -> Arc<dyn icon::Files> {
+        self.files.clone()
+    }
+
+    /// Stores what was read and its icon.
+    pub fn store_props(&self, id: &str, props: Props, icon: icon::Chosen) {
         let mut inner = self.lock();
         let Some(item) = inner.items.get_mut(id) else {
             return;
@@ -461,7 +504,7 @@ impl Tray {
         if item.props.as_ref() == Some(&props) {
             return;
         }
-        item.icon = icon::choose(&props, self.files.as_ref());
+        item.icon = icon;
         item.props = Some(props);
         self.publish(&inner);
     }
@@ -568,11 +611,14 @@ impl Tray {
             .map_err(|e| e.into_rpc("Scroll"))
     }
 
-    /// The item's menu, as the part's entries (see [`menu::entries`]). An
+    /// The entries under `parent` (0, the root) of the item's menu, as the
+    /// part's entries (see [`menu::entries`]): the app is told it is about
+    /// to be shown first, so a submenu it fills in lazily is filled in. An
     /// item with no dbusmenu gets `ContextMenu` (the app draws its own)
     /// and `null`.
-    pub async fn menu(&self, id: &str) -> Result<Value, RpcError> {
+    pub async fn menu(&self, id: &str, parent: i32) -> Result<Value, RpcError> {
         let (item, menu, _) = self.target(id)?;
+        let epoch = self.lock().items.get(id).map_or(0, |i| i.menu_epoch);
         let Some(menu) = menu else {
             self.calls()?
                 .context_menu(&item, 0, 0)
@@ -582,11 +628,13 @@ impl Tray {
         };
         let root = self
             .calls()?
-            .layout(&menu)
+            .layout(&menu, parent)
             .await
             .map_err(|e| e.into_rpc("the menu"))?;
         let mut inner = self.lock();
         let revision = match inner.items.get_mut(id) {
+            // Closed while it was being read: it stays closed.
+            Some(item) if item.menu_epoch != epoch => item.menu_revision,
             Some(item) => {
                 let changed = !item.menu_open;
                 item.menu_open = true;
@@ -605,6 +653,7 @@ impl Tray {
     pub fn menu_closed(&self, id: &str) {
         let mut inner = self.lock();
         if let Some(item) = inner.items.get_mut(id) {
+            item.menu_epoch += 1;
             if item.menu_open {
                 item.menu_open = false;
                 self.publish(&inner);

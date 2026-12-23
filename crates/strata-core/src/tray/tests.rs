@@ -503,6 +503,8 @@ fn a_layout_is_bounded_in_depth_and_size() {
 struct FakeCalls {
     log: Mutex<Vec<String>>,
     no_activate: bool,
+    /// Layouts wait for this, when set.
+    gate: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl Calls for FakeCalls {
@@ -544,12 +546,18 @@ impl Calls for FakeCalls {
             .push(format!("scroll {} {delta} {o}", item.path));
         Box::pin(async { Ok(()) })
     }
-    fn layout(&self, menu: &Target) -> BoxFuture<'_, Result<menu::Node, CallError>> {
+    fn layout(&self, menu: &Target, parent: i32) -> BoxFuture<'_, Result<menu::Node, CallError>> {
         self.log
             .lock()
             .unwrap()
-            .push(format!("layout {}", menu.path));
-        Box::pin(async { Ok(menu::root(0, &HashMap::new(), &owned(sample_layout()))) })
+            .push(format!("layout {} {parent}", menu.path));
+        let gate = self.gate.clone();
+        Box::pin(async move {
+            if let Some(g) = gate {
+                g.notified().await;
+            }
+            Ok(menu::root(0, &HashMap::new(), &owned(sample_layout())))
+        })
     }
     fn clicked(&self, menu: &Target, id: i32) -> BoxFuture<'_, Result<(), CallError>> {
         self.log
@@ -610,12 +618,12 @@ async fn a_menu_is_followed_while_open() {
     // Closed: changes are not counted.
     tray.menu_changed(":1.1/item");
     assert_eq!(part(&hub)["items"][0]["menuRevision"], 0);
-    let menu = tray.menu(":1.1/item").await.unwrap();
+    let menu = tray.menu(":1.1/item", 0).await.unwrap();
     assert_eq!(menu["revision"], 0);
     assert_eq!(menu["entries"][0]["label"], "Open Discord");
     tray.menu_changed(":1.1/item");
     assert_eq!(part(&hub)["items"][0]["menuRevision"], 1);
-    assert_eq!(tray.menu(":1.1/item").await.unwrap()["revision"], 1);
+    assert_eq!(tray.menu(":1.1/item", 0).await.unwrap()["revision"], 1);
     tray.menu_event(":1.1/item", 8).await.unwrap();
     tray.menu_closed(":1.1/item");
     tray.menu_changed(":1.1/item");
@@ -625,8 +633,8 @@ async fn a_menu_is_followed_while_open() {
     assert_eq!(
         *calls.log.lock().unwrap(),
         [
-            "layout /MenuBar",
-            "layout /MenuBar",
+            "layout /MenuBar 0",
+            "layout /MenuBar 0",
             "clicked /MenuBar 8",
             "secondary /item",
             "scroll /item -120 vertical"
@@ -637,7 +645,7 @@ async fn a_menu_is_followed_while_open() {
     let mut p = props("A");
     p.menu.clear();
     tray.set_props(":1.1/item", p);
-    assert_eq!(tray.menu(":1.1/item").await.unwrap(), Value::Null);
+    assert_eq!(tray.menu(":1.1/item", 0).await.unwrap(), Value::Null);
     assert!(tray.menu_event(":1.1/item", 1).await.is_err());
 }
 
@@ -712,7 +720,12 @@ struct FakeMenu(Arc<Mutex<ItemState>>);
 
 #[zbus::interface(name = "com.canonical.dbusmenu")]
 impl FakeMenu {
-    fn get_layout(&self, _parent: i32, _depth: i32, _props: Vec<String>) -> Layout {
+    fn get_layout(&self, parent: i32, _depth: i32, _props: Vec<String>) -> Layout {
+        if parent == 5 {
+            // Filled in lazily: only once it is about to be shown.
+            let online = entry(6, &[("label", V::from("Online"))], vec![]);
+            return (3, (5, HashMap::new(), owned(vec![online])));
+        }
         (3, (0, HashMap::new(), owned(sample_layout())))
     }
     fn about_to_show(&self, id: i32) -> bool {
@@ -830,8 +843,10 @@ async fn an_item_on_the_bus_is_listed_used_and_dropped() {
     // Clicks and menus reach the app.
     assert!(!tray.activate(&id).await.unwrap());
     tray.scroll(&id, 3, true).await.unwrap();
-    let menu = tray.menu(&id).await.unwrap();
-    assert_eq!(menu["entries"][3]["children"][0]["label"], "Online");
+    let menu = tray.menu(&id, 0).await.unwrap();
+    assert_eq!(menu["entries"][3]["submenu"], true);
+    let sub = tray.menu(&id, 5).await.unwrap();
+    assert_eq!(sub["entries"][0]["label"], "Online");
     tray.menu_event(&id, 8).await.unwrap();
     assert_eq!(
         state.lock().unwrap().calls,
@@ -839,6 +854,7 @@ async fn an_item_on_the_bus_is_listed_used_and_dropped() {
             "activate 0 0",
             "scroll 3 horizontal",
             "about 0",
+            "about 5",
             "event 8 clicked"
         ]
     );
@@ -886,4 +902,86 @@ async fn a_taken_watcher_name_is_left_alone() {
         .await
         .is_none());
     assert_eq!(part(&hub)["server"], "taken");
+}
+
+#[test]
+fn a_lazy_submenu_is_a_submenu_before_it_has_children() {
+    let lazy = entry(
+        9,
+        &[
+            ("label", V::from("Later")),
+            ("children-display", V::from("submenu")),
+        ],
+        vec![],
+    );
+    let root = menu::root(0, &HashMap::new(), &owned(vec![lazy]));
+    let entries = menu::entries(&root);
+    assert_eq!(entries[0]["submenu"], true);
+    assert_eq!(entries[0]["children"], json!([]));
+    let plain = menu::root(
+        0,
+        &HashMap::new(),
+        &owned(vec![entry(1, &[("label", V::from("x"))], vec![])]),
+    );
+    assert_eq!(menu::entries(&plain)[0]["submenu"], false);
+}
+
+#[test]
+fn a_re_registration_keeps_an_open_menu_following() {
+    let hub = Arc::new(StateHub::new());
+    let tray = Tray::new(hub.clone(), Arc::new(NoFiles));
+    tray.attach(Arc::new(FakeCalls::default()));
+    tray.register(reg(":1.1", "/item"), String::new()).unwrap();
+    tray.set_props(":1.1/item", props("A"));
+    futures_util::FutureExt::now_or_never(tray.menu(":1.1/item", 0))
+        .unwrap()
+        .unwrap();
+    tray.menu_changed(":1.1/item");
+    tray.register(reg(":1.1", "/item"), String::new()).unwrap();
+    tray.menu_changed(":1.1/item");
+    assert_eq!(part(&hub)["items"][0]["menuRevision"], 2);
+}
+
+#[tokio::test]
+async fn a_menu_closed_while_it_is_read_stays_closed() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let (hub, tray, _calls) = with_calls(FakeCalls {
+        gate: Some(gate.clone()),
+        ..FakeCalls::default()
+    });
+    let reading = {
+        let tray = tray.clone();
+        tokio::spawn(async move { tray.menu(":1.1/item", 0).await })
+    };
+    tokio::task::yield_now().await;
+    tray.menu_closed(":1.1/item");
+    gate.notify_one();
+    reading.await.unwrap().unwrap();
+    tray.menu_changed(":1.1/item");
+    assert_eq!(part(&hub)["items"][0]["menuRevision"], 0);
+}
+
+#[test]
+fn the_icon_is_kept_when_only_other_properties_change() {
+    struct Counting(Mutex<usize>);
+    impl icon::Files for Counting {
+        fn find(&self, _: &Path, _: &str) -> Option<String> {
+            *self.0.lock().unwrap() += 1;
+            Some("file:///t/a.svg".into())
+        }
+    }
+    let files = Arc::new(Counting(Mutex::new(0)));
+    let hub = Arc::new(StateHub::new());
+    let tray = Tray::new(hub.clone(), files.clone());
+    tray.register(reg(":1.1", "/item"), String::new()).unwrap();
+    let mut p = props("A");
+    p.icon_theme_path = "/t".into();
+    tray.set_props(":1.1/item", p.clone());
+    p.title = "B".into();
+    tray.set_props(":1.1/item", p.clone());
+    assert_eq!(*files.0.lock().unwrap(), 1);
+    assert_eq!(part(&hub)["items"][0]["icon"], "file:///t/a.svg");
+    p.icon_name = "other".into();
+    tray.set_props(":1.1/item", p);
+    assert_eq!(*files.0.lock().unwrap(), 2);
 }

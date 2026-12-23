@@ -116,14 +116,23 @@ function lines(list, perLine) {
 function paletteEntries(trayPart, connected, names, icon) {
     if (!connected)
         return [];
+    const items = trayPart?.items ?? [];
+    // Keyed by app, so frecency outlives the item's bus name; by the item's
+    // id too when two share an app or an Id (Electron's
+    // "chrome_status_icon_1").
+    const base = i => i.appId || i.itemId || i.id;
+    const count = {};
+    for (const i of items)
+        count[base(i)] = (count[base(i)] ?? 0) + 1;
+    const key = i => count[base(i)] > 1 ? base(i) + "@" + i.id : base(i);
     const out = [];
-    for (const item of trayPart?.items ?? []) {
+    for (const item of items) {
         const name = itemName(item, names);
         const extra = [item.appId, item.itemId, item.title, item.tooltip, "tray status icon"].filter(s => s).join(" ");
         const hint = item.status === "needsAttention" ? "needs attention" : item.tooltip && item.tooltip !== name ? item.tooltip : "";
         out.push({
             kind: "tray",
-            key: "tray:" + (item.appId || item.itemId || item.id),
+            key: "tray:" + key(item),
             icon: icon(item),
             label: name,
             extra: extra,
@@ -133,7 +142,7 @@ function paletteEntries(trayPart, connected, names, icon) {
         if (item.hasMenu)
             out.push({
                 kind: "tray",
-                key: "tray-menu:" + (item.appId || item.itemId || item.id),
+                key: "tray-menu:" + key(item),
                 glyph: "☰",
                 label: name + " menu…",
                 extra: extra + " menu",
@@ -144,37 +153,20 @@ function paletteEntries(trayPart, connected, names, icon) {
     return out;
 }
 
-// The entries at `path` (entry ids, one per open submenu) of a menu; the
-// root's when the path no longer leads anywhere (the app changed it).
-// Returns { entries, path }: the path that was followed.
-function level(entries, path) {
-    let at = entries ?? [];
-    const followed = [];
-    for (const id of path ?? []) {
-        const next = at.find(e => e.id === id && (e.children?.length ?? 0) > 0);
-        if (!next)
-            break;
-        at = next.children;
-        followed.push(id);
-    }
-    return { entries: at, path: followed };
+// Whether a menu entry opens a submenu. One the app fills in when it is
+// shown has no children yet: strata-core reads it with its id as the parent.
+function isSubmenu(e) {
+    return !!e.submenu || (e.children?.length ?? 0) > 0;
 }
 
-// The labels of the open submenus: the input's placeholder says where it is.
-function crumbs(name, entries, path) {
-    const out = [name];
-    let at = entries ?? [];
-    for (const id of path ?? []) {
-        const next = at.find(e => e.id === id);
-        if (!next)
-            break;
-        out.push(next.label);
-        at = next.children ?? [];
-    }
-    return out.join(" › ");
+// The labels of the open submenus (`path`: [{ id, label }]): the input's
+// placeholder says where it is.
+function crumbs(name, path) {
+    return [name].concat((path ?? []).map(p => p.label)).join(" › ");
 }
 
-// The palette's rows for a menu level, filtered by `query` (a label
+// The palette's rows for a menu level (strata-core reads one at a time),
+// filtered by `query` (a label
 // containing it, case-insensitive). Separators go (the palette has no
 // dividers); so does an entry with no label. `stop`, when set, adds "Stop"
 // last: the Background portal's (#297), for an app in the background.
@@ -186,7 +178,7 @@ function menuRows(levelEntries, query, stop) {
             continue;
         if (q && !e.label.toLowerCase().includes(q))
             continue;
-        const submenu = (e.children?.length ?? 0) > 0;
+        const submenu = isSubmenu(e);
         const glyph = e.toggle === "checkmark" ? (e.checked ? "✓" : " ") : e.toggle === "radio" ? (e.checked ? "●" : "○") : submenu ? "›" : "·";
         rows.push({
             entry: {
@@ -223,5 +215,5 @@ function choice(entry) {
     const e = entry.menuEntry;
     if (!e || !e.enabled)
         return "";
-    return (e.children?.length ?? 0) > 0 ? "open" : "choose";
+    return isSubmenu(e) ? "open" : "choose";
 }

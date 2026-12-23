@@ -134,6 +134,18 @@ impl Watcher {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(reg.id.clone(), task.abort_handle());
+        // The sender may have left while it was looked up, before there was
+        // an item for its leaving to remove: then nothing else would.
+        let still_here = match BusName::try_from(sender.as_str()) {
+            Ok(n) => dbus.name_has_owner(n).await.unwrap_or(true),
+            Err(_) => true,
+        };
+        if !still_here {
+            tracing::info!("tray: {} left while registering", reg.id);
+            self.shared.tray.remove(&reg.id);
+            self.shared.stop_following(&reg.id);
+            return Ok(());
+        }
         Self::status_notifier_item_registered(&emitter, &reg.id).await?;
         Ok(())
     }
@@ -351,7 +363,7 @@ async fn follow_item(connection: Connection, shared: Arc<Shared>, id: String, it
         tokio::time::sleep(wait).await;
         match read_props(&connection, &item).await {
             Ok(props) => {
-                shared.tray.set_props(&id, props);
+                apply(&shared, &id, props).await;
                 read_ok = true;
                 break;
             }
@@ -373,7 +385,7 @@ async fn follow_item(connection: Connection, shared: Arc<Shared>, id: String, it
                 // The rest of the burst is in the read.
                 while let Some(Some(_)) = futures_util::FutureExt::now_or_never(items.next()) {}
                 match read_props(&connection, &item).await {
-                    Ok(props) => shared.tray.set_props(&id, props),
+                    Ok(props) => apply(&shared, &id, props).await,
                     Err(err) => tracing::debug!("tray: cannot read {id}: {err}"),
                 }
             }
@@ -391,6 +403,23 @@ async fn follow_item(connection: Connection, shared: Arc<Shared>, id: String, it
             else => break,
         }
     }
+}
+
+/// Stores what was read, its icon worked out off the executor: finding it
+/// in an item's `IconThemePath` reads the disk.
+async fn apply(shared: &Shared, id: &str, props: Props) {
+    let icon = match shared.tray.prepare(id, &props) {
+        super::Prepared::Unchanged => return,
+        super::Prepared::Icon(icon) => icon,
+        super::Prepared::Choose => {
+            let files = shared.tray.files();
+            let read = props.clone();
+            tokio::task::spawn_blocking(move || super::icon::choose(&read, files.as_ref()))
+                .await
+                .unwrap_or_default()
+        }
+    };
+    shared.tray.store_props(id, props, icon);
 }
 
 fn string(map: &HashMap<String, OwnedValue>, key: &str) -> String {
@@ -585,12 +614,12 @@ impl Calls for Bus {
         })
     }
 
-    fn layout(&self, menu: &Target) -> BoxFuture<'_, Result<menu::Node, CallError>> {
+    fn layout(&self, menu: &Target, parent: i32) -> BoxFuture<'_, Result<menu::Node, CallError>> {
         let menu = menu.clone();
         Box::pin(async move {
             // Some menus fill themselves in on AboutToShow; many have none.
             match self
-                .call(&menu, MENU_INTERFACE, "AboutToShow", &(0i32,))
+                .call(&menu, MENU_INTERFACE, "AboutToShow", &(parent,))
                 .await
             {
                 Ok(_) | Err(CallError::Unsupported) | Err(CallError::Failed(_)) => {}
@@ -601,7 +630,7 @@ impl Calls for Bus {
                     &menu,
                     MENU_INTERFACE,
                     "GetLayout",
-                    &(0i32, -1i32, Vec::<&str>::new()),
+                    &(parent, -1i32, Vec::<&str>::new()),
                 )
                 .await?;
             type Layout = (u32, (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>));

@@ -8,11 +8,13 @@
 //! ```json
 //! {"id": 3, "label": "Mute", "enabled": true, "toggle": "checkmark",
 //!  "checked": true, "separator": false, "icon": "theme:audio-volume-muted",
-//!  "children": []}
+//!  "submenu": false, "children": []}
 //! ```
 //!
 //! `visible: false` entries are left out. `toggle` is `checkmark`, `radio`
-//! or `""`. `children` is non-empty for a submenu. Labels are plain text
+//! or `""`. `submenu` is true for a submenu, whose `children` may still be
+//! empty when the app fills it in on `AboutToShow`: read it with its id as
+//! the parent. Labels are plain text
 //! with the `_` mnemonic marks removed. `icon-data` is not shown.
 
 use std::collections::HashMap;
@@ -183,12 +185,9 @@ fn entry(n: &Node) -> Option<Value> {
         .and_then(crate::notifications::image::icon_name)
         .map(|i| format!("theme:{i}"))
         .unwrap_or_default();
-    let children: Vec<Value> =
-        if n.str("children-display") == Some("submenu") || !n.children.is_empty() {
-            n.children.iter().filter_map(entry).collect()
-        } else {
-            Vec::new()
-        };
+    let children: Vec<Value> = n.children.iter().filter_map(entry).collect();
+    // A submenu the app fills in when it is shown may have no children yet.
+    let submenu = !children.is_empty() || n.str("children-display") == Some("submenu");
     Some(json!({
         "id": n.id,
         "label": if separator { String::new() } else { label(n.str("label").unwrap_or_default()) },
@@ -197,6 +196,7 @@ fn entry(n: &Node) -> Option<Value> {
         "checked": !toggle.is_empty() && n.int("toggle-state") == Some(1),
         "separator": separator,
         "icon": icon,
+        "submenu": submenu,
         "children": children,
     }))
 }

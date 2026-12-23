@@ -51,6 +51,16 @@ pub trait Files: Send + Sync {
     fn find(&self, dir: &Path, name: &str) -> Option<String>;
 }
 
+/// Whether two reads have the same icon properties: then the icon chosen
+/// for one is the other's.
+pub fn same_icon(a: &Props, b: &Props) -> bool {
+    a.icon_name == b.icon_name
+        && a.icon_theme_path == b.icon_theme_path
+        && a.icon_pixmap == b.icon_pixmap
+        && a.attention_icon_name == b.attention_icon_name
+        && a.attention_icon_pixmap == b.attention_icon_pixmap
+}
+
 pub fn choose(props: &Props, files: &dyn Files) -> Chosen {
     Chosen {
         normal: pick(

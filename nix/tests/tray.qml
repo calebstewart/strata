@@ -110,16 +110,25 @@ TestCase {
     }
 
     function test_submenus() {
-        const at = Tray.level(menu, [5]);
-        compare(at.path, [5]);
-        const rows = Tray.menuRows(at.entries, "", null);
+        // strata-core reads a submenu as its own level.
+        const rows = Tray.menuRows(menu[3].children, "", null);
         compare(rows.map(r => r.entry.glyph), ["●", "○"]);
         compare(rows[1].entry.hint, "unavailable");
-        compare(Tray.crumbs("Discord", menu, [5]), "Discord › Status");
-        // A path the menu no longer has: the root.
-        compare(Tray.level(menu, [42]).path, []);
-        compare(Tray.level(menu, [1]).path, []);
-        compare(Tray.level(undefined, [5]).entries, []);
+        compare(Tray.crumbs("Discord", [{ id: 5, label: "Status" }]), "Discord › Status");
+        compare(Tray.crumbs("Discord", []), "Discord");
+        // One the app fills in when shown: a submenu before it has children.
+        const lazy = { id: 9, label: "Later", enabled: true, toggle: "", checked: false, separator: false, icon: "", submenu: true, children: [] };
+        const row = Tray.menuRows([lazy], "", null)[0].entry;
+        compare(row.hint, "›");
+        compare(Tray.choice(row), "open");
+    }
+
+    // Two items with the same Id (Electron's) get keys of their own.
+    function test_palette_keys_are_unique() {
+        const a = item(":1.20/StatusNotifierItem", { itemId: "chrome_status_icon_1", title: "Slack" });
+        const b = item(":1.21/StatusNotifierItem", { itemId: "chrome_status_icon_1", title: "Discord" });
+        const keys = Tray.paletteEntries({ items: [a, b, steam] }, true, {}, i => "").map(e => e.key);
+        compare(keys, ["tray:chrome_status_icon_1@:1.20/StatusNotifierItem", "tray-menu:chrome_status_icon_1@:1.20/StatusNotifierItem", "tray:chrome_status_icon_1@:1.21/StatusNotifierItem", "tray-menu:chrome_status_icon_1@:1.21/StatusNotifierItem", "tray:steam"]);
     }
 
     function test_choice() {
@@ -127,7 +136,7 @@ TestCase {
         compare(Tray.choice(rows[0].entry), "choose");
         compare(Tray.choice(rows[2].entry), "open");
         compare(Tray.choice(rows[rows.length - 1].entry), "stop");
-        const disabled = Tray.menuRows(Tray.level(menu, [5]).entries, "", null)[1].entry;
+        const disabled = Tray.menuRows(menu[3].children, "", null)[1].entry;
         compare(Tray.choice(disabled), "");
     }
 }

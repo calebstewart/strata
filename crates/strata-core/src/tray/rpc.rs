@@ -17,6 +17,14 @@ struct IdParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct MenuParams {
+    id: String,
+    #[serde(default)]
+    parent: i32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ScrollParams {
     id: String,
     delta: i32,
@@ -57,9 +65,9 @@ pub fn register(registry: &mut Registry, tray: Arc<Tray>) {
         }
     });
     let t = tray.clone();
-    registry.register("tray.menu", move |p: IdParams| {
+    registry.register("tray.menu", move |p: MenuParams| {
         let t = t.clone();
-        async move { t.menu(&p.id).await }
+        async move { t.menu(&p.id, p.parent).await }
     });
     let t = tray.clone();
     registry.register("tray.menuClosed", move |p: IdParams| {
