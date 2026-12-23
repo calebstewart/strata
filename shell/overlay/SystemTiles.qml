@@ -610,7 +610,7 @@ Column {
         const b = battery;
         let detail = "";
         if (b && b.present)
-            detail = b.pluggedIn ? (b.percent >= c.end - 2 ? "held at " + c.end + "%" : "charging to " + c.end + "%") : "on battery · " + b.percent + "%";
+            detail = !b.pluggedIn ? "on battery · " + b.percent + "%" : b.percent > c.end + 2 ? "not charging · " + b.percent + "%" : b.percent >= c.end - 2 ? "held at " + c.end + "%" : "charging to " + c.end + "%";
         return { glyph: "battery-limit", iconKind: "on", value: c.end + "%", connected: true, detail: detail };
     }
 

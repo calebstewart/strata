@@ -24,15 +24,18 @@ Singleton {
     readonly property int percent: present ? Math.round(100 * charge) : -1
     readonly property bool full: present && device.state === UPowerDeviceState.FullyCharged
     readonly property bool charging: present && (device.state === UPowerDeviceState.Charging || device.state === UPowerDeviceState.PendingCharge)
-    // Plugged in and not charging: held at the charge limit (#244), or
-    // about to charge.
-    readonly property bool pending: present && device.state === UPowerDeviceState.PendingCharge
+    // Taking charge now (UPower's charging, not pending charge).
+    readonly property bool chargingNow: present && device.state === UPowerDeviceState.Charging
     // UPower knows the state. The display device passes through Unknown
-    // while it recomputes, which reads as neither charging nor full, so
-    // as unplugged: the charging pill ignores those readings.
+    // while it recomputes, when it is neither charging nor full: the
+    // charging pill ignores those readings.
     readonly property bool known: present && device.state !== UPowerDeviceState.Unknown
-    // Plugged in: charging or full.
-    readonly property bool pluggedIn: charging || full
+    // Plugged in: the AC adapter is online (UPower's OnBattery is false).
+    // Not from the battery's state alone: above the charge limit (#244) a
+    // plugged-in battery is neither charging nor full, and may even read
+    // as discharging. Charging or full count too, should UPower lack the
+    // adapter.
+    readonly property bool pluggedIn: present && (!UPower.onBattery || charging || full)
     readonly property bool low: present && !pluggedIn && charge < warnBelow
     readonly property bool critical: present && !pluggedIn && charge < criticalBelow
 

@@ -201,7 +201,7 @@ Item {
         name: "BatteryLabel"
 
         function battery(fields) {
-            return Object.assign({ percent: 78, full: false, charging: false, pending: false, timeToFull: 0, timeToEmpty: 18600 }, fields);
+            return Object.assign({ percent: 78, full: false, charging: false, chargingNow: false, pluggedIn: false, timeToFull: 0, timeToEmpty: 18600 }, fields);
         }
 
         function part(active, charge) {
@@ -217,15 +217,20 @@ Item {
 
         function test_held_at_the_limit_and_charging_to_full_once() {
             const limit = { enabled: true, end: 80, once: false };
-            compare(Power.peekLabel(battery({ percent: 80, charging: true, pending: true }), part("balanced", limit)), "80% · held at limit");
+            compare(Power.peekLabel(battery({ percent: 80, charging: true, pluggedIn: true }), part("balanced", limit)), "80% · held at limit");
             // Pending charge under the limit is about to charge, not held.
-            compare(Power.peekLabel(battery({ percent: 50, charging: true, pending: true }), part("balanced", limit)), "50% · charging");
-            compare(Power.peekLabel(battery({ percent: 64, charging: true, timeToFull: 3900 }), part(null, limit)), "64% · full in 1h 5m");
+            compare(Power.peekLabel(battery({ percent: 50, charging: true, pluggedIn: true }), part("balanced", limit)), "50% · charging");
+            compare(Power.peekLabel(battery({ percent: 64, charging: true, chargingNow: true, pluggedIn: true, timeToFull: 3900 }), part(null, limit)), "64% · full in 1h 5m");
             const once = { enabled: false, end: 80, once: true };
-            compare(Power.peekLabel(battery({ percent: 91, charging: true, timeToFull: 1500 }), part(null, once)), "91% · full in 25 min · to 100%");
-            compare(Power.peekLabel(battery({ percent: 100, charging: false, full: true }), part(null, once)), "100% · full");
-            verify(Power.held(battery({ percent: 79, pending: true }), part(null, limit)));
-            verify(!Power.held(battery({ percent: 79, pending: true }), part(null, once)));
+            compare(Power.peekLabel(battery({ percent: 91, charging: true, chargingNow: true, pluggedIn: true, timeToFull: 1500 }), part(null, once)), "91% · full in 25 min · to 100%");
+            compare(Power.peekLabel(battery({ percent: 100, charging: false, full: true, pluggedIn: true }), part(null, once)), "100% · full");
+            // Above the limit (turned on at 97%): plugged in, the battery
+            // neither charging nor full, it may even read as discharging.
+            compare(Power.peekLabel(battery({ percent: 97, pluggedIn: true, timeToEmpty: 0 }), part(null, limit)), "97% · above limit");
+            compare(Power.peekLabel(battery({ percent: 97, timeToEmpty: 30000 }), part(null, limit)), "97% · 8h 20m");
+            verify(Power.held(battery({ percent: 79, pluggedIn: true }), part(null, limit)));
+            verify(!Power.held(battery({ percent: 79, pluggedIn: true, chargingNow: true }), part(null, limit)));
+            verify(!Power.held(battery({ percent: 79, pluggedIn: true }), part(null, once)));
         }
     }
 }

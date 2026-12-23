@@ -55,7 +55,7 @@ Scope {
                 percent: Battery.percent,
                 full: Battery.full,
                 charging: Battery.charging,
-                pending: Battery.pending,
+                chargingNow: Battery.chargingNow,
                 known: Battery.known,
                 pluggedIn: Battery.pluggedIn
             })

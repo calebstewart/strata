@@ -68,7 +68,8 @@ Item {
             percent: Battery.percent,
             full: Battery.full,
             charging: Battery.charging,
-            pending: Battery.pending,
+            chargingNow: Battery.chargingNow,
+            pluggedIn: Battery.pluggedIn,
             timeToFull: d.timeToFull ?? 0,
             timeToEmpty: d.timeToEmpty ?? 0
         }, root.power);
