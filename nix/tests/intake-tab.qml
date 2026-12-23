@@ -346,7 +346,7 @@ Rectangle {
             verify(shown.indexOf("#41  open  Issue 41") >= 0, shown);
             verify(shown.indexOf("#43  closed  Issue 43  (pull request)") >= 0, shown);
             verify(find(writeCard, "comment").text.startsWith("Duplicate of #43"));
-            compare(find(writeCard, "approve").label, "Close #41  Ctrl+Enter");
+            compare(find(writeCard, "approve").label, "Close #41");
             find(writeCard, "approve").clicked();
             compare(approves.signalArguments[0][0], {});
             // Approving: no second approve, no decline.

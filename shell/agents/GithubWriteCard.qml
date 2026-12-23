@@ -9,7 +9,7 @@
 //   title   [Drawer: group rows by project       ]
 //   labels  [ui ×] [size: S ×]
 //   body    [Goal: …                             ]
-//   [File issue  Ctrl+Enter] [Decline]
+//   [File issue] [Decline]
 //
 // An edit shows only what would change: the old title struck through
 // above the new (editable), labels added and removed, the new body
@@ -17,7 +17,8 @@
 // nothing to edit. Title and body edits, and labels removed from a new
 // issue, go with Approve; strata-core checks them again.
 //
-// After Approve the card folds to the receipt (`receipt`: {ok, text, url})
+// Ctrl+Enter in its own title or body approves; in the reply box it never
+// does (it sends what is typed there). After Approve the card folds to the receipt (`receipt`: {ok, text, url})
 // until the next prompt is sent. A failure that wrote nothing stays on the
 // card as `error`, to try again or decline.
 //
@@ -135,11 +136,11 @@ Rectangle {
             return "Posting…";
         switch (kind) {
         case "create":
-            return "File issue  Ctrl+Enter";
+            return "File issue";
         case "update":
-            return "Save to GitHub  Ctrl+Enter";
+            return "Save to GitHub";
         case "close_duplicate":
-            return "Close #" + write.target.number + "  Ctrl+Enter";
+            return "Close #" + write.target.number;
         }
         return "";
     }

@@ -10274,6 +10274,9 @@ fn writes_route(target: &str) -> (u16, &'static str, String) {
         "/repos/o/r/issues/41" => issue(41, "open", false, "2026-12-21T00:00:00Z"),
         "/repos/o/r/issues/42" => issue(42, "closed", false, "2026-12-21T00:00:00Z"),
         "/repos/o/r/issues/43" => issue(43, "open", true, "2026-12-21T00:00:00Z"),
+        // GitHub fails partway through the comment: it may be posted.
+        "/repos/o/r/issues/44/comments" if write => (504, "", "{}".into()),
+        "/repos/o/r/issues/44" => issue(44, "open", false, "2026-12-21T00:00:00Z"),
         _ => (404, "", r#"{"message":"Not Found"}"#.into()),
     }
 }
@@ -10643,9 +10646,41 @@ async fn github_writes_are_checked_before_the_card_and_on_approve() {
         .await
         .unwrap();
     assert_eq!(receipt["text"], "Closed #41 as a duplicate of #40");
+
+    // An answer lost after GitHub may have written: the card goes, so it
+    // cannot be approved again blindly, and the receipt says to check.
+    let card = tool(
+        &registry,
+        &session,
+        close,
+        json!({"number": 44, "duplicate_of": 40}),
+    )
+    .await
+    .unwrap()["write"]
+        .clone();
+    let receipt = registry
+        .call(
+            "project.intake.github.approve",
+            json!({"project": 1, "id": card["id"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt["ok"], false);
+    let text = receipt["text"].as_str().unwrap();
+    assert!(text.starts_with("Unknown whether it was written"), "{text}");
+    assert!(text.contains("check on GitHub"), "{text}");
+    assert_eq!(intake_part(&f)[0]["githubWrite"], Value::Null);
+    assert!(registry
+        .call(
+            "project.intake.github.approve",
+            json!({"project": 1, "id": card["id"]}),
+        )
+        .await
+        .is_err());
+    assert_eq!(writes(&seen).len(), 4);
     let w = writes(&seen);
     assert_eq!(
-        w[1..],
+        w[1..3],
         [
             "POST /repos/o/r/issues/41/comments {\"body\":\"Duplicate of #40\"}".to_owned(),
             "PATCH /repos/o/r/issues/41 {\"duplicate_issue_id\":4000,\"state\":\"closed\",\"state_reason\":\"duplicate\"}".to_owned(),

@@ -2605,24 +2605,17 @@ FloatingWindow {
                         key: "Ctrl+Enter",
                         label: win.proposal ? "start the proposal" : "start the issue"
                     });
-                else if (win.githubWrite)
-                    out.push({
-                        key: "Ctrl+Enter",
-                        label: "approve the GitHub write"
-                    });
                 out.push({
                     key: "Ctrl+N",
                     label: "+ new (skip intake)"
                 });
                 return out;
             }
-            ctrlSubmits: win.intakeShown && (!!win.cardProposal || !!win.githubWrite)
-            onCtrlSubmit: background => {
-                if (win.cardProposal)
-                    card.submit(background);
-                else
-                    writeCard.submit();
-            }
+            // Never the GitHub write card's: Ctrl+Enter here sends what is
+            // typed (a "no, don't close it" must not close it). The card's
+            // own fields and its button approve.
+            ctrlSubmits: win.intakeShown && !!win.cardProposal
+            onCtrlSubmit: background => card.submit(background)
             sendLabel: win.selectedId === "new" ? (win.closedChosen >= 0 && reply.text.trim() === "" ? "reopen" : "start") : win.question ? "answer" : win.noteCount > 0 ? "send with " + win.noteCount + (win.noteCount === 1 ? " note" : " notes") : "send"
             notes: win.handedOff ? [] : win.notes
             reviewNotes: win.handedOff ? [] : win.reviewNotes

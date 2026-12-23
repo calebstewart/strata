@@ -435,8 +435,21 @@ impl Client {
         what: &str,
         write: bool,
     ) -> Result<Value, RpcError> {
-        let mut response =
-            response.map_err(|e| unavailable(Reason::Unreachable, unreachable(&e)))?;
+        let mut response = response.map_err(|e| {
+            let err = unavailable(Reason::Unreachable, unreachable(&e));
+            // A write that never connected was not sent; any other failure
+            // may have come after GitHub took it.
+            let unsent = match &e {
+                ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => true,
+                ureq::Error::Io(io) => io.kind() == std::io::ErrorKind::ConnectionRefused,
+                _ => false,
+            };
+            if write && !unsent {
+                maybe_written(err)
+            } else {
+                err
+            }
+        })?;
         let status = response.status().as_u16();
         let header = |name: &str| {
             response
@@ -454,10 +467,15 @@ impl Client {
             .limit(MAX_RESPONSE)
             .read_to_string()
             .map_err(|e| {
-                unavailable(
+                let err = unavailable(
                     Reason::Unreachable,
                     format!("cannot read GitHub's answer: {e}"),
-                )
+                );
+                if write && status < 400 {
+                    maybe_written(err)
+                } else {
+                    err
+                }
             })?;
         let value = || -> Result<Value, RpcError> {
             serde_json::from_str(&body).map_err(|_| {
@@ -493,8 +511,9 @@ impl Client {
                 .join(", ")
         };
         match status {
+            // Taken, but the answer is not what a write gives back.
+            200 | 201 if write => value().map_err(maybe_written),
             200 => value(),
-            201 if write => value(),
             401 => Err(unavailable(
                 Reason::Refused,
                 "GitHub refused strata's token (401): it may have expired or been revoked. \
@@ -505,7 +524,13 @@ impl Client {
                 Err(rate_limit_error(message, until))
             }
             // Every write follows a read that found the repository and the
-            // item: a refusal now is the token's, not a missing thing.
+            // item: a 404 now, or a 403 saying the token may not, is the
+            // token's refusal, not a missing thing. Any other 403 (a locked
+            // conversation, say) is GitHub's reason, said as it is.
+            403 if write && !token_refused(&answer) => Err(RpcError::invalid_params(format!(
+                "GitHub refused {what} (403){}",
+                said()
+            ))),
             403 | 404 if write => Err(unavailable(
                 Reason::ReadOnly,
                 format!(
@@ -561,6 +586,10 @@ impl Client {
             422 => Err(RpcError::invalid_params(format!(
                 "GitHub could not run this search{}",
                 said()
+            ))),
+            s if write && s >= 500 => Err(maybe_written(unavailable(
+                Reason::Other,
+                format!("GitHub answered {s} to the write of {what}{}", said()),
             ))),
             s => Err(unavailable(
                 Reason::Other,
@@ -1246,6 +1275,9 @@ pub struct ItemRef {
     /// it moved.
     #[serde(skip)]
     pub updated_at: String,
+    /// How many comments it has.
+    #[serde(skip)]
+    pub comments: usize,
 }
 
 impl ItemRef {
@@ -1263,6 +1295,7 @@ impl ItemRef {
             url: url(repo, if pull { "pull" } else { "issues" }, number),
             id: v["id"].as_u64(),
             updated_at: v["updated_at"].as_str().unwrap_or_default().to_owned(),
+            comments: v["comments"].as_u64().unwrap_or(0) as usize,
         }
     }
 }
@@ -1275,6 +1308,11 @@ pub struct IssueNow {
     pub item: ItemRef,
     pub body: String,
     pub labels: Vec<String>,
+    /// It has labels a card cannot show as they are ([`raw_labels`] leaves
+    /// them out): setting its labels, which replaces them all, would drop
+    /// them unseen, so that is refused.
+    #[serde(skip)]
+    pub hidden_labels: bool,
 }
 
 /// What a create or an edit sets: `None` leaves it as it is.
@@ -1352,10 +1390,13 @@ impl Client {
                 "#{number} is a pull request: only issues can be edited"
             )));
         }
+        let labels = raw_labels(&v["labels"]);
+        let all = v["labels"].as_array().map_or(0, Vec::len);
         Ok(IssueNow {
             item,
             body: issue_body(v["body"].as_str().unwrap_or_default()).unwrap_or_default(),
-            labels: raw_labels(&v["labels"]),
+            hidden_labels: labels.len() < all,
+            labels,
         })
     }
 
@@ -1440,7 +1481,8 @@ impl Client {
 
     /// Closes `target` as a duplicate of `original`: first the comment
     /// `Duplicate of #N` (GitHub marks it a duplicate from that, for
-    /// issues and pull requests alike), then the close: an issue's with
+    /// issues and pull requests alike), unless one of its latest comments
+    /// is that already (a close that failed before), then the close: an issue's with
     /// the reason `duplicate`, a pull request's plainly (it takes no
     /// reason). An error only if nothing was posted.
     pub fn close_duplicate(
@@ -1449,12 +1491,20 @@ impl Client {
         original: &ItemRef,
     ) -> Result<Closed, RpcError> {
         let n = target.number;
-        self.send(
-            Write::Post,
-            &self.repo_path(&format!("issues/{n}/comments")),
-            &json!({"body": duplicate_comment(original.number)}),
-            &format!("the comment on #{n}"),
-        )?;
+        let comment = duplicate_comment(original.number);
+        // Posted already (a close that failed before): not again.
+        let posted = self
+            .latest_comments(n, target.comments, &format!("the comments on #{n}"))?
+            .iter()
+            .any(|c| c["body"].as_str().map(str::trim) == Some(comment.as_str()));
+        if !posted {
+            self.send(
+                Write::Post,
+                &self.repo_path(&format!("issues/{n}/comments")),
+                &json!({"body": comment}),
+                &format!("the comment on #{n}"),
+            )?;
+        }
         let close = |body: Value| {
             let path = if target.pull {
                 self.repo_path(&format!("pulls/{n}"))
@@ -1484,6 +1534,46 @@ impl Client {
             Err(e) => Ok(Closed::Failed(e.message)),
         }
     }
+}
+
+/// `err`, for a write that may have been made: GitHub may have taken it
+/// before the answer was lost (`data.written: "unknown"`), so it must not
+/// be sent again blindly.
+fn maybe_written(mut err: RpcError) -> RpcError {
+    if let Some(data) = err.data.as_mut() {
+        data["written"] = json!("unknown");
+    } else {
+        err.data = Some(json!({"written": "unknown"}));
+    }
+    err.message.push_str(
+        ". GitHub may have made the write before its answer was lost: check on GitHub \
+         before trying again",
+    );
+    err
+}
+
+/// Whether `err` is a write that may have been made ([`maybe_written`]).
+pub fn written_unknown(err: &RpcError) -> bool {
+    err.data.as_ref().is_some_and(|d| d["written"] == "unknown")
+}
+
+/// A 403 answer that says the token may not write (its scope or
+/// permissions), not some other reason GitHub would not.
+fn token_refused(answer: &Value) -> bool {
+    let message = answer["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    message.is_empty()
+        || [
+            "not accessible",
+            "permission",
+            "scope",
+            "must have",
+            "forbids",
+        ]
+        .iter()
+        .any(|m| message.contains(m))
 }
 
 /// The comment a duplicate's close posts.
@@ -2246,6 +2336,19 @@ mod tests {
                 (201, "", r#"{"id": 1}"#.into())
             }
             "/repos/o/r/pulls/7" if write => ok(json!({"number": 7})),
+            // Locked: a 403 that is not the token's.
+            "/repos/o/r/issues/22" if write => (
+                403,
+                "",
+                r#"{"message":"Unable to update issue because it is locked."}"#.into(),
+            ),
+            // GitHub failed partway: the write may have been made.
+            "/repos/o/r/issues/23" if write => (502, "", r#"{"message":"Bad Gateway"}"#.into()),
+            // A close that failed before: its comment is there already.
+            "/repos/o/r/issues/15/comments" if !write => ok(json!([
+                {"user": {"login": "me"}, "body": " Duplicate of #5\n"},
+            ])),
+            "/repos/o/r/issues/15" if write => ok(json!({"number": 15})),
             "/repos/o/r/issues/7" => ok(json!({
                 "number": 7, "title": "Group the drawer\nby project", "state": "open",
                 "draft": true, "user": {"login": "alice"}, "comments": 2,
@@ -2406,6 +2509,7 @@ mod tests {
             url: String::new(),
             id: Some(number * 10),
             updated_at: String::new(),
+            comments: 0,
         }
     }
 
@@ -2506,6 +2610,21 @@ mod tests {
         assert!(!err.message.contains("gho_test"));
         let err = c.update_issue(21, &IssueFields::default()).unwrap_err();
         assert!(err.message.contains("redirected"), "{}", err.message);
+        assert!(!written_unknown(&err));
+        // Another 403 is GitHub's reason, not the token's.
+        let err = c.update_issue(22, &IssueFields::default()).unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS);
+        assert!(err.message.contains("it is locked"), "{}", err.message);
+        assert!(!written_unknown(&err));
+        // A 5xx may have written: it says so, for the caller not to retry.
+        let err = c.update_issue(23, &IssueFields::default()).unwrap_err();
+        assert!(written_unknown(&err), "{err:?}");
+        assert!(err.message.contains("check on GitHub"), "{}", err.message);
+        // So may a timeout; a connection never made did not.
+        let dead = client("http://127.0.0.1:9");
+        assert!(!written_unknown(
+            &dead.update_issue(1, &IssueFields::default()).unwrap_err()
+        ));
         assert!(!seen
             .lock()
             .unwrap()
@@ -2578,6 +2697,28 @@ mod tests {
         // The original is a pull request: no issue id is sent.
         let w = writes(before);
         assert!(!w[1].1.contains("duplicate_issue_id"), "{:?}", w[1]);
+        // The comment is there already (a close that failed before): only
+        // the close is sent.
+        let before = seen.lock().unwrap().len();
+        let commented = ItemRef {
+            comments: 1,
+            ..item(15, false)
+        };
+        assert_eq!(
+            c.close_duplicate(&commented, &item(5, false)).unwrap(),
+            Closed::Done
+        );
+        let w: Vec<String> = writes(before)
+            .into_iter()
+            .map(|(m, t)| format!("{m} {}", t.split(['?', ' ']).next().unwrap()))
+            .collect();
+        assert_eq!(
+            w,
+            [
+                "GET /repos/o/r/issues/15/comments",
+                "PATCH /repos/o/r/issues/15"
+            ]
+        );
     }
 
     #[test]

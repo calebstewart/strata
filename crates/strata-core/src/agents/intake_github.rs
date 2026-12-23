@@ -156,6 +156,14 @@ fn edit_of(
     let title = title.filter(|t| *t != issue.item.title);
     let body = body.filter(|b| *b != issue.body);
     let labels = labels.filter(|l| !same_labels(l, &issue.labels));
+    if labels.is_some() && issue.hidden_labels {
+        return Err(RpcError::invalid_params(format!(
+            "issue #{} has labels strata cannot show as they are (invisible characters or odd \
+             spacing in their names): setting its labels would drop them unseen. Edit its \
+             labels on GitHub, or leave them out of this edit",
+            issue.item.number
+        )));
+    }
     if title.is_none() && body.is_none() && labels.is_none() {
         return Err(RpcError::invalid_params(format!(
             "nothing would change: issue #{} already has that title, body and labels",
@@ -306,7 +314,8 @@ impl AgentService {
     /// `project.intake.github.approve`: the user approved `project`'s
     /// pending write `p.id`, with the card as they edited it. Checks it
     /// again and writes. A failure that wrote nothing leaves the card, with
-    /// the error, to try again.
+    /// the error, to try again; one GitHub may have taken without saying
+    /// (its answer lost) ends it, with a receipt that says to check.
     pub async fn approve_github_write(&self, p: ApproveParams) -> Result<Receipt, RpcError> {
         let project = p.project;
         let (agent, write) = {
@@ -368,7 +377,7 @@ impl AgentService {
             }
         };
         let repo = write.repo.clone();
-        let receipt = self
+        let done = self
             .with_github(project, move |c| {
                 if c.repo().to_string() != repo {
                     return Err(RpcError::invalid_params(format!(
@@ -378,7 +387,19 @@ impl AgentService {
                 }
                 perform(c, action)
             })
-            .await?;
+            .await;
+        // A write GitHub may have taken without saying: the card goes, so
+        // it is not approved again blindly, and the receipt says to look.
+        let receipt = match done {
+            Ok(receipt) => receipt,
+            Err(err) if github::written_unknown(&err) => Receipt {
+                ok: false,
+                text: format!("Unknown whether it was written: {}", err.message),
+                url: None,
+                number: None,
+            },
+            Err(err) => return Err(err),
+        };
         let note = format!(
             "[strata] The user approved your GitHub write ({}): {}.",
             write.action.describe(),
@@ -620,9 +641,11 @@ mod tests {
                 url: "https://github.com/o/r/issues/7".into(),
                 id: Some(70),
                 updated_at: "2026-12-01T00:00:00Z".into(),
+                comments: 0,
             },
             body: "Body.".into(),
             labels: vec!["ui".into(), "size: S".into()],
+            hidden_labels: false,
         }
     }
 
@@ -652,6 +675,14 @@ mod tests {
             "{}",
             err.message
         );
+        // Labels it cannot show would be dropped unseen by a labels edit.
+        let hidden = IssueNow {
+            hidden_labels: true,
+            ..issue()
+        };
+        let err = edit_of(hidden.clone(), None, None, Some(vec!["ui".into()])).unwrap_err();
+        assert!(err.message.contains("drop them unseen"), "{}", err.message);
+        assert!(edit_of(hidden, Some("New".into()), None, None).is_ok());
     }
 
     #[test]
