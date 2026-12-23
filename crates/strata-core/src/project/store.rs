@@ -1,8 +1,9 @@
 //! Queries on the `projects` and `project_terminals` tables
 //! (`store/migrations/0001_projects.sql`, `0005_project_colours.sql`,
 //! `0023_project_default_mode.sql`, `0026_project_monitor.sql`,
-//! `0035_project_default_model.sql`), and
-//! `monitors_seen` (`0026_project_monitor.sql`).
+//! `0035_project_default_model.sql`), `monitors_seen`
+//! (`0026_project_monitor.sql`) and `forgotten_projects`
+//! (`0036_forgotten_projects.sql`).
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
@@ -194,7 +195,10 @@ pub fn upsert(conn: &Connection, path: &str, name: &str) -> rusqlite::Result<Pro
         n += 1;
     }
     conn.execute(
-        "INSERT INTO projects (path, name, workspace, created_at) VALUES (?1, ?2, ?3, ?4)",
+        &format!(
+            "INSERT INTO projects (id, path, name, workspace, created_at)
+             VALUES (({NEXT_ID}), ?1, ?2, ?3, ?4)"
+        ),
         params![path, name, workspace, now()],
     )?;
     let id = conn.last_insert_rowid();
@@ -245,7 +249,10 @@ pub fn ensure_home(
         (None, Some(other)) => other.id,
         (None, None) => {
             conn.execute(
-                "INSERT INTO projects (path, name, workspace, created_at) VALUES (?1, 'Home', ?2, ?3)",
+                &format!(
+                    "INSERT INTO projects (id, path, name, workspace, created_at)
+                     VALUES (({NEXT_ID}), ?1, 'Home', ?2, ?3)"
+                ),
                 params![path, HOME_WORKSPACE, now()],
             )?;
             conn.last_insert_rowid()
@@ -283,6 +290,41 @@ pub fn set_open(conn: &Connection, id: i64, open: bool) -> rusqlite::Result<()> 
     }
     Ok(())
 }
+
+/// Gives a project a new display name. Its workspace (and so its windows,
+/// scratch terminal and saved terminals) stays as it is. The caller checks
+/// the name.
+pub fn rename(conn: &Connection, id: i64, name: &str) -> rusqlite::Result<bool> {
+    let changed = conn.execute(
+        "UPDATE projects SET name = ?2 WHERE id = ?1",
+        params![id, name],
+    )?;
+    Ok(changed > 0)
+}
+
+/// Deletes a project. Everything kept for it goes too (`ON DELETE
+/// CASCADE`): its saved terminals, "always allow" rules, intake
+/// conversation, ideas and their archive, and its agents' briefs and
+/// transcripts. Frecency is keyed by path and simply fades.
+/// Its id is retired, never handed out again (see [`NEXT_ID`]).
+pub fn forget(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
+    let changed = conn.execute("DELETE FROM projects WHERE id = ?1", [id])?;
+    if changed > 0 {
+        conn.execute(
+            "INSERT OR IGNORE INTO forgotten_projects (id, forgotten_at) VALUES (?1, ?2)",
+            params![id, now()],
+        )?;
+    }
+    Ok(changed > 0)
+}
+
+/// The id a new project takes: past every project's, and every forgotten
+/// one's, which notification history, focus mode and agent spend may still
+/// name (SQLite alone would reuse the highest id once its row is gone).
+const NEXT_ID: &str = "SELECT max(
+         (SELECT coalesce(max(id), 0) FROM projects),
+         (SELECT coalesce(max(id), 0) FROM forgotten_projects)
+     ) + 1";
 
 /// Sets the monitor a project belongs to.
 pub fn set_monitor(conn: &Connection, id: i64, monitor: &str) -> rusqlite::Result<()> {
@@ -517,10 +559,11 @@ mod tests {
         assert_eq!(find(&conn, "strata-2").unwrap(), Some(b));
     }
 
-    /// Adds the columns later migrations give `projects` (0023, 0026),
-    /// which the queries read, to a database migrated only part of the way.
+    /// Adds what later migrations give projects (columns from 0023, 0026
+    /// and 0035; forgotten ids from 0036), which the queries read, to a
+    /// database migrated only part of the way.
     fn later_project_columns(conn: &Connection) {
-        for version in [23, 26, 35] {
+        for version in [23, 26, 35, 36] {
             let m = crate::store::MIGRATIONS
                 .iter()
                 .find(|m| m.version == version)
@@ -691,6 +734,23 @@ mod tests {
         assert_eq!(colour_of(&conn, "/p17"), Some(2));
         conn.execute("DELETE FROM projects", []).unwrap();
         conn.execute_batch(compact.sql).unwrap();
+    }
+
+    #[test]
+    fn forgotten_ids_are_never_reused() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let a = upsert(&conn, "/a", "a").unwrap();
+        let b = upsert(&conn, "/b", "b").unwrap();
+        assert!(forget(&conn, b.id).unwrap());
+        assert!(!forget(&conn, b.id).unwrap());
+        assert_eq!(get(&conn, b.id).unwrap(), None);
+        // The highest id was forgotten; SQLite alone would hand it out again.
+        let c = upsert(&conn, "/b", "b").unwrap();
+        assert!(c.id > b.id, "{} after {}", c.id, b.id);
+        assert!(rename(&conn, a.id, "Alpha").unwrap());
+        assert_eq!(get(&conn, a.id).unwrap().unwrap().name, "Alpha");
+        assert_eq!(get(&conn, a.id).unwrap().unwrap().workspace, "a");
     }
 
     #[test]

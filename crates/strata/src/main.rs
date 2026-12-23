@@ -92,6 +92,12 @@ enum Command {
         /// JSON params.
         params: Option<String>,
     },
+    /// Print a completion script for a shell: `strata completions zsh`.
+    /// The package installs them already; this is for other installs.
+    Completions {
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
 }
 
 #[derive(Subcommand)]
@@ -141,6 +147,23 @@ enum ProjectCommand {
         project: String,
         /// The model; without one, shows the current default.
         model: Option<String>,
+    },
+    /// Give a project a new name. Only the name changes: its workspace,
+    /// windows, terminals and agents stay as they are. Home keeps its name.
+    Rename {
+        /// A project's name, id or path (see `strata project list`).
+        project: String,
+        /// The new name.
+        name: String,
+    },
+    /// Forget a project, for one whose repository moved or is gone: strata
+    /// drops it and everything kept for it (saved terminals, intake
+    /// conversation, ideas, agents' briefs, "always allow" rules). Nothing
+    /// on disk is touched. It must be closed, with no windows or agents
+    /// left; opening its directory again makes a new project.
+    Forget {
+        /// A project's name, id or path (see `strata project list`).
+        project: String,
     },
 }
 
@@ -488,6 +511,17 @@ fn main() -> ExitCode {
     if let Command::SharePicker { allow_token } = &cli.command {
         return share_picker::run(*allow_token);
     }
+    // Completions need no daemon.
+    if let Command::Completions { shell } = &cli.command {
+        use clap::CommandFactory;
+        clap_complete::generate(
+            *shell,
+            &mut Cli::command(),
+            "strata",
+            &mut std::io::stdout(),
+        );
+        return ExitCode::SUCCESS;
+    }
     // So must the idle check: any error means "not awake".
     if let Command::Awake {
         command: Some(AwakeCommand::Check),
@@ -653,6 +687,30 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             });
         }
+        Command::Project(ProjectCommand::Rename { project, name }) => {
+            let reply = call(
+                &mut client,
+                "project.rename",
+                json!({ "project": project, "name": name }),
+            )?;
+            print_or(json_out, &reply, || {
+                format!(
+                    "renamed {} to {}",
+                    clean(&project),
+                    clean(reply["name"].as_str().unwrap_or("?"))
+                )
+            });
+        }
+        Command::Project(ProjectCommand::Forget { project }) => {
+            let reply = call(&mut client, "project.forget", json!({ "project": project }))?;
+            print_or(json_out, &reply, || {
+                format!(
+                    "forgot {} ({})",
+                    clean(reply["name"].as_str().unwrap_or("?")),
+                    clean(reply["path"].as_str().unwrap_or("?"))
+                )
+            });
+        }
         Command::Window(WindowCommand::List) => {
             let reply = call(&mut client, "window.list", Value::Null)?;
             let windows: Vec<WindowInfo> = parse(&reply)?;
@@ -714,6 +772,7 @@ fn run(cli: Cli) -> Result<(), String> {
             });
         }
         Command::SharePicker { .. } => unreachable!("handled in main"),
+        Command::Completions { .. } => unreachable!("handled in main"),
         Command::Screenshot { target } => {
             call(
                 &mut client,
@@ -1795,6 +1854,23 @@ mod tests {
     }
 
     #[test]
+    fn completions_cover_every_command() {
+        use clap::CommandFactory;
+        for shell in [
+            clap_complete::Shell::Bash,
+            clap_complete::Shell::Zsh,
+            clap_complete::Shell::Fish,
+        ] {
+            let mut out = Vec::new();
+            clap_complete::generate(shell, &mut Cli::command(), "strata", &mut out);
+            let script = String::from_utf8(out).unwrap();
+            for word in ["project", "rename", "forget", "completions", "agent"] {
+                assert!(script.contains(word), "{shell:?} lacks {word}");
+            }
+        }
+    }
+
+    #[test]
     fn cli_parses() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
@@ -1817,6 +1893,18 @@ mod tests {
         ));
         assert!(Cli::try_parse_from(["strata", "project", "model", "strata"]).is_ok());
         assert!(Cli::try_parse_from(["strata", "project", "model"]).is_err());
+        let cli =
+            Cli::try_parse_from(["strata", "project", "rename", "strata", "My repo"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Project(ProjectCommand::Rename { ref project, ref name })
+                if project == "strata" && name == "My repo"
+        ));
+        assert!(Cli::try_parse_from(["strata", "project", "rename", "strata"]).is_err());
+        assert!(Cli::try_parse_from(["strata", "project", "forget", "strata"]).is_ok());
+        assert!(Cli::try_parse_from(["strata", "project", "forget"]).is_err());
+        assert!(Cli::try_parse_from(["strata", "completions", "zsh"]).is_ok());
+        assert!(Cli::try_parse_from(["strata", "completions", "tcsh"]).is_err());
         let cli = Cli::try_parse_from(["strata", "agent", "hook"]).unwrap();
         assert!(matches!(
             cli.command,

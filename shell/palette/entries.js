@@ -1,5 +1,6 @@
 .pragma library
-// The palette's agent sessions and system toggles (#238), as pure functions,
+// The palette's agent sessions, system toggles (#238) and project actions
+// (#256), as pure functions,
 // so nix/tests/palette-entries.nix can check them without Quickshell.
 // Palette.qml adds them to its entries and ranks them with the rest.
 
@@ -145,6 +146,40 @@ function power(part) {
         } else {
             limit("charge:on", "Limit charge to " + c.end + "%", "charge limit off", "on");
         }
+    }
+    return out;
+}
+
+// "Rename <project>…" for each project (project.rename: Palette.qml then
+// takes the new name in the input), and "Forget <project>" for a closed one
+// with no windows left (project.forget, on a second Enter): one whose
+// repository moved or is gone. Home is neither: leave it out of `projects`.
+// strata-core refuses a project that still has agents, and says so.
+function projectActions(projects) {
+    const out = [];
+    for (const p of projects ?? []) {
+        if (p.home)
+            continue;
+        out.push({
+            kind: "action",
+            key: "rename:" + p.path,
+            glyph: "✎",
+            label: "Rename " + p.name + "…",
+            extra: "rename project name " + p.path,
+            hint: "project.rename",
+            rename: p
+        });
+        if (!p.open && p.windows === 0)
+            out.push({
+                kind: "action",
+                key: "forget:" + p.path,
+                glyph: "×",
+                label: "Forget " + p.name,
+                extra: "forget remove delete project moved gone " + p.path,
+                hint: "project.forget",
+                confirm: true,
+                forget: p
+            });
     }
     return out;
 }

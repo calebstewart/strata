@@ -1,7 +1,9 @@
 {
   lib,
+  stdenv,
   rustPlatform,
   pkg-config,
+  installShellFiles,
   sqlite,
   aws-lc,
   dbus,
@@ -29,7 +31,10 @@ rustPlatform.buildRustPackage {
   # rustls' crypto (aws-lc-sys, for the intake orchestrator's GitHub
   # reads) links nixpkgs' AWS-LC too: the cargo hook sets
   # AWS_LC_SYS_USE_SYSTEM, so nothing is built from its vendored source.
-  nativeBuildInputs = [ pkg-config ];
+  nativeBuildInputs = [
+    pkg-config
+    installShellFiles
+  ];
   buildInputs = [
     sqlite
     aws-lc
@@ -60,6 +65,14 @@ rustPlatform.buildRustPackage {
     Exec=${coreutils}/bin/false
     SystemdService=strata-core.service
     EOF
+  ''
+  # Shell completions for the CLI (#256), from clap: `strata completions`.
+  # Made by running the binary just built, so only where it can run.
+  + lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
+    installShellCompletion --cmd strata \
+      --bash <($out/bin/strata completions bash) \
+      --zsh <($out/bin/strata completions zsh) \
+      --fish <($out/bin/strata completions fish)
   '';
 
   meta = {
