@@ -560,6 +560,10 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
           || { echo "Hyprland would warn about XDG_CURRENT_DESKTOP"; exit 1; }
       ''
   }
+  grep -qx 'Environment=XDG_CURRENT_DESKTOP=strata:Hyprland' ${files}/.config/systemd/user/xdg-desktop-portal.service.d/strata.conf \
+    || { echo "the portal frontend's unit does not get XDG_CURRENT_DESKTOP"; exit 1; }
+  test ! -e ${noPortalsHm.config.home-files}/.config/systemd/user/xdg-desktop-portal.service.d/strata.conf \
+    || { echo "portals.enable = false still sets the frontend's desktop"; exit 1; }
   noPortalsHypr=${noPortalsHm.config.home-files}/.config/hypr/${hyprFile}
   if grep -q 'strata:Hyprland' "$noPortalsHypr"; then
     echo "portals.enable = false still sets XDG_CURRENT_DESKTOP"; exit 1

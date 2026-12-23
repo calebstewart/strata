@@ -11,7 +11,8 @@
 # Hyprland's. Hyprland sets XDG_CURRENT_DESKTOP itself; its `env` overrides
 # that for everything it starts, the systemd import home-manager runs at
 # startup included. Hyprland warns about a value other than its own unless
-# misc:disable_xdg_env_checks is set.
+# misc:disable_xdg_env_checks is set. The frontend's unit gets the value
+# too, in a drop-in, so the routing does not hang on that import.
 #
 # home-manager's Hyprland module already adds xdph and Hyprland's conf
 # (xdg.portal.extraPortals, .configPackages); this adds gtk and strata.
@@ -87,6 +88,16 @@ in
           ];
           config.strata = lib.mapAttrs (_: lib.mkDefault) routes // portals.routes;
         };
+
+        # The frontend gets the desktop directly too, so the routing holds
+        # whether or not Hyprland's environment reaches the systemd user
+        # manager (home-manager's import off, UWSM, or Hyprland settings
+        # not managed by strata). D-Bus activation starts it through this
+        # unit.
+        xdg.configFile."systemd/user/xdg-desktop-portal.service.d/strata.conf".text = ''
+          [Service]
+          Environment=XDG_CURRENT_DESKTOP=${desktop}
+        '';
       }
       (lib.mkIf cfg.hyprland.enable {
         wayland.windowManager.hyprland.settings =

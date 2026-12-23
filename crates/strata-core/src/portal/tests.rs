@@ -192,16 +192,23 @@ async fn close_ends_a_request() {
     };
     let server = connect(&address).await;
     let client = connect(&address).await;
+    let stranger = connect(&address).await;
+    let owner = client.unique_name().unwrap().to_string();
     let handle = "/org/freedesktop/portal/desktop/request/1_1/t";
     let s = server.clone();
     let running = tokio::spawn(async move {
         request::run(
             s.object_server(),
             path(handle),
+            Some(owner),
             std::future::pending::<Response>(),
         )
         .await
     });
+    // Another connection's Close is ignored.
+    close_when_exported(&stranger, &server, handle, REQUEST).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!running.is_finished());
     close_when_exported(&client, &server, handle, REQUEST).await;
     assert_eq!(running.await.unwrap(), Response::Other);
     // The object is gone with the call.
@@ -217,7 +224,7 @@ async fn a_finished_request_is_unexported() {
     let server = connect(&address).await;
     let client = connect(&address).await;
     let handle = "/org/freedesktop/portal/desktop/request/1_1/u";
-    let response = request::run(server.object_server(), path(handle), async {
+    let response = request::run(server.object_server(), path(handle), None, async {
         Response::Cancelled
     })
     .await;
@@ -251,6 +258,21 @@ async fn sessions_close_from_the_frontend_and_from_strata() {
     assert!(!sessions.contains(&path(a)));
     assert!(call(&client, &server, a, SESSION).await.is_err());
 
+    // Only the connection that made it closes it.
+    let owned = "/org/freedesktop/portal/desktop/session/1_1/owned";
+    let owner = client.unique_name().unwrap().to_string();
+    assert!(
+        sessions
+            .create(path(owned), Some(owner), counter(&ended))
+            .await
+    );
+    let stranger = connect(&address).await;
+    call(&stranger, &server, owned, SESSION).await.unwrap();
+    assert!(sessions.contains(&path(owned)));
+    call(&client, &server, owned, SESSION).await.unwrap();
+    assert!(!sessions.contains(&path(owned)));
+    assert_eq!(ended.load(Ordering::SeqCst), 2);
+
     // Ended by strata: Closed first.
     let b = "/org/freedesktop/portal/desktop/session/1_1/b";
     assert!(sessions.create(path(b), None, counter(&ended)).await);
@@ -273,7 +295,7 @@ async fn sessions_close_from_the_frontend_and_from_strata() {
         .unwrap()
         .unwrap();
     assert_eq!(signal.header().path().unwrap().as_str(), b);
-    assert_eq!(ended.load(Ordering::SeqCst), 2);
+    assert_eq!(ended.load(Ordering::SeqCst), 3);
     assert!(!sessions.contains(&path(b)));
 }
 

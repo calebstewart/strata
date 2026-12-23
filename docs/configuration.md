@@ -125,7 +125,7 @@ Options under `programs.strata.sharePicker`; see [sharing the screen](usage.md#s
 
 ## Portals
 
-Options under `programs.strata.portals`; see [Portals](design.md#portals). They set `xdg.portal`, write `~/.config/xdg-desktop-portal/strata-portals.conf`, and set the session's `XDG_CURRENT_DESKTOP` to `strata:Hyprland` (with Hyprland's `misc:disable_xdg_env_checks`, so it does not warn about it). The portal frontend reads its configuration when it starts: a change applies from the next login, or `systemctl --user restart xdg-desktop-portal`. Installs xdg-desktop-portal-gtk and strata's backend; xdg-desktop-portal-hyprland comes with home-manager's Hyprland module.
+Options under `programs.strata.portals`; see [Portals](design.md#portals). They set `xdg.portal`, write `~/.config/xdg-desktop-portal/strata-portals.conf`, and set the session's `XDG_CURRENT_DESKTOP` to `strata:Hyprland` (through Hyprland's `env`, and for the frontend's own unit in `~/.config/systemd/user/xdg-desktop-portal.service.d/strata.conf`; with Hyprland's `misc:disable_xdg_env_checks`, so it does not warn about it). The portal frontend reads its configuration when it starts: a change applies from the next login, or `systemctl --user restart xdg-desktop-portal`. Installs xdg-desktop-portal-gtk and strata's backend; xdg-desktop-portal-hyprland comes with home-manager's Hyprland module.
 
 | Option | Default | |
 |---|---|---|

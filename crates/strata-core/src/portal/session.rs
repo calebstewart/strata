@@ -5,7 +5,8 @@
 //! An interface's `CreateSession` exports one at the `session_handle` the
 //! frontend passes, with [`Sessions::create`]. It ends one of three ways:
 //!
-//! - the frontend calls `Close` (the app closed it, or went away): the
+//! - the frontend calls `Close` (the app closed it, or went away; a `Close`
+//!   from any other connection is ignored): the
 //!   object goes, and the interface's `on_close` runs; no `Closed` is sent;
 //! - strata ends it ([`Sessions::end`]): `Closed` is emitted first, then the
 //!   object goes and `on_close` runs;
@@ -18,6 +19,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
 use futures_util::StreamExt;
+use zbus::message::Header;
 use zbus::object_server::{ObjectServer, SignalEmitter};
 use zbus::zvariant::OwnedObjectPath;
 use zbus::Connection;
@@ -44,10 +46,23 @@ struct Session {
 
 #[zbus::interface(name = "org.freedesktop.impl.portal.Session")]
 impl Session {
-    async fn close(&self, #[zbus(object_server)] server: &ObjectServer) {
-        if let Some(sessions) = self.sessions.upgrade() {
-            sessions.forget(server, &self.path).await;
+    async fn close(
+        &self,
+        #[zbus(object_server)] server: &ObjectServer,
+        #[zbus(header)] header: Header<'_>,
+    ) {
+        let Some(sessions) = self.sessions.upgrade() else {
+            return;
+        };
+        // Only the connection that made it: session handles are predictable.
+        if !super::request::from_owner(&header, sessions.owner(&self.path).as_deref()) {
+            tracing::warn!(
+                "portal: Close on session {} from another connection; ignored",
+                self.path
+            );
+            return;
         }
+        sessions.forget(server, &self.path).await;
     }
 
     #[zbus(signal)]
@@ -106,6 +121,10 @@ impl Sessions {
                 false
             }
         }
+    }
+
+    fn owner(&self, path: &OwnedObjectPath) -> Option<String> {
+        self.lock().get(path).and_then(|e| e.owner.clone())
     }
 
     pub fn contains(&self, path: &OwnedObjectPath) -> bool {
