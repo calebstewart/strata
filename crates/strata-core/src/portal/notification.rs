@@ -1040,6 +1040,7 @@ mod tests {
             None,
             Arc::new(NoCapture),
             None,
+            None,
             Some(intake.clone()),
         )
         .await

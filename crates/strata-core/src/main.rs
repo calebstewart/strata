@@ -677,6 +677,7 @@ async fn start_permissions(permissions: Arc<portal::permissions::Permissions>, h
 
 /// Serves strata's portal backend on the session bus for as long as
 /// strata-core runs, if the name is free (see portal).
+#[allow(clippy::too_many_arguments)] // One per interface.
 async fn start_portal(
     hub: Arc<StateHub>,
     dialogs: Arc<portal::dialog::Dialogs>,
