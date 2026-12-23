@@ -8,7 +8,7 @@ strata has its own lock screen and idle chain. The lock never opens by accident,
 
 ## Counts, never content
 
-The lock screen shows the clock, the password field and how many agents are running, waiting and how many notifications are unread. It never shows what they say. Its background is a gradient from your palette, not a picture of your desktop. Agents keep working behind it, and you answer them once you're back.
+The lock screen shows the clock, the password field and how many agents are running, waiting and how many notifications are unread. It never shows what they say. Its background is a gradient from your palette, not a picture of your desktop. Agents keep working behind it, and you answer them once you're back. The volume, mute and brightness keys work while locked and show the new level in the same small pill as on the desktop.
 
 ## The idle chain
 

@@ -27,7 +27,7 @@ The shade normally goes when `Mod` is released. Opening a list, such as the Wi-F
 
 ## The keys show the level
 
-The volume, mute, mic-mute and brightness keys show the new level for a moment in a small pill at the bottom of the focused monitor. It never takes focus or clicks, stays up while a key is held, and doesn't appear while the shade is open, which already shows the levels.
+The volume, mute, mic-mute and brightness keys show the new level for a moment in a small pill at the bottom of the focused monitor. It never takes focus or clicks, shows on the lock screen too, stays up while a key is held, and doesn't appear while the shade is open, which already shows the levels.
 
 ## What it leaves to a settings app
 

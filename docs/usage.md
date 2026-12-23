@@ -53,7 +53,7 @@ strata ships a full keymap, so a host needs no Hyprland binds of its own. Each k
 | `Mod+Backspace` | `lock` | Lock the session |
 | `Mod+Shift+R` | `screenshot-region` | [Screenshot](#screenshots) of an area, or of a window you click |
 | `Mod+Shift+P` / `Mod+Shift+W` | `screenshot-screen` / `-window` | [Screenshot](#screenshots) of the focused monitor / window |
-| Volume, mute, mic mute, brightness and media keys | `volume-up`, … | Also work on the lock screen; volume and brightness repeat while held. Volume, mute, mic mute and brightness show the new level for a moment in a small pill at the bottom of the focused monitor (not while locked, nor while the overlay is up) |
+| Volume, mute, mic mute, brightness and media keys | `volume-up`, … | Also work on the lock screen; volume and brightness repeat while held. Volume, mute, mic mute and brightness show the new level for a moment in a small pill at the bottom of the focused monitor, on the lock screen too (not while the overlay is up) |
 
 Each project is its own workspace, reached through the palette or `Mod+Tab`. Hyprland's numbered workspaces, where every monitor starts, all belong to the [Home project](#home).
 

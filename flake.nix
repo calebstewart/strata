@@ -305,6 +305,13 @@
             lock = (mkPackages pkgs).strata-lock;
           };
 
+          # The same pill on the lock screen (#276): only on the picked
+          # screen, offscreen, and the shared files in the lock package.
+          lock-osd = import ./nix/tests/lock-osd.nix {
+            inherit pkgs;
+            lock = (mkPackages pkgs).strata-lock;
+          };
+
           # The volume and brightness pill: when it shows and what it
           # draws, offscreen.
           osd = import ./nix/tests/osd.nix {

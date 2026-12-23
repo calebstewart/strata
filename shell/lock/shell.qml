@@ -17,6 +17,7 @@
 // - There is no unlock over IPC. The `lock` IPC target can lock, report
 //   status, and turn fingerprint unlock off or back on (setPasswordRequired),
 //   nothing more. Back on is never more than LockConfig.fingerprint allows.
+//   The `osd` target (LockOsd.qml) only shows a volume or brightness level.
 // - Crashing never unlocks. ext-session-lock keeps the session locked when
 //   this process dies, and Quickshell's WlSessionLock deliberately does not
 //   unlock when destroyed. strata-lockd sees the restarted instance report
@@ -24,7 +25,8 @@
 //   misc:allow_session_lock_restore.
 //
 // Never show notification or agent *content* here; the footer is counts only
-// (see Counts.qml).
+// (see Counts.qml). The volume and brightness pill (LockOsd.qml) shows a
+// level and nothing else.
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -163,6 +165,7 @@ ShellRoot {
         // wrong lives inside LockSurface's content instead.
         LockSurface {
             auth: authentication
+            osd: lockOsd.item
             leaving: unlockSequence.fading || root.fadedOut
             fromDesktop: root.fromDesktop
         }
@@ -199,6 +202,17 @@ ShellRoot {
 
         interval: 500
         onTriggered: root.fromDesktop = false
+    }
+
+    // The volume and brightness pill's state and its `osd` IPC target
+    // (#276). A Loader, like the footer status: it needs PipeWire and the
+    // Hyprland module, and a lock without it is still a lock. Left out in
+    // safe mode.
+    Loader {
+        id: lockOsd
+
+        source: LockConfig.safeMode ? "" : "LockOsd.qml"
+        onLoaded: item.locked = Qt.binding(() => root.locked)
     }
 
     Auth {

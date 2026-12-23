@@ -162,6 +162,10 @@ let
   remoteFiles =
     (hm.extendModules { modules = [ { programs.strata.agents.remote.enable = true; } ]; })
     .config.home-files;
+  # strata's lock screen turned off: the volume keys call strata-shell's
+  # pill alone.
+  noLockFiles =
+    (hm.extendModules { modules = [ { programs.strata.lock.enable = false; } ]; }).config.home-files;
   # The share picker turned off: no xdph.conf at all.
   noShareFiles =
     (hm.extendModules { modules = [ { programs.strata.sharePicker.enable = false; } ]; })
@@ -870,6 +874,23 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "strata-lockd.service does not run the daemon"; exit 1; }
   grep -qF -- "--config $lock" "$units/strata-lockd.service" \
     || { echo "strata-lockd drives a different config than strata-lock runs"; exit 1; }
+  # The volume, mute and brightness keys call the lock screen's level pill
+  # as well as strata-shell's (#276), side by side; with the lock off, only
+  # strata-shell's.
+  for kind in volume mic brightness; do
+    key=$(grep -o "/nix/store/[^ \"]*-strata-key-$kind" ${files}/.config/hypr/${hyprFile} | head -n1)
+    test -n "$key" || { echo "no strata-key-$kind script in the keymap"; exit 1; }
+    grep -qF "ipc -p $lock call osd" "$key" \
+      || { echo "strata-key-$kind does not call the lock screen's pill"; cat "$key"; exit 1; }
+    grep -qF "ipc -p $shell call osd" "$key" \
+      || { echo "strata-key-$kind does not call strata-shell's pill"; cat "$key"; exit 1; }
+    grep -qx 'wait' "$key" || { echo "strata-key-$kind does not wait for its calls"; cat "$key"; exit 1; }
+    noLockKey=$(grep -o "/nix/store/[^ \"]*-strata-key-$kind" ${noLockFiles}/.config/hypr/${hyprFile} | head -n1)
+    test "$(grep -c 'call osd' "$noLockKey")" = 1 \
+      || { echo "with the lock off, strata-key-$kind still calls a lock screen"; cat "$noLockKey"; exit 1; }
+  done
+  grep -qF 'call osd brightness "$percent"' "$(grep -o '/nix/store/[^ "]*-strata-key-brightness' ${files}/.config/hypr/${hyprFile} | head -n1)" \
+    || { echo "the brightness key does not pass its level"; exit 1; }
   grep -q 'property real scale: 1.25' "$lock/Theme.qml" \
     || { echo "the lock screen's Theme.qml lacks the scale"; exit 1; }
 

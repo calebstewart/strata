@@ -16,6 +16,7 @@
   config,
   pkgs,
   strataShellConfig,
+  strataLockConfig,
   ...
 }:
 let
@@ -60,12 +61,24 @@ let
   # level. `quickshell ipc` finds the running shell by strata-shell.service's
   # own config path (services.nix); with no shell running the key still
   # works, it just shows nothing.
-  osdCall = "${quickshell} ipc -p ${strataShellConfig} call osd";
+  #
+  # With strata's lock screen, the same call goes to it as well (#276): its
+  # session-lock surfaces cover strata-shell's pill, so while locked it shows
+  # its own (shell/lock/LockOsd.qml), and while unlocked it ignores the call.
+  # The calls run side by side, so a key press takes no longer for the
+  # second.
+  osdConfigs = [ strataShellConfig ] ++ lib.optional cfg.lock.enable strataLockConfig;
+  osdCalls =
+    args:
+    lib.concatMapStrings (
+      shellConfig: "${quickshell} ipc -p ${shellConfig} call osd ${args} >/dev/null 2>&1 &\n"
+    ) osdConfigs
+    + "wait\n";
   withOsd =
     kind: command:
     "${pkgs.writeShellScript "strata-key-${kind}" ''
       "$@"
-      ${osdCall} ${kind} >/dev/null 2>&1 || true
+      ${osdCalls kind}
     ''} ${command}";
   # brightnessctl's own report of the level it set (`-m`: device, class,
   # current, percent, max), so the pill shows the device that changed, not
@@ -76,7 +89,8 @@ let
       out=$(${brightnessctl} -m set "$1") || exit
       IFS=, read -r _ _ _ percent _ <<<"$out"
       percent=''${percent%\%}
-      [ -n "$percent" ] && ${osdCall} brightness "$percent" >/dev/null 2>&1 || true
+      [ -n "$percent" ] || exit 0
+      ${osdCalls ''brightness "$percent"''}
     ''} ${step}";
 
   # A terminal in the focused project's directory, or in $HOME when the
