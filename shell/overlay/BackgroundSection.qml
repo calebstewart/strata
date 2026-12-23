@@ -77,6 +77,7 @@ Box {
             anchors.verticalCenter: parent.verticalCenter
             label: line.modelData.stopping ? "Stopping…" : "Stop"
             tone: Theme.error
+            tinted: true
             available: !line.modelData.stopping
             onClicked: {
                 root.host?.interact();

@@ -720,6 +720,7 @@ PanelWindow {
                                     label: modelData.label
                                     primary: modelData.primary
                                     tone: modelData.danger ? Theme.error : Theme.accent
+                                    tinted: modelData.danger
                                     available: !root.answering
                                     onClicked: root.answerBackground(modelData.result)
                                 }

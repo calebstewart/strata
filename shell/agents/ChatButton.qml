@@ -1,5 +1,7 @@
 // A button in the agent window: outlined, or filled for the primary answer
-// (mauve for Allow; `tone` sets another colour). Clicking never moves
+// (mauve for Allow; `tone` sets another colour). An outlined one keeps
+// grey text unless `tinted`, which writes it in `tone` (a Stop that ends
+// something). Clicking never moves
 // keyboard focus, so the reply box keeps it.
 import QtQuick
 import ".."
@@ -11,6 +13,7 @@ Rectangle {
     property bool primary: false
     property bool available: true
     property color tone: Theme.attention
+    property bool tinted: false
     signal clicked
 
     implicitWidth: text.implicitWidth + 2 * Theme.spaceM
@@ -27,7 +30,7 @@ Rectangle {
         anchors.centerIn: parent
         text: button.label
         textFormat: Text.PlainText
-        color: button.primary ? Theme.background : Theme.text2
+        color: button.primary ? Theme.background : button.tinted ? button.tone : Theme.text2
         font: button.primary ? Theme.withFont(Theme.label, { weight: Font.DemiBold }) : Theme.label
     }
 
