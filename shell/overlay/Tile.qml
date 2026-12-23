@@ -1,7 +1,7 @@
-// One system tile on the overlay's second row (Wi-Fi or the network,
-// Bluetooth, keep awake, spend): an icon and a mono eyebrow over a value in
-// title type and a detail line in hint type, or a bar of shares in its
-// place. A connected tile (or keep awake while on) is tinted with the
+// One of the overlay's toggle tiles (Wi-Fi or the network, Bluetooth, keep
+// awake, spend, power mode, the charge limit): an icon and a mono eyebrow
+// over a value in title type and a detail line in hint type, or a bar of
+// shares in its place. A connected tile (or keep awake while on) is tinted with the
 // accent; a `held` one (keep awake while only apps hold the machine up,
 // #290) has the tint's outline without its fill, since its round button
 // is not what keeps it up; a disabled one (its service is down) shows its

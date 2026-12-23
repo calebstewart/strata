@@ -83,6 +83,43 @@ The bind names are in [usage.md](usage.md#keys).
 | `terminal.package` | `pkgs.alacritty` | The terminal strata opens and restores. It is run as `<exe> --working-directory <dir> [-e <cmd>]` |
 | `terminal.restoreCommands` | `nvim`, `vim`, `hx`, `less`, `man`, `htop`, `btop`, `top` | Programs restarted when a project's terminals are restored |
 
+## Overlay
+
+Which sliders and tiles the [overlay](usage.md#status-line-and-overlay) shows, and in what order:
+
+```nix
+programs.strata.overlay = {
+  sliders = [ "volume" "brightness" ];
+  tiles = [ "network" "keep-awake" "power-mode" "spend" "bluetooth" ];
+};
+```
+
+| Option | Default | |
+|---|---|---|
+| `overlay.sliders` | `[ "volume" "mic" "brightness" ]` | The sliders, in order, in one row. `[ ]` leaves out the row |
+| `overlay.tiles` | `[ "network" "bluetooth" "keep-awake" "spend" "power-mode" "charge-limit" ]` | The toggle tiles, in order. `[ ]` leaves only the sliders |
+
+Each name can appear once.
+
+| Slider | | Drops out when |
+|---|---|---|
+| `volume` | Volume | never (`--` without PipeWire) |
+| `mic` | Mic | PipeWire runs and there is no input |
+| `brightness` | Brightness | there is no backlight |
+
+| Tile | | Drops out when |
+|---|---|---|
+| `network` | Wi-Fi, or the wired network | never (`--` without NetworkManager) |
+| `bluetooth` | Bluetooth | there is no adapter |
+| `keep-awake` | Keep awake | never (`--` without strata-core) |
+| `spend` | Spend · week | never |
+| `power-mode` | Power mode | power-profiles-daemon is missing |
+| `charge-limit` | Charge limit | the battery has no limit |
+
+Tiles fill rows of four in list order. The last row never holds a tile alone: five tiles are laid out 3 + 2. The tiles in a row share its width. When a tile's device is missing, the next tile in the list takes its place. The shade shows at most 8 tiles (two rows), so you can list more than that: on a machine that lacks some of the devices, the extra names fill in.
+
+Taking a tile out of the shade leaves its palette actions ("Turn Bluetooth off").
+
 ## Lock and idle
 
 | Option | Default | |
