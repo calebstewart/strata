@@ -116,6 +116,8 @@ let
           grimblast = lib.getExe pkgs.grimblast;
           copy = lib.getExe' pkgs.wl-clipboard "wl-copy";
           open = lib.getExe' pkgs.xdg-utils "xdg-open";
+          # The Screenshot portal's PickColor (portal/screenshot.rs).
+          hyprpicker = lib.getExe pkgs.hyprpicker;
         };
         # The screen-share picker (crates/strata-core/src/share.rs): a
         # region to share is drawn with slurp.

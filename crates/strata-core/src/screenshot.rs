@@ -217,6 +217,33 @@ impl Screenshots {
         Ok(())
     }
 
+    /// A capture for the Screenshot portal (#292): the same capture and
+    /// temporary directory as the keys', but no toast. The app asked for
+    /// the image, so it gets the file, kept until logout like any other.
+    /// `Ok(None)` when the user cancelled the pick. Dropping the future
+    /// (the frontend closed the request) stops grimblast and removes what
+    /// it left. Errors are for the log: the app only hears that it failed.
+    pub async fn capture_for_app(&self, target: Target) -> Result<Option<PathBuf>, String> {
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return Err("a screenshot is already being taken".into());
+        }
+        let _busy = Busy(&self.busy);
+        let path = prepare_temp(&self.temp)
+            .and_then(|()| free_name(&self.temp, &stamp()))
+            .map_err(|err| format!("{}: {err}", self.temp.display()))?;
+        let mut left = Left(Some(path.clone()));
+        let captured = self.tools.capture(target, &path).await?;
+        match captured {
+            Captured::Taken if is_capture(&path) => {
+                left.0 = None;
+                tracing::info!("screenshot for an app {}", path.display());
+                Ok(Some(path))
+            }
+            Captured::Taken => Err("grimblast wrote no image".into()),
+            Captured::Cancelled => Ok(None),
+        }
+    }
+
     async fn capture(&self, target: Target) {
         let project = self.router.current_project();
         let path = match prepare_temp(&self.temp).and_then(|()| free_name(&self.temp, &stamp())) {
@@ -499,6 +526,47 @@ impl Screenshots {
     }
 }
 
+/// grimblast's process group while it runs. Dropped before grimblast has
+/// exited, the whole group gets SIGTERM: SIGKILL to grimblast alone would
+/// skip its exit trap and leave slurp and the frozen screen (hyprpicker)
+/// up, and grim writing. The group is not reaped until it is waited for,
+/// so its id cannot have been reused.
+struct Group(Option<u32>);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        let Some(pid) = self
+            .0
+            .and_then(|id| rustix::process::Pid::from_raw(id as i32))
+        else {
+            return;
+        };
+        if let Err(err) = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM) {
+            tracing::debug!("cannot stop grimblast's group {pid:?}: {err}");
+        }
+    }
+}
+
+/// Clears the busy flag when a portal capture ends, however it ends.
+struct Busy<'a>(&'a AtomicBool);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Removes a portal capture's file unless it was handed over.
+struct Left(Option<PathBuf>);
+
+impl Drop for Left {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 fn action(key: &str, label: &str) -> Action {
     Action {
         key: key.into(),
@@ -625,7 +693,7 @@ pub fn save_dir(configured: Option<&str>) -> PathBuf {
 }
 
 /// A `file://` URI for `path`, percent-encoded.
-fn file_uri(path: &Path) -> String {
+pub fn file_uri(path: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
     let mut uri = String::from("file://");
     for &b in path.as_os_str().as_bytes() {
@@ -724,16 +792,25 @@ impl Tools for Programs {
             if target == Target::Region {
                 cmd.arg("--freeze");
             }
+            // Its own process group, so a capture dropped half-way (a
+            // portal request closed during the pick) stops slurp, grim and
+            // the freeze too: see `Group`.
             cmd.args(["save", target.grimblast()])
                 .arg(path)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .kill_on_drop(true);
+                .stderr(Stdio::piped())
+                .process_group(0);
             self.session_env(&mut cmd);
-            let out = cmd
-                .output()
+            let child = cmd
+                .spawn()
+                .map_err(|e| format!("Cannot run grimblast: {e}"))?;
+            let mut group = Group(child.id());
+            let out = child
+                .wait_with_output()
                 .await
                 .map_err(|e| format!("Cannot run grimblast: {e}"))?;
+            group.0 = None;
             match out.status.code() {
                 Some(0) => Ok(Captured::Taken),
                 Some(1) if cancelled(&out.stderr) => Ok(Captured::Cancelled),

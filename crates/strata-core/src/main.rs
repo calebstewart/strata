@@ -248,6 +248,12 @@ async fn run(config: Config) -> Result<(), String> {
             None
         }
     };
+    // The Screenshot portal (#292): strata's capture, and hyprpicker.
+    let portal_capture = Arc::new(portal::screenshot::Programs {
+        screenshots: screenshots.clone(),
+        hyprpicker: config.screenshots.hyprpicker.clone(),
+        hypr: hypr.locator().clone(),
+    });
 
     // Clipboard history (#242): started once the socket is ours, below.
     let clipboard_setup = ClipboardSetup {
@@ -474,6 +480,7 @@ async fn run(config: Config) -> Result<(), String> {
         portal_dialogs,
         portal_settings,
         inhibits,
+        portal_capture,
     ));
 
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -614,6 +621,7 @@ async fn start_portal(
     dialogs: Arc<portal::dialog::Dialogs>,
     settings: Arc<portal::settings::Settings>,
     inhibits: Arc<portal::inhibit::Inhibits>,
+    capture: Arc<portal::screenshot::Programs>,
 ) {
     let builder = match zbus::connection::Builder::session() {
         Ok(builder) => builder,
@@ -624,7 +632,9 @@ async fn start_portal(
             return;
         }
     };
-    if let Some(backend) = portal::start(builder, hub, dialogs, settings, Some(inhibits)).await {
+    if let Some(backend) =
+        portal::start(builder, hub, dialogs, settings, Some(inhibits), capture).await
+    {
         // The connection holds the name: keep it.
         std::future::pending::<()>().await;
         drop(backend);

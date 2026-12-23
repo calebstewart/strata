@@ -609,7 +609,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   profile=${hm.config.home.path}
   portal=$profile/share/xdg-desktop-portal/portals/strata.portal
   grep -qx 'DBusName=org.freedesktop.impl.portal.desktop.strata' "$portal" \
-    && grep -qx 'Interfaces=org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Inhibit' "$portal" \
+    && grep -qx 'Interfaces=org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Inhibit;org.freedesktop.impl.portal.Screenshot' "$portal" \
     || { echo "strata.portal is missing or wrong:"; cat "$portal"; exit 1; }
   test -e $profile/share/xdg-desktop-portal/portals/gtk.portal \
     || { echo "the gtk portal is not installed"; exit 1; }
@@ -619,6 +619,9 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   # Settings (#287): routed to strata, then gtk for GTK's own keys.
   grep -qx 'org.freedesktop.impl.portal.Settings=strata;gtk' "$conf" \
     || { echo "strata-portals.conf does not route Settings to strata:"; cat "$conf"; exit 1; }
+  # Screenshot (#292): strata alone, PickColor with it.
+  grep -qx 'org.freedesktop.impl.portal.Screenshot=strata' "$conf" \
+    || { echo "strata-portals.conf does not route Screenshot to strata:"; cat "$conf"; exit 1; }
   activation=$profile/share/dbus-1/services/org.freedesktop.impl.portal.desktop.strata.service
   grep -qx 'Name=org.freedesktop.impl.portal.desktop.strata' "$activation" \
     && grep -qx 'SystemdService=strata-core.service' "$activation" \

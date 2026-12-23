@@ -614,3 +614,110 @@ fn stamps_have_no_colons() {
     let s = stamp();
     assert!(!s.contains(':') && !s.contains('/'), "{s}");
 }
+
+// For the Screenshot portal (#292).
+
+#[tokio::test]
+async fn an_apps_capture_is_handed_over_without_a_toast() {
+    let f = Fixture::new();
+    let path = f
+        .service
+        .capture_for_app(Target::Window)
+        .await
+        .unwrap()
+        .unwrap();
+    settle().await;
+    assert!(f.history().is_empty(), "no toast");
+    assert_eq!(f.temp_files(), vec![path.clone()]);
+    assert_eq!(std::fs::read(&path).unwrap(), PNG);
+    let mode = std::fs::metadata(&f.temp).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+    assert!(file_uri(&path).starts_with("file:///"));
+    // Not busy afterwards: a key's shot can follow.
+    f.take().await;
+}
+
+#[tokio::test]
+async fn an_apps_cancelled_or_failed_capture_leaves_nothing() {
+    let f = Fixture::new();
+    *f.tools.capture.lock().unwrap() = Some(Ok(Captured::Cancelled));
+    assert_eq!(f.service.capture_for_app(Target::Region).await, Ok(None));
+    assert!(f.temp_files().is_empty());
+
+    // grimblast said it took one, but wrote nothing.
+    *f.tools.capture.lock().unwrap() = Some(Ok(Captured::Taken));
+    assert!(f.service.capture_for_app(Target::Screen).await.is_err());
+    assert!(f.temp_files().is_empty());
+
+    *f.tools.capture.lock().unwrap() = Some(Err("grimblast: no output".into()));
+    assert_eq!(
+        f.service.capture_for_app(Target::Screen).await,
+        Err("grimblast: no output".into())
+    );
+    assert!(f.temp_files().is_empty());
+    settle().await;
+    assert!(f.history().is_empty(), "no toast for an app's failure");
+}
+
+#[tokio::test]
+async fn an_apps_capture_waits_for_none_already_under_way() {
+    let f = Fixture::new();
+    f.service.busy.store(true, Ordering::SeqCst);
+    assert!(f.service.capture_for_app(Target::Screen).await.is_err());
+    // It did not take the flag from the capture under way.
+    assert!(f.service.busy.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn a_dropped_capture_stops_grimblasts_children() {
+    // A grimblast whose pick (here a sleep) runs as a child, as slurp and
+    // the freeze do.
+    let dir = tempfile::tempdir().unwrap();
+    let pidfile = dir.path().join("child.pid");
+    let script = dir.path().join("grimblast");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n",
+            pidfile.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let programs = Programs {
+        grimblast: script.to_string_lossy().into_owned(),
+        copy: "true".into(),
+        open: "true".into(),
+        launcher: Vec::new(),
+        hypr: crate::hypr::Locator::Dir("/nonexistent".into()),
+    };
+    let out = dir.path().join("shot.png");
+    let capture = programs.capture(Target::Region, &out);
+    let started = async {
+        for _ in 0..200 {
+            if let Ok(pid) = std::fs::read_to_string(&pidfile) {
+                if !pid.trim().is_empty() {
+                    return pid.trim().to_owned();
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the fake grimblast never started its child");
+    };
+    let pid = tokio::select! {
+        _ = capture => panic!("the capture ended by itself"),
+        pid = started => pid,
+    };
+    // The capture is dropped: the child goes with it.
+    let alive = || {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|stat| !stat.contains(") Z "))
+    };
+    for _ in 0..200 {
+        if !alive() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("grimblast's child outlived the dropped capture");
+}
