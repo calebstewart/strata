@@ -127,8 +127,8 @@ pub async fn lock_default(connection: &mut Option<zbus::Connection>) -> zbus::Re
 /// Keeps the lock screen's password requirement in line with the keyring
 /// for as long as the daemon runs. Returns when the sender is gone.
 ///
-/// `telling` serialises telling the lock screen with the daemon's own
-/// [`lock_default`] on sleep, which tells it too.
+/// `telling` serialises telling the lock screen with the daemon, which tells
+/// it too after its own [`lock_default`] on sleep.
 pub async fn follow(
     quickshell: Quickshell,
     mut view: watch::Receiver<LockView>,
@@ -144,8 +144,8 @@ pub async fn follow(
         if current.locked {
             let key = (current.lock, current.keyring_locks);
             // Held from the check to the lock screen's answer, as the daemon
-            // holds it from locking the keyring to telling the lock screen:
-            // an answer read before that lock cannot land after it.
+            // holds it to tell the lock screen after locking the keyring: an
+            // answer read before that lock cannot land after the daemon's.
             let telling = telling.lock().await;
             match check(&mut connection).await {
                 Ok(required) => {

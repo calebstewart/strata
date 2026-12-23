@@ -343,10 +343,16 @@ struct KeyringLock {
 }
 
 impl KeyringLock {
-    /// Locks the keyring and tells the lock screen it needs the password, so
-    /// a fingerprint touched at resume cannot beat the follower's next poll.
+    /// Locks the keyring, then tells the lock screen it needs the password,
+    /// so a fingerprint touched at resume cannot beat the follower's next
+    /// poll.
+    ///
+    /// The keyring is locked first and outside `telling`: the follower can
+    /// hold that for a slow check or a slow lock screen, and waiting for it
+    /// must never cost the lock itself. A follower answer read before the
+    /// lock and sent while we wait is overwritten by ours; if we time out
+    /// waiting, the follower sees `keyring_locks` change and answers afresh.
     async fn lock(&mut self, view: &watch::Sender<keyring::LockView>) -> Result<(), String> {
-        let _telling = self.telling.lock().await;
         if !keyring::lock_default(&mut self.connection)
             .await
             .map_err(|e| format!("cannot lock the login keyring: {e}"))?
@@ -356,6 +362,7 @@ impl KeyringLock {
         // The follower answers afresh for this lock from now on.
         view.send_modify(|view| view.keyring_locks += 1);
         if let Some(quickshell) = &self.quickshell {
+            let _telling = self.telling.lock().await;
             quickshell
                 .set_password_required(true)
                 .await
