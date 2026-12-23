@@ -176,6 +176,8 @@ pub struct ScreenshotsConfig {
     /// What opens a saved screenshot, or its folder when no file manager
     /// answers `org.freedesktop.FileManager1`.
     pub open: String,
+    /// The hyprpicker the Screenshot portal's PickColor runs.
+    pub hyprpicker: String,
 }
 
 impl Default for ScreenshotsConfig {
@@ -185,6 +187,7 @@ impl Default for ScreenshotsConfig {
             grimblast: "grimblast".into(),
             copy: "wl-copy".into(),
             open: "xdg-open".into(),
+            hyprpicker: "hyprpicker".into(),
         }
     }
 }

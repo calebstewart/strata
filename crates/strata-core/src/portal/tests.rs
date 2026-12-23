@@ -348,12 +348,14 @@ async fn the_name_is_owned_once() {
     let dialogs = Dialogs::new(hub.clone(), Arc::new(Fixed(None)));
     let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
     let settings = settings::Settings::new(PathBuf::new());
+    let capture = FakeCapture::new();
     let first = start(
         builder,
         hub.clone(),
         dialogs.clone(),
         settings.clone(),
         None,
+        capture.clone(),
     )
     .await;
     assert!(first.is_some());
@@ -361,9 +363,11 @@ async fn the_name_is_owned_once() {
 
     let other = Arc::new(StateHub::new());
     let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
-    assert!(start(builder, other.clone(), dialogs, settings, None)
-        .await
-        .is_none());
+    assert!(
+        start(builder, other.clone(), dialogs, settings, None, capture)
+            .await
+            .is_none()
+    );
     assert_eq!(part(&other, "portals"), json!({ "server": "taken" }));
 }
 
@@ -460,9 +464,16 @@ async fn settings_backend(
     let hub = Arc::new(StateHub::new());
     let dialogs = Dialogs::new(hub.clone(), Arc::new(Fixed(None)));
     let builder = zbus::connection::Builder::address(address).unwrap();
-    let backend = start(builder, hub, dialogs, settings.clone(), None)
-        .await
-        .unwrap();
+    let backend = start(
+        builder,
+        hub,
+        dialogs,
+        settings.clone(),
+        None,
+        FakeCapture::new(),
+    )
+    .await
+    .unwrap();
     let client = connect(address).await;
     let proxy = zbus::Proxy::new_owned(client, NAME, PATH, "org.freedesktop.impl.portal.Settings")
         .await
@@ -593,4 +604,218 @@ async fn without_a_theme_file_settings_serve_nothing() {
         u32::try_from(&all[APPEARANCE]["reduced-motion"]).unwrap(),
         1
     );
+}
+
+// Screenshot (#292).
+
+use super::screenshot::{parse_rgb, target, Capture, Rgb, AVAILABLE_TARGETS, VERSION};
+use crate::screenshot::Target;
+use std::sync::Mutex;
+
+/// What a fake capture answers, and what it was asked for.
+struct FakeCapture {
+    shot: Mutex<Result<Option<String>, String>>,
+    color: Mutex<Result<Option<Rgb>, String>>,
+    asked: Mutex<Vec<Target>>,
+    /// Never answers: for Close.
+    hang: std::sync::atomic::AtomicBool,
+}
+
+impl FakeCapture {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            shot: Mutex::new(Ok(Some(
+                "file:///run/user/1000/strata/screenshots/a.png".into(),
+            ))),
+            color: Mutex::new(Ok(Some((1.0, 0.5, 0.0)))),
+            asked: Mutex::new(Vec::new()),
+            hang: Default::default(),
+        })
+    }
+}
+
+impl Capture for FakeCapture {
+    fn screenshot(&self, target: Target) -> BoxFuture<'_, Result<Option<String>, String>> {
+        Box::pin(async move {
+            self.asked.lock().unwrap().push(target);
+            if self.hang.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            self.shot.lock().unwrap().clone()
+        })
+    }
+
+    fn pick_color(&self) -> BoxFuture<'_, Result<Option<Rgb>, String>> {
+        Box::pin(async move { self.color.lock().unwrap().clone() })
+    }
+}
+
+fn options(pairs: &[(&str, OwnedValue)]) -> HashMap<String, OwnedValue> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), v.try_clone().unwrap()))
+        .collect()
+}
+
+#[test]
+fn targets_come_from_the_options() {
+    let t = |pairs: &[(&str, OwnedValue)]| target(&options(pairs));
+    assert_eq!(t(&[]), Some(Target::Screen));
+    assert_eq!(t(&[("interactive", false.into())]), Some(Target::Screen));
+    assert_eq!(t(&[("interactive", true.into())]), Some(Target::Region));
+    assert_eq!(t(&[("target", 1u32.into())]), Some(Target::Screen));
+    assert_eq!(t(&[("target", 2u32.into())]), Some(Target::Region));
+    assert_eq!(t(&[("target", 4u32.into())]), Some(Target::Region));
+    assert_eq!(t(&[("target", 8u32.into())]), Some(Target::Window));
+    // The target wins over interactive.
+    assert_eq!(
+        t(&[("interactive", true.into()), ("target", 8u32.into())]),
+        Some(Target::Window)
+    );
+    assert_eq!(t(&[("target", 3u32.into())]), None);
+    assert_eq!(t(&[("target", 16u32.into())]), None);
+    assert_eq!(
+        t(&[(
+            "target",
+            OwnedValue::try_from(zbus::zvariant::Value::from("screen")).unwrap()
+        )]),
+        None
+    );
+}
+
+#[test]
+fn hyprpicker_output_is_read_as_srgb() {
+    assert_eq!(parse_rgb("255 0 51\n"), Some((1.0, 0.0, 0.2)));
+    assert_eq!(parse_rgb("[LOG] picking\n0 255 0\n"), Some((0.0, 1.0, 0.0)));
+    assert_eq!(parse_rgb(""), None);
+    assert_eq!(parse_rgb("256 0 0\n"), None);
+    assert_eq!(parse_rgb("1 2\n"), None);
+    assert_eq!(parse_rgb("#ff0000\n"), None);
+}
+
+async fn screenshot_backend(address: &str, capture: Arc<FakeCapture>) -> (Backend, Connection) {
+    let hub = Arc::new(StateHub::new());
+    let dialogs = Dialogs::new(hub.clone(), Arc::new(Fixed(None)));
+    let builder = zbus::connection::Builder::address(address).unwrap();
+    let backend = start(
+        builder,
+        hub,
+        dialogs,
+        Settings::new(PathBuf::new()),
+        None,
+        capture,
+    )
+    .await
+    .unwrap();
+    (backend, connect(address).await)
+}
+
+const SCREENSHOT: &str = "org.freedesktop.impl.portal.Screenshot";
+
+async fn shoot(
+    client: &Connection,
+    method: &str,
+    handle: &str,
+    opts: HashMap<String, OwnedValue>,
+) -> (u32, HashMap<String, OwnedValue>) {
+    let proxy = zbus::Proxy::new(client, NAME, PATH, SCREENSHOT)
+        .await
+        .unwrap();
+    proxy
+        .call(method, &(path(handle), "org.example.App", "", opts))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_screenshot_returns_its_uri() {
+    let Some((_dir, _bus, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let capture = FakeCapture::new();
+    let (backend, client) = screenshot_backend(&address, capture.clone()).await;
+    let proxy = zbus::Proxy::new(&client, NAME, PATH, SCREENSHOT)
+        .await
+        .unwrap();
+    assert_eq!(
+        proxy.get_property::<u32>("AvailableTargets").await.unwrap(),
+        AVAILABLE_TARGETS
+    );
+    assert_eq!(proxy.get_property::<u32>("version").await.unwrap(), VERSION);
+
+    let handle = "/org/freedesktop/portal/desktop/request/1_1/s";
+    let (code, results) = shoot(
+        &client,
+        "Screenshot",
+        handle,
+        options(&[("target", 8u32.into())]),
+    )
+    .await;
+    assert_eq!(code, 0);
+    assert_eq!(
+        String::try_from(results["uri"].try_clone().unwrap()).unwrap(),
+        "file:///run/user/1000/strata/screenshots/a.png"
+    );
+    assert_eq!(*capture.asked.lock().unwrap(), vec![Target::Window]);
+    // The request went with the call.
+    assert!(call(&client, &backend.connection, handle, REQUEST)
+        .await
+        .is_err());
+
+    *capture.shot.lock().unwrap() = Ok(None);
+    let (code, results) = shoot(&client, "Screenshot", handle, options(&[])).await;
+    assert_eq!((code, results.len()), (1, 0));
+
+    *capture.shot.lock().unwrap() = Err("busy".into());
+    let (code, _) = shoot(&client, "Screenshot", handle, options(&[])).await;
+    assert_eq!(code, 2);
+
+    // A target strata does not offer is not captured.
+    capture.asked.lock().unwrap().clear();
+    let (code, _) = shoot(
+        &client,
+        "Screenshot",
+        handle,
+        options(&[("target", 16u32.into())]),
+    )
+    .await;
+    assert_eq!(code, 2);
+    assert!(capture.asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn close_ends_a_screenshot() {
+    let Some((_dir, _bus, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let capture = FakeCapture::new();
+    capture.hang.store(true, Ordering::SeqCst);
+    let (backend, client) = screenshot_backend(&address, capture).await;
+    let handle = "/org/freedesktop/portal/desktop/request/1_1/c";
+    let c = client.clone();
+    let shot = tokio::spawn(async move { shoot(&c, "Screenshot", handle, options(&[])).await });
+    close_when_exported(&client, &backend.connection, handle, REQUEST).await;
+    assert_eq!(shot.await.unwrap().0, 2);
+}
+
+#[tokio::test]
+async fn pick_color_returns_the_colour() {
+    let Some((_dir, _bus, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let capture = FakeCapture::new();
+    let (_backend, client) = screenshot_backend(&address, capture.clone()).await;
+    let handle = "/org/freedesktop/portal/desktop/request/1_1/p";
+    let (code, results) = shoot(&client, "PickColor", handle, options(&[])).await;
+    assert_eq!(code, 0);
+    let color: (f64, f64, f64) = results["color"].try_clone().unwrap().try_into().unwrap();
+    assert_eq!(color, (1.0, 0.5, 0.0));
+
+    *capture.color.lock().unwrap() = Ok(None);
+    assert_eq!(shoot(&client, "PickColor", handle, options(&[])).await.0, 1);
+    *capture.color.lock().unwrap() = Err("no hyprpicker".into());
+    assert_eq!(shoot(&client, "PickColor", handle, options(&[])).await.0, 2);
 }

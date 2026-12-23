@@ -614,3 +614,56 @@ fn stamps_have_no_colons() {
     let s = stamp();
     assert!(!s.contains(':') && !s.contains('/'), "{s}");
 }
+
+// For the Screenshot portal (#292).
+
+#[tokio::test]
+async fn an_apps_capture_is_handed_over_without_a_toast() {
+    let f = Fixture::new();
+    let path = f
+        .service
+        .capture_for_app(Target::Window)
+        .await
+        .unwrap()
+        .unwrap();
+    settle().await;
+    assert!(f.history().is_empty(), "no toast");
+    assert_eq!(f.temp_files(), vec![path.clone()]);
+    assert_eq!(std::fs::read(&path).unwrap(), PNG);
+    let mode = std::fs::metadata(&f.temp).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+    assert!(file_uri(&path).starts_with("file:///"));
+    // Not busy afterwards: a key's shot can follow.
+    f.take().await;
+}
+
+#[tokio::test]
+async fn an_apps_cancelled_or_failed_capture_leaves_nothing() {
+    let f = Fixture::new();
+    *f.tools.capture.lock().unwrap() = Some(Ok(Captured::Cancelled));
+    assert_eq!(f.service.capture_for_app(Target::Region).await, Ok(None));
+    assert!(f.temp_files().is_empty());
+
+    // grimblast said it took one, but wrote nothing.
+    *f.tools.capture.lock().unwrap() = Some(Ok(Captured::Taken));
+    assert!(f.service.capture_for_app(Target::Screen).await.is_err());
+    assert!(f.temp_files().is_empty());
+
+    *f.tools.capture.lock().unwrap() = Some(Err("grimblast: no output".into()));
+    assert_eq!(
+        f.service.capture_for_app(Target::Screen).await,
+        Err("grimblast: no output".into())
+    );
+    assert!(f.temp_files().is_empty());
+    settle().await;
+    assert!(f.history().is_empty(), "no toast for an app's failure");
+}
+
+#[tokio::test]
+async fn an_apps_capture_waits_for_none_already_under_way() {
+    let f = Fixture::new();
+    f.service.busy.store(true, Ordering::SeqCst);
+    assert!(f.service.capture_for_app(Target::Screen).await.is_err());
+    // It did not take the flag from the capture under way.
+    assert!(f.service.busy.load(Ordering::SeqCst));
+}

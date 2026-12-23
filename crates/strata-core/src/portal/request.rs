@@ -9,8 +9,6 @@
 //! call (anyone else's is ignored: handles are predictable). Per the spec nothing more is sent
 //! after a `Close`; the call itself still returns, with [`Response::Other`].
 
-#![allow(dead_code)] // The interfaces to come use these; the tests do now.
-
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;

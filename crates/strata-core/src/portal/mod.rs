@@ -21,6 +21,8 @@
 //! - [`settings`]: `Settings`, strata's palette for apps (#287).
 //! - [`inhibit`]: `Inhibit` (#290), apps' inhibitors held through logind,
 //!   and the session-state monitor.
+//! - [`screenshot`]: `Screenshot`, apps' screenshots with strata's own
+//!   capture, and PickColor with hyprpicker (#292).
 //!
 //! **Owning the name.** As the notification server does: the objects are
 //! served before the name is requested (the frontend may already be waiting
@@ -31,6 +33,7 @@
 pub mod dialog;
 pub mod inhibit;
 pub mod request;
+pub mod screenshot;
 pub mod session;
 pub mod settings;
 #[cfg(test)]
@@ -100,11 +103,13 @@ pub async fn start(
     dialogs: Arc<dialog::Dialogs>,
     settings: Arc<settings::Settings>,
     inhibits: Option<Arc<inhibit::Inhibits>>,
+    capture: Arc<dyn screenshot::Capture>,
 ) -> Option<Backend> {
     publish(&hub, ServerStatus::Starting);
     // The interfaces, before the name.
     let built = builder
         .serve_at(PATH, settings::Interface(settings.clone()))
+        .and_then(|b| b.serve_at(PATH, screenshot::Interface(capture)))
         .map(|b| b.build());
     let connection = match built {
         Ok(build) => build.await,

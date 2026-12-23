@@ -189,6 +189,8 @@ The toast shows even in [focus mode](#notifications). Its buttons show when you 
 
 `strata screenshot region | screen | window` does the same from a script.
 
+**When an app takes a screenshot** through the portal (a screenshot button in Firefox, Flatpak apps, `Print` in a GNOME app), strata takes it the same way: an area picked with the pointer when the app asks you to choose (click a window for just that window, `Esc` to cancel, and the app is told you cancelled), or the focused monitor or window when it asks for one. The image goes to the app, not to a toast. Like any other shot, its file stays under `$XDG_RUNTIME_DIR` until you log out. An app that picks a colour still gets hyprpicker.
+
 ## Sharing the screen
 
 When an app asks to share your screen (a call in Chromium, OBS), the [palette](#palette) opens as the picker, marked **SHARE**, instead of xdg-desktop-portal-hyprland's own dialog:
