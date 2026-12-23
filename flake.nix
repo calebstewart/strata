@@ -220,6 +220,12 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The palette's Permissions rows, keys and notes, offscreen.
+          palette-permissions = import ./nix/tests/palette-permissions.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The palette's conversation search rows, offscreen.
           palette-conversations = import ./nix/tests/palette-conversations.nix {
             inherit pkgs;

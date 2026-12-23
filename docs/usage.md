@@ -68,6 +68,18 @@ Allowed shortcuts work in every project, even when the app is not focused. strat
 
 "App shortcuts…" in the palette lists them all, with their app and key (an app's own settings may open it too). `Enter` gives the selected one a new key, and `Shift+Delete` removes it: the key is unbound, and the app asks again next time it wants it. `strata shortcuts list` and `strata shortcuts remove <app> [<id>]` do the same from a shell. This needs Hyprland's Lua config; with hyprlang, apps' shortcuts go to xdg-desktop-portal-hyprland as before.
 
+### Permissions
+
+When an app asks through a portal for something it needs your say on (the camera, or a screenshot taken without you choosing it), strata asks on a card: `Enter` allows, `Esc` denies. The portal remembers the answer, so the app is not asked again. Other portals remember answers too (notifications, running in the background, location), without a card from strata.
+
+"Permissions…" in the palette lists every answer it remembers, one row per app and permission: "Firefox · Camera", with allowed, denied or ask beside it. Apps outside a sandbox share one answer, listed as "Unsandboxed apps".
+
+- `Shift+Delete` revokes the selected one: the app is asked again next time. On "Unsandboxed apps" that is every unsandboxed app.
+- `Tab` denies it, or sets a denied one to ask every time. Notifications have no "ask": the portal never asks about them, so `Tab` only denies.
+- There is no key to allow: let the app ask, and allow it on the card.
+
+A change only reaches the app's next request: an app already using the camera keeps it until it asks again. The list updates as apps' answers change while it is open.
+
 ## Status line and overlay
 
 The status line is the 3px line along the top of each monitor:
@@ -130,6 +142,7 @@ What strata cannot see: a camera opened and closed again within a fraction of a 
 - "Clipboard history" (the same as `Mod+V`; `Esc` comes back to the search) and "Clear clipboard history";
 - "Search conversations…": find a session by what was said in it ([below](#searching-conversations));
 - "App shortcuts…": the keys apps were allowed ([App shortcuts](#app-shortcuts));
+- "Permissions…": what apps were allowed or refused through the portals ([Permissions](#permissions));
 - the overlay's toggles, each named for what it will do: "Turn focus mode on for …" (the focused project; while off, also "… for 1 hour" and "… for…", see [focus mode](#notifications)), "Turn Wi-Fi off", "Turn Bluetooth on", "Mute output", "Unmute mic". A toggle is absent while there is nothing to switch (no adapter, no device), while it is already switching, and, for Bluetooth, while rfkill blocks it. All but focus mode work with strata-core down.
 
 With [two monitors](#two-monitors), a project on the other monitor reads "on DP-2" (its monitor's name): choosing it focuses it there. `Shift+Enter` on a project brings it to the monitor you are on instead. "Move project to other monitor" and "Move window to other monitor" do what `Mod+O` and `Mod+Shift+O` do.

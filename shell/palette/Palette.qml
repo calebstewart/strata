@@ -84,6 +84,15 @@
 // selected one (the next key pressed, in Hyprland's empty capture submap;
 // Esc keeps the old), and Shift+Delete removes it: the key is unbound and
 // the app asks again next time.
+//
+// Permissions (#317) is another: "Permissions…" lists what apps were
+// allowed or refused through the portals (the Access card's answers among
+// them), from strata-core's `permissions.list`, one row per app and
+// permission (permissions.js). Tab denies the selected one, or sets a
+// denied one to ask every time; Shift+Delete revokes it, so the app is
+// asked again. There is no key to allow: that is the app's question to
+// ask. The store's changes come as `permissions.changed`, and the list is
+// fetched again while the mode is up.
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -98,6 +107,7 @@ import "clips.js" as Clips
 import "designs.js" as Designs
 import "conversations.js" as Conversations
 import "share.js" as Share
+import "permissions.js" as Permissions
 import "../portal/shortcuts.js" as Shortcuts
 import "../notifications/centre.js" as Centre
 
@@ -170,6 +180,16 @@ PanelWindow {
     property var keysTaking: null
     property int keysHeld: 0
     property var designs: []
+    // The Permissions mode: while set, the list is `grants`
+    // (permissions.list). `permsNote` is { key, text, gone }: what the
+    // footer says about the change just made, while that row is selected
+    // (`gone`, revoked: until the selection moves).
+    property bool listingPermissions: false
+    property var grants: []
+    property bool grantsLoading: false
+    property bool grantsError: false
+    property int grantsSeq: 0
+    property var permsNote: null
     property bool designsLoading: false
     property bool designsError: false
     // The conversation search mode: while set, the list is
@@ -308,7 +328,7 @@ PanelWindow {
     readonly property string toggleLabels: Entries.toggles(toggleState).map(e => e.label).join("\n")
 
     onToggleLabelsChanged: {
-        if (open && !sending && !sharing && !typing && !listingDesigns && !listingKeys && !clipping && !searchingHistory && !focusFor)
+        if (open && !sending && !sharing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !clipping && !searchingHistory && !focusFor)
             refresh(false);
     }
 
@@ -398,7 +418,7 @@ PanelWindow {
         // Windows are fetched fresh: they change far more often than
         // anything else the palette lists. Picking an agent or a clip
         // needs neither.
-        if (!sending && !sharing && !clipping && !listingDesigns && !listingKeys && !searchingHistory) {
+        if (!sending && !sharing && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !searchingHistory) {
             StrataState.call("window.list", {}, (err, list) => {
                 if (!err && open) {
                     windows = list;
@@ -561,6 +581,7 @@ PanelWindow {
         listingDesigns = false;
         designs = [];
         endKeysState();
+        endPermissionsState();
         focusFor = null;
         muteWait = null;
         muteTimeout.stop();
@@ -731,6 +752,18 @@ PanelWindow {
                 extra: "keys shortcuts global hotkeys bind portal",
                 hint: n === 0 ? "none yet" : n + " allowed",
                 keysList: true
+            });
+        }
+        // What apps were allowed through the portals (#317).
+        if (StrataState.connected) {
+            out.push({
+                kind: "action",
+                key: "permissions",
+                glyph: "◇",
+                label: "Permissions…",
+                extra: "permissions privacy access camera revoke allowed denied portal apps",
+                hint: "permission store",
+                permissionsList: true
             });
         }
         // The hosted sessions' designs, listed next (agent.design.list).
@@ -931,25 +964,26 @@ PanelWindow {
             refreshHistory(resetSelection);
             return;
         }
-        if (focusFor && !clipping && !listingDesigns && !listingKeys) {
+        if (focusFor && !clipping && !listingDesigns && !listingKeys && !listingPermissions) {
             refreshFocus(resetSelection);
             return;
         }
-        const all = clipping ? Clips.entries(clips, Date.now()) : listingDesigns ? designEntries() : listingKeys ? keyEntries() : entries();
+        const all = clipping ? Clips.entries(clips, Date.now()) : listingDesigns ? designEntries() : listingKeys ? keyEntries() : listingPermissions ? permissionEntries() : entries();
         const seq = ++rankSeq;
         // A reset requested by an earlier, still pending request still stands.
         resetOnRank = resetOnRank || resetSelection;
         rankPending = true;
         const wasConfirming = confirming === current;
         const selected = results[current] ? results[current].entry : null;
+        const was = current;
         const head = [];
-        const path = clipping || listingDesigns || listingKeys ? "" : pathQuery();
+        const path = clipping || listingDesigns || listingKeys || listingPermissions ? "" : pathQuery();
         if (path)
             head.push({ entry: { kind: "action", glyph: "+", key: "open-project", label: "Open project " + path, hint: "project.open", path: path }, positions: [] });
 
         const items = all.map(e => ({ kind: e.kind, key: e.key, label: e.label, extra: e.extra || "" }));
         // Every clip can be listed (strata-core keeps 100 by default).
-        const limit = clipping || listingDesigns || listingKeys ? 200 : 50;
+        const limit = clipping || listingDesigns || listingKeys || listingPermissions ? 200 : 50;
         StrataState.call("palette.rank", { query: query, items: items, limit: limit }, (err, ranked) => {
             if (seq !== rankSeq)
                 return;
@@ -968,7 +1002,11 @@ PanelWindow {
             results = head.concat(list);
             let at = -1;
             if (!reset && selected)
-                at = results.findIndex(r => r.entry.kind === selected.kind && r.entry.key === selected.key);
+                at = results.findIndex(r => (r.entry.kind === selected.kind || !!selected.grant) && r.entry.key === selected.key);
+            // A permission's kind is its value, which Tab changes; a revoked
+            // one is gone, and the row that took its place is selected.
+            if (at < 0 && !reset && selected && selected.grant && results.length > 0)
+                at = Math.min(was, results.length - 1);
             confirming = at >= 0 && wasConfirming ? at : -1;
             current = Math.max(at, 0);
             if (activateWhenRanked) {
@@ -1063,6 +1101,10 @@ PanelWindow {
             showDesigns();
         } else if (entry.keysList) {
             showKeys("", "palette");
+        } else if (entry.permissionsList) {
+            showPermissions();
+        } else if (entry.grant) {
+            // Nothing to open: Tab and Shift+Del change it.
         } else if (entry.shortcut) {
             takeKey(entry.shortcut);
         } else if (entry.designRecord) {
@@ -1312,7 +1354,7 @@ PanelWindow {
     // "App shortcuts…" (`from` "palette"), or an app's ConfigureShortcuts
     // (`from` "app", only `app`'s; Esc closes).
     function showKeys(app, from) {
-        if (open && (sending || sharing || typing || listingDesigns || clipping || searchingHistory || focusFor))
+        if (open && (sending || sharing || typing || listingDesigns || listingPermissions || clipping || searchingHistory || focusFor))
             close();
         listingKeys = true;
         keysApp = app ?? "";
@@ -1410,6 +1452,102 @@ PanelWindow {
         });
     }
 
+    // --- permissions -------------------------------------------------------
+
+    // The rows: permissions.js's, named and drawn from their apps' desktop
+    // entries.
+    function permissionEntries() {
+        const names = {};
+        const icons = {};
+        for (const g of grants) {
+            if (!g.app || g.app in names)
+                continue;
+            const d = DesktopEntries.byId(g.app) ?? DesktopEntries.heuristicLookup(g.app);
+            names[g.app] = d?.name ?? "";
+            icons[g.app] = iconFor(d?.icon);
+        }
+        return Permissions.entries(grants, names, icons);
+    }
+
+    // "Permissions…": the list replaces the search until Esc.
+    function showPermissions() {
+        focusFor = null;
+        listingPermissions = true;
+        grants = [];
+        grantsError = false;
+        permsNote = null;
+        query = "";
+        input.text = "";
+        status = "";
+        confirming = -1;
+        refresh(true);
+        input.forceActiveFocus();
+        loadPermissions();
+    }
+
+    // Asked on opening, and again on each `permissions.changed`; only the
+    // latest answer counts.
+    function loadPermissions() {
+        const seq = ++grantsSeq;
+        grantsLoading = true;
+        StrataState.call("permissions.list", {}, (err, result) => {
+            if (!open || !listingPermissions || seq !== grantsSeq)
+                return;
+            grantsLoading = false;
+            grantsError = !!err;
+            grants = err ? [] : (result?.grants ?? []);
+            refresh(false);
+        });
+    }
+
+    function endPermissionsState() {
+        listingPermissions = false;
+        grants = [];
+        grantsSeq++;
+        grantsLoading = false;
+        permsNote = null;
+    }
+
+    // Esc: back to the search.
+    function endPermissions() {
+        endPermissionsState();
+        status = "";
+        query = "";
+        input.text = "";
+        refresh(true);
+    }
+
+    // Tab ("next") or Shift+Delete ("remove") on the selected grant. The
+    // row changes when the store says it did (permissions.changed).
+    function changePermission(change) {
+        const item = results[current];
+        if (!item || !item.entry.grant || rankPending)
+            return;
+        const g = item.entry.grant;
+        const value = change === "next" ? Permissions.next(g) : null;
+        if (change === "next" && !value)
+            return;
+        const which = { table: g.table, id: g.id, app: g.app };
+        const method = value ? "permissions.set" : "permissions.remove";
+        if (value)
+            which.value = value;
+        const names = {};
+        names[g.app] = item.entry.appName;
+        const text = Permissions.note(g, value ?? "remove", names);
+        StrataState.call(method, which, err => {
+            if (err) {
+                fail(err.message);
+                return;
+            }
+            status = "";
+            // A revoked row is gone: its note stays until the selection
+            // moves.
+            permsNote = text ? { key: item.entry.key, text: text, gone: !value } : null;
+            if (open && listingPermissions)
+                loadPermissions();
+        });
+    }
+
     // --- the design list --------------------------------------------------
 
     // The rows: designs.js's, with their project's colour.
@@ -1501,6 +1639,7 @@ PanelWindow {
             return;
         current = Send.step(results, current, delta);
         confirming = -1;
+        permsNote = null;
     }
 
     // --- the conversation search ------------------------------------------
@@ -1509,7 +1648,7 @@ PanelWindow {
     // search) or `palette conversations` (`from` "bind": Esc closes).
     function showConversations(from) {
         // Over another mode: that one is left the way closing would.
-        if (open && (sending || sharing || typing || listingDesigns || listingKeys || clipping || focusFor))
+        if (open && (sending || sharing || typing || listingDesigns || listingKeys || listingPermissions || clipping || focusFor))
             close();
         searchingHistory = true;
         historyFrom = from;
@@ -1661,7 +1800,7 @@ PanelWindow {
 
     function showClipboard(from) {
         // Mod+V over another mode leaves it the way closing would.
-        if (open && (sending || sharing || typing || listingDesigns || listingKeys || searchingHistory || focusFor))
+        if (open && (sending || sharing || typing || listingDesigns || listingKeys || listingPermissions || searchingHistory || focusFor))
             close();
         clipping = true;
         clipsFrom = from;
@@ -1747,6 +1886,7 @@ PanelWindow {
         listingDesigns = false;
         designs = [];
         endKeysState();
+        endPermissionsState();
         focusFor = null;
         // Over the clipboard history: the pick replaces it, keys and all.
         clipping = false;
@@ -1938,11 +2078,19 @@ PanelWindow {
                 root.endShare(params);
             else if (method === "shortcuts.configure")
                 root.showKeys(params.appId ?? "", "app");
+            else if (method === "permissions.changed" && root.open && root.listingPermissions)
+                root.loadPermissions();
             else if (method === "shortcuts.captureEnded" && root.keysTaking) {
                 // No key in time: strata-core has left capture already.
                 root.keysTaking = null;
                 root.keysHeld = 0;
             }
+        }
+
+        // Events may have been lost: a `permissions.changed` among them.
+        function onResynced() {
+            if (root.open && root.listingPermissions)
+                root.loadPermissions();
         }
 
         function onPartsChanged() {
@@ -2108,9 +2256,9 @@ PanelWindow {
                     }
 
                     Text {
-                        visible: (!!root.sending || !!root.sharing || root.clipping || root.listingDesigns || root.listingKeys || root.searchingHistory || !!root.focusFor) && input.text === ""
+                        visible: (!!root.sending || !!root.sharing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor) && input.text === ""
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? "Send screenshot to…" : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
+                        text: root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? "Send screenshot to…" : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
                         color: Theme.text3
                         font: parent.font
                     }
@@ -2156,6 +2304,8 @@ PanelWindow {
                             root.shareRemember = !root.shareRemember;
                         } else if (root.searchingHistory && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
                             root.switchHistoryScope();
+                        } else if (root.listingPermissions && event.key === Qt.Key_Tab) {
+                            root.changePermission("next");
                         } else if (root.sharing && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
                             // Shift+Enter is "bring here" elsewhere: here, Enter.
                             root.activate(root.current);
@@ -2166,6 +2316,8 @@ PanelWindow {
                                 root.endDesigns();
                             else if (root.listingKeys)
                                 root.endKeys();
+                            else if (root.listingPermissions)
+                                root.endPermissions();
                             else if (root.focusFor)
                                 root.endFocusDurations();
                             else if (root.searchingHistory)
@@ -2178,7 +2330,9 @@ PanelWindow {
                             root.forgetDesign();
                         } else if (root.listingKeys && event.key === Qt.Key_Delete && (event.modifiers & Qt.ShiftModifier)) {
                             root.removeShortcut();
-                        } else if (!root.clipping && !root.listingDesigns && !root.listingKeys && !root.searchingHistory && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
+                        } else if (root.listingPermissions && event.key === Qt.Key_Delete && (event.modifiers & Qt.ShiftModifier)) {
+                            root.changePermission("remove");
+                        } else if (!root.clipping && !root.listingDesigns && !root.listingKeys && !root.listingPermissions && !root.searchingHistory && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
                             root.bringHere(root.current);
                         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             root.activate(root.current);
@@ -2376,7 +2530,7 @@ PanelWindow {
                             elide: Text.ElideRight
                             horizontalAlignment: Text.AlignRight
                             textFormat: Text.PlainText
-                            text: row.confirming ? root.confirmHint(row.modelData.entry) : row.selected && root.canBringHere(row.modelData.entry) ? row.modelData.entry.hint + "  -  Shift+Enter here" : (row.modelData.entry.hint || "")
+                            text: row.confirming ? root.confirmHint(row.modelData.entry) : row.selected && root.canBringHere(row.modelData.entry) ? row.modelData.entry.hint + "  -  Shift+Enter here" : row.selected && row.modelData.entry.selectedHint ? row.modelData.entry.selectedHint : (row.modelData.entry.hint || "")
                             color: row.confirming ? Theme.background : Theme.text3
                             font: Theme.hint
                         }
@@ -2496,6 +2650,10 @@ PanelWindow {
                     error: root.designsError,
                     loading: root.designsLoading,
                     query: root.query
+                }) : root.listingPermissions ? Permissions.emptyText({
+                    error: root.grantsError,
+                    loading: root.grantsLoading,
+                    query: root.query
                 }) : root.listingKeys ? (root.query !== "" ? "No matches" : root.keysApp ? "This app has no shortcuts" : "No app has asked for a shortcut") : root.searchingHistory ? Conversations.emptyText({
                     error: root.historyError,
                     loading: root.historyLoading || root.rankPending,
@@ -2504,7 +2662,7 @@ PanelWindow {
                     all: root.historyAll
                 }) : root.sharing ? (root.query === "" ? "Nothing to share" : "No matches") : root.query === "" ? "No agents or open projects" : "No matches"
 
-                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || !!root.sharing || root.clipping || root.listingDesigns || root.listingKeys || root.searchingHistory || !!root.focusFor) && emptyText !== "")
+                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || !!root.sharing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor) && emptyText !== "")
                 width: parent.width
                 height: visible ? Theme.rowHeight - Theme.spaceXs : 0
                 leftPadding: Theme.spaceL + Theme.spaceXs
@@ -2820,6 +2978,25 @@ PanelWindow {
                 textFormat: Text.PlainText
                 text: (root.results.length > 0 ? "↑↓ choose  -  Enter open  -  Shift+Del forget  -  " : "") + "Esc back"
                 color: Theme.text3
+                font: Theme.hint
+            }
+
+            // Permissions: the keys for the selected grant, or what the
+            // change just made means for an app already using it.
+            Text {
+                readonly property var entry: root.listingPermissions ? (root.results[root.current]?.entry ?? null) : null
+                readonly property bool noting: !!root.permsNote && (root.permsNote.gone || (!!entry && entry.key === root.permsNote.key))
+
+                visible: root.listingPermissions
+                width: parent.width
+                height: visible ? Theme.rowHeight - Theme.spaceXs : 0
+                leftPadding: Theme.spaceL + Theme.spaceXs
+                rightPadding: Theme.spaceL
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: noting ? root.permsNote.text : Permissions.footer(entry?.grant ?? null)
+                color: noting ? Theme.accent : Theme.text3
                 font: Theme.hint
             }
 
