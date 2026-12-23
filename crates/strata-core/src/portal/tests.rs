@@ -608,7 +608,7 @@ async fn without_a_theme_file_settings_serve_nothing() {
 
 // Screenshot (#292).
 
-use super::screenshot::{parse_rgb, target, Capture, Rgb, AVAILABLE_TARGETS, VERSION};
+use super::screenshot::{parse_rgb, picked, target, Capture, Rgb, AVAILABLE_TARGETS, VERSION};
 use crate::screenshot::Target;
 use std::sync::Mutex;
 
@@ -691,6 +691,17 @@ fn hyprpicker_output_is_read_as_srgb() {
     assert_eq!(parse_rgb("256 0 0\n"), None);
     assert_eq!(parse_rgb("1 2\n"), None);
     assert_eq!(parse_rgb("#ff0000\n"), None);
+}
+
+#[test]
+fn hyprpickers_exit_says_picked_cancelled_or_failed() {
+    assert_eq!(picked(Some(0), "255 0 51\n"), Ok(Some((1.0, 0.0, 0.2))));
+    // Escape.
+    assert_eq!(picked(Some(2), ""), Ok(None));
+    assert_eq!(picked(Some(0), ""), Ok(None));
+    // Its errors (no Wayland display, no screencopy), or a signal.
+    assert_eq!(picked(Some(1), ""), Err(()));
+    assert_eq!(picked(None, ""), Err(()));
 }
 
 async fn screenshot_backend(address: &str, capture: Arc<FakeCapture>) -> (Backend, Connection) {

@@ -25,7 +25,7 @@
 //!
 //! **PickColor.** Routing the interface to strata routes this method too,
 //! so it runs hyprpicker as xdph does: `--format=rgb`, read back as sRGB in
-//! [0, 1]. Escape answers 1.
+//! [0, 1]. Escape (hyprpicker's exit 2) answers 1.
 
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -92,6 +92,17 @@ pub fn parse_rgb(stdout: &str) -> Option<Rgb> {
     })
 }
 
+/// What a hyprpicker run picked, from its exit code and output: a colour,
+/// `None` when the user cancelled, or `Err` when it failed. hyprpicker
+/// 0.4 exits 2 on Escape and 1 on its errors (`hyprpicker.cpp`).
+pub fn picked(code: Option<i32>, stdout: &str) -> Result<Option<Rgb>, ()> {
+    match (parse_rgb(stdout), code) {
+        (Some(rgb), _) => Ok(Some(rgb)),
+        (None, Some(0 | 2)) => Ok(None),
+        (None, _) => Err(()),
+    }
+}
+
 /// The real thing: the screenshot service and hyprpicker.
 pub struct Programs {
     /// None without `XDG_RUNTIME_DIR`: no screenshots at all.
@@ -123,13 +134,8 @@ impl Capture for Programs {
                 .output()
                 .await
                 .map_err(|e| format!("cannot run {}: {e}", self.hyprpicker))?;
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            match parse_rgb(&stdout) {
-                Some(rgb) => Ok(Some(rgb)),
-                // Escape: hyprpicker exits without printing a colour.
-                None if out.status.success() => Ok(None),
-                None => Err(format!("hyprpicker failed ({})", out.status)),
-            }
+            picked(out.status.code(), &String::from_utf8_lossy(&out.stdout))
+                .map_err(|()| format!("hyprpicker failed ({})", out.status))
         })
     }
 }
