@@ -264,6 +264,12 @@ Type to filter (a project's name keeps all its windows), `Enter` to share, `Esc`
 
 If strata is not running, the share is cancelled and a Hyprland notification says why. [Toasts are held](#notifications) while the share runs.
 
+## Opening a file with…
+
+When an app opens a file or link that no app is set to open (a PDF from the file manager, a `zoommtg://` link from the browser), the [palette](#palette) asks which app should, marked **OPEN WITH**: "Open report.pdf with…". The apps that say they handle it come first, the one you chose last time at the top and selected; every other app follows, the ones you use most first. Type to search them all, `Enter` to open the file with the selected app, `Esc` or a click outside to open nothing.
+
+**Always use this for every *PDF document*** (`Tab`, or click it) makes the app the default: the app that asked opens that kind of file with it from then on without asking, and other apps get it selected. strata keeps defaults in `~/.config/strata-mimeapps.list`, which comes before `mimeapps.list` and is strata's own, so it works when Home Manager manages `mimeapps.list`. To be asked again, remove the type's line there and the portal's own record of the choice, which it keeps per app: `flatpak permission-remove desktop-used-apps application/pdf`.
+
 ## Projects
 
 A project is a git repository with its own Hyprland workspace, named after its directory.

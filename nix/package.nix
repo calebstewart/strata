@@ -57,7 +57,7 @@ rustPlatform.buildRustPackage {
     install -Dm644 /dev/stdin $out/share/xdg-desktop-portal/portals/strata.portal <<EOF
     [portal]
     DBusName=org.freedesktop.impl.portal.desktop.strata
-    Interfaces=org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Inhibit;org.freedesktop.impl.portal.Screenshot;org.freedesktop.impl.portal.Access;org.freedesktop.impl.portal.GlobalShortcuts;org.freedesktop.impl.portal.Background;org.freedesktop.impl.portal.Notification
+    Interfaces=org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Inhibit;org.freedesktop.impl.portal.Screenshot;org.freedesktop.impl.portal.Access;org.freedesktop.impl.portal.GlobalShortcuts;org.freedesktop.impl.portal.Background;org.freedesktop.impl.portal.Notification;org.freedesktop.impl.portal.AppChooser
     EOF
     install -Dm644 /dev/stdin $out/share/dbus-1/services/org.freedesktop.impl.portal.desktop.strata.service <<EOF
     [D-BUS Service]

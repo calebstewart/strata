@@ -24,6 +24,11 @@ impl Placer for Fixed {
     }
 }
 
+/// "Always use this" kept nowhere.
+fn no_defaults() -> Arc<chooser::Defaults> {
+    Arc::new(chooser::Defaults { mimeapps: None })
+}
+
 fn dialogs() -> (Arc<StateHub>, Arc<Dialogs>) {
     let hub = Arc::new(StateHub::new());
     let dialogs = Dialogs::new(hub.clone(), Arc::new(Fixed(Some("eDP-1"))));
@@ -359,6 +364,7 @@ async fn the_name_is_owned_once() {
         None,
         None,
         None,
+        no_defaults(),
     )
     .await;
     assert!(first.is_some());
@@ -375,7 +381,8 @@ async fn the_name_is_owned_once() {
         capture,
         None,
         None,
-        None
+        None,
+        no_defaults(),
     )
     .await
     .is_none());
@@ -485,6 +492,7 @@ async fn settings_backend(
         None,
         None,
         None,
+        no_defaults(),
     )
     .await
     .unwrap();
@@ -732,6 +740,7 @@ async fn screenshot_backend(address: &str, capture: Arc<FakeCapture>) -> (Backen
         None,
         None,
         None,
+        no_defaults(),
     )
     .await
     .unwrap();
@@ -1033,6 +1042,7 @@ async fn access_backend(address: &str) -> (Arc<StateHub>, Arc<Dialogs>, Backend,
         None,
         None,
         None,
+        no_defaults(),
     )
     .await
     .unwrap();
@@ -1196,6 +1206,7 @@ async fn global_shortcuts_are_bound_and_activated_over_the_bus() {
         Some(core.clone()),
         None,
         None,
+        no_defaults(),
     )
     .await
     .unwrap();
@@ -1296,4 +1307,521 @@ async fn global_shortcuts_are_bound_and_activated_over_the_bus() {
     let (s, id, ts, _): (OwnedObjectPath, String, u64, HashMap<String, OwnedValue>) =
         msg.body().deserialize().unwrap();
     assert_eq!((s.as_str(), id.as_str(), ts), (session, "ptt", 42));
+}
+
+// --- AppChooser (#294) ------------------------------------------------------
+
+fn chooser_options(pairs: &[(&str, &str)]) -> HashMap<String, OwnedValue> {
+    pairs
+        .iter()
+        .map(|(k, v)| (s(k), owned((*v).into())))
+        .collect()
+}
+
+fn pdf_options() -> HashMap<String, OwnedValue> {
+    chooser_options(&[
+        ("content_type", "application/pdf"),
+        ("filename", "report.pdf"),
+        ("uri", "file:///home/me/report.pdf"),
+        ("last_choice", "org.gnome.Papers"),
+    ])
+}
+
+fn answer(response: u32, results: Value) -> Answer {
+    Answer {
+        response,
+        results: results.as_object().cloned().unwrap_or_default(),
+    }
+}
+
+#[test]
+fn a_chooser_reads_its_options() {
+    let choices = vec![
+        s("org.gnome.Papers"),
+        s("firefox.desktop"),
+        s("firefox"),
+        s(""),
+        s("okular"),
+    ];
+    let c = chooser::Chooser::new(choices, &pdf_options(), |t| format!("label of {t}"));
+    assert_eq!(
+        c.view(),
+        json!({
+            "choices": ["org.gnome.Papers", "firefox", "okular"],
+            "lastChoice": "org.gnome.Papers",
+            "contentType": "application/pdf",
+            "typeLabel": "label of application/pdf",
+            "filename": "report.pdf",
+            "uri": "file:///home/me/report.pdf",
+        })
+    );
+    // Wrong types and missing keys are empty; no type, no label.
+    let mut odd = HashMap::new();
+    odd.insert(s("filename"), owned(3u32.into()));
+    let c = chooser::Chooser::new(vec![], &odd, |_| s("never"));
+    assert_eq!(c.filename, "");
+    assert_eq!(c.type_label, "");
+}
+
+#[test]
+fn a_chooser_answer_names_an_app_it_can_open() {
+    use chooser::{chosen, response};
+    let a = answer(0, json!({ "choice": "org.gnome.Papers", "always": true }));
+    assert_eq!(chosen(&a), Some((s("org.gnome.Papers"), true)));
+    let Response::Success(results) = response(&a) else {
+        panic!("not a success");
+    };
+    let choice: String = results["choice"].try_clone().unwrap().try_into().unwrap();
+    assert_eq!(choice, "org.gnome.Papers");
+    assert_eq!(results.len(), 1);
+    // `.desktop` is dropped; `always` must be true itself.
+    assert_eq!(
+        chosen(&answer(
+            0,
+            json!({ "choice": "firefox.desktop", "always": "yes" })
+        )),
+        Some((s("firefox"), false))
+    );
+    // No app, or one that is no desktop id, is no answer.
+    for bad in [
+        json!({}),
+        json!({ "choice": "" }),
+        json!({ "choice": "../../bin/sh" }),
+        json!({ "choice": "a b" }),
+        json!({ "choice": 3 }),
+    ] {
+        let a = answer(0, bad);
+        assert_eq!(chosen(&a), None);
+        assert_eq!(response(&a), Response::Other);
+    }
+    assert_eq!(
+        response(&answer(1, json!({ "choice": "firefox" }))),
+        Response::Cancelled
+    );
+    assert_eq!(chosen(&answer(1, json!({ "choice": "firefox" }))), None);
+    assert_eq!(response(&Answer::other()), Response::Other);
+}
+
+#[test]
+fn a_type_is_named_by_shared_mime_info() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    std::fs::create_dir_all(second.join("mime/application")).unwrap();
+    std::fs::write(
+        second.join("mime/application/pdf.xml"),
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<mime-type xmlns="http://www.freedesktop.org/standards/shared-mime-info" type="application/pdf">
+  <!--Created automatically by update-mime-database. DO NOT EDIT!-->
+  <comment>PDF document</comment>
+  <comment xml:lang="de">PDF-Dokument</comment>
+</mime-type>"#,
+    )
+    .unwrap();
+    let dirs = vec![first, second];
+    assert_eq!(
+        chooser::type_label("application/pdf", &dirs),
+        "PDF document"
+    );
+    assert_eq!(
+        chooser::type_label("x-scheme-handler/zoommtg", &dirs),
+        "zoommtg link"
+    );
+    // Unknown, or no `type/subtype`: the type itself.
+    assert_eq!(
+        chooser::type_label("text/x-unknown", &dirs),
+        "text/x-unknown"
+    );
+    assert_eq!(
+        chooser::type_label("../../etc/passwd", &dirs),
+        "../../etc/passwd"
+    );
+    assert_eq!(
+        chooser::type_label("application/../pdf", &dirs),
+        "application/../pdf"
+    );
+}
+
+#[test]
+fn a_default_is_set_and_everything_else_kept() {
+    use chooser::set_default;
+    assert_eq!(
+        set_default("", "application/pdf", "papers.desktop"),
+        "[Default Applications]\napplication/pdf=papers.desktop;\n"
+    );
+    // Replaced in place, the other entries and sections kept.
+    let text = "# mine\n[Added Associations]\napplication/pdf=gimp.desktop;\n\n[Default Applications]\ntext/plain=zed.desktop;\napplication/pdf=okular.desktop;\n";
+    assert_eq!(
+        set_default(text, "application/pdf", "papers.desktop"),
+        "# mine\n[Added Associations]\napplication/pdf=gimp.desktop;\n\n[Default Applications]\ntext/plain=zed.desktop;\napplication/pdf=papers.desktop;\n"
+    );
+    // Added at the end of the section, before the next one.
+    let text = "[Default Applications]\ntext/plain=zed.desktop;\n\n[Removed Associations]\nimage/png=gimp.desktop;\n";
+    assert_eq!(
+        set_default(text, "image/png", "loupe.desktop"),
+        "[Default Applications]\ntext/plain=zed.desktop;\nimage/png=loupe.desktop;\n\n[Removed Associations]\nimage/png=gimp.desktop;\n"
+    );
+    // A section of its own after the others.
+    assert_eq!(
+        set_default("[Added Associations]\nimage/png=gimp.desktop;\n\n", "image/png", "loupe.desktop"),
+        "[Added Associations]\nimage/png=gimp.desktop;\n\n[Default Applications]\nimage/png=loupe.desktop;\n"
+    );
+}
+
+#[test]
+fn a_default_is_written_to_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config/strata-mimeapps.list");
+    chooser::write_default(&path, "application/pdf", "org.gnome.Papers").unwrap();
+    chooser::write_default(&path, "text/plain", "zed").unwrap();
+    chooser::write_default(&path, "application/pdf", "okular").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "[Default Applications]\napplication/pdf=okular.desktop;\ntext/plain=zed.desktop;\n"
+    );
+    assert!(!path.with_extension("list.tmp").exists());
+}
+
+type SetCall = (String, bool, String, String, Vec<String>);
+
+/// The permission store, as the frontend's xdg-permission-store serves it.
+struct FakeStore {
+    existing: HashMap<String, Vec<String>>,
+    set: Arc<std::sync::Mutex<Vec<SetCall>>>,
+}
+
+#[zbus::interface(name = "org.freedesktop.impl.portal.PermissionStore")]
+impl FakeStore {
+    async fn lookup(
+        &self,
+        _table: String,
+        _id: String,
+    ) -> zbus::fdo::Result<(HashMap<String, Vec<String>>, OwnedValue)> {
+        if self.existing.is_empty() {
+            return Err(zbus::fdo::Error::Failed("No entry".into()));
+        }
+        Ok((self.existing.clone(), owned(0u32.into())))
+    }
+
+    async fn set_permission(
+        &self,
+        table: String,
+        create: bool,
+        id: String,
+        app: String,
+        permissions: Vec<String>,
+    ) {
+        self.set
+            .lock()
+            .unwrap()
+            .push((table, create, id, app, permissions));
+    }
+}
+
+struct ChooserBackend {
+    hub: Arc<StateHub>,
+    dialogs: Arc<Dialogs>,
+    backend: Backend,
+    client: Connection,
+    set: Arc<std::sync::Mutex<Vec<SetCall>>>,
+    mimeapps: PathBuf,
+    _store: Connection,
+    _dir: tempfile::TempDir,
+}
+
+async fn chooser_backend(address: &str, existing: HashMap<String, Vec<String>>) -> ChooserBackend {
+    let dir = tempfile::tempdir().unwrap();
+    let mimeapps = dir.path().join("strata-mimeapps.list");
+    let set = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let store = zbus::connection::Builder::address(address)
+        .unwrap()
+        .name("org.freedesktop.impl.portal.PermissionStore")
+        .unwrap()
+        .serve_at(
+            "/org/freedesktop/impl/portal/PermissionStore",
+            FakeStore {
+                existing,
+                set: set.clone(),
+            },
+        )
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let hub = Arc::new(StateHub::new());
+    let dialogs = Dialogs::new(hub.clone(), Arc::new(Fixed(Some("DP-1"))));
+    let builder = zbus::connection::Builder::address(address).unwrap();
+    let backend = start(
+        builder,
+        hub.clone(),
+        dialogs.clone(),
+        Settings::new(PathBuf::new()),
+        None,
+        FakeCapture::new(),
+        None,
+        None,
+        None,
+        Arc::new(chooser::Defaults {
+            mimeapps: Some(mimeapps.clone()),
+        }),
+    )
+    .await
+    .unwrap();
+    ChooserBackend {
+        hub,
+        dialogs,
+        backend,
+        client: connect(address).await,
+        set,
+        mimeapps,
+        _store: store,
+        _dir: dir,
+    }
+}
+
+async fn choose_application(
+    client: Connection,
+    handle: &'static str,
+    choices: Vec<String>,
+) -> Reply {
+    let proxy =
+        zbus::Proxy::new_owned(client, NAME, PATH, "org.freedesktop.impl.portal.AppChooser")
+            .await
+            .unwrap();
+    proxy
+        .call(
+            "ChooseApplication",
+            &(
+                path(handle),
+                "org.gnome.Nautilus",
+                "wayland:abc",
+                choices,
+                pdf_options(),
+            ),
+        )
+        .await
+        .unwrap()
+}
+
+fn reply_choice(reply: &Reply) -> String {
+    reply.1["choice"].try_clone().unwrap().try_into().unwrap()
+}
+
+#[tokio::test]
+async fn an_app_is_chosen_in_the_palette() {
+    let Some((_dir, _bus, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let b = chooser_backend(&address, HashMap::new()).await;
+    let handle = "/org/freedesktop/portal/desktop/request/1_1/open";
+    let call = tokio::spawn(choose_application(
+        b.client.clone(),
+        handle,
+        vec![s("org.gnome.Papers"), s("firefox")],
+    ));
+    let id = listed_from_bus(&b.hub).await;
+    let view = &part(&b.hub, "portalDialogs")[0];
+    assert_eq!(view["kind"], "appChooser");
+    assert_eq!(view["appId"], "org.gnome.Nautilus");
+    assert_eq!(view["monitor"], "DP-1");
+    assert_eq!(
+        view["body"]["choices"],
+        json!(["org.gnome.Papers", "firefox"])
+    );
+    assert_eq!(view["body"]["filename"], "report.pdf");
+    assert_eq!(view["body"]["lastChoice"], "org.gnome.Papers");
+
+    // An app installed meanwhile: the part follows.
+    let proxy = zbus::Proxy::new(
+        &b.client,
+        NAME,
+        PATH,
+        "org.freedesktop.impl.portal.AppChooser",
+    )
+    .await
+    .unwrap();
+    proxy
+        .call::<_, _, ()>(
+            "UpdateChoices",
+            &(
+                path(handle),
+                vec![s("org.gnome.Papers"), s("firefox"), s("okular")],
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        part(&b.hub, "portalDialogs")[0]["body"]["choices"],
+        json!(["org.gnome.Papers", "firefox", "okular"])
+    );
+
+    b.dialogs.shown(id).unwrap();
+    let results = json!({ "choice": "okular" });
+    assert!(b
+        .dialogs
+        .answer(id, 0, results.as_object().unwrap().clone())
+        .unwrap());
+    let reply = call.await.unwrap();
+    assert_eq!(reply.0, 0);
+    assert_eq!(reply_choice(&reply), "okular");
+    assert_eq!(part(&b.hub, "portalDialogs"), json!([]));
+    // Not "always": nothing kept.
+    assert!(b.set.lock().unwrap().is_empty());
+    assert!(!b.mimeapps.exists());
+}
+
+#[tokio::test]
+async fn always_use_this_keeps_the_choice() {
+    let Some((_dir, _bus, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let b = chooser_backend(&address, HashMap::new()).await;
+    let handle = "/org/freedesktop/portal/desktop/request/1_1/always";
+    let call = tokio::spawn(choose_application(
+        b.client.clone(),
+        handle,
+        vec![s("firefox")],
+    ));
+    let id = listed_from_bus(&b.hub).await;
+    b.dialogs.shown(id).unwrap();
+    let results = json!({ "choice": "org.gnome.Papers.desktop", "always": true });
+    assert!(b
+        .dialogs
+        .answer(id, 0, results.as_object().unwrap().clone())
+        .unwrap());
+    let reply = call.await.unwrap();
+    assert_eq!(reply_choice(&reply), "org.gnome.Papers");
+    // At the frontend's threshold, so it opens with it without asking.
+    assert_eq!(
+        *b.set.lock().unwrap(),
+        vec![(
+            s("desktop-used-apps"),
+            true,
+            s("application/pdf"),
+            s("org.gnome.Nautilus"),
+            vec![s("org.gnome.Papers"), s("3"), s("3")]
+        )]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&b.mimeapps).unwrap(),
+        "[Default Applications]\napplication/pdf=org.gnome.Papers.desktop;\n"
+    );
+}
+
+#[tokio::test]
+async fn always_keeps_the_entrys_own_threshold() {
+    let Some((_dir, _bus, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let mut existing = HashMap::new();
+    existing.insert(s("org.gnome.Nautilus"), vec![s("firefox"), s("1"), s("5")]);
+    existing.insert(s("org.other.App"), vec![s("gimp"), s("9"), s("9")]);
+    let b = chooser_backend(&address, existing).await;
+    let handle = "/org/freedesktop/portal/desktop/request/1_1/threshold";
+    let call = tokio::spawn(choose_application(b.client.clone(), handle, vec![]));
+    let id = listed_from_bus(&b.hub).await;
+    b.dialogs.shown(id).unwrap();
+    let results = json!({ "choice": "okular", "always": true });
+    assert!(b
+        .dialogs
+        .answer(id, 0, results.as_object().unwrap().clone())
+        .unwrap());
+    call.await.unwrap();
+    assert_eq!(
+        b.set.lock().unwrap()[0].4,
+        vec![s("okular"), s("5"), s("5")]
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_or_closed_chooser_opens_nothing() {
+    let Some((_dir, _bus, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let b = chooser_backend(&address, HashMap::new()).await;
+    let handle = "/org/freedesktop/portal/desktop/request/1_1/esc";
+    let call = tokio::spawn(choose_application(
+        b.client.clone(),
+        handle,
+        vec![s("firefox")],
+    ));
+    let id = listed_from_bus(&b.hub).await;
+    b.dialogs.shown(id).unwrap();
+    assert!(b.dialogs.answer(id, 1, Map::new()).unwrap());
+    assert_eq!(call.await.unwrap(), (1, HashMap::new()));
+
+    let handle = "/org/freedesktop/portal/desktop/request/1_1/gone";
+    let call = tokio::spawn(choose_application(
+        b.client.clone(),
+        handle,
+        vec![s("firefox")],
+    ));
+    let id = listed_from_bus(&b.hub).await;
+    b.dialogs.shown(id).unwrap();
+    close_when_exported(&b.client, &b.backend.connection, handle, REQUEST).await;
+    assert_eq!(call.await.unwrap().0, 2);
+    assert_eq!(part(&b.hub, "portalDialogs"), json!([]));
+    // Choices for a call that ended change nothing.
+    let proxy = zbus::Proxy::new(
+        &b.client,
+        NAME,
+        PATH,
+        "org.freedesktop.impl.portal.AppChooser",
+    )
+    .await
+    .unwrap();
+    proxy
+        .call::<_, _, ()>("UpdateChoices", &(path(handle), vec![s("okular")]))
+        .await
+        .unwrap();
+    assert!(b.set.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_second_call_on_a_waiting_handle_is_refused() {
+    let Some((_dir, _bus, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let b = chooser_backend(&address, HashMap::new()).await;
+    let handle = "/org/freedesktop/portal/desktop/request/1_1/twice";
+    let first = tokio::spawn(choose_application(
+        b.client.clone(),
+        handle,
+        vec![s("firefox")],
+    ));
+    let id = listed_from_bus(&b.hub).await;
+    let other = connect(&address).await;
+    assert_eq!(
+        choose_application(other, handle, vec![s("gimp")]).await.0,
+        2
+    );
+    // The first is still waiting, and still follows its choices.
+    let proxy = zbus::Proxy::new(
+        &b.client,
+        NAME,
+        PATH,
+        "org.freedesktop.impl.portal.AppChooser",
+    )
+    .await
+    .unwrap();
+    proxy
+        .call::<_, _, ()>("UpdateChoices", &(path(handle), vec![s("okular")]))
+        .await
+        .unwrap();
+    assert_eq!(
+        part(&b.hub, "portalDialogs")[0]["body"]["choices"],
+        json!(["okular"])
+    );
+    b.dialogs.shown(id).unwrap();
+    let results = json!({ "choice": "okular" });
+    assert!(b
+        .dialogs
+        .answer(id, 0, results.as_object().unwrap().clone())
+        .unwrap());
+    assert_eq!(reply_choice(&first.await.unwrap()), "okular");
 }

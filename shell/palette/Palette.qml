@@ -93,6 +93,18 @@
 // asked again. There is no key to allow: that is the app's question to
 // ask. The store's changes come as `permissions.changed`, and the list is
 // fetched again while the mode is up.
+//
+// Open with… (#294) is a mode the portal opens: when an app opens a file
+// or link the portal frontend has no handler for, strata-core's AppChooser
+// puts an `appChooser` dialog in the `portalDialogs` part, and the palette
+// opens on it, the oldest first, once it is not in use (chooser.js):
+// "Open report.pdf with…", the
+// suggested apps (the frontend's choices, the last one first and
+// preselected), then every other app by frecency. Enter answers with the
+// app (`portal.dialog.answer`, and records it as the palette's launches
+// do), Tab ticks "Always use this" (strata-core makes it the type's
+// default), and closing any other way answers cancelled. The dialog
+// leaving the part (the app gave up) closes it.
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -108,6 +120,7 @@ import "designs.js" as Designs
 import "conversations.js" as Conversations
 import "share.js" as Share
 import "permissions.js" as Permissions
+import "chooser.js" as Chooser
 import "../portal/shortcuts.js" as Shortcuts
 import "../notifications/centre.js" as Centre
 
@@ -213,6 +226,13 @@ PanelWindow {
     // cancels the share. `shareRemember`: "don't ask again".
     property var sharing: null
     property bool shareRemember: false
+    // The app chooser being answered (an `appChooser` portal dialog):
+    // { id, body }. While set, the list is the apps, and closing without
+    // a choice answers cancelled. `chooseAlways`: "Always use this".
+    // `choosersDone`: the ids answered, until the part drops them.
+    property var choosing: null
+    property bool chooseAlways: false
+    property var choosersDone: ({})
     // The clipboard history mode: while set, the list is the clips and
     // Enter puts one back on the clipboard. `clipsFrom` is how it was
     // entered: "bind" (Esc closes) or "palette" (Esc goes back to the
@@ -328,7 +348,7 @@ PanelWindow {
     readonly property string toggleLabels: Entries.toggles(toggleState).map(e => e.label).join("\n")
 
     onToggleLabelsChanged: {
-        if (open && !sending && !sharing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !clipping && !searchingHistory && !focusFor)
+        if (open && !sending && !sharing && !choosing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !clipping && !searchingHistory && !focusFor)
             refresh(false);
     }
 
@@ -418,7 +438,7 @@ PanelWindow {
         // Windows are fetched fresh: they change far more often than
         // anything else the palette lists. Picking an agent or a clip
         // needs neither.
-        if (!sending && !sharing && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !searchingHistory) {
+        if (!sending && !sharing && !choosing && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !searchingHistory) {
             StrataState.call("window.list", {}, (err, list) => {
                 if (!err && open) {
                     windows = list;
@@ -570,6 +590,12 @@ PanelWindow {
                     console.warn("strata: cannot cancel the share:", err.message);
             });
         }
+        // Closed without a choice: the app opens nothing.
+        if (choosing) {
+            const id = choosing.id;
+            choosing = null;
+            answerChooser({ id: id, response: 1 });
+        }
         // Closed without going ahead: the apps asked at query-end are told
         // the session runs on (goAhead clears the query before closing).
         confirming = -1;
@@ -589,6 +615,8 @@ PanelWindow {
         rankPending = false;
         activateWhenRanked = false;
         resetOnRank = false;
+        // An app chooser that waited for the palette, or the next one.
+        Qt.callLater(syncChooser);
     }
 
     // --- entries ---------------------------------------------------------
@@ -960,6 +988,10 @@ PanelWindow {
             refreshShare(resetSelection);
             return;
         }
+        if (choosing) {
+            refreshChooser(resetSelection);
+            return;
+        }
         if (searchingHistory) {
             refreshHistory(resetSelection);
             return;
@@ -1061,6 +1093,8 @@ PanelWindow {
 
         if (entry.share) {
             chooseShare(entry.share);
+        } else if (entry.chooseApp && choosing) {
+            chooseApp(entry);
         } else if (entry.clip) {
             // Not recorded: an empty query keeps the clips newest first.
             StrataState.call("clipboard.copy", { id: entry.clip.id }, err => err ? fail("Cannot copy: " + err.message) : close());
@@ -1354,7 +1388,7 @@ PanelWindow {
     // "App shortcuts…" (`from` "palette"), or an app's ConfigureShortcuts
     // (`from` "app", only `app`'s; Esc closes).
     function showKeys(app, from) {
-        if (open && (sending || sharing || typing || listingDesigns || listingPermissions || clipping || searchingHistory || focusFor))
+        if (open && (sending || sharing || choosing || typing || listingDesigns || listingPermissions || clipping || searchingHistory || focusFor))
             close();
         listingKeys = true;
         keysApp = app ?? "";
@@ -1648,7 +1682,7 @@ PanelWindow {
     // search) or `palette conversations` (`from` "bind": Esc closes).
     function showConversations(from) {
         // Over another mode: that one is left the way closing would.
-        if (open && (sending || sharing || typing || listingDesigns || listingKeys || listingPermissions || clipping || focusFor))
+        if (open && (sending || sharing || choosing || typing || listingDesigns || listingKeys || listingPermissions || clipping || focusFor))
             close();
         searchingHistory = true;
         historyFrom = from;
@@ -1800,7 +1834,7 @@ PanelWindow {
 
     function showClipboard(from) {
         // Mod+V over another mode leaves it the way closing would.
-        if (open && (sending || sharing || typing || listingDesigns || listingKeys || listingPermissions || searchingHistory || focusFor))
+        if (open && (sending || sharing || choosing || typing || listingDesigns || listingKeys || listingPermissions || searchingHistory || focusFor))
             close();
         clipping = true;
         clipsFrom = from;
@@ -1871,8 +1905,8 @@ PanelWindow {
     function beginSend(params) {
         if (!params || typeof params.shot !== "number")
             return;
-        // Over a share being picked: that share is cancelled.
-        if (open && sharing)
+        // Over a share or an app chooser: that one is cancelled.
+        if (open && (sharing || choosing))
             close();
         // A pick replacing another: strata-core has offered that one's toast
         // again already, so it is not cancelled here.
@@ -2065,6 +2099,116 @@ PanelWindow {
         current = kept >= 0 ? kept : Share.preselected(rows, query);
     }
 
+    // --- open with… (#294) --------------------------------------------------
+
+    // What the `portalDialogs` part asks of the palette: the oldest app
+    // chooser opens it; the one shown is followed (UpdateChoices) and
+    // closed, unanswered, once its call has ended.
+    readonly property var portalDialogs: StrataState.parts.portalDialogs ?? []
+
+    onPortalDialogsChanged: syncChooser()
+    // A shell that starts while an app waits shows its chooser.
+    Component.onCompleted: syncChooser()
+
+    function syncChooser() {
+        const list = portalDialogs;
+        const done = {};
+        for (const d of list)
+            if (choosersDone[String(d.id)])
+                done[String(d.id)] = true;
+        choosersDone = done;
+        if (choosing) {
+            const mine = list.find(d => d.id === choosing.id && d.kind === "appChooser");
+            if (!mine) {
+                choosing = null;
+                close();
+            } else if (JSON.stringify(mine.body) !== JSON.stringify(choosing.body)) {
+                choosing = { id: mine.id, body: mine.body };
+                refresh(false);
+            }
+            return;
+        }
+        // The palette in use (a search, a share being picked, a prompt
+        // being written): the chooser waits until it closes.
+        if (open)
+            return;
+        const next = Chooser.pending(list, choosersDone);
+        if (next)
+            beginChooser(next);
+    }
+
+    function beginChooser(d) {
+        choosing = { id: d.id, body: d.body ?? {} };
+        chooseAlways = false;
+        show();
+        // On the asking app's monitor, as the portal's cards are.
+        const screen = Quickshell.screens.find(s => s.name === d.monitor);
+        if (screen)
+            targetScreen = screen;
+    }
+
+    function answerChooser(params) {
+        const done = Object.assign({}, choosersDone);
+        done[String(params.id)] = true;
+        choosersDone = done;
+        StrataState.call("portal.dialog.answer", params, err => {
+            if (err)
+                console.warn("strata: the app chooser was not answered:", err.message);
+        });
+    }
+
+    function chooseApp(entry) {
+        const params = Chooser.answer(choosing.id, entry, chooseAlways && Chooser.alwaysLabel(choosing.body) !== "");
+        // Chosen: closing is no cancel.
+        choosing = null;
+        answerChooser(params);
+        done(entry);
+    }
+
+    // The desktop entries as chooser.js takes them.
+    function chooserApps() {
+        const out = [];
+        for (const app of DesktopEntries.applications.values)
+            out.push({
+                id: app.id,
+                name: app.name,
+                genericName: app.genericName,
+                comment: app.comment,
+                keywords: app.keywords,
+                icon: app.icon,
+                noDisplay: app.noDisplay
+            });
+        return out;
+    }
+
+    // Ranked by strata-core (frecency with no query), as the search is.
+    function refreshChooser(resetSelection) {
+        const all = Chooser.entries(choosing.body, chooserApps());
+        for (const e of all)
+            e.icon = iconFor(e.iconName);
+        const seq = ++rankSeq;
+        resetOnRank = resetOnRank || resetSelection;
+        rankPending = true;
+        confirming = -1;
+        const selected = results[current] ? results[current].entry.key : null;
+        const items = all.map(e => ({ kind: e.kind, key: e.key, label: e.label, extra: e.extra }));
+        StrataState.call("palette.rank", { query: query, items: items, limit: 200 }, (err, ranked) => {
+            if (seq !== rankSeq || !choosing)
+                return;
+            rankPending = false;
+            const reset = resetOnRank;
+            resetOnRank = false;
+            const rows = Chooser.rows(all, err ? null : ranked, query);
+            results = rows;
+            const kept = reset || !selected ? -1 : rows.findIndex(r => !r.entry.header && r.entry.key === selected);
+            current = kept >= 0 ? kept : Chooser.preselected(rows);
+            if (activateWhenRanked) {
+                activateWhenRanked = false;
+                activate(current);
+            }
+        });
+    }
+
     // Agents come and go, and change state, while it is up.
     Connections {
         target: StrataState
@@ -2087,15 +2231,19 @@ PanelWindow {
             }
         }
 
-        // Events may have been lost: a `permissions.changed` among them.
-        function onResynced() {
-            if (root.open && root.listingPermissions)
-                root.loadPermissions();
-        }
-
         function onPartsChanged() {
             if (root.open && (root.sending || root.sharing || root.listingKeys))
                 root.refresh(false);
+        }
+
+        // Events may have been lost: a `permissions.changed` among them.
+        // And strata-core may have restarted: its dialog ids may be new ones
+        // under old numbers, so no chooser is taken as answered.
+        function onResynced() {
+            if (root.open && root.listingPermissions)
+                root.loadPermissions();
+            root.choosersDone = {};
+            root.syncChooser();
         }
     }
 
@@ -2170,11 +2318,12 @@ PanelWindow {
                     asynchronous: true
                 }
 
-                // Sharing the screen: a "Share" chip, where the › would be.
+                // Sharing the screen or opening a file: a chip, where the
+                // › would be.
                 Rectangle {
                     id: shareChip
 
-                    visible: !!root.sharing
+                    visible: !!root.sharing || !!root.choosing
                     anchors.left: parent.left
                     anchors.leftMargin: Theme.spaceL
                     anchors.verticalCenter: parent.verticalCenter
@@ -2187,7 +2336,7 @@ PanelWindow {
                         id: shareLabel
 
                         anchors.centerIn: parent
-                        text: "SHARE"
+                        text: root.choosing ? "OPEN WITH" : "SHARE"
                         color: Theme.background
                         font: Theme.eyebrow
                     }
@@ -2220,9 +2369,9 @@ PanelWindow {
                 Text {
                     id: prompt
                     anchors.left: parent.left
-                    anchors.leftMargin: Theme.spaceL + (root.sending ? thumb.width + Theme.spaceS : root.sharing ? shareChip.width + Theme.spaceS : root.searchingHistory ? historyChip.width + Theme.spaceS : 0)
+                    anchors.leftMargin: Theme.spaceL + (root.sending ? thumb.width + Theme.spaceS : root.sharing || root.choosing ? shareChip.width + Theme.spaceS : root.searchingHistory ? historyChip.width + Theme.spaceS : 0)
                     anchors.verticalCenter: parent.verticalCenter
-                    text: root.sending || root.sharing || root.searchingHistory ? "" : "›"
+                    text: root.sending || root.sharing || root.choosing || root.searchingHistory ? "" : "›"
                     color: Theme.accent
                     font: Theme.withFont(Theme.title, { weight: Font.Normal })
                 }
@@ -2256,9 +2405,10 @@ PanelWindow {
                     }
 
                     Text {
-                        visible: (!!root.sending || !!root.sharing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor) && input.text === ""
+                        textFormat: Text.PlainText
+                        visible: (!!root.sending || !!root.sharing || !!root.choosing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor) && input.text === ""
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? "Send screenshot to…" : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
+                        text: root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? "Send screenshot to…" : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
                         color: Theme.text3
                         font: parent.font
                     }
@@ -2302,11 +2452,14 @@ PanelWindow {
                                 return;
                         } else if (root.sharing && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
                             root.shareRemember = !root.shareRemember;
+                        } else if (root.choosing && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
+                            if (Chooser.alwaysLabel(root.choosing.body) !== "")
+                                root.chooseAlways = !root.chooseAlways;
                         } else if (root.searchingHistory && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
                             root.switchHistoryScope();
                         } else if (root.listingPermissions && event.key === Qt.Key_Tab) {
                             root.changePermission("next");
-                        } else if (root.sharing && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                        } else if ((root.sharing || root.choosing) && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
                             // Shift+Enter is "bring here" elsewhere: here, Enter.
                             root.activate(root.current);
                         } else if (event.key === Qt.Key_Escape) {
@@ -2660,9 +2813,9 @@ PanelWindow {
                     query: root.query,
                     scope: root.historyScope,
                     all: root.historyAll
-                }) : root.sharing ? (root.query === "" ? "Nothing to share" : "No matches") : root.query === "" ? "No agents or open projects" : "No matches"
+                }) : root.sharing ? (root.query === "" ? "Nothing to share" : "No matches") : root.choosing ? (root.rankPending ? "" : root.query === "" ? "No apps" : "No matches") : root.query === "" ? "No agents or open projects" : "No matches"
 
-                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || !!root.sharing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor) && emptyText !== "")
+                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || !!root.sharing || !!root.choosing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor) && emptyText !== "")
                 width: parent.width
                 height: visible ? Theme.rowHeight - Theme.spaceXs : 0
                 leftPadding: Theme.spaceL + Theme.spaceXs
@@ -2834,9 +2987,15 @@ PanelWindow {
                 }
             }
 
-            // Sharing the screen: "don't ask again", and the keys.
+            // Sharing the screen: "don't ask again"; opening a file:
+            // "always use this". And the keys.
             Item {
-                visible: !!root.sharing
+                id: footer
+
+                readonly property bool ticked: root.choosing ? root.chooseAlways : root.shareRemember
+                readonly property string label: root.choosing ? Chooser.alwaysLabel(root.choosing.body) : Share.rememberLabel(root.sharing?.app ?? "")
+
+                visible: !!root.sharing || (!!root.choosing && label !== "")
                 width: parent.width
                 height: visible ? Theme.rowHeight : 0
 
@@ -2854,13 +3013,13 @@ PanelWindow {
                     width: Theme.dotSize * 2
                     height: width
                     radius: Theme.radiusChip / 2
-                    color: root.shareRemember ? Theme.ok : "transparent"
-                    border.width: root.shareRemember ? 0 : Theme.hairline * 1.5
+                    color: footer.ticked ? Theme.ok : "transparent"
+                    border.width: footer.ticked ? 0 : Theme.hairline * 1.5
                     border.color: Theme.subtle
 
                     Text {
                         anchors.centerIn: parent
-                        visible: root.shareRemember
+                        visible: footer.ticked
                         text: "✓"
                         color: Theme.background
                         font: Theme.hint
@@ -2875,7 +3034,7 @@ PanelWindow {
                     anchors.verticalCenter: parent.verticalCenter
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
-                    text: Share.rememberLabel(root.sharing?.app ?? "")
+                    text: footer.label
                     color: Theme.text2
                     font: Theme.body
                 }
@@ -2887,14 +3046,19 @@ PanelWindow {
                     anchors.rightMargin: Theme.spaceL + Theme.spaceXs
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: "Tab toggle  -  Enter share  -  Esc cancel"
+                    text: root.choosing ? "Tab toggle  -  Enter open  -  Esc cancel" : "Tab toggle  -  Enter share  -  Esc cancel"
                     color: Theme.text3
                     font: Theme.hint
                 }
 
                 MouseArea {
                     anchors.fill: parent
-                    onClicked: root.shareRemember = !root.shareRemember
+                    onClicked: {
+                        if (root.choosing)
+                            root.chooseAlways = !root.chooseAlways;
+                        else
+                            root.shareRemember = !root.shareRemember;
+                    }
                 }
             }
 

@@ -2,7 +2,8 @@
 // through the `portalDialogs` part. Each kind of dialog is a component of
 // its own, added with the interface that asks it, and listed in `kinds`:
 // `access` (AccessCard, #291), and `shortcuts` (#293) and `background`
-// (#297) on the same card. A
+// (#297) on the same card; `appChooser` (#294), which the palette shows
+// (Palette.qml). A
 // dialog of any other kind is answered 2 ("other"), so an app is never
 // left waiting on a dialog nobody shows.
 // The dialog says which monitor to centre on (`monitor`).
@@ -14,7 +15,7 @@ QtObject {
     id: root
 
     // The kinds this shell shows.
-    readonly property var kinds: ["access", "shortcuts", "background"]
+    readonly property var kinds: ["access", "shortcuts", "background", "appChooser"]
 
     readonly property var dialogs: StrataState.parts.portalDialogs ?? []
     property var handled: ({})
