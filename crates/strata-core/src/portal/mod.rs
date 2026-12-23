@@ -27,6 +27,9 @@
 //! - [`shortcuts`]: `GlobalShortcuts`, apps' keys, approved and bound in
 //!   Hyprland at runtime (#293).
 //!
+//! Not an interface: [`permissions`] reads and edits the frontend's
+//! permission store for the palette (#317), on a connection of its own.
+//!
 //! **Owning the name.** As the notification server does: the objects are
 //! served before the name is requested (the frontend may already be waiting
 //! on D-Bus activation, and a call must not find no object), and the name is
@@ -36,6 +39,7 @@
 pub mod access;
 pub mod dialog;
 pub mod inhibit;
+pub mod permissions;
 pub mod request;
 pub mod screenshot;
 pub mod session;

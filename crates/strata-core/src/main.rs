@@ -480,6 +480,9 @@ async fn run(config: Config) -> Result<(), String> {
     if let Some(s) = &app_shortcuts {
         portal::shortcuts::rpc::register(&mut registry, s.clone());
     }
+    // What apps were allowed through the portals (#317).
+    let permissions = portal::permissions::Permissions::new();
+    portal::permissions::rpc::register(&mut registry, permissions.clone());
 
     let listener = rpc::server::bind(&socket)
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
@@ -513,6 +516,7 @@ async fn run(config: Config) -> Result<(), String> {
     ));
     tokio::spawn(notifications.clone().follow_projects());
     tokio::spawn(start_notification_server(notifications, projects));
+    tokio::spawn(start_permissions(permissions, hub.clone()));
     tokio::spawn(start_portal(
         hub.clone(),
         portal_dialogs,
@@ -651,6 +655,16 @@ fn default_theme_path() -> Option<String> {
                 .map(|h| format!("{h}/.config"))
         })?;
     Some(format!("{config}/strata/theme.json"))
+}
+
+/// Reaches the portal frontend's permission store, and follows it, on a
+/// session bus connection of its own: the palette lists it whether or not
+/// the backend's name is ours.
+async fn start_permissions(permissions: Arc<portal::permissions::Permissions>, hub: Arc<StateHub>) {
+    match zbus::Connection::session().await {
+        Ok(connection) => portal::permissions::follow(permissions, hub, connection).await,
+        Err(err) => tracing::warn!("permissions: no session bus ({err})"),
+    }
 }
 
 /// Serves strata's portal backend on the session bus for as long as
