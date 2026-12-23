@@ -15,6 +15,10 @@
 //! It also decides when the session has first been unlocked, so apps that
 //! read secrets at startup (the comms space) wait until a typed password has
 //! unlocked the keyring: see [`Action::SessionUnlocked`].
+//!
+//! With keyring locking on, it also locks the login keyring before every
+//! sleep, so a closed lid never carries readable secrets: see
+//! [`Action::LockKeyring`].
 
 /// What the lock screen reports about itself (its `getStatus` IPC function and
 /// `statusChanged` IPC signal).
@@ -85,6 +89,13 @@ pub enum Action {
     TakeInhibitor,
     /// Drop the delay inhibitor, letting a pending suspend proceed.
     ReleaseInhibitor,
+    /// Lock the login keyring, and tell the lock screen it now needs the
+    /// password. Emitted on `PrepareForSleep`, after the lock request and
+    /// before any [`Action::ReleaseInhibitor`]: actions run in order, so the
+    /// keyring is locked before the machine may sleep, whether or not the
+    /// lock screen is up. Bounded and best effort: a failure must never hold
+    /// the sleep up.
+    LockKeyring,
     /// Mirror the lock state into logind's `LockedHint`.
     SetLockedHint(bool),
     /// Send [`Event::GraceElapsed`] after [`UNLOCKED_GRACE`].
@@ -120,11 +131,19 @@ pub struct Machine {
     unlocked_once: bool,
     /// A [`Action::StartGrace`] timer is running.
     grace_running: bool,
+    /// Lock the login keyring before every sleep (`--keyring-lock-on-sleep`).
+    lock_keyring_on_sleep: bool,
 }
 
 impl Machine {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Locks the login keyring before every sleep: see [`Action::LockKeyring`].
+    pub fn locking_keyring_on_sleep(mut self, on: bool) -> Self {
+        self.lock_keyring_on_sleep = on;
+        self
     }
 
     /// Actions to run once at startup. `locked_hint` is logind's current
@@ -166,6 +185,9 @@ impl Machine {
                 } else {
                     self.request_lock(false)
                 };
+                if self.lock_keyring_on_sleep {
+                    actions.push(Action::LockKeyring);
+                }
                 actions.extend(self.release_if_secure());
                 actions
             }
@@ -482,6 +504,69 @@ mod tests {
         machine.handle(Ui(Locked));
         assert_eq!(machine.handle(PrepareForSleep), vec![ReleaseInhibitor]);
         assert_eq!(machine.handle(Resumed), vec![TakeInhibitor]);
+    }
+
+    fn locking_keyring(hint: bool) -> Machine {
+        let mut machine = Machine::new().locking_keyring_on_sleep(true);
+        machine.start(hint);
+        machine
+    }
+
+    #[test]
+    fn sleep_locks_the_keyring_before_the_screen_is_secure() {
+        let mut machine = locking_keyring(false);
+        machine.handle(Ui(Idle));
+        assert_eq!(
+            machine.handle(PrepareForSleep),
+            vec![RequestLock, LockKeyring]
+        );
+        // Released once secure, and the keyring is not locked twice.
+        assert_eq!(
+            machine.handle(Ui(Locked)),
+            vec![SetLockedHint(true), ReleaseInhibitor]
+        );
+        assert_eq!(machine.handle(Resumed), vec![TakeInhibitor]);
+        // Every sleep locks it again: it was unlocked by the password since.
+        machine.handle(Ui(Unlocked));
+        assert_eq!(
+            machine.handle(PrepareForSleep),
+            vec![RequestLock, LockKeyring]
+        );
+    }
+
+    #[test]
+    fn sleep_while_locked_locks_the_keyring_before_releasing() {
+        let mut machine = locking_keyring(false);
+        machine.handle(Ui(Idle));
+        machine.handle(LockRequested);
+        machine.handle(Ui(Locked));
+        // Actions run in order: the keyring is locked before the release.
+        assert_eq!(
+            machine.handle(PrepareForSleep),
+            vec![LockKeyring, ReleaseInhibitor]
+        );
+    }
+
+    #[test]
+    fn sleep_without_ui_still_locks_the_keyring() {
+        let mut machine = locking_keyring(false);
+        assert_eq!(machine.handle(PrepareForSleep), vec![LockKeyring]);
+    }
+
+    #[test]
+    fn keyring_is_not_locked_unless_asked() {
+        let mut machine = started(false);
+        machine.handle(Ui(Idle));
+        assert!(!machine.handle(PrepareForSleep).contains(&LockKeyring));
+        assert!(!machine.handle(LockRequested).contains(&LockKeyring));
+    }
+
+    #[test]
+    fn screen_lock_does_not_lock_the_keyring() {
+        let mut machine = locking_keyring(false);
+        machine.handle(Ui(Idle));
+        assert_eq!(machine.handle(LockRequested), vec![RequestLockFromDesktop]);
+        assert_eq!(machine.handle(Ui(Locked)), vec![SetLockedHint(true)]);
     }
 
     #[test]

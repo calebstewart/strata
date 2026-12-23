@@ -103,7 +103,8 @@ let
   # with everything a string literal must escape (both quotes, a backslash,
   # a `$` and a newline), which must reach ShellConfig.qml as exactly this
   # command, no lock on idle, the lock screen's footer status off and its
-  # desktop fade on, the share picker remembering by default with an xdph
+  # desktop fade on, the keyring left unlocked over sleep, the share picker
+  # remembering by default with an xdph
   # setting of the user's own, and the overlay with two tiles, reordered, and
   # no sliders.
   quotedSuspend = "systemctl suspend && echo \"it's done\" \\ \${HOME}\n";
@@ -115,6 +116,7 @@ let
           programs.strata.idle.lockAfter = null;
           programs.strata.lock.systemStatus.enable = false;
           programs.strata.lock.desktopFade.enable = true;
+          programs.strata.lock.gnomeKeyring.lockOnSleep = false;
           programs.strata.overlay.tiles = [
             "spend"
             "network"
@@ -872,6 +874,12 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "the lock screen does not know the keyring is in use"; exit 1; }
   grep -qF -- "--keyring" "$units/strata-lockd.service" \
     || { echo "strata-lockd does not follow the keyring"; exit 1; }
+  # On by default with the keyring module; off when asked.
+  grep -qF -- "--keyring-lock-on-sleep" "$units/strata-lockd.service" \
+    || { echo "strata-lockd does not lock the keyring before sleep"; exit 1; }
+  if grep -qF -- "--keyring-lock-on-sleep" ${altFiles}/.config/systemd/user/strata-lockd.service; then
+    echo "strata-lockd locks the keyring on sleep with lockOnSleep = false"; exit 1
+  fi
   grep -q '^auth *requisite *pam_unix.so$' "$lock/pam.d/password" \
     || { echo "password stack lacks pam_unix"; cat "$lock/pam.d/password"; exit 1; }
   grep -q 'pam_gnome_keyring.so$' "$lock/pam.d/password" \

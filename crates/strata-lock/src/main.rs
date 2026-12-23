@@ -17,7 +17,11 @@
 //!   secrets at login wait for the password that unlocks the keyring;
 //! - with `--keyring`, while locked it tells the lock screen whether the login
 //!   keyring is locked, and so whether only the password may unlock
-//!   (a fingerprint cannot unlock the keyring; see keyring.rs).
+//!   (a fingerprint cannot unlock the keyring; see keyring.rs);
+//! - with `--keyring-lock-on-sleep`, it locks the login keyring before every
+//!   sleep, before letting the sleep go ahead, so a closed lid never carries
+//!   an unlocked keyring. The next unlock needs the password, which unlocks
+//!   it again.
 //!
 //! It cannot unlock anything: the lock screen has no unlock IPC, and logind's
 //! `Unlock` signal is ignored. Only a successful PAM conversation inside the
@@ -50,9 +54,15 @@ use crate::ui::Quickshell;
 /// lock is retried steadily rather than in a tight loop.
 const LOCK_RETRY_GAP: Duration = Duration::from_millis(500);
 
+/// The most a sleep waits for the keyring lock: locking it and telling the
+/// lock screen. logind gives every delay inhibitor 5 s in all by default
+/// (`InhibitDelayMaxSec`), and the screen lock needs its share.
+const KEYRING_LOCK_TIMEOUT: Duration = Duration::from_secs(2);
+
 const USAGE: &str = "\
 usage: strata-lockd daemon --quickshell <path> --config <dir> [--session <id>]
                            [--unlocked-unit <unit>] [--keyring]
+                           [--keyring-lock-on-sleep]
        strata-lockd lock   --quickshell <path> --config <dir> [--timeout <seconds>]
        strata-lockd --version
 
@@ -69,13 +79,16 @@ usage: strata-lockd daemon --quickshell <path> --config <dir> [--session <id>]
                 unlocked: by a password, or by coming up unlocked and staying
                 that way for a few seconds
   --keyring     while locked, accept only the password while the login
-                keyring is locked (it cannot be unlocked by fingerprint)";
+                keyring is locked (it cannot be unlocked by fingerprint)
+  --keyring-lock-on-sleep
+                lock the login keyring before every sleep";
 
 #[derive(Debug, Default, PartialEq)]
 struct DaemonOptions {
     session: Option<String>,
     unlocked_unit: Option<String>,
     keyring: bool,
+    keyring_lock_on_sleep: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -110,6 +123,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String
             "--session" if verb == "daemon" => options.session = Some(value()?),
             "--unlocked-unit" if verb == "daemon" => options.unlocked_unit = Some(value()?),
             "--keyring" if verb == "daemon" => options.keyring = true,
+            "--keyring-lock-on-sleep" if verb == "daemon" => options.keyring_lock_on_sleep = true,
             "--timeout" if verb == "lock" => {
                 let raw = value()?;
                 let seconds: u64 = raw
@@ -224,9 +238,19 @@ async fn daemon(quickshell: Quickshell, options: DaemonOptions) -> Result<(), St
     // Without --keyring nothing reads the view; the lock screen then stays
     // password-only only if its own config says a keyring is in use.
     let (lock_view, lock_view_rx) = watch::channel(keyring::LockView::default());
+    let telling = Arc::new(tokio::sync::Mutex::new(()));
     if options.keyring {
-        tokio::spawn(keyring::follow(quickshell.clone(), lock_view_rx));
+        tokio::spawn(keyring::follow(
+            quickshell.clone(),
+            lock_view_rx,
+            telling.clone(),
+        ));
     }
+    let keyring_lock = options.keyring_lock_on_sleep.then(|| KeyringLock {
+        quickshell: options.keyring.then(|| quickshell.clone()),
+        telling,
+        connection: None,
+    });
     let mut requester = tokio::spawn(request_locks(
         quickshell,
         lock_wanted.clone(),
@@ -236,9 +260,11 @@ async fn daemon(quickshell: Quickshell, options: DaemonOptions) -> Result<(), St
     let mut terminate = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
     let mut interrupt = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
 
-    let mut machine = Machine::new();
+    let mut machine = Machine::new().locking_keyring_on_sleep(options.keyring_lock_on_sleep);
     let mut effects = Effects {
         logind: &logind,
+        lock_view: &lock_view,
+        keyring_lock,
         lock_wanted,
         inhibitor: None,
         events: events_tx.clone(),
@@ -305,9 +331,45 @@ fn update_lock_view(view: &mut keyring::LockView, locked: bool) -> bool {
     true
 }
 
+/// What locking the keyring on sleep needs.
+struct KeyringLock {
+    /// The lock screen to tell, when the keyring follower runs (`--keyring`:
+    /// fingerprint unlock is on). Without it the lock screen is
+    /// password-only anyway.
+    quickshell: Option<Quickshell>,
+    /// Shared with the follower: see [`keyring::follow`].
+    telling: Arc<tokio::sync::Mutex<()>>,
+    connection: Option<zbus::Connection>,
+}
+
+impl KeyringLock {
+    /// Locks the keyring and tells the lock screen it needs the password, so
+    /// a fingerprint touched at resume cannot beat the follower's next poll.
+    async fn lock(&mut self, view: &watch::Sender<keyring::LockView>) -> Result<(), String> {
+        let _telling = self.telling.lock().await;
+        if !keyring::lock_default(&mut self.connection)
+            .await
+            .map_err(|e| format!("cannot lock the login keyring: {e}"))?
+        {
+            return Ok(());
+        }
+        // The follower answers afresh for this lock from now on.
+        view.send_modify(|view| view.keyring_locks += 1);
+        if let Some(quickshell) = &self.quickshell {
+            quickshell
+                .set_password_required(true)
+                .await
+                .map_err(|e| format!("locked the keyring, but cannot tell the lock screen: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
 /// Where the machine's actions go.
 struct Effects<'a> {
     logind: &'a Logind,
+    lock_view: &'a watch::Sender<keyring::LockView>,
+    keyring_lock: Option<KeyringLock>,
     lock_wanted: Arc<LockWanted>,
     inhibitor: Option<zbus::zvariant::OwnedFd>,
     events: mpsc::UnboundedSender<Event>,
@@ -332,6 +394,31 @@ impl Effects<'_> {
                     }
                 }
                 Action::ReleaseInhibitor => self.inhibitor = None,
+                // Awaited, not spawned: the release that follows must wait
+                // for it. Bounded, so a stuck keyring cannot hold sleep up.
+                Action::LockKeyring => {
+                    if let Some(keyring_lock) = self.keyring_lock.as_mut() {
+                        match tokio::time::timeout(
+                            KEYRING_LOCK_TIMEOUT,
+                            keyring_lock.lock(self.lock_view),
+                        )
+                        .await
+                        {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => eprintln!("strata-lockd: {e}; sleeping anyway"),
+                            Err(_) => {
+                                // A timed-out call may have left the
+                                // connection mid-reply: start afresh.
+                                keyring_lock.connection = None;
+                                eprintln!(
+                                    "strata-lockd: locking the login keyring took over {}s; \
+                                     sleeping anyway",
+                                    KEYRING_LOCK_TIMEOUT.as_secs()
+                                );
+                            }
+                        }
+                    }
+                }
                 Action::SetLockedHint(locked) => {
                     if let Err(e) = self.logind.set_locked_hint(locked).await {
                         eprintln!("strata-lockd: cannot set LockedHint to {locked}: {e}");
@@ -444,6 +531,7 @@ mod tests {
             "--unlocked-unit",
             "strata-unlocked.target",
             "--keyring",
+            "--keyring-lock-on-sleep",
         ]));
         assert_eq!(
             parsed,
@@ -453,6 +541,7 @@ mod tests {
                     session: Some("3".into()),
                     unlocked_unit: Some("strata-unlocked.target".into()),
                     keyring: true,
+                    keyring_lock_on_sleep: true,
                 },
             })
         );
@@ -460,15 +549,11 @@ mod tests {
 
     #[test]
     fn keyring_is_daemon_only() {
-        assert!(parse_args(args(&[
-            "lock",
-            "--quickshell",
-            "q",
-            "--config",
-            "c",
-            "--keyring"
-        ]))
-        .is_err());
+        for flag in ["--keyring", "--keyring-lock-on-sleep"] {
+            assert!(
+                parse_args(args(&["lock", "--quickshell", "q", "--config", "c", flag])).is_err()
+            );
+        }
     }
 
     #[test]
@@ -495,7 +580,8 @@ mod tests {
             view,
             keyring::LockView {
                 locked: true,
-                lock: 3
+                lock: 3,
+                keyring_locks: 0,
             }
         );
     }

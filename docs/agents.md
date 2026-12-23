@@ -338,7 +338,7 @@ A card shows the request and offers:
 
 **Changing or removing it.** **Remote access: reconfigure** in the palette opens the same dialog; leave the token empty to keep the stored one. **Remote access: forget** removes the token from the keyring, turns every session off and deletes the bot's channels. The Discord app stays, for you to delete in the Developer Portal. If the token leaks, reset it on the Bot tab and paste the new one.
 
-**When it can't post.** If the login keyring is locked, for example after a fingerprint login, the bridge can't read the token. The Remote chip shows an error until the keyring is unlocked and remote access is reconfigured. While the bridge or Discord is down, requests wait at the desk as usual.
+**When it can't post.** If the login keyring is locked, for example after a fingerprint login, the bridge can't read the token. The Remote chip shows an error until the keyring is unlocked, and the bridge tries again every minute. While the bridge or Discord is down, requests wait at the desk as usual.
 
 ### Spend
 
