@@ -171,8 +171,9 @@ Rectangle {
             const now = new Date(2026, 11, 22, 12, 0).getTime();
             const resets = now + 48 * 60000;
             const at = ms => Qt.formatTime(new Date(ms), Theme.clockFormat);
-            s.now = now;
+            // A new agent restarts the clock at Date.now(): pin it after.
             s.agent = agent("failed", null, { detail: "5-hour limit reached", limit: { type: "five_hour", resetsAt: resets }, resumeAt: null });
+            s.now = now;
             compare(texts(s, []), ["Limited", "5-hour limit · resets " + at(resets), "Default model", "Ask", "Resume at " + at(resets + 60000)]);
             compare(s.stateColor(), Theme.error);
             let b = buttons(s, []);
@@ -196,6 +197,24 @@ Rectangle {
             // Moved on: the limit is gone with the failure.
             s.agent = agent("idle", null, { limit: { type: "five_hour", resetsAt: resets } });
             compare(texts(s, [])[0], "Idle");
+        }
+
+        // A reset on another day names the day: 21:00 on Tue 22 Dec, and
+        // the 5-hour reset at 02:00 on Wed 23 Dec. Local times on both sides,
+        // so the runner's timezone does not move the day.
+        function test_a_reset_on_another_day_names_the_day() {
+            const now = new Date(2026, 11, 22, 21, 0).getTime();
+            const resets = new Date(2026, 11, 23, 2, 0).getTime();
+            s.agent = agent("failed", null, { limit: { type: "five_hour", resetsAt: resets }, resumeAt: null });
+            s.now = now;
+            const day = Qt.formatDate(new Date(resets), Theme.weekdayFormat);
+            verify(day !== "" && day !== Qt.formatDate(new Date(now), Theme.weekdayFormat));
+            const at = ms => Qt.formatTime(new Date(ms), Theme.clockFormat);
+            compare(texts(s, [])[1], "5-hour limit · resets " + day + " " + at(resets));
+            compare(texts(s, [])[4], "Resume at " + day + " " + at(resets + 60000));
+            // The same reset seen from 01:00 that day is today: no day name.
+            s.now = new Date(2026, 11, 23, 1, 0).getTime();
+            compare(texts(s, [])[1], "5-hour limit · resets " + at(resets));
         }
 
         function test_one_line_per_task() {
