@@ -474,6 +474,9 @@ class ClaudeSession:
         self._error: str | None = None
         # The session's slash commands (not `_commands`, the owner's queue).
         self._slash_commands: list[dict[str, str]] = []
+        # The context ask under way, and whether another is wanted after it.
+        self._context: asyncio.Task[None] | None = None
+        self._context_again = False
 
     @property
     def error(self) -> str | None:
@@ -583,17 +586,11 @@ class ClaudeSession:
                         await client.set_model(arg)
                     elif name == "mode":
                         await client.set_permission_mode(arg)
-                    elif name == "context":
-                        usage = await asyncio.wait_for(client.get_context_usage(), CONTEXT_TIMEOUT)
-                        if (message := context_message(usage)) is not None:
-                            await self._messages.put(message)
                     if done is not None:
                         done.set_result(result)
                 except Exception as err:
                     if done is not None:
                         done.set_exception(err)
-                    else:
-                        log.debug("session %s: %s failed: %s", self.session[:8], name, err)
         except Exception as err:
             # A bug here must not end the session silently: say why.
             log.exception("session %s failed", self.session[:8])
@@ -605,6 +602,9 @@ class ClaudeSession:
                 log.warning("closing a session: %s", err)
             reader.cancel()
             await asyncio.gather(reader, return_exceptions=True)
+            if self._context is not None:
+                self._context.cancel()
+                await asyncio.gather(self._context, return_exceptions=True)
             await self._messages.put(None)
             # Commands that arrived too late.
             while not self._commands.empty():
@@ -614,15 +614,37 @@ class ClaudeSession:
             if closing is not None and not closing.done():
                 closing.set_result(None)
 
+    def _want_context(self, client: ClaudeSDKClient) -> None:
+        """Asks Claude Code how full the context is, beside the owner's
+        queue, so a stop or a prompt never waits on the answer. One ask at
+        a time; one wanted meanwhile follows it."""
+        if self._context is not None and not self._context.done():
+            self._context_again = True
+            return
+        self._context_again = False
+        self._context = asyncio.create_task(self._ask_context(client))
+
+    async def _ask_context(self, client: ClaudeSDKClient) -> None:
+        while True:
+            try:
+                usage = await asyncio.wait_for(client.get_context_usage(), CONTEXT_TIMEOUT)
+            except Exception as err:
+                log.debug("session %s: no context usage: %s", self.session[:8], err)
+            else:
+                if (message := context_message(usage)) is not None:
+                    await self._messages.put(message)
+            if not self._context_again:
+                return
+            self._context_again = False
+
     async def _read(self, client: ClaudeSDKClient) -> None:
         try:
             async for message in client.receive_messages():
                 wire = to_wire(message)
                 await self._messages.put(wire)
-                # How full the context is now, asked through the owner,
-                # which sends it on after this message.
+                # How full the context is now, sent on after this message.
                 if wants_context(wire):
-                    self._commands.put_nowait(("context", None, None))
+                    self._want_context(client)
             self._error = self._error or "Claude Code exited"
         except asyncio.CancelledError:
             raise

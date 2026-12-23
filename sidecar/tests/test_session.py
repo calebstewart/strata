@@ -190,6 +190,27 @@ class ContextTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(session.close(), 2)
         self.assertIsNone(session.error)
 
+    async def test_a_slow_context_ask_holds_up_nothing(self) -> None:
+        # Claude Code takes its time counting: a stop and a prompt still go
+        # through at once.
+        answer = asyncio.Event()
+
+        async def slow(self: ContextClient) -> dict[str, Any]:
+            await answer.wait()
+            return {"totalTokens": 1, "rawMaxTokens": 10, "isAutoCompactEnabled": False}
+
+        with mock.patch.object(ContextClient, "get_context_usage", slow):
+            session = claude.ClaudeSession(SimpleNamespace(resume=None, session_id="s1"))
+            await session.start()
+            await asyncio.sleep(0)
+            await asyncio.wait_for(session.interrupt(), 1)
+            await asyncio.wait_for(session.send("go on"), 1)
+            client = FakeClient.instances[-1]
+            self.assertTrue(client.interrupted)
+            self.assertEqual(client.prompts, ["go on"])
+            answer.set()
+            await asyncio.wait_for(session.close(), 2)
+
     def test_without_auto_compact_there_is_no_threshold(self) -> None:
         usage = {"totalTokens": 5, "rawMaxTokens": 10, "isAutoCompactEnabled": False, "autoCompactThreshold": 8}
         self.assertIsNone(claude.context_message(usage)["auto_compact_threshold"])  # type: ignore[index]
