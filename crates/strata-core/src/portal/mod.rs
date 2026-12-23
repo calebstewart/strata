@@ -24,6 +24,8 @@
 //! - [`screenshot`]: `Screenshot`, apps' screenshots with strata's own
 //!   capture, and PickColor with hyprpicker (#292).
 //! - [`access`]: `Access`, the "may this app…?" card (#291).
+//! - [`shortcuts`]: `GlobalShortcuts`, apps' keys, approved and bound in
+//!   Hyprland at runtime (#293).
 //!
 //! **Owning the name.** As the notification server does: the objects are
 //! served before the name is requested (the frontend may already be waiting
@@ -38,6 +40,7 @@ pub mod request;
 pub mod screenshot;
 pub mod session;
 pub mod settings;
+pub mod shortcuts;
 #[cfg(test)]
 mod tests;
 
@@ -106,6 +109,7 @@ pub async fn start(
     settings: Arc<settings::Settings>,
     inhibits: Option<Arc<inhibit::Inhibits>>,
     capture: Arc<dyn screenshot::Capture>,
+    shortcuts: Option<Arc<shortcuts::Shortcuts>>,
 ) -> Option<Backend> {
     publish(&hub, ServerStatus::Starting);
     // The interfaces, before the name.
@@ -140,6 +144,22 @@ pub async fn start(
             core.abandon().await;
         }
     }
+    if let Some(core) = &shortcuts {
+        let served = connection
+            .object_server()
+            .at(
+                PATH,
+                shortcuts::dbus::Interface {
+                    core: core.clone(),
+                    dialogs: dialogs.clone(),
+                    sessions: sessions.clone(),
+                },
+            )
+            .await;
+        if let Err(err) = served {
+            tracing::warn!("portal: cannot serve GlobalShortcuts: {err}");
+        }
+    }
     let status = match connection
         .request_name_with_flags(NAME, RequestNameFlags::DoNotQueue.into())
         .await
@@ -148,6 +168,9 @@ pub async fn start(
             tracing::info!("portal: serving {NAME}");
             tokio::spawn(sessions.clone().follow_peers());
             settings.attach(connection.clone());
+            if let Some(core) = &shortcuts {
+                core.attach(Arc::new(shortcuts::dbus::Signals(connection.clone())));
+            }
             ServerStatus::Owned
         }
         Ok(RequestNameReply::Exists | RequestNameReply::InQueue) | Err(zbus::Error::NameTaken) => {

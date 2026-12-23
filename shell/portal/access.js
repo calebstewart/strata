@@ -10,9 +10,10 @@
 
 var segmentsMax = 4;
 
-// The access dialogs in the part, oldest first (the part's order).
+// The dialogs the card shows, oldest first (the part's order): Access
+// dialogs, and apps' global shortcuts (#293, shortcuts.js).
 function queue(dialogs) {
-    return (dialogs ?? []).filter(d => d.kind === "access");
+    return (dialogs ?? []).filter(d => d.kind === "access" || d.kind === "shortcuts");
 }
 
 function kindOf(choice) {

@@ -43,6 +43,11 @@ oo7 = { version = "0.6", default-features = false, features = ["tokio", "native_
 # without unsafe. Already built for zbus; only its `fs` module is added,
 # and `process` to stop a capture's whole process group (screenshot.rs).
 rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
+# App shortcuts (portal/shortcuts, #293): strata-core registers them with
+# Hyprland's hyprland_global_shortcuts_v1, which sends the press and the
+# release. Pure Rust backend (no libwayland, no bindgen).
+wayland-client = "0.31"
+wayland-protocols-hyprland = { version = "1", features = ["client"] }
 
 [dev-dependencies]
 tempfile = "3"

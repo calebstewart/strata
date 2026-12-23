@@ -1,5 +1,6 @@
 # The shell's handling of portal dialogs (shell/portal/dialogs.js, which
-# PortalDialogs.qml runs, and access.js, the Access card's) under qmltestrunner, offscreen: which dialogs are
+# PortalDialogs.qml runs, access.js, the Access card's, and shortcuts.js, app
+# shortcuts' card rows, key capture and Keys list) under qmltestrunner, offscreen: which dialogs are
 # taken, which are answered 2, and that each is acted on once, for
 # synthetic dialogs (never a real portal call).
 {
@@ -20,7 +21,7 @@ pkgs.runCommand "strata-portal-dialogs-test"
     export QML_IMPORT_PATH=${pkgs.qt6.qtdeclarative}/lib/qt-6/qml
     export QT_PLUGIN_PATH=${pkgs.qt6.qtbase}/lib/qt-6/plugins
     mkdir -p t/portal t/tests
-    cp ${shell}/share/strata/shell/portal/dialogs.js ${shell}/share/strata/shell/portal/access.js t/portal/
+    cp ${shell}/share/strata/shell/portal/dialogs.js ${shell}/share/strata/shell/portal/access.js ${shell}/share/strata/shell/portal/shortcuts.js t/portal/
     cp ${./portal-dialogs.qml} t/tests/tst_portal_dialogs.qml
     qmltestrunner -input t/tests
     touch $out

@@ -346,12 +346,12 @@ let
         ''["namespace"] = "^strata-(overlay|palette|toasts|peek|inbox|notifications|osd|portal)$"''
         ''["active_border"] = "rgba(89b4faff)"''
         ''["allow_session_lock_restore"] = true''
-        ''hl.bind("ALT + T", (hl.dsp.exec_cmd("true")))''
-        ''hl.bind("ALT + C", (hl.dsp.workspace.toggle_special("comms")))''
+        ''hl.bind("ALT + T", (hl.dsp.exec_cmd("true")), ({ description = "strata:''
+        ''hl.bind("ALT + C", (hl.dsp.workspace.toggle_special("comms")), ({ description = "strata:''
         ''hl.dispatch(hl.dsp.exec_cmd("/nix/store/''
-        ''hl.bind("ALT + T", (hl.dsp.exec_cmd("false")), ({ release = true }))''
-        ''hl.bind("Alt_L", (hl.dsp.global("strata:overlay")), ({ ignore_mods = true, non_consuming = true }))''
-        ''hl.bind("ALT + F", (hl.dsp.exec_cmd("${focusCommand}")))''
+        ''hl.bind("ALT + T", (hl.dsp.exec_cmd("false")), ({ release = true, description = "strata:''
+        ''hl.bind("Alt_L", (hl.dsp.global("strata:overlay")), ({ ignore_mods = true, non_consuming = true, description = "strata:''
+        ''hl.bind("ALT + F", (hl.dsp.exec_cmd("${focusCommand}")), ({ description = "strata:''
         ''["workspace"] = "special:comms silent"''
         ''["workspace"] = "special:research silent"''
         ''["class"] = "^strata-research$"''
@@ -368,17 +368,17 @@ let
         ''["dim_around"] = 0.45''
         ''if w ~= nil and w.class == "strata-scratch" then''
         # The keymap (keymap.nix).
-        ''hl.bind("ALT + H", (hl.dsp.focus({ direction = "l" })))''
-        ''hl.bind("ALT + SHIFT + H", (hl.dsp.layout("swapcol l")))''
-        ''hl.bind("ALT + SHIFT + J", (hl.dsp.window.move({ direction = "d" })))''
+        ''hl.bind("ALT + H", (hl.dsp.focus({ direction = "l" })), ({ description = "strata:''
+        ''hl.bind("ALT + SHIFT + H", (hl.dsp.layout("swapcol l")), ({ description = "strata:''
+        ''hl.bind("ALT + SHIFT + J", (hl.dsp.window.move({ direction = "d" })), ({ description = "strata:''
         ''hl.bind("ALT + Tab", (hl.dsp.exec_cmd("/nix/store/''
-        ''/bin/strata project previous")))''
+        ''/bin/strata project previous")), ({ description = "strata:''
         ''hl.bind("ALT + O", (hl.dsp.exec_cmd("/nix/store/''
-        ''/bin/strata project move")))''
-        ''hl.bind("ALT + Q", (hl.dsp.window.close()))''
+        ''/bin/strata project move")), ({ description = "strata:''
+        ''hl.bind("ALT + Q", (hl.dsp.window.close()), ({ description = "strata:close-window" }))''
         ''hl.bind("ALT + Return", (hl.dsp.exec_cmd("/nix/store/''
         ''hl.bind("XF86AudioRaiseVolume", (hl.dsp.exec_cmd("''
-        "({ locked = true, repeating = true })"
+        ''({ locked = true, repeating = true, description = "strata:''
       ]
     else
       [
@@ -657,7 +657,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   profile=${hm.config.home.path}
   portal=$profile/share/xdg-desktop-portal/portals/strata.portal
   grep -qx 'DBusName=org.freedesktop.impl.portal.desktop.strata' "$portal" \
-    && grep -qx 'Interfaces=org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Inhibit;org.freedesktop.impl.portal.Screenshot;org.freedesktop.impl.portal.Access' "$portal" \
+    && grep -qx 'Interfaces=org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Inhibit;org.freedesktop.impl.portal.Screenshot;org.freedesktop.impl.portal.Access;org.freedesktop.impl.portal.GlobalShortcuts' "$portal" \
     || { echo "strata.portal is missing or wrong:"; cat "$portal"; exit 1; }
   test -e $profile/share/xdg-desktop-portal/portals/gtk.portal \
     || { echo "the gtk portal is not installed"; exit 1; }
@@ -673,6 +673,20 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   # Access (#291): strata's card, gtk's dialog only without strata's backend.
   grep -qx 'org.freedesktop.impl.portal.Access=strata;gtk' "$conf" \
     || { echo "strata-portals.conf does not route Access to strata:"; cat "$conf"; exit 1; }
+  # GlobalShortcuts (#293): strata's runtime binds need the Lua config;
+  # with hyprlang it stays with xdph (the default route).
+  ${
+    if isLua then
+      ''
+        grep -qx 'org.freedesktop.impl.portal.GlobalShortcuts=strata' "$conf" \
+          || { echo "strata-portals.conf does not route GlobalShortcuts to strata:"; cat "$conf"; exit 1; }
+      ''
+    else
+      ''
+        ! grep -q GlobalShortcuts "$conf" \
+          || { echo "GlobalShortcuts is routed to strata with hyprlang:"; cat "$conf"; exit 1; }
+      ''
+  }
   activation=$profile/share/dbus-1/services/org.freedesktop.impl.portal.desktop.strata.service
   grep -qx 'Name=org.freedesktop.impl.portal.desktop.strata' "$activation" \
     && grep -qx 'SystemdService=strata-core.service' "$activation" \

@@ -57,6 +57,17 @@ strata ships a full keymap, so a host needs no Hyprland binds of its own. Each k
 
 Each project is its own workspace, reached through the palette or `Mod+Tab`. Hyprland's numbered workspaces, where every monitor starts, all belong to the [Home project](#home).
 
+### App shortcuts
+
+Apps can ask for keys that work everywhere (Signal's push-to-talk, a media player's play/pause) through the GlobalShortcuts portal. strata shows a card listing each one, with its description and the key the app suggests. A key the keymap (or another app) already has shows who has it and can't be ticked: give it another key or leave it out. A ticked shortcut with no key is allowed but does nothing until you give it one.
+
+- `Space` ticks or unticks the selected shortcut; `Enter` on it takes a new key: press it, with its modifiers (`Esc` keeps the old one).
+- `Enter` elsewhere allows the ticked ones; `Esc` denies them all.
+
+Allowed shortcuts work in every project, even when the app is not focused. strata remembers them by app id, so the app is not asked again; an app with no id is asked each time it starts. They are bound in Hyprland at runtime, apart from the keymap above, and bound again after a config reload. A key you later give to a `binds.<name>` entry stays the keymap's: the app's shortcut is then shown as taken.
+
+"App shortcuts…" in the palette lists them all, with their app and key (an app's own settings may open it too). `Enter` gives the selected one a new key, and `Shift+Delete` removes it: the key is unbound, and the app asks again next time it wants it. `strata shortcuts list` and `strata shortcuts remove <app> [<id>]` do the same from a shell. This needs Hyprland's Lua config; with hyprlang, apps' shortcuts go to xdg-desktop-portal-hyprland as before.
+
 ## Status line and overlay
 
 The status line is the 3px line along the top of each monitor:
@@ -117,6 +128,7 @@ What strata cannot see: a camera opened and closed again within a fraction of a 
 - agent actions: "New agent in …", "Project intake in …", "Open design for …" and "Hand off … to a terminal";
 - "Clipboard history" (the same as `Mod+V`; `Esc` comes back to the search) and "Clear clipboard history";
 - "Search conversations…": find a session by what was said in it ([below](#searching-conversations));
+- "App shortcuts…": the keys apps were allowed ([App shortcuts](#app-shortcuts));
 - the overlay's toggles, each named for what it will do: "Turn focus mode on for …" (the focused project), "Turn Wi-Fi off", "Turn Bluetooth on", "Mute output", "Unmute mic". A toggle is absent while there is nothing to switch (no adapter, no device), while it is already switching, and, for Bluetooth, while rfkill blocks it. All but focus mode work with strata-core down.
 
 With [two monitors](#two-monitors), a project on the other monitor reads "on DP-2" (its monitor's name): choosing it focuses it there. `Shift+Enter` on a project brings it to the monitor you are on instead. "Move project to other monitor" and "Move window to other monitor" do what `Mod+O` and `Mod+Shift+O` do.
@@ -314,6 +326,7 @@ Never start the lock screen's config with `quickshell -p` in your own session: i
 | `strata notifications …` | [Notifications](#notifications) |
 | `strata screenshot region \| screen \| window` | [Screenshots](#screenshots) |
 | `strata share-picker` | Run by the screen-share portal, not by hand: [Sharing the screen](#sharing-the-screen) |
+| `strata shortcuts list \| remove <app> [<id>]` | [App shortcuts](#app-shortcuts): list them, or take one (or all of an app's) back |
 | `strata awake [on \| off \| for 2h]` | [Keep awake](#lock-and-idle), and the apps holding the machine up; `strata awake check` exits 1 while it is on or an app holds off suspend |
 | `strata agent …`, `strata intake start` | [Agents](agents.md#cli) |
 | `strata state [--watch] [--part <name>]` | The state the UI draws, as JSON |

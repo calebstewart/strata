@@ -1,10 +1,12 @@
 // The shell's portal dialog handling (shell/portal/dialogs.js) and the
-// Access card's logic (shell/portal/access.js); run by
+// Access card's logic (shell/portal/access.js), and app shortcuts'
+// (shell/portal/shortcuts.js); run by
 // nix/tests/portal-dialogs.nix. The dialogs are synthetic.
 import QtQuick
 import QtTest
 import "../portal/dialogs.js" as Dialogs
 import "../portal/access.js" as Access
+import "../portal/shortcuts.js" as Shortcuts
 
 TestCase {
     name: "PortalDialogs"
@@ -82,5 +84,95 @@ TestCase {
         compare(Access.header("Chromium", "org.chromium.Chromium"), { name: "Chromium", known: true, appId: "org.chromium.Chromium" });
         compare(Access.header("", "org.example.App"), { name: "org.example.App", known: true, appId: "" });
         compare(Access.header("", ""), { name: "An app", known: false, appId: "" });
+    }
+
+    function test_the_card_queues_access_and_shortcuts() {
+        const q = Access.queue([dialog(1, "shortcuts"), dialog(2, "files"), dialog(3, "access")]);
+        compare(q.map(d => d.id), [1, 3]);
+    }
+
+    readonly property var body: ({
+        persistent: true,
+        shortcuts: [
+            { id: "ptt", description: "Push to talk", key: "CTRL + SHIFT + M", display: "Ctrl+Shift+M" },
+            { id: "mute", description: "Toggle mute", key: "SUPER + M", display: "Super+M", problem: "taken", takenBy: "toggle-mic" },
+            { id: "answer", description: "", key: "", display: "" }
+        ]
+    })
+
+    function test_shortcut_rows_start_as_their_keys_allow() {
+        const rows = Shortcuts.initialRows(body);
+        compare(rows.map(r => r.on), [true, false, false]);
+        compare(rows[1].key, "");
+        compare(rows[2].description, "answer");
+        compare(Shortcuts.allowed(rows), 1);
+        compare(Shortcuts.initialRows(null), []);
+    }
+
+    function test_a_taken_key_cannot_be_ticked() {
+        let rows = Shortcuts.initialRows(body);
+        rows = Shortcuts.toggled(rows, 1);
+        compare(rows[1].on, false);
+        rows = Shortcuts.toggled(rows, 2);
+        compare(rows[2].on, true);
+        rows = Shortcuts.toggled(rows, 0);
+        compare(rows[0].on, false);
+    }
+
+    function test_a_new_key_is_checked() {
+        let rows = Shortcuts.initialRows(body);
+        rows = Shortcuts.withKey(rows, 1, { key: "CTRL + ALT + M", display: "Ctrl+Alt+M" });
+        compare(rows[1].on, true);
+        compare(rows[1].key, "CTRL + ALT + M");
+        compare(rows[1].problem, "");
+        rows = Shortcuts.withKey(rows, 0, { key: "SUPER + Q", display: "Super+Q", problem: "taken", takenBy: "close-window" });
+        compare(rows[0].on, false);
+        compare(rows[0].key, "");
+        compare(Shortcuts.note(rows[0]), "Super+Q is taken by close-window");
+    }
+
+    function test_the_answer_carries_the_ticked_ones() {
+        let rows = Shortcuts.toggled(Shortcuts.initialRows(body), 2);
+        compare(Shortcuts.answer(4, true, rows), { id: 4, response: 0, results: { shortcuts: { ptt: "CTRL + SHIFT + M", answer: "" } } });
+        compare(Shortcuts.answer(4, false, rows), { id: 4, response: 1 });
+    }
+
+    function test_notes() {
+        compare(Shortcuts.note({ problem: "bare", display: "M" }), "M needs Ctrl, Alt or Super");
+        compare(Shortcuts.note({ problem: "", key: "", on: false }), "no key suggested");
+        compare(Shortcuts.note({ problem: "", key: "", on: true }), "no key: give it one in Keys");
+        compare(Shortcuts.note({ problem: "", key: "CTRL + M", on: true }), "");
+    }
+
+    function test_a_key_press_becomes_a_combo() {
+        compare(Shortcuts.captured(Qt.Key_M, Qt.ControlModifier | Qt.ShiftModifier), { done: true, key: "CTRL + SHIFT + M" });
+        compare(Shortcuts.captured(Qt.Key_Q, Qt.MetaModifier), { done: true, key: "SUPER + Q" });
+        compare(Shortcuts.captured(Qt.Key_F5, Qt.AltModifier), { done: true, key: "ALT + F5" });
+        // Shifted punctuation is its unshifted key, as Hyprland binds it.
+        compare(Shortcuts.captured(Qt.Key_Exclam, Qt.ControlModifier | Qt.ShiftModifier), { done: true, key: "CTRL + SHIFT + 1" });
+        compare(Shortcuts.captured(Qt.Key_QuoteLeft, Qt.ControlModifier), { done: true, key: "CTRL + grave" });
+        compare(Shortcuts.captured(Qt.Key_MicMute, 0), { done: true, key: "XF86AudioMicMute" });
+        compare(Shortcuts.captured(Qt.Key_Control, Qt.ControlModifier), { done: false });
+        compare(Shortcuts.captured(Qt.Key_Escape, 0), { cancel: true });
+        compare(Shortcuts.captured(Qt.Key_unknown, 0), { done: true, key: "" });
+        compare(Shortcuts.held(Qt.ControlModifier | Qt.AltModifier), "Ctrl+Alt+…");
+    }
+
+    function test_the_keys_list() {
+        const list = [
+            { name: 1, appId: "org.signal.Signal", id: "ptt", description: "Push to talk", display: "Ctrl+Shift+M", state: "bound", stored: true },
+            { name: 2, appId: "org.signal.Signal", id: "answer", description: "Answer call", display: null, state: "nokey", stored: true },
+            { name: 3, appId: "", id: "play", description: "Play", display: "Super+P", state: "bound", stored: false },
+            { name: 4, appId: "org.signal.Signal", id: "mute", description: "Mute", display: "Ctrl+Alt+M", state: "taken", takenBy: "lock", stored: true },
+            { name: 5, appId: "org.signal.Signal", id: "video", description: "Video", display: "Ctrl+Alt+V", state: "unregistered", stored: true }
+        ];
+        const rows = Shortcuts.entries(list, { "org.signal.Signal": "Signal" });
+        compare(rows.map(r => r.label), ["Answer call", "Play", "Mute", "Push to talk", "Video"]);
+        compare(rows[0].hint, "Signal · no key");
+        compare(rows[1].hint, "an app with no id · this session only · Super+P");
+        compare(rows[2].hint, "Signal · Ctrl+Alt+M taken by lock");
+        compare(rows[3].key, "app-shortcut:1");
+        compare(rows[4].hint, "Signal · Ctrl+Alt+V not working: not registered with Hyprland");
+        compare(Shortcuts.forApp(list, "").map(s => s.name), [3]);
     }
 }
