@@ -150,6 +150,10 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
                 "mcp__strata__search_history",
                 "mcp__strata__github_search",
                 "mcp__strata__github_get",
+                # Allowed outright: the card the user approves is the gate.
+                "mcp__strata__github_create_issue",
+                "mcp__strata__github_update_issue",
+                "mcp__strata__github_close_duplicate",
                 "mcp__strata__propose_session",
                 "mcp__strata__park_idea",
             ],

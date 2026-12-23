@@ -1,6 +1,6 @@
 // The agent window's project tab (#149): the tab itself, the blank tab's
-// snapshot, its open issues, the proposal card (also an issue's), a brief
-// from intake and the tab's menu.
+// snapshot, its open issues, the proposal card (also an issue's), the
+// GitHub write card, a brief from intake and the tab's menu.
 // Run by nix/tests/intake-tab.nix. Everything here is synthetic.
 import QtQuick
 import QtTest
@@ -45,6 +45,39 @@ Rectangle {
 
         y: 400
         width: 900
+    }
+
+    // Off to the side; moved on top for the tests that use it.
+    GithubWriteCard {
+        id: writeCard
+
+        x: 1000
+        width: 900
+    }
+
+    SignalSpy {
+        id: approves
+
+        target: writeCard
+        signalName: "approve"
+    }
+
+    SignalSpy {
+        id: declines
+
+        target: writeCard
+        signalName: "decline"
+    }
+
+    SignalSpy {
+        id: writeUrls
+
+        target: writeCard
+        signalName: "openUrl"
+    }
+
+    function issueRef(n, extra) {
+        return Object.assign({ number: n, title: "Issue " + n, state: "open", open: true, pull: false, url: "https://github.com/o/r/issues/" + n }, extra ?? {});
     }
 
     BriefBubble {
@@ -242,6 +275,9 @@ Rectangle {
             cardTalks.clear();
             cardDismisses.clear();
             cardIssueLinks.clear();
+            approves.clear();
+            declines.clear();
+            writeUrls.clear();
         }
 
         // Whatever a test moved on top goes back, even if it failed.
@@ -251,6 +287,88 @@ Rectangle {
             card.z = 0;
             card.issue = 0;
             card.issueUrl = "";
+            writeCard.write = null;
+            writeCard.receipt = null;
+            writeCard.error = "";
+            writeCard.approving = false;
+        }
+
+        // ---- The GitHub write card ----
+
+        function test_a_new_issue_is_approved_as_edited() {
+            writeCard.write = { id: 1, repo: "o/r", kind: "create", title: "Drawer: group rows", body: "<b>Goal</b>: group.", labels: ["ui", "size: S"], proposedAt: 1 };
+            verify(texts(writeCard, []).indexOf("File issue · o/r") >= 0);
+            compare(find(writeCard, "body").textFormat, TextEdit.PlainText);
+            compare(find(writeCard, "body").text, "<b>Goal</b>: group.");
+            find(writeCard, "title").text = "Drawer: group rows by project";
+            writeCard.removeLabel("size: S");
+            find(writeCard, "approve").clicked();
+            compare(approves.count, 1);
+            compare(approves.signalArguments[0][0], {
+                title: "Drawer: group rows by project",
+                body: "<b>Goal</b>: group.",
+                labels: ["ui"]
+            });
+            // The same write again keeps the edits; a new one replaces them.
+            writeCard.write = Object.assign({}, writeCard.write);
+            compare(find(writeCard, "title").text, "Drawer: group rows by project");
+            writeCard.write = { id: 2, repo: "o/r", kind: "create", title: "Other", body: "b", labels: [], proposedAt: 2 };
+            compare(find(writeCard, "title").text, "Other");
+            compare(find(writeCard, "labels"), null);
+            // An empty title cannot be approved.
+            find(writeCard, "title").text = " ";
+            find(writeCard, "approve").clicked();
+            compare(approves.count, 1);
+            find(writeCard, "decline").clicked();
+            compare(declines.count, 1);
+        }
+
+        function test_an_edit_shows_and_sends_only_what_changes() {
+            writeCard.write = { id: 3, repo: "o/r", kind: "update", issue: Object.assign(issueRef(40, { title: "Old title" }), { body: "Old.", labels: ["ui", "needs design"] }), title: "New title", body: null, labels: ["ui", "size: M"], proposedAt: 3 };
+            const shown = texts(writeCard, []);
+            verify(shown.indexOf("Edit issue #40 · o/r") >= 0, shown);
+            verify(shown.indexOf("#40  open  Old title") >= 0, shown);
+            compare(find(writeCard, "oldTitle").text, "Old title");
+            compare(find(writeCard, "title").text, "New title");
+            compare(find(writeCard, "body"), null);
+            verify(shown.indexOf("+ size: M") >= 0, shown);
+            verify(shown.indexOf("− needs design") >= 0, shown);
+            verify(shown.indexOf("ui") >= 0, shown);
+            find(writeCard, "approve").clicked();
+            compare(approves.signalArguments[0][0], { title: "New title" });
+        }
+
+        function test_a_duplicates_close_has_nothing_to_edit() {
+            writeCard.write = { id: 4, repo: "o/r", kind: "close_duplicate", target: issueRef(41), original: issueRef(43, { pull: true, state: "closed" }), comment: "Duplicate of #43", proposedAt: 4 };
+            compare(find(writeCard, "title"), null);
+            compare(find(writeCard, "body"), null);
+            const shown = texts(writeCard, []);
+            verify(shown.indexOf("#41  open  Issue 41") >= 0, shown);
+            verify(shown.indexOf("#43  closed  Issue 43  (pull request)") >= 0, shown);
+            verify(find(writeCard, "comment").text.startsWith("Duplicate of #43"));
+            compare(find(writeCard, "approve").label, "Close #41");
+            find(writeCard, "approve").clicked();
+            compare(approves.signalArguments[0][0], {});
+            // Approving: no second approve, no decline.
+            writeCard.approving = true;
+            compare(find(writeCard, "approve").label, "Posting…");
+            find(writeCard, "approve").clicked();
+            find(writeCard, "decline").clicked();
+            compare(approves.count, 1);
+            compare(declines.count, 0);
+            writeCard.approving = false;
+            writeCard.error = "#41 is closed (completed) already: nothing was written";
+            verify(texts(writeCard, []).indexOf("#41 is closed (completed) already: nothing was written") >= 0);
+        }
+
+        function test_the_receipt_folds_the_card() {
+            writeCard.receipt = { ok: true, text: "Filed #352 \"Drawer\"", url: "https://github.com/o/r/issues/352", number: 352 };
+            compare(find(writeCard, "approve"), null);
+            compare(find(writeCard, "receiptText").text, "Filed #352 \"Drawer\"");
+            compare(find(writeCard, "receiptText").color, Theme.ok);
+            writeCard.receipt = { ok: false, text: "Commented, but did not close it", url: null, number: 41 };
+            compare(find(writeCard, "receiptText").color, Theme.error);
+            compare(find(writeCard, "receiptLink"), null);
         }
 
         // ---- The tab ----

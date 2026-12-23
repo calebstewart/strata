@@ -37,19 +37,24 @@
 //!   `agent.host.intake {session, action, ...}`, from the sidecar's `strata`
 //!   MCP server, and only for a session that is a project's current intake
 //!   conversation ([`AgentService::host_intake`]). None creates, starts
-//!   or removes anything: `refresh_snapshot`, `get_brief`,
-//!   `get_diff_stat`, `search_history` (#148, [`super::archive`]) and
-//!   `github_get` and `github_search` (the project's GitHub issues and
-//!   pull requests, [`super::github`]) read, `propose_session` only publishes a [`Proposal`] (the card),
-//!   cleaned, in the `intake` part (a second proposal replaces the
-//!   first), and `park_idea` (#147) parks the conversation as an idea
-//!   when its turn ends ([`super::idea`]).
+//!   or removes anything, nor writes to GitHub: `refresh_snapshot`,
+//!   `get_brief`, `get_diff_stat`, `search_history` (#148,
+//!   [`super::archive`]) and `github_get` and `github_search` (the
+//!   project's GitHub issues and pull requests, [`super::github`]) read,
+//!   `propose_session` only publishes a [`Proposal`] (the card), cleaned,
+//!   in the `intake` part (a second proposal replaces the first),
+//!   `github_create_issue`, `github_update_issue` and
+//!   `github_close_duplicate` only publish a pending GitHub write (its
+//!   card) that the user approves or declines
+//!   ([`super::intake_github`]), and `park_idea` (#147) parks the
+//!   conversation as an idea when its turn ends ([`super::idea`]).
 //! - **Start** is the user's: `project.intake.start` (the card's Start, or
 //!   `strata intake start`) spawns the session as `agent.spawn` does, with
 //!   the values as the user edited them, records the conversation in its
 //!   brief, and ends the conversation as [`Outcome::Started`]. The agent
 //!   host's own connection cannot call it ([`AgentService::start_intake`]),
-//!   so nothing an agent says can start a session.
+//!   so nothing an agent says can start a session. Approving a GitHub
+//!   write (`project.intake.github.approve`) is the user's in the same way.
 //!
 //! An intake agent is in the `agents` part with `intake: true`. It is left
 //! out of the inbox and the overlay's agent list, never awaits review, and
@@ -71,6 +76,7 @@ use super::github;
 use super::host::Spawned;
 use super::host::{hosted_id, new_session_id, HOSTED_ADAPTER};
 use super::idea::{self, IdeaRecord};
+use super::intake_github::{GithubState, GithubWrite, Receipt};
 use super::machine::{Agent, AgentState};
 use super::model::{check_model, Start};
 use super::title::{self, MAX_TITLE_CHARS};
@@ -184,6 +190,9 @@ pub(super) struct Intake {
     /// The title and brief the orchestrator parked it with (`park_idea`):
     /// it is parked when the turn ends. Not stored.
     pub park: Option<(String, String)>,
+    /// Its pending GitHub write, receipt and what the orchestrator is still
+    /// to be told ([`super::intake_github`]). Not stored.
+    pub github: GithubState,
 }
 
 /// A project's intake conversation, as `project.intake.open` returns it and
@@ -208,6 +217,11 @@ pub struct IntakeInfo {
     /// to date, unlike the snapshot's.
     pub ideas: Vec<Idea>,
     pub ideas_total: usize,
+    /// The GitHub write the orchestrator proposed, waiting for the user's
+    /// approve or decline ([`super::intake_github`]); `null` without one.
+    pub github_write: Option<GithubWrite>,
+    /// How the last answered write ended, until the user's next prompt.
+    pub github_receipt: Option<Receipt>,
 }
 
 impl Intake {
@@ -225,6 +239,8 @@ impl Intake {
             idea: self.idea,
             ideas,
             ideas_total,
+            github_write: self.github.write.clone(),
+            github_receipt: self.github.receipt.clone(),
         }
     }
 }
@@ -557,6 +573,7 @@ pub(super) fn load(conn: &Connection) -> rusqlite::Result<Vec<Intake>> {
             snapshot_due: r.get(6)?,
             first_prompt: r.get(7)?,
             park: None,
+            github: Default::default(),
         })
     })?;
     rows.collect()
@@ -597,9 +614,12 @@ pub(super) struct Launch {
     pub resume: bool,
     /// The snapshot, rendered for its system prompt.
     pub snapshot: String,
-    /// For a resumed idea's first new prompt: the fresh snapshot, to go
-    /// after the prompt's text.
+    /// What goes after the prompt's text: for a resumed idea's first new
+    /// prompt the fresh snapshot, and how the GitHub writes the user
+    /// answered since the last prompt ended.
     pub append: Option<String>,
+    /// How many of the conversation's GitHub notes `append` carries.
+    pub notes: usize,
 }
 
 /// What goes before the snapshot appended to a resumed idea's first new
@@ -656,6 +676,7 @@ impl AgentService {
             snapshot_due: false,
             first_prompt: None,
             park: None,
+            github: Default::default(),
         };
         let title = title::clean(&format!("{name} intake"));
         self.install_intake_locked(&mut inner, intake, &session, &repo, title, now)
@@ -1018,6 +1039,14 @@ impl AgentService {
             .get(&project)
             .filter(|i| i.agent == id)
             .ok_or_else(|| RpcError::invalid_params(format!("{id}'s intake ended")))?;
+        let mut append: Vec<String> = intake
+            .snapshot
+            .as_ref()
+            .filter(|_| intake.snapshot_due)
+            .map(|s| format!("{RESUMED}\n{}", s.render()))
+            .into_iter()
+            .collect();
+        append.extend(intake.github.notes.iter().cloned());
         Ok(Some(Launch {
             resume: intake.started_at.is_some(),
             snapshot: intake
@@ -1025,20 +1054,24 @@ impl AgentService {
                 .as_ref()
                 .map(Snapshot::render)
                 .unwrap_or_default(),
-            append: intake
-                .snapshot
-                .as_ref()
-                .filter(|_| intake.snapshot_due)
-                .map(|s| format!("{RESUMED}\n{}", s.render())),
+            append: (!append.is_empty()).then(|| append.join("\n\n")),
+            notes: intake.github.notes.len(),
         }))
     }
 
     /// The host has a prompt for intake agent `id` (whose session has now
     /// started, if it had not): `text`, as the user wrote it. The first is
-    /// kept; a resumed idea's snapshot has gone with this one.
-    pub(super) fn note_intake_prompt(&self, id: &str, text: &str, now: i64) {
+    /// kept; a resumed idea's snapshot has gone with this one, and so have
+    /// the first `notes` GitHub notes. With them told, the receipt is done
+    /// with (one that came while this prompt was on its way stays).
+    pub(super) fn note_intake_prompt(&self, id: &str, text: &str, notes: usize, now: i64) {
         let mut inner = self.lock();
         if let Some(intake) = Self::intake_of(&mut inner, id) {
+            let notes = notes.min(intake.github.notes.len());
+            intake.github.notes.drain(..notes);
+            if notes > 0 && intake.github.notes.is_empty() {
+                intake.github.receipt = None;
+            }
             if intake.started_at.is_none() && intake.first_prompt.is_none() {
                 intake.first_prompt = Some(brief::clean(text)).filter(|t| !t.is_empty());
             }
@@ -1191,9 +1224,10 @@ impl AgentService {
 
     /// `agent.host.intake`: an intake conversation's orchestrator calls one
     /// of its tools (the sidecar's `strata` MCP server). Each reads, or
-    /// (`propose_session`) only publishes the card, or (`park_idea`) parks
-    /// the conversation once its turn ends; none spawns, and none is
-    /// available to any other session.
+    /// (`propose_session`, the GitHub writes) only publishes a card, or
+    /// (`park_idea`) parks the conversation once its turn ends; none
+    /// spawns or writes to GitHub, and none is available to any other
+    /// session.
     pub async fn host_intake(&self, p: HostIntakeParams) -> Result<Value, RpcError> {
         let (project, id) = self.intake_project(&p.session)?;
         let key = || {
@@ -1268,6 +1302,9 @@ impl AgentService {
                     p.sort.as_deref(),
                 )?;
                 self.read_github(project, move |c| c.search(&search)).await
+            }
+            "github_create_issue" | "github_update_issue" | "github_close_duplicate" => {
+                self.propose_github_write(project, &id, &p).await
             }
             "park_idea" => {
                 let title = p
@@ -1369,6 +1406,14 @@ impl AgentService {
             .get_mut(&project)
             .filter(|i| i.agent == id)
             .ok_or_else(|| RpcError::invalid_params(format!("{id}'s intake ended")))?;
+        // One card at a time, and a GitHub write waiting closed the
+        // proposal: it comes back once the write is answered.
+        if intake.github.write.is_some() || intake.github.approving {
+            return Err(RpcError::invalid_params(
+                "a GitHub write waits for the user's approve or decline: propose the session \
+                 once it is answered (you are told with their next message)",
+            ));
+        }
         intake.proposal = Some(proposal.clone());
         self.save_intake_locked(&mut inner, id);
         self.publish(&mut inner);
@@ -1509,12 +1554,15 @@ pub struct Started {
 pub struct HostIntakeParams {
     pub session: String,
     /// `refresh_snapshot`, `get_brief`, `get_diff_stat`, `search_history`,
-    /// `github_get`, `github_search`, `propose_session` or `park_idea`.
+    /// `github_get`, `github_search`, `github_create_issue`,
+    /// `github_update_issue`, `github_close_duplicate`, `propose_session`
+    /// or `park_idea`.
     pub action: String,
     /// `get_brief`, `get_diff_stat`: an agent id or a branch.
     #[serde(default)]
     pub agent: Option<String>,
-    /// `propose_session`'s (`title` and `brief` also `park_idea`'s).
+    /// `propose_session`'s (`title` and `brief` also `park_idea`'s;
+    /// `title` also the GitHub writes').
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
@@ -1535,9 +1583,18 @@ pub struct HostIntakeParams {
     /// `pr`.
     #[serde(default)]
     pub kind: Option<String>,
-    /// `github_get`'s issue or pull request.
+    /// `github_get`'s issue or pull request; the issue `github_update_issue`
+    /// edits; the one `github_close_duplicate` closes.
     #[serde(default)]
     pub number: Option<u64>,
+    /// `github_create_issue`'s and `github_update_issue`'s body and labels.
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub labels: Option<Vec<String>>,
+    /// `github_close_duplicate`'s: the one `number` duplicates.
+    #[serde(default)]
+    pub duplicate_of: Option<u64>,
     /// `github_search`'s filters (with `query` and `kind`): `open`,
     /// `closed` or `all`; one label; `updated`, `created`, `comments` or
     /// `reactions`.

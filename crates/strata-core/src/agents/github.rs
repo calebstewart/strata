@@ -1,7 +1,9 @@
-//! Read-only GitHub for the intake orchestrator and the project tab: the
-//! project's issues and pull requests, so the orchestrator can see what is
-//! filed already before it proposes a session, and the tab can list the
-//! open issues to start work on ([`super::issues`]).
+//! GitHub for the intake orchestrator and the project tab: the project's
+//! issues and pull requests, so the orchestrator can see what is filed
+//! already before it proposes a session, and the tab can list the open
+//! issues to start work on ([`super::issues`]); and the three writes the
+//! orchestrator may propose and only the user can approve
+//! ([`super::intake_github`]).
 //!
 //! - **What it reads.** The repository `origin` points to, in the project's
 //!   checkout, if that is on github.com ([`Repo::from_remote`]). Two
@@ -11,15 +13,25 @@
 //!   `github_search` (issues and pull requests by words, state, kind and
 //!   label, or with none of them the latest updated, [`Client::search`]).
 //!   The project tab's list is [`Client::issues`] and [`Client::issue`].
-//! - **Read-only.** Nothing here changes anything on GitHub. REST requests
-//!   are GETs ([`Client::get`]) of paths built here from the validated
-//!   owner and name, numbers and commit hashes. GraphQL ([`Client::graphql`])
-//!   sends only this module's own documents, all queries ([`QUERIES`]), with
-//!   everything from outside as variables. The orchestrator's words and
-//!   label, and the tab's label, only ever go into a search's query string,
-//!   cleaned ([`Search::checked`]), with GitHub's own qualifiers dropped so
-//!   a search stays in this repository. Nothing is run with what the agent
-//!   sent.
+//! - **Reads** are GETs ([`Client::get`]) of paths built here from the
+//!   validated owner and name, numbers and commit hashes. GraphQL
+//!   ([`Client::graphql`]) sends only this module's own documents, all
+//!   queries ([`QUERIES`]), with everything from outside as variables. The
+//!   orchestrator's words and label, and the tab's label, only ever go into
+//!   a search's query string, cleaned ([`Search::checked`]), with GitHub's
+//!   own qualifiers dropped so a search stays in this repository.
+//! - **Writes** are three, and nothing else here changes GitHub: filing an
+//!   issue ([`Client::create_issue`]), editing an issue's title, body and
+//!   labels ([`Client::update_issue`]), and closing an issue or pull
+//!   request as a duplicate with a `Duplicate of #N` comment
+//!   ([`Client::close_duplicate`]). Each is a REST POST or PATCH
+//!   ([`Client::send`]) of a path built here, in this repository, with a
+//!   JSON body built from checked fields ([`issue_title`], [`issue_body`],
+//!   [`label_list`]), never from text. They never follow a redirect (a
+//!   POST redirected could come back a GET). Only
+//!   [`super::intake_github`]'s approve calls them: the orchestrator's tools
+//!   only read, and show the user a card. Nothing is run with what the
+//!   agent sent.
 //! - **The token** is `GH_TOKEN` or `GITHUB_TOKEN` in strata-core's
 //!   environment, else what `gh auth token` prints (`gh` as configured,
 //!   [`Github::gh`]), asked for each call so a new sign-in counts. It is
@@ -28,7 +40,8 @@
 //!   other) and never put in a message or log.
 //! - **Failures are messages**, for the orchestrator to relay: no GitHub
 //!   origin, no token, a refused token, the rate limit, no network, a
-//!   private repository the token cannot see. Each is a
+//!   private repository the token cannot see, a token that can read but
+//!   not write ([`Reason::ReadOnly`]). Each is a
 //!   [`codes::GITHUB_UNAVAILABLE`] error with why in `data.reason`
 //!   ([`Reason`]) for the shell, and for the rate limit when it resets in
 //!   `data.until` (a missing issue is
@@ -117,6 +130,9 @@ pub enum Reason {
     NoAccess,
     /// The rate limit is used up.
     RateLimited,
+    /// The token can read the repository but GitHub refused a write (403,
+    /// or 404 for what a read just found).
+    ReadOnly,
     /// GitHub could not be reached, or did not answer in time.
     Unreachable,
     /// Anything else: an answer that was not the one expected.
@@ -132,6 +148,7 @@ impl Reason {
             Reason::Refused => "refused",
             Reason::NoAccess => "no_access",
             Reason::RateLimited => "rate_limited",
+            Reason::ReadOnly => "read_only",
             Reason::Unreachable => "unreachable",
             Reason::Other => "other",
         }
@@ -284,6 +301,8 @@ pub struct Client {
     repo: Repo,
     token: Token,
     agent: ureq::Agent,
+    /// Writes' agent: no redirects.
+    writer: ureq::Agent,
 }
 
 impl fmt::Debug for Client {
@@ -299,12 +318,12 @@ impl Client {
     /// A client for `repo`, with the token found now.
     pub fn new(github: &Github, repo: Repo) -> Result<Client, RpcError> {
         let token = Token::find(&github.gh)?;
-        let agent = agent(&github.api);
         Ok(Client {
             api: github.api.trim_end_matches('/').to_owned(),
             repo,
             token,
-            agent,
+            agent: agent(&github.api, 3),
+            writer: agent(&github.api, 0),
         })
     }
 
@@ -329,7 +348,26 @@ impl Client {
             .header("Authorization", &format!("Bearer {}", self.token.0))
             .query_pairs(query.iter().map(|(k, v)| (*k, v.as_str())))
             .call();
-        self.answer(response, what)
+        self.answer(response, what, false)
+    }
+
+    /// A write: `method` of `path` (built here, from validated parts) with
+    /// the JSON `body` (built from checked fields). Never redirected.
+    /// `what` names the thing written, for an error.
+    fn send(&self, method: Write, path: &str, body: &Value, what: &str) -> Result<Value, RpcError> {
+        let url = format!("{}{path}", self.api);
+        let body = body.to_string();
+        let request = match method {
+            Write::Post => self.writer.post(&url),
+            Write::Patch => self.writer.patch(&url),
+        };
+        let response = request
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("Content-Type", "application/json")
+            .header("Authorization", &format!("Bearer {}", self.token.0))
+            .send(body.as_str());
+        self.answer(response, what, true)
     }
 
     /// A GraphQL query: `document` is one of this module's constants (a
@@ -345,7 +383,7 @@ impl Client {
             .header("Content-Type", "application/json")
             .header("Authorization", &format!("Bearer {}", self.token.0))
             .send(body.as_str());
-        let answer = self.answer(response, what)?;
+        let answer = self.answer(response, what, false)?;
         let errors: Vec<&Value> = answer["errors"].as_array().into_iter().flatten().collect();
         if errors.iter().any(|e| e["type"] == "RATE_LIMITED") {
             let (message, until) = rate_limited(None, None);
@@ -389,14 +427,29 @@ impl Client {
         Ok(answer["data"].clone())
     }
 
-    /// GitHub's answer to a request: its JSON, or the error it means.
+    /// GitHub's answer to a request (`write`: a POST or PATCH of
+    /// [`Client::send`]): its JSON, or the error it means.
     fn answer(
         &self,
         response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
         what: &str,
+        write: bool,
     ) -> Result<Value, RpcError> {
-        let mut response =
-            response.map_err(|e| unavailable(Reason::Unreachable, unreachable(&e)))?;
+        let mut response = response.map_err(|e| {
+            let err = unavailable(Reason::Unreachable, unreachable(&e));
+            // A write that never connected was not sent; any other failure
+            // may have come after GitHub took it.
+            let unsent = match &e {
+                ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => true,
+                ureq::Error::Io(io) => io.kind() == std::io::ErrorKind::ConnectionRefused,
+                _ => false,
+            };
+            if write && !unsent {
+                maybe_written(err)
+            } else {
+                err
+            }
+        })?;
         let status = response.status().as_u16();
         let header = |name: &str| {
             response
@@ -414,10 +467,15 @@ impl Client {
             .limit(MAX_RESPONSE)
             .read_to_string()
             .map_err(|e| {
-                unavailable(
+                let err = unavailable(
                     Reason::Unreachable,
                     format!("cannot read GitHub's answer: {e}"),
-                )
+                );
+                if write && status < 400 {
+                    maybe_written(err)
+                } else {
+                    err
+                }
             })?;
         let value = || -> Result<Value, RpcError> {
             serde_json::from_str(&body).map_err(|_| {
@@ -445,7 +503,16 @@ impl Client {
             })
             .take(3)
             .collect();
+        let quoted = || {
+            errors
+                .iter()
+                .map(|e| quote(e))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         match status {
+            // Taken, but the answer is not what a write gives back.
+            200 | 201 if write => value().map_err(maybe_written),
             200 => value(),
             401 => Err(unavailable(
                 Reason::Refused,
@@ -456,6 +523,39 @@ impl Client {
                 let (message, until) = rate_limited(reset, retry_after);
                 Err(rate_limit_error(message, until))
             }
+            // Every write follows a read that found the repository and the
+            // item: a 404 now, or a 403 saying the token may not, is the
+            // token's refusal, not a missing thing. Any other 403 (a locked
+            // conversation, say) is GitHub's reason, said as it is.
+            403 if write && !token_refused(&answer) => Err(RpcError::invalid_params(format!(
+                "GitHub refused {what} (403){}",
+                said()
+            ))),
+            403 | 404 if write => Err(unavailable(
+                Reason::ReadOnly,
+                format!(
+                    "GitHub refused to write {what} in {} ({status}){}: strata's token can \
+                     read the repository but not write to it. It needs write access to \
+                     issues (and pull requests); the user can grant it with `gh auth \
+                     refresh -s repo`, or give strata a token that has it.",
+                    self.repo,
+                    said()
+                ),
+            )),
+            301 | 302 | 303 | 307 | 308 if write => Err(unavailable(
+                Reason::Other,
+                format!(
+                    "GitHub redirected the write of {what} ({status}): {} may have been \
+                     renamed or moved. Nothing was written; the user can point origin at \
+                     its new address.",
+                    self.repo
+                ),
+            )),
+            422 if write => Err(RpcError::invalid_params(if errors.is_empty() {
+                format!("GitHub refused {what}{}", said())
+            } else {
+                format!("GitHub refused {what}: GitHub says {}", quoted())
+            })),
             403 => Err(unavailable(
                 Reason::NoAccess,
                 format!(
@@ -481,15 +581,15 @@ impl Client {
             )),
             422 if !errors.is_empty() => Err(RpcError::invalid_params(format!(
                 "GitHub could not run this search: GitHub says {}",
-                errors
-                    .iter()
-                    .map(|e| quote(e))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                quoted()
             ))),
             422 => Err(RpcError::invalid_params(format!(
                 "GitHub could not run this search{}",
                 said()
+            ))),
+            s if write && s >= 500 => Err(maybe_written(unavailable(
+                Reason::Other,
+                format!("GitHub answered {s} to the write of {what}{}", said()),
             ))),
             s => Err(unavailable(
                 Reason::Other,
@@ -673,13 +773,13 @@ impl Client {
 }
 
 /// The HTTP client for `api`: HTTPS only (but in tests), statuses as
-/// answers rather than errors, a few redirects.
-fn agent(api: &str) -> ureq::Agent {
+/// answers rather than errors, `redirects` redirects (none for writes).
+fn agent(api: &str, redirects: u32) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         .http_status_as_error(false)
         .https_only(api.starts_with("https://"))
-        .max_redirects(3)
+        .max_redirects(redirects)
         // A renamed or moved repository answers with a redirect on
         // api.github.com: the token goes along there (so a private one
         // still reads), and nowhere else.
@@ -1074,6 +1174,446 @@ impl Search {
             (None, false) => None,
         }
     }
+}
+
+// ---- Writes (each approved by the user: super::intake_github) ----
+
+/// The longest issue title GitHub takes, in characters.
+pub const MAX_ISSUE_TITLE: usize = 256;
+/// The longest issue body GitHub takes, in characters.
+pub const MAX_ISSUE_BODY: usize = 65_536;
+/// The most labels one write sets.
+pub const MAX_ISSUE_LABELS: usize = 10;
+/// The most pages of the repository's labels read (100 each).
+const LABEL_PAGES: usize = 5;
+
+/// How [`Client::send`] writes.
+#[derive(Debug, Clone, Copy)]
+enum Write {
+    Post,
+    Patch,
+}
+
+/// An issue's title as it is posted: one line, cleaned as titles are, at
+/// most [`MAX_ISSUE_TITLE`] characters (a longer one is refused, not cut).
+pub fn issue_title(raw: &str) -> Result<String, RpcError> {
+    let title = title::clean_line(raw, usize::MAX)
+        .ok_or_else(|| RpcError::invalid_params("the title is empty"))?;
+    if title.chars().count() > MAX_ISSUE_TITLE {
+        return Err(RpcError::invalid_params(format!(
+            "the title is longer than GitHub takes ({MAX_ISSUE_TITLE} characters)"
+        )));
+    }
+    Ok(title)
+}
+
+/// An issue's body as it is posted: cleaned as briefs are (line breaks and
+/// tabs kept; control, escape, bidirectional and invisible characters
+/// gone), trimmed, not empty, at most [`MAX_ISSUE_BODY`] characters.
+pub fn issue_body(raw: &str) -> Result<String, RpcError> {
+    let body: String = text::clean(raw)
+        .chars()
+        .filter(|&c| !title::is_invisible(c))
+        .collect();
+    let body = body.trim();
+    if body.is_empty() {
+        return Err(RpcError::invalid_params("the body is empty"));
+    }
+    if body.chars().count() > MAX_ISSUE_BODY {
+        return Err(RpcError::invalid_params(format!(
+            "the body is longer than GitHub takes ({MAX_ISSUE_BODY} characters)"
+        )));
+    }
+    Ok(body.to_owned())
+}
+
+/// Labels as a write sets them: each one label's name (no control
+/// characters or quotes, at most [`MAX_LABEL_CHARS`]), trimmed, the same
+/// one once (by case), at most [`MAX_ISSUE_LABELS`]. Whether the repository
+/// has them is [`Client::known_labels`]'s.
+pub fn label_list(raw: &[String]) -> Result<Vec<String>, RpcError> {
+    let mut out: Vec<String> = Vec::new();
+    for l in raw {
+        let l = l.trim();
+        if l.is_empty()
+            || l.chars().count() > MAX_LABEL_CHARS
+            || l.chars().any(|c| c.is_control() || matches!(c, '"' | '\\'))
+        {
+            return Err(RpcError::invalid_params(format!(
+                "each label must be one label's name, at most {MAX_LABEL_CHARS} characters, \
+                 without quotes"
+            )));
+        }
+        if !out.iter().any(|o| o.eq_ignore_ascii_case(l)) {
+            out.push(l.to_owned());
+        }
+    }
+    if out.len() > MAX_ISSUE_LABELS {
+        return Err(RpcError::invalid_params(format!(
+            "at most {MAX_ISSUE_LABELS} labels"
+        )));
+    }
+    Ok(out)
+}
+
+/// An issue or pull request as a write card names it, as GitHub has it
+/// now. Its title is cleaned; its URL is built here.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemRef {
+    pub number: u64,
+    pub title: String,
+    /// As [`state`] says it: `open`, `closed (completed)`, `merged`...
+    pub state: String,
+    pub open: bool,
+    pub pull: bool,
+    pub url: String,
+    /// GitHub's id of it (`duplicate_issue_id` takes it).
+    #[serde(skip)]
+    pub id: Option<u64>,
+    /// When GitHub last changed it, as GitHub said: an edit is refused if
+    /// it moved.
+    #[serde(skip)]
+    pub updated_at: String,
+    /// How many comments it has.
+    #[serde(skip)]
+    pub comments: usize,
+}
+
+impl ItemRef {
+    fn of(repo: &Repo, number: u64, v: &Value) -> ItemRef {
+        let pull = v["pull_request"].is_object();
+        ItemRef {
+            number,
+            title: v["title"]
+                .as_str()
+                .and_then(|t| title::clean_line(t, LINE_CHARS))
+                .unwrap_or_default(),
+            state: state(v),
+            open: v["state"] == "open",
+            pull,
+            url: url(repo, if pull { "pull" } else { "issues" }, number),
+            id: v["id"].as_u64(),
+            updated_at: v["updated_at"].as_str().unwrap_or_default().to_owned(),
+            comments: v["comments"].as_u64().unwrap_or(0) as usize,
+        }
+    }
+}
+
+/// An issue's title, body and labels as GitHub has them now, for an edit's
+/// card (the body cleaned as one is posted, or empty).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct IssueNow {
+    #[serde(flatten)]
+    pub item: ItemRef,
+    pub body: String,
+    pub labels: Vec<String>,
+    /// It has labels a card cannot show as they are ([`raw_labels`] leaves
+    /// them out): setting its labels, which replaces them all, would drop
+    /// them unseen, so that is refused.
+    #[serde(skip)]
+    pub hidden_labels: bool,
+}
+
+/// What a create or an edit sets: `None` leaves it as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IssueFields {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub labels: Option<Vec<String>>,
+}
+
+impl IssueFields {
+    fn json(&self) -> Value {
+        let mut body = json!({});
+        if let Some(t) = &self.title {
+            body["title"] = json!(t);
+        }
+        if let Some(b) = &self.body {
+            body["body"] = json!(b);
+        }
+        if let Some(l) = &self.labels {
+            body["labels"] = json!(l);
+        }
+        body
+    }
+}
+
+/// What a create or an edit did: the issue, and the labels sent that it
+/// does not have (GitHub drops them, silently, for a token without push
+/// access).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub dropped: Vec<String>,
+}
+
+/// How a duplicate's close ended, once its comment is posted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Closed {
+    /// Closed, as a duplicate (an issue) or just closed (a pull request,
+    /// which has no reason).
+    Done,
+    /// GitHub would not take `duplicate` as the reason: closed as not
+    /// planned.
+    NotPlanned,
+    /// Commented, but the close failed: why.
+    Failed(String),
+}
+
+impl Client {
+    /// Issue or pull request `number` as GitHub has it now, raw.
+    fn raw_item(&self, number: u64) -> Result<Value, RpcError> {
+        if number == 0 {
+            return Err(RpcError::invalid_params("number must be 1 or more"));
+        }
+        self.get(
+            &self.repo_path(&format!("issues/{number}")),
+            &[],
+            &format!("issue or pull request #{number}"),
+        )
+    }
+
+    /// Issue or pull request `number`, for a card.
+    pub fn item_ref(&self, number: u64) -> Result<ItemRef, RpcError> {
+        Ok(ItemRef::of(&self.repo, number, &self.raw_item(number)?))
+    }
+
+    /// Issue `number` as an edit starts from; a pull request is refused.
+    pub fn issue_now(&self, number: u64) -> Result<IssueNow, RpcError> {
+        let v = self.raw_item(number)?;
+        let item = ItemRef::of(&self.repo, number, &v);
+        if item.pull {
+            return Err(RpcError::invalid_params(format!(
+                "#{number} is a pull request: only issues can be edited"
+            )));
+        }
+        let labels = raw_labels(&v["labels"]);
+        let all = v["labels"].as_array().map_or(0, Vec::len);
+        Ok(IssueNow {
+            item,
+            body: issue_body(v["body"].as_str().unwrap_or_default()).unwrap_or_default(),
+            hidden_labels: labels.len() < all,
+            labels,
+        })
+    }
+
+    /// The repository's labels, by their names on GitHub: those a write
+    /// could set (a name that cleaning would change is left out, so what
+    /// the card shows is what is sent).
+    fn label_names(&self) -> Result<Vec<String>, RpcError> {
+        let path = self.repo_path("labels");
+        let mut out = Vec::new();
+        for page in 1..=LABEL_PAGES {
+            let query = [("per_page", "100".to_owned()), ("page", page.to_string())];
+            let v = self.get(&path, &query, "the repository's labels")?;
+            let items = v.as_array().cloned().unwrap_or_default();
+            out.extend(raw_labels(&Value::Array(items.clone())));
+            if items.len() < 100 {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// `wanted` ([`label_list`]'s), each as the repository names it (by
+    /// case), or why not: a label the repository does not have is refused,
+    /// never created.
+    pub fn known_labels(&self, wanted: &[String]) -> Result<Vec<String>, RpcError> {
+        if wanted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let names = self.label_names()?;
+        let mut out = Vec::new();
+        let mut unknown = Vec::new();
+        for w in wanted {
+            match names.iter().find(|n| n.eq_ignore_ascii_case(w)) {
+                Some(n) => out.push(n.clone()),
+                None => unknown.push(w.clone()),
+            }
+        }
+        if !unknown.is_empty() {
+            let mut known: Vec<String> = names.iter().take(40).map(|n| quote(n)).collect();
+            if names.len() > 40 {
+                known.push(format!("and {} more", names.len() - 40));
+            }
+            return Err(RpcError::invalid_params(format!(
+                "{} has no label {}: strata does not create labels. Its labels are: {}",
+                self.repo,
+                unknown
+                    .iter()
+                    .map(|u| quote(u))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                if known.is_empty() {
+                    "none".into()
+                } else {
+                    known.join(", ")
+                }
+            )));
+        }
+        Ok(out)
+    }
+
+    /// Files a new issue with `fields` (title and body set).
+    pub fn create_issue(&self, fields: &IssueFields) -> Result<Written, RpcError> {
+        let v = self.send(
+            Write::Post,
+            &self.repo_path("issues"),
+            &fields.json(),
+            "the new issue",
+        )?;
+        written(&self.repo, &v, fields.labels.as_deref())
+    }
+
+    /// Edits issue `number`: the fields set in `fields`, the rest left.
+    pub fn update_issue(&self, number: u64, fields: &IssueFields) -> Result<Written, RpcError> {
+        let v = self.send(
+            Write::Patch,
+            &self.repo_path(&format!("issues/{number}")),
+            &fields.json(),
+            &format!("issue #{number}"),
+        )?;
+        written(&self.repo, &v, fields.labels.as_deref())
+    }
+
+    /// Closes `target` as a duplicate of `original`: first the comment
+    /// `Duplicate of #N` (GitHub marks it a duplicate from that, for
+    /// issues and pull requests alike), unless one of its latest comments
+    /// is that already (a close that failed before), then the close: an issue's with
+    /// the reason `duplicate`, a pull request's plainly (it takes no
+    /// reason). An error only if nothing was posted.
+    pub fn close_duplicate(
+        &self,
+        target: &ItemRef,
+        original: &ItemRef,
+    ) -> Result<Closed, RpcError> {
+        let n = target.number;
+        let comment = duplicate_comment(original.number);
+        // Posted already (a close that failed before): not again.
+        let posted = self
+            .latest_comments(n, target.comments, &format!("the comments on #{n}"))?
+            .iter()
+            .any(|c| c["body"].as_str().map(str::trim) == Some(comment.as_str()));
+        if !posted {
+            self.send(
+                Write::Post,
+                &self.repo_path(&format!("issues/{n}/comments")),
+                &json!({"body": comment}),
+                &format!("the comment on #{n}"),
+            )?;
+        }
+        let close = |body: Value| {
+            let path = if target.pull {
+                self.repo_path(&format!("pulls/{n}"))
+            } else {
+                self.repo_path(&format!("issues/{n}"))
+            };
+            self.send(Write::Patch, &path, &body, &format!("the close of #{n}"))
+        };
+        if target.pull {
+            return Ok(match close(json!({"state": "closed"})) {
+                Ok(_) => Closed::Done,
+                Err(e) => Closed::Failed(e.message),
+            });
+        }
+        let mut body = json!({"state": "closed", "state_reason": "duplicate"});
+        if let (false, Some(id)) = (original.pull, original.id) {
+            body["duplicate_issue_id"] = json!(id);
+        }
+        match close(body) {
+            Ok(_) => Ok(Closed::Done),
+            Err(e) if e.code == codes::INVALID_PARAMS => {
+                match close(json!({"state": "closed", "state_reason": "not_planned"})) {
+                    Ok(_) => Ok(Closed::NotPlanned),
+                    Err(e) => Ok(Closed::Failed(e.message)),
+                }
+            }
+            Err(e) => Ok(Closed::Failed(e.message)),
+        }
+    }
+}
+
+/// `err`, for a write that may have been made: GitHub may have taken it
+/// before the answer was lost (`data.written: "unknown"`), so it must not
+/// be sent again blindly.
+fn maybe_written(mut err: RpcError) -> RpcError {
+    if let Some(data) = err.data.as_mut() {
+        data["written"] = json!("unknown");
+    } else {
+        err.data = Some(json!({"written": "unknown"}));
+    }
+    err.message.push_str(
+        ". GitHub may have made the write before its answer was lost: check on GitHub \
+         before trying again",
+    );
+    err
+}
+
+/// Whether `err` is a write that may have been made ([`maybe_written`]).
+pub fn written_unknown(err: &RpcError) -> bool {
+    err.data.as_ref().is_some_and(|d| d["written"] == "unknown")
+}
+
+/// A 403 answer that says the token may not write (its scope or
+/// permissions), not some other reason GitHub would not.
+fn token_refused(answer: &Value) -> bool {
+    let message = answer["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    message.is_empty()
+        || [
+            "not accessible",
+            "permission",
+            "scope",
+            "must have",
+            "forbids",
+        ]
+        .iter()
+        .any(|m| message.contains(m))
+}
+
+/// The comment a duplicate's close posts.
+pub fn duplicate_comment(original: u64) -> String {
+    format!("Duplicate of #{original}")
+}
+
+/// Labels' names as GitHub has them, those cleaning leaves as they are.
+fn raw_labels(list: &Value) -> Vec<String> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| l["name"].as_str())
+        .filter(|n| title::clean_line(n, MAX_LABEL_CHARS).as_deref() == Some(*n))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The issue a create or an edit answered with.
+fn written(repo: &Repo, v: &Value, sent: Option<&[String]>) -> Result<Written, RpcError> {
+    let number = v["number"]
+        .as_u64()
+        .filter(|&n| n > 0)
+        .ok_or_else(|| unavailable(Reason::Other, "GitHub's answer named no issue"))?;
+    let has = raw_labels(&v["labels"]);
+    let dropped = sent
+        .unwrap_or_default()
+        .iter()
+        .filter(|s| !has.iter().any(|h| h.eq_ignore_ascii_case(s)))
+        .cloned()
+        .collect();
+    Ok(Written {
+        number,
+        title: v["title"]
+            .as_str()
+            .and_then(|t| title::clean_line(t, LINE_CHARS))
+            .unwrap_or_default(),
+        url: url(repo, "issues", number),
+        dropped,
+    })
 }
 
 // ---- Rendering ----
@@ -1777,14 +2317,38 @@ mod tests {
                 name: "r".into(),
             },
             token: Token("gho_test".into()),
-            agent: agent(api),
+            agent: agent(api, 3),
+            writer: agent(api, 0),
         }
     }
 
     fn route(target: &str) -> (u16, &'static str, String) {
         let path = target.split(['?', ' ']).next().unwrap();
         let ok = |v: Value| (200, "", v.to_string());
+        // A write's body follows its target.
+        let write = target.contains(" {");
         match path {
+            "/repos/o/r/issues/7/comments"
+            | "/repos/o/r/issues/12/comments"
+            | "/repos/o/r/issues/14/comments"
+                if write =>
+            {
+                (201, "", r#"{"id": 1}"#.into())
+            }
+            "/repos/o/r/pulls/7" if write => ok(json!({"number": 7})),
+            // Locked: a 403 that is not the token's.
+            "/repos/o/r/issues/22" if write => (
+                403,
+                "",
+                r#"{"message":"Unable to update issue because it is locked."}"#.into(),
+            ),
+            // GitHub failed partway: the write may have been made.
+            "/repos/o/r/issues/23" if write => (502, "", r#"{"message":"Bad Gateway"}"#.into()),
+            // A close that failed before: its comment is there already.
+            "/repos/o/r/issues/15/comments" if !write => ok(json!([
+                {"user": {"login": "me"}, "body": " Duplicate of #5\n"},
+            ])),
+            "/repos/o/r/issues/15" if write => ok(json!({"number": 15})),
             "/repos/o/r/issues/7" => ok(json!({
                 "number": 7, "title": "Group the drawer\nby project", "state": "open",
                 "draft": true, "user": {"login": "alice"}, "comments": 2,
@@ -1896,8 +2460,265 @@ mod tests {
                 "created_at": "2026-12-22T10:00:00Z", "updated_at": "2026-12-22T12:00:00Z",
                 "body": "Body.",
             })),
+            "/repos/o/r/labels" => ok(json!([
+                {"name": "ui"}, {"name": "Size: S"}, {"name": "hidden\u{202E}label"},
+            ])),
+            "/repos/o/r/issues" if target.contains("dropme") => (
+                201,
+                "",
+                json!({"number": 353, "title": "Dropped", "labels": []}).to_string(),
+            ),
+            "/repos/o/r/issues" => (
+                201,
+                "",
+                json!({"number": 352, "title": "Drawer: group rows",
+                       "labels": [{"name": "ui"}]})
+                .to_string(),
+            ),
+            "/repos/o/r/issues/20" => (
+                403,
+                "",
+                r#"{"message":"Resource not accessible by personal access token"}"#.into(),
+            ),
+            "/repos/o/r/issues/21" => (
+                301,
+                "location: /repositories/1/issues/21\r\n",
+                String::new(),
+            ),
+            "/repos/o/r/issues/13/comments" => (404, "", r#"{"message":"Not Found"}"#.into()),
+            "/repos/o/r/issues/14" => (403, "", r#"{"message":"Resource not accessible"}"#.into()),
+            // An issue that will not take `duplicate` as the reason.
+            "/repos/o/r/issues/12" if target.contains("duplicate") => (
+                422,
+                "",
+                json!({"message": "Validation Failed", "errors": [{"message": "bad reason"}]})
+                    .to_string(),
+            ),
+            "/repos/o/r/issues/12" => ok(json!({"number": 12})),
             _ => (404, "", r#"{"message":"Not Found"}"#.into()),
         }
+    }
+
+    fn item(number: u64, pull: bool) -> ItemRef {
+        ItemRef {
+            number,
+            title: "T".into(),
+            state: "open".into(),
+            open: true,
+            pull,
+            url: String::new(),
+            id: Some(number * 10),
+            updated_at: String::new(),
+            comments: 0,
+        }
+    }
+
+    #[test]
+    fn writes_are_checked_fields_in_a_json_body() {
+        assert_eq!(
+            issue_title("  Drawer:\u{202E} group\nrows ").unwrap(),
+            "Drawer: group rows"
+        );
+        assert!(issue_title(" \n").is_err());
+        assert!(issue_title(&"t".repeat(MAX_ISSUE_TITLE + 1)).is_err());
+        assert_eq!(
+            issue_body("  Goal: x\u{200B}.\n\n\tFirst\u{1b}[31m ").unwrap(),
+            "Goal: x.\n\n\tFirst"
+        );
+        assert!(issue_body("").is_err());
+        assert!(issue_body(&"b".repeat(MAX_ISSUE_BODY + 1)).is_err());
+        assert_eq!(
+            label_list(&[" ui ".into(), "UI".into(), "size: S".into()]).unwrap(),
+            ["ui", "size: S"]
+        );
+        for bad in ["", "a\"b", "tab\there"] {
+            assert!(label_list(&[bad.into()]).is_err(), "{bad:?}");
+        }
+        assert!(label_list(
+            &vec!["l".to_owned(); 1]
+                .into_iter()
+                .chain((0..MAX_ISSUE_LABELS).map(|i| format!("l{i}")))
+                .collect::<Vec<_>>()
+        )
+        .is_err());
+
+        let (api, seen) = fake_github(route);
+        let c = client(&api);
+        // Labels are the repository's, by case; others are refused, and a
+        // name cleaning would change is not one a write can set.
+        assert_eq!(
+            c.known_labels(&["UI".into(), "size: s".into()]).unwrap(),
+            ["ui", "Size: S"]
+        );
+        let err = c.known_labels(&["bug".into()]).unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS);
+        assert!(err.message.contains("no label \"bug\""), "{}", err.message);
+        assert!(!err.message.contains("hidden"), "{}", err.message);
+        assert!(c.known_labels(&["hidden\u{202E}label".into()]).is_err());
+
+        // Agent text stays inside the JSON body's strings.
+        let fields = IssueFields {
+            title: Some("Drawer: group rows".into()),
+            body: Some("repo:evil/x \"}\n{\"state\": \"closed".into()),
+            labels: Some(vec!["ui".into()]),
+        };
+        let w = c.create_issue(&fields).unwrap();
+        assert_eq!(w.number, 352);
+        assert_eq!(w.url, "https://github.com/o/r/issues/352");
+        assert!(w.dropped.is_empty());
+        let log = seen.lock().unwrap().clone();
+        let (method, target, auth) = log.last().unwrap();
+        assert_eq!(method, "POST");
+        assert_eq!(auth, "Bearer gho_test");
+        let (path, body) = target.split_once(' ').unwrap();
+        assert_eq!(path, "/repos/o/r/issues");
+        let body: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            body,
+            json!({"title": "Drawer: group rows", "labels": ["ui"],
+                   "body": "repo:evil/x \"}\n{\"state\": \"closed"})
+        );
+        // Labels GitHub dropped are said.
+        let w = c
+            .create_issue(&IssueFields {
+                title: Some("dropme".into()),
+                body: Some("b".into()),
+                labels: Some(vec!["ui".into()]),
+            })
+            .unwrap();
+        assert_eq!(w.dropped, ["ui"]);
+
+        // An edit sends only what it sets.
+        c.update_issue(
+            12,
+            &IssueFields {
+                title: Some("New".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let log = seen.lock().unwrap().clone();
+        let (method, target, _) = log.last().unwrap();
+        assert_eq!(method, "PATCH");
+        assert_eq!(target, "/repos/o/r/issues/12 {\"title\":\"New\"}");
+
+        // A token that cannot write says so; a redirect is not followed.
+        let err = c.update_issue(20, &IssueFields::default()).unwrap_err();
+        assert_eq!(err.code, codes::GITHUB_UNAVAILABLE);
+        assert_eq!(err.data.as_ref().unwrap()["reason"], "read_only");
+        assert!(err.message.contains("gh auth refresh"), "{}", err.message);
+        assert!(!err.message.contains("gho_test"));
+        let err = c.update_issue(21, &IssueFields::default()).unwrap_err();
+        assert!(err.message.contains("redirected"), "{}", err.message);
+        assert!(!written_unknown(&err));
+        // Another 403 is GitHub's reason, not the token's.
+        let err = c.update_issue(22, &IssueFields::default()).unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS);
+        assert!(err.message.contains("it is locked"), "{}", err.message);
+        assert!(!written_unknown(&err));
+        // A 5xx may have written: it says so, for the caller not to retry.
+        let err = c.update_issue(23, &IssueFields::default()).unwrap_err();
+        assert!(written_unknown(&err), "{err:?}");
+        assert!(err.message.contains("check on GitHub"), "{}", err.message);
+        // So may a timeout; a connection never made did not.
+        let dead = client("http://127.0.0.1:9");
+        assert!(!written_unknown(
+            &dead.update_issue(1, &IssueFields::default()).unwrap_err()
+        ));
+        assert!(!seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, t, _)| t.starts_with("/repositories/1/issues/21")));
+    }
+
+    #[test]
+    fn a_duplicate_is_commented_then_closed() {
+        let (api, seen) = fake_github(route);
+        let c = client(&api);
+        let writes = |from: usize| -> Vec<(String, String)> {
+            seen.lock().unwrap()[from..]
+                .iter()
+                .map(|(m, t, _)| (m.clone(), t.clone()))
+                .collect()
+        };
+
+        // A pull request: the comment, then a plain close.
+        assert_eq!(
+            c.close_duplicate(&item(7, true), &item(5, false)).unwrap(),
+            Closed::Done
+        );
+        assert_eq!(
+            writes(0),
+            [
+                (
+                    "POST".into(),
+                    "/repos/o/r/issues/7/comments {\"body\":\"Duplicate of #5\"}".into()
+                ),
+                (
+                    "PATCH".into(),
+                    "/repos/o/r/pulls/7 {\"state\":\"closed\"}".into()
+                ),
+            ]
+        );
+
+        // An issue: closed with the reason and the original's id; one that
+        // will not take it is closed as not planned.
+        assert_eq!(
+            c.close_duplicate(&item(12, false), &item(5, false))
+                .unwrap(),
+            Closed::NotPlanned
+        );
+        let w = writes(2);
+        assert_eq!(
+            w[0].1,
+            "/repos/o/r/issues/12/comments {\"body\":\"Duplicate of #5\"}"
+        );
+        let (_, sent) = w[1].1.split_once(' ').unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(sent).unwrap(),
+            json!({"state": "closed", "state_reason": "duplicate", "duplicate_issue_id": 50})
+        );
+        assert!(w[2].1.contains("not_planned"), "{:?}", w[2]);
+
+        // No comment, no close: nothing was written.
+        let before = seen.lock().unwrap().len();
+        let err = c
+            .close_duplicate(&item(13, false), &item(5, false))
+            .unwrap_err();
+        assert_eq!(err.data.unwrap()["reason"], "read_only");
+        assert_eq!(seen.lock().unwrap().len(), before + 1);
+        // Commented, but the close was refused: said, not an error.
+        let before = seen.lock().unwrap().len();
+        match c.close_duplicate(&item(14, false), &item(5, true)).unwrap() {
+            Closed::Failed(why) => assert!(why.contains("refused"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        // The original is a pull request: no issue id is sent.
+        let w = writes(before);
+        assert!(!w[1].1.contains("duplicate_issue_id"), "{:?}", w[1]);
+        // The comment is there already (a close that failed before): only
+        // the close is sent.
+        let before = seen.lock().unwrap().len();
+        let commented = ItemRef {
+            comments: 1,
+            ..item(15, false)
+        };
+        assert_eq!(
+            c.close_duplicate(&commented, &item(5, false)).unwrap(),
+            Closed::Done
+        );
+        let w: Vec<String> = writes(before)
+            .into_iter()
+            .map(|(m, t)| format!("{m} {}", t.split(['?', ' ']).next().unwrap()))
+            .collect();
+        assert_eq!(
+            w,
+            [
+                "GET /repos/o/r/issues/15/comments",
+                "PATCH /repos/o/r/issues/15"
+            ]
+        );
     }
 
     #[test]

@@ -8,7 +8,9 @@
 // "Project intake"). Blank, it shows what the orchestrator was given
 // (IntakeSnapshot: sessions in flight, parked ideas); once talked to, the
 // conversation, and the proposal card (ProposalCard) when the orchestrator
-// has proposed a session. Under the snapshot, the repository's open GitHub
+// has proposed a session, or the GitHub write card (GithubWriteCard) when
+// it proposed filing, editing or closing an issue: nothing is posted until
+// the user approves it there (project.intake.github.approve). Under the snapshot, the repository's open GitHub
 // issues (IssueList): a row's click fills the same card from the issue
 // (project.issue.card), its Start starts it at once (project.issue.start).
 // Start spawns it (project.intake.start) and
@@ -136,6 +138,12 @@ FloatingWindow {
     // It has had a prompt: the conversation shows, not the snapshot.
     readonly property bool intakeStarted: !!intake && typeof intake.startedAt === "number"
     readonly property var proposal: intake ? intake.proposal ?? null : null
+    // The GitHub write the orchestrator proposed, waiting for Approve or
+    // Decline (GithubWriteCard), and how the last one ended, until the next
+    // prompt. A write closes the proposal (strata-core clears it).
+    readonly property var githubWrite: intake ? intake.githubWrite ?? null : null
+    readonly property var githubReceipt: intake ? intake.githubReceipt ?? null : null
+    property bool githubApproving: false
     // Parked ideas (#147): the part's own, else the snapshot's.
     readonly property var ideas: intake ? (intake.ideas ?? (intake.snapshot ? intake.snapshot.ideas ?? [] : [])) : []
     // A conversation could not be opened (a project outside a repository).
@@ -183,7 +191,7 @@ FloatingWindow {
     readonly property bool issuesShown: issueList !== null || issuesLoading || (issueError !== null && !issueErrorHidden)
     // The card on the project tab: the orchestrator's proposal, else an
     // issue's while the tab is blank.
-    readonly property var cardProposal: proposal ?? (intakeStarted ? null : issueCard)
+    readonly property var cardProposal: githubWrite ? null : proposal ?? (intakeStarted ? null : issueCard)
     onSnapshotShownChanged: {
         if (snapshotShown)
             fetchIssues(false);
@@ -203,7 +211,7 @@ FloatingWindow {
     readonly property color intakeBadge: {
         if (intakeAgent && (intakeAgent.state === "needs_permission" || intakeAgent.state === "waiting_input" || (intakeAgent.live?.held?.length ?? 0) > 0))
             return Theme.attention;
-        if (proposal || intakeStarted)
+        if (proposal || githubWrite || intakeStarted)
             return Theme.accent;
         return "transparent";
     }
@@ -664,6 +672,49 @@ FloatingWindow {
             started(result.agent, title, background, begun);
         });
     }
+
+    // Approve on the GitHub write card, with the card as edited: strata-core
+    // writes, and the receipt comes back in the part. A failure stays on
+    // the card.
+    function approveGithubWrite(fields) {
+        if (githubApproving || !githubWrite)
+            return;
+        githubApproving = true;
+        writeCard.error = "";
+        const params = Object.assign({
+            project: projectId,
+            id: githubWrite.id
+        }, fields);
+        StrataState.call("project.intake.github.approve", params, err => {
+            githubApproving = false;
+            if (err)
+                writeCard.error = err.message;
+        });
+    }
+
+    function declineGithubWrite() {
+        if (githubApproving || !githubWrite)
+            return;
+        writeCard.error = "";
+        StrataState.call("project.intake.github.decline", {
+            project: projectId,
+            id: githubWrite.id
+        }, err => {
+            if (err)
+                writeCard.error = err.message;
+        });
+        reply.forceActiveFocus();
+    }
+
+    // Opens a GitHub page the write card names (strata-core builds them).
+    function openGithubUrl(url) {
+        if ((url ?? "").startsWith("https://github.com/"))
+            Qt.openUrlExternally(url);
+    }
+
+    // The card docked above the reply box, if one shows: the proposal's,
+    // else the GitHub write's.
+    readonly property Item dock: card.visible ? card : writeCard.visible ? writeCard : null
 
     // ---- Open issues ----
 
@@ -2246,8 +2297,8 @@ FloatingWindow {
                 // follows the conversation when the first prompt goes.
                 visible: shown && !win.reviewing && (!win.intakeShown || win.intakeStarted)
                 anchors.top: strip.bottom
-                anchors.bottom: card.visible ? card.top : reply.top
-                anchors.bottomMargin: card.visible ? Theme.spaceM : 0
+                anchors.bottom: win.dock ? win.dock.top : reply.top
+                anchors.bottomMargin: win.dock ? Theme.spaceM : 0
                 width: parent.width
                 pending: win.pendingFor[agentId] ?? ({})
                 fromIntake: win.fromIntake[agentId] === true
@@ -2276,7 +2327,7 @@ FloatingWindow {
 
             visible: win.intakeShown && !win.intakeStarted
             anchors.top: header.bottom
-            anchors.bottom: card.visible ? card.top : reply.top
+            anchors.bottom: win.dock ? win.dock.top : reply.top
             width: parent.width
             contentHeight: Math.max(snapshotPanel.implicitHeight, height)
             boundsBehavior: Flickable.StopAtBounds
@@ -2376,6 +2427,25 @@ FloatingWindow {
             // changes it, through the + new tab's menu.
             defaultMode: win.projectMode === "" ? "" : chips.modeLabel(win.projectMode)
             onModeClicked: chip => win.openProjectModeMenu(chip)
+        }
+
+        // The orchestrator's GitHub write, posted only on Approve; then its
+        // receipt until the next prompt.
+        GithubWriteCard {
+            id: writeCard
+
+            visible: win.intakeShown && !card.visible && (!!win.githubWrite || !!win.githubReceipt)
+            anchors.bottom: reply.top
+            anchors.bottomMargin: Theme.spaceS
+            x: Theme.spaceL + Theme.spaceXs
+            width: parent.width - 2 * x
+            height: visible ? implicitHeight : 0
+            write: win.githubWrite
+            receipt: win.githubReceipt
+            approving: win.githubApproving
+            onApprove: fields => win.approveGithubWrite(fields)
+            onDecline: win.declineGithubWrite()
+            onOpenUrl: url => win.openGithubUrl(url)
         }
 
         DiffReview {
@@ -2541,6 +2611,9 @@ FloatingWindow {
                 });
                 return out;
             }
+            // Never the GitHub write card's: Ctrl+Enter here sends what is
+            // typed (a "no, don't close it" must not close it). The card's
+            // own fields and its button approve.
             ctrlSubmits: win.intakeShown && !!win.cardProposal
             onCtrlSubmit: background => card.submit(background)
             sendLabel: win.selectedId === "new" ? (win.closedChosen >= 0 && reply.text.trim() === "" ? "reopen" : "start") : win.question ? "answer" : win.noteCount > 0 ? "send with " + win.noteCount + (win.noteCount === 1 ? " note" : " notes") : "send"
