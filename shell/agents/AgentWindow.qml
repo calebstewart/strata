@@ -642,7 +642,8 @@ FloatingWindow {
             branch: branch,
             brief: brief
         };
-        if (model !== "" && model !== "default")
+        // "default" is Claude Code's, picked over the project's default.
+        if (model !== "")
             params.model = model;
         StrataState.call("project.intake.start", params, (err, result) => {
             starting = false;
@@ -886,7 +887,8 @@ FloatingWindow {
             branch: branch,
             brief: brief
         };
-        if (model !== "" && model !== "default")
+        // "default" is Claude Code's, picked over the project's default.
+        if (model !== "")
             params.model = model;
         StrataState.call("project.issue.start", params, (err, result) => {
             const left = Object.assign({}, startingIssues);
@@ -1463,7 +1465,7 @@ FloatingWindow {
         if (tab === "project")
             return projectModel || "none";
         if (tab === "proposal")
-            return card.model;
+            return card.model || projectModel;
         const a = agentFor(tab);
         return a ? (a.model ?? "") : "";
     }
@@ -1594,7 +1596,7 @@ FloatingWindow {
             return;
         }
         if (tab === "proposal") {
-            card.model = value === "default" ? "" : value;
+            card.model = value === (projectModel || "default") ? "" : value;
             return;
         }
         const a = agentFor(tab);
@@ -2324,7 +2326,8 @@ FloatingWindow {
             issue: !win.proposal && win.issueCard ? win.issueCard.issue : 0
             issueUrl: !win.proposal && win.issueCard ? win.issueCard.url : ""
             starting: win.proposal ? win.starting : win.startingIssues[issue] === true
-            modelLabel: m => chips.modelLabel(m === "" ? "default" : m)
+            // Not picked: Start takes the project's default model.
+            modelLabel: m => chips.modelLabel(m === "" ? (win.projectModel || "default") : m)
             onStart: (title, branch, brief, model) => startCard(title, branch, brief, model, false)
             onStartInBackground: (title, branch, brief, model) => startCard(title, branch, brief, model, true)
 

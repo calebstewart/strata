@@ -4152,6 +4152,31 @@ async fn a_new_session_starts_on_its_projects_default_model() {
         .await
         .unwrap();
     assert_eq!(spawned_model(), "sonnet");
+    // Unless Claude Code's default was picked on its card. (The
+    // conversation began anew after Start.)
+    let opened = service.open_intake(1).await.unwrap();
+    tool(
+        &registry,
+        &intake_session(&opened.agent),
+        "propose_session",
+        json!({"title": "Tray", "branch": "tray", "brief": "Goal: y"}),
+    )
+    .await
+    .unwrap();
+    host.calls();
+    let started = registry
+        .call(
+            "project.intake.start",
+            json!({"project": 1, "title": "Tray", "branch": "tray", "brief": "Goal: y",
+                   "model": "default"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(spawned_model(), Value::Null);
+    assert_eq!(
+        part_of(&f, started["agent"].as_str().unwrap())["model"],
+        Value::Null
+    );
 
     // Changing the default leaves existing agents, and their resumes, alone.
     set(Some("haiku"));
