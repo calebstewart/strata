@@ -137,6 +137,7 @@ import "../tray"
 import "../tray/tray.js" as Tray
 import "../portal/shortcuts.js" as Shortcuts
 import "../notifications/centre.js" as Centre
+import "../nightlight.js" as NightLight
 
 PanelWindow {
     id: root
@@ -938,6 +939,10 @@ PanelWindow {
         // Power profiles and the charge limit (power.*), while strata-core
         // is there to change them.
         for (const e of Entries.power(StrataState.connected ? (StrataState.parts.power ?? null) : null))
+            out.push(e);
+        // Night light (nightLight.set, #252).
+        const night = StrataState.connected ? (StrataState.parts.nightLight ?? null) : null;
+        for (const e of Entries.nightLight(night, NightLight.afterToggle(night, Date.now(), Theme)))
             out.push(e);
         // Remote access (#260), once its bridge is installed: set it up or
         // change it, and forget it.

@@ -185,4 +185,20 @@ TestCase {
         compare(Entries.parseMinutes(String(7 * 24 * 60)), 7 * 24 * 60);
         compare(Entries.parseMinutes(String(7 * 24 * 60 + 1)), null);
     }
+
+    function test_night_light_says_what_turning_it_does() {
+        compare(Entries.nightLight(null, ""), []);
+        compare(Entries.nightLight({ available: false, on: false }, ""), []);
+        let list = Entries.nightLight({ available: true, on: true }, "back on tomorrow at 16:32");
+        compare(list.length, 1);
+        compare(list[0].label, "Turn night light off");
+        compare(list[0].hint, "back on tomorrow at 16:32");
+        compare(list[0].powerCall, { method: "nightLight.set", params: { on: false } });
+        list = Entries.nightLight({ available: true, on: false }, "");
+        compare(list[0].label, "Turn night light on");
+        compare(list[0].hint, "night light off");
+        compare(list[0].powerCall.params, { on: true });
+        // One key both ways, so frecency follows the toggle.
+        compare(list[0].key, "toggle:night-light");
+    }
 }

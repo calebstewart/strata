@@ -11,6 +11,7 @@ Hold `Mod` and a shade pulls down from the status line on the focused monitor. L
 - **Keep awake.** Holds off locking and suspend, until you turn it off or for a set time, and names any app that's holding the machine up: see [Lock and keep awake](lock.md).
 - **Spend · week.** What agents have cost since Monday, as an estimate, and the 5-hour and weekly usage limits with their reset times.
 - **Power mode and Charge limit**, on a laptop that has them: see [Battery and power](power.md).
+- **Night light.** A warm tint over every screen. The button turns it on or off, and it can follow a schedule of your own times, or sunset and sunrise, saying what happens next ("off at 06:48"). Turning it against the schedule lasts until the schedule's next change. A small pill says when it turns on or off. The palette has it too.
 - **Screen and camera in use.** A row for each app sharing the screen or using a camera, and what it has.
 - **Now playing**, while music or a video plays or is paused: the art, the track, and previous, play/pause and next. With several players, one card switches between them.
 - **Agents.** One chip per agent, and a click opens its project and session.
@@ -37,5 +38,6 @@ The overlay only shows saved networks and paired devices. It never scans, pairs 
 
 - [Status line and overlay](../../docs/usage.md#status-line-and-overlay): every tile and when the shade pins.
 - [Configuration: Overlay](../../docs/configuration.md#overlay): choosing the sliders and tiles.
+- [Configuration: Night light](../../docs/configuration.md#night-light): the warmth and the schedule.
 - [Spend](../../docs/agents.md#spend): how agent costs are estimated.
 - [Design: Overlay](../../docs/design.md#overlay): the layout and the choices behind it.

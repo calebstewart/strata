@@ -37,7 +37,7 @@ pkgs.runCommand "strata-system-tiles-test"
       ${shell}/share/strata/shell/Theme.qml > t/Theme.qml
     echo 'singleton Theme 1.0 Theme.qml' > t/qmldir
     cp ${shell}/share/strata/shell/overlay/{BacklightWriter,SystemTiles,Tile,SliderTile,TileIcon,Glyph,ChevronButton,ListPanel,BluetoothRequests,MediaCard}.qml ${shell}/share/strata/shell/overlay/{MediaSelection,backlight}.js t/overlay/
-    cp ${shell}/share/strata/shell/capture.js t/
+    cp ${shell}/share/strata/shell/{capture,nightlight}.js t/
     cp ${./system-tiles.qml} t/tests/tst_system_tiles.qml
     qmltestrunner -input t/tests
     touch $out

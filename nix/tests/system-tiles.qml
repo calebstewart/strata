@@ -392,6 +392,8 @@ Rectangle {
             bt.devices = pairedDevices;
             bt.calls = [];
             block.power = { profiles: null, charge: null };
+            block.nightLight = null;
+            block.nightLightOff = false;
             block.battery = null;
             block.vpn = null;
             block.tileNames = ["network", "bluetooth", "keep-awake", "spend", "power-mode", "charge-limit"];
@@ -2117,10 +2119,94 @@ Rectangle {
         }
 
         function test_unknown_and_repeated_names_are_left_out() {
-            block.tileNames = ["network", "night-light", "network", "spend"];
+            block.tileNames = ["network", "night-mode", "network", "spend"];
             compare(block.shownTiles, ["network", "spend"]);
             block.sliderNames = ["volume", "volume", "balance"];
             compare(block.shownSliders, ["volume"]);
+        }
+
+        // Night light (#252): hyprsunset's tint, with no list.
+        function nightTile() {
+            return tiles().find(t => t.eyebrow === "Night light");
+        }
+
+        function nightPart(fields) {
+            return Object.assign({ available: true, on: false, temperature: 4000, schedule: null, scheduled: false, held: false, next: null, nextIfToggled: null, error: null }, fields);
+        }
+
+        function test_night_light_is_a_tile_when_listed() {
+            block.tileNames = ["network", "keep-awake", "spend", "night-light"];
+            block.nightLight = nightPart({});
+            const t = nightTile();
+            verify(t.visible);
+            compare(block.tileRows, [4]);
+            compare(t.glyph, "sunset");
+            verify(!t.clickable);
+            verify(!t.chevron);
+            block.tileNames = ["network", "keep-awake", "spend"];
+            verify(!nightTile().visible);
+            // Listed, but strata-core has it turned off: the next takes
+            // its place.
+            block.tileNames = ["network", "keep-awake", "night-light", "spend"];
+            block.nightLightOff = true;
+            compare(block.shownTiles, ["network", "keep-awake", "spend"]);
+            verify(!nightTile().visible);
+        }
+
+        function test_night_light_says_what_happens_next() {
+            block.tileNames = ["network", "night-light"];
+            const now = block.now;
+            const sunrise = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 6, 48).getTime();
+            block.nightLight = nightPart({ on: true, scheduled: true, schedule: { from: "sunset", to: "sunrise" }, next: sunrise });
+            const t = nightTile();
+            compare(t.value, "On");
+            compare(t.iconKind, "on");
+            verify(t.connected);
+            compare(t.detail, "off tomorrow at " + Qt.formatTime(new Date(sunrise), Theme.clockFormat));
+
+            const sunset = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 16, 31).getTime();
+            block.nightLight = nightPart({ on: false, scheduled: true, schedule: { from: "sunset", to: "sunrise" }, next: sunset });
+            compare(t.value, "Off");
+            compare(t.iconKind, "off");
+            verify(!t.connected);
+            compare(t.valueColor, Theme.text3);
+            compare(t.detail, "on at " + Qt.formatTime(new Date(sunset), Theme.clockFormat));
+
+            // No schedule: the warmth while on, nothing while off.
+            block.nightLight = nightPart({ on: true });
+            compare(t.detail, "4000 K");
+            block.nightLight = nightPart({ on: false });
+            compare(t.detail, "");
+            // A sun schedule with nowhere to reckon it for.
+            block.nightLight = nightPart({ schedule: { from: "sunset", to: "sunrise" }, error: "no location" });
+            compare(t.detail, "no location for the schedule");
+        }
+
+        function test_night_light_button_toggles_it() {
+            block.tileNames = ["network", "night-light"];
+            daemon.calls = [];
+            block.nightLight = nightPart({ on: false });
+            const icon = find(nightTile(), TileIcon, [])[0];
+            mouseClick(icon);
+            compare(daemon.calls, [["nightLight.set", { on: true }]]);
+            block.nightLight = nightPart({ on: true });
+            mouseClick(icon);
+            compare(daemon.calls[1], ["nightLight.set", { on: false }]);
+        }
+
+        function test_night_light_down() {
+            block.tileNames = ["network", "night-light"];
+            daemon.calls = [];
+            block.nightLight = null;
+            const t = nightTile();
+            compare(t.value, "--");
+            compare(t.detail, "no strata-core");
+            compare(t.iconKind, "disabled");
+            block.nightLight = nightPart({ available: false, on: true });
+            compare(t.value, "--");
+            compare(t.detail, "hyprsunset is not running");
+            mouseClick(find(t, TileIcon, [])[0]);
+            compare(daemon.calls, []);
         }
 
         function test_never_more_than_the_limit_and_missing_ones_make_room() {

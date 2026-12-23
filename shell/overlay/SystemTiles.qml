@@ -1,8 +1,9 @@
 // The overlay's control block beside the clock (#196): a row of wide
 // sliders (volume, the mic, brightness) over rows of toggle tiles (Wi-Fi or
 // the network, Bluetooth, keep awake, spend, power mode and the charge limit,
-// #244, and the VPN, #255), and below them, while media plays or is paused, the now-playing
-// card (MediaCard). Which sliders and tiles show, and in what order, is
+// #244, the VPN, #255, and night light, #252), and below them, while media
+// plays or is paused, the now-playing card (MediaCard). Which sliders and
+// tiles show, and in what order, is
 // `sliderNames` and `tileNames` (programs.strata.overlay.sliders and .tiles,
 // #249). A tile whose device is absent (no backlight, no input device, no
 // Bluetooth adapter) drops out and the next takes its place; at most
@@ -19,6 +20,7 @@
 import QtQuick
 import ".."
 import "../capture.js" as Capture
+import "../nightlight.js" as NightLight
 
 Column {
     id: block
@@ -42,6 +44,12 @@ Column {
     // The `vpn` part (#255): NetworkManager's saved VPN and WireGuard
     // connections, or null while strata-core is down.
     property var vpn: null
+    // The `nightLight` part (#252): hyprsunset's tint and its schedule, or
+    // null while strata-core is down.
+    property var nightLight: null
+    // strata-core is up and has night light turned off (no `nightLight`
+    // part, as without the home-manager module): its tile drops out.
+    property bool nightLightOff: false
     // The battery (Battery.qml, or anything with its present, percent and
     // pluggedIn), for the charge limit's detail; null for none.
     property var battery: null
@@ -69,7 +77,7 @@ Column {
     // overlaySliders and overlayTiles. Unknown names, and a name again, are
     // left out.
     property var sliderNames: ["volume", "mic", "brightness"]
-    property var tileNames: ["network", "bluetooth", "keep-awake", "spend", "power-mode", "charge-limit"]
+    property var tileNames: ["network", "bluetooth", "keep-awake", "spend", "power-mode", "charge-limit", "night-light"]
     // The most tiles shown: two rows of four, so the shade grows no taller
     // than that whatever is listed. Fixed; a property so the test can
     // lower it below the catalogue.
@@ -89,7 +97,8 @@ Column {
             "spend": true,
             "power-mode": hasProfileTile,
             "charge-limit": hasChargeTile,
-            "vpn": hasVpnTile
+            "vpn": hasVpnTile,
+            "night-light": !nightLightOff
         })
 
     // The names listed, known, once each and present, in order.
@@ -700,6 +709,33 @@ Column {
         };
     }
 
+    // Night light (#252): hyprsunset's tint. The round button turns it on
+    // or off, against the schedule until its next change; the detail says
+    // what happens next. No list: there is nothing to choose.
+    readonly property var nightState: {
+        const n = nightLight;
+        if (!n)
+            return { iconKind: "disabled", value: "--", valueColor: Theme.text3, detail: "no strata-core" };
+        if (!n.available)
+            return { iconKind: "disabled", value: "--", valueColor: Theme.text3, detail: "hyprsunset is not running" };
+        let detail = NightLight.next(n, now.getTime(), Theme);
+        if (detail === "" && n.schedule && !n.scheduled)
+            detail = "no location for the schedule";
+        else if (detail === "" && n.on)
+            detail = n.temperature + " K";
+        return {
+            iconKind: n.on ? "on" : "off",
+            value: n.on ? "On" : "Off",
+            valueColor: n.on ? Theme.foreground : Theme.text3,
+            connected: n.on,
+            detail: detail
+        };
+    }
+
+    function setNightLight(on) {
+        daemon?.call("nightLight.set", { on: on });
+    }
+
     // Charge limit (#244): UPower's charge threshold, for a battery that
     // has one. The round button charges to 100% once (until the next
     // unplug), or cancels that; with the limit off, it turns it on.
@@ -1294,6 +1330,30 @@ Column {
             host: block.host
             onClicked: block.toggleList("vpn")
             onIconClicked: block.vpnSwitch()
+        }
+
+        Tile {
+            id: nightTile
+
+            readonly property var slot: block.tileSlot("night-light")
+
+            objectName: "nightTile"
+            visible: slot !== null
+            x: slot?.x ?? 0
+            y: slot?.y ?? 0
+            width: slot?.width ?? 0
+            glyph: "sunset"
+            iconKind: block.nightState.iconKind
+            eyebrow: "Night light"
+            value: block.nightState.value
+            valueColor: block.nightState.valueColor ?? Theme.foreground
+            detail: block.nightState.detail
+            connected: block.nightState.connected ?? false
+            host: block.host
+            onIconClicked: {
+                if (block.nightLight?.available)
+                    block.setNightLight(!block.nightLight.on);
+            }
         }
     }
 
