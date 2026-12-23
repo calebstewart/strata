@@ -6,7 +6,7 @@ use jiff::tz::TimeZone;
 use serde_json::Value;
 
 use super::hyprsunset::{Reply, Sunset};
-use super::location::lookup;
+use super::location::{canonical, lookup};
 use super::schedule::{End, Held, Schedule, Switch};
 use super::sun::{self, Day, Place};
 use super::{NightLight, Parts, PART};
@@ -129,6 +129,20 @@ fn a_zone_is_found_in_the_table() {
         let name = broken.rsplit('\t').next().unwrap();
         assert_eq!(lookup(broken, name), None, "{broken}");
     }
+}
+
+#[test]
+fn a_link_name_finds_its_zone() {
+    let links = "# version 2026a\nZ America/New_York -4:56:2 - LMT 1883 N 18 17u\n\
+L America/New_York US/Eastern\n\
+L Asia/Kolkata Asia/Calcutta\n\
+L Etc/GMT GMT\n";
+    assert_eq!(canonical(links, "US/Eastern"), "America/New_York");
+    assert_eq!(canonical(links, "Asia/Calcutta"), "Asia/Kolkata");
+    assert_eq!(canonical(links, "Europe/London"), "Europe/London");
+    // A zone named like a link's target is not followed backwards.
+    assert_eq!(canonical(links, "America/New_York"), "America/New_York");
+    assert_eq!(canonical("", "US/Eastern"), "US/Eastern");
 }
 
 // ---- The schedule's ends ----
@@ -309,6 +323,56 @@ fn polar_days() {
     assert_eq!(s.next_change(at(&tz, summer, 12, 0), &tz), None);
 }
 
+#[test]
+fn sun_times_fall_on_the_local_day_in_a_zone_far_from_its_longitude() {
+    // Kiritimati keeps UTC+14 at 157°W: its sunset is a day off the sun's
+    // own reckoning.
+    let tz = TimeZone::posix("<+14>-14").unwrap();
+    let kiritimati = Place {
+        latitude: 1.87,
+        longitude: -157.4,
+    };
+    let s = Schedule::new(
+        End::Sunset,
+        End::At { hour: 7, minute: 0 },
+        Some(kiritimati),
+    )
+    .unwrap();
+    let d = date(2026, 12, 22);
+    assert!(!s.tinted(at(&tz, d, 12, 0), &tz));
+    assert!(s.tinted(at(&tz, d, 22, 0), &tz));
+    let sunset = s.next_change(at(&tz, d, 12, 0), &tz).unwrap();
+    // Near the equator, a little after 18:00 local.
+    let local = hm(&tz, sunset);
+    assert!(
+        local.as_str() > "17:30" && local.as_str() < "19:30",
+        "{local}"
+    );
+    assert!(sunset < at(&tz, d.tomorrow().unwrap(), 0, 0));
+}
+
+#[test]
+fn a_fixed_start_and_the_polar_sun() {
+    let tz = TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
+    let s = Schedule::new(
+        End::At {
+            hour: 21,
+            minute: 0,
+        },
+        End::Sunrise,
+        Some(TROMSO),
+    )
+    .unwrap();
+    // No sunrise to wait for: the tint carries on, as with a sunset start.
+    let winter = date(2026, 12, 21);
+    assert!(s.tinted(at(&tz, winter, 12, 0), &tz));
+    assert_eq!(s.next_change(at(&tz, winter, 12, 0), &tz), None);
+    // The sun is up all night: nothing to tint from 21:00.
+    let summer = date(2026, 6, 21);
+    assert!(!s.tinted(at(&tz, summer, 22, 0), &tz));
+    assert!(!s.tinted(at(&tz, summer, 3, 0), &tz));
+}
+
 // ---- The switch ----
 
 #[test]
@@ -366,6 +430,25 @@ fn on_by_day_lasts_through_the_night() {
         switch.next(Some(&s), two, &tz),
         Some(at(&tz, d.tomorrow().unwrap(), 7, 0))
     );
+}
+
+#[test]
+fn a_hold_with_no_change_in_sight_lasts_a_day() {
+    let tz = TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
+    let s = Schedule::new(End::Sunset, End::Sunrise, Some(TROMSO)).unwrap();
+    let noon = at(&tz, date(2026, 12, 21), 12, 0);
+    let held = Switch::default().set(false, Some(&s), noon, &tz);
+    assert_eq!(
+        held.held,
+        Some(Held {
+            on: false,
+            until: Some(noon + 24 * 60 * 60 * 1000)
+        })
+    );
+    let mut later = held;
+    later.expire(noon + 24 * 60 * 60 * 1000);
+    assert_eq!(later.held, None);
+    assert!(later.on(Some(&s), noon + 24 * 60 * 60 * 1000, &tz));
 }
 
 #[test]

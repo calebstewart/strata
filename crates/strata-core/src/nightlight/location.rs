@@ -18,19 +18,43 @@ fn zoneinfo_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// The main city of the IANA zone `name` ("Europe/London"), or none when
-/// the tables are missing or do not list it (UTC, a fixed offset).
+/// The main city of the IANA zone `name` ("Europe/London", or a link to
+/// one such as "US/Eastern"), or none when the tables are missing or do not
+/// list it (UTC, a fixed offset).
 pub fn from_zone(name: &str) -> Option<Place> {
     for dir in zoneinfo_dirs() {
+        let links = std::fs::read_to_string(dir.join("tzdata.zi")).unwrap_or_default();
+        let zone = canonical(&links, name);
         for table in ["zone1970.tab", "zone.tab"] {
             if let Ok(text) = std::fs::read_to_string(dir.join(table)) {
-                if let Some(place) = lookup(&text, name) {
+                if let Some(place) = lookup(&text, &zone) {
                     return Some(place);
                 }
             }
         }
     }
     None
+}
+
+/// The zone a link name stands for, from tzdata.zi's `L <zone> <link>`
+/// lines (a few links in a row at most); the name itself when it is no
+/// link.
+pub fn canonical(links: &str, name: &str) -> String {
+    let mut zone = name.to_owned();
+    for _ in 0..4 {
+        let target = links.lines().find_map(|line| {
+            let mut fields = line.split_whitespace();
+            (fields.next() == Some("L"))
+                .then(|| fields.next())
+                .flatten()
+                .filter(|_| fields.next() == Some(zone.as_str()))
+        });
+        match target {
+            Some(t) => zone = t.to_owned(),
+            None => break,
+        }
+    }
+    zone
 }
 
 /// The coordinates `name` has in a zone table's text: lines of country

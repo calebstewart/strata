@@ -74,6 +74,9 @@ pub struct Schedule {
     place: Option<Place>,
 }
 
+/// How long a hold lasts when the schedule has no change in sight: a day.
+const HOLD_FALLBACK_MS: i64 = 24 * 60 * 60 * 1000;
+
 /// Days either side of today that windows are worked out for.
 const BEFORE: i64 = 2;
 const AFTER: i64 = 3;
@@ -113,37 +116,67 @@ impl Schedule {
                 let z = date.at(hour, minute, 0, 0).to_zoned(tz.clone()).ok()?;
                 Some(Point::At(ms(z.timestamp())))
             }
-            End::Sunset | End::Sunrise => match sun::day(date, self.place?) {
-                Day::Normal { rise, set } => {
-                    Some(Point::At(if end == End::Sunset { set } else { rise }))
+            End::Sunset | End::Sunrise => {
+                let place = self.place?;
+                // The sun's day is reckoned from the place's longitude, which
+                // can be a day off the local date where the zone runs far
+                // ahead of or behind it (Kiritimati, UTC+14 at 157°W): take
+                // the event that falls on `date` locally.
+                let pick = |day: Date| match sun::day(day, place) {
+                    Day::Normal { rise, set } => {
+                        Some(Point::At(if end == End::Sunset { set } else { rise }))
+                    }
+                    Day::Dark => Some(Point::Dark),
+                    Day::Light => Some(Point::Light),
+                };
+                let on_date = |p: &Point| match p {
+                    Point::At(t) => local_date(*t, tz) == Some(date),
+                    _ => true,
+                };
+                let here = pick(date)?;
+                if on_date(&here) {
+                    return Some(here);
                 }
-                Day::Dark => Some(Point::Dark),
-                Day::Light => Some(Point::Light),
-            },
+                [date.yesterday().ok(), date.tomorrow().ok()]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(pick)
+                    .find(on_date)
+                    .or(Some(here))
+            }
         }
     }
 
     /// The window starting on `date`, if any.
     fn window(&self, date: Date, tz: &TimeZone) -> Option<(i64, i64)> {
-        let whole_day = || Some((midnight(date, tz)?, midnight(date.tomorrow().ok()?, tz)?));
         let start = match self.point(self.from, date, tz)? {
             Point::At(t) => t,
-            Point::Dark => return whole_day(),
+            // The sun never rises: the whole day.
+            Point::Dark => {
+                return Some((midnight(date, tz)?, midnight(date.tomorrow().ok()?, tz)?));
+            }
+            // It never sets: no evening to start from.
             Point::Light => return None,
         };
-        let mut end = match self.point(self.to, date, tz)? {
-            Point::At(t) => t,
-            Point::Dark => return whole_day(),
-            Point::Light => return None,
-        };
-        if end <= start {
-            end = match self.point(self.to, date.tomorrow().ok()?, tz)? {
-                Point::At(t) => t,
-                Point::Dark => midnight(date.tomorrow().ok()?.tomorrow().ok()?, tz)?,
-                Point::Light => return None,
-            };
+        // The first `to` after the start, on this day or a later one. A day
+        // with no sunrise (polar night) carries the tint on through it; a day
+        // with no sunset or sunrise to wait for (the sun is up all day) ends
+        // it at that day's start.
+        let mut day = date;
+        for _ in 0..=AFTER + 1 {
+            match self.point(self.to, day, tz)? {
+                Point::At(t) if t > start => return Some((start, t)),
+                Point::At(_) => {}
+                Point::Dark => {}
+                Point::Light => {
+                    let end = midnight(day, tz)?;
+                    return (end > start).then_some((start, end));
+                }
+            }
+            day = day.tomorrow().ok()?;
         }
-        (end > start).then_some((start, end))
+        // Still dark: as far as is worked out.
+        Some((start, midnight(day, tz)?))
     }
 
     /// The windows around `now`, merged, and the time past which they are
@@ -262,10 +295,13 @@ impl Switch {
                 held: None,
                 ..*self
             },
+            // Until the schedule's next change; where none is in sight (a
+            // polar night or day), a day, so a hold never outlives the
+            // season.
             Some(s) => Self {
                 held: Some(Held {
                     on,
-                    until: s.next_change(now, tz),
+                    until: Some(s.next_change(now, tz).unwrap_or(now + HOLD_FALLBACK_MS)),
                 }),
                 ..*self
             },
