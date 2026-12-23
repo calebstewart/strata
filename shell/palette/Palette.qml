@@ -97,7 +97,8 @@
 // Open with… (#294) is a mode the portal opens: when an app opens a file
 // or link the portal frontend has no handler for, strata-core's AppChooser
 // puts an `appChooser` dialog in the `portalDialogs` part, and the palette
-// opens on it, the oldest first (chooser.js): "Open report.pdf with…", the
+// opens on it, the oldest first, once it is not in use (chooser.js):
+// "Open report.pdf with…", the
 // suggested apps (the frontend's choices, the last one first and
 // preselected), then every other app by frecency. Enter answers with the
 // app (`portal.dialog.answer`, and records it as the palette's launches
@@ -614,6 +615,8 @@ PanelWindow {
         rankPending = false;
         activateWhenRanked = false;
         resetOnRank = false;
+        // An app chooser that waited for the palette, or the next one.
+        Qt.callLater(syncChooser);
     }
 
     // --- entries ---------------------------------------------------------
@@ -2125,15 +2128,16 @@ PanelWindow {
             }
             return;
         }
+        // The palette in use (a search, a share being picked, a prompt
+        // being written): the chooser waits until it closes.
+        if (open)
+            return;
         const next = Chooser.pending(list, choosersDone);
         if (next)
             beginChooser(next);
     }
 
     function beginChooser(d) {
-        // Over another mode: that one is left as closing leaves it.
-        if (open)
-            close();
         choosing = { id: d.id, body: d.body ?? {} };
         chooseAlways = false;
         show();
@@ -2404,6 +2408,7 @@ PanelWindow {
                     }
 
                     Text {
+                        textFormat: Text.PlainText
                         visible: (!!root.sending || !!root.sharing || !!root.choosing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor) && input.text === ""
                         anchors.verticalCenter: parent.verticalCenter
                         text: root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? "Send screenshot to…" : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"

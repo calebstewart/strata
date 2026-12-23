@@ -19,8 +19,10 @@
 //!   frontend opens with it next time without asking. For a file that is
 //!   the only thing that stops it asking: it skips the chooser for a
 //!   default handler only for web, mail and calendar links and folders
-//!   (1.22, `src/open-uri.c`). An entry's own threshold is kept, so
-//!   "always ask" (no threshold) still asks.
+//!   (1.22, `src/open-uri.c`). An entry's own threshold is kept (one
+//!   with none is the frontend's 3, as it reads it), so "always ask" still
+//!   asks: that is the threshold `G_MAXINT`, or the type's `always-ask`
+//!   flag, which is left alone.
 //! - `strata-mimeapps.list` in `$XDG_CONFIG_HOME` gets the app as the
 //!   type's default, so GIO (the frontend's next `last_choice`, file
 //!   managers) follows it too. strata owns that file: it is the desktop's
