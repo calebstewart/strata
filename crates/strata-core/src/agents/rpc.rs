@@ -299,7 +299,16 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     let s = service.clone();
     registry.register("agent.forget", move |p: IdParams| {
         let s = s.clone();
-        async move { s.forget_agent(&p.id).await }
+        async move {
+            // The session's work may have landed on origin: the checkout
+            // catches up, in the background.
+            let repo = s.repo_of(&p.id);
+            let done = s.forget_agent(&p.id).await;
+            if let (Ok(_), Some(repo)) = (&done, repo) {
+                s.sync_checkout_later(repo);
+            }
+            done
+        }
     });
 
     let s = service.clone();
@@ -487,7 +496,16 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     let s = service.clone();
     registry.register("agent.discard", move |p: IdParams| {
         let s = s.clone();
-        async move { s.discard(&p.id).await }
+        async move {
+            // The session's work may have landed on origin: the checkout
+            // catches up, in the background.
+            let repo = s.repo_of(&p.id);
+            let done = s.discard(&p.id).await;
+            if let (Ok(_), Some(repo)) = (&done, repo) {
+                s.sync_checkout_later(repo);
+            }
+            done
+        }
     });
     let s = service.clone();
     registry.register("agent.handOff", move |p: IdParams| {
@@ -507,7 +525,16 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     let s = service.clone();
     registry.register("agent.merge", move |p: IdParams| {
         let s = s.clone();
-        async move { s.merge(&p.id).await }
+        async move {
+            // The session's work may have landed on origin: the checkout
+            // catches up, in the background.
+            let repo = s.repo_of(&p.id);
+            let done = s.merge(&p.id).await;
+            if let (Ok(_), Some(repo)) = (&done, repo) {
+                s.sync_checkout_later(repo);
+            }
+            done
+        }
     });
     let s = service.clone();
     registry.register("agent.rebase", move |p: IdParams| {

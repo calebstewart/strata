@@ -9293,3 +9293,371 @@ fn the_cap_drops_the_sessions_active_longest_ago() {
         .unwrap();
     assert_eq!(indexed, 2);
 }
+
+// ---- Keeping the checkout current ----
+
+/// Gives the repository at `repo` a bare `origin` beside it (with
+/// `origin/HEAD` set, as a clone has it), and a second clone `others` of
+/// it to push others' work from. Returns the clone's path.
+fn with_origin(repo: &Path) -> PathBuf {
+    let parent = repo.parent().unwrap();
+    let origin = parent.join("origin.git");
+    let origin_arg = origin.to_str().unwrap();
+    run_git(
+        parent,
+        &[
+            "clone",
+            "--quiet",
+            "--bare",
+            repo.to_str().unwrap(),
+            origin_arg,
+        ],
+    );
+    run_git(repo, &["remote", "add", "origin", origin_arg]);
+    run_git(repo, &["fetch", "--quiet", "origin"]);
+    run_git(repo, &["remote", "set-head", "origin", "main"]);
+    run_git(repo, &["branch", "--quiet", "-u", "origin/main", "main"]);
+    let others = parent.join("others");
+    run_git(
+        parent,
+        &["clone", "--quiet", origin_arg, others.to_str().unwrap()],
+    );
+    others
+}
+
+/// Commits `file` in the clone `others` and pushes it to origin's main.
+fn land(others: &Path, file: &str) {
+    Review::commit(others, file, &format!("{file}\n"));
+    run_git(others, &["push", "--quiet", "origin", "HEAD:main"]);
+}
+
+fn sync(dir: &Path, repo: &Path) -> worktree::CheckoutSync {
+    worktree::sync_checkout(&isolated_git(dir), repo, worktree::FETCH_TIMEOUT)
+}
+
+fn skipped(reason: worktree::SkipReason, behind: u64) -> worktree::SyncOutcome {
+    worktree::SyncOutcome::Skipped {
+        reason,
+        behind: Some(behind),
+    }
+}
+
+#[test]
+fn a_current_checkout_stays_as_it_is() {
+    let (dir, repo) = scratch_repo();
+    let repo = Path::new(&repo);
+    with_origin(repo);
+    let head = run_git(repo, &["rev-parse", "HEAD"]);
+    let synced = sync(dir.path(), repo);
+    assert_eq!(synced.default.as_deref(), Some("main"));
+    assert_eq!(synced.outcome, worktree::SyncOutcome::Current);
+    assert_eq!(synced.fetch_error, None);
+    assert!(!synced.stale());
+    assert_eq!(run_git(repo, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn a_checkout_behind_origin_is_fast_forwarded() {
+    let (dir, repo) = scratch_repo();
+    let repo = Path::new(&repo);
+    let others = with_origin(repo);
+    land(&others, "a.txt");
+    land(&others, "b.txt");
+    let synced = sync(dir.path(), repo);
+    assert_eq!(
+        synced.outcome,
+        worktree::SyncOutcome::Updated { commits: 2 }
+    );
+    assert_eq!(
+        run_git(repo, &["rev-parse", "HEAD"]),
+        run_git(&others, &["rev-parse", "HEAD"])
+    );
+    assert!(repo.join("b.txt").is_file());
+    assert_eq!(run_git(repo, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_dirty_checkout_is_left_alone() {
+    let (dir, repo) = scratch_repo();
+    let repo = Path::new(&repo);
+    let others = with_origin(repo);
+    let head = run_git(repo, &["rev-parse", "HEAD"]);
+    land(&others, "a.txt");
+    std::fs::write(repo.join("README"), "mine\n").unwrap();
+    let synced = sync(dir.path(), repo);
+    assert_eq!(synced.outcome, skipped(worktree::SkipReason::Dirty, 1));
+    assert!(synced.stale());
+    assert_eq!(run_git(repo, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        std::fs::read_to_string(repo.join("README")).unwrap(),
+        "mine\n"
+    );
+    // Fetched all the same: origin/main is current.
+    assert_eq!(
+        run_git(repo, &["rev-parse", "origin/main"]),
+        run_git(&others, &["rev-parse", "HEAD"])
+    );
+
+    // Staged counts too.
+    run_git(repo, &["add", "README"]);
+    assert_eq!(
+        sync(dir.path(), repo).outcome,
+        skipped(worktree::SkipReason::Dirty, 1)
+    );
+}
+
+#[test]
+fn a_diverged_checkout_keeps_its_own_commits() {
+    let (dir, repo) = scratch_repo();
+    let repo = Path::new(&repo);
+    let others = with_origin(repo);
+    land(&others, "a.txt");
+    Review::commit(repo, "local.txt", "unpushed\n");
+    let head = run_git(repo, &["rev-parse", "HEAD"]);
+    let synced = sync(dir.path(), repo);
+    assert_eq!(
+        synced.outcome,
+        skipped(worktree::SkipReason::Diverged { ahead: 1 }, 1)
+    );
+    assert_eq!(run_git(repo, &["rev-parse", "HEAD"]), head);
+
+    // Only ahead, with nothing to take in: current.
+    let (dir, repo) = scratch_repo();
+    let repo = Path::new(&repo);
+    with_origin(repo);
+    Review::commit(repo, "local.txt", "unpushed\n");
+    assert_eq!(
+        sync(dir.path(), repo).outcome,
+        worktree::SyncOutcome::Current
+    );
+}
+
+#[test]
+fn a_checkout_on_another_branch_or_detached_is_left_alone() {
+    let (dir, repo) = scratch_repo();
+    let repo = Path::new(&repo);
+    let others = with_origin(repo);
+    let main = run_git(repo, &["rev-parse", "main"]);
+    land(&others, "a.txt");
+    run_git(repo, &["checkout", "--quiet", "-b", "feature"]);
+    assert_eq!(
+        sync(dir.path(), repo).outcome,
+        skipped(
+            worktree::SkipReason::OtherBranch {
+                branch: "feature".into()
+            },
+            1
+        )
+    );
+    assert_eq!(run_git(repo, &["rev-parse", "main"]), main);
+    assert_eq!(run_git(repo, &["rev-parse", "HEAD"]), main);
+
+    run_git(repo, &["checkout", "--quiet", "--detach", "main"]);
+    assert_eq!(
+        sync(dir.path(), repo).outcome,
+        skipped(worktree::SkipReason::Detached, 1)
+    );
+    assert_eq!(run_git(repo, &["rev-parse", "main"]), main);
+}
+
+#[test]
+fn an_untracked_file_in_the_way_fails_the_fast_forward_untouched() {
+    let (dir, repo) = scratch_repo();
+    let repo = Path::new(&repo);
+    let others = with_origin(repo);
+    let head = run_git(repo, &["rev-parse", "HEAD"]);
+    land(&others, "a.txt");
+    std::fs::write(repo.join("a.txt"), "mine\n").unwrap();
+    let synced = sync(dir.path(), repo);
+    assert!(
+        matches!(
+            &synced.outcome,
+            worktree::SyncOutcome::Skipped {
+                reason: worktree::SkipReason::Failed { .. },
+                behind: Some(1)
+            }
+        ),
+        "{synced:?}"
+    );
+    assert_eq!(run_git(repo, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+        "mine\n"
+    );
+
+    // An untracked file not in the way is no reason to stay behind.
+    std::fs::remove_file(repo.join("a.txt")).unwrap();
+    std::fs::write(repo.join("notes.txt"), "mine\n").unwrap();
+    assert_eq!(
+        sync(dir.path(), repo).outcome,
+        worktree::SyncOutcome::Updated { commits: 1 }
+    );
+    assert!(repo.join("notes.txt").is_file());
+}
+
+#[test]
+fn without_an_origin_or_a_network_nothing_fails() {
+    let (dir, repo) = scratch_repo();
+    let repo = Path::new(&repo);
+    let synced = sync(dir.path(), repo);
+    assert_eq!(synced.default, None);
+    assert_eq!(
+        synced.outcome,
+        worktree::SyncOutcome::Skipped {
+            reason: worktree::SkipReason::NoOrigin,
+            behind: None
+        }
+    );
+    assert_eq!(synced.fetch_error, None);
+
+    // origin unreachable: the fetch fails, and what was fetched before
+    // still fast-forwards.
+    let others = with_origin(repo);
+    land(&others, "a.txt");
+    run_git(repo, &["fetch", "--quiet", "origin"]);
+    let gone = dir.path().join("gone.git");
+    run_git(
+        repo,
+        &["remote", "set-url", "origin", gone.to_str().unwrap()],
+    );
+    let synced = sync(dir.path(), repo);
+    assert!(synced.fetch_error.is_some(), "{synced:?}");
+    assert_eq!(
+        synced.outcome,
+        worktree::SyncOutcome::Updated { commits: 1 }
+    );
+}
+
+#[test]
+fn a_fetch_that_hangs_is_given_up() {
+    let (dir, repo) = scratch_repo();
+    let repo = Path::new(&repo);
+    run_git(repo, &["remote", "add", "origin", "/nowhere"]);
+    // A git whose fetch never ends.
+    use std::os::unix::fs::PermissionsExt;
+    let slow = dir.path().join("slow-git");
+    std::fs::write(
+        &slow,
+        "#!/bin/sh\nfor a; do [ \"$a\" = fetch ] && exec sleep 30; done\nexec git \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let started = std::time::Instant::now();
+    let err = worktree::fetch_origin(slow.to_str().unwrap(), repo, Duration::from_millis(300))
+        .unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(5), "{err}");
+    assert!(err.contains("took over"), "{err}");
+}
+
+#[tokio::test]
+async fn a_new_session_starts_from_the_updated_checkout() {
+    let f = Fixture::new();
+    let service = f.service();
+    service.use_git(isolated_git(f.db.path()));
+    let (_host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let others = with_origin(Path::new(&repo));
+    land(&others, "a.txt");
+    let spawned = spawn_in(&service, &repo).await;
+    let tip = run_git(&others, &["rev-parse", "HEAD"]);
+    assert_eq!(run_git(Path::new(&repo), &["rev-parse", "HEAD"]), tip);
+    assert_eq!(
+        run_git(Path::new(&spawned.worktree), &["rev-parse", "HEAD"]),
+        tip
+    );
+    assert_eq!(service.lock().worktrees[&spawned.agent].base, tip);
+
+    // A dirty checkout is left behind, and the session starts from it.
+    land(&others, "b.txt");
+    std::fs::write(Path::new(&repo).join("README"), "mine\n").unwrap();
+    let second = service
+        .spawn(repo.clone(), Some("second".into()), None)
+        .await
+        .unwrap();
+    assert_eq!(service.lock().worktrees[&second.agent].base, tip);
+}
+
+#[tokio::test]
+async fn the_diff_stat_stays_the_agents_own_as_the_checkout_moves() {
+    let f = Fixture::new();
+    let service = f.service();
+    service.use_git(isolated_git(f.db.path()));
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let (_host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let checkout = Path::new(&repo);
+    let others = with_origin(checkout);
+    let a = spawn_in(&service, &repo).await;
+    let wt = Path::new(&a.worktree);
+    Review::commit(wt, "mine.txt", "a\nb\n");
+    let stat = || async {
+        let v = registry
+            .call("agent.diffStat", json!({"id": a.agent}))
+            .await
+            .unwrap();
+        (v["files"].clone(), v["insertions"].clone())
+    };
+    assert_eq!(stat().await, (json!(1), json!(2)));
+
+    // Others' work lands, and the checkout catches up under the agent.
+    land(&others, "theirs.txt");
+    let synced = service.sync_checkout(checkout, true).await;
+    assert_eq!(
+        synced.outcome,
+        worktree::SyncOutcome::Updated { commits: 1 }
+    );
+    assert_eq!(stat().await, (json!(1), json!(2)));
+    // The agent takes it in: still only its own.
+    run_git(wt, &["fetch", "--quiet", "origin"]);
+    run_git(wt, &["rebase", "--quiet", "origin/main"]);
+    assert_eq!(stat().await, (json!(1), json!(2)));
+}
+
+#[tokio::test]
+async fn the_intake_snapshot_says_when_the_checkout_could_not_be_updated() {
+    let f = Fixture::new();
+    let service = f.service();
+    service.use_git(isolated_git(f.db.path()));
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let repo = Path::new(&dirs[0]);
+    let others = with_origin(repo);
+    service.open_intake(1).await.unwrap();
+
+    // Behind: brought up to date, and said so.
+    land(&others, "a.txt");
+    let snapshot = service.refresh_snapshot(1).await.unwrap();
+    assert_eq!(
+        snapshot.sync.as_ref().unwrap().outcome,
+        worktree::SyncOutcome::Updated { commits: 1 }
+    );
+    assert_eq!(snapshot.commits[0], "a.txt");
+    assert!(
+        snapshot
+            .render()
+            .contains("Synced: fast-forwarded to \"origin/main\", 1 commit new.\n"),
+        "{}",
+        snapshot.render()
+    );
+
+    // Behind and dirty: left alone, and the orchestrator is told to warn.
+    land(&others, "b.txt");
+    land(&others, "c.txt");
+    std::fs::write(repo.join("a.txt"), "mine\n").unwrap();
+    let snapshot = service.refresh_snapshot(1).await.unwrap();
+    assert!(snapshot.sync.as_ref().unwrap().stale());
+    assert!(
+        snapshot.render().contains(
+            "OUT OF DATE: the checkout is 2 commits behind \"origin/main\" and could not be \
+             updated: it has uncommitted changes. Warn the user: you read the older code, \
+             and new sessions start from it.\n"
+        ),
+        "{}",
+        snapshot.render()
+    );
+    // The `intake` part has it as data.
+    let part = &intake_part(&f)[0]["snapshot"]["sync"];
+    assert_eq!(part["outcome"]["kind"], "skipped");
+    assert_eq!(part["outcome"]["reason"]["why"], "dirty");
+    assert_eq!(part["outcome"]["behind"], 2);
+}

@@ -362,7 +362,7 @@ fn status_paths(out: &[u8]) -> Vec<String> {
 
 /// The checkout at `dir` has no uncommitted changes (also new files, with
 /// `untracked`); else the changed paths.
-fn changes(program: &str, dir: &Path, untracked: bool) -> Result<Vec<String>, String> {
+pub(super) fn changes(program: &str, dir: &Path, untracked: bool) -> Result<Vec<String>, String> {
     let mode = if untracked {
         "--untracked-files=normal"
     } else {
@@ -374,7 +374,10 @@ fn changes(program: &str, dir: &Path, untracked: bool) -> Result<Vec<String>, St
 
 /// A merge, rebase, cherry-pick or revert under way in the checkout at
 /// `dir`.
-fn operation_under_way(program: &str, dir: &Path) -> Result<Option<&'static str>, String> {
+pub(super) fn operation_under_way(
+    program: &str,
+    dir: &Path,
+) -> Result<Option<&'static str>, String> {
     const STATES: [(&str, &str); 5] = [
         ("MERGE_HEAD", "a merge"),
         ("rebase-merge", "a rebase"),

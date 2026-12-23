@@ -238,6 +238,10 @@ pub struct Snapshot {
     pub branch: Option<String>,
     /// Its last commits' subjects, newest first.
     pub commits: Vec<String>,
+    /// What keeping the checkout up to `origin`'s default branch did
+    /// ([`AgentService::sync_checkout`]); `None` in a snapshot taken
+    /// without trying.
+    pub sync: Option<worktree::CheckoutSync>,
     /// Open sessions, most recently active first, at most [`MAX_SESSIONS`].
     pub sessions: Vec<SessionLine>,
     /// How many there are in all.
@@ -344,6 +348,9 @@ impl Snapshot {
                 out.push_str(&format!("- {}\n", quote(c)));
             }
         }
+        if let Some(line) = self.sync.as_ref().and_then(sync_line) {
+            out.push_str(&line);
+        }
 
         if self.sessions_total == 0 {
             out.push_str("\nOpen sessions: none.\n");
@@ -417,6 +424,80 @@ impl Snapshot {
         out.push_str("</strata-snapshot>");
         out
     }
+}
+
+/// The snapshot's line on keeping the checkout current, if it has one to
+/// say: an out-of-date checkout that could not be updated, and why, is for
+/// the orchestrator to tell the user.
+fn sync_line(sync: &worktree::CheckoutSync) -> Option<String> {
+    use worktree::{SkipReason, SyncOutcome};
+    let clean = |s: &str| quote(&title::clean_line(s, SUBJECT_CHARS).unwrap_or_default());
+    let default = sync.default.as_deref().unwrap_or("main");
+    let target = quote(&format!("origin/{default}"));
+    let fetched = match &sync.fetch_error {
+        Some(err) => format!(
+            " (as of the last fetch: fetching origin failed, {})",
+            clean(err)
+        ),
+        None => String::new(),
+    };
+    let commits = |n: u64| match n {
+        1 => "1 commit".to_owned(),
+        n => format!("{n} commits"),
+    };
+    Some(match &sync.outcome {
+        SyncOutcome::Updated { commits: n } => format!(
+            "Synced: fast-forwarded to {target}, {} new{fetched}.\n",
+            commits(*n)
+        ),
+        SyncOutcome::Current if sync.fetch_error.is_some() => {
+            format!("Synced: up to date with {target}{fetched}.\n")
+        }
+        SyncOutcome::Current => format!("Synced: up to date with {target}.\n"),
+        SyncOutcome::Skipped {
+            reason: SkipReason::NoOrigin,
+            ..
+        } => return None,
+        SyncOutcome::Skipped {
+            reason: SkipReason::NoDefault,
+            ..
+        } => "Not synced: origin's default branch is unknown (origin/HEAD is not set).\n".into(),
+        SyncOutcome::Skipped {
+            reason,
+            behind: Some(n),
+        } if *n > 0 => {
+            let why = match reason {
+                SkipReason::Detached => "the checkout is not on a branch".to_owned(),
+                SkipReason::OtherBranch { branch } => format!(
+                    "the checkout is on branch {}, not {}",
+                    clean(branch),
+                    quote(default)
+                ),
+                SkipReason::Dirty => "it has uncommitted changes".into(),
+                SkipReason::OperationUnderWay { what } => format!("{what} is under way in it"),
+                SkipReason::Diverged { ahead } => format!(
+                    "its {} has {} that origin does not (diverged)",
+                    quote(default),
+                    commits(*ahead)
+                ),
+                SkipReason::Failed { error } => format!("git refused: {}", clean(error)),
+                SkipReason::NoOrigin | SkipReason::NoDefault => unreachable!(),
+            };
+            format!(
+                "OUT OF DATE: the checkout is {} behind {target}{fetched} and could not be \
+                 updated: {why}. Warn the user: you read the older code, and new sessions \
+                 start from it.\n",
+                commits(*n)
+            )
+        }
+        SyncOutcome::Skipped { .. } if sync.fetch_error.is_some() => {
+            format!(
+                "Not synced: fetching origin failed, {}.\n",
+                clean(sync.fetch_error.as_deref().unwrap_or_default())
+            )
+        }
+        SyncOutcome::Skipped { .. } => return None,
+    })
 }
 
 /// The checkout's branch and its last commits' subjects, cleaned. Either is
@@ -549,7 +630,8 @@ impl AgentService {
         }
 
         let (repo, name) = self.project_repo(project).await?;
-        let mut snapshot = self.build_snapshot(project, &repo).await?;
+        // Opening costs no fetch: the first prompt's snapshot fetches.
+        let mut snapshot = self.build_snapshot(project, &repo, false).await?;
         let session = new_session_id()?;
         let now = now_ms();
 
@@ -756,7 +838,7 @@ impl AgentService {
                 .and_then(|a| a.cwd.clone())
                 .ok_or_else(|| RpcError::internal(format!("{} has no directory", intake.agent)))?
         };
-        let mut snapshot = self.build_snapshot(project, Path::new(&repo)).await?;
+        let mut snapshot = self.build_snapshot(project, Path::new(&repo), true).await?;
         let mut inner = self.lock();
         self.settle_snapshot_locked(&inner, project, &mut snapshot);
         if let Some(intake) = inner.intakes.get_mut(&project) {
@@ -766,12 +848,18 @@ impl AgentService {
         Ok(snapshot)
     }
 
-    /// The snapshot of `project`, whose main checkout is `repo`.
+    /// The snapshot of `project`, whose main checkout is `repo`. The
+    /// checkout is first brought up to `origin`'s default branch where it
+    /// safely can be (fetching `origin` first if `fetch`), so the
+    /// conversation reads current code, and the snapshot says when it
+    /// could not be.
     pub(super) async fn build_snapshot(
         &self,
         project: i64,
         repo: &Path,
+        fetch: bool,
     ) -> Result<Snapshot, RpcError> {
+        let sync = self.sync_checkout(repo, fetch).await;
         let now = now_ms();
         struct Open {
             line: SessionLine,
@@ -882,6 +970,7 @@ impl AgentService {
                 project_name,
                 branch,
                 commits,
+                sync: Some(sync),
                 sessions,
                 sessions_total,
                 ideas,
@@ -1537,6 +1626,7 @@ mod tests {
             project_name: "strata".into(),
             branch: Some("main".into()),
             commits: vec!["Agents: session briefs".into()],
+            sync: None,
             sessions: vec![],
             sessions_total: 0,
             ideas: vec![],
