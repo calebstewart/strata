@@ -1382,7 +1382,7 @@ async fn the_diff_stat_counts_only_the_agents_work_when_its_base_moves() {
     let service = f.service();
     let mut registry = Registry::new();
     rpc::register(&mut registry, service.clone());
-    let (_host, _, _) = attach(&service, vec![]);
+    let (host, _, _) = attach(&service, vec![]);
     let (dir, repo) = scratch_repo();
     let checkout_dir = Path::new(&repo);
     // A remote the checkout's main tracks; the checkout itself is never
@@ -1468,9 +1468,75 @@ async fn the_diff_stat_counts_only_the_agents_work_when_its_base_moves() {
         .collect();
     paths.sort();
     assert_eq!(paths, ["README", "mine.txt"]);
+    let base = run_git(wt, &["merge-base", "HEAD", "main"]);
+    assert_eq!(diff["base"], json!(base));
+
+    // Review notes name the same base, not the one it was made from.
+    host.calls();
+    service
+        .add_review_note(&a.agent, line_note("Tidy this"))
+        .unwrap();
+    service.prompt(&a.agent, "Notes".into()).await.unwrap();
+    let calls = host.calls();
+    let prompt = calls[0].1["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains(&format!(
+            "<review-notes branch=\"{}\" base=\"{base}\">",
+            a.branch
+        )),
+        "{prompt}"
+    );
+}
+
+#[tokio::test]
+async fn the_diff_stat_leaves_out_the_remote_when_the_checkout_has_diverged() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let (_host, _, _) = attach(&service, vec![]);
+    let (dir, repo) = scratch_repo();
+    let checkout_dir = Path::new(&repo);
+    let remote = dir.path().join("remote.git");
+    run_git(
+        dir.path(),
+        &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+    );
+    run_git(
+        checkout_dir,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    run_git(checkout_dir, &["push", "--quiet", "-u", "origin", "main"]);
+    // Others' work on the remote, and an unpushed commit on the checkout's
+    // main that the session is made from.
+    let lines: String = (1..=10).map(|n| format!("{n}\n")).collect();
+    run_git(checkout_dir, &["checkout", "--quiet", "-b", "others"]);
+    std::fs::write(checkout_dir.join("others.txt"), &lines).unwrap();
+    run_git(checkout_dir, &["add", "others.txt"]);
+    run_git(checkout_dir, &["commit", "-qm", "others"]);
+    run_git(checkout_dir, &["push", "--quiet", "origin", "others:main"]);
+    run_git(checkout_dir, &["checkout", "--quiet", "main"]);
+    std::fs::write(checkout_dir.join("local.txt"), "l\n").unwrap();
+    run_git(checkout_dir, &["add", "local.txt"]);
+    run_git(checkout_dir, &["commit", "-qm", "local"]);
+    let a = service
+        .spawn(repo.clone(), Some("work".into()), None)
+        .await
+        .unwrap();
+    let wt = Path::new(&a.worktree);
+
+    // The agent merges the remote in and does its work: the remote's
+    // commits are left out, the checkout's unpushed one counts.
+    run_git(wt, &["fetch", "--quiet", "origin"]);
+    run_git(wt, &["merge", "--quiet", "--no-edit", "origin/main"]);
+    std::fs::write(wt.join("mine.txt"), "a\nb\n").unwrap();
+    let stat = registry
+        .call("agent.diffStat", json!({"id": a.agent}))
+        .await
+        .unwrap();
     assert_eq!(
-        diff["base"],
-        json!(run_git(wt, &["merge-base", "HEAD", "main"]))
+        (stat["files"].clone(), stat["insertions"].clone()),
+        (json!(2), json!(3))
     );
 }
 

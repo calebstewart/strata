@@ -440,25 +440,32 @@ const UNTRACKED_COUNTED: usize = 1000;
 /// Untracked files larger than this are counted as a file with no lines.
 const UNTRACKED_BYTES: u64 = 1 << 20;
 
-/// The commit the agent's own work starts from, which [`diff_stat`] and the
-/// review diff count against.
+/// The commit the agent's own work starts from, which [`diff_stat`], the
+/// review diff and review notes go by. (The closed sessions' list still
+/// counts from `w.base`: it needs a merged branch's commits to say
+/// "merged".)
 ///
 /// `w.base`, the commit the worktree was made from, goes stale as soon as
 /// the branch takes in its target's newer commits by any way but
 /// `agent.rebase` (a merge or rebase onto `origin/main` the agent ran
 /// itself, a fast-forward): diffing against it then counts everything the
 /// target gained since. So this is the newest of the merge-bases of
-/// `HEAD` with `w.base`, the branch the repository's checkout is on, and
-/// that branch's upstream (the checkout's branch may lag the remote the
-/// agent pulled from). A branch with no commits of its own gives its
-/// `HEAD`. Falls back to `w.base` when git cannot say. When the checkout's
-/// branch has diverged from its upstream and the agent took in both, no
-/// one commit leaves both out: the upstream's merge-base is kept, so the
-/// checkout's own new commits count.
+/// `HEAD` with the upstream of the branch the repository's checkout is on
+/// (that branch may lag the remote the agent pulled from), that branch,
+/// and `w.base`. A branch with no commits of its own gives its `HEAD`.
+/// Falls back to `w.base` when git cannot say.
+///
+/// When two merge-bases are unrelated (the checkout's branch diverged from
+/// its upstream and the agent took in both), no one commit leaves both
+/// out: the first in that order is kept, so the stale `w.base` never wins
+/// over a live ref, and only the checkout's own unpushed commits count.
 pub fn diff_base(program: &str, w: &Worktree) -> String {
-    let dir = Path::new(&w.path);
+    base_of(program, Path::new(&w.path), "HEAD", w)
+}
+
+fn base_of(program: &str, dir: &Path, head: &str, w: &Worktree) -> String {
     let repo = Path::new(&w.repo);
-    let mut candidates = vec![w.base.clone()];
+    let mut candidates = Vec::new();
     if let Ok(branch) = git(program, repo, &["symbolic-ref", "--quiet", "HEAD"]) {
         let upstream = git(
             program,
@@ -468,14 +475,18 @@ pub fn diff_base(program: &str, w: &Worktree) -> String {
         if let Some(upstream) = upstream.ok().filter(|u| !u.is_empty()) {
             candidates.push(upstream);
         }
-        candidates.push(branch);
+        // The checkout on the agent's own branch is no target.
+        if branch != format!("refs/heads/{}", w.branch) {
+            candidates.push(branch);
+        }
     }
+    candidates.push(w.base.clone());
     let mut best: Option<String> = None;
     for candidate in &candidates {
         let Ok(found) = git(
             program,
             dir,
-            &["merge-base", "--end-of-options", "HEAD", candidate],
+            &["merge-base", "--end-of-options", head, candidate],
         ) else {
             continue;
         };
