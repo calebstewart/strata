@@ -2231,20 +2231,17 @@ PanelWindow {
             }
         }
 
-        // Events may have been lost: a `permissions.changed` among them.
-        function onResynced() {
-            if (root.open && root.listingPermissions)
-                root.loadPermissions();
-        }
-
         function onPartsChanged() {
             if (root.open && (root.sending || root.sharing || root.listingKeys))
                 root.refresh(false);
         }
 
-        // strata-core restarted: its dialog ids may be new ones under old
-        // numbers, so none is taken as answered.
+        // Events may have been lost: a `permissions.changed` among them.
+        // And strata-core may have restarted: its dialog ids may be new ones
+        // under old numbers, so no chooser is taken as answered.
         function onResynced() {
+            if (root.open && root.listingPermissions)
+                root.loadPermissions();
             root.choosersDone = {};
             root.syncChooser();
         }
