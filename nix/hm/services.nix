@@ -260,6 +260,9 @@ in
           Documentation = [ "https://github.com/calebstewart/strata" ];
           BindsTo = [ "graphical-session.target" ];
           After = [ "graphical-session.target" ];
+          # XDG autostart entries, the portal's among them (#338): systemd's
+          # generator makes a unit of each, which this target starts.
+          Wants = lib.optional cfg.systemd.xdgAutostart "xdg-desktop-autostart.target";
         };
         Install.WantedBy = lib.optional cfg.systemd.autostart "graphical-session.target";
       };

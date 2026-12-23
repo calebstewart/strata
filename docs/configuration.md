@@ -25,6 +25,7 @@ programs.strata = {
 | `ui.scale` | `1.0` | Scale of strata's own UI, on top of the monitor scale |
 | `ui.reducedMotion` | `false` | Nothing in strata moves (no slides, scaling or growth; the agent pulse and spinner stand still), though it still fades. Apps are told too, through the Settings portal's `reduced-motion` |
 | `systemd.autostart` | `true` | Start `strata.target` with the graphical session; off to start it by hand |
+| `systemd.xdgAutostart` | `false` | Run XDG autostart entries (`~/.config/autostart`, `/etc/xdg/autostart`) at login, by starting `xdg-desktop-autostart.target` with `strata.target`. Off, an app's request to [start at login](usage.md#apps-in-the-background) has no effect |
 | `hyprland.enable` | Hyprland's `enable` | Write strata's gaps, borders, layout, colours and binds into home-manager's Hyprland config |
 | `screenshots.dir` | `~/Pictures/Screenshots` | Where a [screenshot](usage.md#screenshots)'s Save puts it; made if missing, never overwriting a file |
 

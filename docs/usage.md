@@ -86,6 +86,8 @@ A sandboxed (Flatpak) app that keeps running after its last window closes is ask
 
 While apps run in the background, the overlay lists them under Agents and Notifications, with what each says it is doing ("Syncing 3 rooms"), beside the [tray](#the-tray)'s items. Right-click one (or click its ⋯) and choose **Stop** to quit that app; it can run in the background again next time. To change your answer later, use ["Permissions…"](#permissions) in the palette: the app's "Background" row can be denied, or revoked so it is asked again.
 
+An app can also ask to start at login. Allowing it on the card is not enough: it starts only with [`systemd.xdgAutostart`](configuration.md) on, which runs every XDG autostart entry at login (the portal writes one for the app). It is off by default, because it runs the entries other packages install in `/etc/xdg/autostart` too.
+
 ### The tray
 
 Apps that put an icon in a system tray (Discord, Steam, Slack, nm-applet, Syncthing) put it in strata's: the overlay's "In the background" box shows one chip per app, three to a line, with what the app says about itself ("2 mentions"). An app that is also running in the background is one chip.
