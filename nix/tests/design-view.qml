@@ -121,6 +121,7 @@ Item {
             verify(view.draft !== null, "still open");
             keyClick(Qt.Key_Escape);
             compare(view.draft, null, "Esc cancels it");
+            compare(view.noteStatus, "", "and the hint goes with it");
         }
 
         function test_4_saved_note() {
@@ -153,6 +154,7 @@ Item {
             compare(view.noteStatus, keep);
             keyClick(Qt.Key_Escape);
             compare(view.draft, null);
+            compare(view.noteStatus, "");
             top.notes = [];
         }
     }

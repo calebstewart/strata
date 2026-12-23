@@ -84,11 +84,13 @@ Item {
     onRemoteChanged: settle.restart()
     Component.onCompleted: reload()
 
+    readonly property string keepDraft: "Save or cancel the note you are writing first."
+
     // Opens the card on `anchor` (a new note, id 0) or a saved note, unless
     // another card has words in it.
     function openDraft(anchor, id, text) {
         if (draft && card.text.trim() !== "" && !(draft.id !== 0 && draft.id === id)) {
-            noteStatus = "Save or cancel the note you are writing first.";
+            noteStatus = keepDraft;
             card.focusText();
             return;
         }
@@ -104,6 +106,10 @@ Item {
     }
 
     function closeDraft() {
+        // The hint about this card goes with it (a failed removal's line
+        // stays).
+        if (noteStatus === keepDraft)
+            noteStatus = "";
         draft = null;
         card.text = "";
         card.error = "";
@@ -119,7 +125,7 @@ Item {
             return;
         const unchanged = draft.id === 0 ? card.text.trim() === "" : card.text === draft.anchor.note;
         if (!unchanged) {
-            noteStatus = "Save or cancel the note you are writing first.";
+            noteStatus = keepDraft;
             card.focusText();
             return;
         }
