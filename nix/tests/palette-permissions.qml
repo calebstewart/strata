@@ -9,7 +9,7 @@ TestCase {
     name: "PalettePermissions"
 
     function grant(table, id, app, values, extra) {
-        const tri = !["location", "inhibit"].includes(table);
+        const tri = !["location", "inhibit", "screencast", "remote-desktop", "input-capture"].includes(table);
         const ask = ["devices", "screenshot", "background", "wallpaper"].includes(table);
         return Object.assign({ table: table, id: id, app: app, values: values, settable: tri, ask: ask }, extra ?? {});
     }
@@ -74,6 +74,37 @@ TestCase {
         compare(Permissions.note(grant("devices", "camera", "", ["yes"]), "remove", names), "Revoked. An unsandboxed app keeps what it already has open until it asks again.");
         compare(Permissions.note(hostCamera, "no", names), "");
         compare(Permissions.note(notifications, "remove", names), "");
+    }
+
+    // A share made with "don't ask again" (#340): what it shares when the
+    // backend's data said, the table otherwise; revoke only.
+    function test_restore_tokens() {
+        const window = grant("screencast", "a1b2", "org.mozilla.firefox", ["yes"], { detail: { kind: "window", name: "firefox" } });
+        const plain = grant("screencast", "c3d4", "org.mozilla.firefox", ["yes"]);
+        const remote = grant("remote-desktop", "e5f6", "com.example.Remote", ["yes"]);
+        const capture = grant("input-capture", "g7h8", "com.example.Barrier", ["yes"]);
+        const list = Permissions.entries([window, plain, remote, capture], names, {});
+        compare(list.map(e => e.label), ["com.example.Barrier · Input capture, without asking", "com.example.Remote · Remote desktop, without asking", "Firefox · Screen share, without asking", "Firefox · Window share, without asking"]);
+        compare(list.map(e => e.kind), ["allowed", "allowed", "allowed", "allowed"]);
+        compare(list.map(e => e.hint), ["", "", "", "firefox"]);
+        compare(list[3].key, "permission:screencast/a1b2/org.mozilla.firefox");
+        verify(list[2].extra.includes("screencast restore token"));
+        compare(Permissions.what(grant("screencast", "x", "a", ["yes"], { detail: { kind: "screen", name: "DP-1" } })), "Screen share, without asking");
+        compare(Permissions.what(grant("screencast", "x", "a", ["yes"], { detail: { kind: "region", name: "DP-1" } })), "Region share, without asking");
+        compare(Permissions.what(grant("screencast", "x", "a", ["yes"], { detail: { kind: "unknown", name: "?" } })), "Screen share, without asking");
+        compare(Permissions.next(window), null);
+        compare(Permissions.footer(window), "↑↓ choose  -  Shift+Del revoke  -  Esc back");
+        compare(Permissions.note(window, "remove", names), "Revoked. Firefox keeps what it already has open until it asks again.");
+        // An unsandboxed app's token is that one app's, not every one's.
+        const host = grant("screencast", "i9j0", "", ["yes"], { detail: { kind: "screen", name: "DP-1" } });
+        const row = Permissions.entries([host], names, {})[0];
+        compare(row.label, "Unsandboxed app · Screen share, without asking");
+        compare(row.selectedHint, "");
+        compare(row.glyph, "◇");
+        compare(Permissions.footer(host), "↑↓ choose  -  Shift+Del revoke  -  Esc back");
+        compare(Permissions.note(host, "remove", names), "Revoked. An unsandboxed app keeps what it already has open until it asks again.");
+        // A window with no class: no name beside it.
+        compare(Permissions.detail(grant("screencast", "k1", "a", ["yes"], { detail: { kind: "window", name: "" } })), "");
     }
 
     function test_empty_text() {

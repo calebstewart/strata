@@ -7,7 +7,7 @@ use futures_util::StreamExt;
 use zbus::zvariant::OwnedValue;
 use zbus::Connection;
 
-use super::{changed, BoxFuture, Grant, TABLES};
+use super::{changed, detail, BoxFuture, Grant, Permissions, TABLES};
 use crate::state::StateHub;
 
 #[zbus::proxy(
@@ -62,15 +62,17 @@ impl Store {
         for table in TABLES {
             for id in self.proxy.list(table.name).await? {
                 // Deleted between the two calls: nothing to list.
-                let Ok((apps, _)) = self.proxy.lookup(table.name, &id).await else {
+                let Ok((apps, data)) = self.proxy.lookup(table.name, &id).await else {
                     continue;
                 };
+                let detail = detail(&data);
                 for (app, values) in apps {
                     out.push(Grant {
                         table: table.name,
                         id: id.clone(),
                         app,
                         values,
+                        detail: detail.clone(),
                     });
                 }
             }
@@ -79,8 +81,8 @@ impl Store {
     }
 
     /// Emits `permissions.changed` for each `Changed` until the connection
-    /// ends.
-    pub async fn follow(&self, hub: &StateHub) {
+    /// ends, and revokes again what the frontend saved back.
+    pub async fn follow(&self, hub: &StateHub, permissions: &Permissions) {
         let mut stream = match self.proxy.receive_changed().await {
             Ok(s) => s,
             Err(err) => {
@@ -90,7 +92,13 @@ impl Store {
         };
         while let Some(signal) = stream.next().await {
             match signal.args() {
-                Ok(a) => changed(hub, a.table(), a.id()),
+                Ok(a) => {
+                    changed(hub, a.table(), a.id());
+                    if !a.deleted() {
+                        let apps = a.permissions().keys().map(String::as_str);
+                        permissions.resaved(a.table(), a.id(), apps).await;
+                    }
+                }
                 Err(err) => tracing::debug!("permissions: unreadable Changed ({err})"),
             }
         }

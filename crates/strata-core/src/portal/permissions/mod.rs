@@ -12,21 +12,41 @@
 //! **Only [`TABLES`].** The store cannot list its tables, so strata names
 //! the ones xdg-desktop-portal 1.22.1 keeps answers in (checked in its
 //! source, `src/xdp-types.h` and each portal's `.c`). Left out: the document
-//! portal's per-file grants (`documents`), OpenURI's remembered app choices
-//! (`desktop-used-apps`), and the restore tokens of screen casts, remote
-//! desktop and input capture, whose ids are tokens rather than permissions.
-//! The methods refuse any other table, so they cannot touch those.
+//! portal's per-file grants (`documents`) and OpenURI's remembered app
+//! choices (`desktop-used-apps`). The methods refuse any other table, so
+//! they cannot touch those.
+//!
+//! **Restore tokens** (#340). A share made with "don't ask again" (#289)
+//! leaves a token in `screencast`, `remote-desktop` or `input-capture`
+//! (`src/xdp-session-persistence.c`): the id is the token, the app's value
+//! `["yes"]`, and the data the backend's restore data, `(suv)`. Deleting
+//! the app's entry makes its next share ask again; one already running
+//! goes on until it ends. What was shared is read from the data when xdph
+//! wrote it ([`detail`]); otherwise a token says only which table it is in.
+//!
+//! A screen cast's token is saved again, under the same id, when its
+//! session closes (`screen_cast_session_close`), so revoking it during
+//! the share would last only until the share ends. strata remembers the
+//! screen-cast tokens it revoked and deletes one again when the store
+//! says it is back ([`Permissions::resaved`]). That is safe: a token the
+//! store no longer has is dropped when an app passes it, and its next
+//! share gets a new id. Remote desktop and input capture save nothing on
+//! close. A share started from its token is not listed while it runs: the
+//! frontend takes the token out of the store at the start and puts it back
+//! at the end.
 
 pub mod dbus;
 pub mod rpc;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use strata_ipc::{codes, RpcError};
 use tokio::sync::OnceCell;
+use zbus::zvariant::Value as Variant;
 
 use super::dialog::BoxFuture;
 use crate::state::StateHub;
@@ -51,10 +71,14 @@ const fn table(name: &'static str, tristate: bool, ask: bool) -> Table {
     }
 }
 
+/// The tables whose tokens the frontend saves again when the session
+/// closes.
+const RESAVED: [&str; 1] = ["screencast"];
+
 /// The tables the frontend keeps answers in. `location` holds an accuracy
 /// and a time, `inhibit` the kinds allowed (written by GNOME Settings):
-/// they can be revoked but not set.
-pub const TABLES: [Table; 10] = [
+/// they can be revoked but not set, as can the restore tokens.
+pub const TABLES: [Table; 13] = [
     table("devices", true, true),
     table("screenshot", true, true),
     table("background", true, true),
@@ -65,6 +89,9 @@ pub const TABLES: [Table; 10] = [
     table("realtime", true, false),
     table("location", false, false),
     table("inhibit", false, false),
+    table("screencast", false, false),
+    table("remote-desktop", false, false),
+    table("input-capture", false, false),
 ];
 
 pub fn known(name: &str) -> Option<Table> {
@@ -80,19 +107,87 @@ pub struct Grant {
     /// under the empty id.
     pub app: String,
     pub values: Vec<String>,
+    /// What a restore token shares, when its data says.
+    pub detail: Option<Detail>,
+}
+
+/// What a restore token shares: `kind` is `screen`, `window`, `workspace`
+/// or `region`, `name` the output, window class or workspace (a region's
+/// output).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detail {
+    pub kind: &'static str,
+    pub name: String,
+}
+
+/// Reads a restore token's data, best effort: xdph 1.5.0 writes
+/// `("hyprland", 3, {"output" | "windowClass" | "workspace", "geometry"?,
+/// ...})` (`src/portals/Screencopy.cpp`, `getFullRestoreStruct`). Anything
+/// else (another backend, an older version, no data) is `None`.
+pub fn detail(data: &Variant<'_>) -> Option<Detail> {
+    let Variant::Structure(s) = unwrapped(data) else {
+        return None;
+    };
+    let [Variant::Str(backend), Variant::U32(_), inner] = s.fields() else {
+        return None;
+    };
+    if backend.as_str() != "hyprland" {
+        return None;
+    }
+    let Variant::Dict(d) = unwrapped(inner) else {
+        return None;
+    };
+    let get = |key: &str| {
+        d.iter()
+            .find(|(k, _)| matches!(unwrapped(k), Variant::Str(s) if s.as_str() == key))
+            .map(|(_, v)| unwrapped(v))
+    };
+    let string = |key: &str| match get(key)? {
+        Variant::Str(s) if !s.is_empty() => Some(s.to_string()),
+        _ => None,
+    };
+    // A window with no class is still a window share; xdph writes no
+    // output with it.
+    let (kind, name) = if let Some(c) = string("windowClass") {
+        ("window", c)
+    } else if get("windowHandle").is_some() {
+        ("window", String::new())
+    } else if let Some(w) = string("workspace") {
+        ("workspace", w)
+    } else {
+        let o = string("output")?;
+        let kind = if get("geometry").is_some() {
+            "region"
+        } else {
+            "screen"
+        };
+        (kind, o)
+    };
+    Some(Detail { kind, name })
+}
+
+fn unwrapped<'a, 'v>(mut v: &'a Variant<'v>) -> &'a Variant<'v> {
+    while let Variant::Value(inner) = v {
+        v = inner;
+    }
+    v
 }
 
 impl Grant {
     pub fn json(&self) -> Value {
         let t = known(self.table);
-        json!({
+        let mut v = json!({
             "table": self.table,
             "id": self.id,
             "app": self.app,
             "values": self.values,
             "settable": t.is_some_and(|t| t.tristate),
             "ask": t.is_some_and(|t| t.ask),
-        })
+        });
+        if let Some(d) = &self.detail {
+            v["detail"] = json!({ "kind": d.kind, "name": d.name });
+        }
+        v
     }
 }
 
@@ -118,12 +213,17 @@ pub trait Store: Send + Sync {
 /// briefly at startup rather than fail.
 pub struct Permissions {
     store: OnceCell<Arc<dyn Store>>,
+    /// The `(table, id, app)` of each screen-cast token revoked while
+    /// strata-core runs. Tokens are random, so these stay small and are
+    /// never handed out again.
+    revoked: Mutex<HashSet<(String, String, String)>>,
 }
 
 impl Permissions {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             store: OnceCell::new(),
+            revoked: Mutex::new(HashSet::new()),
         })
     }
 
@@ -184,7 +284,37 @@ impl Permissions {
         checked(table)?;
         let store = self.store()?;
         present(store, table, id, app).await?;
+        if RESAVED.contains(&table) {
+            // Before the delete, so its `Changed` cannot overtake it.
+            self.revoked
+                .lock()
+                .unwrap()
+                .insert((table.to_owned(), id.to_owned(), app.to_owned()));
+        }
         store.remove(table, id, app).await.map_err(unreachable)
+    }
+
+    /// The store changed `table/id`, which now has entries for `apps`.
+    /// Deletes again each one strata revoked: the frontend saved it back
+    /// as the share that was running when it was revoked ended.
+    pub async fn resaved<'a>(&self, table: &str, id: &str, apps: impl Iterator<Item = &'a str>) {
+        let again: Vec<String> = {
+            let revoked = self.revoked.lock().unwrap();
+            apps.filter(|app| {
+                revoked.contains(&(table.to_owned(), id.to_owned(), (*app).to_owned()))
+            })
+            .map(str::to_owned)
+            .collect()
+        };
+        let Ok(store) = self.store() else { return };
+        for app in again {
+            tracing::info!(
+                "permissions: {table}/{id} was saved again for {app:?}; revoking it again"
+            );
+            if let Err(err) = store.remove(table, id, &app).await {
+                tracing::warn!("permissions: cannot revoke {table}/{id} again ({err})");
+            }
+        }
     }
 }
 
@@ -243,5 +373,5 @@ pub async fn follow(
         }
     };
     permissions.attach(store.clone());
-    store.follow(&hub).await;
+    store.follow(&hub, &permissions).await;
 }
