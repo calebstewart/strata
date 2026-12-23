@@ -1,0 +1,85 @@
+// When the charging pill shows, and what it says (#244): plugged in,
+// unplugged, and once per charge when charging is done (full, or held at
+// the charge limit). Osd.qml feeds it the battery (Battery.qml) and
+// strata-core's `power` part, and shows the pill on `changed`; it is plain
+// QtQuick so the tests can drive it offscreen (nix/tests/osd.qml).
+//
+// The battery is watched rather than asked for over IPC, as the volume pill
+// is: nothing in strata causes these, and each is one event. The first
+// reading after the shell starts shows nothing, so a restart pops no pill.
+// The words follow the battery while the pill is up, so a plug-in's usual
+// pending charge, then charging, a moment later updates it in place.
+import QtQuick
+import "../power.js" as Power
+
+QtObject {
+    id: state
+
+    // The battery: { present, percent, full, charging, pending, pluggedIn }.
+    property var battery: ({ present: false })
+    // strata-core's `power` part, or null.
+    property var power: null
+
+    // The last thing that happened: "plugged", "unplugged" or "charged";
+    // "" before the first.
+    property string event: ""
+
+    // Something to show.
+    signal changed
+
+    readonly property bool held: Power.held(battery, power)
+
+    // The pill's word and figure: "Charging" 64, "Plugged in · held at" 80,
+    // "On battery" 64, "Charged" 100, "Charged to" 80.
+    readonly property string word: {
+        if (event === "unplugged")
+            return "On battery";
+        if (battery.full)
+            return "Charged";
+        if (held)
+            return event === "charged" ? "Charged to" : "Plugged in · held at";
+        return "Charging";
+    }
+    readonly property int percent: held ? (power?.charge?.end ?? battery.percent) : battery.percent
+    readonly property bool plugged: event !== "unplugged"
+
+    // Where the battery was at the last reading: null before the first.
+    property var wasPlugged: null
+    // Charging was seen since the plug-in, and its end not yet shown.
+    property bool charging: false
+
+    function update() {
+        const b = battery;
+        if (!b || !b.present)
+            return;
+        const plugged = !!b.pluggedIn;
+        if (wasPlugged === null) {
+            wasPlugged = plugged;
+            charging = plugged && b.charging && !b.pending;
+            return;
+        }
+        if (plugged !== wasPlugged) {
+            wasPlugged = plugged;
+            charging = plugged && b.charging && !b.pending;
+            event = plugged ? "plugged" : "unplugged";
+            changed();
+            return;
+        }
+        if (!plugged)
+            return;
+        if (b.charging && !b.pending && !b.full) {
+            charging = true;
+            return;
+        }
+        // Read here, not from `held`: its binding may not have caught up
+        // with this change yet.
+        if (charging && (b.full || Power.held(b, power))) {
+            charging = false;
+            event = "charged";
+            changed();
+        }
+    }
+
+    onBatteryChanged: update()
+    onPowerChanged: update()
+}

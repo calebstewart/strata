@@ -91,4 +91,24 @@ TestCase {
         compare(keys(Entries.toggles(s)), ["toggle:output"], "rfkill-blocked Bluetooth");
         compare(Entries.toggles({}), []);
     }
+
+    // Power (#244): the other profiles, and the charge limit's actions.
+    function test_power_offers_the_other_profiles_and_the_limit_actions() {
+        compare(Entries.power(null), []);
+        compare(Entries.power({ profiles: null, charge: null }), []);
+        const profiles = { active: "balanced", available: ["power-saver", "balanced", "performance"], degraded: "", holds: [], previous: "balanced" };
+        let list = Entries.power({ profiles: profiles, charge: { enabled: true, end: 80, once: false } });
+        compare(keys(list), ["power:power-saver", "power:performance", "charge:once", "charge:off"]);
+        compare(list.map(e => e.label), ["Power saver", "Performance", "Charge to 100% once", "Turn off charge limit"]);
+        compare(list[0].hint, "power mode · now balanced");
+        compare(list[0].powerCall, { method: "power.setProfile", params: { profile: "power-saver" } });
+        compare(list[2].powerCall, { method: "power.setChargeLimit", params: { mode: "once" } });
+        verify(list[0].extra.includes("saver"));
+
+        list = Entries.power({ profiles: null, charge: { enabled: false, end: 80, once: true } });
+        compare(keys(list), ["charge:keep"]);
+        compare(list[0].powerCall.params, { mode: "on" });
+        list = Entries.power({ profiles: null, charge: { enabled: false, end: 85, once: false } });
+        compare(list.map(e => e.label), ["Limit charge to 85%"]);
+    }
 }

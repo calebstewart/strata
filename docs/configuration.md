@@ -1,6 +1,6 @@
 # Configuration
 
-Every option lives under `programs.strata` in home-manager. The defaults below come from the module (`nix/hm/`), and its option descriptions have the details.
+Every option lives under `programs.strata` in home-manager, but for the [charge limit](#power), which is set system-wide. The defaults below come from the module (`nix/hm/`), and its option descriptions have the details.
 
 ```nix
 programs.strata = {
@@ -101,6 +101,24 @@ The bind names are in [usage.md](usage.md#keys).
 | `battery.low` | `20` | Battery percentage for one low-battery notification, on battery only, once per discharge. `0`: off |
 | `battery.critical` | `10` | Battery percentage for a critical notification that stays until dismissed (or the battery charges). `0`: off |
 | `battery.criticalAction` | `"none"` | `"suspend"` or `"hibernate"` a minute after the critical notification, if still on battery. Never while charging |
+
+## Power
+
+The [Power mode and Charge limit tiles](usage.md#status-line-and-overlay) need no options: Power mode appears with power-profiles-daemon (`services.power-profiles-daemon.enable` on NixOS), and Charge limit with a battery that has `charge_control_end_threshold` and UPower 1.90 or later. Both daemons run as root and do the privileged part themselves; their polkit policies let the active session switch the profile and turn the limit on and off without a password.
+
+The limit itself is UPower's, 80% by default. To choose another, import strata's NixOS module into the system configuration:
+
+```nix
+# configuration.nix, or the system's modules in a flake
+imports = [ strata.nixosModules.default ];
+programs.strata.chargeLimit = 85;
+```
+
+| Option (NixOS) | Default | |
+|---|---|---|
+| `chargeLimit` | `null` | The percentage the battery stops charging at while the limit is on, 20 to 100. `null` leaves UPower's own (80%). Written to UPower's hwdb (`CHARGE_LIMIT`), with a start threshold 10 below for batteries that have one; applies after a reboot, or `udevadm trigger -s power_supply` and a restart of `upower.service` |
+
+Turning the limit on or off is not an option: the tile and the palette do it, and UPower remembers it across reboots.
 
 ## Clipboard history
 

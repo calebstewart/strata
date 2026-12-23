@@ -24,6 +24,9 @@ Singleton {
     readonly property int percent: present ? Math.round(100 * charge) : -1
     readonly property bool full: present && device.state === UPowerDeviceState.FullyCharged
     readonly property bool charging: present && (device.state === UPowerDeviceState.Charging || device.state === UPowerDeviceState.PendingCharge)
+    // Plugged in and not charging: held at the charge limit (#244), or
+    // about to charge.
+    readonly property bool pending: present && device.state === UPowerDeviceState.PendingCharge
     // Plugged in: charging or full.
     readonly property bool pluggedIn: charging || full
     readonly property bool low: present && !pluggedIn && charge < warnBelow

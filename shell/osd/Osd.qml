@@ -1,5 +1,7 @@
 // The volume and brightness pill (#251): a brief level indicator on the
-// focused screen after a volume, mute, mic-mute or brightness key.
+// focused screen after a volume, mute, mic-mute or brightness key. The same
+// pill says when the battery is plugged in, unplugged, or done charging
+// (#244, PowerState), watched from UPower rather than asked for.
 //
 // The key binds ask for it (nix/hm/keymap.nix): each runs its wpctl or
 // brightnessctl command, then `quickshell ipc call osd volume` (or `mic`), or
@@ -43,6 +45,22 @@ Scope {
     property int brightnessPercent: -1
     // The screen the pill is (or was last) shown on.
     property var screen: null
+
+    // The charging pill (#244): plugged in, unplugged, charged.
+    PowerState {
+        id: powerState
+
+        battery: ({
+                present: Battery.present,
+                percent: Battery.percent,
+                full: Battery.full,
+                charging: Battery.charging,
+                pending: Battery.pending,
+                pluggedIn: Battery.pluggedIn
+            })
+        power: StrataState.connected ? (StrataState.parts.power ?? null) : null
+        onChanged: state.show("power")
+    }
 
     OsdState {
         id: state
@@ -110,8 +128,10 @@ Scope {
             kind: state.kind || "volume"
             // -1 (unknown) until PipeWire has the device's state: the mic
             // then reads "Mic --" rather than guess.
-            percent: state.kind === "brightness" ? root.brightnessPercent : root.nodeReady ? Math.round(root.node.audio.volume * 100) : -1
+            percent: state.kind === "power" ? powerState.percent : state.kind === "brightness" ? root.brightnessPercent : root.nodeReady ? Math.round(root.node.audio.volume * 100) : -1
             muted: root.nodeReady && root.node.audio.muted
+            powerWord: powerState.word
+            plugged: powerState.plugged
 
             x: pill.shadowRoom
             width: implicitWidth

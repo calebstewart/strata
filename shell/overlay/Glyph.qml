@@ -9,7 +9,8 @@ Canvas {
 
     // wifi, wifi-off, wired, bt, bt-off, volume, mute, mic, mic-off, webcam,
     // headphones, mouse, sun, coin, chevron, check, lock, cup, moon, clock,
-    // play, pause, prev, next, note, close.
+    // play, pause, prev, next, note, close, bolt, leaf, gauge, battery,
+    // battery-full, battery-limit, plug.
     // Anything else draws nothing.
     property string name
     property color color: Theme.text2
@@ -24,6 +25,8 @@ Canvas {
         const capsule = "M12 2.5a3 3 0 0 1 3 3v5.5a3 3 0 0 1 -6 0v-5.5a3 3 0 0 1 3 -3z";
         const stand = "M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v3.5";
         // A rounded 4x7 cup at x, from y 14 (the headphones).
+        // A battery on its side, its terminal on the right.
+        const battery = "M5 7.5h12a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1 -1.5 1.5h-12a1.5 1.5 0 0 1 -1.5 -1.5v-6a1.5 1.5 0 0 1 1.5 -1.5zM21 10.5v3";
         const earcup = x => "M" + (x + 1.5) + " 14h1a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1 -1.5 1.5h-1a1.5 1.5 0 0 1 -1.5 -1.5v-4a1.5 1.5 0 0 1 1.5 -1.5z";
         return {
             "wifi": [{ d: wifiArcs }, { d: dot, fill: true }],
@@ -53,6 +56,16 @@ Canvas {
             "prev": [{ d: "M18 6.5v11l-8-5.5z", fill: true }, { d: "M6.5 6v12" }],
             "next": [{ d: "M6 6.5v11l8-5.5z", fill: true }, { d: "M17.5 6v12" }],
             "note": [{ d: "M9 17.5V5.5l11-2v12" }, { d: "M9 17.5a3 3 0 1 1 -6 0a3 3 0 1 1 6 0zM20 15.5a3 3 0 1 1 -6 0a3 3 0 1 1 6 0z", fill: true }],
+            // Power profiles (#244): performance, power saver, balanced.
+            "bolt": [{ d: "M13.5 2.5L5 13.5h6l-1 8 8.5-11h-6z", fill: true }],
+            "leaf": [{ d: "M19.5 4.5c-9 0-14.5 4-14.5 10a5 5 0 0 0 5 5c6 0 9.5-6 9.5-15zM4 20.5c3-5 6.5-8 10.5-10" }],
+            "gauge": [{ d: "M3.5 16.5a8.5 8.5 0 1 1 17 0M12 16.5l4-5.5" }, { d: "M10.6 16.5a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0 -2.8 0z", fill: true }],
+            // The battery and its charge limit: an outline, nearly full,
+            // with a line at the limit, and the charger's plug.
+            "battery": [{ d: battery }],
+            "battery-full": [{ d: battery }, { d: "M5.5 9.5h11v5h-11z", fill: true }],
+            "battery-limit": [{ d: battery }, { d: "M5.5 9.5h7.5v5h-7.5z", fill: true }, { d: "M15.5 6v12", width: 1.6 }],
+            "plug": [{ d: "M9 3.5v4M15 3.5v4M6.5 7.5h11v3a5.5 5.5 0 0 1 -11 0zM12 16v4.5" }],
             "close": [{ d: "M6 6l12 12M18 6L6 18", width: 3 }]
         };
     }

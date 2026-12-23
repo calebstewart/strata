@@ -1,6 +1,7 @@
 // The overlay's control block beside the clock (#196): volume, the mic and
 // brightness as wide sliders over a row of Wi-Fi (or the network), Bluetooth,
-// keep awake and spend, and below them, while media plays or is paused, the
+// keep awake and spend, a third row of power mode and the charge limit
+// (#244) where the machine has them, and below them, while media plays or is paused, the
 // now-playing card (MediaCard). Each row divides its width among the tiles in it, so
 // a tile that is absent (no backlight, no input device, no Bluetooth adapter)
 // leaves the others the room. A tile whose service is merely down (no
@@ -32,6 +33,12 @@ Column {
     property var projects: []
     // The `awake` part (keep awake), or null while strata-core is down.
     property var awake: null
+    // The `power` part (#244): power-profiles-daemon's profiles and the
+    // battery's charge limit, or null while strata-core is down.
+    property var power: null
+    // The battery (Battery.qml, or anything with its present, percent and
+    // pluggedIn), for the charge limit's detail; null for none.
+    property var battery: null
     // Calls strata-core: anything with StrataState's call(method, params),
     // or null.
     property var daemon: null
@@ -53,7 +60,7 @@ Column {
     property bool shown: false
 
     // The list that is open below the rows: "output", "input", "wifi",
-    // "bluetooth", "awake", "spend", or "" for none.
+    // "bluetooth", "awake", "spend", "profile", "charge", or "" for none.
     property string openList: ""
 
     // Networks are looked for, and the audio devices tracked, only while
@@ -101,6 +108,10 @@ Column {
             return awakeList;
         case "spend":
             return spendList;
+        case "profile":
+            return profileList;
+        case "charge":
+            return chargeList;
         default:
             return { title: "", rows: [] };
         }
@@ -127,6 +138,14 @@ Column {
                 setAwake(false, 0);
             else
                 setAwake(true, row.minutes);
+            break;
+        case "profile":
+            if (!row.current)
+                setProfile(row.key);
+            break;
+        case "charge":
+            if (!row.current)
+                setCharge(row.key);
             break;
         }
     }
@@ -442,6 +461,174 @@ Column {
         }
         const by = holders.length === 0 ? "" : " · held by " + (holders.length === 1 ? holders[0].app : holders.length + " apps");
         return { title: "Keep awake · " + (on ? "on" : "off") + by, rows: rows };
+    }
+
+    // Power mode (#244): power-profiles-daemon's profile. The tile is there
+    // with the daemon, and as "--" while strata-core is down (it cannot
+    // tell); on a machine without the daemon it is absent. The round button
+    // turns power saver on, and off again to the profile from before.
+    readonly property var profiles: power?.profiles ?? null
+    readonly property bool hasProfileTile: power === null || profiles !== null
+    readonly property bool hasProfileList: profiles !== null && (profiles.available ?? []).length > 0
+
+    onHasProfileListChanged: {
+        if (!hasProfileList && openList === "profile")
+            closeList();
+    }
+
+    function profileName(p) {
+        switch (p) {
+        case "power-saver":
+            return "Power saver";
+        case "balanced":
+            return "Balanced";
+        case "performance":
+            return "Performance";
+        default:
+            return p;
+        }
+    }
+
+    function profileGlyph(p) {
+        return p === "power-saver" ? "leaf" : p === "performance" ? "bolt" : "gauge";
+    }
+
+    // Why performance is held back, as power-profiles-daemon says it.
+    function degradedText(reason) {
+        switch (reason) {
+        case "lap-detected":
+            return "lap detected";
+        case "high-operating-temperature":
+            return "running hot";
+        default:
+            return reason.replace(/-/g, " ");
+        }
+    }
+
+    // An app's id as a name: "com.valvesoftware.Steam" as "Steam".
+    function appName(id) {
+        const last = (id ?? "").split(".").pop();
+        return last === "" ? "an app" : last.charAt(0).toUpperCase() + last.slice(1);
+    }
+
+    function setProfile(p) {
+        daemon?.call("power.setProfile", { profile: p });
+    }
+
+    // Where the round button goes: power saver, or back from it.
+    readonly property string profileToggleTarget: {
+        const p = profiles;
+        if (!p)
+            return "";
+        const available = p.available ?? [];
+        if (p.active !== "power-saver")
+            return available.includes("power-saver") ? "power-saver" : "";
+        const back = p.previous ?? "";
+        return back !== "" && back !== "power-saver" && available.includes(back) ? back : available.includes("balanced") ? "balanced" : "";
+    }
+
+    readonly property var profileState: {
+        const p = profiles;
+        if (power === null)
+            return { glyph: "gauge", iconKind: "disabled", value: "--", valueColor: Theme.text3, detail: "no strata-core" };
+        // No daemon: the tile is absent.
+        if (!p)
+            return { glyph: "gauge", iconKind: "disabled", value: "--", valueColor: Theme.text3, detail: "" };
+        const active = p.active ?? "";
+        const holds = p.holds ?? [];
+        let detail;
+        let detailColor = Theme.text3;
+        if (active === "performance" && (p.degraded ?? "") !== "") {
+            detail = "degraded · " + degradedText(p.degraded);
+            detailColor = Theme.warn;
+        } else if (holds.length > 0) {
+            detail = "held by " + appName(holds[0].application) + (holds.length > 1 ? " +" + (holds.length - 1) : "");
+        } else if (active === "power-saver" && (p.previous ?? "") !== "") {
+            detail = "was " + profileName(p.previous).toLowerCase();
+        } else {
+            detail = (p.available ?? []).filter(x => x !== active).map(x => profileName(x).toLowerCase()).join(" · ");
+        }
+        return {
+            glyph: profileGlyph(active),
+            iconKind: active === "balanced" ? "label" : "on",
+            value: profileName(active),
+            connected: active !== "balanced",
+            detail: detail,
+            detailColor: detailColor
+        };
+    }
+
+    // Fastest first, the one in use checked.
+    readonly property var profileList: {
+        const p = profiles ?? {};
+        const order = ["performance", "balanced", "power-saver"];
+        const offered = p.available ?? [];
+        const available = order.filter(x => offered.includes(x)).concat(offered.filter(x => !order.includes(x)));
+        const about = {
+            "performance": "faster, louder fans",
+            "balanced": "",
+            "power-saver": "longer on battery"
+        };
+        return {
+            title: "Power mode · " + profileName(p.active ?? "").toLowerCase(),
+            rows: available.map(x => ({
+                        key: x,
+                        glyph: x === p.active ? "check" : profileGlyph(x),
+                        name: profileName(x),
+                        meta: x === p.active ? "current" : about[x] ?? "",
+                        hoverMeta: x === p.active ? "" : "switch",
+                        current: x === p.active
+                    }))
+        };
+    }
+
+    // Charge limit (#244): UPower's charge threshold, for a battery that
+    // has one. The round button charges to 100% once (until the next
+    // unplug), or cancels that; with the limit off, it turns it on.
+    readonly property var charge: power?.charge ?? null
+    readonly property bool hasChargeTile: charge !== null
+
+    onHasChargeTileChanged: {
+        if (!hasChargeTile && openList === "charge")
+            closeList();
+    }
+
+    function setCharge(mode) {
+        daemon?.call("power.setChargeLimit", { mode: mode });
+    }
+
+    readonly property string chargeMode: !charge ? "" : charge.once ? "once" : charge.enabled ? "on" : "off"
+
+    readonly property var chargeState: {
+        const c = charge;
+        if (!c)
+            return { glyph: "battery", iconKind: "disabled", value: "--", detail: "" };
+        if (c.once)
+            return { glyph: "battery-full", iconKind: "on", value: "To 100% once", connected: true, detail: "limit back on unplug" };
+        if (!c.enabled)
+            return { glyph: "battery", iconKind: "off", value: "Off", valueColor: Theme.text3, detail: "charges to 100%" };
+        const b = battery;
+        let detail = "";
+        if (b && b.present)
+            detail = b.pluggedIn ? (b.percent >= c.end - 2 ? "held at " + c.end + "%" : "charging to " + c.end + "%") : "on battery · " + b.percent + "%";
+        return { glyph: "battery-limit", iconKind: "on", value: c.end + "%", connected: true, detail: detail };
+    }
+
+    readonly property var chargeList: {
+        const c = charge ?? { end: 80 };
+        const mode = chargeMode;
+        const rows = [
+            { key: "on", glyph: "battery-limit", name: "Limit to " + c.end + "%", meta: "easier on the battery" },
+            { key: "once", glyph: "battery-full", name: "Charge to 100% once", meta: "until unplugged" },
+            { key: "off", glyph: "battery", name: "No limit", meta: "always 100%" }
+        ];
+        return {
+            title: "Charge limit · " + (mode === "on" ? c.end + "%" : mode === "once" ? "100% once" : "off"),
+            rows: rows.map(r => Object.assign(r, {
+                    glyph: r.key === mode ? "check" : r.glyph,
+                    current: r.key === mode
+                }))
+        };
     }
 
     // The network tile, from the most to the least connected state. A
@@ -798,6 +985,64 @@ Column {
             open: block.openList === "spend"
             host: block.host
             onClicked: block.toggleList("spend")
+        }
+    }
+
+    // The third row (#244): power mode and the charge limit, each there
+    // only with its daemon (or battery), sharing the row's width. With
+    // neither, the row is left out.
+    Row {
+        id: powerRow
+
+        readonly property int shown: Array.prototype.filter.call(children, c => c.visible).length
+        readonly property real cellWidth: (width - spacing * Math.max(0, shown - 1)) / Math.max(1, shown)
+
+        visible: block.hasProfileTile || block.hasChargeTile
+        width: block.width
+        spacing: Theme.spaceS
+
+        Tile {
+            id: profileTile
+
+            visible: block.hasProfileTile
+            width: powerRow.cellWidth
+            glyph: block.profileState.glyph
+            iconKind: block.profileState.iconKind
+            eyebrow: "Power mode"
+            value: block.profileState.value
+            valueColor: block.profileState.valueColor ?? Theme.foreground
+            detail: block.profileState.detail
+            detailColor: block.profileState.detailColor ?? Theme.text3
+            connected: block.profileState.connected ?? false
+            chevron: block.hasProfileList
+            clickable: block.hasProfileList
+            open: block.openList === "profile"
+            host: block.host
+            onClicked: block.toggleList("profile")
+            onIconClicked: {
+                if (block.profileToggleTarget !== "")
+                    block.setProfile(block.profileToggleTarget);
+            }
+        }
+
+        Tile {
+            id: chargeTile
+
+            visible: block.hasChargeTile
+            width: powerRow.cellWidth
+            glyph: block.chargeState.glyph
+            iconKind: block.chargeState.iconKind
+            eyebrow: "Charge limit"
+            value: block.chargeState.value
+            valueColor: block.chargeState.valueColor ?? Theme.foreground
+            detail: block.chargeState.detail
+            connected: block.chargeState.connected ?? false
+            chevron: block.hasChargeTile
+            clickable: block.hasChargeTile
+            open: block.openList === "charge"
+            host: block.host
+            onClicked: block.toggleList("charge")
+            onIconClicked: block.setCharge(block.chargeMode === "on" ? "once" : "on")
         }
     }
 

@@ -776,6 +776,10 @@ PanelWindow {
         // The overlay's toggles, labelled by what they will do.
         for (const e of Entries.toggles(toggleState))
             out.push(e);
+        // Power profiles and the charge limit (power.*), while strata-core
+        // is there to change them.
+        for (const e of Entries.power(StrataState.connected ? (StrataState.parts.power ?? null) : null))
+            out.push(e);
         // Remote access (#260), once its bridge is installed: set it up or
         // change it, and forget it.
         const remote = StrataState.connected ? (StrataState.parts.agentRemote ?? null) : null;
@@ -999,6 +1003,8 @@ PanelWindow {
             runToggle(entry);
         } else if (entry.awake) {
             StrataState.call("awake.set", entry.awake, err => err ? fail(err.message) : done(entry));
+        } else if (entry.powerCall) {
+            StrataState.call(entry.powerCall.method, entry.powerCall.params, err => err ? fail(err.message) : done(entry));
         } else if (entry.reopen) {
             const id = entry.reopen.agent;
             StrataState.call("agent.reopen", { id: id }, (err, result) => {

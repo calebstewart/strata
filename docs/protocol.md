@@ -228,6 +228,14 @@ Log out, Reboot and Power off in the palette ask apps first, through the portal'
 
 While keep awake is on and the session is unlocked, strata-core holds a logind `idle` block inhibitor (`systemd-inhibit --list` shows `strata`, "Keep awake"), which hypridle honours. While the session is locked (logind's `LockedHint`) it holds none: hypridle turns the screens off as usual, and its suspend listener's `condition_cmd` (`strata awake check`, which exits 1 while keep awake is on or an app holds a `sleep` inhibitor) keeps the machine up. Locking never turns keep awake off. A timed keep awake runs out by the wall clock, checked at least once a minute, so a suspend (a lid close) does not stretch it. `awake.get` answers from the last published state and never waits on logind. It survives a restart of strata-core: the inhibitor through systemd's fd store, the switch through `$XDG_RUNTIME_DIR/strata/awake.json`; a timer that ran out meanwhile comes back off. Logging out or stopping strata-core ends it.
 
+### Power
+
+- **`power.setProfile`**: params `{"profile": "power-saver"}`, one of the `power` part's `available`. Sets power-profiles-daemon's `ActiveProfile`. Returns the [`power` part](#parts), showing the new profile until the daemon confirms it. Fails with `-32602` for a profile the machine does not offer, and `-32603` without the daemon or when it refuses.
+- **`power.setChargeLimit`**: params `{"mode": "on" | "off" | "once"}`. Calls UPower's `EnableChargeThreshold` on the battery: `on` limits the charge, `off` charges to 100% for good, `once` charges to 100% until the battery is next unplugged, then turns the limit back on. Returns the `power` part. Fails with `-32603` without a battery that supports a limit, or when UPower refuses.
+- **`power.get`**: no params. Returns the `power` part.
+
+strata-core follows power-profiles-daemon (`org.freedesktop.UPower.PowerProfiles`, or `net.hadess.PowerProfiles` before 0.20) and the first UPower device that is a battery supplying the machine with `ChargeThresholdSupported`, reading their properties whole on every change and on every change of their bus names. It never writes sysfs: upowerd writes `charge_control_end_threshold` (and the start threshold, where there is one) from its hwdb value (`CHARGE_LIMIT`, 70,80 unless the NixOS module sets another), and remembers on or off itself. A full charge `once` is kept in the store, so it survives a restart of strata-core. It ends at the first reading on battery after one plugged in (the limit back on; a refusal is tried again at the next reading), when the limit is turned on or off again, or when UPower reports the limit on (GNOME's settings turned it on).
+
 ### Clipboard history
 
 strata-core keeps what is copied, in memory only, while the session is unlocked (crates/strata-core/src/clipboard; [design](design.md#clipboard-history)). No clip is in the state stream.
@@ -625,6 +633,17 @@ With more than one monitor, each shows its own project (#240). A project remembe
 `until` is when a timed keep awake runs out (unix ms), and `minutes` how long it was turned on for; both `null` until turned off (and while off). `inhibiting`: the idle inhibitor is held (on and unlocked). `error` is why logind last refused the inhibitor (on `awake.set`, which then leaves it off, or on an unlock, which leaves it on and tries again after 5 s, backing off to once a minute), until it is taken or no longer wanted; else `null`.
 
 `holders`: the apps holding logind inhibitors through the portal's Inhibit, oldest first. `what` is what each stops (`idle`, `sleep`, `shutdown`), `since` when it asked (unix ms), `app` its desktop entry's name (its id without one; "An app" with no id) and `held` whether its inhibitors are held now: an idle-only holder lets go while locked. `app`, `appId` and `reason` come from the app: show them as plain text.
+
+**`power`**: the power profile and the battery's charge limit (#244; `power.*`).
+
+```json
+{"profiles": {"active": "balanced", "available": ["power-saver", "balanced", "performance"],
+              "degraded": "", "holds": [{"application": "steam", "profile": "performance", "reason": "game"}],
+              "previous": "balanced"},
+ "charge": {"enabled": true, "end": 80, "once": false}}
+```
+
+`profiles` is `null` without power-profiles-daemon. `available` is in the daemon's order; `degraded` is why performance runs slower (`lap-detected`, `high-operating-temperature`), or `""`; `holds` are apps holding a profile. `previous` is the last profile in use other than `power-saver`, for turning power saver off again; `null` until one is seen. `charge` is `null` without a battery that supports a limit; `end` is UPower's end threshold in percent, and `once` a pending full charge (the limit off until the next unplug).
 
 **`notifications`**: notification history, unread count and focus mode.
 

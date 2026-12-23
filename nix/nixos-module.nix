@@ -1,0 +1,41 @@
+# strata's NixOS module: the system half of what the home-manager module
+# cannot do as the user. For now, the battery's charge limit (#244).
+#
+# The limit is UPower's: strata-core turns it on and off over the system bus
+# (EnableChargeThreshold, allowed for the active session by UPower's own
+# polkit policy), and upowerd, as root, writes charge_control_end_threshold.
+# The value comes from UPower's hwdb (CHARGE_LIMIT, 70,80 by default); this
+# sets another in /etc/udev/hwdb.d/99-local.hwdb, which comes after UPower's
+# 60-upower-battery.hwdb and so wins for the same match. The start threshold
+# (only some batteries have one) stays 10 below the end, as in UPower's
+# default.
+{ lib, config, ... }:
+let
+  cfg = config.programs.strata;
+in
+{
+  options.programs.strata = {
+    chargeLimit = lib.mkOption {
+      type = lib.types.nullOr (lib.types.ints.between 20 100);
+      default = null;
+      example = 80;
+      description = ''
+        The percentage the battery stops charging at while the charge limit
+        is on (the shade's Charge limit tile, or the palette, turns it on
+        and off; UPower remembers which). null leaves UPower's own value,
+        80%. Needs a battery with `charge_control_end_threshold` and UPower
+        1.90 or later. Applies once udev re-reads the battery: after a
+        reboot, or `udevadm trigger -s power_supply` and a restart of
+        upower.service.
+      '';
+    };
+  };
+
+  config = lib.mkIf (cfg.chargeLimit != null) {
+    services.upower.enable = lib.mkDefault true;
+    services.udev.extraHwdb = ''
+      battery:*:*:dmi:*
+       CHARGE_LIMIT=${toString (cfg.chargeLimit - 10)},${toString cfg.chargeLimit}
+    '';
+  };
+}

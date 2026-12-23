@@ -97,3 +97,54 @@ function toggles(s) {
     mute("toggle:mic", "mic", "mic", s.mic, "microphone input audio mute unmute");
     return out;
 }
+
+// Power (#244), from strata-core's `power` part (or null without it): one
+// entry per power profile other than the one in use, and the charge limit's
+// actions that apply now. `powerCall` is the call Palette.qml makes.
+function power(part) {
+    const out = [];
+    const p = part?.profiles ?? null;
+    const names = {
+        "power-saver": "Power saver",
+        "balanced": "Balanced",
+        "performance": "Performance"
+    };
+    const name = x => names[x] ?? x;
+    if (p) {
+        for (const x of p.available ?? []) {
+            if (x === p.active)
+                continue;
+            out.push({
+                kind: "action",
+                key: "power:" + x,
+                glyph: x === "power-saver" ? "◔" : x === "performance" ? "◕" : "◑",
+                label: name(x),
+                extra: "power mode profile battery " + (x === "power-saver" ? "saver eco low power" : x === "performance" ? "performance fast turbo" : "balanced normal default"),
+                hint: "power mode · now " + name(p.active).toLowerCase(),
+                powerCall: { method: "power.setProfile", params: { profile: x } }
+            });
+        }
+    }
+    const c = part?.charge ?? null;
+    if (c) {
+        const extra = "charge limit battery health threshold full travel";
+        const limit = (key, label, hint, mode) => out.push({
+                kind: "action",
+                key: key,
+                glyph: "▮",
+                label: label,
+                extra: extra,
+                hint: hint,
+                powerCall: { method: "power.setChargeLimit", params: { mode: mode } }
+            });
+        if (c.once) {
+            limit("charge:keep", "Keep the charge limit", "stop charging at " + c.end + "%", "on");
+        } else if (c.enabled) {
+            limit("charge:once", "Charge to 100% once", "limit back on unplug", "once");
+            limit("charge:off", "Turn off charge limit", "now " + c.end + "%", "off");
+        } else {
+            limit("charge:on", "Limit charge to " + c.end + "%", "charge limit off", "on");
+        }
+    }
+    return out;
+}

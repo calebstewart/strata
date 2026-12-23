@@ -66,7 +66,8 @@ ShellRoot {
     Toasts {}
 
     // The volume and brightness pill (#251), shown by the hardware key
-    // binds over IPC; not while the overlay, which shows the levels, is up.
+    // binds over IPC, and the charging pill (#244); not while the overlay,
+    // which shows the levels, is up.
     Osd {
         suppressed: overlay.shown
     }

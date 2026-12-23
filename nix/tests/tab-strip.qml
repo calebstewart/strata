@@ -5,6 +5,7 @@ import QtTest
 import "../overlay"
 import ".."
 import "../capture.js" as Capture
+import "../power.js" as Power
 
 Item {
     id: top
@@ -192,6 +193,39 @@ Item {
             compare(strip.hotProject, "2");
             mouseMove(strip, strip.layout.projectX(1) - strip.layout.gap / 2, Theme.statusLineHeight / 2);
             compare(strip.hotProject, "");
+        }
+    }
+
+    // The battery's label with the charge limit and the profile (#244).
+    TestCase {
+        name: "BatteryLabel"
+
+        function battery(fields) {
+            return Object.assign({ percent: 78, full: false, charging: false, pending: false, timeToFull: 0, timeToEmpty: 18600 }, fields);
+        }
+
+        function part(active, charge) {
+            return { profiles: active ? { active: active } : null, charge: charge ?? null };
+        }
+
+        function test_the_profile_only_when_not_balanced() {
+            compare(Power.peekLabel(battery({}), null), "78% · 5h 10m");
+            compare(Power.peekLabel(battery({}), part("balanced")), "78% · 5h 10m");
+            compare(Power.peekLabel(battery({}), part("power-saver")), "78% · 5h 10m · power saver");
+            compare(Power.peekLabel(battery({ percent: 8, timeToEmpty: 840 }), part("performance")), "8% · 14 min left · performance");
+        }
+
+        function test_held_at_the_limit_and_charging_to_full_once() {
+            const limit = { enabled: true, end: 80, once: false };
+            compare(Power.peekLabel(battery({ percent: 80, charging: true, pending: true }), part("balanced", limit)), "80% · held at limit");
+            // Pending charge under the limit is about to charge, not held.
+            compare(Power.peekLabel(battery({ percent: 50, charging: true, pending: true }), part("balanced", limit)), "50% · charging");
+            compare(Power.peekLabel(battery({ percent: 64, charging: true, timeToFull: 3900 }), part(null, limit)), "64% · full in 1h 5m");
+            const once = { enabled: false, end: 80, once: true };
+            compare(Power.peekLabel(battery({ percent: 91, charging: true, timeToFull: 1500 }), part(null, once)), "91% · full in 25 min · to 100%");
+            compare(Power.peekLabel(battery({ percent: 100, charging: false, full: true }), part(null, once)), "100% · full");
+            verify(Power.held(battery({ percent: 79, pending: true }), part(null, limit)));
+            verify(!Power.held(battery({ percent: 79, pending: true }), part(null, once)));
         }
     }
 }

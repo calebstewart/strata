@@ -21,6 +21,8 @@
 //!   notifications to the comms space, counts for the lock screen.
 //! - `logind`: the session's lock state and logind inhibitors.
 //! - `awake`: keep awake, an idle inhibitor held on request.
+//! - `power`: the power profile and the battery's charge limit, through
+//!   power-profiles-daemon and UPower.
 //! - `clipboard`: clipboard history for the palette, in memory, cleared on
 //!   lock.
 //! - `portal`: strata's xdg-desktop-portal backend, and the portal dialogs
@@ -42,6 +44,7 @@ mod logind;
 mod notifications;
 mod palette;
 mod portal;
+mod power;
 mod project;
 mod rpc;
 mod screenshot;
@@ -285,6 +288,7 @@ async fn run(config: Config) -> Result<(), String> {
         config.theme.clone().map(PathBuf::from).unwrap_or_default(),
     );
 
+    let power_store = store.clone();
     let projects = project::ProjectService::new(
         config,
         store,
@@ -420,6 +424,22 @@ async fn run(config: Config) -> Result<(), String> {
         ));
     }
 
+    // The power profile and the charge limit, on the system bus.
+    let power = match zbus::Connection::system().await {
+        Ok(connection) => {
+            let dbus = Arc::new(power::dbus::Dbus::new(connection));
+            let service =
+                power::PowerService::new(hub.clone(), power_store, Box::new(dbus.clone()));
+            tokio::spawn(power::dbus::follow_profiles(dbus.clone(), service.clone()));
+            tokio::spawn(power::dbus::follow_charge(dbus, service.clone()));
+            service
+        }
+        Err(err) => {
+            tracing::warn!("no system bus ({err}); no power profiles or charge limit");
+            power::PowerService::new(hub.clone(), power_store, Box::new(power::dbus::Unavailable))
+        }
+    };
+
     let mut registry = Registry::new();
     register_core(&mut registry, hub.clone());
     attention::register(&mut registry, hub.clone());
@@ -433,6 +453,7 @@ async fn run(config: Config) -> Result<(), String> {
     }
     awake::rpc::register(&mut registry, awake.clone());
     portal::inhibit::rpc::register(&mut registry, inhibits.clone());
+    power::rpc::register(&mut registry, power);
     share::register(
         &mut registry,
         shares,
