@@ -59,6 +59,7 @@ pub mod attachment;
 pub mod brief;
 pub mod claude_code;
 pub mod commands;
+pub mod conversations;
 pub mod design;
 pub mod github;
 pub mod host;
@@ -442,6 +443,7 @@ impl AgentService {
             keep
         });
         archive::log_size(&store.conn());
+        conversations::log_size(&store.conn());
         let ideas = idea::load_parked(&store.conn()).unwrap_or_else(|err| {
             tracing::warn!("cannot load parked ideas: {err}");
             BTreeMap::new()
@@ -615,6 +617,9 @@ impl AgentService {
         self.set_projects(snapshot.parts.get("projects"));
         let mut sweep = tokio::time::interval(SWEEP_INTERVAL);
         let mut pruned_at = now_ms();
+        // Sessions' conversations from before they were indexed.
+        let s = self.clone();
+        tokio::spawn(async move { s.backfill().await });
         loop {
             tokio::select! {
                 update = updates.recv() => match update {

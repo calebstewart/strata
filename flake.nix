@@ -206,6 +206,12 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The palette's conversation search rows, offscreen.
+          palette-conversations = import ./nix/tests/palette-conversations.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The agent window's status strip and task lines, offscreen.
           status-strip = import ./nix/tests/status-strip.nix {
             inherit pkgs;

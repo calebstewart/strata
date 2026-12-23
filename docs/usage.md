@@ -113,11 +113,24 @@ What strata cannot see: a camera opened and closed again within a fraction of a 
 - agent sessions: "Go to …" for every agent, its state beside it, those waiting for you first. A hosted agent opens its project and its tab in the agent window; an agent in a terminal opens its project;
 - agent actions: "New agent in …", "Project intake in …", "Open design for …" and "Hand off … to a terminal";
 - "Clipboard history" (the same as `Mod+V`; `Esc` comes back to the search) and "Clear clipboard history";
+- "Search conversations…": find a session by what was said in it ([below](#searching-conversations));
 - the overlay's toggles, each named for what it will do: "Turn focus mode on for …" (the focused project), "Turn Wi-Fi off", "Turn Bluetooth on", "Mute output", "Unmute mic". A toggle is absent while there is nothing to switch (no adapter, no device), while it is already switching, and, for Bluetooth, while rfkill blocks it. All but focus mode work with strata-core down.
 
 With [two monitors](#two-monitors), a project on the other monitor reads "on DP-2" (its monitor's name): choosing it focuses it there. `Shift+Enter` on a project brings it to the monitor you are on instead. "Move project to other monitor" and "Move window to other monitor" do what `Mod+O` and `Mod+Shift+O` do.
 
 Results are ranked by fuzzy match and by what you pick often and recently. Type an absolute path (`/…` or `~/…`) to open it as a project. Reboot, power off and log out ask for a second `Enter`, and first ask your apps: if one wants to finish (a download running), the row says so, "Chromium asked to finish first: 2 downloads", and a second `Enter` goes ahead anyway. Lock runs at once, and so does suspend unless an app is holding it off, when it asks the same way. `↓` `↑` or `Ctrl+N` `Ctrl+P` move through the results. `Ctrl+U` clears the input, also while typing an agent's prompt or name or a design's path. `Esc` or a click outside closes the palette.
+
+### Searching conversations
+
+"Search conversations…" finds a session by something said in it: type a few words and the list shows the hosted sessions whose title, brief, prompts or replies contain any of them, best match first. Parked ideas are found the same way, by their title, brief or the intake conversation they were parked from. With nothing typed, the list shows the most recently active ones. Under the list is an excerpt of the selected one, with the words you typed highlighted. Tool calls and their output are not searched.
+
+- **Where.** The search starts in the focused project; the chip says which. `Tab` switches to all projects and back. Opened from Home, it searches every project.
+- **Enter.** On a session that's open, it goes to its tab. On a closed session it [reopens it](agents.md#reopening-a-closed-session). On a parked idea it resumes it in the project's intake tab, parking the conversation in progress there first. A discarded session still shows, as "gone", but there is nothing to open.
+- **`Esc`** goes back to the search.
+
+A session's text is indexed at the end of every turn and when you close it, so what was just said is found. Sessions from before strata kept this are indexed when strata-core starts. For each session strata keeps the first 64 KiB of the conversation and the newest 192 KiB; a longer one loses its middle. All sessions together are kept under 32 MiB: past that, the sessions active longest ago drop out, though their title and brief are still found.
+
+There is no key for it by default. To add one, bind `palette conversations` over Quickshell IPC (as the `clipboard` bind runs `palette clipboard`) in `programs.strata.binds`. A second press closes it.
 
 ## Notifications
 

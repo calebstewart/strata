@@ -866,6 +866,25 @@ pub fn turns(path: &Path) -> std::io::Result<Vec<(bool, String)>> {
     Ok(out)
 }
 
+/// [`turns`] of the complete lines from byte `offset` on, and the offset
+/// after them (a line still being written is left for later). For reading
+/// a growing transcript a turn at a time (`conversations`).
+pub fn turns_from(path: &Path, offset: u64) -> std::io::Result<(Vec<(bool, String)>, u64)> {
+    let (lines, end) = lines_from(path, offset)?;
+    let mut calls = Calls::default();
+    let mut out = Vec::new();
+    for (at, line) in lines {
+        for item in parse(&line, &format!("line-{at}"), 0, &mut calls) {
+            match item.body {
+                Body::Prompt { text, .. } => out.push((true, text)),
+                Body::Reply { text, .. } => out.push((false, text)),
+                _ => {}
+            }
+        }
+    }
+    Ok((out, end))
+}
+
 /// [`items`] for the line at byte `offset`.
 pub fn items_at(line: &str, offset: u64, now: i64, calls: &mut Calls) -> Vec<Item> {
     items(line, &format!("line-{offset}"), now, calls)
