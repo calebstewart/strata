@@ -136,6 +136,26 @@ fn a_compaction_summary_is_one_folded_line() {
         "Summary:\nIt said <system-reminder>x</system-reminder>."
     );
 
+    // With no blank line after the opening, or on one line, the summary
+    // is kept.
+    for (text, detail) in [
+        (
+            format!("{opening}\nSummary:\nAll done."),
+            "Summary:\nAll done.".to_owned(),
+        ),
+        (
+            format!("{opening}\r\n\r\nSummary:\r\nAll done."),
+            "Summary:\nAll done.".to_owned(),
+        ),
+        (
+            format!("{opening} Summary: all done."),
+            format!("{opening} Summary: all done."),
+        ),
+    ] {
+        let items = read(&[summary(Some(true), &text)]);
+        assert_eq!(items[0]["detail"], detail.as_str(), "{text:?}");
+    }
+
     // A huge summary is cut, and says so.
     let huge = format!("{opening}\n\n{}", "word ".repeat(20_000));
     let items = read(&[summary(Some(true), &huge)]);

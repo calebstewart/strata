@@ -260,7 +260,10 @@ const COMPACT_OPENING: &str = "This session is being continued from a previous c
 fn compact_summary(text: &str) -> Body {
     let mut rest = text.trim_start();
     if rest.starts_with(COMPACT_OPENING) {
-        rest = rest.split_once("\n\n").map_or("", |(_, r)| r).trim_start();
+        // Its line only: a summary on one line stays whole.
+        if let Some((_, r)) = rest.split_once('\n') {
+            rest = r.trim_start();
+        }
     }
     if rest.starts_with("<system-reminder>") {
         if let Some((_, r)) = rest.split_once("</system-reminder>") {
