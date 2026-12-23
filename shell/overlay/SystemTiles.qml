@@ -1,14 +1,17 @@
-// The overlay's control block beside the clock (#196): volume, the mic and
-// brightness as wide sliders over a row of Wi-Fi (or the network), Bluetooth,
-// keep awake and spend, a third row of power mode and the charge limit
-// (#244) where the machine has them, and below them, while media plays or is paused, the
-// now-playing card (MediaCard). Each row divides its width among the tiles in it, so
-// a tile that is absent (no backlight, no input device, no Bluetooth adapter)
-// leaves the others the room. A tile whose service is merely down (no
-// PipeWire, no NetworkManager, no strata-core) stays, as "--".
+// The overlay's control block beside the clock (#196): a row of wide
+// sliders (volume, the mic, brightness) over rows of toggle tiles (Wi-Fi or
+// the network, Bluetooth, keep awake, spend, power mode and the charge limit,
+// #244), and below them, while media plays or is paused, the now-playing
+// card (MediaCard). Which sliders and tiles show, and in what order, is
+// `sliderNames` and `tileNames` (programs.strata.overlay.sliders and .tiles,
+// #249). A tile whose device is absent (no backlight, no input device, no
+// Bluetooth adapter) drops out and the next takes its place; at most
+// `tileLimit` tiles show, four to a row, and a last row never holds one
+// alone. The tiles in a row share its width. A tile whose service is merely
+// down (no PipeWire, no NetworkManager, no strata-core) stays, as "--".
 //
 // The sliders take drag and wheel, the round buttons toggle, and a tile's
-// list opens below both rows, as wide as the block (ListPanel), pushing the
+// list opens below the rows, as wide as the block (ListPanel), pushing the
 // boxes down. One list is open at a time (`openList`): opening another swaps
 // them, and opening any pins the shade (`host.pin()`); closing one leaves it
 // pinned. The tiles take plain values and call plain functions, so the test
@@ -58,6 +61,108 @@ Column {
     // The shade is on screen (open, or sliding away): the now-playing card
     // animates and holds the player it shows.
     property bool shown: false
+
+    // The sliders and toggle tiles to show, in order (#249): ShellConfig's
+    // overlaySliders and overlayTiles. Unknown names, and a name again, are
+    // left out.
+    property var sliderNames: ["volume", "mic", "brightness"]
+    property var tileNames: ["network", "bluetooth", "keep-awake", "spend", "power-mode", "charge-limit"]
+    // The most tiles shown: two rows of four, so the shade grows no taller
+    // than that whatever is listed. Fixed; a property so the test can
+    // lower it below the catalogue.
+    property int tileLimit: 8
+    readonly property int tilesPerRow: 4
+
+    // Whether each one's device is there; a name not here is always there.
+    readonly property var sliderPresent: ({
+            "volume": true,
+            "mic": hasMicTile,
+            "brightness": system.hasBacklight
+        })
+    readonly property var tilePresent: ({
+            "network": true,
+            "bluetooth": hasBluetooth,
+            "keep-awake": true,
+            "spend": true,
+            "power-mode": hasProfileTile,
+            "charge-limit": hasChargeTile
+        })
+
+    // The names listed, known, once each and present, in order.
+    function chosen(names, present) {
+        const out = [];
+        for (const n of names ?? [])
+            if (n in present && present[n] && !out.includes(n))
+                out.push(n);
+        return out;
+    }
+    readonly property var shownSliders: chosen(sliderNames, sliderPresent)
+    readonly property var shownTiles: chosen(tileNames, tilePresent).slice(0, tileLimit)
+
+    // How many tiles each row holds: rows of four, but a last row of one
+    // takes one from the row above (5 is 3 + 2, 6 is 4 + 2).
+    function rowSizes(n) {
+        const rows = [];
+        for (let left = n; left > 0; left -= tilesPerRow)
+            rows.push(Math.min(tilesPerRow, left));
+        if (rows.length > 1 && rows[rows.length - 1] === 1) {
+            rows[rows.length - 2] -= 1;
+            rows[rows.length - 1] += 1;
+        }
+        return rows;
+    }
+    readonly property var tileRows: rowSizes(shownTiles.length)
+
+    // Where a tile sits in the tile rows, { x, y, width }, or null when it
+    // is not shown.
+    function tileSlot(name) {
+        let i = shownTiles.indexOf(name);
+        if (i < 0)
+            return null;
+        let row = 0;
+        while (i >= tileRows[row]) {
+            i -= tileRows[row];
+            row += 1;
+        }
+        const n = tileRows[row];
+        const w = (width - spacing * (n - 1)) / n;
+        return { x: i * (w + spacing), y: row * (Theme.tileHeight + spacing), width: w };
+    }
+
+    // Where a slider sits in its row, as tileSlot.
+    function sliderSlot(name) {
+        const i = shownSliders.indexOf(name);
+        if (i < 0)
+            return null;
+        const n = shownSliders.length;
+        const w = (width - spacing * (n - 1)) / n;
+        return { x: i * (w + spacing), y: 0, width: w };
+    }
+
+    // The tile or slider each list opens from: a list whose owner is not
+    // shown (taken out, or its device gone) closes.
+    readonly property var listOwner: ({
+            "output": "volume",
+            "input": "mic",
+            "wifi": "network",
+            "bluetooth": "bluetooth",
+            "awake": "keep-awake",
+            "spend": "spend",
+            "profile": "power-mode",
+            "charge": "charge-limit"
+        })
+    function ownerShown(list) {
+        const owner = listOwner[list];
+        return owner === undefined || shownTiles.includes(owner) || shownSliders.includes(owner);
+    }
+    onShownTilesChanged: {
+        if (openList !== "" && !ownerShown(openList))
+            closeList();
+    }
+    onShownSlidersChanged: {
+        if (openList !== "" && !ownerShown(openList))
+            closeList();
+    }
 
     // The list that is open below the rows: "output", "input", "wifi",
     // "bluetooth", "awake", "spend", "profile", "charge", or "" for none.
@@ -800,22 +905,23 @@ Column {
 
     spacing: Theme.spaceS
 
-    Row {
+    // The sliders, in `shownSliders` order, sharing the row.
+    Item {
         id: sliders
 
-        // The tiles in the row share its width.
-        readonly property int shown: Array.prototype.filter.call(children, c => c.visible).length
-        readonly property real cellWidth: (width - spacing * Math.max(0, shown - 1)) / Math.max(1, shown)
-
+        visible: block.shownSliders.length > 0
         width: block.width
-        spacing: Theme.spaceS
+        height: Theme.sliderHeight
 
         SliderTile {
             id: volume
 
             readonly property bool available: block.system.hasVolume
+            readonly property var slot: block.sliderSlot("volume")
 
-            width: sliders.cellWidth
+            visible: slot !== null
+            x: slot?.x ?? 0
+            width: slot?.width ?? 0
             glyph: block.system.muted ? "mute" : "volume"
             iconKind: !available ? "disabled" : block.system.muted ? "off" : "neutral"
             eyebrow: "Volume"
@@ -842,9 +948,11 @@ Column {
             id: mic
 
             readonly property bool available: block.system.hasMic
+            readonly property var slot: block.sliderSlot("mic")
 
-            visible: block.hasMicTile
-            width: sliders.cellWidth
+            visible: slot !== null
+            x: slot?.x ?? 0
+            width: slot?.width ?? 0
             glyph: block.system.micMuted ? "mic-off" : "mic"
             iconKind: !available ? "disabled" : block.system.micMuted ? "off" : user !== "" ? "live" : "neutral"
             eyebrow: "Mic"
@@ -869,8 +977,11 @@ Column {
         SliderTile {
             id: brightness
 
-            visible: block.system.hasBacklight
-            width: sliders.cellWidth
+            readonly property var slot: block.sliderSlot("brightness")
+
+            visible: slot !== null
+            x: slot?.x ?? 0
+            width: slot?.width ?? 0
             glyph: "sun"
             eyebrow: "Brightness"
             detail: block.system.backlightLabel
@@ -882,20 +993,23 @@ Column {
         }
     }
 
-    Row {
+    // The toggle tiles, in `shownTiles` order, in `tileRows`.
+    Item {
         id: toggles
 
-        // The tiles in the row share its width.
-        readonly property int shown: Array.prototype.filter.call(children, c => c.visible).length
-        readonly property real cellWidth: (width - spacing * Math.max(0, shown - 1)) / Math.max(1, shown)
-
+        visible: block.tileRows.length > 0
         width: block.width
-        spacing: Theme.spaceS
+        height: block.tileRows.length * Theme.tileHeight + Math.max(0, block.tileRows.length - 1) * block.spacing
 
         Tile {
             id: networkTile
 
-            width: toggles.cellWidth
+            readonly property var slot: block.tileSlot("network")
+
+            visible: slot !== null
+            x: slot?.x ?? 0
+            y: slot?.y ?? 0
+            width: slot?.width ?? 0
             glyph: block.network.glyph
             iconKind: block.network.iconKind
             eyebrow: block.network.eyebrow
@@ -920,8 +1034,12 @@ Column {
         Tile {
             id: bluetoothTile
 
-            visible: block.hasBluetooth
-            width: toggles.cellWidth
+            readonly property var slot: block.tileSlot("bluetooth")
+
+            visible: slot !== null
+            x: slot?.x ?? 0
+            y: slot?.y ?? 0
+            width: slot?.width ?? 0
             glyph: block.bluetoothState.glyph
             iconKind: block.bluetoothState.iconKind
             eyebrow: "Bluetooth"
@@ -944,7 +1062,12 @@ Column {
         Tile {
             id: awakeTile
 
-            width: toggles.cellWidth
+            readonly property var slot: block.tileSlot("keep-awake")
+
+            visible: slot !== null
+            x: slot?.x ?? 0
+            y: slot?.y ?? 0
+            width: slot?.width ?? 0
             glyph: "cup"
             iconKind: block.awakeState.iconKind
             eyebrow: "Keep awake"
@@ -969,7 +1092,12 @@ Column {
         Tile {
             id: spendTile
 
-            width: toggles.cellWidth
+            readonly property var slot: block.tileSlot("spend")
+
+            visible: slot !== null
+            x: slot?.x ?? 0
+            y: slot?.y ?? 0
+            width: slot?.width ?? 0
             glyph: "coin"
             eyebrow: block.hasLimits ? "Spend" : "Spend · week"
             value: block.spend ? "$" + block.spend.costUsd.toFixed(2) : "--"
@@ -986,26 +1114,18 @@ Column {
             host: block.host
             onClicked: block.toggleList("spend")
         }
-    }
 
-    // The third row (#244): power mode and the charge limit, each there
-    // only with its daemon (or battery), sharing the row's width. With
-    // neither, the row is left out.
-    Row {
-        id: powerRow
-
-        readonly property int shown: Array.prototype.filter.call(children, c => c.visible).length
-        readonly property real cellWidth: (width - spacing * Math.max(0, shown - 1)) / Math.max(1, shown)
-
-        visible: block.hasProfileTile || block.hasChargeTile
-        width: block.width
-        spacing: Theme.spaceS
-
+        // Power mode and the charge limit (#244), each with its daemon (or
+        // battery).
         Tile {
             id: profileTile
 
-            visible: block.hasProfileTile
-            width: powerRow.cellWidth
+            readonly property var slot: block.tileSlot("power-mode")
+
+            visible: slot !== null
+            x: slot?.x ?? 0
+            y: slot?.y ?? 0
+            width: slot?.width ?? 0
             glyph: block.profileState.glyph
             iconKind: block.profileState.iconKind
             eyebrow: "Power mode"
@@ -1028,8 +1148,12 @@ Column {
         Tile {
             id: chargeTile
 
-            visible: block.hasChargeTile
-            width: powerRow.cellWidth
+            readonly property var slot: block.tileSlot("charge-limit")
+
+            visible: slot !== null
+            x: slot?.x ?? 0
+            y: slot?.y ?? 0
+            width: slot?.width ?? 0
             glyph: block.chargeState.glyph
             iconKind: block.chargeState.iconKind
             eyebrow: "Charge limit"

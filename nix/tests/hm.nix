@@ -103,8 +103,9 @@ let
   # with everything a string literal must escape (both quotes, a backslash,
   # a `$` and a newline), which must reach ShellConfig.qml as exactly this
   # command, no lock on idle, the lock screen's footer status off and its
-  # desktop fade on, and the share picker remembering by default with an xdph
-  # setting of the user's own.
+  # desktop fade on, the share picker remembering by default with an xdph
+  # setting of the user's own, and the overlay with two tiles, reordered, and
+  # no sliders.
   quotedSuspend = "systemctl suspend && echo \"it's done\" \\ \${HOME}\n";
   altFiles =
     (hm.extendModules {
@@ -114,6 +115,11 @@ let
           programs.strata.idle.lockAfter = null;
           programs.strata.lock.systemStatus.enable = false;
           programs.strata.lock.desktopFade.enable = true;
+          programs.strata.overlay.tiles = [
+            "spend"
+            "network"
+          ];
+          programs.strata.overlay.sliders = [ ];
           programs.strata.sharePicker.rememberByDefault = true;
           programs.strata.sharePicker.extraConfig = ''
             screencopy {
@@ -127,6 +133,27 @@ let
         }
       ];
     }).config.home-files;
+  # A tile or slider listed twice fails evaluation (an assertion, which
+  # homeManagerConfiguration throws; the same home without it evaluates).
+  evaluates =
+    overlay:
+    (builtins.tryEval
+      (hm.extendModules { modules = [ { programs.strata.overlay = overlay; } ]; })
+      .config.home-files.drvPath
+    ).success;
+  repeatedTile = evaluates {
+    tiles = [
+      "spend"
+      "network"
+      "spend"
+    ];
+  };
+  repeatedSlider = evaluates {
+    sliders = [
+      "mic"
+      "mic"
+    ];
+  };
   # Remote access on: its bridge's unit, and strata-core told it is there.
   remoteFiles =
     (hm.extendModules { modules = [ { programs.strata.agents.remote.enable = true; } ]; })
@@ -724,6 +751,20 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   done
   grep -qF 'idleLockAfter: -1' "$qshell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks a skipped lock as -1"; cat "$qshell/ShellConfig.qml"; exit 1; }
+  # The overlay's tiles and sliders (#249): today's set by default, and the
+  # home's own, in its order.
+  grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","spend","power-mode","charge-limit"]' "$shell/ShellConfig.qml" \
+    || { echo "ShellConfig.qml lacks the default overlay tiles"; cat "$shell/ShellConfig.qml"; exit 1; }
+  grep -qF 'overlaySliders: ["volume","mic","brightness"]' "$shell/ShellConfig.qml" \
+    || { echo "ShellConfig.qml lacks the default overlay sliders"; cat "$shell/ShellConfig.qml"; exit 1; }
+  grep -qF 'overlayTiles: ["spend","network"]' "$qshell/ShellConfig.qml" \
+    || { echo "ShellConfig.qml lacks the chosen overlay tiles"; cat "$qshell/ShellConfig.qml"; exit 1; }
+  grep -qF 'overlaySliders: []' "$qshell/ShellConfig.qml" \
+    || { echo "ShellConfig.qml lacks the empty overlay sliders"; cat "$qshell/ShellConfig.qml"; exit 1; }
+  ${if repeatedTile then "echo 'a repeated overlay tile does not fail evaluation'; exit 1" else ""}
+  ${
+    if repeatedSlider then "echo 'a repeated overlay slider does not fail evaluation'; exit 1" else ""
+  }
   test ! -e "$shell/lock" \
     || { echo "the main shell config carries the lock screen"; exit 1; }
   test ! -e "$shell/design" || { echo "the main shell config carries the design viewer"; exit 1; }

@@ -1,9 +1,10 @@
 # The Quickshell configuration: the QML under shell/ plus a generated
 # Theme.qml and ShellConfig.qml (the settings the shell reads: the suspend
-# command and the idle chain's timeouts).
+# command, the idle chain's timeouts and the overlay's tiles and sliders).
 #
 # The palette, scale and font families are override arguments
-# (`themePalette`, `uiScale`, `uiFonts`, `uiReducedMotion`, `suspendCommand`, `idle`; not `palette`, which callPackage
+# (`themePalette`, `uiScale`, `uiFonts`, `uiReducedMotion`, `suspendCommand`, `idle`,
+# `overlayTiles`, `overlaySliders`; not `palette`, which callPackage
 # would fill with the nixpkgs package of that name), so the home-manager
 # module recolours the shell with `.override { themePalette = ...; }` and
 # only this runCommand is rebuilt. `uiFonts` holds family names only
@@ -26,6 +27,21 @@
     screenOffAfter = 300;
     suspendAfter = 600;
   },
+  # programs.strata.overlay.tiles and .sliders (#249): which the overlay
+  # shows, in order.
+  overlayTiles ? [
+    "network"
+    "bluetooth"
+    "keep-awake"
+    "spend"
+    "power-mode"
+    "charge-limit"
+  ],
+  overlaySliders ? [
+    "volume"
+    "mic"
+    "brightness"
+  ],
 }:
 let
   theme = import ./theme.nix { inherit lib; };
@@ -73,6 +89,10 @@ runCommand "strata-shell-0.1.0"
           readonly property int idleLockAfter: ${toString (seconds idle.lockAfter)}
           readonly property int idleScreenOffAfter: ${toString (seconds idle.screenOffAfter)}
           readonly property int idleSuspendAfter: ${toString (seconds idle.suspendAfter)}
+          // programs.strata.overlay.tiles and .sliders: the overlay's
+          // toggle tiles and sliders, in order.
+          readonly property var overlayTiles: ${builtins.toJSON overlayTiles}
+          readonly property var overlaySliders: ${builtins.toJSON overlaySliders}
       }
     '';
     passAsFile = [
@@ -88,6 +108,8 @@ runCommand "strata-shell-0.1.0"
         uiReducedMotion
         suspendCommand
         idle
+        overlayTiles
+        overlaySliders
         ;
     };
 

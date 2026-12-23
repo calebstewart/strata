@@ -393,6 +393,9 @@ Rectangle {
             bt.calls = [];
             block.power = { profiles: null, charge: null };
             block.battery = null;
+            block.tileNames = ["network", "bluetooth", "keep-awake", "spend", "power-mode", "charge-limit"];
+            block.sliderNames = ["volume", "mic", "brightness"];
+            block.tileLimit = 8;
             host.calls = [];
             block.closeList();
             // The lists a test left open close on the next polish.
@@ -1744,9 +1747,10 @@ Rectangle {
             return Object.assign({ enabled: true, end: 80, once: false }, fields);
         }
 
-        // Two rows and the power row, once laid out.
+        // The slider row and the tile rows, once laid out.
         function powerRowShown() {
-            tryCompare(block, "height", Theme.sliderHeight + Theme.tileHeight * 2 + Theme.spaceS * 2);
+            const n = block.tileRows.length;
+            tryCompare(block, "height", Theme.sliderHeight + (Theme.tileHeight + Theme.spaceS) * n);
         }
 
         function test_no_power_row_without_either_daemon() {
@@ -1762,7 +1766,10 @@ Rectangle {
             const t = profileTile();
             verify(t.visible);
             verify(!chargeTile().visible);
-            compare(t.width, block.width);
+            // Without Bluetooth, four tiles: power mode joins the row.
+            compare(block.tileRows, [4]);
+            compare(t.width, (block.width - 3 * Theme.spaceS) / 4);
+            compare(t.y, 0);
             compare(t.value, "--");
             compare(t.detail, "no strata-core");
             compare(t.iconKind, "disabled");
@@ -1771,15 +1778,28 @@ Rectangle {
             compare(daemon.calls, []);
         }
 
-        function test_the_power_row_shares_its_width() {
+        function test_power_mode_and_the_charge_limit_follow_the_rest() {
+            // Five tiles without Bluetooth: 3 + 2, the two power tiles below.
             block.power = { profiles: profilesPart({}), charge: chargePart({}) };
             powerRowShown();
+            compare(block.tileRows, [3, 2]);
             const half = (block.width - Theme.spaceS) / 2;
             compare(profileTile().width, half);
             compare(chargeTile().width, half);
+            compare(profileTile().y, Theme.tileHeight + Theme.spaceS);
             verify(chargeTile().x > profileTile().x + half);
+            // With Bluetooth, six: 4 + 2.
+            showBluetooth();
+            compare(block.tileRows, [4, 2]);
+            powerRowShown();
+            compare(profileTile().width, half);
+            compare(network().width, (block.width - 3 * Theme.spaceS) / 4);
+            bt.present = false;
+            // The charge limit alone joins the first row.
             block.power = { profiles: null, charge: chargePart({}) };
-            tryCompare(chargeTile(), "width", block.width);
+            compare(block.tileRows, [4]);
+            compare(chargeTile().y, 0);
+            compare(chargeTile().width, (block.width - 3 * Theme.spaceS) / 4);
         }
 
         function test_power_mode_states() {
@@ -1909,6 +1929,87 @@ Rectangle {
             tryCompare(list, "rows", list.rows);
             compare(list.rows.map(r => r.current), [false, true, false]);
             block.power = { profiles: null, charge: null };
+            compare(block.openList, "");
+        }
+
+        // Chosen tiles and sliders (#249).
+        function test_rows_of_four_never_one_alone() {
+            compare([0, 1, 2, 3, 4, 5, 6, 7, 8].map(n => block.rowSizes(n)), [[], [1], [2], [3], [4], [3, 2], [4, 2], [4, 3], [4, 4]]);
+        }
+
+        function test_a_tile_left_out_of_the_list_is_gone() {
+            block.tileNames = ["network", "keep-awake"];
+            verify(!spendTile().visible);
+            verify(network().visible && awakeTile().visible);
+            const half = (block.width - Theme.spaceS) / 2;
+            compare(network().width, half);
+            compare(awakeTile().width, half);
+            // Bluetooth appearing does not bring back a tile not listed.
+            bt.present = true;
+            verify(!bluetoothTile().visible);
+            compare(block.shownTiles, ["network", "keep-awake"]);
+        }
+
+        function test_tiles_follow_the_list() {
+            bt.present = true;
+            block.tileNames = ["spend", "keep-awake", "bluetooth", "network"];
+            const quarter = (block.width - 3 * Theme.spaceS) / 4;
+            compare(spendTile().x, 0);
+            compare(awakeTile().x, quarter + Theme.spaceS);
+            compare(bluetoothTile().x, 2 * (quarter + Theme.spaceS));
+            compare(network().x, 3 * (quarter + Theme.spaceS));
+        }
+
+        function test_unknown_and_repeated_names_are_left_out() {
+            block.tileNames = ["network", "night-light", "network", "spend"];
+            compare(block.shownTiles, ["network", "spend"]);
+            block.sliderNames = ["volume", "volume", "balance"];
+            compare(block.shownSliders, ["volume"]);
+        }
+
+        function test_never_more_than_the_limit_and_missing_ones_make_room() {
+            block.power = { profiles: profilesPart({}), charge: chargePart({}) };
+            block.tileLimit = 4;
+            // No Bluetooth: the fifth listed (power mode) takes its place.
+            compare(block.shownTiles, ["network", "keep-awake", "spend", "power-mode"]);
+            verify(profileTile().visible);
+            verify(!chargeTile().visible);
+            powerRowShown();
+            compare(block.tileRows, [4]);
+            // With an adapter, Bluetooth is listed earlier and pushes power
+            // mode out.
+            bt.present = true;
+            compare(block.shownTiles, ["network", "bluetooth", "keep-awake", "spend"]);
+            verify(!profileTile().visible);
+            verify(tiles().filter(t => t.visible).length <= block.tileLimit);
+        }
+
+        function test_no_tiles_leaves_the_sliders() {
+            block.tileNames = [];
+            tryCompare(block, "height", Theme.sliderHeight);
+            verify(tiles().every(t => !t.visible));
+        }
+
+        function test_sliders_follow_their_list() {
+            block.sliderNames = ["brightness", "volume"];
+            verify(!micTile().visible);
+            const half = (block.width - Theme.spaceS) / 2;
+            compare(brightnessTile().x, 0);
+            compare(sliders()[0].x, half + Theme.spaceS);
+            compare(sliders()[0].width, half);
+            // None: the row is left out and the tiles move up.
+            block.sliderNames = [];
+            tryCompare(block, "height", Theme.tileHeight);
+            verify(sliders().every(v => !v.visible));
+        }
+
+        function test_an_open_list_closes_when_its_tile_is_taken_out() {
+            block.toggleList("wifi");
+            compare(block.openList, "wifi");
+            block.tileNames = ["keep-awake", "spend"];
+            compare(block.openList, "");
+            block.toggleList("output");
+            block.sliderNames = ["mic"];
             compare(block.openList, "");
         }
 

@@ -286,6 +286,68 @@ in
       '';
     };
 
+    # The overlay's catalogues (#249): shell/overlay/SystemTiles.qml knows
+    # the same names.
+    overlay.tiles = lib.mkOption {
+      type = lib.types.listOf (
+        lib.types.enum [
+          "network"
+          "bluetooth"
+          "keep-awake"
+          "spend"
+          "power-mode"
+          "charge-limit"
+        ]
+      );
+      default = [
+        "network"
+        "bluetooth"
+        "keep-awake"
+        "spend"
+        "power-mode"
+        "charge-limit"
+      ];
+      example = [
+        "network"
+        "keep-awake"
+        "power-mode"
+        "spend"
+      ];
+      description = ''
+        The overlay's toggle tiles, in order, filling rows of four (a last
+        row never holds one tile alone). A tile whose device is missing (no
+        Bluetooth adapter, no power-profiles-daemon, a battery without a
+        charge limit) drops out and the next one in the list takes its
+        place. At most 8 are shown; further names are fallbacks for a
+        machine that lacks some devices. An empty list leaves only the
+        sliders. Each name once.
+      '';
+    };
+
+    overlay.sliders = lib.mkOption {
+      type = lib.types.listOf (
+        lib.types.enum [
+          "volume"
+          "mic"
+          "brightness"
+        ]
+      );
+      default = [
+        "volume"
+        "mic"
+        "brightness"
+      ];
+      example = [
+        "brightness"
+        "volume"
+      ];
+      description = ''
+        The overlay's sliders, in order, in one row. Mic drops out with no
+        input device, and brightness with no backlight. An empty list leaves
+        out the row. Each name once.
+      '';
+    };
+
     fonts = {
       sans = fontOption {
         what = "sans-serif face, for nearly all of strata's UI text";

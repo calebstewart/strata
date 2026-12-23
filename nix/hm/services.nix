@@ -27,6 +27,8 @@ let
           suspendAfter
           ;
       };
+      overlayTiles = cfg.overlay.tiles;
+      overlaySliders = cfg.overlay.sliders;
     }
   }/share/strata/shell";
 
@@ -192,6 +194,14 @@ in
         {
           assertion = theme.missingSlots cfg.palette == [ ];
           message = "programs.strata.palette is missing ${lib.concatStringsSep ", " (theme.missingSlots cfg.palette)}.";
+        }
+        {
+          assertion = lib.allUnique cfg.overlay.tiles;
+          message = "programs.strata.overlay.tiles lists a tile more than once.";
+        }
+        {
+          assertion = lib.allUnique cfg.overlay.sliders;
+          message = "programs.strata.overlay.sliders lists a slider more than once.";
         }
       ];
 

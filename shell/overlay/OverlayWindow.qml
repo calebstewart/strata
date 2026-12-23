@@ -170,10 +170,9 @@ PanelWindow {
                     }
                 }
 
-                // The control block beside the clock: volume and brightness
-                // over the network, Bluetooth, keep awake and spend, power
-                // mode and the charge limit, then the now-playing card
-                // (SystemTiles).
+                // The control block beside the clock: the sliders over the
+                // toggle tiles the home chose (programs.strata.overlay), then
+                // the now-playing card (SystemTiles).
                 SystemTiles {
                     id: tiles
 
@@ -188,6 +187,8 @@ PanelWindow {
                     // On screen, not only open: the card still animates
                     // while the shade slides away.
                     shown: root.visible
+                    sliderNames: ShellConfig.overlaySliders
+                    tileNames: ShellConfig.overlayTiles
                     spend: StrataState.parts.spend ?? null
                     limits: StrataState.parts.limits ?? null
                     capture: StrataState.parts.capture?.uses ?? []
