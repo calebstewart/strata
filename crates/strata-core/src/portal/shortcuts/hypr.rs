@@ -2,7 +2,7 @@
 //! the keymap, and `eval` (Lua) to bind, unbind and capture.
 //!
 //! `hl.unbind(combo)` removes every bind on the combo, so it is only sent
-//! while the bind there is still ours (read back first): a key a nix bind
+//! while the bind there is still the shortcut's own (read back first): a key a nix bind
 //! took after a reload is never unbound from it.
 //!
 //! **Capture.** While the shell takes a new key, Hyprland is put in the
@@ -134,12 +134,12 @@ impl Binder for Hyprland {
         Box::pin(async move { self.eval(&bind_lua(name, trigger, description)).await })
     }
 
-    fn unbind<'a>(&'a self, trigger: &'a Trigger) -> BoxFuture<'a, Result<(), String>> {
+    fn unbind<'a>(&'a self, name: u64, trigger: &'a Trigger) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let live = self.read().await?;
             let ours = live.iter().any(|b| {
                 b.submap.is_empty()
-                    && b.description.starts_with(&format!("{APP}:"))
+                    && b.ours() == Some(name)
                     && trigger.taken_by(b.modmask, &b.key, false)
             });
             if !ours {

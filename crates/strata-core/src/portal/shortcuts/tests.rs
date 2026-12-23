@@ -78,16 +78,19 @@ impl Binder for FakeHypr {
         })
     }
 
-    fn unbind<'a>(&'a self, trigger: &'a Trigger) -> BoxFuture<'a, Result<(), String>> {
+    fn unbind<'a>(&'a self, name: u64, trigger: &'a Trigger) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            self.log
-                .lock()
-                .unwrap()
-                .push(format!("unbind {}", trigger.combo()));
-            self.binds
-                .lock()
-                .unwrap()
-                .retain(|b| !(b.ours().is_some() && trigger.taken_by(b.modmask, &b.key, false)));
+            let mut binds = self.binds.lock().unwrap();
+            let ours =
+                |b: &LiveBind| b.ours() == Some(name) && trigger.taken_by(b.modmask, &b.key, false);
+            // As Hyprland's: only sent while the bind there is this one's.
+            if binds.iter().any(ours) {
+                self.log
+                    .lock()
+                    .unwrap()
+                    .push(format!("unbind {}", trigger.combo()));
+                binds.retain(|b| !ours(b));
+            }
             Ok(())
         })
     }
@@ -101,7 +104,11 @@ impl Binder for FakeHypr {
 }
 
 #[derive(Default)]
-struct FakeKeys(Mutex<BTreeMap<u64, (String, String)>>);
+struct FakeKeys(
+    Mutex<BTreeMap<u64, (String, String)>>,
+    /// Not registered with Hyprland.
+    std::sync::atomic::AtomicBool,
+);
 
 impl Keys for FakeKeys {
     fn register(&self, name: u64, description: &str, trigger: &str) {
@@ -112,6 +119,9 @@ impl Keys for FakeKeys {
     }
     fn unregister(&self, name: u64) {
         self.0.lock().unwrap().remove(&name);
+    }
+    fn connected(&self) -> bool {
+        !self.1.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -564,14 +574,19 @@ async fn another_connection_cannot_use_a_session() {
 #[tokio::test(start_paused = true)]
 async fn capture_ends_on_its_own() {
     let f = Fixture::new(vec![]);
+    let mut events = f.hub.events();
     f.core.capture(true).await.unwrap();
     tokio::time::sleep(CAPTURE_FOR + std::time::Duration::from_secs(1)).await;
     assert_eq!(f.hypr.log(), ["capture true", "capture false"]);
+    // The shell is told, and stops waiting for a key.
+    let e = events.recv().await.unwrap();
+    assert_eq!(e.method, "shortcuts.captureEnded");
 
     // Ended by the shell first: the timer leaves it be.
     f.core.capture(true).await.unwrap();
     f.core.capture(false).await.unwrap();
     tokio::time::sleep(CAPTURE_FOR * 2).await;
+    assert!(events.try_recv().is_err(), "ended by the shell: no event");
     assert_eq!(
         f.hypr.log(),
         [
@@ -592,4 +607,105 @@ async fn configure_asks_the_shell_for_the_keys_list() {
     let e = events.recv().await.unwrap();
     assert_eq!(e.method, "shortcuts.configure");
     assert_eq!(e.params, json!({ "appId": SIGNAL }));
+}
+
+#[tokio::test]
+async fn a_session_that_ends_while_asking_binds_nothing() {
+    let f = Fixture::new(vec![]);
+    let s = f.session(1, "");
+    let bound = f.bind(&s, &[("play", "Play / pause", "LOGO+p")]);
+    f.card().await;
+    f.core.end_session(&s).await;
+    f.answer(0, json!({ "play": "SUPER + P" })).await;
+    let _ = bound.await.unwrap();
+    assert!(f.hypr.log().is_empty(), "{:?}", f.hypr.log());
+    assert!(f.keys.0.lock().unwrap().is_empty());
+    assert_eq!(f.part("appShortcuts"), json!([]));
+}
+
+#[test]
+fn a_stored_row_is_taken_over_by_a_new_approval() {
+    let store = Store::open_in_memory().unwrap();
+    let conn = store.conn();
+    let first = store::insert(&conn, SIGNAL, "ptt", "Push to talk", None).unwrap();
+    let t = Trigger::parse("CTRL+SHIFT+m").unwrap();
+    let again = store::insert(&conn, SIGNAL, "ptt", "Talk", Some(&t)).unwrap();
+    assert_eq!(first, again);
+    let rows = store::load(&conn).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].trigger, Some(t));
+}
+
+#[tokio::test]
+async fn a_rebind_the_store_refuses_leaves_the_old_key() {
+    let f = Fixture::new(vec![]);
+    let s = f.session(1, SIGNAL);
+    let bound = f.bind(&s, &signal_shortcuts()[..1]);
+    f.answer(0, json!({ "ptt": "CTRL + SHIFT + M" })).await;
+    bound.await.unwrap().unwrap();
+    let name = f.core.find(SIGNAL, Some("ptt"))[0];
+    f.store
+        .conn()
+        .execute("DROP TABLE app_shortcuts", [])
+        .unwrap();
+    assert!(f.core.rebind(name, Some("CTRL + ALT + P")).await.is_err());
+    assert_eq!(f.hypr.ours(), ["5:M"]);
+    assert_eq!(f.part("appShortcuts")[0]["state"], "bound");
+}
+
+#[tokio::test]
+async fn binds_with_no_shortcut_are_unbound_on_sync() {
+    // One left by an earlier run, for a shortcut removed since.
+    let left = LiveBind {
+        modmask: keys::SUPER | 16,
+        key: "P".into(),
+        description: format!("{APP}:99:{SIGNAL}/play"),
+        ..Default::default()
+    };
+    let f = Fixture::new(vec![left, nix(keys::SUPER, "Q", "close-window")]);
+    f.core.sync().await;
+    assert_eq!(f.hypr.log(), ["unbind SUPER + P"]);
+    assert!(f.hypr.ours().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_shortcut_still_frees_its_key_when_removed() {
+    let f = Fixture::new(vec![]);
+    let s = f.session(1, SIGNAL);
+    let bound = f.bind(&s, &signal_shortcuts()[..1]);
+    f.answer(0, json!({ "ptt": "CTRL + SHIFT + M" })).await;
+    bound.await.unwrap().unwrap();
+    // A restart: the bind is still in Hyprland, the entry starts as failed.
+    let f = Fixture::with_store(f.store.clone(), f.hypr.clone());
+    assert_ne!(f.part("appShortcuts")[0]["state"], "bound");
+    let name = f.core.find(SIGNAL, Some("ptt"))[0];
+    f.core.rebind(name, None).await.unwrap();
+    assert!(f.hypr.ours().is_empty());
+}
+
+#[tokio::test]
+async fn named_keys_conflict_whatever_their_case() {
+    let f = Fixture::new(vec![]);
+    let s = f.session(1, SIGNAL);
+    let bound = f.bind(&s, &[("play", "Play", "LOGO+XF86AudioPlay")]);
+    f.answer(0, json!({ "play": "SUPER + XF86AudioPlay" }))
+        .await;
+    bound.await.unwrap().unwrap();
+    assert_eq!(
+        f.core.check("SUPER + xf86audioplay", None).await["problem"],
+        "taken"
+    );
+}
+
+#[tokio::test]
+async fn bound_shortcuts_are_not_working_while_unregistered() {
+    let f = Fixture::new(vec![]);
+    let s = f.session(1, SIGNAL);
+    let bound = f.bind(&s, &signal_shortcuts()[..1]);
+    f.answer(0, json!({ "ptt": "CTRL + SHIFT + M" })).await;
+    bound.await.unwrap().unwrap();
+    assert_eq!(f.part("appShortcuts")[0]["state"], "bound");
+    f.keys.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    f.core.publish();
+    assert_eq!(f.part("appShortcuts")[0]["state"], "unregistered");
 }

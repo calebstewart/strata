@@ -46,6 +46,7 @@ pkgs.runCommand "strata-access-card-test"
     QtObject {
         property bool connected: true
         signal resynced
+        signal event(string method, var params)
         property var calls: []
         property var replies: ({})
         function call(method, params, callback) {

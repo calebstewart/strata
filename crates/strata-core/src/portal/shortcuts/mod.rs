@@ -96,7 +96,8 @@ pub trait Binder: Send + Sync {
         trigger: &'a Trigger,
         description: &'a str,
     ) -> BoxFuture<'a, Result<(), String>>;
-    fn unbind<'a>(&'a self, trigger: &'a Trigger) -> BoxFuture<'a, Result<(), String>>;
+    /// Unbinds `trigger` only while the bind there is the shortcut `name`'s.
+    fn unbind<'a>(&'a self, name: u64, trigger: &'a Trigger) -> BoxFuture<'a, Result<(), String>>;
     /// Into the capture submap (no binds but Escape) or back out.
     fn capture(&self, on: bool) -> BoxFuture<'_, Result<(), String>>;
 }
@@ -105,6 +106,9 @@ pub trait Binder: Send + Sync {
 pub trait Keys: Send + Sync {
     fn register(&self, name: u64, description: &str, trigger: &str);
     fn unregister(&self, name: u64);
+    /// Whether the shortcuts are registered with Hyprland now: without it,
+    /// a bound key reaches no app.
+    fn connected(&self) -> bool;
 }
 
 /// The interface's signals, to a session.
@@ -357,7 +361,7 @@ impl Shortcuts {
     /// the new ones, and returns what the session has bound. `None` when
     /// the user denied (1); `Err` for anything else (2).
     pub async fn bind_shortcuts(
-        &self,
+        self: &Arc<Self>,
         dialogs: &Dialogs,
         session: &OwnedObjectPath,
         sender: Option<&str>,
@@ -407,7 +411,16 @@ impl Shortcuts {
                 })
                 .await;
             match answer.response {
-                0 => self.approve(&app_id, session, &new, &answer).await,
+                0 => {
+                    // In a task of its own: a Close from the frontend drops
+                    // this call, and an approval cut off between the store
+                    // and memory would leave a row nothing knows about.
+                    let this = self.clone();
+                    let (app, path) = (app_id.clone(), session.clone());
+                    let approve =
+                        tokio::spawn(async move { this.approve(&app, &path, &new, &answer).await });
+                    let _ = approve.await;
+                }
                 1 => return Ok(None),
                 _ => return Err(()),
             }
@@ -476,6 +489,11 @@ impl Shortcuts {
         answer: &Answer,
     ) {
         let _work = self.work.lock().await;
+        // 3: an app with no id whose session ended while the card was up
+        // has nothing left to bind for.
+        if app_id.is_empty() && !self.lock().sessions.contains_key(session) {
+            return;
+        }
         let approved = answer
             .results
             .get("shortcuts")
@@ -556,10 +574,12 @@ impl Shortcuts {
         }
     }
 
-    /// Unbinds (only if the bind is still ours) and unregisters.
+    /// Unbinds (only if the bind is still this shortcut's: whatever its
+    /// state says, a bind from before a restart may be there) and
+    /// unregisters.
     async fn drop_bind(&self, e: &Entry) {
-        if let (Some(t), State::Bound) = (&e.trigger, &e.state) {
-            if let Err(err) = self.binder.unbind(t).await {
+        if let Some(t) = &e.trigger {
+            if let Err(err) = self.binder.unbind(e.name, t).await {
                 tracing::warn!("shortcuts: cannot unbind {}: {err}", t.display());
             }
         }
@@ -580,6 +600,30 @@ impl Shortcuts {
             }
         };
         let ours: BTreeSet<u64> = live.iter().filter_map(LiveBind::ours).collect();
+        // Binds of shortcuts that are gone (removed while Hyprland was away,
+        // or left by an earlier run): unbound, so they hold no key.
+        let orphans: Vec<(u64, Trigger)> = {
+            let inner = self.lock();
+            live.iter()
+                .filter(|b| b.submap.is_empty())
+                .filter_map(|b| b.ours().map(|n| (n, b)))
+                .filter(|(n, _)| !inner.entries.contains_key(n))
+                .map(|(n, b)| {
+                    (
+                        n,
+                        Trigger {
+                            mods: b.modmask & !(2 | 16),
+                            key: b.key.clone(),
+                        },
+                    )
+                })
+                .collect()
+        };
+        for (n, t) in orphans {
+            if let Err(err) = self.binder.unbind(n, &t).await {
+                tracing::warn!("shortcuts: cannot unbind {}: {err}", t.display());
+            }
+        }
         let todo: Vec<Entry> = self.lock().entries.values().cloned().collect();
         for e in todo {
             let state = match &e.trigger {
@@ -666,18 +710,20 @@ impl Shortcuts {
                 ));
             }
         }
-        self.drop_bind(&old).await;
-        let mut e = old;
-        e.trigger = trigger;
-        if e.session.is_none() {
+        // The store first: if it fails, the old key is still bound and
+        // registered, as the entry says.
+        if old.session.is_none() {
             if let Some(s) = &self.store {
-                store::set_trigger(&s.conn(), name, e.trigger.as_ref())
+                store::set_trigger(&s.conn(), name, trigger.as_ref())
                     .map_err(|err| RpcError::new(codes::INTERNAL_ERROR, err.to_string()))?;
             }
         }
+        self.drop_bind(&old).await;
+        let mut e = old;
+        e.trigger = trigger;
         self.register(&e);
         e.state = self.make_bind(&e).await;
-        let view = view(&e, &self.lock());
+        let view = view(&e, &self.lock(), self.keys.connected());
         self.lock().entries.insert(name, e.clone());
         self.changed(&e.app_id, e.session.as_ref()).await;
         self.publish();
@@ -820,6 +866,9 @@ impl Shortcuts {
                     if let Err(err) = this.binder.capture(false).await {
                         tracing::warn!("shortcuts: cannot leave the capture submap: {err}");
                     }
+                    // The shell stops waiting for a key: the next one goes
+                    // to the keymap again.
+                    this.hub.emit("shortcuts.captureEnded", json!({}));
                 }
             });
         }
@@ -829,11 +878,20 @@ impl Shortcuts {
     // --- the part ----------------------------------------------------------
 
     pub fn list(&self) -> Value {
+        let connected = self.keys.connected();
         let inner = self.lock();
-        Value::Array(inner.entries.values().map(|e| view(e, &inner)).collect())
+        Value::Array(
+            inner
+                .entries
+                .values()
+                .map(|e| view(e, &inner, connected))
+                .collect(),
+        )
     }
 
-    fn publish(&self) {
+    /// Publishes the part again (also when the registration with Hyprland
+    /// comes or goes).
+    pub fn publish(&self) {
         self.hub.set("appShortcuts", self.list());
     }
 
@@ -896,7 +954,12 @@ fn problem(
     inner
         .entries
         .values()
-        .find(|e| Some(e.name) != except && e.trigger.as_ref() == Some(trigger))
+        .find(|e| {
+            Some(e.name) != except
+                && e.trigger
+                    .as_ref()
+                    .is_some_and(|t| trigger.taken_by(t.mods, &t.key, false))
+        })
         .map(|e| Problem::Taken(owner_label(e)))
 }
 
@@ -915,9 +978,11 @@ fn merge(into: &mut Value, from: Value) {
     }
 }
 
-fn view(e: &Entry, inner: &Inner) -> Value {
+fn view(e: &Entry, inner: &Inner, connected: bool) -> Value {
     let (state, taken_by) = match &e.state {
         State::NoKey => ("nokey", None),
+        // Bound, but Hyprland would tell no one: not working.
+        State::Bound if !connected => ("unregistered", None),
         State::Bound => ("bound", None),
         State::Taken(by) => ("taken", Some(by.clone())),
         State::Failed => ("failed", None),

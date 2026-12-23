@@ -8,8 +8,14 @@
 //! thread-safe) and flushed at once. When the connection goes (Hyprland
 //! restarted, or no Wayland yet) it tries again every few seconds and
 //! registers everything again.
+//!
+//! The socket is `WAYLAND_DISPLAY`'s; strata-core may start before the
+//! session has exported it, so without it the socket Hyprland wrote in its
+//! instance's `hyprland.lock` (pid, then socket name) is used.
 
 use std::collections::BTreeMap;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -23,12 +29,19 @@ use wayland_protocols_hyprland::global_shortcuts::v1::client::hyprland_global_sh
 use wayland_protocols_hyprland::global_shortcuts::v1::client::hyprland_global_shortcuts_manager_v1::HyprlandGlobalShortcutsManagerV1;
 
 use super::{Keys, APP};
+use crate::hypr::Locator;
 
 const RETRY: Duration = Duration::from_secs(3);
 
-/// A key going down (`true`) or up, for the shortcut `name`, at a
-/// monotonic time in milliseconds.
-pub type KeyEvent = (u64, bool, u64);
+/// What the thread sends out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// A key going down (`true`) or up, for the shortcut `name`, at a
+    /// monotonic time in milliseconds.
+    Key(u64, bool, u64),
+    /// Registered with Hyprland (`true`), or the connection went.
+    Registered(bool),
+}
 
 struct Registered {
     description: String,
@@ -47,7 +60,7 @@ struct Shared {
 }
 
 struct State {
-    tx: mpsc::UnboundedSender<KeyEvent>,
+    tx: mpsc::UnboundedSender<Event>,
 }
 
 pub struct Wayland {
@@ -79,14 +92,15 @@ fn send(
 }
 
 impl Wayland {
-    /// Starts the thread. Key events come out of the receiver.
-    pub fn start() -> (Arc<Self>, mpsc::UnboundedReceiver<KeyEvent>) {
+    /// Starts the thread. Key events, and the connection coming and
+    /// going, come out of the receiver.
+    pub fn start(locator: Locator) -> (Arc<Self>, mpsc::UnboundedReceiver<Event>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let shared = Arc::new(Mutex::new(Shared::default()));
         let thread_shared = shared.clone();
         let spawned = std::thread::Builder::new()
             .name("strata-shortcuts".into())
-            .spawn(move || run(thread_shared, tx));
+            .spawn(move || run(thread_shared, tx, locator));
         if let Err(err) = spawned {
             tracing::warn!("shortcuts: cannot start the Wayland thread: {err}; app shortcuts get no key presses");
         }
@@ -125,18 +139,23 @@ impl Keys for Wayland {
             }
         }
     }
+
+    fn connected(&self) -> bool {
+        lock(&self.shared).live.is_some()
+    }
 }
 
-fn run(shared: Arc<Mutex<Shared>>, tx: mpsc::UnboundedSender<KeyEvent>) {
+fn run(shared: Arc<Mutex<Shared>>, tx: mpsc::UnboundedSender<Event>, locator: Locator) {
     let mut logged = false;
     loop {
         if tx.is_closed() {
             return;
         }
-        match connect(&shared) {
+        match connect(&shared, &locator) {
             Ok((conn, mut queue)) => {
                 logged = false;
                 tracing::info!("shortcuts: registered with Hyprland's global shortcuts");
+                let _ = tx.send(Event::Registered(true));
                 let mut state = State { tx: tx.clone() };
                 let err = loop {
                     if let Err(err) = queue.blocking_dispatch(&mut state) {
@@ -149,7 +168,9 @@ fn run(shared: Arc<Mutex<Shared>>, tx: mpsc::UnboundedSender<KeyEvent>) {
                 for r in s.registered.values_mut() {
                     r.proxy = None;
                 }
+                drop(s);
                 drop(conn);
+                let _ = tx.send(Event::Registered(false));
             }
             Err(err) => {
                 if !logged {
@@ -164,10 +185,32 @@ fn run(shared: Arc<Mutex<Shared>>, tx: mpsc::UnboundedSender<KeyEvent>) {
     }
 }
 
+/// `WAYLAND_DISPLAY`'s socket, or else Hyprland's own.
+fn open(locator: &Locator) -> Result<Connection, String> {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return Connection::connect_to_env().map_err(|e| e.to_string());
+    }
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("no XDG_RUNTIME_DIR")?;
+    let dir = locator.dir().map_err(|e| e.to_string())?;
+    let lock = std::fs::read_to_string(dir.join("hyprland.lock"))
+        .map_err(|e| format!("no WAYLAND_DISPLAY, and no hyprland.lock: {e}"))?;
+    let name = socket_name(&lock).ok_or("no WAYLAND_DISPLAY, and no socket in hyprland.lock")?;
+    let stream =
+        UnixStream::connect(Path::new(&runtime).join(name)).map_err(|e| format!("{name}: {e}"))?;
+    Connection::from_socket(stream).map_err(|e| e.to_string())
+}
+
+/// The socket name in a `hyprland.lock`: its second line.
+fn socket_name(lock: &str) -> Option<&str> {
+    let name = lock.lines().nth(1)?.trim();
+    (!name.is_empty() && !name.contains('/')).then_some(name)
+}
+
 fn connect(
     shared: &Mutex<Shared>,
+    locator: &Locator,
 ) -> Result<(Connection, wayland_client::EventQueue<State>), String> {
-    let conn = Connection::connect_to_env().map_err(|e| e.to_string())?;
+    let conn = open(locator)?;
     let (globals, queue) = registry_queue_init::<State>(&conn).map_err(|e| e.to_string())?;
     let qh = queue.handle();
     let manager: HyprlandGlobalShortcutsManagerV1 =
@@ -229,12 +272,12 @@ impl Dispatch<HyprlandGlobalShortcutV1, u64> for State {
                 tv_sec_hi,
                 tv_sec_lo,
                 tv_nsec,
-            } => (*name, true, millis(tv_sec_hi, tv_sec_lo, tv_nsec)),
+            } => Event::Key(*name, true, millis(tv_sec_hi, tv_sec_lo, tv_nsec)),
             hyprland_global_shortcut_v1::Event::Released {
                 tv_sec_hi,
                 tv_sec_lo,
                 tv_nsec,
-            } => (*name, false, millis(tv_sec_hi, tv_sec_lo, tv_nsec)),
+            } => Event::Key(*name, false, millis(tv_sec_hi, tv_sec_lo, tv_nsec)),
             _ => return,
         };
         let _ = state.tx.send(sent);
@@ -247,5 +290,12 @@ mod tests {
     fn times_in_milliseconds() {
         assert_eq!(super::millis(0, 12, 345_678_901), 12_345);
         assert_eq!(super::millis(1, 0, 0), (1u64 << 32) * 1000);
+    }
+
+    #[test]
+    fn socket_from_the_lock_file() {
+        assert_eq!(super::socket_name("1952\nwayland-1\n"), Some("wayland-1"));
+        assert_eq!(super::socket_name("1952\n"), None);
+        assert_eq!(super::socket_name("1952\n../x/y\n"), None);
     }
 }

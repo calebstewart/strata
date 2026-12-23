@@ -1146,6 +1146,7 @@ impl shortcuts::Binder for NoBinds {
     }
     fn unbind<'a>(
         &'a self,
+        _name: u64,
         _trigger: &'a shortcuts::keys::Trigger,
     ) -> shortcuts::BoxFuture<'a, Result<(), String>> {
         Box::pin(async { Ok(()) })
@@ -1160,6 +1161,9 @@ struct NoKeys;
 impl shortcuts::Keys for NoKeys {
     fn register(&self, _name: u64, _description: &str, _trigger: &str) {}
     fn unregister(&self, _name: u64) {}
+    fn connected(&self) -> bool {
+        true
+    }
 }
 
 #[tokio::test]

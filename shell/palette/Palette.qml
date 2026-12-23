@@ -1803,6 +1803,11 @@ PanelWindow {
                 root.endShare(params);
             else if (method === "shortcuts.configure")
                 root.showKeys(params.appId ?? "", "app");
+            else if (method === "shortcuts.captureEnded" && root.keysTaking) {
+                // No key in time: strata-core has left capture already.
+                root.keysTaking = null;
+                root.keysHeld = 0;
+            }
         }
 
         function onPartsChanged() {

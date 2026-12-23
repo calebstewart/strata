@@ -35,7 +35,8 @@ pub fn load(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
     rows.collect()
 }
 
-/// Stores an approval; returns its name.
+/// Stores an approval; returns its name. A row already there for the
+/// shortcut (from an approval that was cut off) is taken over.
 pub fn insert(
     conn: &Connection,
     app_id: &str,
@@ -43,9 +44,13 @@ pub fn insert(
     description: &str,
     trigger: Option<&Trigger>,
 ) -> rusqlite::Result<u64> {
-    conn.execute(
+    let id: i64 = conn.query_row(
         "INSERT INTO app_shortcuts (app_id, shortcut_id, description, mods, key, approved_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, unixepoch())",
+         VALUES (?1, ?2, ?3, ?4, ?5, unixepoch())
+         ON CONFLICT (app_id, shortcut_id) DO UPDATE SET
+             description = excluded.description, mods = excluded.mods,
+             key = excluded.key, approved_at = excluded.approved_at
+         RETURNING id",
         params![
             app_id,
             shortcut_id,
@@ -53,8 +58,9 @@ pub fn insert(
             trigger.map(|t| t.mods),
             trigger.map(|t| t.key.as_str())
         ],
+        |r| r.get(0),
     )?;
-    Ok(conn.last_insert_rowid() as u64)
+    Ok(id as u64)
 }
 
 pub fn set_trigger(

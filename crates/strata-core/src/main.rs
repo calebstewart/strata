@@ -686,8 +686,8 @@ fn start_shortcuts(
     hub: Arc<StateHub>,
     hypr: hypr::Hypr,
 ) -> Arc<portal::shortcuts::Shortcuts> {
-    let (keys, mut presses) = portal::shortcuts::wayland::Wayland::start();
     let events = hypr.locator().clone();
+    let (keys, mut presses) = portal::shortcuts::wayland::Wayland::start(events.clone());
     let shortcuts = portal::shortcuts::Shortcuts::new(
         Some(store),
         hub,
@@ -696,8 +696,14 @@ fn start_shortcuts(
     );
     let s = shortcuts.clone();
     tokio::spawn(async move {
-        while let Some((name, down, timestamp)) = presses.recv().await {
-            s.key(name, down, timestamp).await;
+        while let Some(event) = presses.recv().await {
+            match event {
+                portal::shortcuts::wayland::Event::Key(name, down, timestamp) => {
+                    s.key(name, down, timestamp).await
+                }
+                // A bound shortcut is shown as working only while it is.
+                portal::shortcuts::wayland::Event::Registered(_) => s.publish(),
+            }
         }
     });
     // A connection of its own to the event socket: `configreloaded` drops

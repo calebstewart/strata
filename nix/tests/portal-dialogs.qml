@@ -163,14 +163,16 @@ TestCase {
             { name: 1, appId: "org.signal.Signal", id: "ptt", description: "Push to talk", display: "Ctrl+Shift+M", state: "bound", stored: true },
             { name: 2, appId: "org.signal.Signal", id: "answer", description: "Answer call", display: null, state: "nokey", stored: true },
             { name: 3, appId: "", id: "play", description: "Play", display: "Super+P", state: "bound", stored: false },
-            { name: 4, appId: "org.signal.Signal", id: "mute", description: "Mute", display: "Ctrl+Alt+M", state: "taken", takenBy: "lock", stored: true }
+            { name: 4, appId: "org.signal.Signal", id: "mute", description: "Mute", display: "Ctrl+Alt+M", state: "taken", takenBy: "lock", stored: true },
+            { name: 5, appId: "org.signal.Signal", id: "video", description: "Video", display: "Ctrl+Alt+V", state: "unregistered", stored: true }
         ];
         const rows = Shortcuts.entries(list, { "org.signal.Signal": "Signal" });
-        compare(rows.map(r => r.label), ["Answer call", "Play", "Mute", "Push to talk"]);
+        compare(rows.map(r => r.label), ["Answer call", "Play", "Mute", "Push to talk", "Video"]);
         compare(rows[0].hint, "Signal · no key");
         compare(rows[1].hint, "an app with no id · this session only · Super+P");
         compare(rows[2].hint, "Signal · Ctrl+Alt+M taken by lock");
         compare(rows[3].key, "app-shortcut:1");
+        compare(rows[4].hint, "Signal · Ctrl+Alt+V not working: not registered with Hyprland");
         compare(Shortcuts.forApp(list, "").map(s => s.name), [3]);
     }
 }

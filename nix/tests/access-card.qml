@@ -218,6 +218,18 @@ Item {
             compare(calls("shortcuts.capture"), [{ on: true }, { on: false }]);
         }
 
+        function test_a_capture_strata_core_ended_lets_keys_back() {
+            show([shortcuts(24)]);
+            keyClick(Qt.Key_Tab);
+            keyClick(Qt.Key_Return);
+            compare(card.capturing, 0);
+            StrataState.event("shortcuts.captureEnded", {});
+            compare(card.capturing, -1);
+            compare(card.rows[0].display, "Ctrl+Shift+M");
+            // Not ended a second time from here.
+            compare(calls("shortcuts.capture"), [{ on: true }]);
+        }
+
         function test_an_app_with_no_id_is_told_so() {
             show([shortcuts(23, false)]);
             compare(card.bodyText, "This app has no id, so these last only until it quits.");

@@ -155,6 +155,14 @@ PanelWindow {
         function onResynced() {
             root.reset();
         }
+        // strata-core left the capture submap on its own (no key in time):
+        // the old key stays, and keys go to the card again.
+        function onEvent(method, params) {
+            if (method === "shortcuts.captureEnded" && root.capturing >= 0) {
+                root.capturing = -1;
+                root.heldMods = 0;
+            }
+        }
     }
 
     function answer(granted) {

@@ -209,6 +209,8 @@ function hint(s, appName) {
         parts.push((s.display || "") + " taken by " + (s.takenBy || "another bind"));
     else if (s.state === "failed")
         parts.push((s.display || "") + " not bound");
+    else if (s.state === "unregistered")
+        parts.push((s.display || "") + " not working: not registered with Hyprland");
     else
         parts.push(s.display || "no key");
     return parts.join(" · ");
