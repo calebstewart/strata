@@ -15,26 +15,33 @@
 # too, in a drop-in, so the routing does not hang on that import.
 #
 # home-manager's Hyprland module already adds xdph and Hyprland's conf
-# (xdg.portal.extraPortals, .configPackages); this adds gtk, strata and
-# gnome-keyring's Secret portal file.
+# (xdg.portal.extraPortals, .configPackages); this adds gtk and strata,
+# and gnome-keyring's Secret portal file with portals.secret.enable.
 # Declares its own options.
 {
   lib,
   config,
   pkgs,
   ...
-}:
+}@args:
 let
   cfg = config.programs.strata;
   portals = cfg.portals;
+  # home-manager as a NixOS module passes the system's config as
+  # osConfig (a specialArg); standalone it is absent.
+  osConfig = args.osConfig or null;
   hyprland = config.wayland.windowManager.hyprland;
   isLua = (hyprland.configType or "hyprlang") == "lua";
 
   desktop = "strata:Hyprland";
 
-  # Secret (#298): gnome-keyring backs it; strata never hosts Secret itself.
-  # Its portal file says UseIn=gnome, so without a route the frontend never
-  # picks it on strata:Hyprland; the route below names it. The file is also
+  # Secret (#298, with portals.secret.enable): gnome-keyring backs it;
+  # strata never hosts Secret itself. Its portal file says UseIn=gnome, so
+  # without a route the frontend never picks it on strata:Hyprland; the
+  # route names it. The file's DBusName is org.freedesktop.secrets, which
+  # any Secret Service (KeePassXC, KWallet) may own, and only gnome-keyring
+  # implements the portal backend there: hence off unless gnome-keyring is
+  # the one. The file is also
   # installed in the home profile (xdg.portal.extraPortals), so the route
   # does not hang on the system profile carrying it; where both have it the
   # frontend skips the second as a duplicate. Only the .portal file: the
@@ -77,6 +84,8 @@ let
       "strata"
       "gtk"
     ];
+  }
+  // lib.optionalAttrs portals.secret.enable {
     "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ];
   }
   # GlobalShortcuts (#293): strata's approval card, and runtime Hyprland
@@ -103,6 +112,24 @@ in
       '';
     };
 
+    secret.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = osConfig != null && (osConfig.services.gnome.gnome-keyring.enable or false);
+      defaultText = lib.literalExpression "osConfig.services.gnome.gnome-keyring.enable, or false without osConfig";
+      example = true;
+      description = ''
+        Serve the Secret portal (`org.freedesktop.portal.Secret`, which
+        sandboxed apps use for their secrets) from gnome-keyring: installs
+        gnome-keyring's `.portal` file in the profile and routes
+        `org.freedesktop.impl.portal.Secret` to it. Only for a session whose
+        Secret Service (`org.freedesktop.secrets`) is gnome-keyring's: the
+        portal file points at that name, so with another provider there
+        (KeePassXC, KWallet) apps would get a Secret portal that always
+        fails. Off by default unless home-manager runs as a NixOS module
+        with `services.gnome.gnome-keyring.enable`.
+      '';
+    };
+
     routes = lib.mkOption {
       type = lib.types.attrsOf (lib.types.listOf lib.types.str);
       default = { };
@@ -115,8 +142,8 @@ in
         strata's own (`default` is `hyprland`, `gtk`; `Wallpaper` is
         `none`; `Settings` and `Access` are `strata`, `gtk`; `Inhibit` and
         `Screenshot` are `strata`, and so is `GlobalShortcuts` with
-        Hyprland's Lua config; `Secret` is `gnome-keyring`). A key is an
-        interface's implementation name
+        Hyprland's Lua config; `Secret` is `gnome-keyring` with
+        `portals.secret.enable`). A key is an interface's implementation name
         (`org.freedesktop.impl.portal.<Name>`) or `default`; a value lists
         backends by their `.portal` file's name, and may be `none` (no
         backend) or `*` (any that has the interface). See portals.conf(5).
@@ -132,8 +159,8 @@ in
           extraPortals = [
             pkgs.xdg-desktop-portal-gtk
             cfg.package
-            gnomeKeyringPortal
-          ];
+          ]
+          ++ lib.optional portals.secret.enable gnomeKeyringPortal;
           config.strata = lib.mapAttrs (_: lib.mkDefault) routes // portals.routes;
         };
 
