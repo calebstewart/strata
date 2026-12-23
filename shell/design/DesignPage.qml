@@ -26,7 +26,9 @@
 //   DocumentCreation, before the page's own scripts; the WebChannel is
 //   bound to that world only (`webChannelWorld`), so the page's scripts
 //   never see `qt`. It reports the user's own clicks and drags in Annotate
-//   mode (`picked`) and clicks on pins (`pinClicked`), and draws `notes`
+//   mode (`picked`), clicks on the page's background, the html or body
+//   element itself, which pick nothing (`dismissed`), and clicks on pins
+//   (`pinClicked`), and draws `notes`
 //   in a closed shadow root that scrolls with the page, re-anchored after
 //   every load (`placement`). The page's console is never read for any of
 //   it. Both are made again with the view.
@@ -81,6 +83,9 @@ Item {
     // the anchor (NoteInput's fields but `note`, uncut) and `rect`, where
     // it is in the view (item px).
     signal picked(var anchor)
+    // The user clicked the page's background (html or body itself) in
+    // Annotate mode: no anchor; the open card, if any, may close.
+    signal dismissed
     // The user clicked a saved note's pin.
     signal pinClicked(string id)
 
@@ -291,7 +296,7 @@ Item {
                 registeredObjects: [bridge]
             }
 
-            // What the annotator sees of QML, and its three calls. Only
+            // What the annotator sees of QML, and its four calls. Only
             // the annotator can call them: the page has no `qt`.
             QtObject {
                 id: bridge
@@ -307,6 +312,10 @@ Item {
                     const anchor = page.checkedAnchor(json);
                     if (anchor)
                         page.picked(anchor);
+                }
+
+                function dismiss() {
+                    page.dismissed();
                 }
 
                 function pin(id) {

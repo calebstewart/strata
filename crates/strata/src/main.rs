@@ -92,6 +92,12 @@ enum Command {
         /// JSON params.
         params: Option<String>,
     },
+    /// Print a completion script for a shell: `strata completions zsh`.
+    /// The package installs them already; this is for other installs.
+    Completions {
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
 }
 
 #[derive(Subcommand)]
@@ -141,6 +147,23 @@ enum ProjectCommand {
         project: String,
         /// The model; without one, shows the current default.
         model: Option<String>,
+    },
+    /// Give a project a new name. Only the name changes: its workspace,
+    /// windows, terminals and agents stay as they are. Home keeps its name.
+    Rename {
+        /// A project's name, id or path (see `strata project list`).
+        project: String,
+        /// The new name.
+        name: String,
+    },
+    /// Forget a project, for one whose repository moved or is gone: strata
+    /// drops it and everything kept for it (saved terminals, intake
+    /// conversation, ideas, agents' briefs, "always allow" rules). Nothing
+    /// on disk is touched. It must be closed, with no windows or agents
+    /// left; opening its directory again makes a new project.
+    Forget {
+        /// A project's name, id or path (see `strata project list`).
+        project: String,
     },
     /// How long each project had focus this week (or since a day), by
     /// project and day. Idle time (2 minutes without input, even with a
@@ -206,6 +229,24 @@ enum NotificationsCommand {
         on: bool,
         #[arg(long)]
         off: bool,
+        /// Turn it on for a while, then off by itself: `90` or `90m`
+        /// (minutes), `2h`, `1h30m`; a week at most.
+        #[arg(long = "for", value_name = "DURATION", conflicts_with = "off")]
+        duration: Option<String>,
+    },
+    /// Set an app's rule: --mute (its notifications go only to the history,
+    /// already read), --no-toasts (to the history, unread, never a toast)
+    /// or --clear. Without an app, list the rules. Rules from
+    /// programs.strata.notifications cannot be changed here.
+    Rule {
+        /// The application name, as `list` shows it (any case).
+        app: Option<String>,
+        #[arg(long, requires = "app", conflicts_with_all = ["no_toasts", "clear"])]
+        mute: bool,
+        #[arg(long, requires = "app", conflicts_with = "clear")]
+        no_toasts: bool,
+        #[arg(long, requires = "app")]
+        clear: bool,
     },
     /// Count every screen share as ended, so toasts show again. For when a
     /// share ended without Hyprland saying so (the capturing app died).
@@ -497,6 +538,17 @@ fn main() -> ExitCode {
     if let Command::SharePicker { allow_token } = &cli.command {
         return share_picker::run(*allow_token);
     }
+    // Completions need no daemon.
+    if let Command::Completions { shell } = &cli.command {
+        use clap::CommandFactory;
+        clap_complete::generate(
+            *shell,
+            &mut Cli::command(),
+            "strata",
+            &mut std::io::stdout(),
+        );
+        return ExitCode::SUCCESS;
+    }
     // So must the idle check: any error means "not awake".
     if let Command::Awake {
         command: Some(AwakeCommand::Check),
@@ -662,6 +714,30 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             });
         }
+        Command::Project(ProjectCommand::Rename { project, name }) => {
+            let reply = call(
+                &mut client,
+                "project.rename",
+                json!({ "project": project, "name": name }),
+            )?;
+            print_or(json_out, &reply, || {
+                format!(
+                    "renamed {} to {}",
+                    clean(&project),
+                    clean(reply["name"].as_str().unwrap_or("?"))
+                )
+            });
+        }
+        Command::Project(ProjectCommand::Forget { project }) => {
+            let reply = call(&mut client, "project.forget", json!({ "project": project }))?;
+            print_or(json_out, &reply, || {
+                format!(
+                    "forgot {} ({})",
+                    clean(reply["name"].as_str().unwrap_or("?")),
+                    clean(reply["path"].as_str().unwrap_or("?"))
+                )
+            });
+        }
         Command::Window(WindowCommand::List) => {
             let reply = call(&mut client, "window.list", Value::Null)?;
             let windows: Vec<WindowInfo> = parse(&reply)?;
@@ -723,6 +799,7 @@ fn run(cli: Cli) -> Result<(), String> {
             });
         }
         Command::SharePicker { .. } => unreachable!("handled in main"),
+        Command::Completions { .. } => unreachable!("handled in main"),
         Command::Screenshot { target } => {
             call(
                 &mut client,
@@ -788,7 +865,12 @@ fn run(cli: Cli) -> Result<(), String> {
                 format!("removed {}", reply["removed"].as_u64().unwrap_or(0))
             });
         }
-        Command::Notifications(NotificationsCommand::Focus { project, on, off }) => {
+        Command::Notifications(NotificationsCommand::Focus {
+            project,
+            on,
+            off,
+            duration,
+        }) => {
             let mut params = serde_json::Map::new();
             if let Some(project) = project {
                 params.insert("project".into(), json!(project));
@@ -796,16 +878,43 @@ fn run(cli: Cli) -> Result<(), String> {
             if on || off {
                 params.insert("enabled".into(), json!(on));
             }
+            if let Some(duration) = duration {
+                params.insert("minutes".into(), json!(focus_minutes(&duration)?));
+            }
             let reply = call(&mut client, "notifications.focus", Value::Object(params))?;
-            print_or(json_out, &reply, || {
-                let state = if reply["enabled"] == json!(true) {
-                    "on"
-                } else {
-                    "off"
-                };
-                format!("focus mode {state} for project {}", reply["project"])
-            });
+            print_or(json_out, &reply, || describe_focus(&reply, now_ms()));
         }
+        Command::Notifications(NotificationsCommand::Rule {
+            app,
+            mute,
+            no_toasts,
+            clear,
+        }) => match app {
+            None => {
+                let reply = call(&mut client, "notifications.rules", json!({}))?;
+                print_or(json_out, &reply, || describe_rules(&reply));
+            }
+            Some(app) => {
+                let rule = match (mute, no_toasts, clear) {
+                    (true, _, _) => json!("mute"),
+                    (_, true, _) => json!("noToasts"),
+                    (_, _, true) => Value::Null,
+                    _ => return Err("give --mute, --no-toasts or --clear".into()),
+                };
+                let reply = call(
+                    &mut client,
+                    "notifications.rule",
+                    json!({ "app": app, "rule": rule }),
+                )?;
+                print_or(json_out, &reply, || {
+                    format!(
+                        "{}: {}",
+                        clean(reply["app"].as_str().unwrap_or_default()),
+                        describe_rule(reply["rule"].as_str())
+                    )
+                });
+            }
+        },
         Command::Notifications(NotificationsCommand::EndSharing) => {
             let reply = call(&mut client, "notifications.endSharing", json!({}))?;
             print_or(json_out, &reply, || "toasts show again".to_owned());
@@ -1320,10 +1429,27 @@ fn sleep_holders(part: &Value) -> Vec<&Value> {
         .unwrap_or_default()
 }
 
-/// `90`, `90m`, `2h` or `1h30m` as minutes.
+/// The longest a timed focus mode may run: a week (strata-core's limit).
+const FOCUS_MAX_MINUTES: u64 = 7 * 24 * 60;
+
+/// `--for` for focus mode, checked against strata-core's limit here so the
+/// error says so rather than how the number failed to fit.
+fn focus_minutes(text: &str) -> Result<u64, String> {
+    let minutes = parse_minutes(text)?;
+    if minutes == 0 || minutes > FOCUS_MAX_MINUTES {
+        return Err(format!(
+            "focus mode runs for 1 minute to a week ({FOCUS_MAX_MINUTES} minutes), not {minutes}"
+        ));
+    }
+    Ok(minutes)
+}
+
+/// `90`, `90m`, `2h`, `1h30m` or `30m1h` (any case) as minutes. The
+/// palette's "for…" list reads them the same way (shell/palette/entries.js).
 fn parse_minutes(text: &str) -> Result<u64, String> {
     let bad = || format!("cannot read {text:?} as a duration: try 90, 90m or 2h");
-    let text = text.trim();
+    let lower = text.trim().to_ascii_lowercase();
+    let text = lower.as_str();
     if let Ok(minutes) = text.parse::<u64>() {
         return Ok(minutes);
     }
@@ -1434,6 +1560,66 @@ fn describe_switch(part: &Value) -> String {
         line.push_str(" (locked: the screens may go off, the machine stays up)");
     }
     line
+}
+
+/// `notifications.focus`'s reply: "focus mode on for project 2 for 1 h",
+/// "... until turned off", "focus mode off for project 2".
+fn describe_focus(reply: &Value, now: i64) -> String {
+    let project = clean(reply["project"].as_str().unwrap_or_default());
+    if reply["enabled"] != json!(true) {
+        return format!("focus mode off for project {project}");
+    }
+    match reply["until"].as_i64() {
+        Some(until) => {
+            let minutes = ((until - now).max(0) + 59_999) / 60_000;
+            format!(
+                "focus mode on for project {project} for {}",
+                format_minutes(minutes)
+            )
+        }
+        None => format!("focus mode on for project {project} until turned off"),
+    }
+}
+
+/// What a rule does, in words.
+fn describe_rule(rule: Option<&str>) -> &'static str {
+    match rule {
+        Some("mute") => "muted (history only, already read)",
+        Some("noToasts") => "no toasts (history, unread)",
+        Some(_) => "a rule this strata does not know",
+        None => "no rule (routed as usual)",
+    }
+}
+
+/// `notifications.rules`: one line per app, with where its rule comes from.
+fn describe_rules(reply: &Value) -> String {
+    let rules = reply.as_array().map(Vec::as_slice).unwrap_or_default();
+    if rules.is_empty() {
+        return "no app rules".into();
+    }
+    let apps: Vec<String> = rules
+        .iter()
+        .map(|r| clean(r["app"].as_str().unwrap_or_default()))
+        .collect();
+    let width = apps.iter().map(|a| a.chars().count()).max().unwrap_or(0);
+    rules
+        .iter()
+        .zip(&apps)
+        .map(|(r, app)| {
+            let rule = r["rule"].as_str().unwrap_or_default();
+            let config = r["config"] == json!(true);
+            let (word, from) = match (rule, config) {
+                ("mute", true) => ("mute", "programs.strata.notifications.mute"),
+                ("noToasts", true) => ("no toasts", "programs.strata.notifications.noToasts"),
+                ("mute", false) => ("mute", "set in the centre or the CLI"),
+                ("noToasts", false) => ("no toasts", "set in the centre or the CLI"),
+                (_, true) => ("unknown", "the daemon config"),
+                (_, false) => ("unknown", "set in the centre or the CLI"),
+            };
+            format!("{app:<width$}  {word:<9}  {from}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn format_minutes(minutes: i64) -> String {
@@ -1841,6 +2027,89 @@ mod tests {
     use super::*;
 
     #[test]
+    fn focus_lines() {
+        let now = 1_000_000;
+        assert_eq!(
+            describe_focus(
+                &json!({"project": "2", "enabled": true, "until": now + 90 * 60_000}),
+                now
+            ),
+            "focus mode on for project 2 for 1 h 30 min"
+        );
+        assert_eq!(
+            describe_focus(
+                &json!({"project": "2", "enabled": true, "until": null}),
+                now
+            ),
+            "focus mode on for project 2 until turned off"
+        );
+        assert_eq!(
+            describe_focus(
+                &json!({"project": "2", "enabled": false, "until": null}),
+                now
+            ),
+            "focus mode off for project 2"
+        );
+    }
+
+    #[test]
+    fn rule_lines() {
+        assert_eq!(describe_rules(&json!([])), "no app rules");
+        assert_eq!(
+            describe_rules(&json!([
+                {"app": "Spotify", "rule": "mute", "config": true},
+                {"app": "Slack", "rule": "noToasts", "config": false},
+            ])),
+            "Spotify  mute       programs.strata.notifications.mute\n\
+             Slack    no toasts  set in the centre or the CLI"
+        );
+        assert_eq!(describe_rule(None), "no rule (routed as usual)");
+        // A rule this CLI does not know is not passed off as another.
+        assert_eq!(
+            describe_rules(&json!([{"app": "X", "rule": "later", "config": false}])),
+            "X  unknown    set in the centre or the CLI"
+        );
+    }
+
+    #[test]
+    fn focus_durations_are_checked_here() {
+        assert_eq!(focus_minutes("1h"), Ok(60));
+        assert_eq!(focus_minutes("2H"), Ok(120));
+        assert_eq!(focus_minutes("30m1h"), Ok(90));
+        assert_eq!(focus_minutes("10080"), Ok(10080));
+        for bad in ["10081", "9999999999", "0"] {
+            let err = focus_minutes(bad).unwrap_err();
+            assert!(err.contains("1 minute to a week"), "{bad}: {err}");
+        }
+        assert!(focus_minutes("1d").unwrap_err().contains("cannot read"));
+    }
+
+    #[test]
+    fn focus_and_rule_args() {
+        use clap::Parser;
+        assert!(
+            Cli::try_parse_from(["strata", "notifications", "focus", "--for", "1h", "--off"])
+                .is_err()
+        );
+        assert!(Cli::try_parse_from(["strata", "notifications", "focus", "--for", "1h"]).is_ok());
+        assert!(Cli::try_parse_from(["strata", "notifications", "rule", "--mute"]).is_err());
+        assert!(Cli::try_parse_from([
+            "strata",
+            "notifications",
+            "rule",
+            "Slack",
+            "--mute",
+            "--clear"
+        ])
+        .is_err());
+        assert!(
+            Cli::try_parse_from(["strata", "notifications", "rule", "Slack", "--no-toasts"])
+                .is_ok()
+        );
+        assert!(Cli::try_parse_from(["strata", "notifications", "rule"]).is_ok());
+    }
+
+    #[test]
     fn awake_durations() {
         assert_eq!(parse_minutes("90"), Ok(90));
         assert_eq!(parse_minutes("90m"), Ok(90));
@@ -1924,6 +2193,23 @@ mod tests {
     }
 
     #[test]
+    fn completions_cover_every_command() {
+        use clap::CommandFactory;
+        for shell in [
+            clap_complete::Shell::Bash,
+            clap_complete::Shell::Zsh,
+            clap_complete::Shell::Fish,
+        ] {
+            let mut out = Vec::new();
+            clap_complete::generate(shell, &mut Cli::command(), "strata", &mut out);
+            let script = String::from_utf8(out).unwrap();
+            for word in ["project", "rename", "forget", "completions", "agent"] {
+                assert!(script.contains(word), "{shell:?} lacks {word}");
+            }
+        }
+    }
+
+    #[test]
     fn cli_parses() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
@@ -1946,6 +2232,18 @@ mod tests {
         ));
         assert!(Cli::try_parse_from(["strata", "project", "model", "strata"]).is_ok());
         assert!(Cli::try_parse_from(["strata", "project", "model"]).is_err());
+        let cli =
+            Cli::try_parse_from(["strata", "project", "rename", "strata", "My repo"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Project(ProjectCommand::Rename { ref project, ref name })
+                if project == "strata" && name == "My repo"
+        ));
+        assert!(Cli::try_parse_from(["strata", "project", "rename", "strata"]).is_err());
+        assert!(Cli::try_parse_from(["strata", "project", "forget", "strata"]).is_ok());
+        assert!(Cli::try_parse_from(["strata", "project", "forget"]).is_err());
+        assert!(Cli::try_parse_from(["strata", "completions", "zsh"]).is_ok());
+        assert!(Cli::try_parse_from(["strata", "completions", "tcsh"]).is_err());
         let cli =
             Cli::try_parse_from(["strata", "project", "time", "--since", "2026-12-01"]).unwrap();
         assert!(matches!(
@@ -2025,7 +2323,8 @@ mod tests {
             Command::Notifications(NotificationsCommand::Focus {
                 project: Some(_),
                 on: false,
-                off: true
+                off: true,
+                duration: None
             })
         ));
     }

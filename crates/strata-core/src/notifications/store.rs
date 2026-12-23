@@ -1,5 +1,6 @@
-//! Queries on the `notifications` and `notification_focus` tables
-//! (`store/migrations/0002_notifications.sql`).
+//! Queries on the `notifications`, `notification_focus` and
+//! `notification_rules` tables (`store/migrations/0002_notifications.sql`,
+//! `0037_notification_focus_timer_rules.sql`).
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
@@ -241,24 +242,62 @@ pub fn max_id(conn: &Connection) -> rusqlite::Result<u32> {
     })
 }
 
-pub fn focus(conn: &Connection) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = conn.prepare("SELECT project FROM notification_focus ORDER BY project")?;
-    let rows = stmt.query_map([], |r| r.get(0))?;
+/// The projects in focus mode, with when each one's runs out (unix ms;
+/// `None` until turned off).
+pub fn focus(conn: &Connection) -> rusqlite::Result<Vec<(String, Option<i64>)>> {
+    let mut stmt =
+        conn.prepare("SELECT project, until FROM notification_focus ORDER BY project")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     rows.collect()
 }
 
-pub fn set_focus(conn: &Connection, project: &str, enabled: bool) -> rusqlite::Result<()> {
-    if enabled {
-        conn.execute(
-            "INSERT OR IGNORE INTO notification_focus (project) VALUES (?1)",
-            [project],
-        )?;
-    } else {
-        conn.execute(
+/// Turns a project's focus mode on (until `until`, or until turned off) or,
+/// for `None`, off.
+pub fn set_focus(
+    conn: &Connection,
+    project: &str,
+    enabled: Option<Option<i64>>,
+) -> rusqlite::Result<()> {
+    match enabled {
+        Some(until) => conn.execute(
+            "INSERT INTO notification_focus (project, until) VALUES (?1, ?2)
+             ON CONFLICT (project) DO UPDATE SET until = excluded.until",
+            params![project, until],
+        )?,
+        None => conn.execute(
             "DELETE FROM notification_focus WHERE project = ?1",
             [project],
-        )?;
-    }
+        )?,
+    };
+    Ok(())
+}
+
+/// The rules set in the centre or the CLI: (app, rule).
+pub fn rules(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare("SELECT app, rule FROM notification_rules ORDER BY key")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
+/// The key a rule is kept under: the app's name lowercased (Unicode), as
+/// the router compares it.
+pub fn rule_key(app: &str) -> String {
+    app.to_lowercase()
+}
+
+/// Sets an app's rule, or clears it for `None`, in one statement. Matched
+/// by [`rule_key`]: setting `slack` replaces `Slack`'s rule (and its
+/// spelling).
+pub fn set_rule(conn: &Connection, app: &str, rule: Option<&str>) -> rusqlite::Result<()> {
+    let key = rule_key(app);
+    match rule {
+        Some(rule) => conn.execute(
+            "INSERT INTO notification_rules (key, app, rule) VALUES (?1, ?2, ?3)
+             ON CONFLICT (key) DO UPDATE SET app = excluded.app, rule = excluded.rule",
+            params![key, app, rule],
+        )?,
+        None => conn.execute("DELETE FROM notification_rules WHERE key = ?1", [key])?,
+    };
     Ok(())
 }
 
@@ -398,10 +437,43 @@ mod tests {
     fn focus_set() {
         let store = Store::open_in_memory().unwrap();
         let conn = store.conn();
-        set_focus(&conn, "2", true).unwrap();
-        set_focus(&conn, "2", true).unwrap();
-        set_focus(&conn, "1", true).unwrap();
-        set_focus(&conn, "1", false).unwrap();
-        assert_eq!(focus(&conn).unwrap(), ["2"]);
+        set_focus(&conn, "2", Some(None)).unwrap();
+        set_focus(&conn, "2", Some(None)).unwrap();
+        set_focus(&conn, "1", Some(None)).unwrap();
+        set_focus(&conn, "1", None).unwrap();
+        assert_eq!(focus(&conn).unwrap(), [("2".to_owned(), None)]);
+        // A timer replaces "until turned off", and back.
+        set_focus(&conn, "2", Some(Some(5000))).unwrap();
+        assert_eq!(focus(&conn).unwrap(), [("2".to_owned(), Some(5000))]);
+        set_focus(&conn, "2", Some(None)).unwrap();
+        assert_eq!(focus(&conn).unwrap(), [("2".to_owned(), None)]);
+    }
+
+    #[test]
+    fn rules_set() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        set_rule(&conn, "Slack", Some("noToasts")).unwrap();
+        set_rule(&conn, "Spotify", Some("mute")).unwrap();
+        // Case-insensitive: replaces Slack's, with the new spelling.
+        set_rule(&conn, "slack", Some("mute")).unwrap();
+        assert_eq!(
+            rules(&conn).unwrap(),
+            [
+                ("slack".to_owned(), "mute".to_owned()),
+                ("Spotify".to_owned(), "mute".to_owned())
+            ]
+        );
+        set_rule(&conn, "SPOTIFY", None).unwrap();
+        assert_eq!(rules(&conn).unwrap().len(), 1);
+        // Beyond ASCII: one app, as the router sees it.
+        set_rule(&conn, "Élan", Some("noToasts")).unwrap();
+        set_rule(&conn, "élan", Some("mute")).unwrap();
+        assert_eq!(rules(&conn).unwrap().len(), 2);
+        set_rule(&conn, "ÉLAN", None).unwrap();
+        assert_eq!(
+            rules(&conn).unwrap(),
+            [("slack".to_owned(), "mute".to_owned())]
+        );
     }
 }

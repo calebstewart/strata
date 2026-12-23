@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- The page's background for nix/tests/design-annotator.qml and
+     design-view.qml: html and body showing around a small box (body is
+     40-300 px down, html below it), and a full-width wrapper, a real
+     element, over the lower part. data-t only lets the test find elements. -->
+<html>
+<head>
+<style>
+  html { background: #eee; }
+  body { margin: 40px; height: 260px; background: #fff; color: #000; font: 16px/24px sans-serif; }
+  #box { width: 120px; height: 40px; border: 1px solid #888; }
+  #wrap { position: absolute; left: 0; top: 400px; width: 100%; height: 120px; background: #ddd; }
+</style>
+</head>
+<body>
+<div id="box" data-t="box">Box text</div>
+<div id="wrap" data-t="wrap">Wrapper</div>
+</body>
+</html>

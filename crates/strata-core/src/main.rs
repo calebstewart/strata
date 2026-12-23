@@ -164,6 +164,7 @@ async fn run(config: Config) -> Result<(), String> {
     tokio::spawn(hypr::events::run(hypr.locator().clone(), hypr_tx));
 
     let notifications = notifications::Notifications::new(store.clone(), hub.clone())?;
+    notifications.set_config_rules(&config.notifications.mute, &config.notifications.no_toasts);
     let battery = config.battery;
     // Hyprland's events pass the screencast watch on their way to the
     // project service: no toasts while the screen is shared.

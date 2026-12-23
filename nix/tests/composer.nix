@@ -1,8 +1,8 @@
 # The agent window's reply box (shell/agents/Composer.qml) under
 # qmltestrunner, offscreen: no window opens, and no Quickshell runs. It
 # checks that the highlighted copy of the text lines up with the editor
-# character for character, the slash-command popup's keys, and the
-# attachment chips and Ctrl+V.
+# character for character, the slash-command popup's keys, @file
+# mentions, and the attachment chips and Ctrl+V.
 #
 # Composer uses QtQuick alone, besides the Theme; the generated Theme is a
 # Quickshell Singleton, so the test gets the same file as a plain QtObject.

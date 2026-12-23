@@ -30,7 +30,7 @@ pkgs.runCommand "strata-osd-test"
       ${shell}/share/strata/shell/Theme.qml > t/Theme.qml
     cp ${shell}/share/strata/shell/GlassPanel.qml t/
     printf 'singleton Theme 1.0 Theme.qml\nGlassPanel 1.0 GlassPanel.qml\n' > t/qmldir
-    cp ${shell}/share/strata/shell/osd/{OsdState,OsdPill,PowerState}.qml t/osd/
+    cp ${shell}/share/strata/shell/osd/{OsdState,OsdPill,PowerState,FocusState}.qml t/osd/
     cp ${shell}/share/strata/shell/power.js t/
     cp ${shell}/share/strata/shell/overlay/Glyph.qml t/overlay/
     cp ${./osd.qml} t/tests/tst_osd.qml

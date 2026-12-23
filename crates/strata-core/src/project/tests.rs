@@ -2094,3 +2094,109 @@ async fn a_project_has_a_default_model() {
         assert_eq!(cleared.default_model, None);
     }
 }
+
+#[tokio::test]
+async fn rename_changes_only_the_name() {
+    let f = Fixture::new().await;
+    let service = f.service_with(Some(&f.db.path().canonicalize().unwrap()));
+    let opened = service.open_path(&f.repo_path()).await.unwrap().project;
+    let ws = opened.workspace.clone();
+
+    let renamed = service
+        .rename(&opened.id.to_string(), "  My\nRepo\u{200B} ")
+        .await
+        .unwrap();
+    assert_eq!(renamed.name, "My Repo", "cleaned as a title");
+    assert_eq!(renamed.workspace, ws, "the workspace stays");
+    assert!(renamed.open);
+    // Found by its new name, and published.
+    assert_eq!(
+        service.resolve(Some("My Repo")).await.unwrap().id,
+        opened.id
+    );
+    let part = f.hub.snapshot().parts["projects"].clone();
+    assert!(part
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "My Repo"));
+
+    for bad in ["", " \n ", "42", "Home"] {
+        let err = service.rename(&ws, bad).await.unwrap_err();
+        assert_eq!(err.code, strata_ipc::codes::INVALID_PARAMS, "{bad:?}");
+    }
+    // Home keeps its name.
+    let err = service.rename("Home", "Elsewhere").await.unwrap_err();
+    assert_eq!(err.code, strata_ipc::codes::INVALID_PARAMS);
+    assert!(service.rename("nope", "x").await.is_err());
+}
+
+#[tokio::test]
+async fn forget_deletes_a_closed_project_with_nothing_left() {
+    let f = Fixture::new().await;
+    let service = f.service_with(Some(&f.db.path().canonicalize().unwrap()));
+    let opened = service.open_path(&f.repo_path()).await.unwrap().project;
+    let ws = opened.workspace.clone();
+    f.appear("0xa1", 1010, &ws, &f.repo_path(), 0);
+    service.refresh_logged().await;
+
+    let invalid = |err: RpcError| assert_eq!(err.code, strata_ipc::codes::INVALID_PARAMS);
+    // Open: refused.
+    invalid(service.forget(&ws).await.unwrap_err());
+    // Closed, with its terminal parked: refused.
+    service.close(Some(&ws)).await.unwrap();
+    invalid(service.forget(&ws).await.unwrap_err());
+    // The window is gone, but an agent is still listed in it: refused.
+    f.hypr.remove_client("0xa1");
+    service.refresh_logged().await;
+    f.hub.set(
+        "agents",
+        serde_json::json!([{ "id": "claude-code:x", "projectId": opened.id }]),
+    );
+    invalid(service.forget(&ws).await.unwrap_err());
+    f.hub.set("agents", serde_json::json!([]));
+    // Home never.
+    invalid(service.forget("Home").await.unwrap_err());
+    // Its scratch terminal is still running, hidden: refused, so the next
+    // project on this workspace does not take it.
+    add_scratch(&f, "0x5c", &ws, scratch::SCRATCH_WORKSPACE);
+    service.refresh_logged().await;
+    let err = service.forget(&ws).await.unwrap_err();
+    assert!(err.message.contains("scratch"), "{}", err.message);
+    f.hypr.remove_client("0x5c");
+    service.refresh_logged().await;
+    // A monitor unplugged while showing it remembers its workspace; that
+    // goes with the project.
+    service
+        .inner
+        .lock()
+        .await
+        .shown_at_removal
+        .insert("mock-gone".into(), ws.clone());
+
+    let forgotten = service.forget(&ws).await.unwrap();
+    assert_eq!(forgotten.id, opened.id);
+    assert!(service.inner.lock().await.shown_at_removal.is_empty());
+    {
+        let conn = service.store.conn();
+        assert_eq!(store::get(&conn, opened.id).unwrap(), None);
+        assert!(store::terminals(&conn)
+            .unwrap()
+            .iter()
+            .all(|r| r.project_id != opened.id));
+    }
+    let part = f.hub.snapshot().parts["projects"].clone();
+    assert!(part
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|p| p["id"] != opened.id));
+    assert_eq!(
+        service.forget(&ws).await.unwrap_err().code,
+        strata_ipc::codes::NOT_FOUND
+    );
+
+    // Opening the directory again makes a new project.
+    let again = service.open_path(&f.repo_path()).await.unwrap().project;
+    assert_ne!(again.id, opened.id);
+}

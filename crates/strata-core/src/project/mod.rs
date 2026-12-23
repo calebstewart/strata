@@ -1219,6 +1219,134 @@ impl ProjectService {
             .ok_or_else(|| RpcError::internal("project vanished"))
     }
 
+    /// `project.rename`: gives a project a new display name (#256), cleaned
+    /// as a session title is. Only the name changes: the workspace, and so
+    /// the windows, terminals and agents on it, stay as they are. Home is
+    /// always "Home"; a name another project has is refused, as is one
+    /// that is a number (both are how projects are looked up).
+    pub async fn rename(&self, key: &str, name: &str) -> Result<ProjectInfo, RpcError> {
+        let project = self.resolve(Some(key)).await?;
+        if project.is_home() {
+            return Err(RpcError::invalid_params("Home cannot be renamed"));
+        }
+        let name = crate::agents::title::clean(name)
+            .ok_or_else(|| RpcError::invalid_params("the name is empty"))?;
+        if name.parse::<i64>().is_ok() {
+            return Err(RpcError::invalid_params(
+                "a project's name cannot be a number (it would read as an id)",
+            ));
+        }
+        {
+            let conn = self.store.conn();
+            let taken = store::list(&conn).map_err(db_err)?.into_iter().any(|p| {
+                p.id != project.id && (p.name == name || p.workspace == name || p.path == name)
+            });
+            if taken {
+                return Err(RpcError::invalid_params(format!(
+                    "another project is already called {name}"
+                )));
+            }
+            store::rename(&conn, project.id, &name).map_err(db_err)?;
+        }
+        tracing::info!("project {} renamed to {name}", project.name);
+        let inner = self.inner.lock().await;
+        self.publish(&inner);
+        self.infos(&inner)?
+            .into_iter()
+            .find(|p| p.id == project.id)
+            .ok_or_else(|| RpcError::internal("project vanished"))
+    }
+
+    /// `project.forget`: deletes a project strata no longer needs (#256),
+    /// such as one whose repository moved or is gone, with everything kept
+    /// for it (see [`store::forget`]). Nothing on disk is touched. Only a
+    /// project with nothing left running is forgotten: Home is refused, as
+    /// is a project that is open, has windows (parked ones included), a
+    /// scratch terminal, or agents. Returns the project as it was.
+    pub async fn forget(&self, key: &str) -> Result<ProjectInfo, RpcError> {
+        let project = self.resolve(Some(key)).await?;
+        if project.is_home() {
+            return Err(RpcError::invalid_params("Home cannot be forgotten"));
+        }
+        let mut inner = self.inner.lock().await;
+        self.refresh(&mut inner).await?;
+        let info = self
+            .infos(&inner)?
+            .into_iter()
+            .find(|p| p.id == project.id)
+            .ok_or_else(|| RpcError::internal("project vanished"))?;
+        if info.open {
+            return Err(RpcError::invalid_params(format!(
+                "{} is open: close it first",
+                info.name
+            )));
+        }
+        if info.windows > 0 {
+            return Err(RpcError::invalid_params(format!(
+                "{} still has {} hidden window(s): open it and close them first",
+                info.name, info.windows
+            )));
+        }
+        if self.has_scratch(&inner, &project.workspace) {
+            return Err(RpcError::invalid_params(format!(
+                "{} still has its scratch terminal: open it and exit the scratch first",
+                info.name
+            )));
+        }
+        let agents = self.agents_in(project.id);
+        if agents > 0 {
+            return Err(RpcError::invalid_params(format!(
+                "{} still has {agents} agent session(s): close them first",
+                info.name
+            )));
+        }
+        let terminals: Vec<i64> = {
+            let conn = self.store.conn();
+            let ids = store::terminals(&conn)
+                .map_err(db_err)?
+                .into_iter()
+                .filter(|r| r.project_id == project.id)
+                .map(|r| r.id)
+                .collect();
+            store::forget(&conn, project.id).map_err(db_err)?;
+            ids
+        };
+        // Nothing kept in memory may name it, or its workspace, which the
+        // next project of that name takes.
+        inner.launches.retain(|l| l.project_id != project.id);
+        for id in terminals {
+            inner.removals.remove(&id);
+        }
+        for list in inner.history.values_mut() {
+            list.retain(|&id| id != project.id);
+        }
+        inner
+            .shown_at_removal
+            .retain(|_, ws| *ws != project.workspace);
+        if inner.active_project == Some(project.id) {
+            inner.active_project = None;
+        }
+        tracing::info!("project {} ({}) forgotten", info.name, info.path);
+        self.publish(&inner);
+        Ok(info)
+    }
+
+    /// How many agents the `agents` part lists in project `id`, ended
+    /// ones included (their tabs are still the project's).
+    fn agents_in(&self, id: i64) -> usize {
+        self.hub
+            .snapshot()
+            .parts
+            .get("agents")
+            .and_then(|v| v.as_array())
+            .map_or(0, |agents| {
+                agents
+                    .iter()
+                    .filter(|a| a["projectId"].as_i64() == Some(id))
+                    .count()
+            })
+    }
+
     pub async fn list(&self) -> Result<Vec<ProjectInfo>, RpcError> {
         let inner = self.inner.lock().await;
         self.infos(&inner)

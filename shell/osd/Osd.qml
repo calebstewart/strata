@@ -1,7 +1,9 @@
 // The volume and brightness pill (#251): a brief level indicator on the
 // focused screen after a volume, mute, mic-mute or brightness key. The same
 // pill says when the battery is plugged in, unplugged, or done charging
-// (#244, PowerState), watched from UPower rather than asked for.
+// (#244, PowerState), watched from UPower rather than asked for, and when
+// focus mode starts or ends (#248, FocusState), watched from strata-core's
+// `notifications` part.
 //
 // The key binds ask for it (nix/hm/keymap.nix): each runs its wpctl or
 // brightnessctl command, then `quickshell ipc call osd volume` (or `mic`), or
@@ -24,6 +26,7 @@ import Quickshell.Wayland
 import Quickshell.Services.Pipewire
 import QtQuick
 import ".."
+import "../notifications"
 
 Scope {
     id: root
@@ -61,6 +64,24 @@ Scope {
             })
         power: StrataState.connected ? (StrataState.parts.power ?? null) : null
         onChanged: state.show("power")
+    }
+
+    // The focus pill (#248): focus mode on or off for a project.
+    FocusState {
+        id: focusState
+
+        notes: StrataState.connected ? (StrataState.parts.notifications ?? null) : null
+        current: StrataState.hyprland?.activeProject ?? null
+        names: {
+            const out = {};
+            for (const p of StrataState.projects ?? [])
+                out[String(p.id)] = p.name ?? "";
+            return out;
+        }
+        chipProject: NotificationCentre.chipFocusProject
+        chipAt: NotificationCentre.chipFocusAt
+        onChanged: state.show("focus")
+        onChipSeen: NotificationCentre.chipFocusProject = ""
     }
 
     OsdState {
@@ -133,6 +154,9 @@ Scope {
             muted: root.nodeReady && root.node.audio.muted
             powerWord: powerState.word
             plugged: powerState.plugged
+            focusWord: focusState.word
+            focusDetail: focusState.detail
+            focusOn: focusState.active
 
             x: pill.shadowRoom
             width: implicitWidth

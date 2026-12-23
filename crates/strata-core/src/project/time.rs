@@ -9,7 +9,7 @@
 //!   nothing counts.
 //! - **Deleted projects.** SQLite may give a deleted project's id to a new
 //!   one, so a deleted project's rows move to a negative id of their own
-//!   (a trigger in migration 0036), keeping its name; they show with
+//!   (a trigger in migration 0038), keeping its name; they show with
 //!   `project: null`. The old Home, deleted when the home directory moves,
 //!   hands its time to the new Home first ([`merge`]).
 //! - **Idle.** Hyprland's `ext_idle_notifier_v1` input-only notification

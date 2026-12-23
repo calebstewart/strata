@@ -25,9 +25,20 @@
 //               window; on "+N older", show them
 //   r           reply inline, where the notification takes one
 //   x, Delete   dismiss (it leaves the history, as × does)
+//   m           cycle the selected notification's app's rule: normal, no
+//               toasts (history, unread), muted (history, read)
 //   c           clear the selected notification's group (press twice)
 //   C           clear all (press twice)
 //   Esc         close (or cancel a reply)
+//
+// An app's rule (#248) shows as a chip on its group's header ("no toasts",
+// "muted"); `m` or a click on it moves to the next (notifications.rule).
+// Rules set in programs.strata.notifications cannot be changed here:
+// strata-core refuses, and the status line says where to. Agents' groups
+// have no rule (focus mode governs them).
+//
+// The Focus chip shows the time left while the focused project's focus mode
+// is timed ("Focus · 42 min").
 //
 // Clear and Clear all take two steps: the first arms them ("Clear 3?") for
 // 3 seconds. An agent's permission request is answered with the pointer
@@ -78,6 +89,9 @@ PanelWindow {
     // The armed Clear: "all", or "group:<group>".
     property string armed: ""
     property string status: ""
+    // A passing word, not an error: what a rule change did. Cleared after
+    // a few seconds.
+    property string notice: ""
     property real now: Date.now()
     // The newest `time` shown while open and unlocked: closing marks read
     // what is at most this old (as the overlay does).
@@ -316,6 +330,20 @@ PanelWindow {
         });
     }
 
+    // Moves an app's rule on (none, no toasts, muted, none).
+    function cycleRule(app) {
+        const rule = Centre.nextRule(Centre.ruleOf(notes?.rules, app)?.rule ?? null);
+        StrataState.call("notifications.rule", { app: app, rule: rule }, err => {
+            if (err) {
+                status = err.message;
+                return;
+            }
+            status = "";
+            notice = Centre.ruleNotice(app, rule);
+            noticeTimer.restart();
+        });
+    }
+
     function activate(row) {
         selectKey(row.key);
         NotificationCentre.activate(row.n, err => {
@@ -361,6 +389,8 @@ PanelWindow {
         const text = event.text;
         if (text !== "c" && text !== "C")
             armed = "";
+        if (text !== "m")
+            notice = "";
         if (key === Qt.Key_Escape) {
             close();
         } else if (key === Qt.Key_Down || (!mods && key === Qt.Key_J) || (ctrl && key === Qt.Key_N)) {
@@ -393,10 +423,22 @@ PanelWindow {
         } else if (text === "c") {
             if (!row.key.startsWith("t:"))
                 clear(row.group);
+        } else if (text === "m") {
+            if (row.n?.source === "app")
+                cycleRule(row.n.app);
+            else
+                status = "Agents and strata's own notices have no rule: focus mode governs agents.";
         } else {
             return false;
         }
         return true;
+    }
+
+    Timer {
+        id: noticeTimer
+
+        interval: 4000
+        onTriggered: root.notice = ""
     }
 
     Timer {
@@ -512,15 +554,23 @@ PanelWindow {
                 Chip {
                     readonly property var project: StrataState.hyprland?.activeProject ?? null
                     readonly property bool on: project !== null && (root.notes?.focus ?? []).indexOf(String(project)) >= 0
+                    // When a timed focus mode ends, or null.
+                    readonly property var until: on ? Centre.focusUntil(root.notes, project) : null
 
                     active: project !== null
-                    label: "Focus mode"
+                    label: until === null ? "Focus mode" : "Focus · " + Centre.focusLeft(until, root.now)
                     checked: on
-                    description: project === null ? "Focus mode: no project is focused" : "Focus mode for " + project + ": " + (on ? "on. Click to turn off." : "off. Click to turn on.")
-                    onClicked: StrataState.call("notifications.focus", {}, err => {
-                        if (err)
-                            root.status = err.message;
-                    })
+                    description: project === null ? "Focus mode: no project is focused" : "Focus mode for " + project + ": " + (on ? (until === null ? "on" : "on until " + Qt.formatTime(new Date(until), Theme.clockFormat)) + ". Click to turn off." : "off. Click to turn on.")
+                    onClicked: {
+                        // The OSD's pill skips this change: the chip shows it.
+                        NotificationCentre.markChipFocus(String(project));
+                        StrataState.call("notifications.focus", {}, err => {
+                            if (err) {
+                                NotificationCentre.chipFocusProject = "";
+                                root.status = err.message;
+                            }
+                        });
+                    }
                 }
 
                 // (2) Two steps.
@@ -638,7 +688,7 @@ PanelWindow {
                             anchors.left: parent.row.live ? parent.left : appIcon.right
                             anchors.leftMargin: parent.row.live ? Theme.spaceXs : Theme.spaceS
                             anchors.verticalCenter: parent.verticalCenter
-                            width: Math.min(implicitWidth, clearChip.x - x - countText.implicitWidth - Theme.spaceL)
+                            width: Math.min(implicitWidth, (ruleChip.visible ? ruleChip.x : clearChip.x) - x - countText.implicitWidth - Theme.spaceL)
                             elide: Text.ElideRight
                             text: parent.row.live ? "Now" : (parent.row.name || "Unknown app")
                             textFormat: Text.PlainText
@@ -656,6 +706,22 @@ PanelWindow {
                             textFormat: Text.PlainText
                             color: parent.row.critical ? Theme.error : Theme.text3
                             font: Theme.hint
+                        }
+
+                        // The app's rule, if it has one: a click moves
+                        // it on, as `m` does.
+                        Chip {
+                            id: ruleChip
+
+                            readonly property var rule: Centre.ruleOf(root.notes?.rules, parent.row.app)
+
+                            anchors.right: clearChip.left
+                            anchors.rightMargin: Theme.spaceS
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: !parent.row.live && !parent.agent && rule !== null
+                            label: Centre.ruleLabel(rule?.rule)
+                            description: parent.row.app + ": " + label + (rule?.config ? ", set in programs.strata.notifications" : ". Click for the next rule.")
+                            onClicked: root.cycleRule(parent.row.app)
                         }
 
                         Chip {
@@ -763,8 +829,8 @@ PanelWindow {
             bottomPadding: Theme.spaceS
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            text: root.status
-            color: Theme.error
+            text: root.status || root.notice
+            color: root.status ? Theme.error : Theme.text2
             font: Theme.label
         }
 
@@ -793,7 +859,7 @@ PanelWindow {
             spacing: Theme.spaceM
 
             Repeater {
-                model: [["↑↓", "move"], ["Enter", "open"], ["r", "reply"], ["x", "dismiss"], ["c", "clear app"], ["C", "clear all"], ["Esc", "close"]]
+                model: [["↑↓", "move"], ["Enter", "open"], ["r", "reply"], ["x", "dismiss"], ["m", "mute app"], ["c", "clear app"], ["C", "clear all"], ["Esc", "close"]]
 
                 Row {
                     required property var modelData

@@ -199,8 +199,18 @@ pub const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 36,
+        name: "forgotten_projects",
+        sql: include_str!("migrations/0036_forgotten_projects.sql"),
+    },
+    Migration {
+        version: 37,
+        name: "notification_focus_timer_rules",
+        sql: include_str!("migrations/0037_notification_focus_timer_rules.sql"),
+    },
+    Migration {
+        version: 38,
         name: "project_time",
-        sql: include_str!("migrations/0036_project_time.sql"),
+        sql: include_str!("migrations/0038_project_time.sql"),
     },
 ];
 

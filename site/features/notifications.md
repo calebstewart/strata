@@ -21,6 +21,7 @@ Toasts appear top-right over the focused window as glass cards, at most three at
 | `Enter` | Open |
 | `r` | Reply |
 | `x` | Dismiss |
+| `m` | Mute this app, or stop its toasts |
 | `c` / `C` | Clear this app / clear everything (press twice) |
 
 While the drawer is open, new notifications appear in it instead of as toasts. What it showed is marked read when it closes, not when it opens, so the unread dots still tell you what was new while you look.
@@ -29,9 +30,16 @@ While the drawer is open, new notifications appear in it instead of as toasts. W
 
 `Mod+F`, or the chip in the drawer's header, turns on focus mode for the current project. Normal notifications go straight to the history. Critical ones, and the project's own agents, still interrupt.
 
+Focus can also run for a while and end on its own: `strata notifications focus --for 1h`, or "for 1 hour" and "for…" in the palette. The drawer's chip counts down, and a small pill at the bottom of the screen says when focus starts and ends.
+
+## Muting an app
+
+Press `m` on an app's notification in the drawer to stop its toasts (they still count as unread), and again to mute it: its notifications then go only to the history, already read. A third press puts it back. `strata notifications rule` does the same from a shell, and `programs.strata.notifications.mute` and `.noToasts` set rules in Nix.
+
 ## In the documentation
 
-- [Notifications](../../docs/usage.md#notifications): toasts, the centre's keys, focus mode and the CLI.
+- [Notifications](../../docs/usage.md#notifications): toasts, the centre's keys, focus mode, app rules and the CLI.
+- [Configuration: Notifications](../../docs/configuration.md#notifications): app rules in Nix.
 - [Agent toasts](../../docs/agents.md#toasts): when a toast offers Allow.
 - [Design: Notifications and attention](../../docs/design.md#notifications-and-attention): the router, and what is kept.
 - [Protocol: Notifications](../../docs/protocol.md#notifications): the methods behind it.

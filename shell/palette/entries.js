@@ -1,5 +1,6 @@
 .pragma library
-// The palette's agent sessions and system toggles (#238), as pure functions,
+// The palette's agent sessions, system toggles (#238) and project actions
+// (#256), as pure functions,
 // so nix/tests/palette-entries.nix can check them without Quickshell.
 // Palette.qml adds them to its entries and ranks them with the rest.
 
@@ -42,8 +43,9 @@ function sessions(agents) {
 // toggle, whichever way it goes, so frecency follows the toggle and the
 // selection survives its label flipping. `s` holds what is known:
 //
-//   focus:     { project: id, name, on } or null (no project focused, or
-//              no strata-core)
+//   focus:     { project: id, name, on, untilHint } or null (no project
+//              focused, or no strata-core); `untilHint` ("on until 15:30 ·
+//              42 min left") while a timed focus mode runs
 //   wifi:      { present, enabled, pending } (pending "on", "off" or "")
 //   bluetooth: { present, enabled, pending, blocked }
 //   output:    { present, muted }
@@ -61,7 +63,7 @@ function toggles(s) {
             glyph: "◑",
             label: "Turn focus mode " + (f.on ? "off" : "on") + " for " + f.name,
             extra: "focus mode do not disturb dnd notifications quiet silence",
-            hint: f.on ? "focus mode on" : "focus mode off",
+            hint: f.on ? (f.untilHint || "focus mode on") : "focus mode off",
             toggle: { what: "focus", project: f.project, on: !f.on }
         });
     }
@@ -147,4 +149,136 @@ function power(part) {
         }
     }
     return out;
+}
+
+// "Rename <project>…" for each project (project.rename: Palette.qml then
+// takes the new name in the input), and "Forget <project>" for a closed one
+// with no windows left (project.forget, on a second Enter, whose row says
+// what goes with it): one whose
+// repository moved or is gone. Home is neither: leave it out of `projects`.
+// strata-core refuses a project that still has agents, and says so.
+function projectActions(projects) {
+    const out = [];
+    for (const p of projects ?? []) {
+        if (p.home)
+            continue;
+        out.push({
+            kind: "action",
+            key: "rename:" + p.path,
+            glyph: "✎",
+            label: "Rename " + p.name + "…",
+            extra: "rename project name " + p.path,
+            hint: "project.rename",
+            rename: p
+        });
+        if (!p.open && p.windows === 0)
+            out.push({
+                kind: "action",
+                key: "forget:" + p.path,
+                glyph: "×",
+                label: "Forget " + p.name,
+                extra: "forget remove delete project moved gone " + p.path,
+                hint: "project.forget",
+                confirm: true,
+                // What a second Enter deletes, for good.
+                confirmHint: "Enter again: delete its terminals, intake, ideas and transcripts",
+                forget: p
+            });
+    }
+    return out;
+}
+
+// --- timed focus mode (#248) ---------------------------------------------
+
+// The durations "for…" offers, in minutes.
+const focusPresets = [15, 30, 60, 120, 240, 480];
+// The longest a timed focus may run: a week (strata-core's limit).
+const focusMaxMinutes = 7 * 24 * 60;
+
+// Minutes as "45 min", "1 hour", "2 hours", "1 h 30 min".
+function minutesWords(m) {
+    const h = Math.floor(m / 60), r = m % 60;
+    if (h === 0)
+        return m + " min";
+    if (r === 0)
+        return h === 1 ? "1 hour" : h + " hours";
+    return h + " h " + r + " min";
+}
+
+// A duration as `strata notifications focus --for` reads it (the CLI's
+// parse_minutes, crates/strata/src/main.rs): "90" (minutes), or numbers each
+// followed by `h` or `m`, in any order and any case: "90m", "2H", "1h30m",
+// "30m1h". Minutes, or null for anything else (and for nothing, or more
+// than a week).
+function parseMinutes(text) {
+    const t = String(text ?? "").trim().toLowerCase();
+    let total = 0;
+    if (/^[0-9]+$/.test(t)) {
+        total = parseInt(t, 10);
+    } else {
+        let number = "";
+        for (const c of t) {
+            if (c >= "0" && c <= "9") {
+                number += c;
+            } else if (c === "h" || c === "m") {
+                if (number === "")
+                    return null;
+                total += parseInt(number, 10) * (c === "h" ? 60 : 1);
+                number = "";
+            } else {
+                return null;
+            }
+        }
+        if (number !== "")
+            return null;
+    }
+    return total > 0 && total <= focusMaxMinutes ? total : null;
+}
+
+// The timed entries beside the focus toggle while focus mode is off: for an
+// hour, and "for…", which opens the duration list. `f` is toggles()'s
+// `focus`; `clock(ms)` says a time of day.
+function focusTimed(f, now, clock) {
+    if (!f || typeof f.project !== "number" || f.on)
+        return [];
+    const extra = "focus mode do not disturb dnd notifications quiet silence timer";
+    return [{
+            kind: "action",
+            key: "focus-hour",
+            glyph: "◑",
+            label: "Turn focus mode on for " + f.name + " for 1 hour",
+            extra: extra,
+            hint: "until " + clock(now + 3600000),
+            focusCall: { project: f.project, minutes: 60 }
+        }, {
+            kind: "action",
+            key: "focus-for",
+            glyph: "◑",
+            label: "Turn focus mode on for " + f.name + " for…",
+            extra: extra,
+            hint: "pick a duration",
+            focusFor: { project: f.project, name: f.name }
+        }];
+}
+
+// The duration list after "for…", as rows ({entry, positions}). A typed
+// duration ("45m") comes first, above every preset; other text filters
+// the presets by their label.
+function focusDurations(focusFor, query, now, clock) {
+    const row = m => ({
+            entry: {
+                kind: "action",
+                key: "focus-min:" + m,
+                glyph: "◑",
+                label: "For " + minutesWords(m),
+                hint: "until " + clock(now + m * 60000),
+                focusCall: { project: focusFor.project, minutes: m }
+            },
+            positions: []
+        });
+    const typed = parseMinutes(query);
+    const q = String(query ?? "").trim().toLowerCase();
+    const presets = focusPresets.filter(m => typed !== null || q === "" || ("for " + minutesWords(m)).toLowerCase().includes(q));
+    const out = presets.filter(m => m !== typed).map(row);
+    return typed === null ? out : [row(typed)].concat(out);
 }

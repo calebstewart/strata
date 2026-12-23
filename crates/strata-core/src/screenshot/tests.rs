@@ -575,7 +575,7 @@ async fn an_ignored_toast_leaves_the_file() {
 async fn focus_mode_still_shows_the_toast() {
     let f = Fixture::new();
     f.focus_project(Some(1));
-    f.router.set_focus(Some("1"), Some(true)).unwrap();
+    f.router.set_focus(Some("1"), Some(true), None).unwrap();
     let n = f.take().await;
     assert_eq!(n["project"], "1");
     let toasts = f.hub.snapshot().parts["notifications"]["toasts"].clone();

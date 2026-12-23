@@ -73,6 +73,19 @@ struct DefaultModelParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RenameParams {
+    project: ProjectKey,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ForgetParams {
+    project: ProjectKey,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct NoParams {}
 
 #[derive(Deserialize)]
@@ -207,6 +220,18 @@ pub fn register(registry: &mut Registry, service: Arc<ProjectService>) {
             s.set_default_model(&p.project.as_string(), p.model.as_deref())
                 .await
         }
+    });
+
+    let s = service.clone();
+    registry.register("project.rename", move |p: RenameParams| {
+        let s = s.clone();
+        async move { s.rename(&p.project.as_string(), &p.name).await }
+    });
+
+    let s = service.clone();
+    registry.register("project.forget", move |p: ForgetParams| {
+        let s = s.clone();
+        async move { s.forget(&p.project.as_string()).await }
     });
 
     let s = service.clone();

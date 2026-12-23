@@ -28,6 +28,7 @@ Rectangle {
     SignalSpy { id: submits; target: c; signalName: "submit" }
     SignalSpy { id: stops; target: c; signalName: "stop" }
     SignalSpy { id: wanted; target: c; signalName: "commandsWanted" }
+    SignalSpy { id: filesWanted; target: c; signalName: "filesWanted" }
     SignalSpy { id: modes; target: c; signalName: "cycleMode" }
     SignalSpy { id: cycles; target: c; signalName: "cycle" }
     SignalSpy { id: removes; target: c; signalName: "removeNote" }
@@ -227,6 +228,76 @@ Rectangle {
             // Not at the start: no popup.
             c.text = "see /cost";
             verify(!c.popupOpen);
+        }
+
+        function test_at_mentions_offer_the_worktrees_files() {
+            c.files = ["README.md", "docs/agents.md", "shell/overlay/Overlay.qml", "shell/overlay/Tile.qml", "shell/agents/Composer.qml", "tiles/notes.txt"];
+            c.text = "";
+            c.forceActiveFocus();
+            const asked = filesWanted.count;
+            keyClick("@");
+            verify(c.popupOpen);
+            compare(filesWanted.count, asked + 1);
+            for (const k of "til")
+                keyClick(k);
+            // File names first (shortest first), then paths.
+            compare(c.matches, ["shell/overlay/Tile.qml", "tiles/notes.txt"]);
+            keyClick(Qt.Key_Tab);
+            compare(c.text, "@shell/overlay/Tile.qml ");
+            verify(!c.popupOpen);
+            // Asked once per mention.
+            compare(filesWanted.count, asked + 1);
+
+            // Mid-text, after a space; Enter inserts, and what was typed
+            // after the caret in the same word is replaced too.
+            c.text = "look at @cmpq and";
+            const edit = layers()[2];
+            edit.cursorPosition = "look at @cmp".length;
+            verify(c.popupOpen);
+            compare(c.matches, ["shell/agents/Composer.qml"]);
+            keyClick(Qt.Key_Return);
+            compare(c.text, "look at @shell/agents/Composer.qml and");
+            compare(edit.cursorPosition, "look at @shell/agents/Composer.qml ".length);
+            compare(submits.count, 0);
+
+            // Not inside a word (an address), not in a /command, and closed
+            // when nothing matches.
+            c.text = "me@til";
+            edit.cursorPosition = edit.length;
+            verify(!c.popupOpen);
+            c.text = "/compact @til";
+            edit.cursorPosition = 4;
+            verify(!c.fileMode);
+            c.text = "@zzz";
+            edit.cursorPosition = edit.length;
+            verify(c.fileMode);
+            verify(!c.popupOpen);
+
+            // Esc dismisses it; typing on opens it again.
+            c.text = "@";
+            edit.cursorPosition = 1;
+            verify(c.popupOpen);
+            const stopped = stops.count;
+            keyClick(Qt.Key_Escape);
+            verify(!c.popupOpen);
+            compare(stops.count, stopped);
+            keyClick("r");
+            verify(c.popupOpen);
+            compare(c.matches[0], "README.md");
+
+            // A path with a space is quoted, so it reads as one path.
+            c.files = ["docs/My Notes.md", "docs/agents.md"];
+            c.text = "@notes";
+            edit.cursorPosition = edit.length;
+            compare(c.matches, ["docs/My Notes.md"]);
+            keyClick(Qt.Key_Tab);
+            compare(c.text, "@\"docs/My Notes.md\" ");
+            // A quote typed after the @ is not part of what is matched.
+            c.text = "@\"age";
+            edit.cursorPosition = edit.length;
+            compare(c.matches, ["docs/agents.md"]);
+            c.text = "";
+            c.files = [];
         }
 
         function test_design_notes_show_above_the_box_and_go_with_enter() {
