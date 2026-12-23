@@ -122,7 +122,20 @@ Params: `{"project": <key>, "name": string}`. Gives the project a new display na
 
 ### `project.forget`
 
-Params: `{"project": <key>}`. Deletes a project strata no longer needs, such as one whose repository moved or is gone, with everything kept for it: its saved terminals, "always allow" rules, intake conversation, ideas and their archive, and its agents' briefs and transcripts. Nothing on disk is touched, and the repository (if it is still there) becomes a new project, with a new id, the next time it is opened. Its id is never given to another project, so notification history, focus mode and spend that name it are never taken for a new one's. Only a project with nothing left in it is forgotten: -32602 for Home, and for a project that is open, still has windows (hidden ones included) or its scratch terminal, or has agents in the `agents` part, with a message saying which; -32001 for an unknown project. Returns the `Project` as it was. `strata project forget` calls it, as does the palette's "Forget …" (a second `Enter`).
+Params: `{"project": <key>}`. Deletes a project strata no longer needs, such as one whose repository moved or is gone, with everything kept for it: its saved terminals, "always allow" rules, intake conversation, ideas and their archive, and its agents' briefs and transcripts. Nothing on disk is touched, and the repository (if it is still there) becomes a new project, with a new id, the next time it is opened. Its id is never given to another project, so notification history, focus mode, spend and focused time (`project.time`, under its old name) that name it are never taken for a new one's. Only a project with nothing left in it is forgotten: -32602 for Home, and for a project that is open, still has windows (hidden ones included) or its scratch terminal, or has agents in the `agents` part, with a message saying which; -32001 for an unknown project. Returns the `Project` as it was. `strata project forget` calls it, as does the palette's "Forget …" (a second `Enter`).
+
+### `project.time`
+
+Params: `{"since"?: "YYYY-MM-DD"}`, the first day to count (local time), by default this week's Monday. Returns how long each project had focus from then until now ([usage.md](usage.md#time-per-project)), the running stretch included:
+
+```json
+{"since": "2026-12-21", "dates": ["2026-12-21", "2026-12-22", "2026-12-23"], "seconds": 35100,
+ "projects": [{"project": 1, "projectName": "strata", "seconds": 34620,
+               "days": {"2026-12-21": 15000, "2026-12-22": 14100, "2026-12-23": 5520}},
+              {"project": null, "projectName": null, "seconds": 480, "days": {"2026-12-23": 480}}]}
+```
+
+`dates` is every day from `since` to today, starting no earlier than the first day anything was recorded (or this week's Monday, if earlier), so a far-off `since` lists no empty years. `projects` is most time first; `projectName` is the name the project had when it last had focus. `project: null` with no `projectName` is time on a workspace no project owns; with one, a project since deleted (its time is kept apart, never given to a new project that gets its id). `days` lists only days with time. Stored by project and local day (`project_time`, in milliseconds); a stretch is written at least once a minute, each piece to the day it ends on. -32602 for a `since` that is not a date. `strata project time` calls it.
 
 ### `window.list`
 
@@ -642,6 +655,12 @@ After `state.subscribe`, the daemon sends:
 With more than one monitor, each shows its own project (#240). A project remembers the monitor it belongs to (`projects.monitor`), by make, model and serial, so it survives a different port or dock (a monitor without a serial, or with a placeholder of zeros, adds its connector, `"Dell U2723QE (DP-2)"`, and one with no EDID is its connector). It is set when the project is opened on a monitor (a closed one opens on the focused monitor) or moved to one, and kept while that monitor is unplugged, for up to 7 days since it was last attached (`monitors_seen`); after that, or for a monitor never seen, the project belongs to the monitor it is on: Hyprland moves the workspaces of an unplugged monitor to another, and when the monitor returns strata-core moves its open projects back and shows on it the project it showed when it went. The monitor it took one back from shows its previous project, and focus stays where it was. The windows on an unplugged monitor's numbered (Home) workspaces join Home on the monitor they were moved to, so it does not end up with two, and stay there when it returns.
 
 **`projects`**: `[Project]`, as `project.list` returns it. A project's `windows` does not count its scratch terminal.
+
+**`projectTime`**: today's focused time by project id, in whole seconds, as `project.time` counts it ([usage.md](usage.md#time-per-project)); time outside every project is left out. Updated on every focus change and once a minute, so it rolls over to a new day on its own. Always present while the daemon runs. The tab strip adds it to each project's counts.
+
+```json
+{"day": "2026-12-23", "seconds": {"1": 5520, "4": 2400}}
+```
 
 **`scratch`**: the shown [scratch terminal](#scratchtoggle), or `{"shown": false}`.
 

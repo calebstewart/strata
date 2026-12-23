@@ -240,7 +240,9 @@ pub fn ensure_home(
     let id = match (home, by_path) {
         (Some(home), Some(other)) if home.id != other.id => {
             // Both exist: the one at `path` is the real thing now, and the
-            // old Home (a home directory since moved) goes.
+            // old Home (a home directory since moved) goes. Its focused
+            // time is Home's, so it goes to the new one.
+            super::time::merge(conn, home.id, other.id)?;
             conn.execute("DELETE FROM projects WHERE id = ?1", [home.id])?;
             other.id
         }

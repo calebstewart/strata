@@ -258,6 +258,7 @@ strata project mode <project> [<mode>]  # default permission mode for new agents
 strata project model <project> [<model>]  # default model for new agents, see agents.md
 strata project rename <project> <name>    # a new name; the workspace stays
 strata project forget <project>           # drop a project whose repository moved or is gone
+strata project time [--since 2026-12-01]  # focused time per project and day (default: this week)
 ```
 
 - **Closing** a project hides its windows on a special workspace instead of closing them. Opening it again brings them back at once.
@@ -265,6 +266,25 @@ strata project forget <project>           # drop a project whose repository move
 - **Renaming** changes only the name shown (status line, palette, agents). The workspace keeps the name it was made with, so its windows and terminals are untouched. Home is always Home.
 - **Forgetting** a project drops it from strata with what was kept for it: saved terminals, its intake conversation and ideas, agents' briefs, "always allow" rules. Files on disk are not touched. Close it first, and close its windows, scratch terminal and agent sessions: strata refuses while any are left. If the repository is still there, opening it again makes a new project.
 - **Colours** are given in order and freed when a project closes, so a project can get a different colour next time. Cyan, mauve and the battery colours are never used for projects.
+
+### Time per project
+
+strata-core keeps how long each project had focus, by day: the project on the focused workspace, as the status line shows it (Home included). The agent window and the scratch terminal count for the project under them, and a workspace no project owns counts as *(no project)*. Idle and locked time are left out:
+
+- **Idle** is two minutes without keyboard or pointer input, even while a video plays. Those two minutes are left out too.
+- **Locked** time stops counting at once, and so does sleep.
+
+```text
+$ strata project time
+18h 42m focused since Mon 2026-12-21 (idle and locked time left out)
+
+                 Mon     Tue     Wed     total
+strata        4h 10m  3h 55m  1h 32m    9h 37m
+site          1h 05m  2h 20m     40m    4h 05m
+Home             48m  1h 12m     25m    2h 25m
+```
+
+`--since` starts the count on another day. Past 7 days the columns are weeks, from Monday. `--json` gives every day. The status line's hover peek adds today's time to each project's counts (`3 term · 2 win · 1h 32m`). The times stay on this machine, in strata-core's database.
 
 `strata window list` shows every window and its project, and `strata window focus <address>` jumps to one. `strata window move-monitor [--monitor DP-2]` sends the focused window to the project on another monitor, and `strata window to-previous` to the previous project.
 
@@ -318,6 +338,8 @@ While a space is shown, `Esc` closes it and returns you to where you were. Every
 - **Unlock.** Unlocking needs PAM. `lock.fingerprint.enable` adds fprintd, and `lock.gnomeKeyring.enable` unlocks the login keyring with the same password.
 - **Keyring over sleep.** With `lock.gnomeKeyring.enable`, the login keyring is locked before every sleep, so a closed lid never carries readable secrets. The first unlock after a resume asks for the password, not a fingerprint, and that password unlocks the keyring again. Screen locks and idle leave it unlocked. Until you unlock, tools that read the keyring on every call (`gh`, which keeps its token there) fail, while apps that read it at startup, such as Chromium, keep working. Set `lock.gnomeKeyring.lockOnSleep = false` to keep it unlocked.
 - **Crashes.** If the lock screen crashes, the session stays locked, and the lock screen takes the lock back when it restarts.
+
+Project time ([time per project](#time-per-project)) stops counting after 2 minutes without input, before the lock, and also while locked.
 
 The idle chain locks the session after 3 minutes, turns the screens off after 5 and suspends after 10. Each step is an `idle.*` option, and `null` skips it. Idle inhibitors are honoured, so a playing video keeps the screen on. Apps that ask through the portal not to be interrupted (a video, a copy, a download) are held for by strata-core: `systemd-inhibit --list` names them, and the [keep awake](#status-line-and-overlay) tile shows who they are. One holding off suspend keeps the machine up until it is done, then it suspends within a minute; one holding off the lock lets the screens go off once you lock by hand.
 

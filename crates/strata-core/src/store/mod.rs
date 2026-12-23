@@ -207,6 +207,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "notification_focus_timer_rules",
         sql: include_str!("migrations/0037_notification_focus_timer_rules.sql"),
     },
+    Migration {
+        version: 38,
+        name: "project_time",
+        sql: include_str!("migrations/0038_project_time.sql"),
+    },
 ];
 
 /// A shared handle to the database. The daemon's queries are few and tiny,

@@ -165,6 +165,15 @@ enum ProjectCommand {
         /// A project's name, id or path (see `strata project list`).
         project: String,
     },
+    /// How long each project had focus this week (or since a day), by
+    /// project and day. Idle time (2 minutes without input, even with a
+    /// video playing) and locked time are left out.
+    Time {
+        /// The first day to count, YYYY-MM-DD; default this week's Monday.
+        /// Past 7 days, the columns are weeks.
+        #[arg(long)]
+        since: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -1210,6 +1219,14 @@ fn run(cli: Cli) -> Result<(), String> {
                     .unwrap_or_default()
             });
         }
+        Command::Project(ProjectCommand::Time { since }) => {
+            let params = match since {
+                Some(since) => json!({ "since": since }),
+                None => Value::Null,
+            };
+            let reply = call(&mut client, "project.time", params)?;
+            print_or(json_out, &reply, || time_lines(&reply));
+        }
         Command::Agent(AgentCommand::Spend { since }) => {
             let params = match since {
                 Some(since) => json!({ "since": since }),
@@ -1865,6 +1882,118 @@ fn spend_lines(reply: &Value) -> String {
     lines.join("\n")
 }
 
+/// A duration as `3h 05m`, or `42m` under an hour.
+fn duration(seconds: i64) -> String {
+    let (h, m) = (seconds / 3600, seconds % 3600 / 60);
+    if h > 0 {
+        format!("{h}h {m:02}m")
+    } else {
+        format!("{m}m")
+    }
+}
+
+/// Days since 1970-01-01 of a YYYY-MM-DD date (Howard Hinnant's
+/// `days_from_civil`).
+fn civil_days(date: &str) -> Option<i64> {
+    let mut parts = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
+    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+/// Mon, Tue, ... for a YYYY-MM-DD date.
+fn weekday(date: &str) -> &'static str {
+    const NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    // 1970-01-01 was a Thursday.
+    civil_days(date).map_or("?", |d| NAMES[(d + 3).rem_euclid(7) as usize])
+}
+
+/// `strata project time`: the total, then a row per project with a column
+/// per day, or per week past 7 days.
+fn time_lines(reply: &Value) -> String {
+    let since = clean(reply["since"].as_str().unwrap_or("?"));
+    let mut lines = vec![format!(
+        "{} focused since {} {since} (idle and locked time left out)",
+        duration(reply["seconds"].as_i64().unwrap_or(0)),
+        weekday(&since),
+    )];
+    let dates: Vec<String> = reply["dates"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|d| d.as_str()).map(clean).collect())
+        .unwrap_or_default();
+    // Columns: each a label and its days. A week starts on a Monday, or on
+    // `since`.
+    let by_week = dates.len() > 7;
+    let mut columns: Vec<(String, Vec<String>)> = Vec::new();
+    for date in &dates {
+        let starts = !by_week || columns.is_empty() || weekday(date) == "Mon";
+        if starts {
+            let label = if by_week {
+                date.get(5..).unwrap_or(date).to_owned()
+            } else {
+                weekday(date).to_owned()
+            };
+            columns.push((label, Vec::new()));
+        }
+        if let Some(c) = columns.last_mut() {
+            c.1.push(date.clone());
+        }
+    }
+    let projects: Vec<&Value> = reply["projects"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|p| p["seconds"].as_i64().unwrap_or(0) >= 60)
+                .collect()
+        })
+        .unwrap_or_default();
+    if projects.is_empty() {
+        return lines.join("\n");
+    }
+    let names: Vec<String> = projects
+        .iter()
+        .map(|p| {
+            clean(p["projectName"].as_str().unwrap_or("(no project)"))
+                .chars()
+                .take(24)
+                .collect()
+        })
+        .collect();
+    let width = names
+        .iter()
+        .map(|n| n.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(12);
+    let cell = if by_week { 8 } else { 7 };
+    lines.push(String::new());
+    let mut header = format!("{:<width$}", if by_week { "week of" } else { "" });
+    for (label, _) in &columns {
+        header.push_str(&format!(" {label:>cell$}"));
+    }
+    header.push_str(&format!("  {:>8}", "total"));
+    lines.push(header.trim_end().to_owned());
+    for (p, name) in projects.iter().zip(&names) {
+        let mut row = format!("{name:<width$}");
+        for (_, days) in &columns {
+            let s: i64 = days.iter().filter_map(|d| p["days"][d].as_i64()).sum();
+            let text = if s >= 60 { duration(s) } else { String::new() };
+            row.push_str(&format!(" {text:>cell$}"));
+        }
+        row.push_str(&format!(
+            "  {:>8}",
+            duration(p["seconds"].as_i64().unwrap_or(0))
+        ));
+        lines.push(row);
+    }
+    lines.join("\n")
+}
+
 /// One field of someone else's text on one line: each unsafe character
 /// (newlines too) becomes a space.
 fn clean(text: &str) -> String {
@@ -2115,6 +2244,13 @@ mod tests {
         assert!(Cli::try_parse_from(["strata", "project", "forget"]).is_err());
         assert!(Cli::try_parse_from(["strata", "completions", "zsh"]).is_ok());
         assert!(Cli::try_parse_from(["strata", "completions", "tcsh"]).is_err());
+        let cli =
+            Cli::try_parse_from(["strata", "project", "time", "--since", "2026-12-01"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Project(ProjectCommand::Time { since: Some(ref s) }) if s == "2026-12-01"
+        ));
+        assert!(Cli::try_parse_from(["strata", "project", "time"]).is_ok());
         let cli = Cli::try_parse_from(["strata", "agent", "hook"]).unwrap();
         assert!(matches!(
             cli.command,
@@ -2256,6 +2392,73 @@ mod tests {
         );
         assert!(Cli::try_parse_from(["strata", "agent", "reopen", "claude-code:s1"]).is_ok());
         assert!(Cli::try_parse_from(["strata", "agent", "closed", "--project", "x"]).is_ok());
+    }
+
+    #[test]
+    fn time_lines_by_day() {
+        let reply = json!({
+            "since": "2026-12-21", "seconds": 35_100,
+            "dates": ["2026-12-21", "2026-12-22", "2026-12-23"],
+            "projects": [
+                {"project": 1, "projectName": "strata", "seconds": 34_620,
+                 "days": {"2026-12-21": 15_000, "2026-12-22": 14_100, "2026-12-23": 5_520}},
+                {"project": null, "projectName": null, "seconds": 450,
+                 "days": {"2026-12-21": 30, "2026-12-23": 420}},
+                {"project": 3, "projectName": "brief", "seconds": 30,
+                 "days": {"2026-12-21": 30}},
+            ],
+        });
+        let text = time_lines(&reply);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "9h 45m focused since Mon 2026-12-21 (idle and locked time left out)",
+                "",
+                "                 Mon     Tue     Wed     total",
+                "strata        4h 10m  3h 55m  1h 32m    9h 37m",
+                // Under a minute on a day is blank; under a minute in all,
+                // no row.
+                "(no project)                      7m        7m",
+            ]
+        );
+    }
+
+    #[test]
+    fn time_lines_by_week_past_seven_days() {
+        let dates: Vec<String> = (25..=30)
+            .map(|d| format!("2026-11-{d}"))
+            .chain((1..=8).map(|d| format!("2026-12-{d:02}")))
+            .collect();
+        let reply = json!({
+            "since": "2026-11-25", "seconds": 7_200, "dates": dates,
+            "projects": [{"project": 1, "projectName": "site", "seconds": 7_200,
+                          "days": {"2026-11-26": 3_600, "2026-12-01": 1_800,
+                                   "2026-12-02": 1_200, "2026-12-08": 600}}],
+        });
+        let text = time_lines(&reply);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines[0].starts_with("2h 00m focused since Wed 2026-11-25"),
+            "{text}"
+        );
+        assert_eq!(
+            lines[2],
+            "week of         11-25    11-30    12-07     total"
+        );
+        assert_eq!(
+            lines[3],
+            "site           1h 00m      50m      10m    2h 00m"
+        );
+    }
+
+    #[test]
+    fn weekdays_of_dates() {
+        assert_eq!(weekday("2026-12-21"), "Mon");
+        assert_eq!(weekday("2026-12-27"), "Sun");
+        assert_eq!(weekday("2000-02-29"), "Tue");
+        assert_eq!(weekday("1970-01-01"), "Thu");
+        assert_eq!(weekday("nonsense"), "?");
     }
 
     #[test]
