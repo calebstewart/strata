@@ -123,6 +123,8 @@ class FakeBackend:
         # The title `title` gives, and the titles written into transcripts
         # (None: the session has no transcript).
         self.the_title: str | None = None
+        self.the_pull_request: tuple[str, str] | None = None
+        self.pr_facts: dict[str, Any] | None = None
         self.stored: dict[str, str] | None = {}
 
     async def open(
@@ -146,6 +148,12 @@ class FakeBackend:
 
     async def title(self, session: str, cwd: str) -> str | None:
         return self.the_title
+
+    async def pull_request_text(
+        self, session: str, cwd: str, facts: dict[str, Any]
+    ) -> tuple[str, str] | None:
+        self.pr_facts = facts
+        return self.the_pull_request
 
     async def store_title(self, session: str, cwd: str, title: str) -> bool:
         if self.stored is None:

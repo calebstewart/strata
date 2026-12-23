@@ -2,7 +2,7 @@
 // (https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase3/diff-review.png): what its branch and worktree hold
 // against the commit the worktree was made from (agent.diff), files on the
 // left and the selected file's hunks on the right, and what to do with the
-// branch below: merge, rebase, discard or dismiss (Reviews).
+// branch below: merge, rebase, pull request, discard or dismiss (Reviews).
 //
 // Review notes (#239): a hosted agent's lines take notes, which go to it
 // with the next prompt (strata-core adds them as a <review-notes> block:
@@ -24,6 +24,9 @@
 //   s                send the notes now, and show the conversation
 //   PgUp PgDn Space  scroll the file
 //   m r z            merge, rebase, dismiss (twice with notes waiting)
+//   o o              push and open a pull request (#246): the first o
+//                    writes it and shows it, the second sends it; any
+//                    other key cancels. Only when gh is signed in.
 //   x x              discard the work (worktree and branch)
 //   Esc              back to the files, then to the conversation
 //   Ctrl+Tab         next tab (Ctrl+Shift+Tab the previous one)
@@ -33,7 +36,8 @@
 // Shift+click stretches it, and the + on a hovered line opens the editor.
 //
 // Merge and rebase refuse a dirty checkout or a conflict, and never force;
-// the reason shows above the buttons. Everything in the diff is the agent's
+// the reason shows above the buttons. A pull request is refused the same
+// way, and its text (a model's, from strata-core) is plain text too. Everything in the diff is the agent's
 // text, shown as plain text (strata-core has removed control and bidi
 // characters). A line's `spans`, when strata-core sends them, colour it by
 // syntax (syntax.js) under the added and removed tints; without them it is
@@ -62,6 +66,12 @@ FocusScope {
     property bool confirmDiscard: false
     // merge, rebase or dismiss pressed once with notes waiting.
     property string confirmAction: ""
+    // The pull request written and shown (agent.pullRequest.draft), for the
+    // second o; and whether it is being written. A cancel bumps the token,
+    // so a draft that arrives after it is dropped.
+    property var prDraft: null
+    property bool prWriting: false
+    property int prToken: 0
     // The selected file, by path, so a reload keeps it.
     property string selectedPath: ""
     // Which pane has the keys: "files" or "diff".
@@ -102,6 +112,10 @@ FocusScope {
     // Notes go through agent.prompt: a hosted agent's only.
     readonly property bool notable: !!agent && agent.hosted === true
     readonly property bool inDiff: pane === "diff"
+    // gh is signed in to github.com and origin is there.
+    readonly property bool canPr: !!diff && diff.canPullRequest === true
+    // The pull request last opened from the branch, if any.
+    readonly property var pr: diff && diff.pullRequest ? diff.pullRequest : agent && agent.pullRequest ? agent.pullRequest : null
 
     // The selected file's notes, and where they are on its rows.
     readonly property var fileNotes: file ? notes.filter(n => n.path === file.path) : []
@@ -122,6 +136,7 @@ FocusScope {
         status = "";
         confirmDiscard = false;
         confirmAction = "";
+        cancelPullRequest();
         pane = "files";
         closeEditor();
         cursor = -1;
@@ -414,6 +429,7 @@ FocusScope {
     function act(action) {
         if (!agent || !agent.worktree)
             return;
+        cancelPullRequest();
         if (action === "discard" && !confirmDiscard) {
             confirmDiscard = true;
             return;
@@ -437,6 +453,54 @@ FocusScope {
         }
     }
 
+    // `o`: the first writes the pull request and shows it; the second, once
+    // it is shown, pushes and opens it.
+    function pullRequest() {
+        if (!agent || !agent.worktree || !canPr || working)
+            return;
+        confirmDiscard = false;
+        confirmAction = "";
+        if (prDraft) {
+            prDraft = null;
+            const started = Reviews.act("pullRequest", agent, (err, message) => {
+                statusError = !!err;
+                status = err ? err.message : message;
+                if (!err)
+                    load();
+            });
+            if (started) {
+                status = "";
+                statusError = false;
+            }
+            return;
+        }
+        if (prWriting || acting)
+            return;
+        const token = ++prToken;
+        const started = Reviews.draft(agent, (err, d) => {
+            if (token !== prToken)
+                return;
+            prWriting = false;
+            if (err) {
+                statusError = true;
+                status = err.message;
+            } else {
+                prDraft = d;
+            }
+        });
+        if (started) {
+            prWriting = true;
+            status = "";
+            statusError = false;
+        }
+    }
+
+    function cancelPullRequest() {
+        prToken++;
+        prWriting = false;
+        prDraft = null;
+    }
+
     function send() {
         if (notes.length === 0 || !canSend)
             return;
@@ -451,6 +515,13 @@ FocusScope {
         const key = event.key;
         if (key !== Qt.Key_X)
             confirmDiscard = false;
+        // The pull request card: o sends it, Esc only closes it, and any
+        // other key closes it and goes on.
+        if (key !== Qt.Key_O && key !== Qt.Key_Shift && (prDraft || prWriting)) {
+            cancelPullRequest();
+            if (key === Qt.Key_Escape)
+                return true;
+        }
         const actionKey = ({
                 [Qt.Key_M]: "merge",
                 [Qt.Key_R]: "rebase",
@@ -507,6 +578,8 @@ FocusScope {
             act("merge");
         else if (key === Qt.Key_R)
             act("rebase");
+        else if (key === Qt.Key_O && canPr)
+            pullRequest();
         else if (key === Qt.Key_Z)
             act("dismiss");
         else if (key === Qt.Key_X)
@@ -624,6 +697,8 @@ FocusScope {
                     parts.push(root.target + " is " + root.plural(d.behind, "commit") + " ahead");
                 if (d.uncommitted)
                     parts.push("not all committed");
+                if (root.pr)
+                    parts.push("PR #" + root.pr.number);
                 return parts.join(" · ");
             }
         }
@@ -1253,6 +1328,91 @@ FocusScope {
             }
         }
 
+        // The pull request, written and shown before it is sent: where it
+        // goes, its title and the start of its body.
+        Item {
+            objectName: "pullRequestCard"
+            visible: root.prWriting || !!root.prDraft
+            width: parent.width
+            height: visible ? prCard.height + Theme.spaceS : 0
+
+            Rectangle {
+                id: prCard
+
+                x: Theme.spaceL + Theme.spaceXs
+                y: Theme.spaceS
+                width: parent.width - 2 * x
+                height: prColumn.implicitHeight + 2 * Theme.spaceS
+                radius: Theme.radiusRow
+                color: Qt.alpha(Theme.warn, 0.06)
+                border.width: Theme.hairline
+                border.color: Theme.warn
+
+                Column {
+                    id: prColumn
+
+                    readonly property var d: root.prDraft
+
+                    x: Theme.spaceM
+                    y: Theme.spaceS
+                    width: parent.width - 2 * x
+                    spacing: Theme.spaceXs
+
+                    Text {
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        text: prColumn.d ? Reviews.confirmText(prColumn.d) : "Push " + (root.agent ? root.agent.branch : "the branch") + " to origin and open a pull request into " + root.target + "?"
+                        color: Theme.warn
+                        font: Theme.withFont(Theme.label, { weight: Font.DemiBold })
+                    }
+
+                    Text {
+                        visible: !prColumn.d || !!prColumn.d.title
+                        width: parent.width
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        text: prColumn.d ? prColumn.d.title : "Writing the pull request…"
+                        color: prColumn.d ? Theme.foreground : Theme.text3
+                        font: Theme.label
+                    }
+
+                    Text {
+                        visible: !!prColumn.d && !!prColumn.d.body
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 5
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        text: prColumn.d && prColumn.d.body ? prColumn.d.body : ""
+                        color: Theme.text2
+                        font: Theme.hint
+                    }
+
+                    Text {
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        text: {
+                            const d = prColumn.d;
+                            const n = root.notes.length;
+                            const parts = [];
+                            if (d && d.title && d.written === false)
+                                parts.push("No text could be written: this is the session's title and brief");
+                            if (d)
+                                parts.push(d.repo);
+                            if (n > 0)
+                                parts.push(root.plural(n, "review note") + " not sent");
+                            parts.push(d ? "press o again to " + (d.existing ? "push" : "open it on GitHub") + ", Esc to cancel" : "Esc to cancel");
+                            return parts.join(" · ");
+                        }
+                        color: Theme.text3
+                        font: Theme.hint
+                    }
+                }
+            }
+        }
+
         Text {
             visible: text !== ""
             width: parent.width
@@ -1267,6 +1427,8 @@ FocusScope {
                     return "Press x again to discard " + (root.agent ? root.agent.branch : "the branch") + " and its worktree, with everything in them" + (n > 0 ? ", and " + root.plural(n, "unsent review note") : "") + ".";
                 if (root.confirmAction !== "")
                     return root.plural(n, "review note") + " not sent. Press " + root.letter(root.confirmAction) + " again to " + root.verb(root.confirmAction) + " anyway, or s to send them.";
+                if (root.prWriting || root.prDraft)
+                    return "";
                 if (root.acting)
                     return "Working…";
                 if (root.status)
@@ -1303,6 +1465,25 @@ FocusScope {
                     label: "r  Rebase onto " + root.target
                     available: !root.acting && !root.working
                     onClicked: root.act("rebase")
+                }
+
+                ChatButton {
+                    visible: root.canPr
+                    label: root.prDraft ? "o  Pull request: sure?" : root.prWriting ? "o  Pull request: writing…" : root.pr ? "o  Push to PR #" + root.pr.number + "…" : "o  Pull request into " + root.target + "…"
+                    tone: Theme.accent
+                    primary: !!root.prDraft
+                    available: !root.working && (!!root.prDraft || !root.acting)
+                    onClicked: root.pullRequest()
+                }
+
+                // The pull request last opened, in the browser.
+                ChatButton {
+                    visible: !!root.pr
+                    label: "↗ PR #" + (root.pr ? root.pr.number : "")
+                    onClicked: {
+                        if (root.pr && /^https:\/\/github\.com\//.test(root.pr.url))
+                            Qt.openUrlExternally(root.pr.url);
+                    }
                 }
 
                 ChatButton {

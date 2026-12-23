@@ -209,6 +209,7 @@ mod tests {
             branch: None,
             reviewed_at: None,
             awaiting_review: false,
+            pull_request: None,
             title: "Fix the bug".into(),
             suggestion: None,
             live: None,

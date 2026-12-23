@@ -322,6 +322,18 @@ enum AgentCommand {
     /// the project's checkout is on. Refused, with nothing changed, on
     /// uncommitted changes or a conflict.
     Rebase { id: String },
+    /// Push a finished hosted agent's branch to origin and open a pull
+    /// request on GitHub into the branch the project's checkout is on,
+    /// titled and described by a model from the session's brief and work;
+    /// shows them and asks first. Updates the pull request already open
+    /// from the branch, if there is one. Needs `gh` signed in. Refused,
+    /// with nothing changed, while the agent works or on uncommitted work.
+    Pr {
+        id: String,
+        /// Do not ask: open it as written. Needed without a terminal.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Close a hosted agent's review, leaving its branch and worktree, so
     /// it can carry on in its conversation.
     Dismiss { id: String },
@@ -1047,6 +1059,43 @@ fn run(cli: Cli) -> Result<(), String> {
                 })
             });
         }
+        Command::Agent(AgentCommand::Pr { id, yes }) => {
+            let draft = call(&mut client, "agent.pullRequest.draft", json!({ "id": id }))?;
+            if !yes {
+                use std::io::{BufRead, IsTerminal, Write};
+                if !std::io::stdin().is_terminal() {
+                    return Err(
+                        "strata agent pr asks before it opens a pull request: run it on a terminal, or pass --yes".into(),
+                    );
+                }
+                eprintln!("{}", pr_summary(&draft));
+                eprint!("Open it? [y/N] ");
+                let _ = std::io::stderr().flush();
+                let mut answer = String::new();
+                let _ = std::io::stdin().lock().read_line(&mut answer);
+                if !matches!(answer.trim(), "y" | "Y" | "yes") {
+                    return Err("nothing was sent".into());
+                }
+            }
+            let reply = call(&mut client, "agent.pullRequest", json!({ "id": id }))?;
+            print_or(json_out, &reply, || {
+                let pushed = reply["pushed"].as_u64().unwrap_or(0);
+                format!(
+                    "{}  ({} pushed{})",
+                    clean(reply["url"].as_str().unwrap_or("?")),
+                    if pushed == 1 {
+                        "1 commit".to_owned()
+                    } else {
+                        format!("{pushed} commits")
+                    },
+                    if reply["existing"] == true {
+                        " to the open pull request"
+                    } else {
+                        ""
+                    }
+                )
+            });
+        }
         Command::Agent(AgentCommand::Dismiss { id }) => {
             call(&mut client, "agent.dismiss", json!({ "id": id }))?;
         }
@@ -1206,8 +1255,12 @@ fn run(cli: Cli) -> Result<(), String> {
                                     (false, true) => "  [directory gone]",
                                     (false, false) => "",
                                 };
+                                let pr = w["pullRequest"]["number"]
+                                    .as_u64()
+                                    .map(|n| format!("  [PR #{n}]"))
+                                    .unwrap_or_default();
                                 format!(
-                                    "{:<24} {}  ({}){note}",
+                                    "{:<24} {}  ({}){note}{pr}",
                                     text("branch"),
                                     text("path"),
                                     text("agent")
@@ -1882,6 +1935,41 @@ fn spend_lines(reply: &Value) -> String {
     lines.join("\n")
 }
 
+/// What `strata agent pr` asks about: where the pull request goes, and its
+/// title and body (each line cleaned, the body indented).
+fn pr_summary(draft: &Value) -> String {
+    let text = |k: &str| clean(draft[k].as_str().unwrap_or("?"));
+    let commits = draft["commits"].as_u64().unwrap_or(0);
+    let commits = if commits == 1 {
+        "1 commit".to_owned()
+    } else {
+        format!("{commits} commits")
+    };
+    if let Some(n) = draft["existing"]["number"].as_u64() {
+        return format!(
+            "Push {commits} to {}'s pull request #{n} in {}?",
+            text("branch"),
+            text("repo")
+        );
+    }
+    let mut lines = vec![
+        format!(
+            "Push {} to origin and open a pull request into {} in {} ({commits})?",
+            text("branch"),
+            text("base"),
+            text("repo")
+        ),
+        format!("  Title: {}", text("title")),
+        "  Body:".to_owned(),
+    ];
+    let body = draft["body"].as_str().unwrap_or("");
+    lines.extend(body.lines().map(|l| format!("    {}", clean(l))));
+    if draft["written"] == false {
+        lines.push("  (no text could be written: this is the session's title and brief)".into());
+    }
+    lines.join("\n")
+}
+
 /// A duration as `3h 05m`, or `42m` under an hour.
 fn duration(seconds: i64) -> String {
     let (h, m) = (seconds / 3600, seconds % 3600 / 60);
@@ -2359,6 +2447,26 @@ mod tests {
                 if prompt == ["fix", "it"] && title.as_deref() == Some("Fix: it")
         ));
         assert!(Cli::try_parse_from(["strata", "agent", "spawn"]).is_err());
+    }
+
+    #[test]
+    fn pull_requests_are_summed_up_before_they_are_sent() {
+        let draft = json!({
+            "branch": "fix", "base": "main", "repo": "o/r", "commits": 2, "existing": null,
+            "title": "Fix \u{1b}[31mit", "body": "Why:\n- one\u{202e}", "written": true
+        });
+        assert_eq!(
+            pr_summary(&draft),
+            "Push fix to origin and open a pull request into main in o/r (2 commits)?\n  Title: Fix  [31mit\n  Body:\n    Why:\n    - one "
+        );
+        let existing = json!({
+            "branch": "fix", "repo": "o/r", "commits": 1,
+            "existing": {"url": "https://github.com/o/r/pull/7", "number": 7}
+        });
+        assert_eq!(
+            pr_summary(&existing),
+            "Push 1 commit to fix's pull request #7 in o/r?"
+        );
     }
 
     #[test]

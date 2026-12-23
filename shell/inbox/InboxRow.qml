@@ -180,7 +180,7 @@ Item {
                     if (!a)
                         return "";
                     if (row.stat)
-                        return row.inbox.diffText(row.stat);
+                        return row.inbox.diffText(row.stat) + (a.pullRequest ? " · PR #" + a.pullRequest.number : "");
                     const held = a.live?.held ?? [];
                     if (held.length > 0)
                         return "Message from " + (held[0].from ?? "another session") + " is held" + (held.length > 1 ? " (+" + (held.length - 1) + " more)" : "");
@@ -342,6 +342,12 @@ Item {
                 key: "r"
                 label: "rebase"
                 available: !row.acting
+            }
+            KeyHint {
+                visible: row.reviewable && !row.confirming && row.inbox.pullable(row.modelData)
+                key: "o"
+                label: row.inbox.confirmPr && row.inbox.confirmPr.id === row.agent.id ? "again to open the pull request" : "pull request"
+                available: !row.acting || row.inbox.writingPr === row.agent.id
             }
             KeyHint {
                 visible: row.reviewable

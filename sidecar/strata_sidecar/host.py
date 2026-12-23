@@ -294,6 +294,7 @@ class Host:
             "agent.host.stop": self.stop,
             "agent.host.answer": self.answer,
             "agent.host.title": self.title,
+            "agent.host.pullRequestText": self.pull_request_text,
             "agent.host.rename": self.rename,
             "agent.host.model": self.set_model,
             "agent.host.mode": self.set_mode,
@@ -510,6 +511,26 @@ class Host:
             log.warning("no title for session %s: %s", session, err)
             title = None
         return {"title": title}
+
+    async def pull_request_text(self, params: dict[str, Any]) -> dict[str, Any]:
+        """`{"session", "cwd", "title", "brief", "issue", "branch", "base",
+        "commits", "files"}`: a pull request's `{"title", "body"}` for the
+        session's branch (see `pull_requests`). Works whether or not the
+        session is open. An error when none could be written: strata-core
+        falls back to the session's title and brief."""
+        session = _str(params, "session")
+        cwd = _str(params, "cwd")
+        assert session is not None and cwd is not None
+        facts = {k: params.get(k) for k in ("title", "brief", "issue", "branch", "base", "commits", "files")}
+        try:
+            text = await self._backend.pull_request_text(session, cwd, facts)
+        except Exception as err:
+            log.warning("no pull request text for session %s: %s", session, err)
+            raise RpcError(INTERNAL_ERROR, f"cannot write the pull request: {err}") from err
+        if text is None:
+            raise RpcError(INTERNAL_ERROR, "the model wrote no pull request")
+        title, body = text
+        return {"title": title, "body": body}
 
     async def rename(self, params: dict[str, Any]) -> dict[str, Any]:
         """`{"session", "cwd", "title"}`: gives Claude Code's session that

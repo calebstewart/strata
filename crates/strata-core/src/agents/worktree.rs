@@ -56,6 +56,17 @@ pub struct Worktree {
     /// closed, for `agent.reopen`.
     #[serde(skip)]
     pub closed_with: Closed,
+    /// The pull request last opened (or found open) from its branch
+    /// (`agent.pullRequest`, #246); `None` if there never was one.
+    pub pull_request: Option<PullRequest>,
+}
+
+/// A pull request on GitHub, as strata remembers it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequest {
+    pub url: String,
+    pub number: u64,
 }
 
 /// The model and permission mode a closed agent's session ran with, and
@@ -84,7 +95,7 @@ pub struct Origin {
 pub fn load(conn: &Connection) -> rusqlite::Result<Vec<Worktree>> {
     let mut stmt = conn.prepare(
         "SELECT agent, repo, path, branch, base, created_at, reviewed_at, closed_at, model,
-                permission_mode, reopenable
+                permission_mode, reopenable, pr_url, pr_number
          FROM agent_worktrees ORDER BY created_at",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -102,6 +113,15 @@ pub fn load(conn: &Connection) -> rusqlite::Result<Vec<Worktree>> {
                 permission_mode: r.get(9)?,
                 reopenable: r.get(10)?,
             },
+            pull_request: match (
+                r.get::<_, Option<String>>(11)?,
+                r.get::<_, Option<i64>>(12)?,
+            ) {
+                (Some(url), Some(number)) => u64::try_from(number)
+                    .ok()
+                    .map(|number| PullRequest { url, number }),
+                _ => None,
+            },
         })
     })?;
     rows.collect()
@@ -111,8 +131,8 @@ pub fn save(conn: &Connection, w: &Worktree) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO agent_worktrees
              (agent, repo, path, branch, base, created_at, reviewed_at, closed_at, model,
-              permission_mode, reopenable)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+              permission_mode, reopenable, pr_url, pr_number)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             w.agent,
             w.repo,
@@ -124,7 +144,11 @@ pub fn save(conn: &Connection, w: &Worktree) -> rusqlite::Result<()> {
             w.closed_at,
             w.closed_with.model,
             w.closed_with.permission_mode,
-            w.closed_with.reopenable
+            w.closed_with.reopenable,
+            w.pull_request.as_ref().map(|p| p.url.as_str()),
+            w.pull_request
+                .as_ref()
+                .and_then(|p| i64::try_from(p.number).ok())
         ],
     )?;
     Ok(())
@@ -904,6 +928,10 @@ mod tests {
                 permission_mode: Some("plan".into()),
                 reopenable: Some(true),
             },
+            pull_request: Some(PullRequest {
+                url: "https://github.com/o/r/pull/9".into(),
+                number: 9,
+            }),
         };
         save(&conn, &w).unwrap();
         save(&conn, &w).unwrap();

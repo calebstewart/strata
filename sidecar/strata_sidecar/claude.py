@@ -48,7 +48,7 @@ from claude_agent_sdk import (
     rename_session,
 )
 
-from . import __version__, design, intake, titles
+from . import __version__, design, intake, pull_requests, titles
 from .backend import BYPASS, Ask, Design, IntakeTool
 from .commands import described
 from .wire import MAX_STRING, fit, to_wire
@@ -62,6 +62,8 @@ RENAME_TIMEOUT = 10.0
 TITLE_LOOKS = (0.0, 1.0, 2.0)
 # The model titles are asked of.
 TITLE_MODEL = "haiku"
+# The model pull request text is asked of: a body worth reading.
+PULL_REQUEST_MODEL = "sonnet"
 # How long a closing session gets to shut Claude Code down.
 CLOSE_TIMEOUT = 10.0
 # How long Claude Code gets to say how full the context is.
@@ -440,6 +442,32 @@ class ClaudeBackend:
             if isinstance(message, ResultMessage) and not message.is_error:
                 answer = message.result
         return titles.tidy(answer)
+
+    async def pull_request_text(
+        self, session: str, cwd: str, facts: dict[str, Any]
+    ) -> tuple[str, str] | None:
+        messages = await asyncio.to_thread(get_session_messages, session, cwd)
+        reply = pull_requests.last_reply(messages)
+        options = ClaudeAgentOptions(
+            cwd=cwd,
+            cli_path=self._cli_path,
+            model=PULL_REQUEST_MODEL,
+            system_prompt=pull_requests.SYSTEM_PROMPT,
+            tools=[],
+            max_turns=1,
+            setting_sources=[],
+            extra_args={"no-session-persistence": None},
+            max_buffer_size=MAX_MESSAGE,
+            env={"CLAUDE_AGENT_SDK_CLIENT_APP": f"strata-sidecar/{__version__}"},
+            stderr=lambda line: log.debug("claude pull request: %s", line.rstrip()),
+        )
+        answer: str | None = None
+        async for message in query(
+            prompt=pull_requests.ask_for_text(facts, reply), options=options
+        ):
+            if isinstance(message, ResultMessage) and not message.is_error:
+                answer = message.result
+        return pull_requests.split(answer)
 
     async def store_title(self, session: str, cwd: str, title: str) -> bool:
         try:

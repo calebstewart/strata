@@ -3656,12 +3656,356 @@ async fn merging_or_rebasing_waits_for_the_agent_to_finish() {
         .await
         .unwrap();
     assert_eq!(r.host.methods(), ["agent.host.prompt"]);
-    for method in ["agent.merge", "agent.rebase"] {
+    for method in [
+        "agent.merge",
+        "agent.rebase",
+        "agent.pullRequest.draft",
+        "agent.pullRequest",
+    ] {
         let err = r.call(method).await.unwrap_err();
         assert_eq!(err.code, codes::GIT_REFUSED, "{method}");
         assert!(err.message.contains("still working"), "{}", err.message);
     }
     assert!(!r.repo().join("footer.qml").exists());
+}
+
+// ---- Pull requests (#246) ----
+
+/// A `gh` that has a token, lists what `list.json` (or `view.json`) in its
+/// directory holds, and opens pull request 7, recording what it was asked
+/// in `gh.log` and the body it was given in `body.txt`.
+fn pr_gh(dir: &Path) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let gh = dir.join("gh");
+    let d = dir.display();
+    std::fs::write(
+        &gh,
+        format!(
+            "#!/bin/sh\n\
+             echo \"$*\" >> {d}/gh.log\n\
+             case \"$1 $2\" in\n\
+             'auth token') [ -e {d}/signed-out ] && exit 1; echo gho_test ;;\n\
+             'pr list') cat {d}/list.json 2>/dev/null || echo '[]' ;;\n\
+             'pr view') cat {d}/view.json 2>/dev/null || exit 1 ;;\n\
+             'pr create') cat > {d}/body.txt; echo 'Creating pull request'; \
+             echo https://github.com/o/r/pull/7 ;;\n\
+             *) exit 2 ;;\n\
+             esac\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    gh.to_string_lossy().into_owned()
+}
+
+/// A review whose checkout's origin is "github.com/o/r", pushed to a bare
+/// repository beside it, with main there, and [`pr_gh`] as its `gh`.
+struct PrReview {
+    r: Review,
+    gh_dir: tempfile::TempDir,
+    origin: std::path::PathBuf,
+}
+
+impl PrReview {
+    async fn new() -> Self {
+        let r = Review::new().await;
+        let gh_dir = tempfile::tempdir().unwrap();
+        r.service.use_github(github::Github {
+            gh: pr_gh(gh_dir.path()),
+            api: "http://127.0.0.1:9".into(),
+        });
+        let origin = gh_dir.path().join("origin.git");
+        run_git(gh_dir.path(), &["init", "-q", "--bare", "origin.git"]);
+        run_git(
+            r.repo(),
+            &["remote", "add", "origin", "https://github.com/o/r.git"],
+        );
+        run_git(
+            r.repo(),
+            &["config", "remote.origin.pushurl", origin.to_str().unwrap()],
+        );
+        run_git(r.repo(), &["push", "-q", "origin", "main"]);
+        run_git(
+            r.repo(),
+            &["update-ref", "refs/remotes/origin/main", "refs/heads/main"],
+        );
+        Self { r, gh_dir, origin }
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.gh_dir.path().join("gh.log")).unwrap_or_default()
+    }
+
+    fn on_origin(&self, branch: &str) -> Option<String> {
+        let out = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(&self.origin)
+            .args([
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ])
+            .output()
+            .unwrap();
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    }
+}
+
+#[tokio::test]
+async fn a_pull_request_is_written_shown_then_pushed_and_opened() {
+    let p = PrReview::new().await;
+    let r = &p.r;
+    Review::commit(r.wt(), "footer.qml", "Footer {}\n");
+    assert_eq!(r.call("agent.diff").await.unwrap()["canPullRequest"], true);
+    assert_eq!(
+        r.call("agent.diffStat").await.unwrap()["canPullRequest"],
+        true
+    );
+    r.host.results.lock().unwrap().insert(
+        "agent.host.pullRequestText".into(),
+        json!({"title": "Move the lock footer\nup", "body": "Why:\n\n- it overlapped\u{202e}"}),
+    );
+
+    let draft = r.call("agent.pullRequest.draft").await.unwrap();
+    assert_eq!(draft["branch"], "lock-footer");
+    assert_eq!(draft["base"], "main");
+    assert_eq!(draft["repo"], "o/r");
+    assert_eq!(draft["commits"], 1);
+    assert_eq!(draft["existing"], Value::Null);
+    assert_eq!(draft["title"], "Move the lock footer");
+    assert_eq!(draft["body"], "Why:\n\n- it overlapped");
+    assert_eq!(draft["written"], true);
+    // The model was shown the commits and files, as data.
+    let (method, params) = r.host.calls().pop().unwrap();
+    assert_eq!(method, "agent.host.pullRequestText");
+    assert_eq!(params["commits"], json!(["footer.qml"]));
+    assert_eq!(params["files"][0]["path"], "footer.qml");
+    assert_eq!(params["session"], r.agent.session);
+    // Nothing was pushed or opened yet.
+    assert_eq!(p.on_origin("lock-footer"), None);
+    assert!(!p.log().contains("pr create"), "{}", p.log());
+
+    let opened = r.call("agent.pullRequest").await.unwrap();
+    assert_eq!(opened["url"], "https://github.com/o/r/pull/7");
+    assert_eq!(opened["number"], 7);
+    assert_eq!(opened["base"], "main");
+    assert_eq!(opened["pushed"], 1);
+    assert_eq!(opened["existing"], false);
+    assert_eq!(
+        p.on_origin("lock-footer"),
+        Some(run_git(r.wt(), &["rev-parse", "HEAD"]))
+    );
+    let log = p.log();
+    assert!(
+        log.contains(
+            "pr create --repo=o/r --base=main --head=lock-footer --title=Move the lock footer --body-file=-"
+        ),
+        "{log}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(p.gh_dir.path().join("body.txt")).unwrap(),
+        "Why:\n\n- it overlapped"
+    );
+    // Remembered, and the review is closed.
+    let pr = json!({"url": "https://github.com/o/r/pull/7", "number": 7});
+    assert_eq!(r.part()["pullRequest"], pr);
+    assert_eq!(r.part()["awaitingReview"], false);
+    assert_eq!(r.call("agent.diff").await.unwrap()["pullRequest"], pr);
+    assert_eq!(
+        r._f.service().worktrees()[0]
+            .worktree
+            .pull_request
+            .as_ref()
+            .unwrap()
+            .number,
+        7
+    );
+    // Sent once: a second send has nothing written to send.
+    let err = r.call("agent.pullRequest").await.unwrap_err();
+    assert_eq!(err.code, codes::GIT_REFUSED);
+
+    // More work: the open pull request is updated, not opened again.
+    std::fs::write(
+        p.gh_dir.path().join("view.json"),
+        r#"{"number": 7, "url": "https://github.com/o/r/pull/7", "state": "OPEN"}"#,
+    )
+    .unwrap();
+    Review::commit(r.wt(), "more.qml", "More {}\n");
+    let draft = r.call("agent.pullRequest.draft").await.unwrap();
+    assert_eq!(draft["existing"], pr);
+    assert_eq!(draft["commits"], 1);
+    assert_eq!(draft["title"], Value::Null);
+    let opened = r.call("agent.pullRequest").await.unwrap();
+    assert_eq!(opened["existing"], true);
+    assert_eq!(opened["number"], 7);
+    assert_eq!(
+        p.on_origin("lock-footer"),
+        Some(run_git(r.wt(), &["rev-parse", "HEAD"]))
+    );
+    assert_eq!(p.log().matches("pr create").count(), 1);
+    // Nothing new: nothing to push.
+    let err = r.call("agent.pullRequest.draft").await.unwrap_err();
+    assert_eq!(err.code, codes::GIT_REFUSED);
+    assert!(
+        err.message.contains("#7 has every commit already"),
+        "{}",
+        err.message
+    );
+}
+
+#[tokio::test]
+async fn only_what_the_draft_showed_is_sent() {
+    let p = PrReview::new().await;
+    let r = &p.r;
+    Review::commit(r.wt(), "footer.qml", "Footer {}\n");
+    let shipped = run_git(r.wt(), &["rev-parse", "HEAD"]);
+    r.call("agent.pullRequest.draft").await.unwrap();
+
+    // The checkout moved to another branch origin has: not what was shown.
+    run_git(r.repo(), &["checkout", "-q", "-b", "develop"]);
+    run_git(r.repo(), &["push", "-q", "origin", "develop"]);
+    run_git(
+        r.repo(),
+        &[
+            "update-ref",
+            "refs/remotes/origin/develop",
+            "refs/heads/develop",
+        ],
+    );
+    let err = r.call("agent.pullRequest").await.unwrap_err();
+    assert_eq!(err.code, codes::GIT_REFUSED);
+    assert!(
+        err.message.contains("has changed since it was shown"),
+        "{}",
+        err.message
+    );
+    run_git(r.repo(), &["checkout", "-q", "main"]);
+    assert_eq!(p.on_origin("lock-footer"), None);
+
+    // Opened, then an update shown for one commit: the agent commits
+    // again before the send, and nothing is pushed.
+    r.call("agent.pullRequest.draft").await.unwrap();
+    r.call("agent.pullRequest").await.unwrap();
+    assert_eq!(p.on_origin("lock-footer"), Some(shipped.clone()));
+    std::fs::write(
+        p.gh_dir.path().join("view.json"),
+        r#"{"number": 7, "url": "https://github.com/o/r/pull/7", "state": "OPEN"}"#,
+    )
+    .unwrap();
+    Review::commit(r.wt(), "more.qml", "More {}\n");
+    assert_eq!(
+        r.call("agent.pullRequest.draft").await.unwrap()["commits"],
+        1
+    );
+    Review::commit(r.wt(), "unseen.qml", "Unseen {}\n");
+    let err = r.call("agent.pullRequest").await.unwrap_err();
+    assert!(
+        err.message.contains("has changed since it was shown"),
+        "{}",
+        err.message
+    );
+    assert_eq!(p.on_origin("lock-footer"), Some(shipped));
+}
+
+#[tokio::test]
+async fn a_pull_request_is_refused_with_nothing_changed() {
+    let p = PrReview::new().await;
+    let r = &p.r;
+
+    // Nothing to open.
+    let err = r.call("agent.pullRequest.draft").await.unwrap_err();
+    assert_eq!(err.code, codes::GIT_REFUSED);
+    assert!(
+        err.message.contains("nothing that origin's main lacks"),
+        "{}",
+        err.message
+    );
+
+    // Uncommitted work.
+    Review::commit(r.wt(), "footer.qml", "Footer {}\n");
+    std::fs::write(r.wt().join("footer.qml"), "Footer { x: 1 }\n").unwrap();
+    for method in ["agent.pullRequest.draft", "agent.pullRequest"] {
+        let err = r.call(method).await.unwrap_err();
+        assert_eq!(err.code, codes::GIT_REFUSED, "{method}");
+        assert!(
+            err.message.contains("uncommitted changes (footer.qml)"),
+            "{}",
+            err.message
+        );
+    }
+    run_git(r.wt(), &["checkout", "--", "footer.qml"]);
+
+    // Never written: nothing is sent.
+    let err = r.call("agent.pullRequest").await.unwrap_err();
+    assert!(
+        err.message.contains("no pull request has been written"),
+        "{}",
+        err.message
+    );
+
+    // Written, then the agent committed again: written afresh first.
+    r.call("agent.pullRequest.draft").await.unwrap();
+    Review::commit(r.wt(), "late.qml", "Late {}\n");
+    let err = r.call("agent.pullRequest").await.unwrap_err();
+    assert_eq!(err.code, codes::GIT_REFUSED);
+    assert!(err.message.contains("has changed since"), "{}", err.message);
+
+    // origin has no branch of the checkout's name.
+    run_git(r.repo(), &["checkout", "-q", "-b", "local-only"]);
+    let err = r.call("agent.pullRequest.draft").await.unwrap_err();
+    assert!(
+        err.message.contains("origin has no branch local-only"),
+        "{}",
+        err.message
+    );
+    run_git(r.repo(), &["checkout", "-q", "main"]);
+
+    assert_eq!(p.on_origin("lock-footer"), None);
+    assert!(!p.log().contains("pr create"), "{}", p.log());
+    assert_eq!(r.part()["awaitingReview"], true);
+    assert_eq!(r.part()["pullRequest"], Value::Null);
+}
+
+#[tokio::test]
+async fn without_the_model_the_pull_request_is_the_title_and_brief() {
+    let p = PrReview::new().await;
+    let r = &p.r;
+    Review::commit(r.wt(), "footer.qml", "Footer {}\n");
+    *r.host.fail.lock().unwrap() = Some(RpcError::internal("no model"));
+    let draft = r.call("agent.pullRequest.draft").await.unwrap();
+    assert_eq!(draft["written"], false);
+    assert_eq!(draft["title"], r.part()["title"]);
+    assert!(draft["body"].is_string());
+}
+
+#[tokio::test]
+async fn pull_requests_are_offered_only_with_gh_signed_in_and_origin_on_github() {
+    // No origin: not offered, and gh is never asked.
+    let r = Review::new().await;
+    let gh_dir = tempfile::tempdir().unwrap();
+    r.service.use_github(github::Github {
+        gh: pr_gh(gh_dir.path()),
+        api: "http://127.0.0.1:9".into(),
+    });
+    assert_eq!(r.call("agent.diff").await.unwrap()["canPullRequest"], false);
+    assert!(!gh_dir.path().join("gh.log").exists());
+
+    // Signed out: not offered (checked once, then kept a while).
+    let p = PrReview::new().await;
+    std::fs::write(p.gh_dir.path().join("signed-out"), "").unwrap();
+    assert_eq!(
+        p.r.call("agent.diff").await.unwrap()["canPullRequest"],
+        false
+    );
+    std::fs::remove_file(p.gh_dir.path().join("signed-out")).unwrap();
+    assert_eq!(
+        p.r.call("agent.diff").await.unwrap()["canPullRequest"],
+        false
+    );
+    assert_eq!(p.log().matches("auth token").count(), 1);
 }
 
 #[tokio::test]

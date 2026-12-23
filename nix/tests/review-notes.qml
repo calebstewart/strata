@@ -103,6 +103,7 @@ Rectangle {
             review.pane = "files";
             review.closeEditor();
             review.confirmAction = "";
+            review.cancelPullRequest();
             review.resetCursor();
             StrataState.calls = [];
             Reviews.acted = [];
@@ -342,6 +343,37 @@ Rectangle {
             keyClick(Qt.Key_M);
             keyClick(Qt.Key_M);
             compare(Reviews.acted, ["merge"]);
+        }
+
+        function test_a_pull_request_is_written_then_sent_with_a_second_o() {
+            // Not offered without gh: o does nothing.
+            keyClick(Qt.Key_O);
+            compare(Reviews.drafted, 0);
+            StrataState.diff = Object.assign({}, page.diff, { canPullRequest: true });
+            review.load();
+            tryVerify(() => review.canPr);
+            // The first o writes it and shows it; nothing is sent.
+            keyClick(Qt.Key_O);
+            compare(Reviews.drafted, 1);
+            compare(Reviews.acted, []);
+            compare(review.prDraft.title, "Fix it");
+            compare(page.all(review, "pullRequestCard", []).length, 1);
+            // The second sends it.
+            keyClick(Qt.Key_O);
+            compare(Reviews.acted, ["pullRequest"]);
+            compare(review.prDraft, null);
+            // Esc only closes the card; another key closes it too.
+            const leaves = page.leaves;
+            keyClick(Qt.Key_O);
+            keyClick(Qt.Key_Escape);
+            compare(review.prDraft, null);
+            compare(page.leaves, leaves);
+            keyClick(Qt.Key_O);
+            keyClick(Qt.Key_J);
+            compare(review.prDraft, null);
+            compare(Reviews.acted, ["pullRequest"]);
+            StrataState.diff = page.diff;
+            review.load();
         }
 
         function test_s_sends_the_notes() {

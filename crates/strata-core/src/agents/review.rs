@@ -86,6 +86,11 @@ pub struct Diff {
     pub files: Vec<FileDiff>,
     /// Files past [`MAX_FILES`], not in `files`.
     pub omitted_files: u64,
+    /// A pull request can be opened from the branch: `gh` is signed in to
+    /// github.com and `origin` is there ([`super::pull_request`]).
+    pub can_pull_request: bool,
+    /// The pull request last opened from the branch, if any.
+    pub pull_request: Option<worktree::PullRequest>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -174,21 +179,21 @@ pub struct Rebased {
     pub up_to_date: bool,
 }
 
-fn refused(message: impl Into<String>) -> RpcError {
+pub(super) fn refused(message: impl Into<String>) -> RpcError {
     RpcError::new(codes::GIT_REFUSED, message)
 }
 
 // ---- git ----
 
 /// No editor and no prompt: git must never wait for a person here.
-const QUIET: &[(&str, &str)] = &[
+pub(super) const QUIET: &[(&str, &str)] = &[
     ("GIT_EDITOR", ":"),
     ("GIT_SEQUENCE_EDITOR", ":"),
     ("GIT_MERGE_AUTOEDIT", "no"),
     ("GIT_TERMINAL_PROMPT", "0"),
 ];
 
-fn run(program: &str, dir: &Path, args: &[&str]) -> Result<Output, String> {
+pub(super) fn run(program: &str, dir: &Path, args: &[&str]) -> Result<Output, String> {
     worktree::command(program, dir)
         .args(args)
         .envs(QUIET.iter().copied())
@@ -197,7 +202,7 @@ fn run(program: &str, dir: &Path, args: &[&str]) -> Result<Output, String> {
 }
 
 /// git's error output, or what it ran if it said nothing.
-fn error_of(out: &Output, args: &[&str]) -> String {
+pub(super) fn error_of(out: &Output, args: &[&str]) -> String {
     let err = String::from_utf8_lossy(&out.stderr);
     let err = cut_input(err.trim(), 2000).0;
     if err.is_empty() {
@@ -209,7 +214,7 @@ fn error_of(out: &Output, args: &[&str]) -> String {
 
 /// Runs git and returns its output untrimmed (`-z` output may start with
 /// a space).
-fn run_ok(program: &str, dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+pub(super) fn run_ok(program: &str, dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let out = run(program, dir, args)?;
     if out.status.success() {
         Ok(out.stdout)
@@ -264,11 +269,11 @@ fn fields(bytes: &[u8]) -> Vec<&[u8]> {
     out
 }
 
-fn text(bytes: &[u8]) -> String {
+pub(super) fn text(bytes: &[u8]) -> String {
     cut_input(&String::from_utf8_lossy(bytes), 4096).0
 }
 
-fn trimmed(bytes: &[u8]) -> String {
+pub(super) fn trimmed(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_owned()
 }
 
@@ -281,12 +286,12 @@ fn head_ref(program: &str, dir: &Path) -> Option<String> {
         .filter(|r| r.starts_with("refs/heads/"))
 }
 
-fn short(reference: &str) -> String {
+pub(super) fn short(reference: &str) -> String {
     let name = reference.strip_prefix("refs/heads/").unwrap_or(reference);
     cut_input(name, 256).0
 }
 
-fn commit_of(program: &str, dir: &Path, rev: &str) -> Result<String, String> {
+pub(super) fn commit_of(program: &str, dir: &Path, rev: &str) -> Result<String, String> {
     let spec = format!("{rev}^{{commit}}");
     run_ok(
         program,
@@ -317,7 +322,7 @@ fn is_ancestor(program: &str, dir: &Path, ancestor: &str, of: &str) -> bool {
     .is_ok_and(|o| o.status.success())
 }
 
-fn count(program: &str, dir: &Path, range: &str) -> u64 {
+pub(super) fn count(program: &str, dir: &Path, range: &str) -> u64 {
     run_ok(
         program,
         dir,
@@ -329,7 +334,7 @@ fn count(program: &str, dir: &Path, range: &str) -> u64 {
 }
 
 /// "a, b and 3 more".
-fn some_of(paths: &[String]) -> String {
+pub(super) fn some_of(paths: &[String]) -> String {
     const SHOWN: usize = 3;
     let mut out = paths
         .iter()
@@ -400,7 +405,7 @@ pub(super) fn operation_under_way(
 
 /// The repository and worktree directories, both still there, and the
 /// branch.
-fn check_tree(program: &str, w: &Worktree) -> Result<(), RpcError> {
+pub(super) fn check_tree(program: &str, w: &Worktree) -> Result<(), RpcError> {
     if !Path::new(&w.repo).is_dir() {
         return Err(RpcError::not_found(format!(
             "the repository {} is gone",
@@ -424,7 +429,7 @@ fn check_tree(program: &str, w: &Worktree) -> Result<(), RpcError> {
 
 /// The agent's work is all committed: merging or rebasing would leave the
 /// rest behind.
-fn check_committed(program: &str, w: &Worktree, verb: &str) -> Result<(), RpcError> {
+pub(super) fn check_committed(program: &str, w: &Worktree, verb: &str) -> Result<(), RpcError> {
     let dir = Path::new(&w.path);
     let dirty = changes(program, dir, true).map_err(RpcError::internal)?;
     if !dirty.is_empty() {
@@ -442,7 +447,7 @@ fn check_committed(program: &str, w: &Worktree, verb: &str) -> Result<(), RpcErr
 }
 
 /// The ref the repository's checkout is on: what merge and rebase aim at.
-fn target(program: &str, w: &Worktree) -> Result<String, RpcError> {
+pub(super) fn target(program: &str, w: &Worktree) -> Result<String, RpcError> {
     head_ref(program, Path::new(&w.repo)).ok_or_else(|| {
         refused(format!(
             "{} is not on a branch (its HEAD is detached): check out the branch to merge into first",
@@ -986,6 +991,8 @@ pub fn diff(program: &str, w: &Worktree) -> Result<Diff, RpcError> {
         stat,
         files,
         omitted_files,
+        can_pull_request: false,
+        pull_request: w.pull_request.clone(),
     })
 }
 
@@ -1161,7 +1168,7 @@ pub fn rebase(program: &str, w: &Worktree) -> Result<Rebased, RpcError> {
 // ---- The service ----
 
 impl AgentService {
-    fn tree(&self, id: &str) -> Result<Worktree, RpcError> {
+    pub(super) fn tree(&self, id: &str) -> Result<Worktree, RpcError> {
         self.lock()
             .worktrees
             .get(id)
@@ -1169,10 +1176,10 @@ impl AgentService {
             .ok_or_else(|| RpcError::not_found(format!("{id} has no worktree")))
     }
 
-    /// Claims `id` for a merge or rebase: refused while it works, a prompt
+    /// Claims `id` for a merge, rebase or pull request: refused while it works, a prompt
     /// is on its way to it, or it is being handed off; prompts and
     /// hand-offs are refused until the claim is dropped.
-    fn claim_review(&self, id: &str, w: &Worktree) -> Result<Claim<'_>, RpcError> {
+    pub(super) fn claim_review(&self, id: &str, w: &Worktree) -> Result<Claim<'_>, RpcError> {
         let mut inner = self.lock();
         let busy = inner.agents.get(id).is_some_and(|a| a.state.is_busy())
             || inner.prompting.contains_key(id)
@@ -1185,7 +1192,7 @@ impl AgentService {
         }
         if !inner.reviewing.insert(id.to_owned()) {
             return Err(refused(format!(
-                "{} is being merged or rebased already",
+                "{} is being merged, rebased or pushed already",
                 w.branch
             )));
         }
@@ -1199,10 +1206,13 @@ impl AgentService {
     /// `agent.diff`.
     pub async fn diff(&self, id: &str) -> Result<Diff, RpcError> {
         let tree = self.tree(id)?;
+        let repo = tree.repo.clone();
         let git = self.git();
-        tokio::task::spawn_blocking(move || diff(&git, &tree))
+        let mut diff = tokio::task::spawn_blocking(move || diff(&git, &tree))
             .await
-            .map_err(|e| RpcError::internal(format!("agent.diff failed: {e}")))?
+            .map_err(|e| RpcError::internal(format!("agent.diff failed: {e}")))??;
+        diff.can_pull_request = self.pull_request_ready(Path::new(&repo)).await;
+        Ok(diff)
     }
 
     /// `agent.merge`: merges and closes the review.
@@ -1249,7 +1259,7 @@ impl AgentService {
         Ok(())
     }
 
-    fn mark_reviewed(&self, id: &str, now: i64) {
+    pub(super) fn mark_reviewed(&self, id: &str, now: i64) {
         let mut inner = self.lock();
         if let Some(w) = inner.worktrees.get_mut(id) {
             w.reviewed_at = Some(now);

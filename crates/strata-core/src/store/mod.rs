@@ -212,6 +212,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "project_time",
         sql: include_str!("migrations/0038_project_time.sql"),
     },
+    Migration {
+        version: 39,
+        name: "worktree_pull_requests",
+        sql: include_str!("migrations/0039_worktree_pull_requests.sql"),
+    },
 ];
 
 /// A shared handle to the database. The daemon's queries are few and tiny,

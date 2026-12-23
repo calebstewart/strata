@@ -139,6 +139,16 @@ class Backend(Protocol):
         if there is none to be had."""
         ...
 
+    async def pull_request_text(
+        self, session: str, cwd: str, facts: dict[str, Any]
+    ) -> tuple[str, str] | None:
+        """A title and body for a pull request from the session's branch
+        (`pull_requests`), written from `facts` (strata-core's: the brief,
+        the commits, the files) and the session's last reply, with a
+        separate call that leaves the session alone. `None` if none was
+        written."""
+        ...
+
     async def store_title(self, session: str, cwd: str, title: str) -> bool:
         """Writes the title into the session's transcript, for a session
         that is not running: it takes it when it next starts. False if the

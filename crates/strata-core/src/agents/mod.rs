@@ -73,6 +73,7 @@ pub mod live;
 pub mod machine;
 pub mod messages;
 pub mod model;
+pub mod pull_request;
 pub mod remote;
 pub mod reopen;
 pub mod requests;
@@ -165,6 +166,8 @@ pub struct AgentInfo {
     /// Done, with a worktree, and not reviewed since it became done: the
     /// inbox's "done · review" group.
     pub awaiting_review: bool,
+    /// The pull request last opened from its branch (#246), if any.
+    pub pull_request: Option<worktree::PullRequest>,
     /// What surfaces call the agent: a hosted agent's title (its Claude Code
     /// session's name too), else `name`. Never empty.
     pub title: String,
@@ -340,6 +343,9 @@ struct Inner {
     /// Remote control: whether it is set up, and what the bridge last said
     /// ([`remote`]).
     remote: remote::RemoteSlot,
+    /// Pull requests written and shown for confirmation, by agent
+    /// ([`pull_request`]): what `agent.pullRequest` sends. Not stored.
+    pr_drafts: HashMap<String, pull_request::Written>,
 }
 
 pub struct AgentService {
@@ -375,6 +381,10 @@ pub struct AgentService {
     fetched: tokio::sync::Mutex<
         std::collections::HashMap<PathBuf, (std::time::Instant, Option<String>)>,
     >,
+    /// Whether each repository can have pull requests opened from strata
+    /// (`gh` signed in, `origin` on github.com), and when that was checked
+    /// ([`pull_request`]). Never locked together with `inner`.
+    pr_ready: Mutex<HashMap<PathBuf, (std::time::Instant, bool)>>,
     /// What agents spend (the `spend` part). Never locks `inner`.
     spend: spend::Spend,
     /// The account's usage limit windows (the `limits` part). Never locks
@@ -563,6 +573,7 @@ impl AgentService {
             worktree_lock: tokio::sync::Mutex::new(()),
             listing: Mutex::new(Default::default()),
             fetched: tokio::sync::Mutex::new(Default::default()),
+            pr_ready: Mutex::new(HashMap::new()),
             host_build: OnceLock::new(),
             host_wake: tokio::sync::Notify::new(),
             upgrade_pending: std::sync::atomic::AtomicBool::new(false),
@@ -1219,6 +1230,7 @@ impl AgentService {
             awaiting_review: tree.is_some_and(|w| {
                 agent.state == AgentState::Done && w.reviewed_at.is_none_or(|at| at < agent.since)
             }),
+            pull_request: tree.and_then(|w| w.pull_request.clone()),
             title: agent.title.clone().unwrap_or_else(|| name.clone()),
             suggestion: inner
                 .suggestions
