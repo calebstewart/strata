@@ -286,6 +286,20 @@ in
       '';
     };
 
+    # The system tray (#343).
+    tray.hidden = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "nm-applet" ];
+      description = ''
+        Tray items the overlay's "In the background" box leaves out, by the
+        app id strata found for them (`com.discordapp.Discord`) or the
+        item's own id (`nm-applet`), as `strata tray list` shows them, case
+        insensitive. Say, an applet a tile already covers. The palette still
+        lists them.
+      '';
+    };
+
     # The overlay's catalogues (#249): shell/overlay/SystemTiles.qml knows
     # the same names.
     overlay.tiles = lib.mkOption {

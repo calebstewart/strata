@@ -267,6 +267,17 @@ The Settings portal serves theme.json's `appearance`:
 
 - **`theme.reload`**: no params. Reads theme.json's `appearance` again (the Settings portal's values) and emits `SettingChanged` for each key that changed. The home-manager switch calls it. Returns `{"changed": [key, …]}` (`color-scheme`, `accent-color`, `contrast`, `reduced-motion`); -32603 when the file cannot be read, leaving the values as they were.
 
+### Tray
+
+strata-core is the system tray's StatusNotifierItem watcher and host (#343, [design.md](design.md#tray)): the items apps register are in the [`tray` part](#parts), and these act on them. `id` is an item's id there. Each is -32001 for an item the part doesn't list, and -32603 when the app fails, has no such method, or doesn't answer within 2 seconds ("the app is not responding").
+
+- **`tray.activate`**: params `{"id": string}`. A click: the item's `Activate`. Returns `{"menu": bool}`: true when the item is only a menu (`itemIsMenu`), or has a menu and no `Activate`, and was not activated: show its menu instead. An item with neither is asked for `ContextMenu` (the app draws its own) and returns false.
+- **`tray.secondaryActivate`**: params `{"id": string}`. A middle click: `SecondaryActivate`. Returns `{}`.
+- **`tray.scroll`**: params `{"id": string, "delta": int, "horizontal"?: bool}`. The wheel over the item (`delta` in the wheel's eighths of a degree, 120 a notch): `Scroll`. Returns `{}`.
+- **`tray.menu`**: params `{"id": string, "parent"?: int}`. Reads the item's `com.canonical.dbusmenu` under entry `parent` (0, the root, by default; `AboutToShow(parent)`, then `GetLayout(parent)`, so a submenu the app fills in when shown is filled in) and returns `{"revision": int, "entries": [MenuEntry]}`, its entries, or `null` for an item with no dbusmenu, which is asked for `ContextMenu` instead. From then until `tray.menuClosed`, the app changing its menu bumps the item's `menuRevision` in the part, past `revision`: read it again. A `tray.menuClosed` sent while it is being read wins: the menu is not followed. A `MenuEntry` is `{"id": int, "label": string, "enabled": bool, "toggle": "checkmark" | "radio" | "", "checked": bool, "separator": bool, "icon": string, "submenu": bool, "children": [MenuEntry]}`: `label` is plain text with the `_` mnemonics removed (`""` for a separator), `icon` `theme:<name>` or `""`. `submenu` is true for a submenu; its `children` may be empty until it is read as a `parent`. Entries the app hides are left out; at most 500 entries and 6 levels.
+- **`tray.menuClosed`**: params `{"id": string}`. The menu is no longer shown. Returns `{}`.
+- **`tray.menuEvent`**: params `{"id": string, "entry": int}`. An entry was chosen: `Event(entry, "clicked")`. Returns `{}`; -32001 for an item with no menu.
+
 ### Session end
 
 Log out, Reboot and Power off in the palette ask apps first, through the portal's session-state monitor ([design.md](design.md#inhibit-290)); Suspend lets go of apps' sleep inhibitors when the user goes ahead anyway.
@@ -1114,6 +1125,14 @@ The design viewer is started by strata-core, through `terminal.launcher` as `app
 ```
 
 `instance` is the Flatpak instance's id, for `background.stop`. `message` is what the app set with the portal's `SetStatus`, plain text, or `""`. `stopping`: `background.stop` was called and its 5 seconds have not run out.
+
+**`tray`**: the system tray's items ([Tray](#tray)), in the order they registered. `server` is `owned` while strata-core owns `org.kde.StatusNotifierWatcher`, `taken` when another tray does (strata then has none), `unavailable` without a session bus, `starting` before it asks.
+
+```json
+{"server": "owned", "items": [{"id": ":1.42/StatusNotifierItem", "appId": "com.discordapp.Discord", "itemId": "discord", "title": "Discord", "tooltip": "Discord · 2 mentions", "status": "needsAttention", "icon": "data:image/png;base64,…", "iconFallback": "", "hasMenu": true, "itemIsMenu": false, "menuRevision": 0}]}
+```
+
+`id` is the bus name it registered with and its object path. `appId` is the app strata-core found for it from its connection's process: the Flatpak's id (as in the `background` part), else the app id in the systemd scope strata launched it in, else `""`. `itemId` is the item's own `Id` and `title` its `Title` (else the tooltip's title, else `itemId`); `tooltip` the tooltip's title and text, markup removed. These are the app's, plain text, at most 200 characters. `status` is `passive` (the app says it need not be shown), `active` or `needsAttention`. `icon` is what to show: a `file://` URL, `theme:<name>` for the icon theme, a PNG `data:` URL from the item's pixels, or `""`; while it needs attention, its attention icon when it has one. `iconFallback` is its pixels when `icon` is a theme name the theme may lack, else `""`. `hasMenu`: it has a dbusmenu, for `tray.menu`; `itemIsMenu`: a click should show it rather than activate. `menuRevision` counts the menu's changes while it is open (see `tray.menu`). An item is listed once its properties have been read, and goes when its app leaves the bus.
 
 **`portalDialogs`**: dialogs the portal backend waits on, oldest first ([Portals](#portals)).
 

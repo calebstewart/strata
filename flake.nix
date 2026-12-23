@@ -233,6 +233,12 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The tray's chips, palette entries and menu rows (#343), offscreen.
+          tray = import ./nix/tests/tray.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The palette's conversation search rows, offscreen.
           palette-conversations = import ./nix/tests/palette-conversations.nix {
             inherit pkgs;

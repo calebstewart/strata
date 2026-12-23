@@ -29,6 +29,7 @@ let
       };
       overlayTiles = cfg.overlay.tiles;
       overlaySliders = cfg.overlay.sliders;
+      trayHidden = cfg.tray.hidden;
     }
   }/share/strata/shell";
 

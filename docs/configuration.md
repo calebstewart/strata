@@ -121,6 +121,16 @@ Tiles fill rows of four in list order. The last row never holds a tile alone: fi
 
 Taking a tile out of the shade leaves its palette actions ("Turn Bluetooth off").
 
+## Tray
+
+```nix
+programs.strata.tray.hidden = [ "nm-applet" ];
+```
+
+| Option | Default | |
+|---|---|---|
+| `tray.hidden` | `[ ]` | Tray items the overlay's "In the background" box leaves out, by the app id strata found for them or the item's own id, as `strata tray list` shows them (case insensitive). The palette still lists them |
+
 ## Lock and idle
 
 | Option | Default | |

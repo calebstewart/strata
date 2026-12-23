@@ -74,6 +74,10 @@ enum Command {
     /// portal), which work in every project.
     #[command(subcommand)]
     Shortcuts(ShortcutsCommand),
+    /// The system tray: the items apps put there (Discord, Steam,
+    /// nm-applet…).
+    #[command(subcommand)]
+    Tray(TrayCommand),
     /// Print the state the UI draws (and follow it with --watch).
     State {
         /// Keep printing updates, one JSON object per line.
@@ -482,6 +486,18 @@ enum ShortcutsCommand {
         app: String,
         /// The shortcut's id; without it, all of the app's.
         id: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum TrayCommand {
+    /// Every tray item: its id, app, status and title.
+    List,
+    /// Click an item: bring its app forward.
+    Activate {
+        /// The item's id, or its app id, `Id` or title, as `list` shows
+        /// them (case-insensitive, and it must match one item).
+        item: String,
     },
 }
 
@@ -1365,6 +1381,24 @@ fn run(cli: Cli) -> Result<(), String> {
         },
         // Handled in main.
         Command::Agent(AgentCommand::Hook { .. }) => {}
+        Command::Tray(command) => {
+            let reply = call(&mut client, "state.get", json!({ "parts": ["tray"] }))?;
+            let tray = reply["state"]["tray"].clone();
+            match command {
+                TrayCommand::List => print_or(json_out, &tray, || describe_tray(&tray)),
+                TrayCommand::Activate { item } => {
+                    let id = tray_item(&tray, &item)?;
+                    let reply = call(&mut client, "tray.activate", json!({ "id": id }))?;
+                    print_or(json_out, &reply, || {
+                        if reply["menu"] == json!(true) {
+                            "it only has a menu: open it from the overlay or the palette".into()
+                        } else {
+                            String::new()
+                        }
+                    });
+                }
+            }
+        }
         Command::Shortcuts(ShortcutsCommand::List) => {
             let reply = call(&mut client, "shortcuts.list", Value::Null)?;
             print_or(json_out, &reply, || describe_shortcuts(&reply));
@@ -1526,6 +1560,63 @@ fn parse_minutes(text: &str) -> Result<u64, String> {
 }
 
 /// The `awake` part as a line.
+/// `tray list`: one line per item, under a header.
+fn describe_tray(tray: &Value) -> String {
+    let server = tray["server"].as_str().unwrap_or("unavailable");
+    let rows: Vec<&Value> = tray["items"].as_array().into_iter().flatten().collect();
+    let mut lines = Vec::new();
+    match server {
+        "owned" => {}
+        "taken" => lines.push("another tray owns org.kde.StatusNotifierWatcher".to_owned()),
+        other => lines.push(format!("the tray is {other}")),
+    }
+    if rows.is_empty() {
+        lines.push("no tray items".into());
+        return lines.join("\n");
+    }
+    lines.push(format!("{:<44} {:<28} {:<15} TITLE", "ID", "APP", "STATUS"));
+    for r in rows {
+        let app = [r["appId"].as_str(), r["itemId"].as_str()]
+            .into_iter()
+            .flatten()
+            .find(|a| !a.is_empty())
+            .unwrap_or("-");
+        lines.push(format!(
+            "{:<44} {:<28} {:<15} {}",
+            clean(r["id"].as_str().unwrap_or("")),
+            clean(app),
+            r["status"].as_str().unwrap_or(""),
+            clean(r["title"].as_str().unwrap_or("")),
+        ));
+    }
+    lines.join("\n")
+}
+
+/// The one tray item `key` names: its id, else its app id, `Id` or title.
+fn tray_item(tray: &Value, key: &str) -> Result<String, String> {
+    let items: Vec<&Value> = tray["items"].as_array().into_iter().flatten().collect();
+    if items.iter().any(|i| i["id"].as_str() == Some(key)) {
+        return Ok(key.to_owned());
+    }
+    let wanted = key.to_lowercase();
+    let matches: Vec<&&Value> = items
+        .iter()
+        .filter(|i| {
+            ["appId", "itemId", "title"]
+                .iter()
+                .any(|f| i[*f].as_str().is_some_and(|v| v.to_lowercase() == wanted))
+        })
+        .collect();
+    match matches.as_slice() {
+        [one] => Ok(one["id"].as_str().unwrap_or_default().to_owned()),
+        [] => Err(format!("no tray item {key:?} (see `strata tray list`)")),
+        _ => Err(format!(
+            "{} tray items match {key:?}: give the id (see `strata tray list`)",
+            matches.len()
+        )),
+    }
+}
+
 /// `shortcuts list`: one line per shortcut, under a header.
 fn describe_shortcuts(list: &Value) -> String {
     let rows: Vec<&Value> = list.as_array().into_iter().flatten().collect();
@@ -2113,6 +2204,43 @@ fn print_or(json_out: bool, reply: &Value, human: impl FnOnce() -> String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tray_item_by_id_app_or_title() {
+        let tray = json!({"server": "owned", "items": [
+            {"id": ":1.5/StatusNotifierItem", "appId": "com.discordapp.Discord", "itemId": "discord", "title": "Discord", "status": "active"},
+            {"id": ":1.9/org/ayatana/NotificationItem/nm", "appId": "", "itemId": "nm-applet", "title": "Network", "status": "passive"},
+            {"id": ":1.10/StatusNotifierItem", "appId": "", "itemId": "x", "title": "network", "status": "active"}
+        ]});
+        assert_eq!(
+            tray_item(&tray, ":1.5/StatusNotifierItem").unwrap(),
+            ":1.5/StatusNotifierItem"
+        );
+        assert_eq!(
+            tray_item(&tray, "discord").unwrap(),
+            ":1.5/StatusNotifierItem"
+        );
+        assert_eq!(
+            tray_item(&tray, "com.discordapp.discord").unwrap(),
+            ":1.5/StatusNotifierItem"
+        );
+        assert_eq!(
+            tray_item(&tray, "nm-applet").unwrap(),
+            ":1.9/org/ayatana/NotificationItem/nm"
+        );
+        assert!(tray_item(&tray, "Network")
+            .unwrap_err()
+            .contains("2 tray items"));
+        assert!(tray_item(&tray, "steam").is_err());
+        let text = describe_tray(&tray);
+        assert!(text.lines().next().unwrap().starts_with("ID"));
+        assert!(text.contains("com.discordapp.Discord"));
+        assert!(text.contains("nm-applet"));
+        assert_eq!(
+            describe_tray(&json!({"server": "taken", "items": []})),
+            "another tray owns org.kde.StatusNotifierWatcher\nno tray items"
+        );
+    }
 
     #[test]
     fn focus_lines() {

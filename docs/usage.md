@@ -84,7 +84,19 @@ A change only reaches the app's next request: an app already using the camera ke
 
 A sandboxed (Flatpak) app that keeps running after its last window closes is asked about once, on a card: **Always allow**, **This time** or **Stop it**. "Stop it" quits the app and stops it from running in the background again. `Enter` presses the selected button (starting on "This time"), `Tab` moves between them, and `Esc` lets it run this time. An app that asks to run in the background itself gets the usual "may this app…?" card instead.
 
-While apps run in the background, the overlay lists them under Agents and Notifications, with what each says it is doing ("Syncing 3 rooms"). **Stop** quits that app; it can run in the background again next time. To change your answer later, use ["Permissions…"](#permissions) in the palette: the app's "Background" row can be denied, or revoked so it is asked again.
+While apps run in the background, the overlay lists them under Agents and Notifications, with what each says it is doing ("Syncing 3 rooms"), beside the [tray](#the-tray)'s items. Right-click one (or click its ⋯) and choose **Stop** to quit that app; it can run in the background again next time. To change your answer later, use ["Permissions…"](#permissions) in the palette: the app's "Background" row can be denied, or revoked so it is asked again.
+
+### The tray
+
+Apps that put an icon in a system tray (Discord, Steam, Slack, nm-applet, Syncthing) put it in strata's: the overlay's "In the background" box shows one chip per app, three to a line, with what the app says about itself ("2 mentions"). An app that is also running in the background is one chip.
+
+- **Click** a chip to bring its app back (or, for an app that is only a menu, to open it). **Right-click** it, or click the ⋯ that shows on hover, for its menu. A **middle click** and the **wheel** go to the app, which decides what they do (nm-applet ignores them; some players change the volume).
+- **Its menu opens in the palette**: type to search it, `Enter` to choose an entry or open a submenu, `Esc` (or `Backspace` on an empty line) to go back up. An app running in the background has **Stop** last.
+- **In the palette**, every tray item is an entry: `Enter` brings the app back, and "<app> menu…" opens its menu. Items the app marks as unimportant (Passive) are left out of the overlay but stay in the palette.
+- **An app asking for attention** gets a mauve dot and moves to the front of the box. Nothing toasts: the app's own notifications do that.
+- `strata tray list` shows every item, and `strata tray activate discord` clicks one.
+
+To keep an item out of the box, list it in [`programs.strata.tray.hidden`](configuration.md#tray). If another tray (waybar, another bar) is already running when strata-core starts, strata has none until it is restarted after the other one quits; `strata tray list` says so.
 
 ## Status line and overlay
 
@@ -114,7 +126,7 @@ The status line is the 3px line along the top of each monitor:
 - **Now playing.** A card under the tiles while a media player (anything speaking MPRIS) is playing or paused: album art, the title and artist, and previous, play/pause and next. A paused player stays until you click its ×, and comes back when it plays again. With several players, dots show how many, and a dot or a sideways scroll switches between them. Click the art or title to bring the player forward.
 - **Agents.** One chip per agent. Clicking a chip opens its project, and for a hosted agent, its session.
 - **Notifications.** A summary: how many there are, from which apps, and the newest. While [focus mode](#notifications) is on for the focused project, its heading says so and until when ("Focus · until 15:30", "Focus · until turned off"), with "+2" after it if two other projects are in focus mode too. Click it to open the notification centre, or click an app's icon to open the centre at that app.
-- **In the background.** Shown while a sandboxed app runs with no window: each one, with its status, and a Stop button. See [Apps in the background](#apps-in-the-background).
+- **In the background.** The tray's items and the sandboxed apps running with no window, one chip per app, with its status. See [The tray](#the-tray) and [Apps in the background](#apps-in-the-background).
 
 A tile reads `--` when its service is down. strata never scans for new networks or devices or pairs them; use a settings app for that.
 

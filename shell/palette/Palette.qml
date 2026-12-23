@@ -105,6 +105,18 @@
 // do), Tab ticks "Always use this" (strata-core makes it the type's
 // default), and closing any other way answers cancelled. The dialog
 // leaving the part (the app gave up) closes it.
+//
+// The system tray (#343): every tray item is an entry (Enter activates it,
+// `tray.activate`), and one with a menu has "<app> menu…" too. A tray menu
+// is a mode of its own (`trayMenu`), entered from that entry or from the
+// overlay's "In the background" chips (TrayMenus.show): strata-core reads
+// the app's dbusmenu (`tray.menu`), and the rows are one level of it
+// (tray.js), searched as typed. Enter chooses an entry
+// (`tray.menuEvent`) or opens a submenu; Esc, or Backspace on an empty
+// line, goes back up a level, then to the search (or closes, from the
+// overlay). The menu is fetched again when the app changes it
+// (`menuRevision` in the `tray` part). An app in the background (#297)
+// has Stop last (`background.stop`).
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -121,6 +133,8 @@ import "conversations.js" as Conversations
 import "share.js" as Share
 import "permissions.js" as Permissions
 import "chooser.js" as Chooser
+import "../tray"
+import "../tray/tray.js" as Tray
 import "../portal/shortcuts.js" as Shortcuts
 import "../notifications/centre.js" as Centre
 
@@ -203,6 +217,15 @@ PanelWindow {
     property bool grantsError: false
     property int grantsSeq: 0
     property var permsNote: null
+    // A tray item's menu (#343): { id, name, from, stop, entries, path,
+    // loading, error, revision } while it is up. `from` is "palette" (Esc
+    // at the top goes back to the search) or "overlay" (Esc closes);
+    // `path` the open submenus ([{ id, label }]); `entries` the level
+    // shown, read from the app for that submenu (`tray.menu` with
+    // `parent`); `stop` the background app's { instance, stopping }, or
+    // null; `revision` the menu's `menuRevision` when read (-1 before).
+    property var trayMenu: null
+    property int trayMenuSeq: 0
     property bool designsLoading: false
     property bool designsError: false
     // The conversation search mode: while set, the list is
@@ -348,7 +371,7 @@ PanelWindow {
     readonly property string toggleLabels: Entries.toggles(toggleState).map(e => e.label).join("\n")
 
     onToggleLabelsChanged: {
-        if (open && !sending && !sharing && !choosing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !clipping && !searchingHistory && !focusFor)
+        if (open && !sending && !sharing && !choosing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !clipping && !searchingHistory && !focusFor && !trayMenu)
             refresh(false);
     }
 
@@ -438,7 +461,7 @@ PanelWindow {
         // Windows are fetched fresh: they change far more often than
         // anything else the palette lists. Picking an agent or a clip
         // needs neither.
-        if (!sending && !sharing && !choosing && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !searchingHistory) {
+        if (!sending && !sharing && !choosing && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !searchingHistory && !trayMenu) {
             StrataState.call("window.list", {}, (err, list) => {
                 if (!err && open) {
                     windows = list;
@@ -608,6 +631,7 @@ PanelWindow {
         designs = [];
         endKeysState();
         endPermissionsState();
+        endTrayMenuState();
         focusFor = null;
         muteWait = null;
         muteTimeout.stop();
@@ -769,6 +793,9 @@ PanelWindow {
                 reopen: c
             });
         }
+        // The tray's items (#343), and their menus.
+        for (const e of Tray.paletteEntries(StrataState.parts.tray, StrataState.connected, trayNames(), trayIcon))
+            out.push(e);
         // Apps' global shortcuts (#293), while strata-core serves them.
         if (StrataState.connected && Array.isArray(StrataState.parts.appShortcuts)) {
             const n = StrataState.parts.appShortcuts.length;
@@ -996,6 +1023,10 @@ PanelWindow {
             refreshHistory(resetSelection);
             return;
         }
+        if (trayMenu) {
+            refreshTrayMenu(resetSelection);
+            return;
+        }
         if (focusFor && !clipping && !listingDesigns && !listingKeys && !listingPermissions) {
             refreshFocus(resetSelection);
             return;
@@ -1137,6 +1168,12 @@ PanelWindow {
             showKeys("", "palette");
         } else if (entry.permissionsList) {
             showPermissions();
+        } else if (entry.trayItem) {
+            activateTrayItem(entry);
+        } else if (entry.trayMenu) {
+            showTrayMenu({ id: entry.trayMenu.id, name: entry.trayMenu.name, stop: null }, "palette");
+        } else if (entry.menuEntry || entry.stopInstance) {
+            chooseTrayEntry(entry);
         } else if (entry.grant) {
             // Nothing to open: Tab and Shift+Del change it.
         } else if (entry.shortcut) {
@@ -1372,6 +1409,181 @@ PanelWindow {
         });
     }
 
+    // --- the tray (#343) --------------------------------------------------
+
+    // App id → desktop entry name, for the tray's items.
+    function trayNames() {
+        const out = {};
+        for (const i of StrataState.parts.tray?.items ?? [])
+            if (i.appId && !(i.appId in out))
+                out[i.appId] = (DesktopEntries.byId(i.appId) ?? DesktopEntries.heuristicLookup(i.appId))?.name ?? "";
+        return out;
+    }
+
+    // An item's icon: its own, its pixels, then its app's.
+    function trayIcon(item) {
+        const own = Tray.iconUrl(item.icon, iconFor) || Tray.iconUrl(item.iconFallback, iconFor);
+        if (own)
+            return own;
+        const id = item.appId || item.itemId;
+        return id ? iconFor((DesktopEntries.byId(id) ?? DesktopEntries.heuristicLookup(id))?.icon) : "";
+    }
+
+    // Enter on an item: activated, or its menu when that is all it has.
+    function activateTrayItem(entry) {
+        const item = entry.trayItem;
+        StrataState.call("tray.activate", { id: item.id }, (err, result) => {
+            if (err)
+                fail("Cannot activate " + entry.label + ": " + err.message);
+            else if (result?.menu)
+                showTrayMenu({ id: item.id, name: entry.label, stop: null }, "palette");
+            else
+                done(entry);
+        });
+    }
+
+    // A menu, from "<app> menu…" (`from` "palette") or the overlay's chips
+    // (`from` "overlay"). `target` is { id, name, stop }: TrayMenus.show's.
+    function showTrayMenu(target, from) {
+        if (open && (sending || sharing || choosing || typing || listingDesigns || listingKeys || listingPermissions || clipping || searchingHistory || focusFor || trayMenu))
+            close();
+        trayMenu = {
+            id: target.id ?? "",
+            name: target.name || "An app",
+            from: from,
+            stop: target.stop ?? null,
+            entries: [],
+            path: [],
+            loading: !!target.id,
+            error: "",
+            revision: -1
+        };
+        if (open) {
+            query = "";
+            input.text = "";
+            status = "";
+            confirming = -1;
+            refresh(true);
+            input.forceActiveFocus();
+        } else {
+            show();
+        }
+        fetchTrayMenu(true);
+    }
+
+    // The level shown, asked on opening, on entering or leaving a submenu,
+    // and again when the app changes it.
+    function fetchTrayMenu(resetSelection) {
+        const m = trayMenu;
+        if (!m || !m.id)
+            return;
+        const seq = ++trayMenuSeq;
+        const parent = m.path.length > 0 ? m.path[m.path.length - 1].id : 0;
+        StrataState.call("tray.menu", { id: m.id, parent: parent }, (err, result) => {
+            if (!open || !trayMenu || trayMenu.id !== m.id || seq !== trayMenuSeq)
+                return;
+            // No dbusmenu: the app was asked to show its own. An app in the
+            // background still has Stop, so the mode stays for it.
+            if (!err && !result && !trayMenu.stop) {
+                close();
+                return;
+            }
+            const next = Object.assign({}, trayMenu, { loading: false });
+            if (err) {
+                next.error = "Cannot read the menu: " + err.message;
+            } else {
+                next.error = "";
+                next.entries = result?.entries ?? [];
+                next.revision = result ? (result.revision ?? 0) : -1;
+            }
+            trayMenu = next;
+            refresh(resetSelection);
+        });
+    }
+
+    // Shows another level: `path` its submenus.
+    function goTrayLevel(path) {
+        trayMenu = Object.assign({}, trayMenu, { path: path, entries: [], loading: true, error: "" });
+        query = "";
+        input.text = "";
+        status = "";
+        refresh(true);
+        fetchTrayMenu(true);
+    }
+
+    function refreshTrayMenu(resetSelection) {
+        rankSeq++;
+        rankPending = false;
+        activateWhenRanked = false;
+        resetOnRank = false;
+        confirming = -1;
+        const selected = results[current] ? results[current].entry.key : null;
+        results = Tray.menuRows(trayMenu.entries, query, trayMenu.path.length === 0 ? trayMenu.stop : null);
+        const kept = resetSelection || !selected ? -1 : results.findIndex(r => r.entry.key === selected);
+        current = Math.max(kept, 0);
+    }
+
+    // Enter on a row: into a submenu, the entry chosen, or the app stopped.
+    function chooseTrayEntry(entry) {
+        const m = trayMenu;
+        if (!m)
+            return;
+        switch (Tray.choice(entry)) {
+        case "open":
+            goTrayLevel(m.path.concat([{ id: entry.menuEntry.id, label: entry.menuEntry.label }]));
+            break;
+        case "choose":
+            StrataState.call("tray.menuEvent", { id: m.id, entry: entry.menuEntry.id }, err => err ? fail(err.message) : close());
+            break;
+        case "stop":
+            StrataState.call("background.stop", { instance: entry.stopInstance }, err => err ? fail("Cannot stop " + m.name + ": " + err.message) : close());
+            break;
+        default:
+            fail("Not available now");
+        }
+    }
+
+    // Esc (or Backspace on an empty line): up a level, then out.
+    function trayBack() {
+        const m = trayMenu;
+        if (!m)
+            return;
+        if (m.path.length > 0) {
+            goTrayLevel(m.path.slice(0, -1));
+        } else if (m.from === "palette") {
+            endTrayMenuState();
+            status = "";
+            query = "";
+            input.text = "";
+            refresh(true);
+        } else {
+            close();
+        }
+    }
+
+    // What leaving the mode clears: strata-core stops counting its changes,
+    // a read still on its way included.
+    function endTrayMenuState() {
+        const m = trayMenu;
+        trayMenu = null;
+        trayMenuSeq++;
+        if (m && m.id)
+            StrataState.call("tray.menuClosed", { id: m.id }, () => {});
+    }
+
+    // The open menu's item: gone, it says so; changed, it is read again.
+    readonly property var trayMenuItem: trayMenu && trayMenu.id ? ((StrataState.parts.tray?.items ?? []).find(i => i.id === trayMenu.id) ?? null) : null
+
+    onTrayMenuItemChanged: {
+        const m = trayMenu;
+        if (!open || !m || !m.id || m.loading)
+            return;
+        if (!trayMenuItem)
+            fail(m.name + " has gone from the tray");
+        else if (m.revision >= 0 && trayMenuItem.menuRevision > m.revision)
+            fetchTrayMenu(false);
+    }
+
     // --- app shortcuts ----------------------------------------------------
 
     // The rows: shortcuts.js's, named by their apps' desktop entries.
@@ -1388,7 +1600,7 @@ PanelWindow {
     // "App shortcuts…" (`from` "palette"), or an app's ConfigureShortcuts
     // (`from` "app", only `app`'s; Esc closes).
     function showKeys(app, from) {
-        if (open && (sending || sharing || choosing || typing || listingDesigns || listingPermissions || clipping || searchingHistory || focusFor))
+        if (open && (sending || sharing || choosing || typing || listingDesigns || listingPermissions || clipping || searchingHistory || focusFor || trayMenu))
             close();
         listingKeys = true;
         keysApp = app ?? "";
@@ -1682,7 +1894,7 @@ PanelWindow {
     // search) or `palette conversations` (`from` "bind": Esc closes).
     function showConversations(from) {
         // Over another mode: that one is left the way closing would.
-        if (open && (sending || sharing || choosing || typing || listingDesigns || listingKeys || listingPermissions || clipping || focusFor))
+        if (open && (sending || sharing || choosing || typing || listingDesigns || listingKeys || listingPermissions || clipping || focusFor || trayMenu))
             close();
         searchingHistory = true;
         historyFrom = from;
@@ -1834,7 +2046,7 @@ PanelWindow {
 
     function showClipboard(from) {
         // Mod+V over another mode leaves it the way closing would.
-        if (open && (sending || sharing || choosing || typing || listingDesigns || listingKeys || listingPermissions || searchingHistory || focusFor))
+        if (open && (sending || sharing || choosing || typing || listingDesigns || listingKeys || listingPermissions || searchingHistory || focusFor || trayMenu))
             close();
         clipping = true;
         clipsFrom = from;
@@ -1921,6 +2133,7 @@ PanelWindow {
         designs = [];
         endKeysState();
         endPermissionsState();
+        endTrayMenuState();
         focusFor = null;
         // Over the clipboard history: the pick replaces it, keys and all.
         clipping = false;
@@ -2247,6 +2460,15 @@ PanelWindow {
         }
     }
 
+    // The overlay's chips open a menu here.
+    Connections {
+        target: TrayMenus
+
+        function onMenuWanted(target) {
+            root.showTrayMenu(target, "overlay");
+        }
+    }
+
     // --- view ------------------------------------------------------------
 
     function highlighted(text, positions) {
@@ -2406,9 +2628,9 @@ PanelWindow {
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: (!!root.sending || !!root.sharing || !!root.choosing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor) && input.text === ""
+                        visible: (!!root.sending || !!root.sharing || !!root.choosing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor || !!root.trayMenu) && input.text === ""
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? "Send screenshot to…" : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
+                        text: root.trayMenu ? "Search " + Tray.crumbs(root.trayMenu.name, root.trayMenu.path) + "…" : root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? "Send screenshot to…" : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
                         color: Theme.text3
                         font: parent.font
                     }
@@ -2462,8 +2684,12 @@ PanelWindow {
                         } else if ((root.sharing || root.choosing) && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
                             // Shift+Enter is "bring here" elsewhere: here, Enter.
                             root.activate(root.current);
+                        } else if (root.trayMenu && event.key === Qt.Key_Backspace && input.text === "" && root.trayMenu.path.length > 0) {
+                            root.trayBack();
                         } else if (event.key === Qt.Key_Escape) {
-                            if (root.clipping && root.clipsFrom === "palette")
+                            if (root.trayMenu)
+                                root.trayBack();
+                            else if (root.clipping && root.clipsFrom === "palette")
                                 root.endClipboard();
                             else if (root.listingDesigns)
                                 root.endDesigns();
@@ -2485,7 +2711,7 @@ PanelWindow {
                             root.removeShortcut();
                         } else if (root.listingPermissions && event.key === Qt.Key_Delete && (event.modifiers & Qt.ShiftModifier)) {
                             root.changePermission("remove");
-                        } else if (!root.clipping && !root.listingDesigns && !root.listingKeys && !root.listingPermissions && !root.searchingHistory && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
+                        } else if (!root.clipping && !root.listingDesigns && !root.listingKeys && !root.listingPermissions && !root.searchingHistory && !root.trayMenu && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
                             root.bringHere(root.current);
                         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             root.activate(root.current);
@@ -2794,7 +3020,7 @@ PanelWindow {
             }
 
             Text {
-                readonly property string emptyText: root.focusFor ? "Not a duration: try 45, 45m, 2h or 1h30m (a week at most)" : root.clipping ? Clips.emptyText({
+                readonly property string emptyText: root.trayMenu ? (root.trayMenu.loading ? "Reading the menu…" : root.trayMenu.error ? root.trayMenu.error : root.query !== "" ? "No matches" : "Nothing in this menu") : root.focusFor ? "Not a duration: try 45, 45m, 2h or 1h30m (a week at most)" : root.clipping ? Clips.emptyText({
                     error: root.clipsError,
                     enabled: root.clipsEnabled,
                     loading: root.clipsLoading,
@@ -2815,7 +3041,7 @@ PanelWindow {
                     all: root.historyAll
                 }) : root.sharing ? (root.query === "" ? "Nothing to share" : "No matches") : root.choosing ? (root.rankPending ? "" : root.query === "" ? "No apps" : "No matches") : root.query === "" ? "No agents or open projects" : "No matches"
 
-                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || !!root.sharing || !!root.choosing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor) && emptyText !== "")
+                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || !!root.sharing || !!root.choosing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor || !!root.trayMenu) && emptyText !== "")
                 width: parent.width
                 height: visible ? Theme.rowHeight - Theme.spaceXs : 0
                 leftPadding: Theme.spaceL + Theme.spaceXs
