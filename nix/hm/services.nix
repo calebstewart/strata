@@ -94,6 +94,11 @@ let
         battery = {
           inherit (cfg.battery) low critical criticalAction;
         };
+        # Per-app notification rules
+        # (crates/strata-core/src/notifications/mod.rs).
+        notifications = {
+          inherit (cfg.notifications) mute noToasts;
+        };
         # Hosted agents' worktrees (crates/strata-core/src/agents/worktree.rs).
         git = lib.getExe config.programs.git.package;
         # A screenshot pasted into an agent's reply box

@@ -1,7 +1,7 @@
-# Notifications: the focus-mode and notification-centre bindings. The
-# notification server itself runs inside strata-core, and the toasts and the
-# notification centre inside the shell, so there is nothing else to
-# configure here.
+# Notifications: the focus-mode and notification-centre bindings, and the
+# per-app rules (#248), which services.nix hands strata-core in its config.
+# The notification server itself runs inside strata-core, and the toasts and
+# the notification centre inside the shell.
 {
   lib,
   config,
@@ -23,6 +23,31 @@ let
   toggleCentre = "${lib.getExe' cfg.quickshellPackage "quickshell"} ipc -p ${strataShellConfig} call notifications toggle";
 in
 {
+  options.programs.strata.notifications = {
+    mute = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "Spotify" ];
+      description = ''
+        Apps whose notifications go only to the history, already read: no
+        toast, nothing unread, critical ones included. By the app name the
+        notification centre and `strata notifications list` show, in any
+        case. The centre (`m`) and `strata notifications rule` cannot change
+        these; an app in both lists is muted.
+      '';
+    };
+    noToasts = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "Slack" ];
+      description = ''
+        Apps whose notifications never toast, critical ones included: they go
+        to the history unread, and still light the status line. Named as for
+        `mute`.
+      '';
+    };
+  };
+
   config = lib.mkIf cfg.enable {
     # Toggles focus mode for the focused project: normal notifications go
     # straight to the history, critical ones and the project's own agents

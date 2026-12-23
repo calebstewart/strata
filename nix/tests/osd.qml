@@ -352,4 +352,150 @@ Rectangle {
             verify(!amount.visible);
         }
     }
+
+    FocusState {
+        id: focus
+
+        names: ({ "1": "strata", "2": "dotfiles" })
+    }
+
+    SignalSpy {
+        id: focusChanged
+
+        target: focus
+        signalName: "changed"
+    }
+
+    SignalSpy {
+        id: chipSeen
+
+        target: focus
+        signalName: "chipSeen"
+    }
+
+    // The focus pill (#248): when it shows and what it says.
+    TestCase {
+        name: "FocusState"
+
+        function part(focusList, until) {
+            return { focus: focusList, focusUntil: until ?? {}, history: [] };
+        }
+
+        function init() {
+            focus.notes = null;
+            focus.current = 1;
+            focus.chipProject = "";
+            focus.chipAt = 0;
+            focusChanged.clear();
+            chipSeen.clear();
+        }
+
+        function test_the_first_part_shows_nothing() {
+            focus.notes = part(["1"]);
+            compare(focusChanged.count, 0);
+            // Nor does strata-core coming back with focus already on.
+            focus.notes = null;
+            focus.notes = part(["1", "2"]);
+            compare(focusChanged.count, 0);
+        }
+
+        function test_on_and_off_for_the_focused_project() {
+            focus.notes = part([]);
+            const until = new Date(2026, 11, 23, 15, 30).getTime();
+            focus.notes = part(["1"], { "1": until });
+            compare(focusChanged.count, 1);
+            verify(focus.active);
+            compare(focus.word, "Focus on");
+            compare(focus.detail, "until " + Qt.formatTime(new Date(until), Theme.clockFormat));
+            // The timer runs out.
+            focus.notes = part([]);
+            compare(focusChanged.count, 2);
+            verify(!focus.active);
+            compare(focus.word, "Focus off");
+            compare(focus.detail, "");
+            focus.notes = part(["1"]);
+            compare(focus.detail, "until turned off");
+        }
+
+        function test_another_project_is_named() {
+            focus.notes = part([]);
+            focus.notes = part(["2"]);
+            compare(focusChanged.count, 1);
+            compare(focus.project, "2");
+            compare(focus.detail, "dotfiles · until turned off");
+            focus.notes = part([]);
+            compare(focus.detail, "dotfiles");
+        }
+
+        function test_other_changes_show_nothing() {
+            focus.notes = part(["1"], { "1": 5000 });
+            focus.notes = Object.assign(part(["1"], { "1": 5000 }), { unread: 3 });
+            compare(focusChanged.count, 0);
+            // A timed focus started again: its end moved.
+            focus.notes = part(["1"], { "1": 9000 });
+            compare(focusChanged.count, 1);
+        }
+
+        function test_not_for_the_centre_s_own_chip() {
+            focus.notes = part([]);
+            focus.chipProject = "1";
+            focus.chipAt = Date.now();
+            focus.notes = part(["1"]);
+            compare(focusChanged.count, 0);
+            compare(chipSeen.count, 1);
+            // The mark is spent (the host clears it): the next change to
+            // the same project, from the bind, the CLI or a timer, shows.
+            focus.chipProject = "";
+            focus.notes = part([]);
+            compare(focusChanged.count, 1);
+            // Another project's change shows despite a mark.
+            focus.chipProject = "1";
+            focus.chipAt = Date.now();
+            focus.notes = part(["2"]);
+            compare(focusChanged.count, 2);
+            // A stale mark (the chip's call failed long ago) skips nothing.
+            focus.chipAt = Date.now() - 10000;
+            focus.notes = part(["1", "2"]);
+            compare(focusChanged.count, 3);
+        }
+
+        function test_the_state_shows_focus() {
+            state.suppressed = false;
+            state.hide();
+            verify(state.show("focus"));
+            compare(state.kind, "focus");
+            verify(state.shown);
+            state.hide();
+        }
+    }
+
+    TestCase {
+        name: "OsdFocusPill"
+        when: windowShown
+
+        function test_a_moon_a_word_and_the_detail() {
+            pill.kind = "focus";
+            pill.focusWord = "Focus on";
+            pill.focusDetail = "until 15:30";
+            pill.focusOn = true;
+            const glyph = findChild(pill, "glyph");
+            const value = findChild(pill, "value");
+            const amount = findChild(pill, "amount");
+            compare(glyph.name, "moon");
+            compare(value.text, "Focus on");
+            compare(value.color, Theme.foreground);
+            verify(amount.visible);
+            compare(amount.text, "until 15:30");
+            verify(!findChild(pill, "track").visible);
+            verify(pill.width < Theme.osdWidth);
+
+            pill.focusWord = "Focus off";
+            pill.focusDetail = "";
+            pill.focusOn = false;
+            compare(glyph.name, "moon-off");
+            compare(value.color, Theme.text3);
+            verify(!amount.visible);
+            pill.kind = "volume";
+        }
+    }
 }

@@ -3,20 +3,36 @@
 //! Everything that wants the user's attention goes through one router,
 //! [`Notifications::notify`]: desktop notifications from the D-Bus server
 //! ([`dbus`]), and later agents (#9) and strata's own system events, which
-//! call it directly. The router decides, from urgency, focus mode and whether
-//! the screen is locked, whether a notification interrupts (a toast) or only
-//! lands in the history ([`route`]):
+//! call it directly. The router decides, from urgency, focus mode, the app's
+//! rule and whether the screen is locked, whether a notification interrupts
+//! (a toast) or only lands in the history ([`route`]):
 //!
 //! | Input                                   | Result                          |
 //! |-----------------------------------------|---------------------------------|
+//! | app muted                               | history, read                   |
 //! | screen locked                           | history, unread (low: read)     |
 //! | screen shared (a screencast runs)        | history, unread (low: read)     |
+//! | app set to no toasts                    | history, unread (low: read)     |
 //! | low urgency                             | history, read                   |
 //! | critical                                | sticky toast                    |
 //! | normal, current project in focus mode   | history, unread                 |
 //! | normal                                  | toast (4 s by default), unread  |
 //! | agent, focus mode, other project        | history, unread                 |
 //! | agent otherwise                         | toast, as its urgency says      |
+//!
+//! **Focus mode** is per project, on until turned off or for a while
+//! ([`Notifications::set_focus`] with `minutes`): a timed one turns itself
+//! off when the wall clock reaches its end, also across a suspend or a
+//! restart.
+//!
+//! **App rules** ([`Rule`]) apply to desktop notifications (source `app`)
+//! only, critical ones included, matched by `app` case-insensitively: `mute`
+//! keeps an app's notifications in the history, already read; `noToasts`
+//! keeps them there unread. They come from the daemon config
+//! (`notifications.mute`, `notifications.noToasts`: the home-manager
+//! module's options), which no RPC changes, and from `notifications.rule`
+//! (the centre's `m`, `strata notifications rule`), kept in the database.
+//! A config rule wins over a stored one for the same app.
 //!
 //! "Unread" is what lights the status line's cyan segment;
 //! `notifications.markRead` (closing the notification centre, which showed
@@ -210,6 +226,61 @@ impl Source {
             _ => None,
         }
     }
+}
+
+/// What an app's notifications do, whatever their urgency (see the module
+/// docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Rule {
+    /// The history only, already read.
+    Mute,
+    /// The history, unread; never a toast.
+    NoToasts,
+}
+
+impl Rule {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mute => "mute",
+            Self::NoToasts => "noToasts",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "mute" => Some(Self::Mute),
+            "noToasts" => Some(Self::NoToasts),
+            _ => None,
+        }
+    }
+}
+
+/// An app's rule, as published.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AppRule {
+    /// The app's name as it was given.
+    app: String,
+    rule: Rule,
+}
+
+/// The longest a timed focus mode may run: a week, as keep awake's.
+pub const FOCUS_MAX_MINUTES: u32 = 7 * 24 * 60;
+
+/// How often a running focus timer looks at the wall clock, at most: tokio's
+/// clock stops during a suspend.
+const FOCUS_TICK_MS: i64 = 60_000;
+
+/// The wall clock in unix ms (a fake in tests).
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// What [`Notifications::set_focus`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FocusChange {
+    pub project: String,
+    pub enabled: bool,
+    /// When it runs out (unix ms), for a timed one.
+    pub until: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -455,6 +526,9 @@ pub struct Context<'a> {
     pub focus_mode: bool,
     /// A screencast runs (the screen, or a window, is being shared).
     pub sharing: bool,
+    /// The app's rule, if it has one. Only desktop notifications (source
+    /// `app`) follow it.
+    pub rule: Option<Rule>,
 }
 
 /// The attention rules (see the module docs).
@@ -466,6 +540,19 @@ pub fn route(n: &Incoming, ctx: &Context) -> Route {
             (_, Timeout::Ms(ms)) => Some(ms),
         },
     };
+    if n.source == Source::App {
+        match ctx.rule {
+            // Read already, so neither the status line nor the lock
+            // screen's count shows it.
+            Some(Rule::Mute) => return Route::History { unread: false },
+            Some(Rule::NoToasts) => {
+                return Route::History {
+                    unread: n.urgency != Urgency::Low,
+                }
+            }
+            None => {}
+        }
+    }
     if ctx.locked {
         // Nothing shows over the lock screen; its footer shows the count.
         return Route::History {
@@ -598,7 +685,15 @@ struct Inner {
     locked: bool,
     /// Screencasts running (see [`Notifications::screencast`]).
     screencasts: u32,
-    focus: BTreeSet<String>,
+    /// Projects in focus mode, with when each runs out (unix ms; `None`:
+    /// until turned off).
+    focus: BTreeMap<String, Option<i64>>,
+    /// Bumped on every focus change, so an earlier timer stops.
+    focus_generation: u64,
+    /// App rules from the daemon config, by lowercased app; fixed.
+    config_rules: BTreeMap<String, AppRule>,
+    /// App rules set over RPC (kept in the database), by lowercased app.
+    rules: BTreeMap<String, AppRule>,
     open: BTreeMap<u32, Open>,
     /// Shown toasts, by id.
     toasts: BTreeMap<u32, Shown>,
@@ -615,6 +710,19 @@ pub struct Notifications {
     hub: Arc<StateHub>,
     inner: Mutex<Inner>,
     activator: OnceLock<Arc<dyn Activator>>,
+    /// The wall clock; [`now_ms`] unless a test set one.
+    clock: OnceLock<Clock>,
+}
+
+impl Inner {
+    /// An app's rule: the config's first, then a stored one.
+    fn rule_for(&self, app: &str) -> Option<Rule> {
+        let key = store::rule_key(app);
+        self.config_rules
+            .get(&key)
+            .or_else(|| self.rules.get(&key))
+            .map(|r| r.rule)
+    }
 }
 
 fn db_err(err: rusqlite::Error) -> RpcError {
@@ -630,11 +738,30 @@ fn now_ms() -> i64 {
 
 impl Notifications {
     pub fn new(store: Store, hub: Arc<StateHub>) -> Result<Arc<Self>, String> {
-        let (focus, max_id) = {
+        let (focus, rules, max_id) = {
             let conn = store.conn();
-            let focus = store::focus(&conn).map_err(|e| e.to_string())?;
+            let mut focus = store::focus(&conn).map_err(|e| e.to_string())?;
+            // A timed focus that ran out while strata-core was down.
+            let now = now_ms();
+            for (project, until) in &focus {
+                if until.is_some_and(|u| u <= now) {
+                    tracing::info!(
+                        "focus mode for project {project} ran out while strata-core was down; off"
+                    );
+                    store::set_focus(&conn, project, None).map_err(|e| e.to_string())?;
+                }
+            }
+            focus.retain(|(_, until)| !until.is_some_and(|u| u <= now));
+            let rules = store::rules(&conn)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .filter_map(|(app, rule)| {
+                    let rule = Rule::parse(&rule)?;
+                    Some((store::rule_key(&app), AppRule { app, rule }))
+                })
+                .collect();
             let max_id = store::max_id(&conn).map_err(|e| e.to_string())?;
-            (focus, max_id)
+            (focus, rules, max_id)
         };
         let service = Arc::new(Self {
             store,
@@ -643,6 +770,9 @@ impl Notifications {
                 locked: false,
                 screencasts: 0,
                 focus: focus.into_iter().collect(),
+                focus_generation: 0,
+                config_rules: BTreeMap::new(),
+                rules,
                 open: BTreeMap::new(),
                 toasts: BTreeMap::new(),
                 generation: 0,
@@ -653,9 +783,46 @@ impl Notifications {
                 missed: BTreeSet::new(),
             }),
             activator: OnceLock::new(),
+            clock: OnceLock::new(),
         });
+        service.arm_focus_timer(&mut service.lock());
         service.publish();
         Ok(service)
+    }
+
+    fn now(&self) -> i64 {
+        self.clock.get().map_or_else(now_ms, |clock| clock())
+    }
+
+    /// Replaces the wall clock, for tests. Only the first call counts.
+    #[cfg(test)]
+    pub fn set_clock(self: &Arc<Self>, clock: Clock) {
+        let _ = self.clock.set(clock);
+        // A timer already running read the old clock; start one on this.
+        self.arm_focus_timer(&mut self.lock());
+    }
+
+    /// The app rules from the daemon config (`notifications.mute`,
+    /// `notifications.noToasts`). They win over stored ones, and
+    /// `notifications.rule` cannot change them. An app in both lists is
+    /// muted.
+    pub fn set_config_rules(&self, mute: &[String], no_toasts: &[String]) {
+        {
+            let mut inner = self.lock();
+            inner.config_rules.clear();
+            for (apps, rule) in [(no_toasts, Rule::NoToasts), (mute, Rule::Mute)] {
+                for app in apps.iter().map(|a| a.trim()).filter(|a| !a.is_empty()) {
+                    inner.config_rules.insert(
+                        store::rule_key(app),
+                        AppRule {
+                            app: app.to_owned(),
+                            rule,
+                        },
+                    );
+                }
+            }
+        }
+        self.publish();
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -739,7 +906,10 @@ impl Notifications {
                 locked: inner.locked,
                 sharing: inner.screencasts > 0,
                 current: current.as_deref(),
-                focus_mode: current.as_ref().is_some_and(|c| inner.focus.contains(c)),
+                focus_mode: current
+                    .as_ref()
+                    .is_some_and(|c| inner.focus.contains_key(c)),
+                rule: inner.rule_for(&n.app),
             };
             let decision = route(&n, &ctx);
 
@@ -799,10 +969,13 @@ impl Notifications {
                     activatable,
                 },
             );
+            // An app set to no toasts is left out too: the summary is a
+            // toast, and that app never causes one.
             if inner.locked
                 && decision == (Route::History { unread: true })
                 && n.source != Source::Agent
                 && !n.transient
+                && !(n.source == Source::App && ctx.rule == Some(Rule::NoToasts))
             {
                 inner.missed.insert(id);
                 // Only rows still in the history can be counted anyway.
@@ -1030,13 +1203,27 @@ impl Notifications {
     }
 
     /// Turns focus mode on or off (or toggles it, for `None`) for a project
-    /// (an id, workspace, name or path; the focused one for `None`).
-    /// Returns the project id and the new setting.
+    /// (an id, workspace, name or path; the focused one for `None`). With
+    /// `minutes`, it turns on for that long (the clock starts again if it
+    /// was on), and then off by itself; without, a timer it had is gone.
     pub fn set_focus(
-        &self,
+        self: &Arc<Self>,
         project: Option<&str>,
         enabled: Option<bool>,
-    ) -> Result<(String, bool), RpcError> {
+        minutes: Option<u32>,
+    ) -> Result<FocusChange, RpcError> {
+        if let Some(m) = minutes {
+            if enabled == Some(false) {
+                return Err(RpcError::invalid_params(
+                    "`minutes` does not go with `enabled: false`",
+                ));
+            }
+            if m == 0 || m > FOCUS_MAX_MINUTES {
+                return Err(RpcError::invalid_params(format!(
+                    "`minutes` must be 1 to {FOCUS_MAX_MINUTES}"
+                )));
+            }
+        }
         let id = match project {
             Some(key) => self
                 .resolve_project(key)
@@ -1045,23 +1232,139 @@ impl Notifications {
                 .current_project()
                 .ok_or_else(|| RpcError::not_found("the focused workspace is not a project's"))?,
         };
-        let enabled = {
+        let until = minutes.map(|m| self.now() + i64::from(m) * 60_000);
+        let change = {
             let mut inner = self.lock();
-            let enabled = enabled.unwrap_or(!inner.focus.contains(&id));
-            store::set_focus(&self.store.conn(), &id, enabled).map_err(db_err)?;
-            if enabled {
-                inner.focus.insert(id.clone());
-            } else {
-                inner.focus.remove(&id);
+            let enabled = minutes.is_some() || enabled.unwrap_or(!inner.focus.contains_key(&id));
+            let state = enabled.then_some(until);
+            store::set_focus(&self.store.conn(), &id, state).map_err(db_err)?;
+            match state {
+                Some(until) => inner.focus.insert(id.clone(), until),
+                None => inner.focus.remove(&id),
+            };
+            self.arm_focus_timer(&mut inner);
+            FocusChange {
+                project: id,
+                enabled,
+                until: if enabled { until } else { None },
             }
-            enabled
         };
         tracing::info!(
-            "focus mode {} for project {id}",
-            if enabled { "on" } else { "off" }
+            "focus mode {} for project {}",
+            match (change.enabled, minutes) {
+                (false, _) => "off".to_owned(),
+                (true, None) => "on until turned off".to_owned(),
+                (true, Some(m)) => format!("on for {m} min"),
+            },
+            change.project
         );
         self.publish();
-        Ok((id, enabled))
+        Ok(change)
+    }
+
+    /// Starts a timer for the timed focus modes, stopping any earlier one.
+    /// Outside a tokio runtime (some tests) there is none: nothing times
+    /// out there.
+    fn arm_focus_timer(self: &Arc<Self>, inner: &mut Inner) {
+        inner.focus_generation += 1;
+        if inner.focus.values().all(Option::is_none) {
+            return;
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(self.clone().run_focus_timer(inner.focus_generation));
+        }
+    }
+
+    /// Ends each timed focus mode once the wall clock reaches its end. It
+    /// sleeps a minute at most at a time and asks the wall clock again, as
+    /// tokio's clock stops during a suspend.
+    async fn run_focus_timer(self: Arc<Self>, generation: u64) {
+        loop {
+            let next = {
+                let inner = self.lock();
+                if inner.focus_generation != generation {
+                    return;
+                }
+                inner.focus.values().flatten().min().copied()
+            };
+            let Some(next) = next else { return };
+            let left = next - self.now();
+            if left > 0 {
+                tokio::time::sleep(Duration::from_millis(left.min(FOCUS_TICK_MS) as u64)).await;
+                continue;
+            }
+            let now = self.now();
+            let ended: Vec<String> = {
+                let mut inner = self.lock();
+                if inner.focus_generation != generation {
+                    return;
+                }
+                let ended: Vec<String> = inner
+                    .focus
+                    .iter()
+                    .filter(|(_, until)| until.is_some_and(|u| u <= now))
+                    .map(|(p, _)| p.clone())
+                    .collect();
+                let conn = self.store.conn();
+                for project in &ended {
+                    if let Err(err) = store::set_focus(&conn, project, None) {
+                        tracing::warn!("cannot end focus mode for project {project}: {err}");
+                    }
+                    inner.focus.remove(project);
+                }
+                ended
+            };
+            for project in &ended {
+                tracing::info!("focus mode for project {project} ran out");
+            }
+            self.publish();
+        }
+    }
+
+    /// Sets an app's rule (`None` clears it), for its notifications from
+    /// now on. Refused for an app the daemon config gives a rule.
+    pub fn set_rule(&self, app: &str, rule: Option<Rule>) -> Result<Value, RpcError> {
+        let app = app.trim();
+        if app.is_empty() {
+            return Err(RpcError::invalid_params("`app` is empty"));
+        }
+        let key = store::rule_key(app);
+        {
+            let mut inner = self.lock();
+            if let Some(fixed) = inner.config_rules.get(&key) {
+                let option = match fixed.rule {
+                    Rule::Mute => "mute",
+                    Rule::NoToasts => "noToasts",
+                };
+                return Err(RpcError::invalid_params(format!(
+                    "{} has its rule in programs.strata.notifications.{option}; change it there",
+                    fixed.app
+                )));
+            }
+            store::set_rule(&self.store.conn(), app, rule.map(Rule::as_str)).map_err(db_err)?;
+            match rule {
+                Some(rule) => inner.rules.insert(
+                    key,
+                    AppRule {
+                        app: app.to_owned(),
+                        rule,
+                    },
+                ),
+                None => inner.rules.remove(&key),
+            };
+        }
+        tracing::info!(
+            "notifications from {app}: {}",
+            rule.map_or("no rule", Rule::as_str)
+        );
+        self.publish();
+        Ok(json!({ "app": app, "rule": rule.map(Rule::as_str) }))
+    }
+
+    /// Every app rule, config ones first, as `notifications.rules` returns
+    /// them.
+    pub fn rules(&self) -> Value {
+        rules_json(&self.lock())
     }
 
     /// The session's lock state (logind's `LockedHint`). Locking hides
@@ -1345,7 +1648,13 @@ impl Notifications {
                 "unread": unread,
                 "count": count,
                 "apps": apps.iter().map(|a| app_json(a, &names)).collect::<Vec<_>>(),
-                "focus": inner.focus.iter().collect::<Vec<_>>(),
+                "focus": inner.focus.keys().collect::<Vec<_>>(),
+                "focusUntil": inner
+                    .focus
+                    .iter()
+                    .filter_map(|(p, until)| Some((p.clone(), json!((*until)?))))
+                    .collect::<serde_json::Map<_, _>>(),
+                "rules": rules_json(&inner),
                 "history": rows.iter().map(|r| history_json(r, &inner, &names)).collect::<Vec<_>>(),
                 "locked": inner.locked,
                 "sharing": inner.screencasts > 0,
@@ -1410,6 +1719,23 @@ fn toast_json(id: u32, n: &Open, timeout_ms: Option<u32>, names: &Names) -> Valu
         "transient": n.transient,
         "timeoutMs": timeout_ms,
     })
+}
+
+/// The app rules: `[{"app", "rule", "config"}]`, the config's first (each
+/// part by app), then stored ones the config does not override.
+fn rules_json(inner: &Inner) -> Value {
+    let config = inner.config_rules.values().map(|r| (r, true));
+    let stored = inner
+        .rules
+        .iter()
+        .filter(|(key, _)| !inner.config_rules.contains_key(*key))
+        .map(|(_, r)| (r, false));
+    Value::Array(
+        config
+            .chain(stored)
+            .map(|(r, config)| json!({ "app": r.app, "rule": r.rule.as_str(), "config": config }))
+            .collect(),
+    )
 }
 
 fn app_json(row: &store::AppRow, names: &Names) -> Value {

@@ -40,6 +40,7 @@ pub struct Config {
     pub design: DesignConfig,
     pub spend: SpendConfig,
     pub battery: BatteryConfig,
+    pub notifications: NotificationsConfig,
     pub scratch: ScratchConfig,
     pub screenshots: ScreenshotsConfig,
     pub share: ShareConfig,
@@ -74,6 +75,7 @@ impl Default for Config {
             design: DesignConfig::default(),
             spend: SpendConfig::default(),
             battery: BatteryConfig::default(),
+            notifications: NotificationsConfig::default(),
             scratch: ScratchConfig::default(),
             screenshots: ScreenshotsConfig::default(),
             share: ShareConfig::default(),
@@ -126,6 +128,19 @@ pub struct SpendConfig {
     /// A notification when the week's estimated spend passes this many US
     /// dollars, once a week. `None` (the default): none.
     pub weekly_alert_usd: Option<f64>,
+}
+
+/// Per-app notification rules (#248), from
+/// `programs.strata.notifications.{mute,noToasts}`: app names as the
+/// notification centre shows them, compared case-insensitively. They win
+/// over rules set in the centre or the CLI, which cannot change them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct NotificationsConfig {
+    /// Only the history, already read.
+    pub mute: Vec<String>,
+    /// The history, unread; never a toast.
+    pub no_toasts: Vec<String>,
 }
 
 /// Battery warnings (attention::battery).
