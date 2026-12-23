@@ -197,11 +197,11 @@ Rectangle {
         name: "PowerState"
 
         function reading(fields) {
-            return Object.assign({ present: true, known: true, percent: 64, full: false, charging: false, pending: false, pluggedIn: false }, fields);
+            return Object.assign({ present: true, known: true, percent: 64, full: false, charging: false, chargingNow: false, pluggedIn: false }, fields);
         }
 
         function charging(percent) {
-            return reading({ percent: percent, charging: true, pluggedIn: true });
+            return reading({ percent: percent, charging: true, chargingNow: true, pluggedIn: true });
         }
 
         function init() {
@@ -227,7 +227,7 @@ Rectangle {
         function test_plugging_in_then_charging_updates_in_place() {
             power.battery = reading({});
             // UPower's pending charge, then charging, a moment later.
-            power.battery = reading({ charging: true, pending: true, pluggedIn: true });
+            power.battery = reading({ charging: true, pluggedIn: true });
             compare(powerChanged.count, 1);
             compare(power.event, "plugged");
             compare(power.word, "Charging");
@@ -256,22 +256,45 @@ Rectangle {
             power.power = { profiles: null, charge: { enabled: true, end: 80, once: false } };
             power.battery = charging(70);
             power.battery = charging(79);
-            power.battery = reading({ percent: 80, charging: true, pending: true, pluggedIn: true });
+            power.battery = reading({ percent: 80, charging: true, pluggedIn: true });
             compare(powerChanged.count, 1);
             compare(power.event, "charged");
             compare(power.word, "Charged to");
             compare(power.percent, 80);
         }
 
-        function test_plugged_in_above_the_limit_is_held_and_never_charged() {
+        function test_plugged_in_at_the_limit_is_held_and_never_charged() {
             power.power = { profiles: null, charge: { enabled: true, end: 80, once: false } };
-            power.battery = reading({ percent: 85 });
-            power.battery = reading({ percent: 85, charging: true, pending: true, pluggedIn: true });
+            power.battery = reading({ percent: 81 });
+            power.battery = reading({ percent: 81, charging: true, pluggedIn: true });
             compare(power.event, "plugged");
             compare(power.word, "Plugged in · held at");
             compare(power.percent, 80);
-            power.battery = reading({ percent: 84, charging: true, pending: true, pluggedIn: true });
+            power.battery = reading({ percent: 80, charging: true, pluggedIn: true });
             compare(powerChanged.count, 1);
+        }
+
+        function test_plugging_in_and_out_above_the_limit() {
+            // The limit turned on at 97%. The battery takes no charge and
+            // reads as discharging either way: only the adapter changes.
+            power.power = { profiles: null, charge: { enabled: true, end: 80, once: false } };
+            power.battery = reading({ percent: 97 });
+            power.battery = reading({ percent: 97, pluggedIn: true });
+            compare(powerChanged.count, 1);
+            compare(power.event, "plugged");
+            compare(power.word, "Plugged in · not charging");
+            compare(power.percent, 97);
+            verify(power.plugged);
+            power.battery = reading({ percent: 97 });
+            compare(powerChanged.count, 2);
+            compare(power.event, "unplugged");
+            compare(power.word, "On battery");
+            compare(power.percent, 97);
+            // Running down to the limit while plugged in is no charge.
+            power.battery = reading({ percent: 97, pluggedIn: true });
+            power.battery = reading({ percent: 80, pluggedIn: true });
+            compare(powerChanged.count, 3);
+            compare(power.word, "Plugged in · held at");
         }
 
         function test_an_unknown_state_is_not_an_unplug() {

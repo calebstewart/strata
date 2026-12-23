@@ -63,7 +63,8 @@ pkgs.runCommand "strata-tab-strip-test"
         readonly property var device: ({})
         readonly property bool full: false
         readonly property bool charging: false
-        property bool pending: false
+        property bool chargingNow: false
+        property bool pluggedIn: false
         readonly property real charge: 0
         readonly property bool critical: false
         readonly property bool low: false

@@ -15,7 +15,7 @@ import "../power.js" as Power
 QtObject {
     id: state
 
-    // The battery: { present, known, percent, full, charging, pending,
+    // The battery: { present, known, percent, full, charging, chargingNow,
     // pluggedIn }. A reading that is not `known` (UPower's Unknown state,
     // which the display device passes through while it recomputes) says
     // nothing about the cable and is skipped.
@@ -31,19 +31,23 @@ QtObject {
     signal changed
 
     readonly property bool held: Power.held(battery, power)
+    readonly property bool aboveLimit: Power.aboveLimit(battery, power)
 
     // The pill's word and figure: "Charging" 64, "Plugged in · held at" 80,
-    // "On battery" 64, "Charged" 100, "Charged to" 80.
+    // "Plugged in · not charging" 97 (above the limit), "On battery" 64,
+    // "Charged" 100, "Charged to" 80.
     readonly property string word: {
         if (event === "unplugged")
             return "On battery";
         if (battery.full)
             return "Charged";
+        if (aboveLimit)
+            return "Plugged in · not charging";
         if (held)
             return event === "charged" ? "Charged to" : "Plugged in · held at";
         return "Charging";
     }
-    readonly property int percent: held ? (power?.charge?.end ?? battery.percent) : battery.percent
+    readonly property int percent: held && !aboveLimit ? (power?.charge?.end ?? battery.percent) : battery.percent
     readonly property bool plugged: event !== "unplugged"
 
     // Where the battery was at the last reading: null before the first.
@@ -58,19 +62,19 @@ QtObject {
         const plugged = !!b.pluggedIn;
         if (wasPlugged === null) {
             wasPlugged = plugged;
-            charging = plugged && b.charging && !b.pending;
+            charging = plugged && b.chargingNow;
             return;
         }
         if (plugged !== wasPlugged) {
             wasPlugged = plugged;
-            charging = plugged && b.charging && !b.pending;
+            charging = plugged && b.chargingNow;
             event = plugged ? "plugged" : "unplugged";
             changed();
             return;
         }
         if (!plugged)
             return;
-        if (b.charging && !b.pending && !b.full) {
+        if (b.chargingNow && !b.full) {
             charging = true;
             return;
         }

@@ -1860,6 +1860,9 @@ Rectangle {
             compare(t.detail, "charging to 80%");
             block.battery = { present: true, percent: 79, pluggedIn: true };
             compare(t.detail, "held at 80%");
+            // Turned on at 97%: plugged in, not charging, until it runs down.
+            block.battery = { present: true, percent: 97, pluggedIn: true };
+            compare(t.detail, "not charging · 97%");
 
             block.power = { profiles: null, charge: chargePart({ enabled: false, once: true }) };
             compare(t.value, "To 100% once");
