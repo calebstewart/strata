@@ -353,11 +353,14 @@ pub enum Call {
 /// differently, by tool use id, until their result comes: Reads with their
 /// file's language, sub-agents launched and messages sent. At most
 /// [`CALLS_MAX`], the oldest forgotten first. Also the sub-agents launched
-/// so far, by id ([`peer::Names`]), to name them in messages.
+/// so far, by id ([`peer::Names`]), to name them in messages. And
+/// whether a compaction boundary came since the last user entry, for a
+/// summary with no marker of its own (`transcript::compact_summary`).
 #[derive(Debug, Default)]
 pub struct Calls {
     pending: VecDeque<(String, Call)>,
     pub names: peer::Names,
+    pub after_compaction: bool,
 }
 
 impl Calls {

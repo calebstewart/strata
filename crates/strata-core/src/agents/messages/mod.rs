@@ -173,8 +173,9 @@ pub enum Body {
     /// Something Claude Code reports of its own, not the user's or the
     /// agent's: a background task that finished (`status` `done` or
     /// `failed`), a subagent's report (`handback`), news of a message the
-    /// agent sent (`idle`, `warn`, `failed`: [`peer::notice`]), or a
-    /// message from another origin (`info`). `detail` is what an expanded
+    /// agent sent (`idle`, `warn`, `failed`: [`peer::notice`]), a
+    /// compaction's summary (`compacted`), or a message from another
+    /// origin (`info`). `detail` is what an expanded
     /// line shows (the task's id and output file, the report); `blocks`,
     /// when set, is the same as markdown made safe to draw.
     Notice {

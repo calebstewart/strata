@@ -38,6 +38,7 @@ fn a_transcript_reads_as_a_conversation() {
             "toolResult",
             "interrupted",
             "prompt",
+            "notice",
             "prompt",
             "reply"
         ]
@@ -58,9 +59,111 @@ fn a_transcript_reads_as_a_conversation() {
     assert_eq!(items[5]["output"], "fn it() {}");
     assert_eq!(items[5]["isError"], false);
     assert_eq!(items[7]["text"], "/compact keep the test list");
+    // The compaction's summary: one line, without Claude Code's opening
+    // and its reminder.
+    assert_eq!(items[8]["text"], "Conversation compacted");
+    assert_eq!(items[8]["status"], "compacted");
+    assert_eq!(
+        items[8]["detail"],
+        "Summary:\n1. Primary Request and Intent:\n   - Run the tests and fix what fails.\n\n2. Pending Tasks:\n   - Fix `tests/it.rs`."
+    );
+    assert!(items[8]["blocks"].as_array().is_some_and(|b| !b.is_empty()));
     // The override that would show the text reversed is gone.
-    assert_eq!(items[8]["text"], "Now explain it");
-    assert_eq!(items[9]["text"], "The shared clock.");
+    assert_eq!(items[9]["text"], "Now explain it");
+    assert_eq!(items[10]["text"], "The shared clock.");
+}
+
+/// A compaction's summary is told by its marker, or, with none, by its
+/// opening sentence right after a boundary; text like it anywhere else is
+/// a prompt.
+#[test]
+fn a_compaction_summary_is_one_folded_line() {
+    let opening = "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.";
+    let boundary = json!({"type": "system", "subtype": "compact_boundary", "uuid": "b", "content": "Conversation compacted"});
+    let summary = |marker: Option<bool>, text: &str| {
+        let mut e =
+            json!({"type": "user", "uuid": "s", "message": {"role": "user", "content": text}});
+        if let Some(m) = marker {
+            e["isCompactSummary"] = json!(m);
+        }
+        e
+    };
+    let read = |entries: &[Value]| -> Vec<Value> {
+        let mut calls = Calls::default();
+        entries
+            .iter()
+            .enumerate()
+            .flat_map(|(n, e)| {
+                transcript::items(&e.to_string(), &format!("line-{n}"), 0, &mut calls)
+            })
+            .map(|i| serde_json::to_value(i).unwrap())
+            .collect()
+    };
+    let body = format!("{opening}\n\nSummary:\nAll done.");
+
+    // Marked: a notice, with or without a boundary before it.
+    let marked = read(&[summary(Some(true), &body)]);
+    assert_eq!(marked.len(), 1);
+    assert_eq!(marked[0]["kind"], "notice");
+    assert_eq!(marked[0]["detail"], "Summary:\nAll done.");
+    assert_eq!(marked[0]["truncated"], false);
+
+    // Unmarked, right after a boundary: the same.
+    let fallback = read(&[boundary.clone(), summary(None, &body)]);
+    assert_eq!(fallback.len(), 1);
+    assert_eq!(fallback[0]["kind"], "notice");
+
+    // Typed by you: a prompt, with no boundary, after another entry, or
+    // marked not a summary.
+    let typed = summary(None, &body);
+    let you = json!({"type": "user", "uuid": "y", "message": {"content": "hi"}});
+    for entries in [
+        vec![typed.clone()],
+        vec![boundary.clone(), you, typed],
+        vec![boundary.clone(), summary(Some(false), &body)],
+    ] {
+        let items = read(&entries);
+        assert_eq!(items.last().unwrap()["kind"], "prompt", "{entries:?}");
+    }
+
+    // Only a leading reminder is taken off; one in the summary stays.
+    let quoted = format!(
+        "{opening}\n\n<system-reminder>\n<tools-used-before-summary>Bash</tools-used-before-summary>\n</system-reminder>\nSummary:\nIt said <system-reminder>x</system-reminder>."
+    );
+    let items = read(&[summary(Some(true), &quoted)]);
+    assert_eq!(
+        items[0]["detail"],
+        "Summary:\nIt said <system-reminder>x</system-reminder>."
+    );
+
+    // With no blank line after the opening, or on one line, the summary
+    // is kept.
+    for (text, detail) in [
+        (
+            format!("{opening}\nSummary:\nAll done."),
+            "Summary:\nAll done.".to_owned(),
+        ),
+        (
+            format!("{opening}\r\n\r\nSummary:\r\nAll done."),
+            "Summary:\nAll done.".to_owned(),
+        ),
+        (
+            format!("{opening} Summary: all done."),
+            format!("{opening} Summary: all done."),
+        ),
+    ] {
+        let items = read(&[summary(Some(true), &text)]);
+        assert_eq!(items[0]["detail"], detail.as_str(), "{text:?}");
+    }
+
+    // A huge summary is cut, and says so.
+    let huge = format!("{opening}\n\n{}", "word ".repeat(20_000));
+    let items = read(&[summary(Some(true), &huge)]);
+    assert_eq!(items[0]["truncated"], true);
+    assert_eq!(
+        items[0]["detail"].as_str().unwrap().chars().count(),
+        TEXT_MAX + 1
+    );
 }
 
 #[test]
@@ -98,9 +201,9 @@ fn history_keeps_the_newest_and_counts_the_rest() {
     std::fs::write(&path, SESSION).unwrap();
     let len = SESSION.len() as u64;
     let (items, omitted) = transcript::history(&path, len, 3, 3, 0, &mut Default::default());
-    assert_eq!(omitted, 7);
+    assert_eq!(omitted, 8);
     let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
-    assert_eq!(ids, ["c1:0", "p2:0", "a5:0"]);
+    assert_eq!(ids, ["k1:0", "p2:0", "a5:0"]);
     // Only what lies before `end`.
     let end = SESSION.find("{\"type\":\"user\",\"uuid\":\"r1\"").unwrap() as u64;
     let (items, omitted) = transcript::history(&path, end, 100, 100, 0, &mut Default::default());
@@ -111,7 +214,7 @@ fn history_keeps_the_newest_and_counts_the_rest() {
         0,
         4,
     );
-    assert_eq!((items.len(), omitted), (4, 6));
+    assert_eq!((items.len(), omitted), (4, 7));
     assert_eq!(items[3].id, "a5:0");
 }
 

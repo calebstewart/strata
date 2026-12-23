@@ -817,8 +817,9 @@ Item {
                 }
             }
 
-            // A finished background task, or a message from elsewhere: one
-            // quiet line, clicked open to its details.
+            // A finished background task, a compaction's summary, or a
+            // message from elsewhere: one quiet line, clicked open to its
+            // details.
             Component {
                 id: noticeRow
 
