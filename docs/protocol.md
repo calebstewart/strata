@@ -205,6 +205,10 @@ strata-core's portal backend ([design.md](design.md#portals)) asks the user thro
 - **`portal.dialog.shown`**: params `{"id": int}`. The shell shows dialog `id`. A dialog no client says it shows within 2 seconds is answered 2. Returns `null`; -32001 for a dialog that is not listed.
 - **`portal.dialog.answer`**: params `{"id": int, "response": 0 | 1 | 2, "results"?: object}`. Answers dialog `id`: 0 done (with the kind's `results`), 1 cancelled by the user, 2 anything else (a shell that does not know the dialog's `kind` answers 2 at once, without `shown`). Returns `{"answered": bool}`: false when it was answered already or is gone, since the first answer wins. -32602 for another `response`.
 
+The kinds of dialog, each with its `body` and its `results` on a 0 answer:
+
+- **`access`** (the Access portal, #291: "may this app…?", the camera's among others): `body` is `{"title": string, "subtitle": string, "body": string, "grantLabel": string, "denyLabel": string, "icon": string, "modal": bool, "choices": [{"id": string, "label": string, "options": [{"id": string, "label": string}], "initial": string}]}`, all plain text. A choice with no `options` is a checkbox, valued `"true"` or `"false"`; one with options takes one of their ids. `initial` is always a value the choice allows. Answer 0 to grant, 1 to deny, with `results` `{"choices": {id: value, …}}`. A choice left out, or given a value it does not allow, keeps `initial`; an id the dialog did not send is ignored. The app gets every choice back (`choices`, `a(ss)`).
+
 The Settings portal serves theme.json's `appearance`:
 
 - **`theme.reload`**: no params. Reads theme.json's `appearance` again (the Settings portal's values) and emits `SettingChanged` for each key that changed. The home-manager switch calls it. Returns `{"changed": [key, …]}` (`color-scheme`, `accent-color`, `contrast`, `reduced-motion`); -32603 when the file cannot be read, leaving the values as they were.
@@ -997,8 +1001,10 @@ The design viewer is started by strata-core, through `terminal.launcher` as `app
 **`portalDialogs`**: dialogs the portal backend waits on, oldest first ([Portals](#portals)).
 
 ```json
-[{"id": 3, "kind": "access", "appId": "org.mozilla.firefox", "parent": "wayland:Y2FmZQ", "monitor": "eDP-1", "since": 1797641899120, "body": {}}]
+[{"id": 3, "kind": "access", "appId": "org.mozilla.firefox", "parent": "wayland:Y2FmZQ", "monitor": "eDP-1", "since": 1797641899120, "body": {"title": "Allow Firefox to Use the Camera?", "subtitle": "Firefox wants to access camera devices.", "body": "", "grantLabel": "Allow", "denyLabel": "Don't Allow", "icon": "camera-web-symbolic", "modal": true, "choices": []}}]
 ```
+
+`body` is the kind's ([Portals](#portals)).
 
 | Field | Meaning |
 |---|---|

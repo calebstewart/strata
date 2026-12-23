@@ -56,6 +56,12 @@ let
     # taken as strata's keys take one. PickColor is on the same interface;
     # strata runs hyprpicker for it, as xdph did.
     "org.freedesktop.impl.portal.Screenshot" = [ "strata" ];
+    # Access (#291): strata's card for "may this app…?" (the camera, …);
+    # gtk's dialog only where strata's backend is not installed.
+    "org.freedesktop.impl.portal.Access" = [
+      "strata"
+      "gtk"
+    ];
   };
 in
 {
@@ -85,7 +91,8 @@ in
       description = ''
         Backends per portal interface, in order of preference, merged over
         strata's own (`default` is `hyprland`, `gtk`; `Wallpaper` is
-        `none`; `Settings` is `strata`, `gtk`; `Inhibit` is `strata`; `Screenshot` is `strata`). A key is an interface's implementation name
+        `none`; `Settings` and `Access` are `strata`, `gtk`; `Inhibit` and
+        `Screenshot` are `strata`). A key is an interface's implementation name
         (`org.freedesktop.impl.portal.<Name>`) or `default`; a value lists
         backends by their `.portal` file's name, and may be `none` (no
         backend) or `*` (any that has the interface). See portals.conf(5).

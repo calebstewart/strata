@@ -314,7 +314,7 @@ let
         "hl.layer_rule({"
         ''["blur"] = true,''
         ''["ignore_alpha"] = 0.6,''
-        ''["namespace"] = "^strata-(overlay|palette|toasts|peek|inbox|notifications|osd)$"''
+        ''["namespace"] = "^strata-(overlay|palette|toasts|peek|inbox|notifications|osd|portal)$"''
         ''["active_border"] = "rgba(89b4faff)"''
         ''["allow_session_lock_restore"] = true''
         ''hl.bind("ALT + T", (hl.dsp.exec_cmd("true")))''
@@ -358,8 +358,8 @@ let
         # Blur behind the glass layer surfaces (not the lock screen), at the
         # theme's strength.
         "size=14"
-        "layerrule=blur on, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|notifications|osd)$"
-        "layerrule=ignore_alpha 0.6, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|notifications|osd)$"
+        "layerrule=blur on, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|notifications|osd|portal)$"
+        "layerrule=ignore_alpha 0.6, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|notifications|osd|portal)$"
         "col.active_border=rgba(89b4faff)"
         "allow_session_lock_restore=true"
         "bind=ALT, T, exec, true"
@@ -609,7 +609,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   profile=${hm.config.home.path}
   portal=$profile/share/xdg-desktop-portal/portals/strata.portal
   grep -qx 'DBusName=org.freedesktop.impl.portal.desktop.strata' "$portal" \
-    && grep -qx 'Interfaces=org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Inhibit;org.freedesktop.impl.portal.Screenshot' "$portal" \
+    && grep -qx 'Interfaces=org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Inhibit;org.freedesktop.impl.portal.Screenshot;org.freedesktop.impl.portal.Access' "$portal" \
     || { echo "strata.portal is missing or wrong:"; cat "$portal"; exit 1; }
   test -e $profile/share/xdg-desktop-portal/portals/gtk.portal \
     || { echo "the gtk portal is not installed"; exit 1; }
@@ -622,6 +622,9 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   # Screenshot (#292): strata alone, PickColor with it.
   grep -qx 'org.freedesktop.impl.portal.Screenshot=strata' "$conf" \
     || { echo "strata-portals.conf does not route Screenshot to strata:"; cat "$conf"; exit 1; }
+  # Access (#291): strata's card, gtk's dialog only without strata's backend.
+  grep -qx 'org.freedesktop.impl.portal.Access=strata;gtk' "$conf" \
+    || { echo "strata-portals.conf does not route Access to strata:"; cat "$conf"; exit 1; }
   activation=$profile/share/dbus-1/services/org.freedesktop.impl.portal.desktop.strata.service
   grep -qx 'Name=org.freedesktop.impl.portal.desktop.strata' "$activation" \
     && grep -qx 'SystemdService=strata-core.service' "$activation" \
