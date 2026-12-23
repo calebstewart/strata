@@ -5833,7 +5833,7 @@ async fn the_viewer_is_started_while_a_design_is_open_and_none_is_attached() {
     assert_eq!(argv[..3], ["systemd-run", "--user", "--scope"]);
     assert!(
         // The name is escaped as a desktop id would be (palette/launch.rs).
-        argv[3].starts_with(r"--unit=app-strata-design\x2dviewer-"),
+        argv[3].starts_with(r"--unit=app-strata-strata\x2ddesign-"),
         "{argv:?}"
     );
     assert_eq!(argv[4..], ["--", "strata-design", "--x"]);

@@ -94,7 +94,7 @@ pub fn is_scratch(config: &Config, client: &hypr::Client) -> bool {
 
 /// The command line that starts the scratch `key` in `cwd`.
 pub fn scratch_argv(config: &Config, key: &str, cwd: &Path) -> Vec<String> {
-    let mut argv: Vec<String> = config.terminal.launcher.clone();
+    let mut argv = super::terminal::launch_prefix(&config.terminal);
     argv.extend(config.terminal.command.iter().cloned());
     argv.extend([
         "--class".into(),

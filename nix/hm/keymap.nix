@@ -21,6 +21,7 @@
 let
   cfg = config.programs.strata;
   mod = cfg.modifier;
+  appUnit = import ./app-unit.nix { inherit lib; };
 
   # The two config formats spell a dispatcher differently; `dsp` takes both.
   dsp = lua: hyprlang: { inherit lua hyprlang; };
@@ -80,13 +81,16 @@ let
 
   # A terminal in the focused project's directory, or in $HOME when the
   # workspace is no project's. In its own scope like the terminals strata-core
-  # starts, and on the project's workspace, so strata-core remembers it and
-  # brings it back after a reboot.
+  # starts, named the same way (`app-strata-<terminal id>-<random>.scope`,
+  # app-unit.nix), and on the project's workspace, so strata-core remembers it
+  # and brings it back after a reboot.
   projectTerminal = pkgs.writeShellScript "strata-terminal" ''
     dir=$(${strata} --json project list 2>/dev/null \
       | ${jq} -r 'first(.[] | select(.active) | .path) // empty')
     [ -d "$dir" ] || dir=$HOME
-    exec ${pkgs.systemd}/bin/systemd-run --user --scope --quiet --collect -- \
+    suffix=$(printf '%04x%04x' "$RANDOM" "$RANDOM")
+    exec ${pkgs.systemd}/bin/systemd-run --user --scope --quiet --collect \
+      --unit=${lib.escapeShellArg (appUnit.scopePrefix cfg.terminal.appId)}"$suffix" -- \
       ${lib.getExe cfg.terminal.package} --working-directory "$dir"
   '';
 

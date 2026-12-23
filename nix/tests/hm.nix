@@ -62,6 +62,11 @@ let
           fonts.mono.family = "Test Mono";
           modifier = "ALT";
           spaces.comms.apps.signal = "/bin/true";
+          # A desktop id with a dash, which its unit name escapes.
+          spaces.comms.apps.chat = {
+            command = "/bin/true";
+            appId = "org.example.Chat-App";
+          };
           # Both optional PAM modules on, so their stacks are checked.
           lock.fingerprint.enable = true;
           lock.gnomeKeyring.enable = true;
@@ -262,9 +267,6 @@ let
     }
   '';
 
-  systemctl = "${pkgs.systemd}/bin/systemctl";
-  startResearch = "${systemctl} --user start strata-research.service";
-
   # The palette binding as an extended regex per format. It runs a store path,
   # so it cannot be one of the fixed strings below.
   paletteBind =
@@ -319,7 +321,7 @@ let
         ''["allow_session_lock_restore"] = true''
         ''hl.bind("ALT + T", (hl.dsp.exec_cmd("true")))''
         ''hl.bind("ALT + C", (hl.dsp.workspace.toggle_special("comms")))''
-        ''hl.dispatch(hl.dsp.exec_cmd("${startResearch}"))''
+        ''hl.dispatch(hl.dsp.exec_cmd("/nix/store/''
         ''hl.bind("ALT + T", (hl.dsp.exec_cmd("false")), ({ release = true }))''
         ''hl.bind("Alt_L", (hl.dsp.global("strata:overlay")), ({ ignore_mods = true, non_consuming = true }))''
         ''hl.bind("ALT + F", (hl.dsp.exec_cmd("${focusCommand}")))''
@@ -364,7 +366,7 @@ let
         "allow_session_lock_restore=true"
         "bind=ALT, T, exec, true"
         "bind=ALT, C, togglespecialworkspace, comms"
-        "bind=ALT, R, exec, ${startResearch}"
+        "bind=ALT, R, exec, /nix/store/"
         "bind=ALT, R, togglespecialworkspace, research"
         "bindr=ALT, T, exec, false"
         "bindin=, Alt_L, global, strata:overlay"
@@ -428,6 +430,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .hyprland.dispatchSyntax == "${if isLua then "lua" else "hyprlang"}"
     and (.terminal.command[0] | endswith("/bin/alacritty"))
     and (.terminal.launcher[0] | endswith("/bin/systemd-run"))
+    and .terminal.appId == "Alacritty"
     and .terminal.restoreCommands == ["nvim"]
     and .comms.classes == ["signal", "vesktop", "equibop", "legcord", "discord"]
     and (.git | endswith("/bin/git"))
@@ -534,20 +537,38 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
 
   # With the lock on, the apps wait for the first unlock (strata-lockd starts
   # strata-unlocked.target), so the login keyring is open when they start.
-  for unit in strata-research strata-comms-signal; do
-    test -e "$units/$unit.service" || { echo "missing $unit.service"; exit 1; }
+  # The units are named after systemd's convention for apps
+  # (`app-strata-<desktop id>.service`, `-` in the id as `\x2d`; app-unit.nix),
+  # so the app id can be read off their cgroups.
+  research='app-strata-strata\x2dresearch'
+  for unit in "$research" app-strata-signal 'app-strata-org.example.Chat\x2dApp'; do
+    test -e "$units/$unit.service" || { echo "missing $unit.service"; ls "$units"; exit 1; }
     test -e "$units/strata-unlocked.target.wants/$unit.service" \
       || { echo "$unit is not wanted by strata-unlocked.target"; exit 1; }
     test ! -e "$units/graphical-session.target.wants/$unit.service" \
       || { echo "$unit starts at login, before the keyring is unlocked"; exit 1; }
   done
+  ! ls "$units" | grep -E '^strata-(comms-|research)' \
+    || { echo "units under their old names remain"; exit 1; }
   test -e "$units/strata-unlocked.target" || { echo "missing strata-unlocked.target"; exit 1; }
   grep -qF -- "--unlocked-unit strata-unlocked.target" "$units/strata-lockd.service" \
     || { echo "strata-lockd does not start strata-unlocked.target"; exit 1; }
-  grep -q -- '--user-data-dir=/home/strata/.local/share/strata/research-chromium' "$units/strata-research.service" \
+  grep -q -- '--user-data-dir=/home/strata/.local/share/strata/research-chromium' "$units/$research.service" \
     || { echo "research browser lacks its own profile"; exit 1; }
-  grep -q -- '--class=strata-research' "$units/strata-research.service" \
+  grep -q -- '--class=strata-research' "$units/$research.service" \
     || { echo "research browser lacks --class"; exit 1; }
+  # Its key starts the unit through a script (the `\x2d` would not survive
+  # sh -c or a Lua string), and its desktop id exists, hidden, doing the same.
+  start=$(grep -o '/nix/store/[^" ]*-strata-research-start' "$hypr" | head -1)
+  grep -qxF "exec ${pkgs.systemd}/bin/systemctl --user start '$research.service'" "$start" \
+    || { echo "the research key does not start $research.service:"; cat "$start"; exit 1; }
+  entry=${hm.config.home.path}/share/applications/strata-research.desktop
+  grep -qx "Exec=$start" "$entry" && grep -qx 'NoDisplay=true' "$entry" \
+    || { echo "strata-research.desktop does not start the research unit:"; cat "$entry"; exit 1; }
+  # Mod+Return's terminal gets a scope named for the terminal, as strata-core's do.
+  terminal=$(grep -o '/nix/store/[^" ]*-strata-terminal' "$hypr" | head -1)
+  grep -qF -- "--unit=app-strata-Alacritty-\"\$suffix\" --" "$terminal" \
+    || { echo "Mod+Return's terminal scope is not named for the terminal:"; cat "$terminal"; exit 1; }
 
   # The screen-share picker (#289): xdph runs a wrapper that runs `strata
   # share-picker`; "don't ask again" starts off unless asked for, and the
