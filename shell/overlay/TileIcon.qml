@@ -8,6 +8,7 @@
 //   on        an accent fill (a radio that is on)
 //   off       an outline in subtle (a radio that is off, muted)
 //   disabled  an outline in muted, the glyph in subtle (its service is down)
+//   live      a red tint, the glyph in red (the mic, while an app reads it)
 //
 // `host` is the overlay (Overlay.qml) or null: a press holds the shade
 // through a release of the key (pointerPressed / pointerReleased).
@@ -32,7 +33,7 @@ Rectangle {
     implicitHeight: Theme.tileIconSize
     radius: Theme.radiusPill
     color: {
-        const base = kind === "on" ? Theme.accent : kind === "neutral" ? Theme.muted : "transparent";
+        const base = kind === "on" ? Theme.accent : kind === "neutral" ? Theme.muted : kind === "live" ? Qt.alpha(Theme.error, 0.22) : "transparent";
         return pressed && base !== "transparent" ? Qt.darker(base, 1.18) : base;
     }
     border.width: kind === "off" || kind === "disabled" ? Theme.hairline : 0
@@ -59,6 +60,8 @@ Rectangle {
                 return Theme.text3;
             case "disabled":
                 return Theme.subtle;
+            case "live":
+                return Theme.error;
             default:
                 return Theme.text2;
             }

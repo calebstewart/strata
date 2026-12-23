@@ -65,19 +65,21 @@ The status line is the 3px line along the top of each monitor:
 - **Cyan**: unread notifications.
 - **Pulsing mauve**: an agent needs you.
 - **Grey**: the battery level.
+- **Red, at the far right**: a camera or microphone is in use, or the screen is shared. It is dimmed while all that is in use is a microphone you have muted. See [Camera, microphone and screen in use](#camera-microphone-and-screen-in-use).
 
-**Hover** the line for a moment and a strip of labels slides down: project names, the battery, and what the unread and agent segments mean. Click a project's slot or label to switch to it.
+**Hover** the line for a moment and a strip of labels slides down: project names, the battery, what the unread and agent segments mean, and what is in use by whom ("Microphone: Discord"). Click a project's slot or label to switch to it.
 
 **Hold `Mod`** and a shade pulls down on the focused monitor. It has:
 
 - **The clock and date.**
 - **Volume.** Drag or scroll the slider (5% a step) and click the icon to mute. Moving a muted slider unmutes it. With two or more outputs, a chevron at the right end opens a list for choosing the output.
-- **Mic.** A slider like volume for the default input, shown when there is one. The icon mutes it, the same as the mic-mute key, and with two or more inputs the chevron opens a list for choosing the input.
+- **Mic.** A slider like volume for the default input, shown when there is one. The icon mutes it, the same as the mic-mute key, and with two or more inputs the chevron opens a list for choosing the input. While an app is listening, its name follows the input's in red and the icon is tinted red.
 - **Brightness.** A slider like volume, shown only when there is a backlight. It names the display it dims, such as "Built-in display · eDP-1".
 - **Wi-Fi.** The round button turns the radio on or off. Click the rest of the tile to list saved networks and join one. On a wired connection the tile shows that instead.
 - **Bluetooth.** Shown only when there is an adapter. The button turns the adapter on or off, and the tile lists paired devices to connect or disconnect.
 - **Keep awake.** The button holds off the [idle chain](#lock-and-idle) until you turn it off. The tile lists 30 minutes, 1, 2 and 4 hours, and counts down the one running. While off, it says what idling does next ("locks after 3 min idle").
 - **Spend · week.** What agents have spent since Monday, as an estimate. Once a hosted agent has run, the tile also shows the 5-hour and weekly [usage limits](agents.md#usage-limits) with their reset times. Click it for each project's share. `strata agent spend` breaks it down.
+- **Screen and camera in use.** While the screen is shared or a camera is in use, a row under the tiles for each: the app, and what is shared (a project, with its colour, a window, a screen or a region) or which camera.
 - **Now playing.** A card under the tiles while a media player (anything speaking MPRIS) is playing or paused: album art, the title and artist, and previous, play/pause and next. A paused player stays until you click its ×, and comes back when it plays again. With several players, dots show how many, and a dot or a sideways scroll switches between them. Click the art or title to bring the player forward.
 - **Agents.** One chip per agent. Clicking a chip opens its project, and for a hosted agent, its session.
 - **Notifications.** A summary: how many there are, from which apps, and the newest. Click it to open the notification centre, or click an app's icon to open the centre at that app.
@@ -90,6 +92,17 @@ Letting go of `Mod` hides the shade, except in two cases:
 - **With a list open.** The shade *pins*: it stays after `Mod` is released and takes the keyboard. It closes on `Esc`, a click outside it, or a change of workspace or window. While it is pinned, an app's own `Mod`+key chords go to the shade instead.
 
 If your own Hyprland config binds `Mod` with a mouse button (`bindm = SUPER, mouse:272, movewindow`), Hyprland takes those clicks before the shade sees them.
+
+### Camera, microphone and screen in use
+
+The red segment at the far right of the status line lights within a second of an app starting to read a camera or microphone, or to share the screen, and goes out when it stops. Hover the line to see what and who: `Microphone: Discord`, `Camera, mic: Discord`, `Screen: Firefox · Mic: Discord`. Every app counts, sandboxed or not: strata reads PipeWire's graph, Hyprland's screencast events, and which programs hold `/dev/video*` open, not the portal.
+
+- **A microphone** counts when an app records from it. Noise filters in between (rnnoise, EasyEffects) are looked through, so an always-on filter does not light it. Recording the desktop's sound, and level meters, do not count.
+- **Muted.** If you mute the microphone (the mic-mute key, or the Mic tile), the segment dims and the label says "(muted)". A mute inside the app (its own mute button) is invisible to strata.
+- **A camera** counts while an app holds it open, through PipeWire or directly.
+- **Who.** An app is named from its window: the window of its process or of the nearest parent with one (Discord's audio runs in a child process). A program run in a terminal is named by its binary.
+
+What strata cannot see: a camera opened and closed again within a fraction of a second. A share already running when strata-core starts lights the segment only if PipeWire shows an app reading it.
 
 ## Palette
 

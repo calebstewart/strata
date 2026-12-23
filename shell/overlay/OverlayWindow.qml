@@ -189,6 +189,7 @@ PanelWindow {
                     shown: root.visible
                     spend: StrataState.parts.spend ?? null
                     limits: StrataState.parts.limits ?? null
+                    capture: StrataState.parts.capture?.uses ?? []
                     projects: StrataState.projects
                     awake: StrataState.connected ? (StrataState.parts.awake ?? null) : null
                     daemon: StrataState

@@ -113,6 +113,9 @@ let
         # The screen-share picker (crates/strata-core/src/share.rs): a
         # region to share is drawn with slurp.
         share.slurp = lib.getExe pkgs.slurp;
+        # Capture in use (crates/strata-core/src/capture): PipeWire's graph
+        # is followed with pw-dump --monitor.
+        capture.pwDump = lib.getExe' pkgs.pipewire "pw-dump";
       }
       # The intake orchestrator's GitHub tools read with `gh auth token`'s
       # token when strata-core has no GITHUB_TOKEN; without this, `gh` on
