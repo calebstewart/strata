@@ -70,6 +70,12 @@ let
     # Two columns visible on a laptop screen. Only read by the scrolling
     # layout, so harmless under "zones".
     scrolling.column_width = lib.mkDefault 0.5;
+
+    # A notification click hands the app an XDG activation token (#339).
+    # Hyprland focuses the window the app presents with it, even on another
+    # workspace, only with this on. It also lets any app that asks for
+    # activation take focus.
+    misc.focus_on_activate = lib.mkDefault true;
   };
 
   # Blur behind the glass layer surfaces: the overlay, the palette, the

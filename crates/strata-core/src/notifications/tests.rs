@@ -982,7 +982,7 @@ async fn a_taken_name_is_left_alone() {
 
     let f = Fixture::new();
     let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
-    let status = dbus::start(builder, f.router.clone(), None).await;
+    let status = dbus::start(builder, f.router.clone(), None, None).await;
     assert_eq!(status, ServerStatus::Taken);
     assert_eq!(f.part()["server"], json!("taken"));
 
@@ -1007,8 +1007,14 @@ async fn serves_the_freedesktop_interface() {
     };
     let f = Fixture::new();
     let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
+    let tokens: super::activation::Tokens = Arc::new(|app_id| {
+        Box::pin(async move {
+            assert_eq!(app_id, None);
+            Some("token".to_owned())
+        })
+    });
     assert_eq!(
-        dbus::start(builder, f.router.clone(), None).await,
+        dbus::start(builder, f.router.clone(), None, Some(tokens)).await,
         ServerStatus::Owned
     );
 
@@ -1024,9 +1030,11 @@ async fn serves_the_freedesktop_interface() {
     assert!(!caps.contains(&"body-images".to_owned()), "{caps:?}");
     let info: (String, String, String, String) =
         proxy.call("GetServerInformation", &()).await.unwrap();
-    assert_eq!((info.0.as_str(), info.3.as_str()), ("strata", "1.2"));
+    assert_eq!((info.0.as_str(), info.3.as_str()), ("strata", "1.3"));
 
     let mut actions = proxy.receive_signal("ActionInvoked").await.unwrap();
+    // Every signal, in the order sent: the token comes before the action.
+    let mut all = proxy.receive_all_signals().await.unwrap();
     let mut closed = proxy.receive_signal("NotificationClosed").await.unwrap();
 
     let mut hints = std::collections::HashMap::new();
@@ -1059,6 +1067,12 @@ async fn serves_the_freedesktop_interface() {
         .unwrap();
     let (sid, key): (u32, String) = signal.body().deserialize().unwrap();
     assert_eq!((sid, key.as_str()), (id, "default"));
+    let first = all.next().await.unwrap();
+    assert_eq!(first.header().member().unwrap().as_str(), "ActivationToken");
+    let (sid, token): (u32, String) = first.body().deserialize().unwrap();
+    assert_eq!((sid, token.as_str()), (id, "token"));
+    let second = all.next().await.unwrap();
+    assert_eq!(second.header().member().unwrap().as_str(), "ActionInvoked");
     let signal = tokio::time::timeout(Duration::from_secs(5), closed.next())
         .await
         .unwrap()

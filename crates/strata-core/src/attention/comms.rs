@@ -6,8 +6,9 @@
 //! toast) shows `special:comms` and focuses that app's window. The app also
 //! gets `ActionInvoked` if it offered a `default` action, which is how
 //! Signal and Discord open the conversation itself; strata only brings the
-//! window into view, which an app cannot do on its own under Hyprland
-//! (`misc:focus_on_activate` is off by default).
+//! window into view. An app could do that with the click's activation token
+//! (#339), but only if it presents its window, and only while
+//! `misc:focus_on_activate` is on; strata does it either way.
 //!
 //! Names are compared case-insensitively after dropping a `.desktop`
 //! suffix, and also with a `-desktop` suffix or a reverse-DNS prefix

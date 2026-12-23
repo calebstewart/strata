@@ -83,6 +83,7 @@
 //! space, see `attention::comms`) claims notifications it can do something
 //! with. Those are clickable even when the sender offers no `default`.
 
+pub mod activation;
 pub mod dbus;
 pub mod image;
 pub mod markup;
