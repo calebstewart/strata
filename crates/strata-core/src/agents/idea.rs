@@ -626,6 +626,7 @@ impl AgentService {
                 first_prompt: None,
                 park: None,
                 github: Default::default(),
+                prompts: 0,
             };
             self.install_intake_locked(
                 &mut inner,

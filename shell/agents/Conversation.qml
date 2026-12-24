@@ -111,7 +111,8 @@ Item {
     signal approvePlan(var id)
     signal keepPlanning(var id)
     signal receiptStartSession(int issue, string repo)
-    signal receiptEditSession(int issue, string repo)
+    // `fresh`: the line is on the newest prompt.
+    signal receiptEditSession(int issue, string repo, bool fresh)
     signal receiptOpenSession(string agent)
     signal receiptOpenUrl(string url)
 
@@ -698,7 +699,7 @@ Item {
                                 sessionAgent: issue > 0 ? root.issueSession(issue) : ""
                                 startingSession: issue > 0 && root.issueStarting(issue)
                                 onStartSession: (n, repo) => root.receiptStartSession(n, repo)
-                                onEditSession: (n, repo) => root.receiptEditSession(n, repo)
+                                onEditSession: (n, repo) => root.receiptEditSession(n, repo, fresh)
                                 onOpenSession: agent => root.receiptOpenSession(agent)
                                 onOpenUrl: url => root.receiptOpenUrl(url)
                             }

@@ -281,6 +281,12 @@ Item {
             conv.receiptStartSession.connect((n, repo) => started.push(n + " " + repo));
             starts[0].clicked();
             compare(started, ["352 o/r"]);
+            // Edit first… says the line is the newest prompt's: a session
+            // from it ends the intake conversation (the window's).
+            const edits = [];
+            conv.receiptEditSession.connect((n, repo, fresh) => edits.push(n + " " + repo + " " + fresh));
+            visible("receiptEdit")[0].clicked();
+            compare(edits, ["352 o/r true"]);
             // A session open for it: go to session instead.
             conv.issueSession = n => n === 352 ? "claude-code:x" : "";
             tryVerify(() => visible("receiptGoTo").length === 1);
@@ -293,6 +299,8 @@ Item {
             compare(visible("receiptLine")[2].text, "Declined: editing issue #9");
             compare(visible("receiptStart").length, 0);
             compare(visible("receiptEdit").map(e => e.text), ["start session…"]);
+            visible("receiptEdit")[0].clicked();
+            compare(edits, ["352 o/r true", "352 o/r false"]);
             const bubbles = find(list.contentItem, c => c.notes !== undefined && c.hasText !== undefined);
             const alone = bubbles.find(b => b.parent.receipts.length === 1 && b.parent.receipts[0].status === "declined");
             verify(alone && !alone.visible);
