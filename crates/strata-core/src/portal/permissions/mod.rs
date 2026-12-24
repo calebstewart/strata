@@ -9,6 +9,12 @@
 //! methods are in [`rpc`]; the store's `Changed` signal becomes the
 //! `permissions.changed` event ([`follow`]), so an open list stays current.
 //!
+//! **External tiles** (#367) are the exception to storing nothing: strata
+//! writes the [`crate::tiles::TABLE`] table itself, one id per tile
+//! (`<app-id>/<tile-id>`), with the tile's label as its data
+//! ([`Grant::label`]). Tiles named in Nix are listed too, as `nix` grants
+//! that are in no table and cannot be changed here.
+//!
 //! **Only [`TABLES`].** The store cannot list its tables, so strata names
 //! the ones xdg-desktop-portal 1.22.1 keeps answers in (checked in its
 //! source, `src/xdp-types.h` and each portal's `.c`). Left out: the document
@@ -78,7 +84,7 @@ const RESAVED: [&str; 1] = ["screencast"];
 /// The tables the frontend keeps answers in. `location` holds an accuracy
 /// and a time, `inhibit` the kinds allowed (written by GNOME Settings):
 /// they can be revoked but not set, as can the restore tokens.
-pub const TABLES: [Table; 13] = [
+pub const TABLES: [Table; 14] = [
     table("devices", true, true),
     table("screenshot", true, true),
     table("background", true, true),
@@ -92,6 +98,7 @@ pub const TABLES: [Table; 13] = [
     table("screencast", false, false),
     table("remote-desktop", false, false),
     table("input-capture", false, false),
+    table(crate::tiles::TABLE, true, false),
 ];
 
 pub fn known(name: &str) -> Option<Table> {
@@ -109,6 +116,10 @@ pub struct Grant {
     pub values: Vec<String>,
     /// What a restore token shares, when its data says.
     pub detail: Option<Detail>,
+    /// An external tile's label, from its data.
+    pub label: Option<String>,
+    /// An external tile named in Nix: in no table, and fixed.
+    pub nix: bool,
 }
 
 /// What a restore token shares: `kind` is `screen`, `window`, `workspace`
@@ -166,6 +177,20 @@ pub fn detail(data: &Variant<'_>) -> Option<Detail> {
     Some(Detail { kind, name })
 }
 
+/// An external tile's label: its data is `a{sv}` with `label`.
+pub fn label(data: &Variant<'_>) -> Option<String> {
+    let Variant::Dict(d) = unwrapped(data) else {
+        return None;
+    };
+    d.iter()
+        .find_map(|(k, v)| match (unwrapped(k), unwrapped(v)) {
+            (Variant::Str(k), Variant::Str(v)) if k.as_str() == "label" && !v.is_empty() => {
+                Some(crate::tiles::clip(v.as_str(), crate::tiles::LABEL_MAX))
+            }
+            _ => None,
+        })
+}
+
 fn unwrapped<'a, 'v>(mut v: &'a Variant<'v>) -> &'a Variant<'v> {
     while let Variant::Value(inner) = v {
         v = inner;
@@ -181,11 +206,17 @@ impl Grant {
             "id": self.id,
             "app": self.app,
             "values": self.values,
-            "settable": t.is_some_and(|t| t.tristate),
+            "settable": !self.nix && t.is_some_and(|t| t.tristate),
             "ask": t.is_some_and(|t| t.ask),
         });
         if let Some(d) = &self.detail {
             v["detail"] = json!({ "kind": d.kind, "name": d.name });
+        }
+        if let Some(l) = &self.label {
+            v["label"] = json!(l);
+        }
+        if self.nix {
+            v["nix"] = json!(true);
         }
         v
     }
@@ -217,6 +248,8 @@ pub struct Permissions {
     /// strata-core runs. Tokens are random, so these stay small and are
     /// never handed out again.
     revoked: Mutex<HashSet<(String, String, String)>>,
+    /// The external tiles named in Nix, `<app-id>/<tile-id>`.
+    nix_tiles: Mutex<Vec<String>>,
 }
 
 impl Permissions {
@@ -224,7 +257,35 @@ impl Permissions {
         Arc::new(Self {
             store: OnceCell::new(),
             revoked: Mutex::new(HashSet::new()),
+            nix_tiles: Mutex::new(Vec::new()),
         })
+    }
+
+    pub fn set_nix_tiles(&self, keys: Vec<String>) {
+        *self.nix_tiles.lock().unwrap() = keys;
+    }
+
+    /// A grant for each tile named in Nix, in place of any the store has.
+    fn with_nix_tiles(&self, grants: &mut Vec<Grant>) {
+        let keys = self.nix_tiles.lock().unwrap().clone();
+        for k in keys {
+            let Some((app, _)) = k.split_once('/') else {
+                continue;
+            };
+            let stored = grants
+                .iter()
+                .position(|g| g.table == crate::tiles::TABLE && g.id == k && g.app == app);
+            let label = stored.and_then(|i| grants.remove(i).label);
+            grants.push(Grant {
+                table: crate::tiles::TABLE,
+                id: k.clone(),
+                app: app.to_owned(),
+                values: vec!["yes".to_owned()],
+                detail: None,
+                label,
+                nix: true,
+            });
+        }
     }
 
     pub fn attach(&self, store: Arc<dyn Store>) {
@@ -242,6 +303,7 @@ impl Permissions {
 
     pub async fn list(&self) -> Result<Value, RpcError> {
         let mut grants = self.store()?.list().await.map_err(unreachable)?;
+        self.with_nix_tiles(&mut grants);
         grants.sort_by(|a, b| {
             (a.app.is_empty(), &a.app, a.table, &a.id).cmp(&(
                 b.app.is_empty(),

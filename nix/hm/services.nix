@@ -155,6 +155,11 @@ let
         projects.firstOpen = map (
           o: if lib.isString o then o else lib.filterAttrs (_: v: v != null) o
         ) cfg.projects.firstOpen;
+        # External tiles named in Nix are approved without asking (#367,
+        # crates/strata-core/src/tiles): `<app-id>/<tile-id>`.
+        tiles.approved = map (lib.removePrefix "external:") (
+          lib.filter (lib.hasPrefix "external:") (cfg.overlay.tiles ++ cfg.overlay.sliders)
+        );
       }
       # The intake orchestrator's GitHub tools read with `gh auth token`'s
       # token when strata-core has no GITHUB_TOKEN; without this, `gh` on

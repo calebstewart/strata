@@ -55,6 +55,10 @@ fn window_token() -> Variant<'static> {
 fn data(table: &str, id: &str) -> OwnedValue {
     if (table, id) == ("screencast", "token") {
         OwnedValue::try_from(window_token()).unwrap()
+    } else if table == crate::tiles::TABLE {
+        let mut d = Dict::new(&Signature::Str, &Signature::Variant);
+        d.add("label".to_owned(), Variant::from("Backup")).unwrap();
+        OwnedValue::try_from(Variant::from(d)).unwrap()
     } else {
         nothing()
     }
@@ -237,6 +241,82 @@ async fn lists_the_known_tables_unsandboxed_apps_last() {
               "values": ["ask"], "settable": true, "ask": true },
         ]})
     );
+}
+
+#[tokio::test]
+async fn external_tiles_are_listed_with_their_labels_and_nix_ones_fixed() {
+    let Some(f) = fixture().await else { return };
+    {
+        let mut t = f.tables.lock().unwrap();
+        let table = t.entry(crate::tiles::TABLE.into()).or_default();
+        for (id, app, v) in [
+            (
+                "org.gnome.World.PikaBackup/run",
+                "org.gnome.World.PikaBackup",
+                "yes",
+            ),
+            (
+                "org.syncthing.Syncthing/sync",
+                "org.syncthing.Syncthing",
+                "no",
+            ),
+        ] {
+            table
+                .entry(id.into())
+                .or_default()
+                .insert(app.into(), vec![v.into()]);
+        }
+    }
+    f.permissions.set_nix_tiles(vec![
+        "org.syncthing.Syncthing/sync".into(),
+        "org.example.Fan/speed".into(),
+    ]);
+    let list = f.permissions.list().await.unwrap();
+    let tiles: Vec<&serde_json::Value> = list["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|g| g["table"] == crate::tiles::TABLE)
+        .collect();
+    assert_eq!(
+        tiles,
+        [
+            &json!({ "table": "strata-tiles", "id": "org.example.Fan/speed",
+                     "app": "org.example.Fan", "values": ["yes"], "settable": false,
+                     "ask": false, "nix": true }),
+            &json!({ "table": "strata-tiles", "id": "org.gnome.World.PikaBackup/run",
+                     "app": "org.gnome.World.PikaBackup", "values": ["yes"],
+                     "settable": true, "ask": false, "label": "Backup" }),
+            // Named in Nix: in place of what the store says, label kept.
+            &json!({ "table": "strata-tiles", "id": "org.syncthing.Syncthing/sync",
+                     "app": "org.syncthing.Syncthing", "values": ["yes"],
+                     "settable": false, "ask": false, "label": "Backup", "nix": true }),
+        ]
+    );
+    // A Nix tile is in no table: nothing to set.
+    assert_eq!(
+        f.permissions
+            .set(
+                crate::tiles::TABLE,
+                "org.example.Fan/speed",
+                "org.example.Fan",
+                "no"
+            )
+            .await
+            .unwrap_err()
+            .code,
+        codes::NOT_FOUND
+    );
+    // A stored one can be revoked.
+    f.permissions
+        .set(
+            crate::tiles::TABLE,
+            "org.gnome.World.PikaBackup/run",
+            "org.gnome.World.PikaBackup",
+            "no",
+        )
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

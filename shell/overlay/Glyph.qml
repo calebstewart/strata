@@ -12,8 +12,10 @@ Canvas {
     // moon-off, clock,
     // play, pause, prev, next, note, close, bolt, leaf, gauge, battery,
     // battery-full, battery-limit, plug, shield, shield-off, sunset.
-    // Anything else draws nothing.
+    // Anything else draws `path` instead, if set: SVG path data on the same
+    // grid, stroked as the others are (an external tile's own icon, #367).
     property string name
+    property string path
     property color color: Theme.text2
 
     // Each icon is a list of strokes: SVG path data, whether it is also
@@ -85,7 +87,7 @@ Canvas {
     onPaint: {
         const ctx = getContext("2d");
         ctx.reset();
-        const strokes = icons[name] ?? [];
+        const strokes = icons[name] ?? (path !== "" ? [{ d: path }] : []);
         ctx.scale(width / 24, height / 24);
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
@@ -101,7 +103,11 @@ Canvas {
         }
     }
 
+    // Whether `name` is one of the icons above.
+    readonly property bool known: name in icons
+
     onNameChanged: requestPaint()
+    onPathChanged: requestPaint()
     onColorChanged: requestPaint()
     onWidthChanged: requestPaint()
     onHeightChanged: requestPaint()

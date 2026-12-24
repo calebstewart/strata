@@ -25,6 +25,10 @@ Rectangle {
 
     // The icon: its glyph and kind (TileIcon).
     property string glyph
+    // An external tile's own icon, when `glyph` is not one strata has
+    // (TileIcon).
+    property string glyphPath
+    property string iconImage
     property string iconKind: "label"
     property string eyebrow
     property string value
@@ -123,6 +127,8 @@ Rectangle {
 
             anchors.verticalCenter: parent.verticalCenter
             glyph: tile.glyph
+            glyphPath: tile.glyphPath
+            image: tile.iconImage
             kind: tile.iconKind
             host: tile.host
             onClicked: {

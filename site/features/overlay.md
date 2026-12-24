@@ -20,6 +20,8 @@ Hold `Mod` and a shade pulls down from the status line on the focused monitor. L
 
 ## Choose what it shows
 
+Apps can add tiles of their own over D-Bus, a toggle, menu, button, text or slider in strata's look, once you allow them ([External tiles](../../docs/external-tiles.md)).
+
 Which sliders and tiles the shade shows, and in what order, is an option. By default it shows all of them, and a tile that's left out keeps its actions in the [palette](palette.md).
 
 ## Lists keep it open

@@ -48,6 +48,7 @@ pub struct Config {
     pub capture: CaptureConfig,
     pub polkit: PolkitConfig,
     pub projects: ProjectsConfig,
+    pub tiles: TilesConfig,
     /// The Home project's directory (every numbered workspace is Home).
     /// Default: `$HOME`, filled in by the daemon at start. `None` here
     /// (and in tests) means no Home project.
@@ -86,6 +87,7 @@ impl Default for Config {
             capture: CaptureConfig::default(),
             polkit: PolkitConfig::default(),
             projects: ProjectsConfig::default(),
+            tiles: TilesConfig::default(),
             home: None,
             remote: RemoteConfig::default(),
             theme: None,
@@ -289,6 +291,16 @@ impl Default for CaptureConfig {
             pw_dump: "pw-dump".into(),
         }
     }
+}
+
+/// External overlay tiles (crate::tiles, #367).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct TilesConfig {
+    /// The `<app-id>/<tile-id>` of each tile named in Nix
+    /// (`external:<app-id>/<tile-id>` in `overlay.tiles` or
+    /// `overlay.sliders`): approved without asking.
+    pub approved: Vec<String>,
 }
 
 /// The polkit authentication agent (crate::polkit, #359).

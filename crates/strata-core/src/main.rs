@@ -25,6 +25,8 @@
 //! - `nightlight`: night light, hyprsunset's tint on a schedule or by hand.
 //! - `power`: the power profile and the battery's charge limit, through
 //!   power-profiles-daemon and UPower.
+//! - `tiles`: external overlay tiles, asked for over D-Bus by apps and
+//!   shown once the user approves them.
 //! - `vpn`: NetworkManager's saved VPN and WireGuard connections, brought
 //!   up and down.
 //! - `clipboard`: clipboard history for the palette, in memory, cleared on
@@ -61,6 +63,7 @@ mod share;
 mod spawn;
 mod state;
 mod store;
+mod tiles;
 mod tray;
 mod vpn;
 
@@ -312,6 +315,7 @@ async fn run(config: Config) -> Result<(), String> {
     let polkit_config = config.polkit.clone();
     let night_store = store.clone();
     let night_config = config.night_light.clone();
+    let tiles_config = config.tiles.clone();
     let projects = project::ProjectService::new(
         config,
         store,
@@ -530,13 +534,18 @@ async fn run(config: Config) -> Result<(), String> {
     if let Some(s) = &app_shortcuts {
         portal::shortcuts::rpc::register(&mut registry, s.clone());
     }
-    // What apps were allowed through the portals (#317).
+    // What apps were allowed through the portals (#317), and external
+    // tiles (#367).
     let permissions = portal::permissions::Permissions::new();
+    permissions.set_nix_tiles(tiles_config.approved.clone());
     portal::permissions::rpc::register(&mut registry, permissions.clone());
     portal::background::rpc::register(&mut registry, background.clone());
     // The system tray (#343).
     let tray = tray::Tray::new(hub.clone(), Arc::new(tray::icon::Disk));
     tray::rpc::register(&mut registry, tray.clone());
+    // External overlay tiles (#367).
+    let external_tiles = tiles::Tiles::new(hub.clone(), tiles_config.approved);
+    tiles::rpc::register(&mut registry, external_tiles.clone());
 
     let listener = rpc::server::bind(&socket)
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
@@ -583,6 +592,7 @@ async fn run(config: Config) -> Result<(), String> {
     ));
     tokio::spawn(start_permissions(permissions, hub.clone()));
     tokio::spawn(start_tray(tray));
+    tokio::spawn(start_tiles(external_tiles));
     tokio::spawn(start_portal(
         hub.clone(),
         portal_dialogs,
@@ -877,6 +887,26 @@ async fn start_tray(tray: Arc<tray::Tray>) {
     };
     let app_of = tray::dbus::proc_app_of(Arc::new(portal::background::Proc));
     if let Some(connection) = tray::dbus::start(builder, tray, app_of).await {
+        // The connection holds the name: keep it.
+        std::future::pending::<()>().await;
+        drop(connection);
+    }
+}
+
+/// Serves external tiles on a session bus connection of their own, for as
+/// long as strata-core runs (see tiles).
+async fn start_tiles(tiles: Arc<tiles::Tiles>) {
+    tokio::spawn(tiles.clone().run());
+    let builder = match zbus::connection::Builder::session() {
+        Ok(builder) => builder,
+        Err(err) => {
+            tracing::warn!("tiles: no session bus ({err})");
+            tiles.set_status(tiles::ServerStatus::Unavailable);
+            return;
+        }
+    };
+    let caller_of = tiles::dbus::proc_caller_of(Arc::new(portal::background::Proc));
+    if let Some(connection) = tiles::dbus::start(builder, tiles, caller_of).await {
         // The connection holds the name: keep it.
         std::future::pending::<()>().await;
         drop(connection);
