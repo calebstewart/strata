@@ -491,6 +491,13 @@ code, pre, .mono { font-family: var(--font-mono); }
 .ill .pal .pv pre { margin: 0; padding: 8px 10px; font: 12px/1.55 var(--font-mono); color: var(--text-2); white-space: pre-wrap; height: 112px; overflow: hidden; border: none; background: none; }
 .ill .pal .pv .pf { display: flex; justify-content: space-between; border-top: 1px solid var(--surface-high); padding: 6px 10px; font: 12px var(--font-mono); color: var(--text-3); }
 .ill .pal .keys { padding: 0 var(--space-l) 10px; font: 11.5px var(--font-mono); color: var(--text-3); }
+.ill .pal .fc-hd { padding: var(--space-m) calc(var(--space-l) + var(--space-xs)) 0; font: var(--type-eyebrow-weight) 10.5px var(--font-mono); letter-spacing: var(--type-eyebrow-tracking); text-transform: uppercase; color: var(--text-2); }
+.ill .pal .in.fc-in { border-bottom: none; }
+.ill .pal .fc-cr { color: var(--text-3); font-size: 18px; white-space: nowrap; }
+.ill .pal .fc-st { display: flex; flex-wrap: wrap; gap: var(--space-s); padding: 0 var(--space-l) var(--space-s); border-bottom: 1px solid var(--glass-border); }
+.ill .pal .fc-st span { font: 11.5px var(--font-mono); padding: 1px 8px; border-radius: var(--radius-chip); border: 1px solid var(--muted); color: var(--text-2); white-space: pre; }
+.ill .pal .fc-st span.on { border-color: var(--accent); color: var(--accent); }
+.ill .pal .fc-ft { white-space: pre; overflow: hidden; text-overflow: ellipsis; display: block; line-height: 30px; }
 
 /* scratch terminal: Alacritty at 70% x 55%, on the palette's dim */
 .ill .scr-stage { height: 300px; }

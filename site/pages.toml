@@ -249,12 +249,17 @@ caption = "The Power mode and Charge limit tiles with the limit's list open, and
 [[feature]]
 source = "apps.md"
 title = "Apps fit in"
-summary = "Apps take your palette, ask for the camera or global keys on one card, and the status line shows when they use your camera, mic or screen."
+summary = "Apps take your palette, ask for the camera or global keys on one card, pick files in the palette, and the status line shows when they use your camera, mic or screen."
 
 [[feature.figure]]
 after = "Apps fit in"
 name = "access-card"
 caption = "Discord asking for push to talk: its shortcut and suggested key, allowed with Enter."
+
+[[feature.figure]]
+after = "They pick files in the palette"
+name = "file-chooser"
+caption = "Chromium asking for an upload: the palette starts in the blog project's folder, shows only images, and puts a screenshot that just changed first."
 
 [[feature.figure]]
 after = "You see what they use"
