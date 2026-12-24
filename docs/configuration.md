@@ -255,7 +255,7 @@ Options under `programs.strata.portals`; see [Portals](design.md#portals). They 
 | Option | Default | |
 |---|---|---|
 | `enable` | `true` | strata's routing and backend. Off: no `strata-portals.conf`, and `XDG_CURRENT_DESKTOP` is Hyprland's own |
-| `routes` | `{}` | Backends per interface, merged over strata's (`default` = `hyprland`, `gtk`; `org.freedesktop.impl.portal.Settings`, `org.freedesktop.impl.portal.Access`, `org.freedesktop.impl.portal.Notification` and `org.freedesktop.impl.portal.AppChooser` = `strata`, `gtk`; `org.freedesktop.impl.portal.Wallpaper` = `none`; `org.freedesktop.impl.portal.Inhibit` = `strata`; `org.freedesktop.impl.portal.Screenshot` = `strata`; with Hyprland's Lua config, `org.freedesktop.impl.portal.GlobalShortcuts` = `strata`). Keys are `org.freedesktop.impl.portal.<Name>` or `default`; values list `.portal` names in order of preference, `none` or `*`. Example: `{ "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ]; }` |
+| `routes` | `{}` | Backends per interface, merged over strata's (`default` = `hyprland`, `gtk`; `org.freedesktop.impl.portal.Settings`, `org.freedesktop.impl.portal.Access`, `org.freedesktop.impl.portal.Notification`, `org.freedesktop.impl.portal.AppChooser` and `org.freedesktop.impl.portal.FileChooser` = `strata`, `gtk`; `org.freedesktop.impl.portal.Wallpaper` = `none`; `org.freedesktop.impl.portal.Inhibit` = `strata`; `org.freedesktop.impl.portal.Screenshot` = `strata`; with Hyprland's Lua config, `org.freedesktop.impl.portal.GlobalShortcuts` = `strata`). Keys are `org.freedesktop.impl.portal.<Name>` or `default`; values list `.portal` names in order of preference, `none` or `*`. Example: `{ "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ]; }` |
 
 ## Polkit
 

@@ -100,6 +100,12 @@ let
       "strata"
       "gtk"
     ];
+    # FileChooser (#299): apps' open and save dialogs in the palette,
+    # project-aware; gtk's dialog only without strata's backend.
+    "org.freedesktop.impl.portal.FileChooser" = [
+      "strata"
+      "gtk"
+    ];
   }
   // lib.optionalAttrs portals.secret.enable {
     "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ];
@@ -162,8 +168,8 @@ in
       description = ''
         Backends per portal interface, in order of preference, merged over
         strata's own (`default` is `hyprland`, `gtk`; `Wallpaper` is
-        `none`; `Settings`, `Access`, `Notification` and `AppChooser` are
-        `strata`, `gtk`; `Inhibit` and
+        `none`; `Settings`, `Access`, `Notification`, `AppChooser` and
+        `FileChooser` are `strata`, `gtk`; `Inhibit` and
         `Screenshot` are `strata`, and so is `GlobalShortcuts` with
         Hyprland's Lua config; `Secret` is `gnome-keyring` with
         `portals.secret.enable`). A key is an interface's implementation name

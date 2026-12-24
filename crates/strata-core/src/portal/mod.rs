@@ -31,6 +31,8 @@
 //! - [`notification`]: `Notification` v2, apps' notifications into the
 //!   attention router (#295).
 //! - [`chooser`]: `AppChooser`, "Open … with…" in the palette (#294).
+//! - [`files`]: `FileChooser`, apps' open and save dialogs in the palette
+//!   (#299).
 //!
 //! Not an interface: [`permissions`] reads and edits the frontend's
 //! permission store for the palette (#317), on a connection of its own.
@@ -45,6 +47,7 @@ pub mod access;
 pub mod background;
 pub mod chooser;
 pub mod dialog;
+pub mod files;
 pub mod inhibit;
 pub mod notification;
 pub mod permissions;
@@ -126,6 +129,7 @@ pub async fn start(
     background: Option<Arc<background::Background>>,
     notifications: Option<Arc<notification::Intake>>,
     defaults: Arc<chooser::Defaults>,
+    files: Option<Arc<files::rpc::Files>>,
 ) -> Option<Backend> {
     publish(&hub, ServerStatus::Starting);
     // The interfaces, before the name.
@@ -142,6 +146,15 @@ pub async fn start(
                 PATH,
                 chooser::Interface::new(dialogs.clone(), defaults.clone()),
             )
+        })
+        .and_then(|b| match &files {
+            Some(files) => b.serve_at(
+                PATH,
+                files::Interface {
+                    files: files.clone(),
+                },
+            ),
+            None => Ok(b),
         })
         .map(|b| b.build());
     let connection = match built {

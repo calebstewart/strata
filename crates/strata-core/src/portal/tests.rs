@@ -365,6 +365,7 @@ async fn the_name_is_owned_once() {
         None,
         None,
         no_defaults(),
+        None,
     )
     .await;
     assert!(first.is_some());
@@ -383,6 +384,7 @@ async fn the_name_is_owned_once() {
         None,
         None,
         no_defaults(),
+        None,
     )
     .await
     .is_none());
@@ -493,6 +495,7 @@ async fn settings_backend(
         None,
         None,
         no_defaults(),
+        None,
     )
     .await
     .unwrap();
@@ -741,6 +744,7 @@ async fn screenshot_backend(address: &str, capture: Arc<FakeCapture>) -> (Backen
         None,
         None,
         no_defaults(),
+        None,
     )
     .await
     .unwrap();
@@ -1043,6 +1047,7 @@ async fn access_backend(address: &str) -> (Arc<StateHub>, Arc<Dialogs>, Backend,
         None,
         None,
         no_defaults(),
+        None,
     )
     .await
     .unwrap();
@@ -1207,6 +1212,7 @@ async fn global_shortcuts_are_bound_and_activated_over_the_bus() {
         None,
         None,
         no_defaults(),
+        None,
     )
     .await
     .unwrap();
@@ -1564,6 +1570,7 @@ async fn chooser_backend(address: &str, existing: HashMap<String, Vec<String>>) 
         Arc::new(chooser::Defaults {
             mimeapps: Some(mimeapps.clone()),
         }),
+        None,
     )
     .await
     .unwrap();
