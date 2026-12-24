@@ -152,7 +152,9 @@ let
         polkit = { inherit (cfg.polkit) enable maxFailures; };
         # What a project with nothing in it opens with
         # (crates/strata-core/src/project/first_open.rs).
-        projects = { inherit (cfg.projects) firstOpen; };
+        projects.firstOpen = map (
+          o: if lib.isString o then o else lib.filterAttrs (_: v: v != null) o
+        ) cfg.projects.firstOpen;
       }
       # The intake orchestrator's GitHub tools read with `gh auth token`'s
       # token when strata-core has no GITHUB_TOKEN; without this, `gh` on
@@ -226,6 +228,12 @@ in
         {
           assertion = lib.allUnique cfg.overlay.sliders;
           message = "programs.strata.overlay.sliders lists a slider more than once.";
+        }
+        {
+          assertion = lib.all (
+            o: lib.isString o || ((o.app == null) != (o.command == null))
+          ) cfg.projects.firstOpen;
+          message = "programs.strata.projects.firstOpen: set exactly one of app and command in each entry.";
         }
         {
           # strata-core refuses more (crates/strata-core/src/project/first_open.rs).

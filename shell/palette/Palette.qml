@@ -133,6 +133,7 @@ import "conversations.js" as Conversations
 import "share.js" as Share
 import "permissions.js" as Permissions
 import "chooser.js" as Chooser
+import "firstopen.js" as FirstOpen
 import "../tray"
 import "../tray/tray.js" as Tray
 import "../portal/shortcuts.js" as Shortcuts
@@ -203,6 +204,10 @@ PanelWindow {
     property bool listingKeys: false
     // The focus duration list ("for…"): { project, name } while it is up.
     property var focusFor: null
+    // What a project opens with (#365, firstopen.js): { project, name,
+    // ticked, hidden } while it is up. `project` is the id, `ticked` the
+    // openers ticked with Tab, `hidden` lists hidden apps too (Ctrl+H).
+    property var opensFor: null
     property string keysApp: ""
     property string keysFrom: "palette"
     property var keysTaking: null
@@ -372,7 +377,7 @@ PanelWindow {
     readonly property string toggleLabels: Entries.toggles(toggleState).map(e => e.label).join("\n")
 
     onToggleLabelsChanged: {
-        if (open && !sending && !sharing && !choosing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !clipping && !searchingHistory && !focusFor && !trayMenu)
+        if (open && !sending && !sharing && !choosing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !clipping && !searchingHistory && !focusFor && !opensFor && !trayMenu)
             refresh(false);
     }
 
@@ -634,6 +639,7 @@ PanelWindow {
         endPermissionsState();
         endTrayMenuState();
         focusFor = null;
+        opensFor = null;
         muteWait = null;
         muteTimeout.stop();
         rankSeq++;
@@ -1032,6 +1038,10 @@ PanelWindow {
             refreshTrayMenu(resetSelection);
             return;
         }
+        if (opensFor) {
+            refreshOpeners(resetSelection);
+            return;
+        }
         if (focusFor && !clipping && !listingDesigns && !listingKeys && !listingPermissions) {
             refreshFocus(resetSelection);
             return;
@@ -1127,7 +1137,9 @@ PanelWindow {
         if (entry.power && entry.key === endKey && endAsking)
             return;
 
-        if (entry.share) {
+        if (opensFor && entry.opener !== undefined) {
+            saveOpeners(entry);
+        } else if (entry.share) {
             chooseShare(entry.share);
         } else if (entry.chooseApp && choosing) {
             chooseApp(entry);
@@ -1202,6 +1214,8 @@ PanelWindow {
             StrataState.call("window.moveToMonitor", {}, err => err ? fail(err.message) : done(entry));
         } else if (entry.focusFor) {
             showFocusDurations(entry.focusFor);
+        } else if (entry.opensFor) {
+            showOpeners(entry.opensFor);
         } else if (entry.focusCall) {
             StrataState.call("notifications.focus", { project: String(entry.focusCall.project), minutes: entry.focusCall.minutes }, err => err ? fail(err.message) : done(entry));
         } else if (entry.toggle) {
@@ -1450,7 +1464,7 @@ PanelWindow {
     // A menu, from "<app> menu…" (`from` "palette") or the overlay's chips
     // (`from` "overlay"). `target` is { id, name, stop }: TrayMenus.show's.
     function showTrayMenu(target, from) {
-        if (open && (sending || sharing || choosing || typing || listingDesigns || listingKeys || listingPermissions || clipping || searchingHistory || focusFor || trayMenu))
+        if (open && (sending || sharing || choosing || typing || listingDesigns || listingKeys || listingPermissions || clipping || searchingHistory || focusFor || opensFor || trayMenu))
             close();
         trayMenu = {
             id: target.id ?? "",
@@ -1605,7 +1619,7 @@ PanelWindow {
     // "App shortcuts…" (`from` "palette"), or an app's ConfigureShortcuts
     // (`from` "app", only `app`'s; Esc closes).
     function showKeys(app, from) {
-        if (open && (sending || sharing || choosing || typing || listingDesigns || listingPermissions || clipping || searchingHistory || focusFor || trayMenu))
+        if (open && (sending || sharing || choosing || typing || listingDesigns || listingPermissions || clipping || searchingHistory || focusFor || opensFor || trayMenu))
             close();
         listingKeys = true;
         keysApp = app ?? "";
@@ -1723,6 +1737,7 @@ PanelWindow {
     // "Permissions…": the list replaces the search until Esc.
     function showPermissions() {
         focusFor = null;
+        opensFor = null;
         listingPermissions = true;
         grants = [];
         grantsError = false;
@@ -1814,6 +1829,7 @@ PanelWindow {
     // "Open design…": the list replaces the search until Esc.
     function showDesigns() {
         focusFor = null;
+        opensFor = null;
         listingDesigns = true;
         designs = [];
         designsLoading = true;
@@ -1899,7 +1915,7 @@ PanelWindow {
     // search) or `palette conversations` (`from` "bind": Esc closes).
     function showConversations(from) {
         // Over another mode: that one is left the way closing would.
-        if (open && (sending || sharing || choosing || typing || listingDesigns || listingKeys || listingPermissions || clipping || focusFor || trayMenu))
+        if (open && (sending || sharing || choosing || typing || listingDesigns || listingKeys || listingPermissions || clipping || focusFor || opensFor || trayMenu))
             close();
         searchingHistory = true;
         historyFrom = from;
@@ -2051,7 +2067,7 @@ PanelWindow {
 
     function showClipboard(from) {
         // Mod+V over another mode leaves it the way closing would.
-        if (open && (sending || sharing || choosing || typing || listingDesigns || listingKeys || listingPermissions || searchingHistory || focusFor || trayMenu))
+        if (open && (sending || sharing || choosing || typing || listingDesigns || listingKeys || listingPermissions || searchingHistory || focusFor || opensFor || trayMenu))
             close();
         clipping = true;
         clipsFrom = from;
@@ -2140,6 +2156,7 @@ PanelWindow {
         endPermissionsState();
         endTrayMenuState();
         focusFor = null;
+        opensFor = null;
         // Over the clipboard history: the pick replaces it, keys and all.
         clipping = false;
         clips = [];
@@ -2293,6 +2310,113 @@ PanelWindow {
         results = Entries.focusDurations(focusFor, query, Date.now(), clockText);
         const kept = resetSelection || !selected ? -1 : results.findIndex(r => r.entry.key === selected);
         current = Math.max(kept, 0);
+    }
+
+    // --- what a project opens with (#365) ---------------------------------
+
+    // The daemon's default (programs.strata.projects.firstOpen), from the
+    // `core` part; an older daemon's is the terminal.
+    readonly property var firstOpenDefault: StrataState.core?.firstOpen ?? ["terminal"]
+
+    function project(id) {
+        return (StrataState.projects ?? []).find(p => p.id === id) ?? null;
+    }
+
+    function appsById() {
+        const byId = {};
+        for (const a of chooserApps())
+            byId[a.id] = a;
+        return byId;
+    }
+
+    // "<project> opens with…": the openers replace the search until Esc.
+    function showOpeners(p) {
+        opensFor = { project: p.id, name: p.name, ticked: FirstOpen.initialTicked(p), hidden: false };
+        query = "";
+        input.text = "";
+        status = "";
+        confirming = -1;
+        refresh(true);
+        input.forceActiveFocus();
+    }
+
+    // Esc: back to the search.
+    function endOpeners() {
+        opensFor = null;
+        status = "";
+        query = "";
+        input.text = "";
+        refresh(true);
+    }
+
+    // Tab: ticks the selected row, or unticks it.
+    function tickOpener() {
+        const entry = results[current]?.entry;
+        if (!entry || entry.header || entry.opener === undefined)
+            return;
+        if (entry.opener === "default" || entry.opener === "nothing") {
+            status = entry.label + " goes alone: Enter picks it";
+            return;
+        }
+        status = "";
+        opensFor = Object.assign({}, opensFor, { ticked: FirstOpen.toggle(opensFor.ticked, entry.opener) });
+        refresh(false);
+    }
+
+    // Ctrl+H: hidden apps (NoDisplay) listed too, or not.
+    function toggleHiddenApps() {
+        opensFor = Object.assign({}, opensFor, { hidden: !opensFor.hidden });
+        refresh(false);
+    }
+
+    // Enter: the row alone, or the ticked ones (project.firstOpen).
+    function saveOpeners(entry) {
+        const target = opensFor;
+        const params = FirstOpen.params(target.project, entry.opener, target.ticked);
+        StrataState.call("project.firstOpen", params, err => {
+            if (err) {
+                fail(err.message);
+                return;
+            }
+            console.info("strata:", FirstOpen.savedText(target.name, params.firstOpen, firstOpenDefault, appsById()));
+            close();
+        });
+    }
+
+    // Ranked by strata-core (frecency with no query), as the search is;
+    // the fixed rows stay first with no query.
+    function refreshOpeners(resetSelection) {
+        const p = project(opensFor.project);
+        if (!p) {
+            // Forgotten meanwhile.
+            endOpeners();
+            return;
+        }
+        const all = FirstOpen.entries(p, chooserApps(), firstOpenDefault, opensFor.hidden);
+        for (const e of all)
+            if (e.iconName)
+                e.icon = iconFor(e.iconName);
+        const seq = ++rankSeq;
+        resetOnRank = resetOnRank || resetSelection;
+        rankPending = true;
+        confirming = -1;
+        const selected = results[current] ? results[current].entry.key : null;
+        const items = all.map(e => ({ kind: e.kind, key: e.key, label: e.label, extra: e.extra }));
+        StrataState.call("palette.rank", { query: query, items: items, limit: 200 }, (err, ranked) => {
+            if (seq !== rankSeq || !opensFor)
+                return;
+            rankPending = false;
+            const reset = resetOnRank;
+            resetOnRank = false;
+            const rows = FirstOpen.rows(all, err ? null : ranked, query, opensFor.ticked);
+            results = rows;
+            const kept = reset || !selected ? -1 : rows.findIndex(r => !r.entry.header && r.entry.key === selected);
+            current = kept >= 0 ? kept : query.trim() === "" ? FirstOpen.preselected(rows, p) : 0;
+            if (activateWhenRanked) {
+                activateWhenRanked = false;
+                activate(current);
+            }
+        });
     }
 
     function refreshShare(resetSelection) {
@@ -2633,9 +2757,9 @@ PanelWindow {
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: (!!root.sending || !!root.sharing || !!root.choosing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor || !!root.trayMenu) && input.text === ""
+                        visible: (!!root.sending || !!root.sharing || !!root.choosing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor || !!root.opensFor || !!root.trayMenu) && input.text === ""
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.trayMenu ? "Search " + Tray.crumbs(root.trayMenu.name, root.trayMenu.path) + "…" : root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? "Send screenshot to…" : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
+                        text: root.trayMenu ? "Search " + Tray.crumbs(root.trayMenu.name, root.trayMenu.path) + "…" : root.opensFor ? root.opensFor.name + " opens with…" : root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? "Send screenshot to…" : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
                         color: Theme.text3
                         font: parent.font
                     }
@@ -2682,6 +2806,10 @@ PanelWindow {
                         } else if (root.choosing && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
                             if (Chooser.alwaysLabel(root.choosing.body) !== "")
                                 root.chooseAlways = !root.chooseAlways;
+                        } else if (root.opensFor && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
+                            root.tickOpener();
+                        } else if (root.opensFor && ctrl && event.key === Qt.Key_H) {
+                            root.toggleHiddenApps();
                         } else if (root.searchingHistory && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
                             root.switchHistoryScope();
                         } else if (root.listingPermissions && event.key === Qt.Key_Tab) {
@@ -2704,6 +2832,8 @@ PanelWindow {
                                 root.endPermissions();
                             else if (root.focusFor)
                                 root.endFocusDurations();
+                            else if (root.opensFor)
+                                root.endOpeners();
                             else if (root.searchingHistory)
                                 root.endHistory();
                             else
@@ -2716,7 +2846,7 @@ PanelWindow {
                             root.removeShortcut();
                         } else if (root.listingPermissions && event.key === Qt.Key_Delete && (event.modifiers & Qt.ShiftModifier)) {
                             root.changePermission("remove");
-                        } else if (!root.clipping && !root.listingDesigns && !root.listingKeys && !root.listingPermissions && !root.searchingHistory && !root.trayMenu && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
+                        } else if (!root.clipping && !root.listingDesigns && !root.listingKeys && !root.listingPermissions && !root.searchingHistory && !root.trayMenu && !root.opensFor && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
                             root.bringHere(root.current);
                         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             root.activate(root.current);
@@ -2898,8 +3028,10 @@ PanelWindow {
                             x: icon.x + icon.width + Theme.spaceM
                             width: 2 * Theme.spaceXxl + Theme.spaceS
                             anchors.verticalCenter: parent.verticalCenter
-                            text: row.modelData.entry.kind
-                            color: row.confirming ? Theme.background : Theme.text3
+                            // A row ticked with Tab (what a project opens
+                            // with, firstopen.js): a tick for its kind.
+                            text: row.modelData.entry.ticked ? "✓ " + row.modelData.entry.kind : row.modelData.entry.kind
+                            color: row.confirming ? Theme.background : row.modelData.entry.ticked ? Theme.accent : Theme.text3
                             font: Theme.eyebrow
                         }
 
@@ -3025,7 +3157,7 @@ PanelWindow {
             }
 
             Text {
-                readonly property string emptyText: root.trayMenu ? (root.trayMenu.loading ? "Reading the menu…" : root.trayMenu.error ? root.trayMenu.error : root.query !== "" ? "No matches" : "Nothing in this menu") : root.focusFor ? "Not a duration: try 45, 45m, 2h or 1h30m (a week at most)" : root.clipping ? Clips.emptyText({
+                readonly property string emptyText: root.opensFor ? (root.rankPending ? "" : "No matches") : root.trayMenu ? (root.trayMenu.loading ? "Reading the menu…" : root.trayMenu.error ? root.trayMenu.error : root.query !== "" ? "No matches" : "Nothing in this menu") : root.focusFor ? "Not a duration: try 45, 45m, 2h or 1h30m (a week at most)" : root.clipping ? Clips.emptyText({
                     error: root.clipsError,
                     enabled: root.clipsEnabled,
                     loading: root.clipsLoading,
@@ -3046,7 +3178,7 @@ PanelWindow {
                     all: root.historyAll
                 }) : root.sharing ? (root.query === "" ? "Nothing to share" : "No matches") : root.choosing ? (root.rankPending ? "" : root.query === "" ? "No apps" : "No matches") : root.query === "" ? "No agents or open projects" : "No matches"
 
-                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || !!root.sharing || !!root.choosing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor || !!root.trayMenu) && emptyText !== "")
+                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || !!root.sharing || !!root.choosing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor || !!root.opensFor || !!root.trayMenu) && emptyText !== "")
                 width: parent.width
                 height: visible ? Theme.rowHeight - Theme.spaceXs : 0
                 leftPadding: Theme.spaceL + Theme.spaceXs
@@ -3291,6 +3423,21 @@ PanelWindow {
                             root.shareRemember = !root.shareRemember;
                     }
                 }
+            }
+
+            // What a project opens with: its setting now, and the keys.
+            Text {
+                visible: !!root.opensFor
+                width: parent.width
+                height: visible ? Theme.rowHeight - Theme.spaceXs : 0
+                leftPadding: Theme.spaceL + Theme.spaceXs
+                rightPadding: Theme.spaceL + Theme.spaceXs
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: root.opensFor ? FirstOpen.nowText(root.project(root.opensFor.project), root.firstOpenDefault, root.appsById()) + "  -  " + FirstOpen.keysText(root.opensFor.ticked, root.opensFor.hidden) : ""
+                color: Theme.text3
+                font: Theme.hint
             }
 
             // The clipboard history: the keys.

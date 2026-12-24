@@ -118,7 +118,7 @@ Params: `{"project": <key>, "model": string | null}`. Sets the model new hosted 
 
 ### `project.firstOpen`
 
-Params: `{"project": <key>, "firstOpen": [Opener] | null}`. Sets what the project opens with when it opens with nothing in it (see [`project.open`](#projectopen)), in order. An `Opener` is `"agents"` (its agent window), `"terminal"` (a terminal at its root) or `{"command": [program, args...]}` (a program started in its root, through the terminal launcher's scope, not in a terminal). `[]` opens nothing; `null` clears it, so `projects.firstOpen` in the daemon's config decides (`["agents"]` by default). -32602 for more than 8, `"agents"` or `"terminal"` twice, a command without a program, or Home, which opens with nothing; -32001 for an unknown project. Stored (`projects.first_open`) and published in the `projects` part. Returns the `Project`. `strata project first-open` calls it.
+Params: `{"project": <key>, "firstOpen": [Opener] | null}`. Sets what the project opens with when it opens with nothing in it (see [`project.open`](#projectopen)), in order. An `Opener` is `"agents"` (its agent window), `"terminal"` (a terminal at its root) or `{"app": "<desktop id>"}` (an installed app, without `.desktop`: strata-core reads its desktop entry when the project opens and starts its `Exec` in the project's root, as `app.launch` does, in the terminal for `Terminal=true`; one no longer installed is skipped). `[]` opens nothing; `null` clears it, so `projects.firstOpen` in the daemon's config decides (the `core` part's `firstOpen`, `["agents"]` by default). The config also takes `{"command": [program, args...]}`, a program started in the root through the terminal launcher's scope, not in a terminal; a project's own list does not. -32602 for more than 8, an opener listed twice, an app that is not a desktop id, a `command`, or Home, which opens with nothing; -32001 for an unknown project. Stored (`projects.first_open`) and published in the `projects` part. Returns the `Project`. The palette's "<project> opens with…" and `strata project first-open` call it.
 
 ### `project.rename`
 
@@ -695,10 +695,10 @@ After `state.subscribe`, the daemon sends:
 **`core`**: the daemon itself.
 
 ```json
-{"version": "0.1.0", "protocol": 1, "layout": "scrolling"}
+{"version": "0.1.0", "protocol": 1, "layout": "scrolling", "firstOpen": ["agents"]}
 ```
 
-`layout` is `programs.strata.layout`: `"scrolling"` or `"zones"`.
+`layout` is `programs.strata.layout`: `"scrolling"` or `"zones"`. `firstOpen` is what a project with nothing in it opens with unless it has its own (`programs.strata.projects.firstOpen`; see [`project.firstOpen`](#projectfirstopen)). Absent from an older daemon.
 
 **`hyprland`**: the compositor connection and focus.
 

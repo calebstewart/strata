@@ -315,13 +315,13 @@ strata project previous               # back to the project this monitor showed 
 strata project move [<project>] [--monitor DP-2]  # to another monitor (default: the next one)
 strata project mode <project> [<mode>]  # default permission mode for new agents, see agents.md
 strata project model <project> [<model>]  # default model for new agents, see agents.md
-strata project first-open <project> [agents|terminal|nothing|default]... [-- <program> <args>...]
+strata project first-open <project> [agents|terminal|app:<id>|nothing|default]...
 strata project rename <project> <name>    # a new name; the workspace stays
 strata project forget <project>           # drop a project whose repository moved or is gone
 strata project time [--since 2026-12-01]  # focused time per project and day (default: this week)
 ```
 
-- **Opening an empty project** (no saved terminals, no windows) shows its agent window, not a terminal. `programs.strata.projects.firstOpen` changes that for every project ([configuration.md](configuration.md#projects)): a terminal, the agent window, programs such as an editor or a browser, any of them together, or nothing. `strata project first-open <project> terminal` sets it for one project, `-- <program> <args>` adds a program, `default` goes back to the configured one, and without a value it shows the current one. Home opens with nothing.
+- **Opening an empty project** (no saved terminals, no windows) shows its agent window, not a terminal. To change that for one project, use the palette's "*project* opens with…": Enter picks a row (Default, Agent window, Terminal, Nothing, or an app), Tab ticks several to open together, and Ctrl+H lists hidden apps too. `strata project first-open <project> terminal app:obsidian` does the same from a shell (`default` goes back to the configured one; without a value it shows the current one). `programs.strata.projects.firstOpen` sets it for every project, and takes custom commands as well ([configuration.md](configuration.md#projects)). Home opens with nothing.
 - **Closing** a project hides its windows on a special workspace instead of closing them. Opening it again brings them back at once.
 - **Terminals** on a project's workspace are remembered with their working directory and started again after a reboot. Programs in `terminal.restoreCommands` (`nvim`, `less`, `htop`, …) are restarted with the files they had open. Scrollback and other running programs are not kept.
 - **Renaming** changes only the name shown (status line, palette, agents). The workspace keeps the name it was made with, so its windows and terminals are untouched. Home is always Home.

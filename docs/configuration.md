@@ -89,11 +89,13 @@ The bind names are in [usage.md](usage.md#keys).
 
 | Option | Default | |
 |---|---|---|
-| `projects.firstOpen` | `[ "agents" ]` | What a project opens with when it has nothing in it: no saved terminals and no windows, shown or hidden. A list, in order, of `"agents"` (its [agent window](agents.md#agent-window)), `"terminal"` (a terminal at its root) and `{ command = [ "firefox" "--new-window" ]; }` (a program started in its root, not in a terminal). `[ ]` opens nothing. A project's own list (`strata project first-open`) wins. Home opens with nothing |
+| `projects.firstOpen` | `[ "agents" ]` | What a project opens with when it has nothing in it: no saved terminals and no windows, shown or hidden. A list, in order, of `"agents"` (its [agent window](agents.md#agent-window)), `"terminal"` (a terminal at its root), `{ app = "obsidian"; }` (an installed app by its desktop id, started in its root, in the terminal if its entry says so) and `{ command = [ "firefox" "--new-window" ]; }` (a program started in its root, not in a terminal). `[ ]` opens nothing. A project's own list wins (the palette's "*project* opens with…" or `strata project first-open`); it picks from the agent window, a terminal and installed apps, so a command is set here. Home opens with nothing |
 
 ```nix
 # A terminal and an editor instead of the agent window.
-programs.strata.projects.firstOpen = [ "terminal" { command = [ "code" "." ]; } ];
+programs.strata.projects.firstOpen = [ "terminal" { app = "code"; } ];
+# Anything more involved, as a command:
+programs.strata.projects.firstOpen = [ "agents" { command = [ "firefox" "--new-window" "http://localhost:3000" ]; } ];
 ```
 
 ## Overlay

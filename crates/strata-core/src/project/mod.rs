@@ -1124,6 +1124,13 @@ impl ProjectService {
                         argv: terminal::launch_argv(&config, &root, None),
                         cwd: root.clone(),
                     }),
+                    Opener::App(a) => match first_open::app_launch(&config, &a.app) {
+                        Ok(argv) => first.push(Launch {
+                            argv,
+                            cwd: root.clone(),
+                        }),
+                        Err(err) => tracing::warn!("cannot open {opener}: {err}"),
+                    },
                     Opener::Command(c) => {
                         let Some(program) = c.command.first() else {
                             continue;
@@ -1445,7 +1452,7 @@ impl ProjectService {
         first_open: Option<Vec<Opener>>,
     ) -> Result<ProjectInfo, RpcError> {
         if let Some(list) = &first_open {
-            first_open::check(list).map_err(RpcError::invalid_params)?;
+            first_open::check_project(list).map_err(RpcError::invalid_params)?;
         }
         let project = self.resolve(Some(key)).await?;
         if project.is_home() {

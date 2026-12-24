@@ -223,12 +223,14 @@ pub struct ProjectInfo {
 
 /// One thing a project opens with when it opens with nothing in it: no
 /// saved terminals, no windows, nothing parked (#365). Home never opens
-/// with anything. In JSON, `"agents"`, `"terminal"` or
-/// `{"command": [argv...]}`.
+/// with anything. In JSON, `"agents"`, `"terminal"`, `{"app": "<desktop
+/// id>"}` or `{"command": [argv...]}` (the daemon's config only: a project's
+/// own list takes the other three).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Opener {
     Named(OpenerName),
+    App(OpenerApp),
     Command(OpenerCommand),
 }
 
@@ -239,6 +241,15 @@ pub enum OpenerName {
     Agents,
     /// A terminal at the project's root.
     Terminal,
+}
+
+/// An installed app, by its desktop id (without `.desktop`): its entry's
+/// `Exec`, read when the project opens, started in the project's root (in
+/// the terminal for a `Terminal=true` entry).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenerApp {
+    pub app: String,
 }
 
 /// A program started in the project's root (a browser, an editor), as
@@ -254,6 +265,10 @@ impl Opener {
     pub const AGENTS: Opener = Opener::Named(OpenerName::Agents);
     pub const TERMINAL: Opener = Opener::Named(OpenerName::Terminal);
 
+    pub fn app(id: impl Into<String>) -> Opener {
+        Opener::App(OpenerApp { app: id.into() })
+    }
+
     pub fn command(argv: Vec<String>) -> Opener {
         Opener::Command(OpenerCommand { command: argv })
     }
@@ -264,6 +279,7 @@ impl fmt::Display for Opener {
         match self {
             Opener::Named(OpenerName::Agents) => f.write_str("the agent window"),
             Opener::Named(OpenerName::Terminal) => f.write_str("a terminal"),
+            Opener::App(a) => write!(f, "the app {}", a.app),
             Opener::Command(c) => write!(f, "`{}`", c.command.join(" ")),
         }
     }
@@ -467,17 +483,23 @@ mod tests {
 
     #[test]
     fn openers_parse() {
-        let list: Vec<Opener> =
-            serde_json::from_value(json!(["agents", "terminal", {"command": ["code", "."]}]))
-                .unwrap();
+        let list: Vec<Opener> = serde_json::from_value(json!([
+            "agents",
+            "terminal",
+            {"app": "firefox"},
+            {"command": ["code", "."]}
+        ]))
+        .unwrap();
         assert_eq!(
             list,
             vec![
                 Opener::AGENTS,
                 Opener::TERMINAL,
+                Opener::app("firefox"),
                 Opener::command(vec!["code".into(), ".".into()])
             ]
         );
+        assert!(serde_json::from_value::<Opener>(json!({"app": "x", "command": ["x"]})).is_err());
         assert!(serde_json::from_value::<Opener>(json!("browser")).is_err());
         assert!(serde_json::from_value::<Opener>(json!({"command": ["x"], "cwd": "/"})).is_err());
     }

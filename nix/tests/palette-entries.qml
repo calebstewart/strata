@@ -113,8 +113,9 @@ TestCase {
         compare(list.map(e => e.label), ["Limit charge to 85%"]);
     }
 
-    // Every project can be renamed; only a closed one with no windows can be
-    // forgotten, after a second Enter. Home is neither.
+    // Every project can be renamed and set to open with something; only a
+    // closed one with no windows can be forgotten, after a second Enter.
+    // Home is none of these.
     function test_project_actions() {
         const list = Entries.projectActions([
             { id: 1, name: "strata", path: "/src/strata", open: true, windows: 2 },
@@ -122,13 +123,16 @@ TestCase {
             { id: 3, name: "parked", path: "/src/parked", open: false, windows: 1 },
             { id: 4, name: "Home", path: "/home/me", open: true, windows: 0, home: true }
         ]);
-        compare(keys(list), ["rename:/src/strata", "rename:/src/gone", "forget:/src/gone", "rename:/src/parked"]);
-        compare(list[0].label, "Rename strata…");
-        compare(list[0].rename.id, 1);
-        compare(list[2].label, "Forget gone");
-        compare(list[2].confirm, true);
-        verify(list[2].confirmHint.indexOf("delete") >= 0);
-        compare(list[2].forget.id, 2);
+        compare(keys(list), ["first-open:/src/strata", "rename:/src/strata", "first-open:/src/gone", "rename:/src/gone", "forget:/src/gone", "first-open:/src/parked", "rename:/src/parked"]);
+        // What it opens with (#365), every project but Home.
+        compare(list[0].label, "strata opens with…");
+        compare(list[0].opensFor.id, 1);
+        compare(list[1].label, "Rename strata…");
+        compare(list[1].rename.id, 1);
+        compare(list[4].label, "Forget gone");
+        compare(list[4].confirm, true);
+        verify(list[4].confirmHint.indexOf("delete") >= 0);
+        compare(list[4].forget.id, 2);
         compare(Entries.projectActions(null), []);
     }
 

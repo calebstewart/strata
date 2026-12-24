@@ -2405,6 +2405,26 @@ async fn a_project_can_open_with_its_own_list() {
         Some(vec![Opener::TERMINAL])
     );
 
+    // A custom command is the daemon config's alone.
+    let err = service
+        .set_first_open(&key, Some(vec![Opener::command(vec!["code".into()])]))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, strata_ipc::codes::INVALID_PARAMS);
+    // An app is taken, by its desktop id; one that is not installed is
+    // skipped when the project opens.
+    let set = service
+        .set_first_open(&key, Some(vec![Opener::app("strata-test-not-installed")]))
+        .await
+        .unwrap();
+    assert_eq!(
+        set.first_open,
+        Some(vec![Opener::app("strata-test-not-installed")])
+    );
+    let opened = service.open_key(&key).await.unwrap();
+    assert_eq!(opened.launched, 0);
+    assert!(f.spawner.take().is_empty());
+
     // An empty list opens nothing at all.
     service.set_first_open(&key, Some(vec![])).await.unwrap();
     let opened = service.open_key(&key).await.unwrap();

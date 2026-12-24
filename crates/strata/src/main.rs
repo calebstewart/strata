@@ -154,21 +154,19 @@ enum ProjectCommand {
     },
     /// Show or set what a project opens with when it opens with nothing in
     /// it (no saved terminals, no windows): `agents` (its agent window),
-    /// `terminal` (a terminal at its root), or both, and any program given
-    /// after `--`, started in the project's root (not in a terminal):
-    /// `strata project first-open notes terminal -- firefox --new-window`.
-    /// `nothing` opens nothing; `default` clears the project's own, so
+    /// `terminal` (a terminal at its root) and `app:<desktop id>` (an
+    /// installed app, started in its root), in order:
+    /// `strata project first-open notes terminal app:obsidian`. `nothing`
+    /// opens nothing; `default` clears the project's own, so
     /// `programs.strata.projects.firstOpen` decides (the agent window unless
-    /// set). Home opens with nothing.
+    /// set; a custom command goes there). Home opens with nothing. The
+    /// palette's "<project> opens with…" sets the same.
     FirstOpen {
         /// A project's name, id or path (see `strata project list`).
         project: String,
-        /// agents, terminal, nothing or default; with none (and no
-        /// command), shows the current setting.
+        /// agents, terminal, app:<id>, nothing or default; with none, shows
+        /// the current setting.
         what: Vec<String>,
-        /// A program and its arguments, after `--`.
-        #[arg(last = true)]
-        command: Vec<String>,
     },
     /// Give a project a new name. Only the name changes: its workspace,
     /// windows, terminals and agents stay as they are. Home keeps its name.
@@ -763,12 +761,8 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             });
         }
-        Command::Project(ProjectCommand::FirstOpen {
-            project,
-            what,
-            command,
-        }) => {
-            let reply = match first_open_value(&what, command)? {
+        Command::Project(ProjectCommand::FirstOpen { project, what }) => {
+            let reply = match first_open_value(&what)? {
                 Some(first_open) => call(
                     &mut client,
                     "project.firstOpen",
@@ -1869,15 +1863,15 @@ fn project_dir(projects: &Value, target: &str) -> Result<String, String> {
         .ok_or_else(|| format!("no project {target:?} (see `strata project list`)"))
 }
 
-/// `strata project first-open`'s words and command as `project.firstOpen`'s
+/// `strata project first-open`'s words as `project.firstOpen`'s
 /// `firstOpen`: a list, `null` for `default`, or `None` (nothing given) to
 /// show the current setting.
-fn first_open_value(what: &[String], command: Vec<String>) -> Result<Option<Value>, String> {
-    if what.is_empty() && command.is_empty() {
+fn first_open_value(what: &[String]) -> Result<Option<Value>, String> {
+    if what.is_empty() {
         return Ok(None);
     }
     let alone = |word: &str| {
-        if what.len() > 1 || !command.is_empty() {
+        if what.len() > 1 {
             Err(format!("{word} goes alone"))
         } else {
             Ok(())
@@ -1895,16 +1889,16 @@ fn first_open_value(what: &[String], command: Vec<String>) -> Result<Option<Valu
                 return Ok(Some(json!([])));
             }
             "agents" | "terminal" => list.push(json!(word)),
-            other => {
-                return Err(format!(
-                    "{}: not agents, terminal, nothing or default (a program goes after --)",
-                    clean(other)
-                ))
-            }
+            other => match other.strip_prefix("app:") {
+                Some(id) if !id.is_empty() => list.push(json!({ "app": id })),
+                _ => {
+                    return Err(format!(
+                        "{}: not agents, terminal, app:<desktop id>, nothing or default",
+                        clean(other)
+                    ))
+                }
+            },
         }
-    }
-    if !command.is_empty() {
-        list.push(json!({ "command": command }));
     }
     Ok(Some(Value::Array(list)))
 }
@@ -2556,15 +2550,13 @@ mod tests {
             "first-open",
             "notes",
             "terminal",
-            "--",
-            "firefox",
-            "--new-window",
+            "app:obsidian",
         ])
         .unwrap();
         assert!(matches!(
             cli.command,
-            Command::Project(ProjectCommand::FirstOpen { ref project, ref what, ref command })
-                if project == "notes" && what == &["terminal"] && command == &["firefox", "--new-window"]
+            Command::Project(ProjectCommand::FirstOpen { ref project, ref what })
+                if project == "notes" && what == &["terminal", "app:obsidian"]
         ));
         assert!(Cli::try_parse_from(["strata", "project", "first-open", "notes"]).is_ok());
         let cli =
@@ -2881,25 +2873,19 @@ mod tests {
     #[test]
     fn first_open_words_become_a_list() {
         let w = |words: &[&str]| words.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(first_open_value(&[], vec![]).unwrap(), None);
+        assert_eq!(first_open_value(&[]).unwrap(), None);
         assert_eq!(
-            first_open_value(&w(&["default"]), vec![]).unwrap(),
+            first_open_value(&w(&["default"])).unwrap(),
             Some(Value::Null)
         );
+        assert_eq!(first_open_value(&w(&["nothing"])).unwrap(), Some(json!([])));
         assert_eq!(
-            first_open_value(&w(&["nothing"]), vec![]).unwrap(),
-            Some(json!([]))
+            first_open_value(&w(&["agents", "terminal", "app:code"])).unwrap(),
+            Some(json!(["agents", "terminal", {"app": "code"}]))
         );
-        assert_eq!(
-            first_open_value(&w(&["agents", "terminal"]), w(&["code", "."])).unwrap(),
-            Some(json!(["agents", "terminal", {"command": ["code", "."]}]))
-        );
-        assert_eq!(
-            first_open_value(&[], w(&["firefox"])).unwrap(),
-            Some(json!([{"command": ["firefox"]}]))
-        );
-        assert!(first_open_value(&w(&["default", "agents"]), vec![]).is_err());
-        assert!(first_open_value(&w(&["nothing"]), w(&["x"])).is_err());
-        assert!(first_open_value(&w(&["browser"]), vec![]).is_err());
+        assert!(first_open_value(&w(&["default", "agents"])).is_err());
+        assert!(first_open_value(&w(&["nothing", "app:x"])).is_err());
+        assert!(first_open_value(&w(&["browser"])).is_err());
+        assert!(first_open_value(&w(&["app:"])).is_err());
     }
 }

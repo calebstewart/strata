@@ -170,7 +170,9 @@ function nightLight(part, after) {
         }];
 }
 
-// "Rename <project>…" for each project (project.rename: Palette.qml then
+// "<project> opens with…" for each project (project.firstOpen, #365:
+// Palette.qml's `opensFor` mode, firstopen.js), "Rename <project>…" for
+// each project (project.rename: Palette.qml then
 // takes the new name in the input), and "Forget <project>" for a closed one
 // with no windows left (project.forget, on a second Enter, whose row says
 // what goes with it): one whose
@@ -181,6 +183,15 @@ function projectActions(projects) {
     for (const p of projects ?? []) {
         if (p.home)
             continue;
+        out.push({
+            kind: "action",
+            key: "first-open:" + p.path,
+            glyph: "⇱",
+            label: p.name + " opens with…",
+            extra: "opens with first open empty project start agent window terminal app " + p.path,
+            hint: "project.firstOpen",
+            opensFor: p
+        });
         out.push({
             kind: "action",
             key: "rename:" + p.path,
