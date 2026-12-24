@@ -222,7 +222,7 @@ FloatingWindow {
     // One counts from its Start's answer, before the agents part has it,
     // until it has been seen there and gone.
     property var issueSessions: ({})
-    onSessionsChanged: {
+    function markIssueSessionsSeen() {
         let changed = false;
         const out = Object.assign({}, issueSessions);
         for (const n in out)
@@ -387,7 +387,10 @@ FloatingWindow {
             kept.append({ agentId: agent.id });
     }
     onAgentChanged: keepConversations()
-    onSessionsChanged: keepConversations()
+    onSessionsChanged: {
+        keepConversations();
+        markIssueSessionsSeen();
+    }
     onIntakeAgentChanged: keepConversations()
 
     // Half-typed replies, per tab, so switching tabs never sends one to
