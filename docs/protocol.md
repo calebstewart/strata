@@ -308,6 +308,12 @@ strata-core follows power-profiles-daemon (`org.freedesktop.UPower.PowerProfiles
 - **`vpn.get`**: no params. Returns the `vpn` part.
 
 strata-core follows NetworkManager's saved connections of type `vpn` (any plugin) and `wireguard`, and the active connections among them. It reads them again on each change notice (a connection added, removed or edited; `ActiveConnections` changing; an active connection's `StateChanged`) and on each change of NetworkManager's bus name; notices that come together are read once. An active connection that ends with a reason other than being asked to (`user-disconnected`) or deleted puts that reason in the connection's `error` (`needs a password` for `no-secrets`, `login failed`, `no answer`, `plugin failed to start`, `connection lost` for one that was up), which stays until the next attempt or the connection is next up. An end that comes before `ActivateConnection` replies is still put down to it, and one brought up that two readings in a row leave out counts as `couldn't connect`. Active connections that have ended but are still listed count as off, and only notices from NetworkManager's own bus name are believed. Only saved connections are brought up, and strata registers no secret agent: one whose secrets are "ask every time" fails unless another agent (nm-applet, say) answers. NetworkManager's `network-control` polkit action allows the active session, which strata-core's user service counts in.
+### Night light
+
+- **`nightLight.set`**: params `{"on": true}`. Turns night light on or off. With a schedule, turning it against the schedule holds that until the schedule's next change, or for a day when none is in sight (a polar night), then the schedule takes over again; and turning it to what the schedule says ends a hold. Without one, it stays as set. Kept in the store across restarts. Returns the [`nightLight` part](#parts). Only registered while `nightLight.enable` is on.
+- **`nightLight.get`**: no params. Returns the `nightLight` part.
+
+strata-core tells hyprsunset over its socket (`$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.hyprsunset.sock`, or `$XDG_RUNTIME_DIR/hypr/.hyprsunset.sock`): `temperature <K>` to tint, `identity` to stop. It asks `identity get` at least every 10 s and on every change, and puts hyprsunset right when it differs, so a restarted hyprsunset is tinted again. The schedule goes by the wall clock and the system time zone, read again each time, so a suspend, a clock change or a new time zone is caught within 10 s.
 
 ### Clipboard history
 
@@ -742,6 +748,15 @@ With more than one monitor, each shows its own project (#240). A project remembe
 ```
 
 `networkManager` is `false` (and `connections` empty) while NetworkManager is not running. `connections` is by name. `kind` is `WireGuard`, the VPN plugin's name (`OpenVPN`, `OpenConnect`, `strongSwan`, …), or `VPN` for a plugin strata does not know. `state` is `off`, `activating`, `activated` or `deactivating`. `lastUsed` is NetworkManager's `connection.timestamp` (unix seconds; `0` for never). `pending` is `up` or `down` while strata's call is under way, else `""`. `error` is why the last attempt failed or the connection dropped, or `""`.
+**`nightLight`**: night light (#252; `nightLight.*`), while `nightLight.enable` is on.
+
+```json
+{"available": true, "on": true, "temperature": 4000,
+ "schedule": {"from": "sunset", "to": "sunrise"}, "scheduled": true, "held": false,
+ "next": 1797061680000, "nextIfToggled": 1797096720000, "error": null}
+```
+
+`available`: hyprsunset answered the last request. `on` is whether it is tinted (or would be, while hyprsunset is down). `schedule` is the configured one as written, or `null`; `scheduled` whether it is in use (a sun end with no location is not). `held`: turned against the schedule. `next` is when it next turns on or off by itself (unix ms), and `nextIfToggled` when it would after a `nightLight.set` the other way; both `null` without a schedule, or when that is more than a few days out (a polar night). `error` is why hyprsunset could not be told, or why the schedule is not used; else `null`.
 
 **`notifications`**: notification history, unread count, focus mode and app rules.
 

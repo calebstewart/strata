@@ -99,7 +99,7 @@ programs.strata.overlay = {
 | Option | Default | |
 |---|---|---|
 | `overlay.sliders` | `[ "volume" "mic" "brightness" ]` | The sliders, in order, in one row. `[ ]` leaves out the row |
-| `overlay.tiles` | `[ "network" "bluetooth" "keep-awake" "spend" "power-mode" "charge-limit" ]` | The toggle tiles, in order. `[ ]` leaves only the sliders |
+| `overlay.tiles` | `[ "network" "bluetooth" "keep-awake" "spend" "power-mode" "charge-limit" "night-light" ]` | The toggle tiles, in order. `[ ]` leaves only the sliders |
 
 Each name can appear once.
 
@@ -118,6 +118,7 @@ Each name can appear once.
 | `power-mode` | Power mode | power-profiles-daemon is missing |
 | `charge-limit` | Charge limit | the battery has no limit |
 | `vpn` | VPN (not in the default) | NetworkManager has no saved VPN or WireGuard connection (`--` without NetworkManager or strata-core) |
+| `night-light` | Night light | [`nightLight.enable`](#night-light) is off (`--` without strata-core or hyprsunset) |
 
 Tiles fill rows of four in list order. The last row never holds a tile alone: five tiles are laid out 3 + 2. The tiles in a row share its width. When a tile's device is missing, the next tile in the list takes its place. The shade shows at most 8 tiles (two rows), so you can list more than that: on a machine that lacks some of the devices, the extra names fill in.
 
@@ -186,6 +187,29 @@ programs.strata.chargeLimit = 85;
 | `chargeLimit` | `null` | The percentage the battery stops charging at while the limit is on, 20 to 100. `null` leaves UPower's own (80%). Written to UPower's hwdb (`CHARGE_LIMIT`), with a start threshold 10 below for batteries that have one; applies after a reboot, or `udevadm trigger -s power_supply` and a restart of `upower.service` |
 
 Turning the limit on or off is not an option: the tile and the palette do it, and UPower remembers it across reboots.
+
+## Night light
+
+The [Night light tile](usage.md#status-line-and-overlay) and its palette entry tint every screen warm, through hyprsunset, which strata runs as `strata-hyprsunset.service`. With no schedule it is a plain switch.
+
+```nix
+programs.strata.nightLight = {
+  temperature = 3400;
+  schedule = { from = "sunset"; to = "sunrise"; };
+  # Optional: without it, the time zone's main city.
+  location = { latitude = 51.5; longitude = -0.1; };
+};
+```
+
+| Option | Default | |
+|---|---|---|
+| `nightLight.enable` | `true` | The tile, the palette entry and hyprsunset. Off, the tile is left out. Turn it off to run `services.hyprsunset` yourself: two cannot tint at once, so having both fails evaluation |
+| `nightLight.package` | `pkgs.hyprsunset` | hyprsunset 0.2 or later (its socket) |
+| `nightLight.temperature` | `4000` | The tint, in kelvin, 1000 to 20000. Lower is warmer; 6500 is about neutral |
+| `nightLight.schedule` | `null` | `{ from; to; }`: when it comes on and goes off by itself. Each end is `"HH:MM"` (local time), `"sunset"` or `"sunrise"`, so `{ from = "sunset"; to = "06:30"; }` works too. `null` makes it a plain switch |
+| `nightLight.location` | `null` | `{ latitude; longitude; }` in degrees (south and west negative), for sunset and sunrise. `null`: the main city of the system's time zone, from tzdata's `zone1970.tab`, which in a wide zone can put them up to about an hour out. With neither (a zone such as `UTC`), a sun schedule is not used and the tile says so |
+
+hyprsunset is started untinted and with an empty config, so profiles in `~/.config/hypr/hyprsunset.conf` are ignored: the schedule is strata's.
 
 ## Clipboard history
 

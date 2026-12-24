@@ -498,4 +498,106 @@ Rectangle {
             pill.kind = "volume";
         }
     }
+
+    NightLightState {
+        id: night
+    }
+
+    SignalSpy {
+        id: nightChanged
+
+        target: night
+        signalName: "changed"
+    }
+
+    // The night light pill (#252): when it shows and what it says.
+    TestCase {
+        name: "NightLightState"
+
+        function part(on, extra) {
+            return Object.assign({ available: true, on: on, temperature: 4000, schedule: null, scheduled: false, held: false, next: null, nextIfToggled: null, error: null }, extra ?? {});
+        }
+
+        function init() {
+            night.part = null;
+            night.now = new Date(2026, 11, 22, 12, 0).getTime();
+            nightChanged.clear();
+        }
+
+        function test_the_first_part_shows_nothing() {
+            night.part = part(true);
+            compare(nightChanged.count, 0);
+            // Nor does strata-core coming back with it on.
+            night.part = null;
+            night.part = part(true);
+            compare(nightChanged.count, 0);
+        }
+
+        function test_on_and_off_with_what_comes_next() {
+            night.part = part(false);
+            const sunrise = new Date(2026, 11, 23, 6, 48).getTime();
+            night.part = part(true, { scheduled: true, next: sunrise });
+            compare(nightChanged.count, 1);
+            verify(night.on);
+            compare(night.word, "Night light on");
+            compare(night.detail, "off tomorrow at " + Qt.formatTime(new Date(sunrise), Theme.clockFormat));
+            const sunset = new Date(2026, 11, 22, 16, 31).getTime();
+            night.part = part(false, { scheduled: true, next: sunset });
+            compare(nightChanged.count, 2);
+            verify(!night.on);
+            compare(night.word, "Night light off");
+            compare(night.detail, "on at " + Qt.formatTime(new Date(sunset), Theme.clockFormat));
+            // No schedule: the word alone.
+            night.part = part(true);
+            compare(night.detail, "");
+        }
+
+        function test_other_changes_show_nothing() {
+            night.part = part(true, { next: 5000 });
+            night.part = part(true, { next: 9000, held: true });
+            compare(nightChanged.count, 0);
+        }
+
+        function test_hyprsunset_down_is_passed_over() {
+            // strata-core's first part, before it has asked hyprsunset.
+            night.part = part(false, { available: false });
+            night.part = part(true);
+            compare(nightChanged.count, 0);
+            // Down while the schedule turns it off: nothing to see then,
+            // and the pill when hyprsunset is back and the screen changes.
+            night.part = part(false, { available: false });
+            compare(nightChanged.count, 0);
+            night.part = part(false);
+            compare(nightChanged.count, 1);
+            verify(!night.on);
+        }
+    }
+
+    TestCase {
+        name: "OsdNightPill"
+        when: windowShown
+
+        function test_a_sunset_a_word_and_the_detail() {
+            pill.kind = "night";
+            pill.nightWord = "Night light on";
+            pill.nightDetail = "off at 06:48";
+            pill.nightOn = true;
+            const glyph = findChild(pill, "glyph");
+            const value = findChild(pill, "value");
+            const amount = findChild(pill, "amount");
+            compare(glyph.name, "sunset");
+            compare(value.text, "Night light on");
+            compare(value.color, Theme.foreground);
+            verify(amount.visible);
+            compare(amount.text, "off at 06:48");
+            verify(!findChild(pill, "track").visible);
+
+            pill.nightWord = "Night light off";
+            pill.nightDetail = "";
+            pill.nightOn = false;
+            compare(value.color, Theme.text3);
+            verify(!amount.visible);
+            pill.kind = "volume";
+        }
+    }
 }

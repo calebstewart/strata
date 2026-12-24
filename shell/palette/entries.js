@@ -151,6 +151,25 @@ function power(part) {
     return out;
 }
 
+// Night light (#252), from strata-core's `nightLight` part (or null
+// without it): "Turn night light on" or "… off", while hyprsunset is
+// there. `after` is when the schedule takes over again once it is turned
+// ("off tomorrow at 06:48", nightlight.js afterToggle), "" without a
+// schedule.
+function nightLight(part, after) {
+    if (!part || !part.available)
+        return [];
+    return [{
+            kind: "action",
+            key: "toggle:night-light",
+            glyph: "◒",
+            label: "Turn night light " + (part.on ? "off" : "on"),
+            extra: "night light blue light filter warm colour color temperature hyprsunset sunset redshift",
+            hint: after || ("night light " + (part.on ? "on" : "off")),
+            powerCall: { method: "nightLight.set", params: { on: !part.on } }
+        }];
+}
+
 // "Rename <project>…" for each project (project.rename: Palette.qml then
 // takes the new name in the input), and "Forget <project>" for a closed one
 // with no windows left (project.forget, on a second Enter, whose row says

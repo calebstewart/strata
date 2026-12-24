@@ -13,8 +13,9 @@ QtObject {
     id: state
 
     // What the pill shows: "volume", "brightness", "mic", "power" (the
-    // charging pill, #244) or "focus" (focus mode starting or ending,
-    // #248); empty before the first call.
+    // charging pill, #244), "focus" (focus mode starting or ending, #248)
+    // or "night" (night light turning on or off, #252); empty before the
+    // first call.
     property string kind: ""
     property bool shown: false
     // The overlay is open: hide, and ignore calls until it closes.
@@ -29,7 +30,7 @@ QtObject {
 
     // A key changed `k`'s level. False for an unknown kind.
     function show(k) {
-        if (k !== "volume" && k !== "brightness" && k !== "mic" && k !== "power" && k !== "focus")
+        if (k !== "volume" && k !== "brightness" && k !== "mic" && k !== "power" && k !== "focus" && k !== "night")
             return false;
         if (suppressed)
             return true;
@@ -38,7 +39,7 @@ QtObject {
             showing();
             shown = true;
         }
-        holdTimer.interval = k === "power" ? powerHold : k === "focus" ? focusHold : hold;
+        holdTimer.interval = k === "power" ? powerHold : k === "focus" || k === "night" ? focusHold : hold;
         holdTimer.restart();
         return true;
     }

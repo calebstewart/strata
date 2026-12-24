@@ -27,7 +27,9 @@ let
           suspendAfter
           ;
       };
-      overlayTiles = cfg.overlay.tiles;
+      # Night light's tile only with night light (nightlight.nix).
+      overlayTiles =
+        if cfg.nightLight.enable then cfg.overlay.tiles else lib.remove "night-light" cfg.overlay.tiles;
       overlaySliders = cfg.overlay.sliders;
       trayHidden = cfg.tray.hidden;
     }
@@ -94,6 +96,16 @@ let
         # (crates/strata-core/src/attention/battery.rs).
         battery = {
           inherit (cfg.battery) low critical criticalAction;
+        };
+        # Night light (crates/strata-core/src/nightlight, nightlight.nix):
+        # hyprsunset's tint on a schedule or by hand.
+        nightLight = {
+          inherit (cfg.nightLight)
+            enable
+            temperature
+            schedule
+            location
+            ;
         };
         # Per-app notification rules
         # (crates/strata-core/src/notifications/mod.rs).

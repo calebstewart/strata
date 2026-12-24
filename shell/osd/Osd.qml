@@ -3,7 +3,8 @@
 // pill says when the battery is plugged in, unplugged, or done charging
 // (#244, PowerState), watched from UPower rather than asked for, and when
 // focus mode starts or ends (#248, FocusState), watched from strata-core's
-// `notifications` part.
+// `notifications` part, and when night light turns on or off (#252,
+// NightLightState), watched from its `nightLight` part.
 //
 // The key binds ask for it (nix/hm/keymap.nix): each runs its wpctl or
 // brightnessctl command, then `quickshell ipc call osd volume` (or `mic`), or
@@ -85,6 +86,14 @@ Scope {
         onChipSeen: NotificationCentre.chipFocusProject = ""
     }
 
+    // The night light pill (#252): on or off, by hand or by the schedule.
+    NightLightState {
+        id: nightState
+
+        part: StrataState.connected ? (StrataState.parts.nightLight ?? null) : null
+        onChanged: state.show("night")
+    }
+
     OsdState {
         id: state
 
@@ -158,6 +167,9 @@ Scope {
             focusWord: focusState.word
             focusDetail: focusState.detail
             focusOn: focusState.active
+            nightWord: nightState.word
+            nightDetail: nightState.detail
+            nightOn: nightState.on
 
             x: pill.shadowRoom
             width: implicitWidth

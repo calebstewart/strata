@@ -37,6 +37,7 @@
     "spend"
     "power-mode"
     "charge-limit"
+    "night-light"
   ],
   overlaySliders ? [
     "volume"

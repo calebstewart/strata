@@ -10,6 +10,9 @@ futures-util = { version = "0.3", default-features = false }
 # An attached image over the API's cap is scaled down when the user asks
 # (agents/attachment.rs, #267): decoding and encoding of the four formats
 # the API takes, nothing else (no rayon, no other codecs).
+# Night light's schedule (nightlight/, #252): local times and dates in the
+# system's time zone, read from the zoneinfo files (no bundled tzdb).
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # Agent replies are markdown: parsed here and sent as a safe subset
 # (agents/messages/markdown.rs). No HTML writer, no command-line tool.

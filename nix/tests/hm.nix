@@ -162,6 +162,29 @@ let
   remoteFiles =
     (hm.extendModules { modules = [ { programs.strata.agents.remote.enable = true; } ]; })
     .config.home-files;
+  # Night light (#252) on a sun schedule, warmer, with a location; and
+  # turned off, with its tile listed.
+  nightFiles =
+    (hm.extendModules {
+      modules = [
+        {
+          programs.strata.nightLight = {
+            temperature = 3400;
+            schedule = {
+              from = "sunset";
+              to = "7:30";
+            };
+            location = {
+              latitude = 51.5;
+              longitude = -0.1;
+            };
+          };
+        }
+      ];
+    }).config.home-files;
+  noNightFiles =
+    (hm.extendModules { modules = [ { programs.strata.nightLight.enable = false; } ]; })
+    .config.home-files;
   # strata's lock screen turned off: the volume keys call strata-shell's
   # pill alone.
   noLockFiles =
@@ -504,7 +527,28 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and (.share.slurp | endswith("/bin/slurp"))
     and (.capture.pwDump | endswith("/bin/pw-dump"))
     and (has("remote") | not)
+    and .nightLight == {"enable": true, "temperature": 4000, "schedule": null, "location": null}
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
+
+  # Night light (#252): hyprsunset under strata.target, untinted and with
+  # no profiles of its own, and the schedule in strata-core's config.
+  grep -qE '^ExecStart=/nix/store/[^ ]*-hyprsunset-[^/]*/bin/hyprsunset --identity --config /nix/store/[^ ]*-hyprsunset.conf$' "$units/strata-hyprsunset.service" \
+    || { echo "strata-hyprsunset.service does not run hyprsunset untinted"; cat "$units/strata-hyprsunset.service"; exit 1; }
+  grep -qx 'PartOf=strata.target' "$units/strata-hyprsunset.service" \
+    && test -e "$units/strata.target.wants/strata-hyprsunset.service" \
+    || { echo "strata-hyprsunset.service is not part of strata.target"; exit 1; }
+  nightCore=$(grep -o -- '--config /nix/store/[^ ]*' ${nightFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
+  ${pkgs.lib.getExe pkgs.jq} -e '
+    .nightLight == {"enable": true, "temperature": 3400, "schedule": {"from": "sunset", "to": "7:30"}, "location": {"latitude": 51.5, "longitude": -0.1}}
+  ' "$nightCore" >/dev/null || { echo "the night light schedule does not reach strata-core:"; cat "$nightCore"; exit 1; }
+  test ! -e ${noNightFiles}/.config/systemd/user/strata-hyprsunset.service \
+    || { echo "strata-hyprsunset.service with night light off"; exit 1; }
+  noNightCore=$(grep -o -- '--config /nix/store/[^ ]*' ${noNightFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
+  ${pkgs.lib.getExe pkgs.jq} -e '.nightLight.enable == false' "$noNightCore" >/dev/null \
+    || { echo "strata-core is not told night light is off"; cat "$noNightCore"; exit 1; }
+  noNightShell=$(grep -o '/nix/store/[^ ]*/share/strata/shell' ${noNightFiles}/.config/systemd/user/strata-shell.service | head -n1)
+  grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","spend","power-mode","charge-limit"]' "$noNightShell/ShellConfig.qml" \
+    || { echo "night light's tile stays with night light off"; cat "$noNightShell/ShellConfig.qml"; exit 1; }
 
   # Remote access: off by default (no unit, nothing in the config above);
   # on, the bridge runs under strata.target and strata-core offers setup.
@@ -824,7 +868,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "ShellConfig.qml lacks a skipped lock as -1"; cat "$qshell/ShellConfig.qml"; exit 1; }
   # The overlay's tiles and sliders (#249): today's set by default, and the
   # home's own, in its order.
-  grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","spend","power-mode","charge-limit"]' "$shell/ShellConfig.qml" \
+  grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","spend","power-mode","charge-limit","night-light"]' "$shell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks the default overlay tiles"; cat "$shell/ShellConfig.qml"; exit 1; }
   grep -qF 'overlaySliders: ["volume","mic","brightness"]' "$shell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks the default overlay sliders"; cat "$shell/ShellConfig.qml"; exit 1; }
