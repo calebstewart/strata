@@ -5,6 +5,7 @@
 //! notification router hides toasts while locked, and keep awake (`awake`)
 //! lets the screens go off. Keep awake takes its idle inhibitor here, and
 //! the portal's Inhibit (`inhibit`) its apps' idle, sleep and shutdown ones.
+//! Notification sounds ask about the lid ([`Lid`]).
 
 use std::future::Future;
 use std::os::fd::{AsFd, BorrowedFd};
@@ -160,6 +161,74 @@ pub fn remote(agents: Arc<crate::agents::AgentService>) -> LockSink {
 /// The notification router as a lock sink.
 pub fn notifications(router: Arc<crate::notifications::Notifications>) -> LockSink {
     Box::new(move |locked| router.set_locked(locked))
+}
+
+/// The lid, for notification sounds: logind's `LidClosed` (which signals
+/// its changes) and `Docked` (which does not, so it is read when needed).
+#[zbus::proxy(
+    interface = "org.freedesktop.login1.Manager",
+    default_service = "org.freedesktop.login1",
+    default_path = "/org/freedesktop/login1"
+)]
+trait LidManager {
+    #[zbus(property)]
+    fn lid_closed(&self) -> zbus::Result<bool>;
+
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn docked(&self) -> zbus::Result<bool>;
+}
+
+/// Whether anyone is likely at the machine, as notification sounds ask
+/// ([`crate::notifications::sound::Away`]): away while the lid is shut
+/// and nothing is docked (no external display or dock). Without logind,
+/// never away.
+#[derive(Default)]
+pub struct Lid {
+    manager: OnceCell<Option<LidManagerProxy<'static>>>,
+}
+
+impl Lid {
+    async fn manager(&self) -> Option<&LidManagerProxy<'static>> {
+        self.manager
+            .get_or_init(|| async {
+                let proxy = async {
+                    let connection = zbus::Connection::system().await?;
+                    LidManagerProxy::new(&connection).await
+                };
+                match proxy.await {
+                    Ok(p) => Some(p),
+                    Err(err) => {
+                        tracing::warn!(
+                            "cannot read the lid from logind ({err}); \
+                             notification sounds play with the lid shut"
+                        );
+                        None
+                    }
+                }
+            })
+            .await
+            .as_ref()
+    }
+
+    /// The lid is shut and nothing is docked. `LidClosed` comes from the
+    /// proxy's cache, which its change signal keeps current; `Docked` is
+    /// read from logind only then.
+    pub async fn away(&self) -> bool {
+        let Some(m) = self.manager().await else {
+            return false;
+        };
+        if !m.lid_closed().await.unwrap_or(false) {
+            return false;
+        }
+        !m.docked().await.unwrap_or(true)
+    }
+
+    pub fn into_away(self: Arc<Self>) -> crate::notifications::sound::Away {
+        Arc::new(move || {
+            let lid = self.clone();
+            Box::pin(async move { lid.away().await })
+        })
+    }
 }
 
 /// Suspends or hibernates the machine (the battery's critical action).

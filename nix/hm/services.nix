@@ -110,7 +110,25 @@ let
         # Per-app notification rules
         # (crates/strata-core/src/notifications/mod.rs).
         notifications = {
-          inherit (cfg.notifications) mute noToasts;
+          inherit (cfg.notifications) mute noToasts silent;
+          # Sounds (crates/strata-core/src/notifications/sound.rs): pw-play
+          # from the pipewire already here for pw-dump, and
+          # sound-theme-freedesktop as the theme searched last.
+          sound = {
+            inherit (cfg.notifications.sound)
+              enable
+              whileLocked
+              whileSharing
+              theme
+              normal
+              critical
+              agent
+              volume
+              selfSounding
+              ;
+            player = lib.getExe' pkgs.pipewire "pw-play";
+            fallback = "${pkgs.sound-theme-freedesktop}/share/sounds";
+          };
         };
         # Hosted agents' worktrees (crates/strata-core/src/agents/worktree.rs).
         git = lib.getExe config.programs.git.package;

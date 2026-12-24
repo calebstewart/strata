@@ -261,16 +261,19 @@ enum NotificationsCommand {
         duration: Option<String>,
     },
     /// Set an app's rule: --mute (its notifications go only to the history,
-    /// already read), --no-toasts (to the history, unread, never a toast)
-    /// or --clear. Without an app, list the rules. Rules from
-    /// programs.strata.notifications cannot be changed here.
+    /// already read), --no-toasts (to the history, unread, never a toast),
+    /// --silent (toasts, but no sound) or --clear. Without an app, list the
+    /// rules. Rules from programs.strata.notifications cannot be changed
+    /// here.
     Rule {
         /// The application name, as `list` shows it (any case).
         app: Option<String>,
-        #[arg(long, requires = "app", conflicts_with_all = ["no_toasts", "clear"])]
+        #[arg(long, requires = "app", conflicts_with_all = ["no_toasts", "silent", "clear"])]
         mute: bool,
-        #[arg(long, requires = "app", conflicts_with = "clear")]
+        #[arg(long, requires = "app", conflicts_with_all = ["silent", "clear"])]
         no_toasts: bool,
+        #[arg(long, requires = "app", conflicts_with = "clear")]
+        silent: bool,
         #[arg(long, requires = "app")]
         clear: bool,
     },
@@ -1077,6 +1080,7 @@ fn run(cli: Cli) -> Result<(), String> {
             app,
             mute,
             no_toasts,
+            silent,
             clear,
         }) => match app {
             None => {
@@ -1084,11 +1088,12 @@ fn run(cli: Cli) -> Result<(), String> {
                 print_or(json_out, &reply, || describe_rules(&reply));
             }
             Some(app) => {
-                let rule = match (mute, no_toasts, clear) {
-                    (true, _, _) => json!("mute"),
-                    (_, true, _) => json!("noToasts"),
-                    (_, _, true) => Value::Null,
-                    _ => return Err("give --mute, --no-toasts or --clear".into()),
+                let rule = match (mute, no_toasts, silent, clear) {
+                    (true, ..) => json!("mute"),
+                    (_, true, ..) => json!("noToasts"),
+                    (_, _, true, _) => json!("silent"),
+                    (.., true) => Value::Null,
+                    _ => return Err("give --mute, --no-toasts, --silent or --clear".into()),
                 };
                 let reply = call(
                     &mut client,
@@ -1891,6 +1896,7 @@ fn describe_rule(rule: Option<&str>) -> &'static str {
     match rule {
         Some("mute") => "muted (history only, already read)",
         Some("noToasts") => "no toasts (history, unread)",
+        Some("silent") => "silent (toasts, no sound)",
         Some(_) => "a rule this strata does not know",
         None => "no rule (routed as usual)",
     }
@@ -1916,8 +1922,10 @@ fn describe_rules(reply: &Value) -> String {
             let (word, from) = match (rule, config) {
                 ("mute", true) => ("mute", "programs.strata.notifications.mute"),
                 ("noToasts", true) => ("no toasts", "programs.strata.notifications.noToasts"),
+                ("silent", true) => ("silent", "programs.strata.notifications.silent"),
                 ("mute", false) => ("mute", "set in the centre or the CLI"),
                 ("noToasts", false) => ("no toasts", "set in the centre or the CLI"),
+                ("silent", false) => ("silent", "set in the centre or the CLI"),
                 (_, true) => ("unknown", "the daemon config"),
                 (_, false) => ("unknown", "set in the centre or the CLI"),
             };
@@ -2481,6 +2489,11 @@ mod tests {
              Slack    no toasts  set in the centre or the CLI"
         );
         assert_eq!(describe_rule(None), "no rule (routed as usual)");
+        assert_eq!(
+            describe_rules(&json!([{"app": "Steam", "rule": "silent", "config": true}])),
+            "Steam  silent     programs.strata.notifications.silent"
+        );
+        assert_eq!(describe_rule(Some("silent")), "silent (toasts, no sound)");
         // A rule this CLI does not know is not passed off as another.
         assert_eq!(
             describe_rules(&json!([{"app": "X", "rule": "later", "config": false}])),

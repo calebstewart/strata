@@ -25,14 +25,15 @@
 //               window; on "+N older", show them
 //   r           reply inline, where the notification takes one
 //   x, Delete   dismiss (it leaves the history, as × does)
-//   m           cycle the selected notification's app's rule: normal, no
-//               toasts (history, unread), muted (history, read)
+//   m           cycle the selected notification's app's rule: normal,
+//               silent (toasts, no sound), no toasts (history, unread),
+//               muted (history, read)
 //   c           clear the selected notification's group (press twice)
 //   C           clear all (press twice)
 //   Esc         close (or cancel a reply)
 //
-// An app's rule (#248) shows as a chip on its group's header ("no toasts",
-// "muted"); `m` or a click on it moves to the next (notifications.rule).
+// An app's rule (#248) shows as a chip on its group's header ("silent",
+// "no toasts", "muted"); `m` or a click on it moves to the next (notifications.rule).
 // Rules set in programs.strata.notifications cannot be changed here:
 // strata-core refuses, and the status line says where to. Agents' groups
 // have no rule (focus mode governs them).
@@ -330,7 +331,7 @@ PanelWindow {
         });
     }
 
-    // Moves an app's rule on (none, no toasts, muted, none).
+    // Moves an app's rule on (none, silent, no toasts, muted, none).
     function cycleRule(app) {
         const rule = Centre.nextRule(Centre.ruleOf(notes?.rules, app)?.rule ?? null);
         StrataState.call("notifications.rule", { app: app, rule: rule }, err => {

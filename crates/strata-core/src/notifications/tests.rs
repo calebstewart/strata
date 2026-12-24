@@ -566,6 +566,7 @@ async fn app_rules_from_the_centre_and_the_config() {
     f.router.set_config_rules(
         &["Spotify".into(), " ".into()],
         &["Steam".into(), "spotify".into()],
+        &[],
     );
     f.router.set_rule("Slack", Some(Rule::NoToasts)).unwrap();
     assert_eq!(
@@ -1738,7 +1739,8 @@ async fn quiet_updates_toast_only_while_the_toast_is_up() {
 #[tokio::test]
 async fn rules_match_the_desktop_entry_too() {
     let mut f = Fixture::new();
-    f.router.set_config_rules(&["org.example.Chat".into()], &[]);
+    f.router
+        .set_config_rules(&["org.example.Chat".into()], &[], &[]);
     f.router
         .set_rule("org.example.quiet", Some(Rule::NoToasts))
         .unwrap();
@@ -1769,4 +1771,196 @@ async fn tray_notifications_are_not_missed_while_locked() {
     assert!(f.router.lock().missed.is_empty());
     f.notify(app("message", Urgency::Normal));
     assert_eq!(f.router.lock().missed.len(), 1);
+}
+
+/// A sound player that remembers what it was asked to play.
+#[derive(Default)]
+struct Heard(std::sync::Mutex<Vec<sound::Request>>);
+
+impl sound::Chime for Heard {
+    fn chime(&self, request: sound::Request) {
+        self.0.lock().unwrap().push(request);
+    }
+}
+
+impl Heard {
+    /// What was played since the last call: each sound's first name.
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+            .into_iter()
+            .map(|r| r.names.first().cloned().unwrap_or_default())
+            .collect()
+    }
+}
+
+fn heard(f: &Fixture) -> Arc<Heard> {
+    let heard = Arc::new(Heard::default());
+    f.router.set_chime(heard.clone());
+    heard
+}
+
+#[tokio::test]
+async fn sounds_follow_the_toasts() {
+    let f = Fixture::new();
+    let heard = heard(&f);
+    f.router
+        .set_config_rules(&["Muted".into()], &["Quiet".into()], &["Spotify".into()]);
+    f.notify(app("normal", Urgency::Normal));
+    f.notify(app("critical", Urgency::Critical));
+    assert_eq!(heard.take(), ["message-new-instant", "dialog-warning"]);
+
+    // No toast, no sound.
+    f.notify(app("low", Urgency::Low));
+    let tray = Incoming {
+        tray: true,
+        ..app("tray", Urgency::Normal)
+    };
+    f.notify(tray);
+    for name in ["Muted", "Quiet", "Spotify"] {
+        f.notify(Incoming {
+            app: name.into(),
+            ..app("ruled", Urgency::Critical)
+        });
+    }
+    assert!(heard.take().is_empty());
+
+    // Focus mode on the current project: no toast, no sound; through it, both.
+    f.focus_project(Some(1));
+    f.router.set_focus(None, Some(true), None).unwrap();
+    f.notify(app("focused", Urgency::Normal));
+    assert!(heard.take().is_empty());
+    let agent = Incoming {
+        source: Source::Agent,
+        project: Some("1".into()),
+        ..app("agent", Urgency::Normal)
+    };
+    f.notify(agent);
+    assert_eq!(heard.take(), ["message-new-instant"]);
+    f.router.set_focus(None, Some(false), None).unwrap();
+
+    // Off is off.
+    f.router.set_sound(sound::Settings {
+        enable: false,
+        ..sound::Settings::default()
+    });
+    f.notify(app("off", Urgency::Critical));
+    assert!(heard.take().is_empty());
+}
+
+#[tokio::test]
+async fn sounds_behind_the_lock_and_during_a_share() {
+    let f = Fixture::new();
+    let heard = heard(&f);
+
+    // Locked: no toast, but a sound (unless the settings say not).
+    f.router.set_locked(true);
+    let id = f.notify(app("locked", Urgency::Normal));
+    assert_eq!(f.part()["toasts"], json!([]));
+    assert_eq!(heard.take(), ["message-new-instant"]);
+    // A replacement behind the lock stays quiet: a progress bar must not
+    // chirp.
+    f.notify(Incoming {
+        replaces: Some(id),
+        ..app("locked again", Urgency::Normal)
+    });
+    assert!(heard.take().is_empty());
+    f.router.set_sound(sound::Settings {
+        while_locked: false,
+        ..sound::Settings::default()
+    });
+    f.notify(app("locked, quiet", Urgency::Critical));
+    assert!(heard.take().is_empty());
+    f.router.set_locked(false);
+    // The unlock summary toasts, but what it counts already sounded.
+    assert_eq!(f.part()["toasts"].as_array().unwrap().len(), 1);
+    assert!(heard.take().is_empty());
+
+    // A share: silent unless the settings say otherwise.
+    f.router.set_sound(sound::Settings::default());
+    assert!(f.router.screencast(Screencast::Started));
+    f.notify(app("shared", Urgency::Critical));
+    assert!(heard.take().is_empty());
+    f.router.set_sound(sound::Settings {
+        while_sharing: true,
+        ..sound::Settings::default()
+    });
+    f.notify(app("shared, heard", Urgency::Normal));
+    assert_eq!(heard.take(), ["message-new-instant"]);
+    // Still only when it would toast: low stays quiet.
+    f.notify(app("shared, low", Urgency::Low));
+    assert!(heard.take().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn replacements_sound_only_when_they_toast_anew() {
+    let f = Fixture::new();
+    let heard = heard(&f);
+    let id = f.notify(app("0%", Urgency::Normal));
+    assert_eq!(heard.take().len(), 1);
+    // Its toast is still up: updated in place, quietly.
+    for p in ["10%", "20%"] {
+        f.notify(Incoming {
+            replaces: Some(id),
+            ..app(p, Urgency::Normal)
+        });
+    }
+    assert!(heard.take().is_empty());
+    // Gone: a replacement toasts again, and sounds.
+    tokio::time::sleep(Duration::from_millis(u64::from(TOAST_MS) + 10)).await;
+    f.notify(Incoming {
+        replaces: Some(id),
+        ..app("done", Urgency::Normal)
+    });
+    assert_eq!(heard.take().len(), 1);
+    // A quiet update (the portal's, without show-as-new) never does.
+    tokio::time::sleep(Duration::from_millis(u64::from(TOAST_MS) + 10)).await;
+    f.notify(Incoming {
+        replaces: Some(id),
+        quiet_update: true,
+        ..app("quietly", Urgency::Normal)
+    });
+    assert!(heard.take().is_empty());
+}
+
+#[tokio::test]
+async fn silent_is_a_rule_of_its_own() {
+    let f = Fixture::new();
+    let heard = heard(&f);
+    f.router.set_sound(sound::Settings {
+        self_sounding: ["discord".to_owned()].into(),
+        ..sound::Settings::default()
+    });
+    f.router.set_rule("Spotify", Some(Rule::Silent)).unwrap();
+    assert_eq!(
+        f.part()["rules"],
+        json!([{"app": "Spotify", "rule": "silent", "config": false}])
+    );
+    // Toasts, unread, but no sound.
+    f.notify(Incoming {
+        app: "spotify".into(),
+        ..app("track", Urgency::Normal)
+    });
+    assert_eq!(f.part()["toasts"].as_array().unwrap().len(), 1);
+    assert_eq!(f.part()["unread"], json!(1));
+    // Discord plays its own, unless it asks for ours.
+    f.notify(Incoming {
+        app: "Discord".into(),
+        ..app("dm", Urgency::Normal)
+    });
+    assert!(heard.take().is_empty());
+    f.notify(Incoming {
+        app: "Discord".into(),
+        sound: sound::Hint::fdo(false, None, Some("bell".into())),
+        ..app("dm", Urgency::Normal)
+    });
+    assert_eq!(heard.take(), ["bell"]);
+
+    // A config rule names the option it lives in when refused.
+    f.router.set_config_rules(&[], &[], &["Steam".into()]);
+    let err = f.router.set_rule("steam", Some(Rule::Mute)).unwrap_err();
+    assert!(
+        err.message.contains("notifications.silent"),
+        "{}",
+        err.message
+    );
 }

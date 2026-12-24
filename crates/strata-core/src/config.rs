@@ -157,16 +157,66 @@ pub struct SpendConfig {
 }
 
 /// Per-app notification rules (#248), from
-/// `programs.strata.notifications.{mute,noToasts}`: app names as the
+/// `programs.strata.notifications.{mute,noToasts,silent}`: app names as the
 /// notification centre shows them, compared case-insensitively. They win
-/// over rules set in the centre or the CLI, which cannot change them.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+/// over rules set in the centre or the CLI, which cannot change them. And
+/// the sounds (#387).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct NotificationsConfig {
     /// Only the history, already read.
     pub mute: Vec<String>,
     /// The history, unread; never a toast.
     pub no_toasts: Vec<String>,
+    /// Toasts as usual, but strata plays no sound.
+    pub silent: Vec<String>,
+    pub sound: SoundConfig,
+}
+
+/// Notification sounds (notifications::sound, #387), from
+/// `programs.strata.notifications.sound`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct SoundConfig {
+    pub enable: bool,
+    /// Sounds play behind the lock screen.
+    pub while_locked: bool,
+    /// Sounds play while a screencast runs.
+    pub while_sharing: bool,
+    /// The freedesktop sound theme.
+    pub theme: String,
+    /// Theme sound names; "" for none.
+    pub normal: String,
+    pub critical: String,
+    /// An agent's; `None`: `normal`.
+    pub agent: Option<String>,
+    /// pw-play's stream volume, 0 to 1.
+    pub volume: f64,
+    /// Apps that play their own sounds (the home-manager module's list).
+    pub self_sounding: Vec<String>,
+    /// The player, given the sound on stdin.
+    pub player: String,
+    /// A sound theme directory searched last (sound-theme-freedesktop's
+    /// `share/sounds`).
+    pub fallback: Option<String>,
+}
+
+impl Default for SoundConfig {
+    fn default() -> Self {
+        Self {
+            enable: true,
+            while_locked: true,
+            while_sharing: false,
+            theme: "freedesktop".into(),
+            normal: "message-new-instant".into(),
+            critical: "dialog-warning".into(),
+            agent: None,
+            volume: 0.8,
+            self_sounding: Vec::new(),
+            player: "pw-play".into(),
+            fallback: None,
+        }
+    }
 }
 
 /// Battery warnings (attention::battery).
@@ -557,6 +607,41 @@ mod tests {
         assert!(config.clipboard_history.enabled);
         assert!(!config.remote.enable);
         assert_eq!(config.projects.first_open, vec![strata_ipc::Opener::AGENTS]);
+        assert_eq!(config.notifications, NotificationsConfig::default());
+        assert!(config.notifications.sound.enable);
+        assert!(config.notifications.sound.while_locked);
+        assert!(!config.notifications.sound.while_sharing);
+        assert_eq!(config.notifications.sound.player, "pw-play");
+    }
+
+    #[test]
+    fn notification_sounds_parse() {
+        let config: Config = serde_json::from_str(
+            r#"{"notifications": {
+                "mute": ["Spotify"], "noToasts": [], "silent": ["Steam"],
+                "sound": {
+                    "enable": true, "whileLocked": false, "whileSharing": true,
+                    "theme": "ocean", "normal": "message", "critical": "bell",
+                    "agent": null, "volume": 0.5, "selfSounding": ["discord"],
+                    "player": "/bin/pw-play", "fallback": "/nix/store/x/share/sounds"
+                }
+            }}"#,
+        )
+        .unwrap();
+        let n = &config.notifications;
+        assert_eq!(n.silent, ["Steam"]);
+        assert!(!n.sound.while_locked && n.sound.while_sharing);
+        assert_eq!(n.sound.theme, "ocean");
+        assert_eq!(n.sound.agent, None);
+        assert_eq!(n.sound.volume, 0.5);
+        assert_eq!(n.sound.self_sounding, ["discord"]);
+        assert_eq!(
+            n.sound.fallback.as_deref(),
+            Some("/nix/store/x/share/sounds")
+        );
+        assert!(
+            serde_json::from_str::<Config>(r#"{"notifications": {"sound": {"loud": 1}}}"#).is_err()
+        );
     }
 
     #[test]

@@ -78,6 +78,8 @@ let
           ];
           notifications.mute = [ "Spotify" ];
           notifications.noToasts = [ "Slack" ];
+          notifications.silent = [ "Steam" ];
+          notifications.sound.whileSharing = true;
           binds.test = {
             key = "T";
             lua = ''hl.dsp.exec_cmd("true")'';
@@ -529,7 +531,14 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .terminal.appId == "Alacritty"
     and .terminal.restoreCommands == ["nvim"]
     and .comms.classes == ["signal", "vesktop", "equibop", "legcord", "discord"]
-    and .notifications == {"mute": ["Spotify"], "noToasts": ["Slack"]}
+    and (.notifications | del(.sound)) == {"mute": ["Spotify"], "noToasts": ["Slack"], "silent": ["Steam"]}
+    and .notifications.sound.enable and .notifications.sound.whileLocked
+    and .notifications.sound.whileSharing
+    and .notifications.sound.normal == "message-new-instant"
+    and .notifications.sound.agent == null
+    and (.notifications.sound.selfSounding | any(. == "vesktop"))
+    and (.notifications.sound.player | test("^/nix/store/[^/]*-pipewire-[^/]*/bin/pw-play$"))
+    and (.notifications.sound.fallback | test("^/nix/store/[^/]*-sound-theme-freedesktop-[^/]*/share/sounds$"))
     and (.git | endswith("/bin/git"))
     and .theme == "/home/strata/.config/strata/theme.json"
     and (has("claude") | not)
