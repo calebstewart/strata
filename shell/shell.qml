@@ -1,7 +1,7 @@
 // strata's Quickshell entry point: the 3px status line on every screen,
 // the hold-Alt overlay, the palette, notification toasts and the
 // notification centre, the volume and brightness pill, the agent windows,
-// the agent inbox, and the scratch terminal's click-outside layer.
+// the agent inbox, the system monitor, and the scratch terminal's click-outside layer.
 import Quickshell
 import QtQuick
 import "palette"
@@ -13,6 +13,7 @@ import "inbox"
 import "scratch"
 import "polkit"
 import "portal"
+import "sysmon"
 
 ShellRoot {
     // QML singletons are created on first use. Touch StrataState here so the
@@ -40,6 +41,9 @@ ShellRoot {
             inbox.show();
         }
     }
+
+    // The system monitor (#397): a hidden panel, opened over IPC (Mod+M).
+    SystemMonitor {}
 
     // Click-outside for the scratch terminal (#258), mapped while one is
     // shown.

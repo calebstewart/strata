@@ -377,6 +377,21 @@ strata-core keeps what is copied, in memory only, while the session is unlocked 
 
 A clip is kept when the clipboard changes (`wl-paste --watch`) unless the offer has `x-kde-passwordManagerHint`, its `chromium/x-source-url` starts with one of the daemon config's `clipboardHistory.excludeSources`, the focused window's class is one of `clipboardHistory.excludeClasses`, or it is over its cap. The focused window is asked when wl-paste signals the change, before anything is read. A check that cannot be made is a reason not to keep it: a source URL that is offered but cannot be read, or no answer from Hyprland about the focus while `excludeClasses` is set. When logind's `LockedHint` goes true the history is dropped, and nothing is kept until it goes false.
 
+### System monitor
+
+The system monitor popup's samples (crates/strata-core/src/sysmon). Nothing is read until a client watches.
+
+- **`sysmon.watch`**: no params. Starts sampling for this connection and returns `{"watch": int}`. strata-core sends a baseline at once, the next 250 ms later, then one a second, each as a `sysmon.sample` notification to this connection alone. The first one may arrive before the answer. It stops on `sysmon.unwatch` or when the connection closes.
+- **`sysmon.unwatch`**: params `{"watch": int}`. Stops that watch. Returns `null`, also for a watch that has already stopped.
+- **`sysmon.kill`**: params `{"pid": int, "start": int, "force": bool, "guarded": bool}`; `force` and `guarded` default to `false`. Sends SIGTERM (SIGKILL with `force`) to the process if it is still the one that started at `start` (a sample's `start`), is the caller's user's own, and is not guarded (unless `guarded`). Signalled through a pidfd opened before the checks. Returns `{"outcome": …}`: `"sent"`; `"gone"` (exited, or the PID names another process now); `"notYours"` (another user's, or PID 1: never signalled); `"guarded"`; `"notPermitted"` (the kernel refused).
+
+`sysmon.sample` params: `watch`, `at` (Unix ms), `host`, `uptime` (s), and:
+
+- `cpu`: `total` and `cores` (busy share since the previous sample, 0..1; `null` on the baseline), `load` (`[1, 5, 15]` minute averages), `mhz` (mean current frequency) and `celsius` (coretemp's package sensor, k10temp's Tctl, else acpitz). Both are `null` when the machine does not report them.
+- `memory`: `total`, `used` (total less available), `cached` (page cache and reclaimable slab, less shared memory) and `free`, which add up to `total`, and `swapTotal`, `swapUsed`. All in bytes.
+- `net`: `[{name, kind, rx, tx}]` for interfaces not down, without `lo`, busiest first. `kind` is `wifi`, `bridge`, `tunnel`, `ethernet` or `virtual`. `rx` and `tx` are bytes per second, `null` on the baseline.
+- `processes`: `[{pid, start, name, args, uid, user, own, guard, cpu, rss}]`, every process but kernel threads. `start` is the start time in ticks after boot; with `pid` it names one process. `name` is the kernel's (`comm`) and `args` the arguments after argv[0], cut at 200 characters. `own` is whether it is the caller's user's. `guard` is `"core"`, `"shell"`, `"strata"`, `"compositor"`, `"manager"` (`systemd --user`) or `null`, and only set on the user's own processes. `cpu` is the share of the whole machine since the previous sample (`null` on the baseline and for a process new since it), and `rss` the resident set in bytes.
+
 ### `palette.rank`
 
 Params: `{"query": "gc", "items": [Item], "limit": 50}`; `query` and `limit` are optional (default 50, at most 200). An `Item` is `{"kind": "app", "key": "org.mozilla.firefox", "label": "Firefox", "extra": "Web Browser"}`; `extra` is optional secondary text that may match too, at half weight.

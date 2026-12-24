@@ -35,6 +35,7 @@ strata ships a full keymap, so a host needs no Hyprland binds of its own. Each k
 | `Mod+C` / `Mod+R` | `comms` / `research` | Toggle the [comms / research space](#comms-and-research) |
 | ``Mod+` `` | `scratch` | Show or hide the [scratch terminal](#scratch-terminal) |
 | `Mod+A` | `inbox` | [Agent inbox](agents.md#inbox) |
+| `Mod+M` | `system-monitor` | [System monitor](#system-monitor) |
 | `Mod+Shift+A` | `agent-window` | The project's [agent window](agents.md#agent-window): open, focus or close it |
 | `Mod+H` / `Mod+L` | `focus-left` / `focus-right` | Focus the column to the left / right |
 | `Mod+J` / `Mod+K` | `focus-down` / `focus-up` | Focus the window below / above in the column |
@@ -366,6 +367,28 @@ When an app asks for a file to open or a place to save one (an upload or a downl
 - **Saving**, the line holds the name, its extension kept as you type. `Enter` on a folder goes in with the name, and `Shift+Enter` saves in it; a name that already exists (hidden or not) asks for a second `Enter` to replace it. Saving several files lists them, and which ones would be replaced.
 - **The app's filters and options** are under the line: `Ctrl+F` changes the filter (files it does not take are hidden), `Alt+1`…`Alt+9` flip the app's options. `Ctrl+H` shows hidden files. In a folder of images, the selected one is previewed under the list.
 - `Esc` or a click outside cancels: the app gets no file.
+
+## System monitor
+
+`Mod+M` opens a popup on the focused monitor showing how the machine is doing; `Esc` or `Mod+M` again closes it.
+
+- **CPU**: the total with its last minute, the load average, the frequency and package temperature when the machine reports them, and a cell per core with its last 30 seconds.
+- **Memory**: used, cached and free, and swap.
+- **Network**: each interface that is up (not `lo`), busiest first, with its download and upload rates and their last minute.
+- **Processes**: name and arguments, PID, user, CPU and memory (resident). CPU is a share of the whole machine, so the list adds up to the total. Other users' processes are listed, dimmed. strata's own processes are tagged "strata", and Hyprland and your `systemd --user` "session".
+
+| Key | Does |
+|---|---|
+| `↑` `↓` / `j` `k` | Move (`PgUp` `PgDn` `Home` `End` too) |
+| `/` | Filter by name, arguments, PID or user; `Enter` or `Esc` leaves the filter, keeping it |
+| `Tab` | Sort by CPU or by memory |
+| `Del` | Terminate the selected process (SIGTERM) |
+| `Shift+Del` | Force kill it (SIGKILL) |
+| `Esc` | Cancel a confirmation, clear the filter, close |
+
+Every kill asks first: `Enter` sends it, `Esc` cancels. A tagged process says what killing it takes down ("This ends your session.") and takes `Shift+Enter` instead. strata never signals another user's process or PID 1, and never asks for more privilege. It checks that the PID still names the process you chose before sending, so a PID the kernel has reused is never hit. The result shows in place: sent, already exited, or not permitted. If a process is still running 3 s after SIGTERM, it says so, and `Shift+Del` force kills it.
+
+The popup reads nothing while it is closed. Opening it starts sampling (`/proc` and `/sys`, in strata-core) once a second, so the charts start empty each time.
 
 ## Projects
 
