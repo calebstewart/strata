@@ -252,7 +252,7 @@ async fn daemon(quickshell: Quickshell, options: DaemonOptions) -> Result<(), St
         connection: None,
     });
     let mut requester = tokio::spawn(request_locks(
-        quickshell,
+        quickshell.clone(),
         lock_wanted.clone(),
         events_tx.clone(),
     ));
@@ -263,6 +263,7 @@ async fn daemon(quickshell: Quickshell, options: DaemonOptions) -> Result<(), St
     let mut machine = Machine::new().locking_keyring_on_sleep(options.keyring_lock_on_sleep);
     let mut effects = Effects {
         logind: &logind,
+        quickshell,
         lock_view: &lock_view,
         keyring_lock,
         lock_wanted,
@@ -375,6 +376,7 @@ impl KeyringLock {
 /// Where the machine's actions go.
 struct Effects<'a> {
     logind: &'a Logind,
+    quickshell: Quickshell,
     lock_view: &'a watch::Sender<keyring::LockView>,
     keyring_lock: Option<KeyringLock>,
     lock_wanted: Arc<LockWanted>,
@@ -425,6 +427,16 @@ impl Effects<'_> {
                             }
                         }
                     }
+                }
+                // In its own task: the clock is cosmetic, and a slow lock
+                // screen must not hold up taking the inhibitor back.
+                Action::TellResumed => {
+                    let quickshell = self.quickshell.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = quickshell.resumed().await {
+                            eprintln!("strata-lockd: cannot tell the lock screen it resumed: {e}");
+                        }
+                    });
                 }
                 Action::SetLockedHint(locked) => {
                     if let Err(e) = self.logind.set_locked_hint(locked).await {

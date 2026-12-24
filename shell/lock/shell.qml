@@ -15,7 +15,8 @@
 //   again. The wait is a timer, never an animation, so nothing drawn can
 //   delay or hasten the unlock.
 // - There is no unlock over IPC. The `lock` IPC target can lock, report
-//   status, and turn fingerprint unlock off or back on (setPasswordRequired),
+//   status, turn fingerprint unlock off or back on (setPasswordRequired),
+//   and say the machine resumed (resumed: the clock reads the time again),
 //   nothing more. Back on is never more than LockConfig.fingerprint allows.
 //   The `osd` target (LockOsd.qml) only shows a volume or brightness level.
 // - Crashing never unlocks. ext-session-lock keeps the session locked when
@@ -64,6 +65,13 @@ ShellRoot {
     // UnlockSequence clears `unlocking`, so none can fade back in over the
     // desktop in the moment before Quickshell destroys it.
     property bool fadedOut: false
+
+    // How many resumes strata-lockd has reported (resumed()). Each surface
+    // reads the wall clock again when it changes: Qt's timers run on the
+    // monotonic clock, which stands still while suspended, so the lock clock
+    // would otherwise show the time the lid was shut until its next minute
+    // timer ran out (#396).
+    property int wakes: 0
 
     // idle | locking | locked | unlocking | unlocked, as strata-lockd reads
     // it.
@@ -168,6 +176,7 @@ ShellRoot {
             osd: lockOsd.item
             leaving: unlockSequence.fading || root.fadedOut
             fromDesktop: root.fromDesktop
+            wakes: root.wakes
         }
     }
 
@@ -257,6 +266,13 @@ ShellRoot {
         // for the same reason lock() does.
         function setPasswordRequired(required: bool): string {
             authentication.setPasswordRequired(required);
+            return root.status;
+        }
+
+        // strata-lockd, on logind's PrepareForSleep(false): the machine
+        // just woke. Returns the status for the same reason lock() does.
+        function resumed(): string {
+            root.wakes += 1;
             return root.status;
         }
 
