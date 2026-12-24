@@ -218,11 +218,13 @@ pub struct Design {
     pub created_at: i64,
     pub last_opened_at: i64,
     pub remote: bool,
-    /// When the user approved it (`agent.design.approve`), if they have
-    /// since it was last opened: opening it again clears this.
+    /// When the session took the user's approval of it
+    /// (`agent.design.approve`), if it has since it was last opened:
+    /// opening it again clears this.
     pub approved_at: Option<i64>,
     /// The approval's prompt, until the session takes it (its uuid; not
-    /// stored): left untaken, the approval is undone
+    /// stored): taken, it is recorded in `approved_at`; left untaken, or
+    /// lost with a restart of strata-core, it is as if never sent
     /// ([`AgentService::settle_approvals`]).
     pub approving: Option<String>,
     /// Sent and unsent, oldest first.
@@ -236,9 +238,10 @@ impl Design {
         self.notes.iter().filter(|n| n.sent_at.is_none())
     }
 
-    /// Approved since it was last opened: its current revision is.
+    /// Approved since it was last opened (its current revision is), or the
+    /// approval is on its way.
     pub(super) fn approved(&self) -> bool {
-        self.approved_at.is_some()
+        self.approved_at.is_some() || self.approving.is_some()
     }
 }
 
@@ -1456,12 +1459,6 @@ pub(super) fn set_approved(conn: &Connection, id: i64, at: i64) -> rusqlite::Res
         "UPDATE designs SET approved_at = ?2 WHERE id = ?1",
         params![id, at],
     )?;
-    Ok(())
-}
-
-/// Undoes [`set_approved`] for the design `id`.
-pub(super) fn clear_approved(conn: &Connection, id: i64) -> rusqlite::Result<()> {
-    conn.execute("UPDATE designs SET approved_at = NULL WHERE id = ?1", [id])?;
     Ok(())
 }
 

@@ -16,9 +16,11 @@
 //!
 //! strata does not close the design itself: the message asks the agent to
 //! (`design_close`) once it has no more questions, so the design is still
-//! up if it does. The approval is recorded on the design (`approved_at`),
-//! so the bar is not offered again until the agent opens it anew, which
-//! clears it.
+//! up if it does. Once the session takes the prompt, the approval is
+//! recorded on the design (`approved_at`), so the bar is not offered again
+//! until the agent opens it anew, which clears it. Until then it is on its
+//! way (the bar waits); a prompt the session never takes (it ended first)
+//! leaves the design unapproved, and gives back only the user's own words.
 //!
 //! After the message, the prompt carries a `<design-approved>` marker
 //! naming the design and revision approved ([`marker`]); the conversation
@@ -313,7 +315,6 @@ impl AgentService {
         let uuid = self
             .prompt_around(id, text, attachments, Some(around))
             .await?;
-        let now = super::now_ms();
         let mut inner = self.lock();
         if let Some(design) = inner
             .designs
@@ -321,14 +322,8 @@ impl AgentService {
             // Not a revision the agent opened meanwhile.
             .filter(|d| d.id == approved.design && d.last_opened_at == opened_at)
         {
-            design.approved_at = Some(now);
-            // Until the session takes it: untaken, the approval is undone
-            // ([`Self::settle_approvals`]).
+            // Recorded once the session takes it ([`Self::settle_approvals`]).
             design.approving = Some(uuid);
-            if let Err(err) = super::design::set_approved(&self.store.conn(), approved.design, now)
-            {
-                tracing::warn!("cannot record the approval of {id}'s design: {err}");
-            }
         }
         tracing::info!(
             "{id}'s design {} (rev {}) approved",
@@ -342,9 +337,9 @@ impl AgentService {
 
 impl AgentService {
     /// Settles the approvals on their way against what the session did
-    /// with their prompt (`live`): taken, the approval stands; left untaken
-    /// (the session ended first), it is undone, so the bar offers it again.
-    /// Called as the `designs` part is published.
+    /// with their prompt (`live`): taken, the approval is recorded; left
+    /// untaken (the session ended first), it is dropped, so the bar offers
+    /// it again. Called as the `designs` part is published.
     pub(super) fn settle_approvals(&self, inner: &mut super::Inner) {
         let ids: Vec<String> = inner
             .designs
@@ -367,11 +362,13 @@ impl AgentService {
             };
             design.approving = None;
             if untaken {
-                design.approved_at = None;
-                if let Err(err) = super::design::clear_approved(&self.store.conn(), design.id) {
-                    tracing::warn!("cannot undo the approval of {id}'s design: {err}");
-                }
-                tracing::info!("{id} did not take the approval of its design: it is undone");
+                tracing::info!("{id} did not take the approval of its design: it is dropped");
+                continue;
+            }
+            let now = super::now_ms();
+            design.approved_at = Some(now);
+            if let Err(err) = super::design::set_approved(&self.store.conn(), design.id, now) {
+                tracing::warn!("cannot record the approval of {id}'s design: {err}");
             }
         }
     }

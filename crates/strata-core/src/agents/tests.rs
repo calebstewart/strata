@@ -5985,6 +5985,23 @@ async fn approving_a_design_sends_the_message_once_per_revision() {
     assert!(err.message.contains("unsent notes"), "{}", err.message);
     service.remove_note(&id, note.id).unwrap();
 
+    // A note that reaches the prompt itself (pinned while the approval
+    // was on its way) stops it there, and stays unsent.
+    let note = service.add_note(&id, element_note("Late"), None).unwrap();
+    let around = host::Around {
+        before: "Approved.",
+        after: "<marker>",
+        line: "Approved the design",
+    };
+    let err = service
+        .prompt_around(&id, String::new(), &[], Some(around))
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("pinned meanwhile"), "{}", err.message);
+    assert!(host.calls().is_empty());
+    assert_eq!(designs_part(&f)[&id]["notes"][0]["id"], note.id);
+    service.remove_note(&id, note.id).unwrap();
+
     // The chips choose the follow-ups; the user's text goes after the
     // message, and the marker names the design.
     let done: Value = rpc
@@ -6019,6 +6036,21 @@ async fn approving_a_design_sends_the_message_once_per_revision() {
     assert_eq!(designs_part(&f)[&id]["approved"], false);
     let back = service.take_unsent(&id).unwrap();
     assert_eq!(back["prompts"][0]["text"], "Use the Toggle.");
+
+    // Lost with a restart of strata-core while on its way: not approved.
+    rpc.call("agent.design.approve", json!({"agent": id}))
+        .await
+        .unwrap();
+    assert_eq!(designs_part(&f)[&id]["approved"], true);
+    let restarted = f.service();
+    assert_eq!(designs_part(&f)[&id]["approved"], false);
+    drop(restarted);
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    let rpc = registry_of(&service);
+    service
+        .host_message(&session, &sdk_turn()[6], now_ms())
+        .unwrap();
 
     // Approved again, alone: nothing of the user's, and taken this time.
     rpc.call("agent.design.approve", json!({"agent": id}))

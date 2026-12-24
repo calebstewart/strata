@@ -1535,13 +1535,26 @@ FloatingWindow {
         if (!approveShown || key === "" || approvalKey === key)
             return;
         StrataState.call("agent.design.approval", { agent: agent.id }, (err, result) => {
-            if (err || approveKey !== key || !result)
+            if (approveKey !== key)
                 return;
+            // Tried again in a while (strata-core restarting, say), while
+            // the bar is still wanted.
+            if (err || !result) {
+                approvalRetry.restart();
+                return;
+            }
             approval = result;
             approvePullRequest = result.pullRequest === true;
             approveCodeReview = result.codeReview === true;
             approvalKey = key;
         });
+    }
+
+    Timer {
+        id: approvalRetry
+
+        interval: 3000
+        onTriggered: win.loadApproval()
     }
 
     // The approve bar's Approve (or Ctrl+Enter): approves the design with

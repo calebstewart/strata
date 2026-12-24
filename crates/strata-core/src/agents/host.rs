@@ -1521,6 +1521,14 @@ impl AgentService {
             uuid: &uuid,
             armed: reviewed.is_some(),
         };
+        // An approval goes without notes: one pinned while it was on its
+        // way would reach the agent as part of it. Review notes taken here
+        // come back (`on_the_way`).
+        if around.is_some() && (notes.is_some() || reviewed.is_some()) {
+            return Err(RpcError::invalid_params(
+                "notes were pinned meanwhile: send them, or clear them, before approving",
+            ));
+        }
         if (notes.is_none() && reviewed.is_none() && staged.is_empty() && around.is_none())
             || !text.trim().is_empty()
         {
