@@ -53,9 +53,12 @@ Item {
 
         function init() {
             StrataState.connected = true;
-            StrataState.calls = [];
+            // The last test's request leaves the screen here: its calls
+            // are not this test's.
             StrataState.parts = {};
             card.shownIds = {};
+            card.toldOnScreen = -1;
+            StrataState.calls = [];
         }
 
         function calls(method) {
@@ -136,6 +139,22 @@ Item {
             set([request(9)]);
             type("a b");
             compare(field().text, "a b");
+        }
+
+        function test_only_the_request_on_screen_is_visible() {
+            set([request(30), request(31, { since: 300 })]);
+            compare(calls("polkit.visible"), [{ id: 30, visible: true }]);
+            // Locked: out of sight, and back after the unlock.
+            set([request(30), request(31, { since: 300 })], { notifications: { locked: true } });
+            compare(calls("polkit.visible")[1], { id: 30, visible: false });
+            set([request(30), request(31, { since: 300 })], { notifications: { locked: false } });
+            compare(calls("polkit.visible")[2], { id: 30, visible: true });
+            // The first ends: the next comes on screen.
+            set([request(31, { since: 300 })]);
+            compare(calls("polkit.visible").slice(3), [{ id: 30, visible: false }, { id: 31, visible: true }]);
+            // Behind an older portal card: out of sight.
+            set([request(31, { since: 300 })], { portalDialogs: [{ id: 1, kind: "access", since: 50, body: {} }] });
+            compare(calls("polkit.visible")[5], { id: 31, visible: false });
         }
 
         function test_the_lock_hides_the_card_and_drops_what_was_typed() {

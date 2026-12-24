@@ -18,9 +18,17 @@
 //! to `maxFailures` failures, after which the request fails. Picking another
 //! identity (`polkit.identity`) starts one for that user. The request ends
 //! when the helper says `SUCCESS`, the user cancels (`polkit.cancel`), or
-//! polkitd calls `CancelAuthentication`. A request no shell says it shows
-//! within [`SHOWN_TIMEOUT`] fails, so the requester is not left waiting on
-//! a prompt nobody sees.
+//! polkitd calls `CancelAuthentication` (or goes away). A request no shell
+//! says it shows within [`SHOWN_TIMEOUT`] fails, so the requester is not
+//! left waiting on a prompt nobody sees.
+//!
+//! **Only what is on screen talks to PAM.** A shell says it shows every
+//! request it lists (`polkit.shown`), also one it holds back (the screen
+//! is locked, another card is up). The helper runs only while the card
+//! has the request on screen (`polkit.visible`): a request out of sight
+//! must not wake a fingerprint reader, which a touch meant for the lock
+//! screen would then answer. Going out of sight ends the helper's session
+//! without counting a failure; coming back starts a new one.
 
 pub mod dbus;
 pub mod helper;
@@ -170,6 +178,8 @@ struct View {
 enum Event {
     Respond(Secret),
     Identity(u32),
+    /// The card has the request on screen, or no longer.
+    Visible(bool),
     Cancel,
 }
 
@@ -408,6 +418,7 @@ impl Agent {
         );
 
         // Cancelled before any shell showed it counts as cancelled.
+        let mut visible = false;
         tokio::select! {
             shown = tokio::time::timeout(SHOWN_TIMEOUT, shown_rx) => {
                 if !matches!(shown, Ok(Ok(()))) {
@@ -415,14 +426,17 @@ impl Agent {
                     return Outcome::Failed("no shell showed the authentication prompt".into());
                 }
             }
-            event = recv_control(&mut events) => {
-                if let Some(outcome) = event {
+            // On screen before `shown` came: shown, then.
+            outcome = self.wait_hidden(id, &mut events, &mut visible) => {
+                if let Some(outcome) = outcome {
                     return outcome;
                 }
             }
         }
 
-        let outcome = self.converse(id, &request.cookie, &mut events).await;
+        let outcome = self
+            .converse(id, &request.cookie, &mut events, visible)
+            .await;
         match &outcome {
             Outcome::Authenticated => tracing::info!("polkit: request {id} authenticated"),
             Outcome::Cancelled => tracing::info!("polkit: request {id} cancelled"),
@@ -438,8 +452,15 @@ impl Agent {
         id: u64,
         cookie: &str,
         events: &mut mpsc::UnboundedReceiver<Event>,
+        mut visible: bool,
     ) -> Outcome {
         loop {
+            // No helper while the card does not have it on screen.
+            if !visible {
+                if let Some(outcome) = self.wait_hidden(id, events, &mut visible).await {
+                    return outcome;
+                }
+            }
             let Some(view) = self.view(id) else {
                 return Outcome::Cancelled;
             };
@@ -488,18 +509,22 @@ impl Agent {
                             }
                         }
                         Some(Event::Identity(uid)) => {
-                            let known = self.view(id).is_some_and(|v| v.uid != uid && v.identities.iter().any(|i| i.uid == uid));
-                            if known {
-                                self.edit(id, |v| {
-                                    v.uid = uid;
-                                    v.prompt = None;
-                                    v.checking = false;
-                                    v.error.clear();
-                                    v.info.clear();
-                                });
+                            if self.switch_identity(id, uid) {
                                 break true;
                             }
                         }
+                        // Out of sight: this session ends, uncounted, and
+                        // the next starts when it is back.
+                        Some(Event::Visible(false)) => {
+                            visible = false;
+                            self.edit(id, |v| {
+                                v.prompt = None;
+                                v.checking = false;
+                                v.info.clear();
+                            });
+                            break true;
+                        }
+                        Some(Event::Visible(true)) => {}
                         Some(Event::Cancel) | None => return Outcome::Cancelled,
                     },
                 }
@@ -520,6 +545,47 @@ impl Agent {
                 return Outcome::Failed(format!("{failures} failed attempts"));
             }
         }
+    }
+
+    /// Waits, with no helper, until the card has request `id` on screen
+    /// (`visible` true; returns None) or the request ends. An identity
+    /// picked meanwhile is taken; a response is dropped (nothing asked).
+    /// Runs before `polkit.shown` too, where `visible` may come first.
+    async fn wait_hidden(
+        &self,
+        id: u64,
+        events: &mut mpsc::UnboundedReceiver<Event>,
+        visible: &mut bool,
+    ) -> Option<Outcome> {
+        while !*visible {
+            match events.recv().await {
+                Some(Event::Visible(v)) => *visible = v,
+                Some(Event::Identity(uid)) => {
+                    self.switch_identity(id, uid);
+                }
+                Some(Event::Respond(_)) => {}
+                Some(Event::Cancel) | None => return Some(Outcome::Cancelled),
+            }
+        }
+        None
+    }
+
+    /// Authenticate request `id` as `uid`, one of its identities. False
+    /// when it is not one, or already the one.
+    fn switch_identity(&self, id: u64, uid: u32) -> bool {
+        let known = self
+            .view(id)
+            .is_some_and(|v| v.uid != uid && v.identities.iter().any(|i| i.uid == uid));
+        if known {
+            self.edit(id, |v| {
+                v.uid = uid;
+                v.prompt = None;
+                v.checking = false;
+                v.error.clear();
+                v.info.clear();
+            });
+        }
+        known
     }
 
     fn send(&self, id: u64, event: Event) -> bool {
@@ -552,9 +618,25 @@ impl Agent {
         self.send(id, Event::Identity(uid))
     }
 
+    /// The card has request `id` on screen (`true`), or no longer.
+    pub fn visible(&self, id: u64, on: bool) -> bool {
+        self.send(id, Event::Visible(on))
+    }
+
     /// The user dismissed request `id`.
     pub fn cancel(&self, id: u64) -> bool {
         self.send(id, Event::Cancel)
+    }
+
+    /// polkitd went away (or restarted): every request is for a cookie it
+    /// no longer knows, so all of them end.
+    pub fn cancel_all(&self) -> usize {
+        let inner = self.lock();
+        inner
+            .pending
+            .values()
+            .filter(|p| p.events.send(Event::Cancel).is_ok())
+            .count()
     }
 
     /// polkitd withdrew the request with `cookie`.
@@ -566,17 +648,6 @@ impl Agent {
             any |= p.events.send(Event::Cancel).is_ok();
         }
         any
-    }
-}
-
-/// Before the shell shows a request only a cancel counts; a response or an
-/// identity then is dropped. `None` while nothing ends it.
-async fn recv_control(events: &mut mpsc::UnboundedReceiver<Event>) -> Option<Outcome> {
-    loop {
-        match events.recv().await {
-            Some(Event::Cancel) | None => return Some(Outcome::Cancelled),
-            Some(_) => continue,
-        }
     }
 }
 

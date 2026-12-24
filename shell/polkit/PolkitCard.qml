@@ -29,7 +29,10 @@
 //
 // It waits, hidden, while the screen is locked (what was typed is dropped;
 // after the unlock it comes up fresh and not armed), and while an older
-// portal card is up (polkit.js); the request still counts as shown.
+// portal card is up (polkit.js); the request still counts as shown. Only
+// the request on screen talks to PAM (`polkit.visible`): one waiting must
+// not wake a fingerprint reader that a touch meant for something else
+// would answer.
 import Quickshell
 import Quickshell.Wayland
 import QtQuick
@@ -71,6 +74,11 @@ PanelWindow {
     property bool flagged: false
     // Requests a shell said it shows, so each is said once.
     property var shownIds: ({})
+
+    // The request on screen, as strata-core was last told.
+    readonly property int onScreenId: showing ? requestId : -1
+    property int toldOnScreen: -1
+    onOnScreenIdChanged: tellOnScreen()
 
     onRequestIdChanged: reset()
     onShowingChanged: if (showing)
@@ -124,6 +132,22 @@ PanelWindow {
         }
         if (next)
             shownIds = next;
+    }
+
+    // Tells strata-core which request is on screen: the one before is not
+    // (it may be gone already, which is fine), this one is.
+    function tellOnScreen() {
+        if (toldOnScreen === onScreenId)
+            return;
+        const was = toldOnScreen;
+        toldOnScreen = onScreenId;
+        if (was >= 0)
+            StrataState.call("polkit.visible", { id: was, visible: false }, () => {});
+        if (onScreenId >= 0)
+            StrataState.call("polkit.visible", { id: onScreenId, visible: true }, err => {
+                if (err)
+                    console.warn("strata: polkit.visible failed:", JSON.stringify(err));
+            });
     }
 
     // A failure arrived: the field empties and goes red.
@@ -207,8 +231,10 @@ PanelWindow {
         // new ones under old numbers.
         function onResynced() {
             root.shownIds = {};
+            root.toldOnScreen = -1;
             root.reset();
             root.markShown();
+            root.tellOnScreen();
         }
     }
 

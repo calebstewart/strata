@@ -23,6 +23,13 @@ struct IdParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct VisibleParams {
+    id: u64,
+    visible: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct IdentityParams {
     id: u64,
     uid: u32,
@@ -58,6 +65,18 @@ pub fn register(registry: &mut Registry, agent: Arc<Agent>) {
         let a = a.clone();
         async move {
             if a.shown(p.id) {
+                Ok(Value::Null)
+            } else {
+                Err(gone(p.id))
+            }
+        }
+    });
+
+    let a = agent.clone();
+    registry.register("polkit.visible", move |p: VisibleParams| {
+        let a = a.clone();
+        async move {
+            if a.visible(p.id, p.visible) {
                 Ok(Value::Null)
             } else {
                 Err(gone(p.id))

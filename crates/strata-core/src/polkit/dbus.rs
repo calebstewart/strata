@@ -260,12 +260,24 @@ pub async fn run(agent: Arc<Agent>) {
     };
     attempt(&agent, &connection, &session).await;
     let Some(mut owners) = owners else {
+        // No way to follow polkitd: the registration holds as long as the
+        // connection does, which is the daemon's lifetime (the object
+        // server holds the connection only weakly, so dropping it here
+        // would unregister the agent).
+        tracing::warn!("polkit: cannot follow polkitd; a restart of it will not be noticed");
+        std::future::pending::<()>().await;
         return;
     };
     while let Some(change) = owners.next().await {
         let Ok(args) = change.args() else {
             continue;
         };
+        // Whatever the change, the requests up are for a polkitd that is
+        // gone: its cookies mean nothing to another.
+        let ended = agent.cancel_all();
+        if ended > 0 {
+            tracing::info!("polkit: polkitd changed; {ended} request(s) ended");
+        }
         if args.new_owner().is_some() {
             tracing::info!("polkit: polkitd started; registering again");
             attempt(&agent, &connection, &session).await;
@@ -274,6 +286,10 @@ pub async fn run(agent: Arc<Agent>) {
             agent.set_status(Status::Unavailable);
         }
     }
+    // The bus connection ended under the stream.
+    tracing::warn!("polkit: lost the system bus; strata's authentication agent is off");
+    agent.set_status(Status::Unavailable);
+    drop(connection);
 }
 
 async fn attempt(agent: &Agent, connection: &Connection, session: &str) {

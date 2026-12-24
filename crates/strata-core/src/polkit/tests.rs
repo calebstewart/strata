@@ -167,28 +167,42 @@ fn prompting(r: &Value) -> bool {
     r["prompt"].is_object() && r["checking"] == false
 }
 
-/// Captures every tracing line while `f` runs.
+/// Every tracing line of this test binary, from a subscriber installed for
+/// the whole process: a thread-local one misses callsites whose interest
+/// another test thread cached first, and would leave the log empty (and
+/// the checks on it passing). Other tests' lines land here too, which only
+/// widens the check: they type the same password.
+fn captured() -> &'static Mutex<Vec<u8>> {
+    use std::sync::OnceLock;
+    static LOG: OnceLock<&'static Mutex<Vec<u8>>> = OnceLock::new();
+    LOG.get_or_init(|| {
+        let log: &'static Mutex<Vec<u8>> = Box::leak(Box::new(Mutex::new(Vec::new())));
+        struct Writer(&'static Mutex<Vec<u8>>);
+        impl io::Write for Writer {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || Writer(log))
+            .finish();
+        tracing::subscriber::set_global_default(subscriber)
+            .expect("another global tracing subscriber in the test binary");
+        log
+    })
+}
+
+/// Runs `f`, and returns the log written meanwhile (by any test).
 async fn logged<F: std::future::Future>(f: F) -> (F::Output, String) {
-    #[derive(Clone, Default)]
-    struct Buf(Arc<Mutex<Vec<u8>>>);
-    impl io::Write for Buf {
-        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(b);
-            Ok(b.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let buf = Buf::default();
-    let out = buf.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(move || out.clone())
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let log = captured();
+    let start = log.lock().unwrap().len();
     let result = f.await;
-    let text = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+    let text = String::from_utf8_lossy(&log.lock().unwrap()[start..]).into_owned();
     (result, text)
 }
 
@@ -241,6 +255,7 @@ async fn a_right_password_authenticates_and_is_never_published_or_logged() {
         let r = until(&hub, |_| true).await;
         let id = r["id"].as_u64().unwrap();
         assert!(agent.shown(id));
+        assert!(agent.visible(id, true));
         let r = until(&hub, prompting).await;
         assert_eq!(r["prompt"], json!({ "text": "Password: ", "echo": false }));
         assert!(agent.respond(id, Secret::new(PASSWORD.into())));
@@ -260,7 +275,7 @@ async fn a_right_password_authenticates_and_is_never_published_or_logged() {
         "the password is in the log:\n{log}"
     );
     assert!(!log.contains(COOKIE), "the cookie is in the log:\n{log}");
-    assert!(log.contains("authenticated"));
+    assert!(log.contains("authenticated"), "log:\n{log}");
 }
 
 #[tokio::test]
@@ -337,6 +352,7 @@ async fn a_wrong_password_counts_a_failure_and_asks_again() {
     });
     let id = until(&hub, |_| true).await["id"].as_u64().unwrap();
     agent.shown(id);
+    agent.visible(id, true);
     until(&hub, prompting).await;
     agent.respond(id, Secret::new(WRONG.into()));
     let r = until(&hub, |r| r["failures"] == 1 && prompting(r)).await;
@@ -356,6 +372,7 @@ async fn too_many_failures_fail_the_request() {
     });
     let id = until(&hub, |_| true).await["id"].as_u64().unwrap();
     agent.shown(id);
+    agent.visible(id, true);
     until(&hub, prompting).await;
     agent.respond(id, Secret::new(WRONG.into()));
     until(&hub, |r| r["failures"] == 1 && prompting(r)).await;
@@ -377,6 +394,7 @@ async fn pam_info_and_errors_reach_the_card() {
     });
     let id = until(&hub, |_| true).await["id"].as_u64().unwrap();
     agent.shown(id);
+    agent.visible(id, true);
     let r = until(&hub, prompting).await;
     assert_eq!(r["info"], "Place your finger\tnow");
     assert_eq!(r["error"], "Reader \"busy\"");
@@ -395,6 +413,7 @@ async fn picking_another_identity_starts_a_helper_for_them() {
     });
     let id = until(&hub, |_| true).await["id"].as_u64().unwrap();
     agent.shown(id);
+    agent.visible(id, true);
     until(&hub, prompting).await;
     // One that polkitd did not offer is ignored.
     agent.pick(id, 4242);
@@ -415,10 +434,82 @@ async fn polkitd_withdrawing_cancels_quietly() {
     });
     let id = until(&hub, |_| true).await["id"].as_u64().unwrap();
     agent.shown(id);
+    agent.visible(id, true);
     until(&hub, prompting).await;
     assert!(!agent.cancel_cookie("another"));
     assert!(agent.cancel_cookie(COOKIE));
     assert_eq!(run.await.unwrap(), Outcome::Cancelled);
+    assert_eq!(part(&hub)["requests"], json!([]));
+}
+
+#[tokio::test]
+async fn only_a_request_on_screen_talks_to_pam() {
+    let fake = Fake::new(Script::Password);
+    let (hub, agent) = agent(fake.clone(), 3);
+    let run = tokio::spawn({
+        let agent = agent.clone();
+        async move { agent.authenticate(pkexec_request(vec![1000])).await }
+    });
+    let id = until(&hub, |_| true).await["id"].as_u64().unwrap();
+    // Listed by the shell, but held back (the lock, another card): no
+    // helper, so no fingerprint reader wakes for it.
+    agent.shown(id);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(fake.opened().is_empty());
+    // A response with nothing asked is dropped.
+    agent.respond(id, Secret::new(PASSWORD.into()));
+    agent.visible(id, true);
+    until(&hub, prompting).await;
+    assert_eq!(fake.opened().len(), 1);
+    // Out of sight mid-prompt: the session ends, uncounted.
+    agent.visible(id, false);
+    let r = until(&hub, |r| r["prompt"].is_null()).await;
+    assert_eq!(r["failures"], 0);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(fake.opened().len(), 1);
+    // Back: a new one.
+    agent.visible(id, true);
+    until(&hub, prompting).await;
+    assert_eq!(fake.opened().len(), 2);
+    agent.respond(id, Secret::new(PASSWORD.into()));
+    assert_eq!(run.await.unwrap(), Outcome::Authenticated);
+}
+
+#[tokio::test]
+async fn on_screen_before_shown_counts_as_shown() {
+    let fake = Fake::new(Script::Password);
+    let (hub, agent) = agent(fake.clone(), 3);
+    let run = tokio::spawn({
+        let agent = agent.clone();
+        async move { agent.authenticate(pkexec_request(vec![1000])).await }
+    });
+    let id = until(&hub, |_| true).await["id"].as_u64().unwrap();
+    agent.visible(id, true);
+    agent.shown(id);
+    until(&hub, prompting).await;
+    agent.respond(id, Secret::new(PASSWORD.into()));
+    assert_eq!(run.await.unwrap(), Outcome::Authenticated);
+}
+
+#[tokio::test]
+async fn polkitd_going_away_ends_every_request() {
+    let (hub, agent) = agent(Fake::new(Script::Password), 3);
+    let runs: Vec<_> = (0..2)
+        .map(|_| {
+            let agent = agent.clone();
+            tokio::spawn(async move { agent.authenticate(pkexec_request(vec![1000])).await })
+        })
+        .collect();
+    for _ in 0..200 {
+        if part(&hub)["requests"].as_array().map_or(0, Vec::len) == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(agent.cancel_all(), 2);
+    for run in runs {
+        assert_eq!(run.await.unwrap(), Outcome::Cancelled);
+    }
     assert_eq!(part(&hub)["requests"], json!([]));
 }
 
@@ -534,6 +625,7 @@ async fn begin_authentication_over_dbus_answers_cancelled() {
     });
     let id = until(&hub, |_| true).await["id"].as_u64().unwrap();
     agent.shown(id);
+    agent.visible(id, true);
     until(&hub, prompting).await;
     client
         .call_method(
