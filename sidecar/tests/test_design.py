@@ -205,6 +205,25 @@ class GuidanceTest(unittest.TestCase):
         self.assertIn("var(--strata-background, #1e1e2e)", guidance)
         self.assertIn("Mockups are the exception", guidance)
 
+    def test_revisions_questions_and_shots(self) -> None:
+        # The later additions (#132): a revision marker and marked blocks,
+        # questions as marked form controls, and what the block carries
+        # back of them.
+        guidance = design.GUIDANCE
+        for needed in [
+            '<meta name="strata-revision" content="4: tightened spacing">',
+            'data-strata-revision="4"',
+            "leave earlier revisions' marks",
+            'data-strata-question="<key>"',
+            "`<fieldset>`",
+            '3. answer   "layout"',
+            '   question: "Which layout?"',
+            '   value: "tabs"',
+            'shot: ".strata/design/shots/12-41.png"',
+            "`Read` the",
+        ]:
+            self.assertIn(needed, guidance)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,14 @@
-// One open design's window: a header (where the design is, its revision,
-// Annotate | Explore, reload, the remote policy), the page (DesignView),
-// and a footer with the note count, the notes the page has no place for
-// now (each opens its card), and how to pin one.
+// One open design's window: a header (where the design is, its revision
+// and what changed in it, Changes, Annotate | Explore, reload, the remote
+// policy), the page (DesignView), and a footer with the note count, the
+// notes the page has no place for now (each opens its card), and how to
+// pin one.
+//
+// Revisions (#132). The header's second line is the path, `rev N` and the
+// revision's summary (from the page's marker: plain text). A click on the
+// rev lists the revisions it was opened at, newest first. Changes, shown
+// only when the page marks blocks with the current revision, outlines
+// them; off by default, and again after the window is made.
 //
 // A normal window, tiled. It maps titled `strata-design:<agent>`, which is
 // how strata-core finds it and moves it, once and without focus, to the
@@ -23,9 +30,26 @@ FloatingWindow {
     readonly property var design: StrataState.parts.designs?.[agentId] ?? null
     readonly property var project: design ? StrataState.projects.find(p => p.id === design.project) ?? null : null
     readonly property int noteCount: design?.notes?.length ?? 0
+    readonly property int answerCount: (design?.notes ?? []).filter(n => n.kind === "answer").length
 
     // Annotate (clicks pin notes, #129) or Explore (clicks go to the page).
     property bool exploring: false
+    // The blocks changed in this revision are outlined (#132).
+    property bool showChanges: false
+    // The revision history is open.
+    property bool historyOpen: false
+
+    // "3 min ago" for a Unix ms time.
+    function ago(ms) {
+        const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+        if (s < 60)
+            return "just now";
+        if (s < 3600)
+            return Math.floor(s / 60) + " min ago";
+        if (s < 86400)
+            return Math.floor(s / 3600) + " h ago";
+        return Math.floor(s / 86400) + " d ago";
+    }
     property string status: ""
 
     title: "strata-design:" + agentId
@@ -94,13 +118,52 @@ FloatingWindow {
                     })
                 }
 
-                Text {
+                // path · rev N · summary; the rev opens the history.
+                Row {
                     width: parent.width
-                    elide: Text.ElideMiddle
-                    textFormat: Text.PlainText
-                    text: (win.design?.path ?? "") + "  ·  rev " + (win.design?.rev ?? 0)
-                    color: Theme.text3
-                    font: Theme.hint
+                    spacing: 0
+
+                    Text {
+                        id: pathText
+
+                        width: Math.min(implicitWidth, parent.width * 0.5)
+                        elide: Text.ElideMiddle
+                        textFormat: Text.PlainText
+                        text: (win.design?.path ?? "") + "  ·  "
+                        color: Theme.text3
+                        font: Theme.hint
+                    }
+
+                    Text {
+                        id: revText
+
+                        objectName: "revision"
+                        textFormat: Text.PlainText
+                        text: "rev " + (win.design?.rev ?? 0)
+                        color: revArea.containsMouse || win.historyOpen ? Theme.foreground : Theme.text3
+                        font: Theme.withFont(Theme.hint, {
+                            underline: (win.design?.revisions?.length ?? 0) > 1
+                        })
+
+                        MouseArea {
+                            id: revArea
+
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: win.historyOpen = !win.historyOpen
+                        }
+                    }
+
+                    Text {
+                        objectName: "revisionSummary"
+                        width: Math.max(0, parent.width - pathText.width - revText.width)
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        text: (win.design?.revSummary ?? "") !== "" ? "  ·  " + win.design.revSummary : ""
+                        color: Theme.text3
+                        font: Theme.hint
+                    }
                 }
             }
 
@@ -131,6 +194,17 @@ FloatingWindow {
                     onClicked: StrataState.call("design.remote.allow", {
                         agent: win.agentId
                     }, err => win.report(err))
+                }
+
+                // Changes: only when the page marks blocks with this
+                // revision.
+                DesignButton {
+                    objectName: "changes"
+                    visible: view.changeCount > 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    label: "Changes"
+                    primary: win.showChanges
+                    onClicked: win.showChanges = !win.showChanges
                 }
 
                 // Annotate | Explore.
@@ -218,6 +292,66 @@ FloatingWindow {
             agentId: win.agentId
             design: win.design
             exploring: win.exploring
+            showChanges: win.showChanges
+        }
+
+        // The revision history, under the rev.
+        Rectangle {
+            id: history
+
+            objectName: "revisionHistory"
+            visible: win.historyOpen
+            z: 2
+            x: Math.min(header.x + Theme.spaceL + revText.x, parent.width - width - Theme.spaceM)
+            y: header.height
+            width: Math.min(Theme.toastWidth, parent.width - 2 * Theme.spaceM)
+            height: historyList.implicitHeight + 2 * Theme.spaceS
+            radius: Theme.radiusCard
+            color: Theme.surface
+            border.width: Theme.hairline
+            border.color: Theme.surfaceHigh
+
+            Column {
+                id: historyList
+
+                anchors.fill: parent
+                anchors.margins: Theme.spaceS
+
+                Repeater {
+                    model: win.design?.revisions ?? []
+
+                    Rectangle {
+                        id: revRow
+
+                        required property var modelData
+
+                        width: historyList.width
+                        height: revLine.implicitHeight + Theme.spaceXs
+                        radius: Theme.radiusRow
+                        color: modelData.rev === win.design?.rev ? Theme.surfaceHigh : "transparent"
+
+                        Text {
+                            id: revLine
+
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: Theme.spaceS
+                            anchors.rightMargin: Theme.spaceS
+                            anchors.verticalCenter: parent.verticalCenter
+                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
+                            text: "rev " + revRow.modelData.rev + (revRow.modelData.summary ? "  ·  " + revRow.modelData.summary : "") + "  ·  " + win.ago(revRow.modelData.openedAt)
+                            color: Theme.text2
+                            font: Theme.hint
+                        }
+                    }
+                }
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                onClicked: win.historyOpen = false
+            }
         }
 
         Rectangle {
@@ -249,7 +383,8 @@ FloatingWindow {
                         return win.status;
                     if (view.noteStatus !== "")
                         return view.noteStatus;
-                    const saved = win.noteCount === 1 ? "1 note" : win.noteCount + " notes";
+                    const notes = win.noteCount - win.answerCount;
+                    const saved = (notes === 1 ? "1 note" : notes + " notes") + (win.answerCount === 0 ? "" : win.answerCount === 1 ? ", 1 answer" : ", " + win.answerCount + " answers");
                     return saved + (view.draft && view.draft.id === 0 ? ", 1 being written" : "");
                 }
                 color: win.status !== "" || view.noteStatus !== "" ? Theme.error : Theme.text3
@@ -306,6 +441,7 @@ FloatingWindow {
 
                             anchors.fill: parent
                             hoverEnabled: true
+                            enabled: chip.modelData.kind !== "answer"
                             cursorShape: Qt.PointingHandCursor
                             onClicked: view.openNote(chip.modelData.id)
                         }

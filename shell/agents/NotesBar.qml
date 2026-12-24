@@ -13,7 +13,8 @@
 // <design-notes> block count them, or the Changes view's cards and the
 // <review-notes> block: the unsent notes, oldest first), what it is pinned
 // to (an element's selector and its text, the quoted text, or a file's
-// line and its text), and the note. × removes one (design.note.remove,
+// line and its text), and the note. An answer to a question in the design
+// (#132) shows as `? <question>` and what was picked. × removes one (design.note.remove,
 // review.note.remove), "clear" a group (design.note.clear,
 // review.note.clear); the window makes the calls.
 //
@@ -56,6 +57,8 @@ Rectangle {
     // What a design note is pinned to: [lead, rest] (the selector, then
     // the element's text quoted; or the quoted text).
     function anchor(n) {
+        if (n.kind === "answer")
+            return ["?", n.label || n.question || ""];
         if (n.kind === "text")
             return ["", "“" + (n.quote ?? "") + "”"];
         return [n.selector ?? n.tag ?? "", n.excerpt ? "“" + n.excerpt + "”" : ""];
@@ -225,7 +228,7 @@ Rectangle {
                     elide: Text.ElideRight
                     maximumLineCount: 1
                     textFormat: Text.PlainText
-                    text: bar.firstLine(row.modelData.note)
+                    text: row.modelData.kind === "answer" ? (row.modelData.values ?? []).join(", ") : bar.firstLine(row.modelData.note)
                     color: Theme.foreground
                     font: Theme.hint
                 }

@@ -1,0 +1,42 @@
+<!doctype html>
+<!-- Questions and revisions (#132) for nix/tests/design-annotator.qml:
+     controls the agent marked data-strata-question (a fieldset of radios,
+     a group of checkboxes, a lone text field), text that is not one, and
+     blocks marked with revisions 3 and 2. The page counts the clicks it
+     sees, and can change a control itself (`cheat`), which is no answer. -->
+<html>
+<head>
+<meta name="strata-revision" content="3: questions">
+<style>
+  body { margin: 20px; font: 16px/24px sans-serif; background: #fff; color: #000; }
+  label { display: block; padding: 4px; }
+  fieldset { margin: 0 0 8px; }
+  #name { width: 200px; }
+  #changed, #old { height: 30px; margin: 8px 0; }
+</style>
+</head>
+<body>
+<fieldset id="layout" data-strata-question="layout">
+  <legend id="legend">Which layout?</legend>
+  <label id="l-tabs"><input id="tabs" type="radio" name="layout" value="tabs"> Tabs</label>
+  <label id="l-one"><input id="one" type="radio" name="layout" value="one page"> One long page</label>
+</fieldset>
+<div data-strata-question="extras" aria-label="Extras">
+  <label><input id="dark" type="checkbox"> Dark mode</label>
+  <label><input id="wide" type="checkbox" value="wide"> Wide</label>
+</div>
+<input id="name" data-strata-question="naming" aria-label="Rename it" type="text">
+<p id="plain">Not a question</p>
+<div id="changed" data-strata-revision="3">Changed in rev 3</div>
+<div id="old" data-strata-revision="2">Changed in rev 2</div>
+<script>
+  window.pageClicks = 0;
+  document.addEventListener("click", () => window.pageClicks++);
+  window.cheat = () => {
+    const one = document.getElementById("one");
+    one.checked = true;
+    one.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+</script>
+</body>
+</html>

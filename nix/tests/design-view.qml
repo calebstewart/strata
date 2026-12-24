@@ -7,6 +7,8 @@
 //   closes a card with nothing in it to lose (a new note with no words, a
 //   saved note as it was), keeps one that has, with the footer's "Save or
 //   cancel" line, and with no card open does nothing.
+// - Attach crop (#132): with it ticked a new note goes with a PNG of its
+//   anchor (`shot`); unticked, with none; the card's box flips it.
 import QtQuick
 import QtTest
 import "../design"
@@ -156,6 +158,64 @@ Item {
             compare(view.draft, null);
             compare(view.noteStatus, "");
             top.notes = [];
+        }
+
+        // The note card's Attach crop row.
+        function cropRow() {
+            const find = item => {
+                for (const c of item.children) {
+                    if (c.objectName === "attachCrop")
+                        return c;
+                    const found = find(c);
+                    if (found)
+                        return found;
+                }
+                return null;
+            };
+            return find(view);
+        }
+
+        // The last design.note.add's params, once there is one more.
+        function addedAfter(n) {
+            tryVerify(() => StrataState.calls.filter(c => c.method === "design.note.add").length > n, 5000, "a note was added");
+            const adds = StrataState.calls.filter(c => c.method === "design.note.add");
+            return adds[adds.length - 1].params;
+        }
+
+        function test_5_attach_crop() {
+            view.noteStatus = "";
+            const adds = () => StrataState.calls.filter(c => c.method === "design.note.add").length;
+
+            // Off: no shot.
+            view.cropNotes = false;
+            pickBox();
+            verify(cropRow().visible, "a new note's card has Attach crop");
+            type("plain");
+            let n = adds();
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
+            let params = addedAfter(n);
+            compare(params.note.note, "plain");
+            verify(params.shot === undefined, "no shot");
+            keyClick(Qt.Key_Escape);
+            compare(view.draft, null);
+
+            // Ticked from the card: a PNG of the anchor goes with it.
+            pickBox();
+            const row = cropRow();
+            mouseClick(row, 4, row.height / 2);
+            verify(view.cropNotes, "the box ticks it");
+            type("cropped");
+            n = adds();
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
+            params = addedAfter(n);
+            compare(params.note.note, "cropped");
+            verify(typeof params.shot === "string" && params.shot.startsWith("iVBORw0KGgo"), "a PNG: " + String(params.shot).slice(0, 20));
+            keyClick(Qt.Key_Escape);
+            // It holds for the next card.
+            pickBox();
+            verify(view.cropNotes);
+            keyClick(Qt.Key_Escape);
+            view.cropNotes = false;
         }
     }
 }
