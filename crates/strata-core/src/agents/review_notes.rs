@@ -722,6 +722,16 @@ impl AgentService {
         }
     }
 
+    /// The held prompt `old` was sent again as `new` (#388): the notes on
+    /// their way with it go with `new`.
+    pub(super) fn rename_review_notes(inner: &mut Inner, id: &str, old: &str, new: &str) {
+        for note in inner.review_notes.get_mut(id).into_iter().flatten() {
+            if let Some(s) = note.sending.as_mut().filter(|s| s.uuid == old) {
+                s.uuid = new.to_owned();
+            }
+        }
+    }
+
     /// The host has the prompt `uuid`: its notes go once the session takes
     /// it, and come back if it leaves untaken ([`Self::settle_review_notes`]).
     pub(super) fn handed_review_notes(&self, id: &str, uuid: &str) {

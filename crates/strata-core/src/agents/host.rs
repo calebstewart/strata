@@ -329,6 +329,9 @@ fn check_prompt(prompt: &str) -> Result<(), RpcError> {
 /// What the host says it can do when it attaches: send attachments
 /// (`content` on `agent.host.prompt` and `.spawn`).
 pub const ATTACHMENTS_FEATURE: &str = "attachments";
+/// What the host says when it can hold queued prompts to be edited
+/// (`agent.host.hold`, `agent.host.release`; #388).
+pub const HOLD_FEATURE: &str = "hold";
 
 /// A prompt's attachments, resolved: what they are, and their content
 /// blocks for the host.
@@ -350,6 +353,22 @@ impl Attached {
         params["content"] = self.blocks.clone();
         params["attachments"] = json!(sent);
     }
+}
+
+/// The renames in a host's `agent.host.hold` or `.release` answer: `(old,
+/// new)` uuids.
+fn renames(reply: &Value) -> Vec<(String, String)> {
+    reply
+        .get("renamed")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let old = r.get("old").and_then(Value::as_str)?;
+            let new = r.get("new").and_then(Value::as_str)?;
+            Some((old.to_owned(), new.to_owned()))
+        })
+        .collect()
 }
 
 fn attachments_line(staged: &[Staged]) -> Option<String> {
@@ -1614,12 +1633,17 @@ impl AgentService {
 
         let mut inner = self.lock();
         match result {
-            Ok(_) => {
+            Ok(reply) => {
                 if let Some(agent) = inner.agents.get_mut(id) {
                     agent.loaded = true;
                 }
                 if let Some(live) = inner.live.get_mut(id) {
                     live.sent(&uuid);
+                    // Prompts are held to be edited: it waits behind them.
+                    if reply.get("held").and_then(Value::as_bool) == Some(true) {
+                        live.mark_held(&uuid);
+                        self.publish(&mut inner);
+                    }
                 }
                 drop(inner);
                 if !sent.is_empty() {
@@ -1723,6 +1747,143 @@ impl AgentService {
             }
         }
         Ok(cancelled)
+    }
+
+    /// Holds a queued prompt the agent has not taken yet, to be edited
+    /// (`agent.prompt.hold`, #388): it and every one after it are withdrawn
+    /// from Claude Code and wait in the host, in their places, until
+    /// [`Self::release_prompt`]. Returns `{"held": true, "text",
+    /// "truncated"}` with what the user wrote of it, whole (`truncated`
+    /// when only its start is known), or `{"held": false}` when the session
+    /// had already taken it.
+    pub async fn hold_prompt(&self, id: &str, uuid: &str) -> Result<Value, RpcError> {
+        let conn = self.connection()?;
+        if !self.host().features.iter().any(|f| f == HOLD_FEATURE) {
+            return Err(RpcError::invalid_params(
+                "the agent host is an older build that cannot edit a queued reply; \
+                 it is restarted once no agent is busy",
+            ));
+        }
+        let session = {
+            let mut inner = self.lock();
+            let agent = Self::hosted(&mut inner, id)?;
+            if !agent.loaded {
+                return Err(RpcError::invalid_params(format!(
+                    "{id}'s session is not running: nothing waits in it"
+                )));
+            }
+            let session = agent.session.clone();
+            // Before the host is asked: their `cancelled` may come first.
+            let waits = inner
+                .live
+                .get_mut(id)
+                .is_some_and(|live| live.hold_from(uuid));
+            if !waits {
+                return Ok(json!({ "held": false }));
+            }
+            self.publish(&mut inner);
+            session
+        };
+        let reply = Self::call_host(
+            &conn,
+            "agent.host.hold",
+            json!({"session": session, "uuid": uuid}),
+        )
+        .await;
+        let mut inner = self.lock();
+        let held = match &reply {
+            Ok(r) => r.get("held").and_then(Value::as_bool) == Some(true),
+            Err(_) => false,
+        };
+        let uuids: Vec<String> = reply
+            .as_ref()
+            .ok()
+            .and_then(|r| r.get("uuids"))
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let renamed = reply.as_ref().ok().map(renames).unwrap_or_default();
+        if let Some(live) = inner.live.get_mut(id) {
+            live.set_held(if held { &uuids } else { &[] });
+            for (old, new) in &renamed {
+                live.rename(old, new, None);
+            }
+        }
+        for (old, new) in &renamed {
+            Self::rename_review_notes(&mut inner, id, old, new);
+        }
+        let whole = inner.live.get(id).and_then(|live| live.whole(uuid));
+        self.publish(&mut inner);
+        drop(inner);
+        reply?;
+        match (held, whole) {
+            (true, Some((text, truncated))) => {
+                Ok(json!({"held": true, "text": text, "truncated": truncated}))
+            }
+            _ => Ok(json!({ "held": false })),
+        }
+    }
+
+    /// Sends the agent's held prompts again, in order, in their places
+    /// (`agent.prompt.release`, #388): the one `uuid` with `text`, the
+    /// user's own, in place of what they wrote, when given (the notes,
+    /// snapshot and attachments it carried stay). Each goes under a new
+    /// uuid, which takes the old one's place in `live.queued`.
+    pub async fn release_prompt(
+        &self,
+        id: &str,
+        uuid: &str,
+        text: Option<String>,
+    ) -> Result<(), RpcError> {
+        let conn = self.connection()?;
+        if let Some(text) = text.as_deref().filter(|t| !t.trim().is_empty()) {
+            check_prompt(text)?;
+        }
+        let session = {
+            let mut inner = self.lock();
+            let agent = Self::hosted(&mut inner, id)?;
+            let session = agent.session.clone();
+            if !inner.live.get(id).is_some_and(|live| live.is_held(uuid)) {
+                return Err(RpcError::not_found(format!("{id} holds no reply {uuid}")));
+            }
+            session
+        };
+        let mut params = json!({"session": session, "uuid": uuid});
+        if let Some(text) = &text {
+            params["text"] = json!(text);
+        }
+        let reply = Self::call_host(&conn, "agent.host.release", params).await?;
+        let renamed = renames(&reply);
+        let mut inner = self.lock();
+        if let Some(live) = inner.live.get_mut(id) {
+            for (old, new) in &renamed {
+                let edited = text.as_deref().filter(|_| old == uuid).map(|t| {
+                    let shown = if !t.trim().is_empty() {
+                        t
+                    } else if live.attachments_of(old) {
+                        ""
+                    } else {
+                        "Notes"
+                    };
+                    (t, shown)
+                });
+                live.rename(old, new, edited);
+            }
+        }
+        for (old, new) in &renamed {
+            Self::rename_review_notes(&mut inner, id, old, new);
+        }
+        self.publish(&mut inner);
+        drop(inner);
+        match reply.get("error").and_then(Value::as_str) {
+            Some(err) => Err(RpcError::internal(err.to_owned())),
+            None => Ok(()),
+        }
     }
 
     /// Delivers a message the agent holds from another session

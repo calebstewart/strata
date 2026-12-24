@@ -42,6 +42,11 @@ Rectangle {
     SignalSpy { id: picks; target: c; signalName: "pick" }
     SignalSpy { id: pickDeletes; target: c; signalName: "pickDelete" }
     SignalSpy { id: ctrlSubmits; target: c; signalName: "ctrlSubmit" }
+    SignalSpy { id: queuedCancels; target: c; signalName: "cancelQueued" }
+    SignalSpy { id: queuedEdits; target: c; signalName: "editQueued" }
+    SignalSpy { id: queuedSaves; target: c; signalName: "saveQueued" }
+    SignalSpy { id: queuedKeeps; target: c; signalName: "keepQueued" }
+    SignalSpy { id: queuedDrafts; target: c; signalName: "queuedDraft" }
 
     function find(item, test) {
         for (const child of item.children) {
@@ -537,6 +542,128 @@ Rectangle {
 
             c.attachments = [];
             tryVerify(() => !chips.visible);
+        }
+
+        function queue() {
+            return find(c, x => x.prompts !== undefined && x.maxShown !== undefined);
+        }
+
+        function test_queued_replies_wait_in_order_and_open_from_the_keyboard() {
+            c.text = "";
+            c.forceActiveFocus();
+            queuedCancels.clear();
+            queuedEdits.clear();
+            c.queued = [
+                {uuid: "a", text: "also the changelg", truncated: false, midTurn: true, taken: false},
+                {uuid: "b", text: "and clippy", truncated: false, midTurn: true, taken: false,
+                 attachments: [{id: "x", name: "shot.png", kind: "image", bytes: 10}]}
+            ];
+            const q = queue();
+            tryVerify(() => q.visible && q.height > 0);
+            let shown = texts(q, []);
+            verify(shown.includes("queued · 2"), shown);
+            verify(shown.includes("next"), shown);
+            verify(shown.includes("2"), shown);
+            verify(shown.includes("and clippy · 1 attachment"), shown);
+            // Up in the empty box: the newest.
+            keyClick(Qt.Key_Up);
+            compare(queuedEdits.count, 1);
+            compare(queuedEdits.signalArguments[0][0], "b");
+            // Not with text in the box: the editor's own Up.
+            c.text = "typing";
+            keyClick(Qt.Key_Up);
+            compare(queuedEdits.count, 1);
+            // Ctrl+Up goes into the list; E edits, Delete withdraws.
+            keyClick(Qt.Key_Up, Qt.ControlModifier);
+            verify(q.activeFocus);
+            compare(q.current, 1);
+            keyClick(Qt.Key_Up);
+            compare(q.current, 0);
+            keyClick(Qt.Key_E);
+            compare(queuedEdits.signalArguments[1][0], "a");
+            keyClick(Qt.Key_Delete);
+            compare(queuedCancels.signalArguments[0][0], "a");
+            // Space opens one: its attachments as chips.
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Space);
+            tryVerify(() => texts(q, []).includes("shot.png"));
+            // Down from the newest, back to the box, its text as it was.
+            keyClick(Qt.Key_Down);
+            verify(!q.activeFocus);
+            compare(c.text, "typing");
+            c.text = "";
+            c.queued = [];
+        }
+
+        function test_a_queued_reply_is_edited_in_place() {
+            c.text = "";
+            c.forceActiveFocus();
+            queuedSaves.clear();
+            queuedKeeps.clear();
+            queuedDrafts.clear();
+            c.queued = [
+                {uuid: "a", text: "also the changelg", truncated: false, midTurn: true, taken: false, held: true},
+                {uuid: "b", text: "and clippy", truncated: false, midTurn: true, taken: false, held: true}
+            ];
+            const q = queue();
+            c.queuedEditText = "also the changelg";
+            c.queuedEditing = "a";
+            // It opens as an editor, focused, with the whole text.
+            let editor = null;
+            tryVerify(() => {
+                editor = edits(q, []).find(e => e.visible);
+                return editor && editor.activeFocus;
+            });
+            compare(editor.text, "also the changelg");
+            compare(editor.textFormat, TextEdit.PlainText);
+            let shown = texts(q, []);
+            verify(shown.includes("held while you edit"), shown);
+            verify(shown.includes("keep"), shown);
+            verify(!shown.includes("new line"), shown);
+            // Typed: the draft goes to the window; Shift+Enter is a new line.
+            keyClick(Qt.Key_Left);
+            keyClick(Qt.Key_O);
+            compare(queuedDrafts.signalArguments[queuedDrafts.count - 1][0], "also the changelog");
+            keyClick(Qt.Key_Return);
+            compare(queuedSaves.count, 1);
+            compare(queuedSaves.signalArguments[0][0], "a");
+            compare(queuedSaves.signalArguments[0][1], "also the changelog");
+            // Nothing again while it is on its way.
+            c.queuedSaving = true;
+            keyClick(Qt.Key_Return);
+            keyClick(Qt.Key_Escape);
+            compare(queuedSaves.count, 1);
+            compare(queuedKeeps.count, 0);
+            c.queuedSaving = false;
+            keyClick(Qt.Key_Escape);
+            compare(queuedKeeps.signalArguments[0][0], "a");
+            // Closed: back to the box.
+            c.queuedEditing = "";
+            tryVerify(() => !q.activeFocus && layers()[2].activeFocus);
+            // Held with no editor open (the shell restarted): Edit and Send.
+            shown = texts(q, []);
+            verify(shown.includes("↑ send"), shown);
+            verify(shown.includes("held"), shown);
+            c.queued = [];
+        }
+
+        function test_more_than_three_queued_open_as_a_list() {
+            const many = [];
+            for (let i = 0; i < 5; i++)
+                many.push({uuid: "u" + i, text: "reply " + i, truncated: false, midTurn: true, taken: false});
+            c.queued = many;
+            const q = queue();
+            tryVerify(() => texts(q, []).includes("+2 earlier"));
+            let shown = texts(q, []);
+            verify(!shown.includes("reply 0"), shown);
+            verify(shown.includes("reply 4"), shown);
+            verify(!shown.includes("next"), shown);
+            q.open = true;
+            tryVerify(() => texts(q, []).includes("show fewer"));
+            shown = texts(q, []);
+            verify(shown.includes("reply 0") && shown.includes("next"), shown);
+            c.queued = [];
+            verify(!q.open);
         }
 
         function test_a_suggestion_is_taken_with_tab_or_right_and_never_sent() {

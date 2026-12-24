@@ -180,6 +180,15 @@ fn yes() -> bool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ReleasePromptParams {
+    id: String,
+    uuid: String,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CancelPromptParams {
     id: String,
     uuid: String,
@@ -459,6 +468,19 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
         async move {
             let cancelled = s.cancel_prompt(&p.id, &p.uuid).await?;
             Ok::<_, RpcError>(json!({ "cancelled": cancelled }))
+        }
+    });
+    let s = service.clone();
+    registry.register("agent.prompt.hold", move |p: CancelPromptParams| {
+        let s = s.clone();
+        async move { s.hold_prompt(&p.id, &p.uuid).await }
+    });
+    let s = service.clone();
+    registry.register("agent.prompt.release", move |p: ReleasePromptParams| {
+        let s = s.clone();
+        async move {
+            s.release_prompt(&p.id, &p.uuid, p.text).await?;
+            Ok::<_, RpcError>(json!({}))
         }
     });
     let s = service.clone();

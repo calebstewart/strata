@@ -40,7 +40,10 @@
 //
 // Queued replies: what was sent while the agent was mid-turn and has not
 // reached the conversation yet shows above all that (QueuedPrompts), each
-// with × to withdraw it (`cancelQueued`) until the agent takes it.
+// with × to withdraw it (`cancelQueued`) and Edit (`editQueued`) until the
+// agent takes it. Up in an empty box edits the newest; Ctrl+Up goes into
+// the list. The edit's draft, and its save and keep, are the window's
+// (`queuedEditing`, `queuedDraft`, `saveQueued`, `keepQueued`).
 //
 // Attachments (#235): what goes with the next prompt shows as chips
 // (AttachmentChips) between the queued replies and the box, each with × to
@@ -90,6 +93,11 @@ FocusScope {
     readonly property bool hasNotes: notes.length > 0 || reviewNotes.length > 0
     // Replies waiting for the agent (QueuedPrompts' `prompts`).
     property var queued: []
+    // The queued reply being edited (its uuid; "" for none), its draft
+    // when the editor opens, and whether its save is on its way.
+    property string queuedEditing: ""
+    property string queuedEditText: ""
+    property bool queuedSaving: false
     // What goes with the next prompt (AttachmentChips' `attachments`).
     property var attachments: []
     // Enter sends from an empty box (there are notes to send).
@@ -123,6 +131,12 @@ FocusScope {
     signal clearNotes
     // × on a queued reply: its uuid.
     signal cancelQueued(string uuid)
+    // Edit on one; Enter in its editor (the new text); Esc there, or Send
+    // on a held one; its editor's text changed.
+    signal editQueued(string uuid)
+    signal saveQueued(string uuid, string text)
+    signal keepQueued(string uuid)
+    signal queuedDraft(string text)
     // `picking`: a list beside the box (the + new tab's closed sessions)
     // takes Up/Down (`pick`, -1 or 1) and Delete (`pickDelete`) while the
     // box is empty.
@@ -476,7 +490,15 @@ FocusScope {
         width: box.width
         height: visible ? implicitHeight : 0
         prompts: root.queued
+        editing: root.queuedEditing
+        editText: root.queuedEditText
+        saving: root.queuedSaving
         onCancel: uuid => root.cancelQueued(uuid)
+        onEdit: uuid => root.editQueued(uuid)
+        onSave: (uuid, text) => root.saveQueued(uuid, text)
+        onKeep: uuid => root.keepQueued(uuid)
+        onDraft: text => root.queuedDraft(text)
+        onLeave: edit.forceActiveFocus()
     }
 
     AttachmentChips {
@@ -654,6 +676,11 @@ FocusScope {
                         root.complete();
                     } else if (root.popupOpen && event.key === Qt.Key_Escape) {
                         root.dismissedAt = root.popupKey;
+                    } else if (plain && event.key === Qt.Key_Up && edit.text === "" && !root.picking && root.queued.length > 0) {
+                        // As in Claude Code: the newest queued reply.
+                        root.editQueued(root.queued[root.queued.length - 1].uuid);
+                    } else if (ctrl && !shift && event.key === Qt.Key_Up && root.queued.length > 0) {
+                        queuedPrompts.focusNewest();
                     } else if (root.picking && edit.text === "" && !ctrl && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
                         root.pick(event.key === Qt.Key_Up ? -1 : 1);
                     } else if (root.picking && edit.text === "" && event.key === Qt.Key_Delete) {
@@ -809,6 +836,11 @@ FocusScope {
                 out.push({
                     key: "Esc",
                     label: "stop turn"
+                });
+            if (root.queued.length > 0 && root.queuedEditing === "" && edit.text === "" && !root.picking)
+                out.unshift({
+                    key: "↑",
+                    label: "edit queued"
                 });
             return out.concat(root.moreKeys);
         }
