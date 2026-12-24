@@ -30,6 +30,9 @@
 #   hm/portals.nix   portal routing (xdg.portal, strata-portals.conf,
 #                    XDG_CURRENT_DESKTOP) with strata's own backend among
 #                    the portals (declares its own options)
+#   hm/polkit.nix    the polkit authentication agent: strata-core's
+#                    `polkit` config and the check against another agent
+#                    (declares its own options)
 #
 # A feature that needs a key binding contributes it through
 # `programs.strata.binds.<name>`, not by writing Hyprland's `bind` itself.
@@ -61,5 +64,6 @@
     ./hm/alacritty.nix
     ./hm/share.nix
     ./hm/portals.nix
+    ./hm/polkit.nix
   ];
 }

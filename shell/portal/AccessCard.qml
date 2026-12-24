@@ -42,6 +42,10 @@
 //   Space       the focused button
 //   Esc         this time
 //   Tab         move between the buttons
+//
+// One exclusive card at a time with the polkit card (#359): this one waits
+// while an older polkit request shows (polkit.js), and comes up fresh, not
+// armed, when it is gone.
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Widgets
@@ -51,6 +55,7 @@ import "../agents"
 import "access.js" as Access
 import "background.js" as Background
 import "shortcuts.js" as Shortcuts
+import "../polkit/polkit.js" as Polkit
 
 PanelWindow {
     id: root
@@ -70,6 +75,8 @@ PanelWindow {
     readonly property bool isBackground: dialog?.kind === "background"
     readonly property var choices: isShortcuts || isBackground ? [] : body.choices ?? []
     readonly property int dialogId: dialog?.id ?? -1
+    // An older polkit request has the screen (#359).
+    readonly property bool waiting: Polkit.portalWaits(dialog, Polkit.queue(StrataState.parts.polkit), StrataState.parts.notifications?.locked === true)
 
     property var values: ({})
     // A shortcuts dialog's rows (shortcuts.js).
@@ -291,7 +298,14 @@ PanelWindow {
     }
 
     screen: Quickshell.screens.find(s => s.name === root.dialog?.monitor) ?? FocusedScreen.screen
-    visible: dialog !== null
+    visible: dialog !== null && !waiting
+    // Back from waiting: armed again only after the delay, so an Enter
+    // meant for the polkit card does not allow.
+    onWaitingChanged: if (!waiting && dialog) {
+        armed = false;
+        arming.restart();
+        keys.forceActiveFocus();
+    }
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: WlrLayer.Overlay
@@ -769,30 +783,6 @@ PanelWindow {
                     }
                 }
             }
-        }
-    }
-
-    // A button with the keyboard: an accent outline around it.
-    component FocusRing: Item {
-        property bool on: false
-        default property alias inner: holder.data
-
-        implicitWidth: holder.childrenRect.width
-        implicitHeight: holder.childrenRect.height
-
-        Item {
-            id: holder
-
-            anchors.fill: parent
-        }
-        Rectangle {
-            visible: parent.on
-            anchors.fill: parent
-            anchors.margins: -2 * Theme.hairline
-            radius: Theme.radiusRow + 2 * Theme.hairline
-            color: "transparent"
-            border.width: 2 * Theme.hairline
-            border.color: Theme.accent
         }
     }
 

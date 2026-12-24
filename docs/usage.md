@@ -88,6 +88,18 @@ While apps run in the background, the overlay lists them under Agents and Notifi
 
 An app can also ask to start at login. Allowing it on the card is not enough: it starts only with [`systemd.xdgAutostart`](configuration.md) on, which runs every XDG autostart entry at login (the portal writes one for the app). It is off by default, because it runs the entries other packages install in `/etc/xdg/autostart` too.
 
+### Authentication required
+
+When something asks polkit for your password (`pkexec`, mounting a disk, restarting a system service), strata asks on a card. It shows what is asked ("Authentication is needed to run … as the super user"), who asks, and for `pkexec` the command that will run, in a box of its own (not while you share the screen). Type the password and press `Enter`; `Esc` cancels.
+
+- What you type goes into the field as soon as the card is up. `Enter` counts only half a second after it appears, so an Enter meant for another window does not send half a password.
+- A wrong password empties the field and turns it red, with "attempt 2 of 3". After the last attempt (`polkit.maxFailures`, [configuration](configuration.md#polkit)), polkit refuses the request.
+- With a fingerprint reader set up for polkit, the card says "Place your finger on the fingerprint reader" first; the password field comes once the reader gives up.
+- When more than one user may authenticate (members of `wheel`, root), "Authenticate as" picks one: `Tab` to it, then `←` `→`.
+- `Tab` also reaches Authenticate and Cancel; `Space` presses them.
+
+Locked, the card waits: it appears after you unlock, empty. One card is up at a time: a portal card already up stays until answered, and one that comes later waits for this one.
+
 ### The tray
 
 Apps that put an icon in a system tray (Discord, Steam, Slack, nm-applet, Syncthing) put it in strata's: the overlay's "In the background" box shows one chip per app, three to a line, with what the app says about itself ("2 mentions"). An app that is also running in the background is one chip.

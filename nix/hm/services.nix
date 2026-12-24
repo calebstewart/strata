@@ -135,6 +135,9 @@ let
         # Capture in use (crates/strata-core/src/capture): PipeWire's graph
         # is followed with pw-dump --monitor.
         capture.pwDump = lib.getExe' pkgs.pipewire "pw-dump";
+        # The polkit authentication agent (hm/polkit.nix,
+        # crates/strata-core/src/polkit).
+        polkit = { inherit (cfg.polkit) enable maxFailures; };
       }
       # The intake orchestrator's GitHub tools read with `gh auth token`'s
       # token when strata-core has no GITHUB_TOKEN; without this, `gh` on

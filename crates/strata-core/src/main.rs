@@ -28,6 +28,8 @@
 //!   lock.
 //! - `portal`: strata's xdg-desktop-portal backend, and the portal dialogs
 //!   the shell shows; its Inhibit holds logind inhibitors for apps.
+//! - `polkit`: the polkit authentication agent, whose prompt the shell
+//!   shows.
 //! - `fdstore`: systemd's fd store, which keeps keep awake's and the apps'
 //!   inhibitors across a restart.
 //!
@@ -44,6 +46,7 @@ mod hypr;
 mod logind;
 mod notifications;
 mod palette;
+mod polkit;
 mod portal;
 mod power;
 mod project;
@@ -297,6 +300,7 @@ async fn run(config: Config) -> Result<(), String> {
     let background = start_background(hub.clone(), hypr.clone());
 
     let power_store = store.clone();
+    let polkit_config = config.polkit.clone();
     let projects = project::ProjectService::new(
         config,
         store,
@@ -470,6 +474,10 @@ async fn run(config: Config) -> Result<(), String> {
     awake::rpc::register(&mut registry, awake.clone());
     portal::inhibit::rpc::register(&mut registry, inhibits.clone());
     power::rpc::register(&mut registry, power);
+    // The polkit authentication agent (#359).
+    let polkit_agent = polkit_agent(&polkit_config, hub.clone());
+    let polkit_enable = polkit_config.enable;
+    polkit::rpc::register(&mut registry, polkit_agent.clone());
     share::register(
         &mut registry,
         shares,
@@ -522,6 +530,11 @@ async fn run(config: Config) -> Result<(), String> {
         .collect(),
     ));
     tokio::spawn(notifications.clone().follow_projects());
+    // Only after the socket is ours, as the names below: a second
+    // strata-core about to fail must not register for the session.
+    if polkit_enable {
+        tokio::spawn(polkit::dbus::run(polkit_agent));
+    }
     // Both intakes' clicks carry a token, so the app's window comes forward.
     let tokens = notifications::activation::start(hypr::Locator::Env);
     tokio::spawn(start_notification_server(
@@ -778,6 +791,27 @@ fn start_shortcuts(
 /// The Background portal (#297): app states from Hyprland's clients, told
 /// to the frontend as windows come and go (on a connection of its own to
 /// the event socket).
+/// The polkit agent's core; registered with polkitd once the socket is
+/// ours, when `polkit.enable` is on.
+fn polkit_agent(config: &config::PolkitConfig, hub: Arc<StateHub>) -> Arc<polkit::Agent> {
+    let helper = polkit::helper::PolkitHelper {
+        socket: config.socket.clone().into(),
+        programs: config.helpers.iter().map(PathBuf::from).collect(),
+    };
+    let status = if config.enable {
+        polkit::Status::Starting
+    } else {
+        polkit::Status::Off
+    };
+    polkit::Agent::new(
+        hub,
+        Arc::new(helper),
+        Arc::new(polkit::System),
+        config.max_failures,
+        status,
+    )
+}
+
 fn start_background(hub: Arc<StateHub>, hypr: hypr::Hypr) -> Arc<portal::background::Background> {
     let events = hypr.locator().clone();
     let background = portal::background::Background::new(

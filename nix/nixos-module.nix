@@ -1,5 +1,12 @@
 # strata's NixOS module: the system half of what the home-manager module
-# cannot do as the user. For now, the battery's charge limit (#244).
+# cannot do as the user: the battery's charge limit (#244), and polkit for
+# strata's authentication agent (#359).
+#
+# The agent itself is the user's (home-manager's programs.strata.polkit);
+# what it needs of the system is polkit, which this turns on. With polkit
+# 126 and later, NixOS runs polkit's agent helper from
+# polkit-agent-helper.socket (on whenever polkit is), so nothing is setuid
+# for it; older polkit needs the setuid polkit-agent-helper-1 instead.
 #
 # The limit is UPower's: strata-core turns it on and off over the system bus
 # (EnableChargeThreshold, allowed for the active session by UPower's own
@@ -15,6 +22,18 @@ let
 in
 {
   options.programs.strata = {
+    polkit.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      example = false;
+      description = ''
+        Turn polkit on (`security.polkit.enable`, as a default) for strata's
+        authentication agent, which home-manager's
+        `programs.strata.polkit.enable` registers in the session. polkit's
+        agent helper comes with it (`polkit-agent-helper.socket`).
+      '';
+    };
+
     chargeLimit = lib.mkOption {
       type = lib.types.nullOr (lib.types.ints.between 20 100);
       default = null;
@@ -31,11 +50,16 @@ in
     };
   };
 
-  config = lib.mkIf (cfg.chargeLimit != null) {
-    services.upower.enable = lib.mkDefault true;
-    services.udev.extraHwdb = ''
-      battery:*:*:dmi:*
-       CHARGE_LIMIT=${toString (cfg.chargeLimit - 10)},${toString cfg.chargeLimit}
-    '';
-  };
+  config = lib.mkMerge [
+    (lib.mkIf cfg.polkit.enable {
+      security.polkit.enable = lib.mkDefault true;
+    })
+    (lib.mkIf (cfg.chargeLimit != null) {
+      services.upower.enable = lib.mkDefault true;
+      services.udev.extraHwdb = ''
+        battery:*:*:dmi:*
+         CHARGE_LIMIT=${toString (cfg.chargeLimit - 10)},${toString cfg.chargeLimit}
+      '';
+    })
+  ];
 }

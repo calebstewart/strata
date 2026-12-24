@@ -1,0 +1,555 @@
+use std::collections::HashMap;
+use std::io;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+use super::helper::{unescape, BoxFuture, Line, Session};
+use super::*;
+
+const PASSWORD: &str = "hunter2-correct";
+const WRONG: &str = "hunter2-wrong";
+const COOKIE: &str = "cookie-1-2-3";
+
+/// What the fake helper does after the cookie.
+#[derive(Clone, Copy)]
+enum Script {
+    /// Asks for a password; `PASSWORD` succeeds, anything else fails.
+    Password,
+    /// An info line and an error line, then the password prompt.
+    Chatty,
+}
+
+/// A helper over an in-memory pipe, recording who it was opened for and
+/// how many answers it got (never what they were).
+struct Fake {
+    script: Script,
+    opened: Mutex<Vec<String>>,
+    cookies_ok: Mutex<bool>,
+}
+
+impl Fake {
+    fn new(script: Script) -> Arc<Self> {
+        Arc::new(Self {
+            script,
+            opened: Mutex::new(Vec::new()),
+            cookies_ok: Mutex::new(true),
+        })
+    }
+
+    fn opened(&self) -> Vec<String> {
+        self.opened.lock().unwrap().clone()
+    }
+}
+
+impl Helper for Fake {
+    fn open<'a>(&'a self, user: &'a str, cookie: &'a str) -> BoxFuture<'a, io::Result<Session>> {
+        Box::pin(async move {
+            self.opened.lock().unwrap().push(user.to_owned());
+            let (agent, helper) = tokio::io::duplex(4096);
+            let script = self.script;
+            let (hr, mut hw) = tokio::io::split(helper);
+            let expected_user = user.to_owned();
+            let ok = Arc::new(Mutex::new(true));
+            let ok2 = ok.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(hr).lines();
+                // As the socket-activated helper: the user, then the cookie.
+                let u = lines.next_line().await.ok().flatten().unwrap_or_default();
+                let c = lines.next_line().await.ok().flatten().unwrap_or_default();
+                if u != expected_user || c != COOKIE {
+                    *ok2.lock().unwrap() = false;
+                    let _ = hw.write_all(b"FAILURE\n").await;
+                    return;
+                }
+                if matches!(script, Script::Chatty) {
+                    let _ = hw
+                        .write_all(b"PAM_TEXT_INFO Place your finger\\tnow\n")
+                        .await;
+                    let _ = hw.write_all(b"PAM_ERROR_MSG Reader \\\"busy\\\"\n").await;
+                }
+                let _ = hw.write_all(b"PAM_PROMPT_ECHO_OFF Password: \n").await;
+                let answer = lines.next_line().await.ok().flatten().unwrap_or_default();
+                let reply: &[u8] = if answer == PASSWORD {
+                    b"SUCCESS\n"
+                } else {
+                    b"FAILURE\n"
+                };
+                let _ = hw.write_all(reply).await;
+            });
+            let (ar, aw) = tokio::io::split(agent);
+            let session = Session::start(ar, aw, None, Some(user), cookie).await?;
+            *self.cookies_ok.lock().unwrap() &= *ok.lock().unwrap();
+            Ok(session)
+        })
+    }
+}
+
+struct Dir;
+
+impl Directory for Dir {
+    fn user(&self, uid: u32) -> Option<(String, String)> {
+        match uid {
+            0 => Some(("root".into(), "".into())),
+            1000 => Some(("caleb".into(), "Caleb Stewart".into())),
+            1001 => Some(("alex".into(), "Alex".into())),
+            _ => None,
+        }
+    }
+
+    fn current_uid(&self) -> u32 {
+        1000
+    }
+
+    fn process_name(&self, pid: u32) -> Option<String> {
+        match pid {
+            10 => Some("pkexec".into()),
+            20 => Some("zsh".into()),
+            30 => Some("gnome-disks".into()),
+            _ => None,
+        }
+    }
+}
+
+fn agent(helper: Arc<Fake>, max_failures: u32) -> (Arc<StateHub>, Arc<Agent>) {
+    let hub = Arc::new(StateHub::new());
+    let agent = Agent::new(
+        hub.clone(),
+        helper,
+        Arc::new(Dir),
+        max_failures,
+        Status::Registered,
+    );
+    (hub, agent)
+}
+
+fn part(hub: &StateHub) -> Value {
+    hub.snapshot()
+        .parts
+        .get(PART)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+fn pkexec_request(uids: Vec<u32>) -> Request {
+    Request {
+        action_id: "org.freedesktop.policykit.exec".into(),
+        message: "Authentication is needed to run `/bin/bash' as the super user".into(),
+        icon_name: "".into(),
+        details: HashMap::from([
+            ("polkit.caller-pid".into(), "10".into()),
+            ("polkit.subject-pid".into(), "20".into()),
+            ("program".into(), "/bin/bash".into()),
+            ("command_line".into(), "/bin/bash -c true".into()),
+            ("user".into(), "root".into()),
+            ("polkit.message".into(), "x".into()),
+        ]),
+        cookie: COOKIE.into(),
+        uids,
+    }
+}
+
+/// Waits until `cond` holds for the part's first request, and returns it.
+async fn until(hub: &StateHub, cond: impl Fn(&Value) -> bool) -> Value {
+    for _ in 0..200 {
+        let r = part(hub)["requests"][0].clone();
+        if !r.is_null() && cond(&r) {
+            return r;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("request never matched; part: {}", part(hub));
+}
+
+fn prompting(r: &Value) -> bool {
+    r["prompt"].is_object() && r["checking"] == false
+}
+
+/// Captures every tracing line while `f` runs.
+async fn logged<F: std::future::Future>(f: F) -> (F::Output, String) {
+    #[derive(Clone, Default)]
+    struct Buf(Arc<Mutex<Vec<u8>>>);
+    impl io::Write for Buf {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let buf = Buf::default();
+    let out = buf.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || out.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let result = f.await;
+    let text = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+    (result, text)
+}
+
+#[test]
+fn lines_parse_as_libpolkit_agent_reads_them() {
+    assert_eq!(
+        Line::parse("PAM_PROMPT_ECHO_OFF Password: \n"),
+        Line::Prompt {
+            text: "Password: ".into(),
+            echo: false
+        }
+    );
+    assert_eq!(
+        Line::parse("PAM_PROMPT_ECHO_ON Login: "),
+        Line::Prompt {
+            text: "Login: ".into(),
+            echo: true
+        }
+    );
+    assert_eq!(
+        Line::parse("PAM_ERROR_MSG a\\nb"),
+        Line::Error("a\nb".into())
+    );
+    assert_eq!(Line::parse("PAM_TEXT_INFO hi"), Line::Info("hi".into()));
+    assert_eq!(Line::parse("SUCCESS\n"), Line::Success);
+    assert_eq!(Line::parse("FAILURE\n"), Line::Failure);
+    // A line the protocol does not have ends the session, as in libpolkit.
+    assert_eq!(Line::parse("BOGUS"), Line::Failure);
+}
+
+#[test]
+fn unescape_undoes_g_strescape() {
+    assert_eq!(unescape(r#"a\tb\\c\"d"#), "a\tb\\c\"d");
+    // Octal, as g_strescape writes bytes past ASCII: "é" is \303\251.
+    assert_eq!(unescape(r"caf\303\251"), "café");
+    assert_eq!(unescape(r"\b\f\r\v"), "\u{8}\u{c}\r\u{b}");
+    // An unknown escape is the character; a trailing backslash stays.
+    assert_eq!(unescape(r"\q\"), "q\\");
+}
+
+#[tokio::test]
+async fn a_right_password_authenticates_and_is_never_published_or_logged() {
+    let fake = Fake::new(Script::Password);
+    let (hub, agent) = agent(fake.clone(), 3);
+    let (outcome, log) = logged(async {
+        let run = tokio::spawn({
+            let agent = agent.clone();
+            async move { agent.authenticate(pkexec_request(vec![0, 1000])).await }
+        });
+        let r = until(&hub, |_| true).await;
+        let id = r["id"].as_u64().unwrap();
+        assert!(agent.shown(id));
+        let r = until(&hub, prompting).await;
+        assert_eq!(r["prompt"], json!({ "text": "Password: ", "echo": false }));
+        assert!(agent.respond(id, Secret::new(PASSWORD.into())));
+        // Every value of the part until the request ends.
+        while !run.is_finished() {
+            assert!(!part(&hub).to_string().contains(PASSWORD));
+            tokio::task::yield_now().await;
+        }
+        run.await.unwrap()
+    })
+    .await;
+    assert_eq!(outcome, Outcome::Authenticated);
+    assert_eq!(part(&hub)["requests"], json!([]));
+    assert!(*fake.cookies_ok.lock().unwrap());
+    assert!(
+        !log.contains(PASSWORD),
+        "the password is in the log:\n{log}"
+    );
+    assert!(!log.contains(COOKIE), "the cookie is in the log:\n{log}");
+    assert!(log.contains("authenticated"));
+}
+
+#[tokio::test]
+async fn the_view_names_pkexec_its_command_and_puts_the_user_first() {
+    let (hub, agent) = agent(Fake::new(Script::Password), 3);
+    let run = tokio::spawn({
+        let agent = agent.clone();
+        async move {
+            agent
+                .authenticate(pkexec_request(vec![0, 1001, 1000]))
+                .await
+        }
+    });
+    let r = until(&hub, |_| true).await;
+    // pkexec is the caller; its subject is the shell that ran it.
+    assert_eq!(r["program"], "pkexec");
+    assert_eq!(r["pid"], 10);
+    assert_eq!(r["commandLine"], "/bin/bash -c true");
+    // polkit.* and what the card shows itself are not hint lines.
+    assert_eq!(r["details"], json!([]));
+    assert_eq!(r["uid"], 1000);
+    assert_eq!(
+        r["identities"],
+        json!([
+            { "uid": 1000, "name": "caleb", "realName": "Caleb Stewart" },
+            { "uid": 0, "name": "root", "realName": "" },
+            { "uid": 1001, "name": "alex", "realName": "Alex" },
+        ])
+    );
+    assert_eq!(r["maxFailures"], 3);
+    assert!(agent.cancel(r["id"].as_u64().unwrap()));
+    assert_eq!(run.await.unwrap(), Outcome::Cancelled);
+}
+
+#[tokio::test]
+async fn an_app_request_names_its_subject_and_keeps_other_details() {
+    let (hub, agent) = agent(Fake::new(Script::Password), 3);
+    let request = Request {
+        action_id: "org.freedesktop.udisks2.filesystem-mount".into(),
+        message: "Authentication is required to mount T7".into(),
+        icon_name: "drive-removable-media".into(),
+        details: HashMap::from([
+            ("polkit.caller-pid".into(), "999".into()),
+            ("polkit.subject-pid".into(), "30".into()),
+            ("drive".into(), "Samsung T7".into()),
+            ("device".into(), "/dev/sda1".into()),
+        ]),
+        cookie: COOKIE.into(),
+        uids: vec![1000],
+    };
+    let run = tokio::spawn({
+        let agent = agent.clone();
+        async move { agent.authenticate(request).await }
+    });
+    let r = until(&hub, |_| true).await;
+    assert_eq!(r["program"], "gnome-disks");
+    assert_eq!(r["iconName"], "drive-removable-media");
+    assert_eq!(r["commandLine"], "");
+    assert_eq!(
+        r["details"],
+        json!([["device", "/dev/sda1"], ["drive", "Samsung T7"]])
+    );
+    agent.cancel(r["id"].as_u64().unwrap());
+    assert_eq!(run.await.unwrap(), Outcome::Cancelled);
+}
+
+#[tokio::test]
+async fn a_wrong_password_counts_a_failure_and_asks_again() {
+    let fake = Fake::new(Script::Password);
+    let (hub, agent) = agent(fake.clone(), 3);
+    let run = tokio::spawn({
+        let agent = agent.clone();
+        async move { agent.authenticate(pkexec_request(vec![1000])).await }
+    });
+    let id = until(&hub, |_| true).await["id"].as_u64().unwrap();
+    agent.shown(id);
+    until(&hub, prompting).await;
+    agent.respond(id, Secret::new(WRONG.into()));
+    let r = until(&hub, |r| r["failures"] == 1 && prompting(r)).await;
+    assert_eq!(r["error"], "");
+    agent.respond(id, Secret::new(PASSWORD.into()));
+    assert_eq!(run.await.unwrap(), Outcome::Authenticated);
+    assert_eq!(fake.opened(), vec!["caleb", "caleb"]);
+}
+
+#[tokio::test]
+async fn too_many_failures_fail_the_request() {
+    let fake = Fake::new(Script::Password);
+    let (hub, agent) = agent(fake.clone(), 2);
+    let run = tokio::spawn({
+        let agent = agent.clone();
+        async move { agent.authenticate(pkexec_request(vec![1000])).await }
+    });
+    let id = until(&hub, |_| true).await["id"].as_u64().unwrap();
+    agent.shown(id);
+    until(&hub, prompting).await;
+    agent.respond(id, Secret::new(WRONG.into()));
+    until(&hub, |r| r["failures"] == 1 && prompting(r)).await;
+    agent.respond(id, Secret::new(WRONG.into()));
+    assert_eq!(
+        run.await.unwrap(),
+        Outcome::Failed("2 failed attempts".into())
+    );
+    assert_eq!(fake.opened().len(), 2);
+    assert_eq!(part(&hub)["requests"], json!([]));
+}
+
+#[tokio::test]
+async fn pam_info_and_errors_reach_the_card() {
+    let (hub, agent) = agent(Fake::new(Script::Chatty), 3);
+    let run = tokio::spawn({
+        let agent = agent.clone();
+        async move { agent.authenticate(pkexec_request(vec![1000])).await }
+    });
+    let id = until(&hub, |_| true).await["id"].as_u64().unwrap();
+    agent.shown(id);
+    let r = until(&hub, prompting).await;
+    assert_eq!(r["info"], "Place your finger\tnow");
+    assert_eq!(r["error"], "Reader \"busy\"");
+    // A response clears both.
+    agent.respond(id, Secret::new(PASSWORD.into()));
+    assert_eq!(run.await.unwrap(), Outcome::Authenticated);
+}
+
+#[tokio::test]
+async fn picking_another_identity_starts_a_helper_for_them() {
+    let fake = Fake::new(Script::Password);
+    let (hub, agent) = agent(fake.clone(), 3);
+    let run = tokio::spawn({
+        let agent = agent.clone();
+        async move { agent.authenticate(pkexec_request(vec![1000, 1001])).await }
+    });
+    let id = until(&hub, |_| true).await["id"].as_u64().unwrap();
+    agent.shown(id);
+    until(&hub, prompting).await;
+    // One that polkitd did not offer is ignored.
+    agent.pick(id, 4242);
+    agent.pick(id, 1001);
+    let r = until(&hub, |r| r["uid"] == 1001 && prompting(r)).await;
+    assert_eq!(r["failures"], 0);
+    agent.respond(id, Secret::new(PASSWORD.into()));
+    assert_eq!(run.await.unwrap(), Outcome::Authenticated);
+    assert_eq!(fake.opened(), vec!["caleb", "alex"]);
+}
+
+#[tokio::test]
+async fn polkitd_withdrawing_cancels_quietly() {
+    let (hub, agent) = agent(Fake::new(Script::Password), 3);
+    let run = tokio::spawn({
+        let agent = agent.clone();
+        async move { agent.authenticate(pkexec_request(vec![1000])).await }
+    });
+    let id = until(&hub, |_| true).await["id"].as_u64().unwrap();
+    agent.shown(id);
+    until(&hub, prompting).await;
+    assert!(!agent.cancel_cookie("another"));
+    assert!(agent.cancel_cookie(COOKIE));
+    assert_eq!(run.await.unwrap(), Outcome::Cancelled);
+    assert_eq!(part(&hub)["requests"], json!([]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_no_shell_shows_fails() {
+    let fake = Fake::new(Script::Password);
+    let (hub, agent) = agent(fake.clone(), 3);
+    let outcome = agent.authenticate(pkexec_request(vec![1000])).await;
+    assert!(matches!(outcome, Outcome::Failed(_)));
+    // The helper was never started: nothing to answer.
+    assert!(fake.opened().is_empty());
+    assert_eq!(part(&hub)["requests"], json!([]));
+}
+
+#[tokio::test]
+async fn a_request_with_no_identity_fails_at_once() {
+    let (hub, agent) = agent(Fake::new(Script::Password), 3);
+    let outcome = agent.authenticate(pkexec_request(vec![])).await;
+    assert!(matches!(outcome, Outcome::Failed(_)));
+    assert_eq!(part(&hub)["requests"], json!([]));
+}
+
+#[tokio::test]
+async fn the_part_says_whether_the_agent_is_registered() {
+    let (hub, agent) = agent(Fake::new(Script::Password), 3);
+    assert_eq!(part(&hub)["agent"], "registered");
+    agent.set_status(Status::Taken(Some("hyprpolkitagent".into())));
+    assert_eq!(part(&hub)["agent"], "taken");
+    assert_eq!(part(&hub)["other"], "hyprpolkitagent");
+}
+
+#[tokio::test]
+async fn respond_errors_never_quote_what_was_typed() {
+    let (hub, agent) = agent(Fake::new(Script::Password), 3);
+    let mut registry = crate::rpc::Registry::new();
+    rpc::register(&mut registry, agent.clone());
+    for params in [
+        json!({ "id": "seven", "text": PASSWORD }),
+        json!({ "id": 1, "text": PASSWORD, "extra": PASSWORD }),
+        json!({ "text": PASSWORD }),
+        json!([1, PASSWORD]),
+        json!({ "id": 1, "text": [PASSWORD] }),
+    ] {
+        let err = registry.call("polkit.respond", params).await.unwrap_err();
+        let shown = format!("{err} {err:?}");
+        assert!(!shown.contains(PASSWORD), "{shown}");
+    }
+    // A request that is gone is not found, without the text either.
+    let err = registry
+        .call("polkit.respond", json!({ "id": 99, "text": PASSWORD }))
+        .await
+        .unwrap_err();
+    assert!(!format!("{err:?}").contains(PASSWORD));
+    assert_eq!(part(&hub)["requests"], json!([]));
+}
+
+#[tokio::test]
+async fn a_reply_ends_at_its_first_newline() {
+    let (agent_side, helper_side) = tokio::io::duplex(4096);
+    let (ar, aw) = tokio::io::split(agent_side);
+    let mut session = Session::start(ar, aw, None, Some("caleb"), COOKIE)
+        .await
+        .unwrap();
+    session.reply("abc\nSUCCESS").await.unwrap();
+    drop(session);
+    let mut lines = BufReader::new(helper_side).lines();
+    assert_eq!(lines.next_line().await.unwrap().unwrap(), "caleb");
+    assert_eq!(lines.next_line().await.unwrap().unwrap(), COOKIE);
+    assert_eq!(lines.next_line().await.unwrap().unwrap(), "abc");
+}
+
+#[test]
+fn wipe_zeroes_and_empties() {
+    let mut s = String::from("secret");
+    wipe(&mut s);
+    assert!(s.is_empty());
+}
+
+/// BeginAuthentication over D-Bus: a dismissed request is polkit's
+/// `Cancelled` error, as polkitd expects of an agent.
+#[tokio::test]
+async fn begin_authentication_over_dbus_answers_cancelled() {
+    use crate::notifications::tests::{connect, private_bus};
+    let Some((_dir, _daemon, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let (hub, agent) = agent(Fake::new(Script::Password), 3);
+    let server = connect(&address).await;
+    server
+        .object_server()
+        .at(dbus::PATH, dbus::Interface(agent.clone()))
+        .await
+        .unwrap();
+    let client = connect(&address).await;
+    let identities: Vec<(&str, HashMap<&str, zbus::zvariant::Value>)> =
+        vec![("unix-user", HashMap::from([("uid", 1000u32.into())]))];
+    let details: HashMap<&str, &str> = HashMap::from([("polkit.subject-pid", "30")]);
+    let call = tokio::spawn({
+        let client = client.clone();
+        let name = server.unique_name().unwrap().to_owned();
+        async move {
+            client
+                .call_method(
+                    Some(name),
+                    dbus::PATH,
+                    Some("org.freedesktop.PolicyKit1.AuthenticationAgent"),
+                    "BeginAuthentication",
+                    &("a.b.c", "Message", "", details, COOKIE, identities),
+                )
+                .await
+        }
+    });
+    let id = until(&hub, |_| true).await["id"].as_u64().unwrap();
+    agent.shown(id);
+    until(&hub, prompting).await;
+    client
+        .call_method(
+            Some(server.unique_name().unwrap().to_owned()),
+            dbus::PATH,
+            Some("org.freedesktop.PolicyKit1.AuthenticationAgent"),
+            "CancelAuthentication",
+            &(COOKIE,),
+        )
+        .await
+        .unwrap();
+    let err = call.await.unwrap().unwrap_err();
+    match err {
+        zbus::Error::MethodError(name, _, _) => {
+            assert_eq!(name.as_str(), "org.freedesktop.PolicyKit1.Error.Cancelled")
+        }
+        other => panic!("not a method error: {other}"),
+    }
+}

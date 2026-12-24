@@ -267,6 +267,15 @@ The Settings portal serves theme.json's `appearance`:
 
 - **`theme.reload`**: no params. Reads theme.json's `appearance` again (the Settings portal's values) and emits `SettingChanged` for each key that changed. The home-manager switch calls it. Returns `{"changed": [key, …]}` (`color-scheme`, `accent-color`, `contrast`, `reduced-motion`); -32603 when the file cannot be read, leaving the values as they were.
 
+### Polkit
+
+strata-core's polkit authentication agent ([design.md](design.md#polkit)) asks for a password through the shell: each `BeginAuthentication` call from polkitd is a request in the [`polkit` part](#parts) until it ends. What the user types is sent with `polkit.respond` and goes to polkit's helper; it is never in the part, and never logged.
+
+- **`polkit.shown`**: params `{"id": int}`. A shell shows request `id`, or holds it while the screen is locked or a portal card is up. A request no client says it shows within 2 seconds fails. Returns `null`; -32001 for a request that is not listed.
+- **`polkit.respond`**: params `{"id": int, "text": string}`. The answer to the request's `prompt` (a password, a PIN). Taken only while `prompt` is set and `checking` is false; otherwise dropped. The text ends at its first newline. Returns `null`; -32001 for a request that is not listed, -32602 for params of another shape (the error never quotes them).
+- **`polkit.identity`**: params `{"id": int, "uid": int}`. Authenticate as another of the request's `identities`: the attempt under way ends and one for that user starts, without counting as a failure. A uid the request does not list is ignored. Returns `null`; -32001 for a request that is not listed.
+- **`polkit.cancel`**: params `{"id": int}`. The user dismissed the request: polkitd is answered `org.freedesktop.PolicyKit1.Error.Cancelled`. Returns `{"cancelled": bool}`, false when it is gone.
+
 ### Tray
 
 strata-core is the system tray's StatusNotifierItem watcher and host (#343, [design.md](design.md#tray)): the items apps register are in the [`tray` part](#parts), and these act on them. `id` is an item's id there. Each is -32001 for an item the part doesn't list, and -32603 when the app fails, has no such method, or doesn't answer within 2 seconds ("the app is not responding").
@@ -1133,6 +1142,14 @@ The design viewer is started by strata-core, through `terminal.launcher` as `app
 ```
 
 `id` is the bus name it registered with and its object path. `appId` is the app strata-core found for it from its connection's process: the Flatpak's id (as in the `background` part), else the app id in the systemd scope strata launched it in, else `""`. `itemId` is the item's own `Id` and `title` its `Title` (else the tooltip's title, else `itemId`); `tooltip` the tooltip's title and text, markup removed. These are the app's, plain text, at most 200 characters. `status` is `passive` (the app says it need not be shown), `active` or `needsAttention`. `icon` is what to show: a `file://` URL, `theme:<name>` for the icon theme, a PNG `data:` URL from the item's pixels, or `""`; while it needs attention, its attention icon when it has one. `iconFallback` is its pixels when `icon` is a theme name the theme may lack, else `""`. `hasMenu`: it has a dbusmenu, for `tray.menu`; `itemIsMenu`: a click should show it rather than activate. `menuRevision` counts the menu's changes while it is open (see `tray.menu`). An item is listed once its properties have been read, and goes when its app leaves the bus.
+
+**`polkit`**: the polkit authentication agent and its requests, oldest first ([Polkit](#polkit)).
+
+```json
+{"agent": "registered", "other": null, "requests": [{"id": 1, "actionId": "org.freedesktop.policykit.exec", "message": "Authentication is needed to run `/bin/bash' as the super user", "iconName": "", "program": "pkexec", "pid": 48213, "commandLine": "/bin/bash -c true", "details": [], "identities": [{"uid": 1000, "name": "caleb", "realName": "Caleb Stewart"}, {"uid": 0, "name": "root", "realName": ""}], "uid": 1000, "prompt": {"text": "Password: ", "echo": false}, "checking": false, "info": "", "error": "", "failures": 0, "maxFailures": 3, "since": 1798071178061}]}
+```
+
+`agent` is `off` (the config's `polkit.enable` is off), `starting`, `registered`, `taken` (another agent is registered for the session; `other` names it when strata-core recognised its process, else `null`) or `unavailable` (no system bus, no polkitd, or registering failed). A request's `message`, `iconName` and `actionId` are polkitd's. `program` and `pid` are who asks: for pkexec (a `commandLine` is set) pkexec itself, otherwise the subject polkitd names; `program` is `""` when the process is gone. `details` are polkitd's other details, `[key, value]` sorted by key, without `polkit.*` and pkexec's `program`, `command_line` and `user*`. `identities` are the users polkitd will take, the current user first; `uid` is the one being authenticated. `prompt` is PAM's (`echo` false for a hidden answer), `null` while there is none: before the helper asks, between attempts, or while a fingerprint reader waits. `checking` is true from a response until the helper's next line. `info` and `error` are PAM's last info and error messages (`""` for none); a response clears both. `failures` counts failed attempts; at `maxFailures` the request fails. All text is plain.
 
 **`portalDialogs`**: dialogs the portal backend waits on, oldest first ([Portals](#portals)).
 

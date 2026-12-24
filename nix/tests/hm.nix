@@ -145,6 +145,17 @@ let
       (hm.extendModules { modules = [ { programs.strata.overlay = overlay; } ]; })
       .config.home-files.drvPath
     ).success;
+  # strata's polkit agent and home-manager's hyprpolkitagent both on fails
+  # evaluation (#359): polkit keeps one agent per session. Either alone
+  # evaluates.
+  evaluatesWith =
+    module:
+    (builtins.tryEval (hm.extendModules { modules = [ module ]; }).config.home-files.drvPath).success;
+  bothAgents = evaluatesWith { services.hyprpolkitagent.enable = true; };
+  hyprAgentAlone = evaluatesWith {
+    services.hyprpolkitagent.enable = true;
+    programs.strata.polkit.enable = false;
+  };
   repeatedTile = evaluates {
     tiles = [
       "spend"
@@ -363,7 +374,7 @@ let
         "hl.layer_rule({"
         ''["blur"] = true,''
         ''["ignore_alpha"] = 0.6,''
-        ''["namespace"] = "^strata-(overlay|palette|toasts|peek|inbox|notifications|osd|portal)$"''
+        ''["namespace"] = "^strata-(overlay|palette|toasts|peek|inbox|notifications|osd|portal|polkit)$"''
         ''["active_border"] = "rgba(89b4faff)"''
         ''["allow_session_lock_restore"] = true''
         ''["focus_on_activate"] = true''
@@ -408,8 +419,8 @@ let
         # Blur behind the glass layer surfaces (not the lock screen), at the
         # theme's strength.
         "size=14"
-        "layerrule=blur on, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|notifications|osd|portal)$"
-        "layerrule=ignore_alpha 0.6, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|notifications|osd|portal)$"
+        "layerrule=blur on, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|notifications|osd|portal|polkit)$"
+        "layerrule=ignore_alpha 0.6, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|notifications|osd|portal|polkit)$"
         "col.active_border=rgba(89b4faff)"
         "allow_session_lock_restore=true"
         "focus_on_activate=true"
@@ -503,6 +514,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and (.clipboardHistory.excludeSources | index("chrome-extension://hdokiejnpimakedhajhdlcegeplioahd/") != null)
     and (.share.slurp | endswith("/bin/slurp"))
     and (.capture.pwDump | endswith("/bin/pw-dump"))
+    and .polkit == {"enable": true, "maxFailures": 3}
     and (has("remote") | not)
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
 
@@ -832,6 +844,18 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "ShellConfig.qml lacks the chosen overlay tiles"; cat "$qshell/ShellConfig.qml"; exit 1; }
   grep -qF 'overlaySliders: []' "$qshell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks the empty overlay sliders"; cat "$qshell/ShellConfig.qml"; exit 1; }
+  ${
+    if bothAgents then
+      "echo 'strata polkit and hyprpolkitagent together do not fail evaluation'; exit 1"
+    else
+      ""
+  }
+  ${
+    if hyprAgentAlone then
+      ""
+    else
+      "echo 'hyprpolkitagent with strata polkit off does not evaluate'; exit 1"
+  }
   ${if repeatedTile then "echo 'a repeated overlay tile does not fail evaluation'; exit 1" else ""}
   ${
     if repeatedSlider then "echo 'a repeated overlay slider does not fail evaluation'; exit 1" else ""
