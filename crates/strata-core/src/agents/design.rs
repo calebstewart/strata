@@ -653,6 +653,21 @@ fn attribute(attrs: &str, name: &str) -> Option<String> {
     None
 }
 
+/// Where the tag whose attributes start at `from` ends: its `>`, not one
+/// inside a quoted value; the text's end without one.
+fn tag_end(html: &str, from: usize) -> usize {
+    let mut quote = None;
+    for (i, b) in html.bytes().enumerate().skip(from) {
+        match (quote, b) {
+            (None, b'>') => return i,
+            (None, b'"' | b'\'') => quote = Some(b),
+            (Some(q), b) if b == q => quote = None,
+            _ => {}
+        }
+    }
+    html.len()
+}
+
 /// A page's revision marker (#132): the first
 /// `<meta name="strata-revision" content="N: summary">`. `content` is a
 /// number, a number, a colon and a summary, or a summary alone; the number
@@ -671,7 +686,7 @@ pub fn revision_marker(html: &str) -> Option<Marker> {
         {
             continue;
         }
-        let end = lower[at..].find('>').map_or(lower.len(), |e| at + e);
+        let end = tag_end(&lower, at);
         let attrs = &html[at..end];
         let named = attribute(attrs, "name")
             .is_some_and(|n| n.trim().eq_ignore_ascii_case("strata-revision"));
@@ -1565,20 +1580,113 @@ pub fn check_shot(b64: &str) -> Result<Vec<u8>, RpcError> {
     Ok(bytes)
 }
 
-/// The worktree's screenshot folder, made if it is not there; refused
-/// unless it is the real `.strata/design/shots` inside the worktree (no
-/// symlink anywhere on the way, which the agent could point elsewhere).
-fn shot_dir(tree: &Path, create: bool) -> std::io::Result<PathBuf> {
-    let root = tree.canonicalize()?;
-    let dir = root.join(SHOT_DIR);
-    if create {
-        std::fs::create_dir_all(&dir)?;
+/// A folder opened by its handle: what the screenshot files are made in,
+/// listed and deleted relative to, so nothing on the way can be swapped
+/// for a symlink between a check and a write.
+struct Dir(std::os::fd::OwnedFd);
+
+impl Dir {
+    fn own(fd: libc::c_int) -> std::io::Result<Dir> {
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        use std::os::fd::FromRawFd;
+        // SAFETY: a new fd that nothing else owns.
+        Ok(Dir(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) }))
     }
-    if dir.canonicalize()? != dir {
-        return Err(std::io::Error::other(format!(
-            "{SHOT_DIR} in {} is not a folder of the worktree",
-            tree.display()
-        )));
+
+    fn open(path: &Path) -> std::io::Result<Dir> {
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+        // SAFETY: a valid C string.
+        Self::own(unsafe {
+            libc::open(
+                c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        })
+    }
+
+    fn raw(&self) -> libc::c_int {
+        use std::os::fd::AsRawFd;
+        self.0.as_raw_fd()
+    }
+
+    /// The folder `name` in this one, never through a symlink; made first
+    /// when `create`.
+    fn child(&self, name: &str, create: bool) -> std::io::Result<Dir> {
+        let c = std::ffi::CString::new(name)?;
+        // SAFETY: a valid fd and C string.
+        if create && unsafe { libc::mkdirat(self.raw(), c.as_ptr(), 0o755) } < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(err);
+            }
+        }
+        // SAFETY: a valid fd and C string.
+        Self::own(unsafe {
+            libc::openat(
+                self.raw(),
+                c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        })
+    }
+
+    /// Removes the file (or symlink) `name`; one not there is fine.
+    fn remove(&self, name: &str) -> std::io::Result<()> {
+        let c = std::ffi::CString::new(name)?;
+        // SAFETY: a valid fd and C string.
+        if unsafe { libc::unlinkat(self.raw(), c.as_ptr(), 0) } < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::NotFound {
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    /// A new file `name`, which must not be there yet (nor a symlink).
+    fn create(&self, name: &str) -> std::io::Result<std::fs::File> {
+        let c = std::ffi::CString::new(name)?;
+        // SAFETY: a valid fd and C string.
+        let dir = Self::own(unsafe {
+            libc::openat(
+                self.raw(),
+                c.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o644 as libc::c_uint,
+            )
+        })?;
+        Ok(std::fs::File::from(dir.0))
+    }
+
+    /// The names in it.
+    fn names(&self) -> std::io::Result<Vec<String>> {
+        // Through the handle, so it is the folder that was opened.
+        let entries = std::fs::read_dir(format!("/proc/self/fd/{}", self.raw()))?;
+        Ok(entries
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+            .collect())
+    }
+}
+
+/// The worktree's screenshot folder ([`SHOT_DIR`]), opened a folder at a
+/// time from the worktree and never through a symlink (which the agent
+/// could point out of it); made where it is not there when `create`.
+fn shot_dir(tree: &Path, create: bool) -> std::io::Result<Dir> {
+    let mut dir = Dir::open(tree)?;
+    for part in SHOT_DIR.split('/') {
+        dir = dir.child(part, create).map_err(|e| {
+            std::io::Error::new(
+                e.kind(),
+                format!(
+                    "{SHOT_DIR} in {} is not a folder of the worktree: {e}",
+                    tree.display()
+                ),
+            )
+        })?;
     }
     Ok(dir)
 }
@@ -1595,16 +1703,8 @@ fn write_shot(tree: &Path, design: i64, note: i64, png: &[u8]) -> std::io::Resul
     use std::io::Write;
     let dir = shot_dir(tree, true)?;
     let name = shot_name(design, note);
-    let file = dir.join(&name);
-    match std::fs::remove_file(&file) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
-    let mut out = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&file)?;
-    out.write_all(png)?;
+    dir.remove(&name)?;
+    dir.create(&name)?.write_all(png)?;
     Ok(format!("{SHOT_DIR}/{name}"))
 }
 
@@ -1614,15 +1714,12 @@ fn sweep_shot_files(tree: &Path, design: i64, keep: &[String]) {
     let Ok(dir) = shot_dir(tree, false) else {
         return;
     };
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    let Ok(names) = dir.names() else {
         return;
     };
     let prefix = format!("{design}-");
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
+    for name in &names {
+        let name = name.as_str();
         let ours = name
             .strip_prefix(&prefix)
             .and_then(|r| r.strip_suffix(".png"))
@@ -1630,11 +1727,8 @@ fn sweep_shot_files(tree: &Path, design: i64, keep: &[String]) {
         if !ours || keep.iter().any(|k| k == &format!("{SHOT_DIR}/{name}")) {
             continue;
         }
-        if let Err(err) = std::fs::remove_file(entry.path()) {
-            tracing::warn!(
-                "cannot delete the screenshot {}: {err}",
-                entry.path().display()
-            );
+        if let Err(err) = dir.remove(name) {
+            tracing::warn!("cannot delete the screenshot {name}: {err}");
         }
     }
 }
@@ -3183,6 +3277,11 @@ mod tests {
         assert_eq!(
             m(r#"<meta name="strata-revision" content="7">"#),
             Some((Some(7), "".into()))
+        );
+        // A `>` in a quoted value does not end the tag.
+        assert_eq!(
+            m(r#"<meta content="5: a -> b" name="strata-revision">"#),
+            Some((Some(5), "a -> b".into()))
         );
         // No number, or one out of range: all of it is the summary.
         assert_eq!(

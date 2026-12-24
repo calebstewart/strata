@@ -24,8 +24,9 @@
 //   on html or body are still placed and their pins still open them.
 // - Questions (questions.html, #132): a click on a marked question's
 //   control or label reaches the page in Annotate mode and is its answer
-//   (the legend still pins a note); the page changing a control itself is
-//   none; the unsent answers are put back after a reload, have no pin,
+//   (the legend still pins a note); typing in a text field answers after
+//   a pause, the field still focused; the page changing a control itself
+//   is none; the unsent answers are put back after a reload, have no pin,
 //   and one whose question is gone is unplaced.
 // - Revisions: the blocks marked with the current revision are counted.
 // - Crops: crop() gives a PNG of the rect, and nothing for a rect out of
@@ -627,10 +628,23 @@ Item {
             compare(lastAnswer().label, "Extras");
             compare(JSON.stringify(lastAnswer().values), '["Dark mode","wide"]');
 
+            // Typing in a text field answers once the user pauses, with
+            // the field still focused (as when they go to the agent window).
+            click(rectOf("#name"));
+            for (const c of "Del")
+                keyClick(c);
+            tryVerify(() => answers.count === 5, 3000, "typing answers after a pause");
+            compare(lastAnswer().question, "naming");
+            compare(lastAnswer().label, "Rename it");
+            compare(JSON.stringify(lastAnswer().values), '["Del"]');
+            compare(js("document.activeElement.id"), "name", "the field kept focus");
+            wait(800);
+            compare(answers.count, 5, "one answer for the pause");
+
             // The page changing a control itself is no answer.
             js("window.cheat()");
             wait(300);
-            compare(answers.count, 4, "the page's own change is not an answer");
+            compare(answers.count, 5, "the page's own change is not an answer");
 
             // Back after a reload: the unsent answers in the controls, no
             // pin; one whose question is gone is unplaced.

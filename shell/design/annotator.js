@@ -37,7 +37,10 @@
 // Annotate mode too: a click on a form control or a label inside a
 // question reaches the page, anything else in it pins a note as usual.
 // Each change the user makes (a trusted `change` event: a pick, or a text
-// field left) sends the question's answer; nothing the page does can. The
+// field left) sends the question's answer, and so does typing in a text
+// field, once the user pauses or the page loses focus (moving to the
+// agent window blurs no field, so `change` alone would miss it); nothing
+// the page does can. The
 // unsent answers are put back into the controls once per page load, so a
 // reload or a revision shows what the user picked.
 //
@@ -1080,16 +1083,56 @@
         });
 
     // The user's own change to a question's control is its answer.
+    function sendAnswer(q) {
+        if (bridge && q.isConnected)
+            bridge.answer(JSON.stringify(answerOf(q)));
+    }
+
+    // Questions typed in, waiting for a pause: question → timer.
+    const typing = new Map();
+    const TYPING_PAUSE = 500;
+
+    function flushTyping() {
+        for (const [q, timer] of typing) {
+            clearTimeout(timer);
+            sendAnswer(q);
+        }
+        typing.clear();
+    }
+
     window.addEventListener("change", e => {
         if (!e.isTrusted || !bridge)
             return;
         const q = questionOf(e.target);
-        if (q)
-            bridge.answer(JSON.stringify(answerOf(q)));
+        if (!q)
+            return;
+        clearTimeout(typing.get(q));
+        typing.delete(q);
+        sendAnswer(q);
     }, {
         capture: true,
         passive: true
     });
+
+    window.addEventListener("input", e => {
+        if (!e.isTrusted || !bridge)
+            return;
+        const q = questionOf(e.target);
+        if (!q || isChoice(e.target) || e.target instanceof HTMLSelectElement)
+            return;
+        clearTimeout(typing.get(q));
+        typing.set(q, setTimeout(() => {
+            typing.delete(q);
+            sendAnswer(q);
+        }, TYPING_PAUSE));
+    }, {
+        capture: true,
+        passive: true
+    });
+
+    // The window losing focus (the user went to the agent window to send).
+    window.addEventListener("blur", flushTyping);
+    document.addEventListener("visibilitychange", flushTyping);
 
     function start() {
         observer.observe(document.documentElement, {
