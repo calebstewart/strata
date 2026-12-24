@@ -70,7 +70,8 @@ pkgs.runCommand "strata-design-page-test"
     # The generated Theme, as a plain QtObject (Quickshell is not here).
     sed -e 's/^import Quickshell$//' -e 's/^Singleton {/QtObject {/' \
       ${design}/share/strata/design/Theme.qml > t/design/Theme.qml
-    # DesignView's company, stood in for: StrataState keeps no calls,
+    # DesignView's company, stood in for: StrataState answers every call
+    # with an error and keeps a list of them (`calls`),
     # DesignConfig names realpath, and Quickshell.Io's Process "resolves"
     # the worktree and file it is given as they are (the test's are real
     # paths already); FileView watches nothing.
@@ -78,7 +79,9 @@ pkgs.runCommand "strata-design-page-test"
     pragma Singleton
     import QtQuick
     QtObject {
+        property var calls: []
         function call(method, params, done) {
+            calls = calls.concat([{ method, params }]);
             if (done)
                 done({ message: "no strata-core in the test" });
         }

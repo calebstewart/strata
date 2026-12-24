@@ -39,6 +39,14 @@
 //   The values are set as CSS declarations, never spliced into CSS text,
 //   and the page has no way to give or change any. The theme is fixed
 //   while the viewer runs, so every load carries it.
+// - Questions and revisions (#132). The annotator lets the user's clicks
+//   reach the controls of a question (`data-strata-question`) and reports
+//   each change the user makes to one (`answered`); with `showChanges` it
+//   outlines the blocks marked with revision `rev`, and says how many
+//   there are (`changeCount`).
+// - Crops (#132). crop() grabs the view and cuts out a rect of it, as a
+//   PNG in base64, for a note's screenshot. It grabs the view alone, so
+//   nothing drawn over it (the note card) is in the picture.
 import QtQuick
 import QtWebChannel
 import QtWebEngine
@@ -60,6 +68,12 @@ Item {
     property color markInk: "#1e1e2e"
     // The theme for the page: {"--strata-name": "css value"}.
     property var themeVars: ({})
+    // The design's revision, and whether to outline the blocks marked
+    // with it.
+    property int rev: 0
+    property bool showChanges: false
+    // How many blocks the page marks with `rev`.
+    property int changeCount: 0
 
     // Where each note is in the view (item px), by id, once the annotator
     // placed them on the current page (`placed`); the ids it could not
@@ -88,6 +102,49 @@ Item {
     signal dismissed
     // The user clicked a saved note's pin.
     signal pinClicked(string id)
+    // The user changed a question's controls: its answer now,
+    // {question, label, values} (design.answer.set's), cut to bounds.
+    signal answered(var answer)
+
+    // An answer from the annotator, checked and cut to design.answer.set's
+    // bounds, or null.
+    function checkedAnswer(json) {
+        let a;
+        try {
+            a = JSON.parse(json);
+        } catch (e) {
+            return null;
+        }
+        const head = (s, n) => Array.from(String(s ?? "")).slice(0, n).join("");
+        if (typeof a?.question !== "string" || a.question.trim() === "" || !Array.isArray(a.values))
+            return null;
+        return {
+            question: head(a.question, 200),
+            label: typeof a.label === "string" ? head(a.label, 200) : "",
+            values: a.values.filter(v => typeof v === "string").slice(0, 50).map(v => head(v, 1000))
+        };
+    }
+
+    // `rect` of the view (item px) as a PNG in base64, to `done` (""
+    // when it cannot be had: nothing of it in view, or the grab failed).
+    // The view is grabbed at its full resolution and the rect cut from
+    // it.
+    function crop(rect, done) {
+        if (!view || !rect || !(rect.width > 0) || !(rect.height > 0)) {
+            done("");
+            return;
+        }
+        const x = Math.max(0, rect.x);
+        const y = Math.max(0, rect.y);
+        const r = Qt.rect(x, y, Math.min(rect.x + rect.width, view.width) - x, Math.min(rect.y + rect.height, view.height) - y);
+        if (r.width < 1 || r.height < 1) {
+            done("");
+            return;
+        }
+        const ok = view.grabToImage(result => cropper.cut(result, r, done));
+        if (!ok)
+            done("");
+    }
 
     // design.note.add's `note` for `anchor` and the user's `text`: the
     // anchor's fields cut to their bounds (docs/protocol.md), whatever the
@@ -241,6 +298,77 @@ Item {
         loader.active = true;
     }
 
+    // Cuts a crop out of a grab of the view and encodes it. The grab's URL
+    // loads in an Image (Canvas cannot load it), which the Canvas draws
+    // from.
+    Image {
+        id: grabbed
+
+        visible: false
+        cache: false
+        onStatusChanged: {
+            if (status === Image.Ready)
+                cropper.draw();
+            else if (status === Image.Error)
+                cropper.fail();
+        }
+    }
+
+    Canvas {
+        id: cropper
+
+        property var job: null
+
+        visible: false
+        renderTarget: Canvas.Image
+        renderStrategy: Canvas.Immediate
+
+        function cut(result, r, done) {
+            if (job)
+                job.done("");
+            // The result is kept until the Image has read it.
+            job = {
+                result,
+                r,
+                done
+            };
+            width = Math.ceil(r.width);
+            height = Math.ceil(r.height);
+            grabbed.source = "";
+            grabbed.source = result.url;
+        }
+
+        function fail() {
+            const j = job;
+            job = null;
+            grabbed.source = "";
+            if (j)
+                j.done("");
+        }
+
+        function draw() {
+            const j = job;
+            if (!j)
+                return;
+            job = null;
+            let data = "";
+            try {
+                const ctx = getContext("2d");
+                // The grab is at the screen's resolution: its pixels per
+                // item px.
+                const scale = grabbed.sourceSize.width > 0 && page.view ? grabbed.sourceSize.width / page.view.width : 1;
+                ctx.clearRect(0, 0, width, height);
+                ctx.drawImage(grabbed, j.r.x * scale, j.r.y * scale, j.r.width * scale, j.r.height * scale, 0, 0, width, height);
+                data = toDataURL("image/png");
+            } catch (e) {
+                console.warn("strata-design: cannot crop the view:", e);
+            }
+            grabbed.source = "";
+            const prefix = "data:image/png;base64,";
+            j.done(data.startsWith(prefix) ? data.slice(prefix.length) : "");
+        }
+    }
+
     QtObject {
         id: shown
 
@@ -296,7 +424,7 @@ Item {
                 registeredObjects: [bridge]
             }
 
-            // What the annotator sees of QML, and its four calls. Only
+            // What the annotator sees of QML, and its five calls. Only
             // the annotator can call them: the page has no `qt`.
             QtObject {
                 id: bridge
@@ -307,6 +435,14 @@ Item {
                 property string notes: JSON.stringify(page.notes ?? [])
                 property string color: page.markColor.toString()
                 property string ink: page.markInk.toString()
+                property int rev: page.rev
+                property bool changes: page.showChanges
+
+                function answer(json) {
+                    const a = page.checkedAnswer(json);
+                    if (a)
+                        page.answered(a);
+                }
 
                 function pick(json) {
                     const anchor = page.checkedAnchor(json);
@@ -338,6 +474,7 @@ Item {
                     }
                     page.placement = rects;
                     page.unplaced = Array.isArray(p?.unplaced) ? p.unplaced.filter(id => typeof id === "string") : [];
+                    page.changeCount = Number.isInteger(p?.changes) && p.changes >= 0 ? p.changes : 0;
                     page.placed = true;
                 }
             }
@@ -372,6 +509,7 @@ Item {
                     page.placed = false;
                     page.placement = {};
                     page.unplaced = [];
+                    page.changeCount = 0;
                 } else if (info.status === WebEngineView.LoadSucceededStatus) {
                     if (shown.restoreScroll)
                         web.runJavaScript("window.scrollTo(" + Number(shown.keepScroll.x) + ", " + Number(shown.keepScroll.y) + ")", WebEngineScript.ApplicationWorld);

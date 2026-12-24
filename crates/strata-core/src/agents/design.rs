@@ -28,6 +28,22 @@
 //! the agent wrote: they are untrusted. They are cleaned and cut to their
 //! bound, and quoted in the block so they cannot close it early.
 //!
+//! Later additions (#132):
+//!
+//! - Revisions. A page can say which revision it is and what changed, in
+//!   `<meta name="strata-revision" content="4: tightened spacing">`
+//!   ([`revision_marker`]). Its number becomes the design's `rev` (else
+//!   strata counts reopens, as before), and every revision opened is kept
+//!   with its summary (`design_revisions`) for the viewer's history list.
+//! - Screenshots. A note can carry a crop of its anchor: the viewer grabs
+//!   it, and strata-core checks it is a PNG and writes it to
+//!   `.strata/design/shots/<design>-<note>.png` in the worktree, named in
+//!   the block (`shot:`) so the agent can read it. Files no note names any
+//!   more are deleted ([`AgentService::sweep_shots`]).
+//! - Answers. Form controls the agent marks `data-strata-question` answer
+//!   questions: what the user picks is kept as an answer, one per question
+//!   and replaced on change (`design.answer.set`), and sent like a note.
+//!
 //! Stopping an agent keeps its designs (the next prompt resumes the
 //! session); closing, handing off or forgetting it hides the shown one (a
 //! closed session can be reopened, its worktree kept); discarding it, or
@@ -76,6 +92,25 @@ const MAX_PATH_LEN: usize = 4096;
 /// A `<design-notes>` block stops taking notes past this many bytes; the
 /// rest stay unsent for the next prompt.
 const MAX_BLOCK_BYTES: usize = 128 * 1024;
+/// A question's key (its `data-strata-question`) and its label, cut to
+/// this many characters.
+pub const MAX_QUESTION_CHARS: usize = 200;
+/// An answer's values: at most this many, each cut to [`MAX_QUOTE_CHARS`].
+pub const MAX_ANSWER_VALUES: usize = 50;
+/// A revision's summary, cut to this many characters.
+pub const MAX_SUMMARY_CHARS: usize = 200;
+/// The revisions the `designs` part lists for a design, newest first.
+pub const MAX_REVISIONS_SHOWN: usize = 20;
+/// Revisions kept per design (the newest); older ones are deleted.
+const MAX_REVISIONS_KEPT: usize = 100;
+/// The largest revision number a page may give.
+const MAX_REV: i64 = 1_000_000_000;
+/// A screenshot's PNG, at most this many bytes.
+pub const MAX_SHOT_BYTES: usize = 4 * 1024 * 1024;
+/// A screenshot's width and height, at most this many pixels each.
+const MAX_SHOT_SIDE: u32 = 8192;
+/// Where screenshots go, relative to the worktree.
+pub const SHOT_DIR: &str = ".strata/design/shots";
 /// A box coordinate's largest magnitude, in page pixels.
 const MAX_COORD: f64 = 1e7;
 /// How long a viewer that was started (or may still be running, after a
@@ -120,6 +155,18 @@ pub enum Body {
         start: (String, u64),
         end: (String, u64),
     },
+    /// What the user picked in a question the agent put in the design
+    /// (controls marked `data-strata-question`): one per question, set
+    /// through `design.answer.set`, never `design.note.add`.
+    Answer {
+        /// The question's key: its `data-strata-question`.
+        question: String,
+        /// What the page calls it (its legend or label), else the key.
+        #[serde(default)]
+        label: String,
+        /// What was picked or typed, in the page's order.
+        values: Vec<String>,
+    },
 }
 
 /// A note, as the `designs` part and `design.note.add` have it.
@@ -133,6 +180,27 @@ pub struct Note {
     pub created_at: i64,
     /// When a prompt carried it to the agent; `None` until then.
     pub sent_at: Option<i64>,
+    /// Its crop of the anchor, relative to the worktree; `None` for none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shot: Option<String>,
+}
+
+/// One revision a design was opened at.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Revision {
+    pub rev: i64,
+    /// From the page's marker; "" for none.
+    pub summary: String,
+    pub opened_at: i64,
+}
+
+/// What a page's `<meta name="strata-revision">` says: its number, if it
+/// gives one, and the summary ("" for none).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Marker {
+    pub rev: Option<i64>,
+    pub summary: String,
 }
 
 /// A hosted agent's shown design: its record, and its notes.
@@ -152,6 +220,8 @@ pub struct Design {
     pub remote: bool,
     /// Sent and unsent, oldest first.
     pub notes: Vec<Note>,
+    /// The revisions it was opened at, newest first.
+    pub revisions: Vec<Revision>,
 }
 
 impl Design {
@@ -178,6 +248,11 @@ pub struct DesignInfo {
     pub file: String,
     pub path: String,
     pub rev: i64,
+    /// The current revision's summary ("" for none).
+    pub rev_summary: String,
+    /// The revisions it was opened at, newest first (at most
+    /// [`MAX_REVISIONS_SHOWN`]).
+    pub revisions: Vec<Revision>,
     /// When it was first opened, and last opened (shown, or reloaded).
     pub opened_at: i64,
     pub last_opened_at: i64,
@@ -216,6 +291,8 @@ pub struct DesignEntry {
 pub struct Resolved {
     pub rel: String,
     pub title: String,
+    /// The page's revision marker, if it has one.
+    pub marker: Option<Marker>,
 }
 
 /// The design viewer: whether one is attached, and when one was last
@@ -347,7 +424,48 @@ impl Body {
                     end: (check_selector("end", &end.0)?, end.1),
                 }
             }
+            Body::Answer {
+                question,
+                label,
+                values,
+            } => {
+                let one_line = |s: &str| {
+                    clean_input(s)
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                let question = head(&one_line(&question), MAX_QUESTION_CHARS);
+                if question.is_empty() {
+                    return Err(invalid("question is empty"));
+                }
+                let label = head(&one_line(&label), MAX_QUESTION_CHARS);
+                if values.len() > MAX_ANSWER_VALUES {
+                    return Err(invalid(format!(
+                        "an answer has at most {MAX_ANSWER_VALUES} values"
+                    )));
+                }
+                let values: Vec<String> = values
+                    .iter()
+                    .map(|v| head(clean_input(v).trim(), MAX_QUOTE_CHARS))
+                    .filter(|v| !v.is_empty())
+                    .collect();
+                Body::Answer {
+                    label: if label.is_empty() {
+                        question.clone()
+                    } else {
+                        label
+                    },
+                    question,
+                    values,
+                }
+            }
         })
+    }
+
+    /// Whether it is an answer to the question `key`.
+    fn answers(&self, key: &str) -> bool {
+        matches!(self, Body::Answer { question, .. } if question == key)
     }
 }
 
@@ -482,21 +600,140 @@ pub fn html_title(html: &str) -> String {
     String::new()
 }
 
-/// The title of the design file at `file`: its `<title>`, read from its
-/// first [`TITLE_SCAN_BYTES`]; "" when it has none or cannot be read.
-fn read_title(file: &Path) -> String {
+/// The value of attribute `name` (lower case) in a tag's text `attrs`
+/// (what follows the tag name, up to its `>`), its references decoded;
+/// `None` without it.
+fn attribute(attrs: &str, name: &str) -> Option<String> {
+    let bytes = attrs.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
+            i += 1;
+        }
+        let start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && !matches!(bytes[i], b'=' | b'/')
+        {
+            i += 1;
+        }
+        let key = attrs[start..i].to_ascii_lowercase();
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let mut value = String::new();
+        if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let q = bytes[i];
+                i += 1;
+                let from = i;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+                value = attrs[from..i].to_owned();
+                i += 1;
+            } else {
+                let from = i;
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                value = attrs[from..i].to_owned();
+            }
+        }
+        if key.is_empty() {
+            i += 1;
+            continue;
+        }
+        if key == name {
+            return Some(decode_entities(&value));
+        }
+    }
+    None
+}
+
+/// Where the tag whose attributes start at `from` ends: its `>`, not one
+/// inside a quoted value; the text's end without one.
+fn tag_end(html: &str, from: usize) -> usize {
+    let mut quote = None;
+    for (i, b) in html.bytes().enumerate().skip(from) {
+        match (quote, b) {
+            (None, b'>') => return i,
+            (None, b'"' | b'\'') => quote = Some(b),
+            (Some(q), b) if b == q => quote = None,
+            _ => {}
+        }
+    }
+    html.len()
+}
+
+/// A page's revision marker (#132): the first
+/// `<meta name="strata-revision" content="N: summary">`. `content` is a
+/// number, a number, a colon and a summary, or a summary alone; the number
+/// must be 1 to a billion, else it is part of the summary. The summary is
+/// cleaned as page text and cut to [`MAX_SUMMARY_CHARS`].
+pub fn revision_marker(html: &str) -> Option<Marker> {
+    let lower = html.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(i) = lower[from..].find("<meta") {
+        let at = from + i + "<meta".len();
+        from = at;
+        if !lower
+            .as_bytes()
+            .get(at)
+            .is_some_and(u8::is_ascii_whitespace)
+        {
+            continue;
+        }
+        let end = tag_end(&lower, at);
+        let attrs = &html[at..end];
+        let named = attribute(attrs, "name")
+            .is_some_and(|n| n.trim().eq_ignore_ascii_case("strata-revision"));
+        if !named {
+            continue;
+        }
+        let content = attribute(attrs, "content").unwrap_or_default();
+        let content = content.trim();
+        let digits = content.bytes().take_while(u8::is_ascii_digit).count();
+        let rest = &content[digits..];
+        let number = (digits > 0 && digits <= 10)
+            .then(|| content[..digits].parse::<i64>().ok())
+            .flatten()
+            .filter(|n| (1..=MAX_REV).contains(n))
+            .filter(|_| rest.is_empty() || rest.trim_start().starts_with(':'));
+        let summary = match number {
+            Some(_) => rest.trim_start().strip_prefix(':').unwrap_or(""),
+            None => content,
+        };
+        let summary = clean_input(summary)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        return Some(Marker {
+            rev: number,
+            summary: head(&summary, MAX_SUMMARY_CHARS),
+        });
+    }
+    None
+}
+
+/// The title and revision marker of the design file at `file`, read from
+/// its first [`TITLE_SCAN_BYTES`]; none of either when it cannot be read.
+fn read_page(file: &Path) -> (String, Option<Marker>) {
     use std::io::Read;
     let mut buf = Vec::new();
     match std::fs::File::open(file) {
         Ok(f) => {
             if let Err(err) = f.take(TITLE_SCAN_BYTES as u64).read_to_end(&mut buf) {
-                tracing::warn!("cannot read the title of {}: {err}", file.display());
-                return String::new();
+                tracing::warn!("cannot read the head of {}: {err}", file.display());
+                return (String::new(), None);
             }
         }
-        Err(_) => return String::new(),
+        Err(_) => return (String::new(), None),
     }
-    html_title(&String::from_utf8_lossy(&buf))
+    let html = String::from_utf8_lossy(&buf);
+    (html_title(&html), revision_marker(&html))
 }
 
 /// A design's title for the user: its page's, else its file's name
@@ -587,6 +824,14 @@ fn px(v: f64) -> i64 {
     v.round() as i64
 }
 
+/// The `shot:` line of a note with a screenshot, else "".
+fn shot_line(note: &Note) -> String {
+    note.shot
+        .as_deref()
+        .map(|p| format!("   shot: {}\n", quote(p)))
+        .unwrap_or_default()
+}
+
 /// One note in the block, numbered `n`.
 fn entry(n: usize, note: &Note) -> String {
     match &note.body {
@@ -610,6 +855,7 @@ fn entry(n: usize, note: &Note) -> String {
                 px(rect[2]),
                 px(rect[3])
             ));
+            out.push_str(&shot_line(note));
             out.push_str(&format!("   note: {}\n", note_text(text)));
             out
         }
@@ -632,8 +878,22 @@ fn entry(n: usize, note: &Note) -> String {
                 out.push_str(&format!(" to {}", quote(&end.0)));
             }
             out.push('\n');
+            out.push_str(&shot_line(note));
             out.push_str(&format!("   note: {}\n", note_text(text)));
             out
+        }
+        Body::Answer {
+            question,
+            label,
+            values,
+        } => {
+            let values: Vec<String> = values.iter().map(|v| quote(v)).collect();
+            format!(
+                "{n}. answer   {}\n   question: {}\n   value: {}\n",
+                quote(question),
+                quote(label),
+                values.join(", ")
+            )
         }
     }
 }
@@ -697,14 +957,15 @@ pub struct SentNotes {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SentNote {
-    /// `element` or `text`.
+    /// `element`, `text` or `answer`.
     pub kind: &'static str,
-    /// What it is pinned to: the element's selector, or the quoted text.
+    /// What it is pinned to: the element's selector, or the quoted text;
+    /// for an answer, its question's label.
     pub target: String,
     /// The element's text; empty for text, or an element without any.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub excerpt: String,
-    /// The user's note.
+    /// The user's note; for an answer, its values, each on a line.
     pub note: String,
 }
 
@@ -803,6 +1064,36 @@ fn parse_block(block: &str) -> Option<SentNotes> {
         let (n, entry) = line.split_once(". ")?;
         if n.parse::<usize>().ok()? != notes.len() + 1 {
             return None;
+        }
+        if let Some(key) = entry.strip_prefix("answer   ") {
+            let key = unquote_all(key)?;
+            let label = unquote_all(lines.next()?.strip_prefix("   question: ")?)?;
+            let mut rest = lines.next()?.strip_prefix("   value: ")?;
+            let mut values = Vec::new();
+            loop {
+                let (v, after) = unquote(rest)?;
+                values.push(v);
+                if after.is_empty() {
+                    break;
+                }
+                rest = after.strip_prefix(", ")?;
+                if values.len() >= MAX_ANSWER_VALUES {
+                    return None;
+                }
+            }
+            let page = |s: &str, max| clean_input(s).chars().take(max).collect::<String>();
+            let label = if label.is_empty() { key } else { label };
+            notes.push(SentNote {
+                kind: "answer",
+                target: page(&label, MAX_QUESTION_CHARS),
+                excerpt: String::new(),
+                note: values
+                    .iter()
+                    .map(|v| page(v, MAX_QUOTE_CHARS))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            });
+            continue;
         }
         let (kind, target, mut excerpt) = if let Some(e) = entry.strip_prefix("element  ") {
             let (tag, selector) = e.split_once("  ")?;
@@ -955,7 +1246,7 @@ pub(super) struct Record {
 }
 
 impl Record {
-    fn into_design(self, notes: Vec<Note>) -> Design {
+    fn into_design(self, notes: Vec<Note>, revisions: Vec<Revision>) -> Design {
         Design {
             id: self.id,
             agent: self.agent,
@@ -966,6 +1257,7 @@ impl Record {
             last_opened_at: self.last_opened_at,
             remote: self.remote,
             notes,
+            revisions,
         }
     }
 }
@@ -1017,7 +1309,7 @@ fn record_by_path(conn: &Connection, agent: &str, path: &str) -> rusqlite::Resul
 /// The notes of the design `design`, oldest first.
 fn notes_of(conn: &Connection, design: i64) -> rusqlite::Result<Vec<Note>> {
     let mut stmt = conn.prepare(
-        "SELECT id, body, created_at, sent_at FROM design_notes WHERE design = ?1 ORDER BY id",
+        "SELECT id, body, created_at, sent_at, shot FROM design_notes WHERE design = ?1 ORDER BY id",
     )?;
     let rows = stmt.query_map([design], |r| {
         Ok((
@@ -1025,11 +1317,12 @@ fn notes_of(conn: &Connection, design: i64) -> rusqlite::Result<Vec<Note>> {
             r.get::<_, String>(1)?,
             r.get::<_, i64>(2)?,
             r.get::<_, Option<i64>>(3)?,
+            r.get::<_, Option<String>>(4)?,
         ))
     })?;
     let mut notes = Vec::new();
     for row in rows {
-        let (id, body, created_at, sent_at) = row?;
+        let (id, body, created_at, sent_at, shot) = row?;
         let Ok(body) = serde_json::from_str::<Body>(&body) else {
             tracing::warn!("design note {id} is unreadable; skipped");
             continue;
@@ -1039,9 +1332,51 @@ fn notes_of(conn: &Connection, design: i64) -> rusqlite::Result<Vec<Note>> {
             body,
             created_at,
             sent_at,
+            shot,
         });
     }
     Ok(notes)
+}
+
+/// The revisions of the design `design`, newest first.
+fn revisions_of(conn: &Connection, design: i64) -> rusqlite::Result<Vec<Revision>> {
+    let mut stmt = conn.prepare(
+        "SELECT rev, summary, opened_at FROM design_revisions WHERE design = ?1
+         ORDER BY opened_at DESC, rev DESC",
+    )?;
+    let rows = stmt.query_map([design], |r| {
+        Ok(Revision {
+            rev: r.get(0)?,
+            summary: r.get(1)?,
+            opened_at: r.get(2)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Records that the design `design` was opened at `rev`, replacing an
+/// earlier opening of the same revision; only the newest
+/// [`MAX_REVISIONS_KEPT`] are kept.
+fn put_revision(conn: &Connection, design: i64, rev: &Revision) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO design_revisions (design, rev, summary, opened_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (design, rev) DO UPDATE SET summary = excluded.summary, opened_at = excluded.opened_at",
+        params![design, rev.rev, rev.summary, rev.opened_at],
+    )?;
+    conn.execute(
+        "DELETE FROM design_revisions WHERE design = ?1 AND rev NOT IN
+         (SELECT rev FROM design_revisions WHERE design = ?1
+          ORDER BY opened_at DESC, rev DESC LIMIT ?2)",
+        params![design, MAX_REVISIONS_KEPT as i64],
+    )?;
+    Ok(())
+}
+
+/// The design `id`'s record with its notes and revisions.
+fn full_design(conn: &Connection, r: Record) -> rusqlite::Result<Design> {
+    let notes = notes_of(conn, r.id)?;
+    let revisions = revisions_of(conn, r.id)?;
+    Ok(r.into_design(notes, revisions))
 }
 
 /// The shown designs, with their notes.
@@ -1049,13 +1384,7 @@ pub fn load(conn: &Connection) -> rusqlite::Result<Vec<Design>> {
     let sql = format!("SELECT {RECORD_COLUMNS} FROM designs WHERE shown ORDER BY agent");
     let mut stmt = conn.prepare(&sql)?;
     let shown: Vec<Record> = stmt.query_map([], record)?.collect::<Result<_, _>>()?;
-    shown
-        .into_iter()
-        .map(|r| {
-            let notes = notes_of(conn, r.id)?;
-            Ok(r.into_design(notes))
-        })
-        .collect()
+    shown.into_iter().map(|r| full_design(conn, r)).collect()
 }
 
 /// The agents that have design records.
@@ -1140,6 +1469,32 @@ fn insert_note(conn: &Connection, design: i64, body: &Body, at: i64) -> rusqlite
     Ok(conn.last_insert_rowid())
 }
 
+/// Replaces the note `id`'s body (an answer changed).
+fn update_note_body(conn: &Connection, id: i64, body: &Body) -> rusqlite::Result<()> {
+    let json = serde_json::to_string(body).unwrap_or_default();
+    conn.execute(
+        "UPDATE design_notes SET body = ?2 WHERE id = ?1",
+        params![id, json],
+    )?;
+    Ok(())
+}
+
+fn set_note_shot(conn: &Connection, id: i64, shot: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE design_notes SET shot = ?2 WHERE id = ?1",
+        params![id, shot],
+    )?;
+    Ok(())
+}
+
+/// The screenshots the notes of the design `design` name.
+fn shots_of(conn: &Connection, design: i64) -> rusqlite::Result<Vec<String>> {
+    let mut stmt =
+        conn.prepare("SELECT shot FROM design_notes WHERE design = ?1 AND shot IS NOT NULL")?;
+    let rows = stmt.query_map([design], |r| r.get(0))?;
+    rows.collect()
+}
+
 fn delete_notes(conn: &Connection, ids: &[i64]) -> rusqlite::Result<()> {
     for id in ids {
         conn.execute("DELETE FROM design_notes WHERE id = ?1", [id])?;
@@ -1155,6 +1510,227 @@ fn mark_sent(conn: &Connection, ids: &[i64], at: i64) -> rusqlite::Result<()> {
         )?;
     }
     Ok(())
+}
+
+// ---- Screenshots ----
+
+/// Standard base64, padded or not; `None` for anything else (whitespace
+/// included).
+fn decode_base64(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim_end_matches('=');
+    if s.len() % 4 == 1 {
+        return None;
+    }
+    let value = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let mut out = Vec::with_capacity(s.len() / 4 * 3 + 2);
+    for chunk in s.as_bytes().chunks(4) {
+        let mut n = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            n |= value(c)? << (18 - 6 * i);
+        }
+        out.push((n >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((n >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
+}
+
+/// A screenshot as `design.note.add` takes it (`shot`: a PNG, base64),
+/// decoded and checked: a PNG of at most [`MAX_SHOT_BYTES`] whose header
+/// reads, at most [`MAX_SHOT_SIDE`] pixels a side.
+pub fn check_shot(b64: &str) -> Result<Vec<u8>, RpcError> {
+    if b64.len() > MAX_SHOT_BYTES / 3 * 4 + 8 {
+        return Err(invalid(format!(
+            "shot is over {} MiB",
+            MAX_SHOT_BYTES / 1024 / 1024
+        )));
+    }
+    let bytes = decode_base64(b64).ok_or_else(|| invalid("shot must be a PNG in base64"))?;
+    if bytes.len() > MAX_SHOT_BYTES {
+        return Err(invalid(format!(
+            "shot is over {} MiB",
+            MAX_SHOT_BYTES / 1024 / 1024
+        )));
+    }
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(invalid("shot must be a PNG"));
+    }
+    let (w, h) =
+        image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png)
+            .into_dimensions()
+            .map_err(|e| invalid(format!("shot is not a readable PNG: {e}")))?;
+    if w == 0 || h == 0 || w > MAX_SHOT_SIDE || h > MAX_SHOT_SIDE {
+        return Err(invalid(format!(
+            "shot must be 1 to {MAX_SHOT_SIDE} pixels a side"
+        )));
+    }
+    Ok(bytes)
+}
+
+/// A folder opened by its handle: what the screenshot files are made in,
+/// listed and deleted relative to, so nothing on the way can be swapped
+/// for a symlink between a check and a write.
+struct Dir(std::os::fd::OwnedFd);
+
+impl Dir {
+    fn own(fd: libc::c_int) -> std::io::Result<Dir> {
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        use std::os::fd::FromRawFd;
+        // SAFETY: a new fd that nothing else owns.
+        Ok(Dir(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) }))
+    }
+
+    fn open(path: &Path) -> std::io::Result<Dir> {
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+        // SAFETY: a valid C string.
+        Self::own(unsafe {
+            libc::open(
+                c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        })
+    }
+
+    fn raw(&self) -> libc::c_int {
+        use std::os::fd::AsRawFd;
+        self.0.as_raw_fd()
+    }
+
+    /// The folder `name` in this one, never through a symlink; made first
+    /// when `create`.
+    fn child(&self, name: &str, create: bool) -> std::io::Result<Dir> {
+        let c = std::ffi::CString::new(name)?;
+        // SAFETY: a valid fd and C string.
+        if create && unsafe { libc::mkdirat(self.raw(), c.as_ptr(), 0o755) } < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(err);
+            }
+        }
+        // SAFETY: a valid fd and C string.
+        Self::own(unsafe {
+            libc::openat(
+                self.raw(),
+                c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        })
+    }
+
+    /// Removes the file (or symlink) `name`; one not there is fine.
+    fn remove(&self, name: &str) -> std::io::Result<()> {
+        let c = std::ffi::CString::new(name)?;
+        // SAFETY: a valid fd and C string.
+        if unsafe { libc::unlinkat(self.raw(), c.as_ptr(), 0) } < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::NotFound {
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    /// A new file `name`, which must not be there yet (nor a symlink).
+    fn create(&self, name: &str) -> std::io::Result<std::fs::File> {
+        let c = std::ffi::CString::new(name)?;
+        // SAFETY: a valid fd and C string.
+        let dir = Self::own(unsafe {
+            libc::openat(
+                self.raw(),
+                c.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o644 as libc::c_uint,
+            )
+        })?;
+        Ok(std::fs::File::from(dir.0))
+    }
+
+    /// The names in it.
+    fn names(&self) -> std::io::Result<Vec<String>> {
+        // Through the handle, so it is the folder that was opened.
+        let entries = std::fs::read_dir(format!("/proc/self/fd/{}", self.raw()))?;
+        Ok(entries
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+            .collect())
+    }
+}
+
+/// The worktree's screenshot folder ([`SHOT_DIR`]), opened a folder at a
+/// time from the worktree and never through a symlink (which the agent
+/// could point out of it); made where it is not there when `create`.
+fn shot_dir(tree: &Path, create: bool) -> std::io::Result<Dir> {
+    let mut dir = Dir::open(tree)?;
+    for part in SHOT_DIR.split('/') {
+        dir = dir.child(part, create).map_err(|e| {
+            std::io::Error::new(
+                e.kind(),
+                format!(
+                    "{SHOT_DIR} in {} is not a folder of the worktree: {e}",
+                    tree.display()
+                ),
+            )
+        })?;
+    }
+    Ok(dir)
+}
+
+/// The file name of note `note`'s screenshot on design `design`.
+fn shot_name(design: i64, note: i64) -> String {
+    format!("{design}-{note}.png")
+}
+
+/// Writes `png` as note `note`'s screenshot on design `design` in `tree`,
+/// and returns its path relative to the worktree. A file already there by
+/// that name (a symlink included) is replaced, never written through.
+fn write_shot(tree: &Path, design: i64, note: i64, png: &[u8]) -> std::io::Result<String> {
+    use std::io::Write;
+    let dir = shot_dir(tree, true)?;
+    let name = shot_name(design, note);
+    dir.remove(&name)?;
+    dir.create(&name)?.write_all(png)?;
+    Ok(format!("{SHOT_DIR}/{name}"))
+}
+
+/// Deletes design `design`'s screenshots in `tree` that no path in `keep`
+/// names (`keep` as [`write_shot`] returns them).
+fn sweep_shot_files(tree: &Path, design: i64, keep: &[String]) {
+    let Ok(dir) = shot_dir(tree, false) else {
+        return;
+    };
+    let Ok(names) = dir.names() else {
+        return;
+    };
+    let prefix = format!("{design}-");
+    for name in &names {
+        let name = name.as_str();
+        let ours = name
+            .strip_prefix(&prefix)
+            .and_then(|r| r.strip_suffix(".png"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if !ours || keep.iter().any(|k| k == &format!("{SHOT_DIR}/{name}")) {
+            continue;
+        }
+        if let Err(err) = dir.remove(name) {
+            tracing::warn!("cannot delete the screenshot {name}: {err}");
+        }
+    }
 }
 
 /// The session the user has in focus, and the shell connection that said
@@ -1233,11 +1809,11 @@ impl AgentService {
         let given = path.to_owned();
         tokio::task::spawn_blocking(move || {
             let rel = resolve(&tree, &given)?;
-            let title = read_title(&tree.join(&rel));
+            let (title, marker) = read_page(&tree.join(&rel));
             if let Err(err) = worktree::exclude_strata(&git, &tree) {
                 tracing::warn!("cannot exclude .strata/ in {}: {err}", tree.display());
             }
-            Ok::<_, RpcError>(Resolved { rel, title })
+            Ok::<_, RpcError>(Resolved { rel, title, marker })
         })
         .await
         .map_err(|e| RpcError::internal(format!("agent.design.open failed: {e}")))?
@@ -1295,14 +1871,25 @@ impl AgentService {
     ) -> Result<DesignInfo, RpcError> {
         // Forgotten or handed off meanwhile.
         Self::design_worktree(inner, id)?;
-        let Resolved { rel, title } = resolved;
+        let Resolved { rel, title, marker } = resolved;
         self.check_owner(inner, id, &rel)?;
+        // The page's number, else one more than the last.
+        let next = |rev: i64| marker.as_ref().and_then(|m| m.rev).unwrap_or(rev + 1);
+        let summary = marker
+            .as_ref()
+            .map(|m| m.summary.clone())
+            .unwrap_or_default();
+        let hidden = inner
+            .designs
+            .get(id)
+            .filter(|d| d.path != rel)
+            .map(|d| d.id);
         let conn = self.store.conn();
         let tx = conn.unchecked_transaction().map_err(db_err)?;
-        let design = match inner.designs.get(id) {
+        let mut design = match inner.designs.get(id) {
             Some(same) if same.path == rel => {
                 let mut same = same.clone();
-                same.rev += 1;
+                same.rev = next(same.rev);
                 same.title = title;
                 same.last_opened_at = now;
                 save(&tx, &same).map_err(db_err)?;
@@ -1316,9 +1903,8 @@ impl AgentService {
                 match record_by_path(&tx, id, &rel).map_err(db_err)? {
                     // Shown again: its sent notes come back with it.
                     Some(r) => {
-                        let notes = notes_of(&tx, r.id).map_err(db_err)?;
-                        let mut d = r.into_design(notes);
-                        d.rev += 1;
+                        let mut d = full_design(&tx, r).map_err(db_err)?;
+                        d.rev = next(d.rev);
                         d.title = title;
                         d.last_opened_at = now;
                         save(&tx, &d).map_err(db_err)?;
@@ -1330,11 +1916,12 @@ impl AgentService {
                             agent: id.to_owned(),
                             path: rel,
                             title,
-                            rev: 1,
+                            rev: next(0),
                             created_at: now,
                             last_opened_at: now,
                             remote: false,
                             notes: Vec::new(),
+                            revisions: Vec::new(),
                         };
                         d.id = insert(&tx, &d, true).map_err(db_err)?;
                         d
@@ -1342,8 +1929,22 @@ impl AgentService {
                 }
             }
         };
+        put_revision(
+            &tx,
+            design.id,
+            &Revision {
+                rev: design.rev,
+                summary,
+                opened_at: now,
+            },
+        )
+        .map_err(db_err)?;
+        design.revisions = revisions_of(&tx, design.id).map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         drop(conn);
+        if let Some(hidden) = hidden {
+            self.sweep_shots(inner, id, hidden);
+        }
         tracing::info!(
             "{id} opened the design {} (#{}, rev {})",
             design.path,
@@ -1379,8 +1980,25 @@ impl AgentService {
         if let Err(err) = hide(&self.store.conn(), design.id) {
             tracing::warn!("cannot hide the design of {id}: {err}");
         }
+        self.sweep_shots(inner, id, design.id);
         tracing::info!("closed the design of {id}");
         true
+    }
+
+    /// Deletes the screenshots of `id`'s design `design` that none of its
+    /// notes (as the store has them) names any more.
+    pub(super) fn sweep_shots(&self, inner: &Inner, id: &str, design: i64) {
+        let Some(tree) = inner.worktrees.get(id).map(|w| PathBuf::from(&w.path)) else {
+            return;
+        };
+        let keep = match shots_of(&self.store.conn(), design) {
+            Ok(keep) => keep,
+            Err(err) => {
+                tracing::warn!("cannot read the screenshots of design {design}: {err}");
+                return;
+            }
+        };
+        sweep_shot_files(&tree, design, &keep);
     }
 
     /// Deletes all of `id`'s designs: its worktree is gone (discarded, or
@@ -1398,6 +2016,7 @@ impl AgentService {
         let mut inner = self.lock();
         let shown = inner.designs.get(id).is_some_and(|d| d.id == design);
         delete_design(&self.store.conn(), design).map_err(db_err)?;
+        self.sweep_shots(&inner, id, design);
         if shown {
             inner.designs.remove(id);
         }
@@ -1541,10 +2160,17 @@ impl AgentService {
             .ok_or_else(|| RpcError::not_found(format!("{id} has no design open")))
     }
 
-    /// `design.note.add`: pins a note to the agent's open design.
-    pub fn add_note(&self, id: &str, body: Body) -> Result<Note, RpcError> {
+    /// `design.note.add`: pins a note to the agent's open design, with
+    /// its crop of the anchor (`shot`, a PNG in base64) if it has one,
+    /// which is written to the worktree ([`SHOT_DIR`]).
+    pub fn add_note(&self, id: &str, body: Body, shot: Option<&str>) -> Result<Note, RpcError> {
+        if matches!(body, Body::Answer { .. }) {
+            return Err(invalid("an answer is set with design.answer.set"));
+        }
         let body = body.checked()?;
+        let png = shot.map(check_shot).transpose()?;
         let mut inner = self.lock();
+        let tree = inner.worktrees.get(id).map(|w| PathBuf::from(&w.path));
         let design = Self::open_design_mut(&mut inner, id)?;
         if design.unsent().count() >= MAX_UNSENT {
             return Err(invalid(format!(
@@ -1552,16 +2178,106 @@ impl AgentService {
             )));
         }
         let now = now_ms();
-        let note_id = insert_note(&self.store.conn(), design.id, &body, now).map_err(db_err)?;
+        let conn = self.store.conn();
+        let note_id = insert_note(&conn, design.id, &body, now).map_err(db_err)?;
+        let shot = match (png, tree) {
+            (Some(png), Some(tree)) => {
+                let written = write_shot(&tree, design.id, note_id, &png)
+                    .map_err(|e| RpcError::internal(format!("cannot save the screenshot: {e}")))
+                    .and_then(|rel| {
+                        set_note_shot(&conn, note_id, &rel)
+                            .map(|()| rel)
+                            .map_err(db_err)
+                    });
+                match written {
+                    Ok(rel) => Some(rel),
+                    Err(err) => {
+                        let _ = delete_notes(&conn, &[note_id]);
+                        return Err(err);
+                    }
+                }
+            }
+            (Some(_), None) => {
+                let _ = delete_notes(&conn, &[note_id]);
+                return Err(invalid(format!("{id} has no worktree")));
+            }
+            (None, _) => None,
+        };
+        drop(conn);
         let note = Note {
             id: note_id,
             body,
             created_at: now,
             sent_at: None,
+            shot,
         };
         design.notes.push(note.clone());
         self.publish(&mut inner);
         Ok(note)
+    }
+
+    /// `design.answer.set`: the user's answer to the question `question`
+    /// in the open design, replacing an unsent one to the same question
+    /// (in its place); no values removes it. Returns the answer, or `None`
+    /// when there is none now.
+    pub fn set_answer(&self, id: &str, answer: Body) -> Result<Option<Note>, RpcError> {
+        if !matches!(answer, Body::Answer { .. }) {
+            return Err(invalid("design.answer.set takes an answer"));
+        }
+        let answer = answer.checked()?;
+        let Body::Answer {
+            question, values, ..
+        } = &answer
+        else {
+            unreachable!("checked keeps the kind");
+        };
+        let question = question.clone();
+        let empty = values.is_empty();
+        let mut inner = self.lock();
+        let design = Self::open_design_mut(&mut inner, id)?;
+        let conn = self.store.conn();
+        let at = design
+            .notes
+            .iter()
+            .position(|n| n.sent_at.is_none() && n.body.answers(&question));
+        let result = match (at, empty) {
+            (None, true) => return Ok(None),
+            (Some(i), true) => {
+                let gone = design.notes.remove(i);
+                delete_notes(&conn, &[gone.id]).map_err(db_err)?;
+                None
+            }
+            (Some(i), false) => {
+                let note = &mut design.notes[i];
+                if note.body == answer {
+                    return Ok(Some(note.clone()));
+                }
+                update_note_body(&conn, note.id, &answer).map_err(db_err)?;
+                note.body = answer;
+                Some(note.clone())
+            }
+            (None, false) => {
+                if design.unsent().count() >= MAX_UNSENT {
+                    return Err(invalid(format!(
+                        "the design has {MAX_UNSENT} unsent notes; send or remove some first"
+                    )));
+                }
+                let now = now_ms();
+                let note_id = insert_note(&conn, design.id, &answer, now).map_err(db_err)?;
+                let note = Note {
+                    id: note_id,
+                    body: answer,
+                    created_at: now,
+                    sent_at: None,
+                    shot: None,
+                };
+                design.notes.push(note.clone());
+                Some(note)
+            }
+        };
+        drop(conn);
+        self.publish(&mut inner);
+        Ok(result)
     }
 
     /// `design.note.remove`: removes one note.
@@ -1575,7 +2291,9 @@ impl AgentService {
                 "{id}'s design has no note {note}"
             )));
         }
+        let design_id = design.id;
         delete_notes(&self.store.conn(), &[note]).map_err(db_err)?;
+        self.sweep_shots(&inner, id, design_id);
         self.publish(&mut inner);
         Ok(())
     }
@@ -1586,7 +2304,9 @@ impl AgentService {
         let design = Self::open_design_mut(&mut inner, id)?;
         let unsent: Vec<i64> = design.unsent().map(|n| n.id).collect();
         design.notes.retain(|n| n.sent_at.is_some());
+        let design_id = design.id;
         delete_notes(&self.store.conn(), &unsent).map_err(db_err)?;
+        self.sweep_shots(&inner, id, design_id);
         self.publish(&mut inner);
         Ok(())
     }
@@ -1646,11 +2366,15 @@ impl AgentService {
             .collect();
         let old: Vec<i64> = all_sent[..all_sent.len().saturating_sub(MAX_SENT_KEPT)].to_vec();
         design.notes.retain(|n| !old.contains(&n.id));
+        let design_id = design.id;
         let conn = self.store.conn();
         if let Err(err) = mark_sent(&conn, &sent, now).and_then(|()| delete_notes(&conn, &old)) {
             tracing::warn!("cannot mark the design notes of {id} sent: {err}");
         }
         drop(conn);
+        if !old.is_empty() {
+            self.sweep_shots(&inner, id, design_id);
+        }
         self.publish(&mut inner);
     }
 
@@ -1672,6 +2396,18 @@ impl AgentService {
             worktree: tree,
             path: design.path.clone(),
             rev: design.rev,
+            rev_summary: design
+                .revisions
+                .iter()
+                .find(|r| r.rev == design.rev)
+                .map(|r| r.summary.clone())
+                .unwrap_or_default(),
+            revisions: design
+                .revisions
+                .iter()
+                .take(MAX_REVISIONS_SHOWN)
+                .cloned()
+                .collect(),
             opened_at: design.created_at,
             last_opened_at: design.last_opened_at,
             remote: design.remote,
@@ -1818,6 +2554,19 @@ struct HostDesignParams {
 struct NoteParams {
     agent: String,
     note: Body,
+    /// The note's crop of its anchor: a PNG, base64.
+    #[serde(default)]
+    shot: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnswerParams {
+    agent: String,
+    question: String,
+    #[serde(default)]
+    label: String,
+    values: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1898,7 +2647,21 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     let s = service.clone();
     registry.register("design.note.add", move |p: NoteParams| {
         let s = s.clone();
-        async move { s.add_note(&p.agent, p.note) }
+        async move { s.add_note(&p.agent, p.note, p.shot.as_deref()) }
+    });
+    let s = service.clone();
+    registry.register("design.answer.set", move |p: AnswerParams| {
+        let s = s.clone();
+        async move {
+            s.set_answer(
+                &p.agent,
+                Body::Answer {
+                    question: p.question,
+                    label: p.label,
+                    values: p.values,
+                },
+            )
+        }
     });
     let s = service.clone();
     registry.register("design.note.remove", move |p: RemoveParams| {
@@ -1974,6 +2737,7 @@ mod tests {
             body: body.checked().unwrap(),
             created_at: 1,
             sent_at: None,
+            shot: None,
         }
     }
 
@@ -2321,6 +3085,7 @@ mod tests {
             last_opened_at: 5,
             remote: true,
             notes: Vec::new(),
+            revisions: Vec::new(),
         };
         d.id = insert(&conn, &d, true).unwrap();
         let body = element("n").checked().unwrap();
@@ -2333,12 +3098,14 @@ mod tests {
                 body: body.clone(),
                 created_at: 9,
                 sent_at: Some(10),
+                shot: None,
             },
             Note {
                 id: unsent,
                 body: body.clone(),
                 created_at: 11,
                 sent_at: None,
+                shot: None,
             },
         ];
         assert_eq!(load(&conn).unwrap(), vec![d.clone()]);
@@ -2493,5 +3260,110 @@ mod tests {
         // New notes are numbered after the old ones.
         let id = insert_note(&conn, d.id, &element("m").checked().unwrap(), 102).unwrap();
         assert!(id > d.notes[0].id);
+    }
+
+    #[test]
+    fn revision_markers() {
+        let m = |html: &str| revision_marker(html).map(|m| (m.rev, m.summary));
+        assert_eq!(
+            m(r#"<meta name="strata-revision" content="4: tightened spacing">"#),
+            Some((Some(4), "tightened spacing".into()))
+        );
+        // Attributes in any order and case, single quotes, entities.
+        assert_eq!(
+            m("<META content='12 :split &amp; merged'\n NAME=Strata-Revision />"),
+            Some((Some(12), "split & merged".into()))
+        );
+        assert_eq!(
+            m(r#"<meta name="strata-revision" content="7">"#),
+            Some((Some(7), "".into()))
+        );
+        // A `>` in a quoted value does not end the tag.
+        assert_eq!(
+            m(r#"<meta content="5: a -> b" name="strata-revision">"#),
+            Some((Some(5), "a -> b".into()))
+        );
+        // No number, or one out of range: all of it is the summary.
+        assert_eq!(
+            m(r#"<meta name="strata-revision" content="first draft">"#),
+            Some((None, "first draft".into()))
+        );
+        assert_eq!(
+            m(r#"<meta name="strata-revision" content="0: zero">"#),
+            Some((None, "0: zero".into()))
+        );
+        assert_eq!(
+            m(r#"<meta name="strata-revision" content="99999999999: big">"#),
+            Some((None, "99999999999: big".into()))
+        );
+        assert_eq!(
+            m(r#"<meta name="strata-revision" content="3rd go">"#),
+            Some((None, "3rd go".into()))
+        );
+        // Page text: cleaned, one line, cut.
+        let long = format!(
+            "<meta name=\"strata-revision\" content=\"2: a\u{202e}b{}\">",
+            "x".repeat(400)
+        );
+        let (rev, summary) = m(&long).unwrap();
+        assert_eq!(rev, Some(2));
+        assert!(summary.starts_with("ab"));
+        assert_eq!(summary.chars().count(), MAX_SUMMARY_CHARS);
+        // Other metas, and none at all.
+        assert_eq!(
+            m(r#"<meta charset="utf-8"><meta name="viewport" content="1">"#),
+            None
+        );
+        assert_eq!(m("<metadata name=strata-revision content=3>"), None);
+        assert_eq!(m(""), None);
+        assert_eq!(
+            m(
+                r#"<meta charset="utf-8"><meta name="strata-revision" content="2"><meta name="strata-revision" content="9">"#
+            ),
+            Some((Some(2), "".into()))
+        );
+    }
+
+    #[test]
+    fn base64_is_strict() {
+        assert_eq!(decode_base64("aGk=").unwrap(), b"hi");
+        assert_eq!(decode_base64("aGk").unwrap(), b"hi");
+        assert_eq!(decode_base64("aGVsbG8gd29ybGQ=").unwrap(), b"hello world");
+        assert_eq!(decode_base64("").unwrap(), b"");
+        assert!(decode_base64("aGk =").is_none());
+        assert!(decode_base64("a").is_none());
+        assert!(decode_base64("a-b_").is_none());
+        assert!(check_shot("aGk=").is_err());
+    }
+
+    #[test]
+    fn answers_are_checked() {
+        let a = |q: &str, values: Vec<String>| {
+            Body::Answer {
+                question: q.into(),
+                label: String::new(),
+                values,
+            }
+            .checked()
+        };
+        assert!(a("  ", vec!["x".into()]).is_err());
+        assert!(a("q", vec!["x".into(); MAX_ANSWER_VALUES + 1]).is_err());
+        let Body::Answer {
+            question,
+            label,
+            values,
+        } = a(
+            " which\n layout ",
+            vec![" tabs ".into(), "".into(), "y".repeat(2000)],
+        )
+        .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(question, "which layout");
+        assert_eq!(label, "which layout");
+        assert_eq!(values.len(), 2);
+        assert_eq!(values[0], "tabs");
+        assert_eq!(values[1].chars().count(), MAX_QUOTE_CHARS);
     }
 }

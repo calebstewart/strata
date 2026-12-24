@@ -22,6 +22,15 @@
 //   picks nothing and dismisses; a full-page wrapper is still an element,
 //   a drag that starts on the background is still text, and saved notes
 //   on html or body are still placed and their pins still open them.
+// - Questions (questions.html, #132): a click on a marked question's
+//   control or label reaches the page in Annotate mode and is its answer
+//   (the legend still pins a note); typing in a text field answers after
+//   a pause, the field still focused; the page changing a control itself
+//   is none; the unsent answers are put back after a reload, have no pin,
+//   and one whose question is gone is unplaced.
+// - Revisions: the blocks marked with the current revision are counted.
+// - Crops: crop() gives a PNG of the rect, and nothing for a rect out of
+//   view.
 import QtQuick
 import QtTest
 import QtWebEngine
@@ -57,6 +66,13 @@ Item {
 
         target: page
         signalName: "pinClicked"
+    }
+
+    SignalSpy {
+        id: answers
+
+        target: page
+        signalName: "answered"
     }
 
     SignalSpy {
@@ -571,6 +587,119 @@ Item {
             compare(picks.count, 2, "a pin click is not a pick");
             compare(dismisses.count, 2, "nor a dismiss");
             page.notes = [];
+        }
+
+        function lastAnswer() {
+            return answers.signalArguments[answers.count - 1][0];
+        }
+
+        function test_9_questions() {
+            page.notes = [];
+            page.exploring = false;
+            show("questions.html");
+            picks.clear();
+            answers.clear();
+
+            // A radio in a question: the page has the click, and it is the
+            // question's answer.
+            click(rectOf("#tabs"));
+            tryVerify(() => answers.count === 1, 3000, "the pick is an answer");
+            compare(lastAnswer().question, "layout");
+            compare(lastAnswer().label, "Which layout?");
+            compare(JSON.stringify(lastAnswer().values), '["tabs"]');
+            compare(js("document.getElementById('tabs').checked"), true);
+            compare(js("window.pageClicks"), 1, "the page saw the click");
+            // Its label too; the answer is the question's whole answer.
+            click(rectOf("#l-one"));
+            tryVerify(() => answers.count === 2, 3000, "the label's pick is an answer");
+            compare(JSON.stringify(lastAnswer().values), '["one page"]');
+            compare(picks.count, 0, "neither pinned a note");
+
+            // The legend is no control: it pins a note.
+            click(rectOf("#legend"));
+            tryVerify(() => picks.count === 1, 3000, "the legend is picked");
+            compare(lastPick().selector, "#legend");
+
+            // Checkboxes: a value, else the label; the group's aria-label.
+            click(rectOf("#dark"));
+            click(rectOf("#wide"));
+            tryVerify(() => answers.count === 4, 3000, "both boxes answer");
+            compare(lastAnswer().question, "extras");
+            compare(lastAnswer().label, "Extras");
+            compare(JSON.stringify(lastAnswer().values), '["Dark mode","wide"]');
+
+            // Typing in a text field answers once the user pauses, with
+            // the field still focused (as when they go to the agent window).
+            click(rectOf("#name"));
+            for (const c of "Del")
+                keyClick(c);
+            tryVerify(() => answers.count === 5, 3000, "typing answers after a pause");
+            compare(lastAnswer().question, "naming");
+            compare(lastAnswer().label, "Rename it");
+            compare(JSON.stringify(lastAnswer().values), '["Del"]');
+            compare(js("document.activeElement.id"), "name", "the field kept focus");
+            wait(800);
+            compare(answers.count, 5, "one answer for the pause");
+
+            // The page changing a control itself is no answer.
+            js("window.cheat()");
+            wait(300);
+            compare(answers.count, 5, "the page's own change is not an answer");
+
+            // Back after a reload: the unsent answers in the controls, no
+            // pin; one whose question is gone is unplaced.
+            const answer = (id, n, question, values) => ({
+                    id,
+                    n,
+                    kind: "answer",
+                    question,
+                    label: question,
+                    values
+                });
+            page.notes = [answer("a1", 1, "layout", ["tabs"]), answer("a2", 2, "extras", ["wide"]), answer("a3", 3, "naming", ["Delete account"]), answer("a4", 4, "gone", ["x"])];
+            show("questions.html");
+            tryVerify(() => js("document.getElementById('tabs').checked") === true, 3000, "the radio is back");
+            compare(js("document.getElementById('one').checked"), false);
+            compare(js("document.getElementById('wide').checked"), true);
+            compare(js("document.getElementById('dark').checked"), false);
+            compare(js("document.getElementById('name').value"), "Delete account");
+            tryVerify(() => page.unplaced.indexOf("a4") >= 0, 3000, "the gone question's answer is unplaced");
+            compare(page.unplaced.length, 1);
+            verify(!page.placement.a1, "an answer has no pin");
+            page.notes = [];
+        }
+
+        function test_10_revision_blocks() {
+            page.notes = [];
+            page.rev = 3;
+            page.showChanges = true;
+            show("questions.html");
+            tryVerify(() => page.changeCount === 1, 3000, "one block marked with rev 3");
+            page.rev = 4;
+            tryVerify(() => page.changeCount === 0, 3000, "none with rev 4");
+            page.rev = 2;
+            tryVerify(() => page.changeCount === 1, 3000, "one with rev 2");
+            page.rev = 0;
+            page.showChanges = false;
+            tryVerify(() => page.changeCount === 0, 3000, "none without a revision");
+        }
+
+        function test_11_crop() {
+            page.notes = [];
+            show("questions.html");
+            let shot = null;
+            page.crop(Qt.rect(10, 10, 60, 30), s => shot = s);
+            tryVerify(() => shot !== null, 5000, "cropped");
+            verify(shot.startsWith("iVBORw0KGgo"), "a PNG: " + shot.slice(0, 20));
+            const image = Qt.createQmlObject('import QtQuick; Image {}', top);
+            image.source = "data:image/png;base64," + shot;
+            tryVerify(() => image.status === Image.Ready, 3000, "the PNG reads");
+            verify(image.sourceSize.width >= 60 && image.sourceSize.height >= 30, "the size of the rect: " + image.sourceSize);
+            image.destroy();
+            // Nothing of it in view: nothing.
+            let none = null;
+            page.crop(Qt.rect(-200, -200, 50, 50), s => none = s);
+            tryVerify(() => none === "", 3000, "nothing for a rect out of view");
         }
     }
 }

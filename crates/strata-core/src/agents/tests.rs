@@ -5527,6 +5527,277 @@ fn element_note(text: &str) -> design::Body {
     .unwrap()
 }
 
+/// A small PNG, base64, as the viewer sends a crop.
+fn png_b64() -> String {
+    let mut png = Vec::new();
+    image::RgbaImage::new(3, 2)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in png.chunks(3) {
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn question_answer(question: &str, label: &str, values: &[&str]) -> design::Body {
+    design::Body::Answer {
+        question: question.into(),
+        label: label.into(),
+        values: values.iter().map(|v| v.to_string()).collect(),
+    }
+}
+
+#[tokio::test]
+async fn a_revision_marker_names_the_revision_and_is_kept_in_its_history() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (_host, _, _) = attach(&service, vec![]);
+    let (id, _session, tree, _dir) = agent_with_design(&f, &service).await;
+    let file = tree.join(".strata/design/settings.html");
+
+    // No marker: strata counts.
+    assert_eq!(
+        service
+            .open_design(&id, ".strata/design/settings.html")
+            .await
+            .unwrap()
+            .rev,
+        1
+    );
+    std::fs::write(
+        &file,
+        r#"<head><meta name="strata-revision" content="4: tightened spacing"></head>"#,
+    )
+    .unwrap();
+    let info = service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    assert_eq!(info.rev, 4);
+    assert_eq!(info.rev_summary, "tightened spacing");
+    // The same revision again replaces its entry; no marker counts on.
+    service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    std::fs::write(&file, "<p>no marker</p>").unwrap();
+    let info = service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    assert_eq!(info.rev, 5);
+    assert_eq!(info.rev_summary, "");
+    let part = designs_part(&f);
+    let revs: Vec<(i64, String)> = part[&id]["revisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["rev"].as_i64().unwrap(),
+                r["summary"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        revs,
+        vec![
+            (5, "".into()),
+            (4, "tightened spacing".into()),
+            (1, "".into())
+        ]
+    );
+    assert_eq!(part[&id]["revSummary"], "");
+
+    // The history survives a restart, and notes name the revision.
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    assert_eq!(
+        designs_part(&f)[&id]["revisions"].as_array().unwrap().len(),
+        3
+    );
+    service.add_note(&id, element_note("x"), None).unwrap();
+    service.prompt(&id, "go".into()).await.unwrap();
+    let calls = host.calls();
+    assert!(calls[0].1["prompt"]
+        .as_str()
+        .unwrap()
+        .contains(" rev=\"5\">"));
+}
+
+#[tokio::test]
+async fn answers_are_one_per_question_and_go_with_the_notes() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    let (id, _session, _tree, _dir) = agent_with_design(&f, &service).await;
+    host.calls();
+    service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+
+    // Not through design.note.add.
+    assert_eq!(
+        service
+            .add_note(&id, question_answer("layout", "", &["tabs"]), None)
+            .unwrap_err()
+            .code,
+        codes::INVALID_PARAMS
+    );
+    let first = service
+        .set_answer(&id, question_answer("layout", "Which layout?", &["tabs"]))
+        .unwrap()
+        .unwrap();
+    service
+        .add_note(&id, element_note("Smaller"), None)
+        .unwrap();
+    // Changing it replaces it, in its place.
+    let again = service
+        .set_answer(
+            &id,
+            question_answer("layout", "Which layout?", &["one page"]),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.id, first.id);
+    // An empty field is no answer; a label defaults to the key.
+    assert_eq!(
+        service
+            .set_answer(&id, question_answer("naming", "", &[" "]))
+            .unwrap(),
+        None
+    );
+    service
+        .set_answer(&id, question_answer("extras", "", &["a", "b \"c\""]))
+        .unwrap();
+    let notes = designs_part(&f)[&id]["notes"].clone();
+    assert_eq!(notes.as_array().unwrap().len(), 3);
+    assert_eq!(notes[0]["kind"], "answer");
+    assert_eq!(notes[0]["values"], json!(["one page"]));
+    assert_eq!(notes[2]["label"], "extras");
+
+    // Clearing an answer removes it.
+    service
+        .set_answer(&id, question_answer("extras", "", &[]))
+        .unwrap();
+    service
+        .set_answer(&id, question_answer("extras", "Extras", &["a", "b \"c\""]))
+        .unwrap();
+
+    service.prompt(&id, "go".into()).await.unwrap();
+    let calls = host.calls();
+    let prompt = calls[0].1["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains(
+            "1. answer   \"layout\"\n   question: \"Which layout?\"\n   value: \"one page\"\n2. element  button"
+        ),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("3. answer   \"extras\"\n   question: \"Extras\"\n   value: \"a\", \"b \\\"c\\\"\"\n</design-notes>"),
+        "{prompt}"
+    );
+    // It reads back for the conversation's cards.
+    let (_, sent) = design::split_block(prompt).unwrap();
+    assert_eq!(sent.notes.len(), 3);
+    assert_eq!(sent.notes[2].kind, "answer");
+    assert_eq!(sent.notes[2].target, "Extras");
+    assert_eq!(sent.notes[2].note, "a\nb \"c\"");
+    // Sent, a new answer to the same question is a new one.
+    let after = service
+        .set_answer(&id, question_answer("layout", "", &["tabs"]))
+        .unwrap()
+        .unwrap();
+    assert_ne!(after.id, first.id);
+}
+
+#[tokio::test]
+async fn a_note_can_carry_a_crop_saved_in_the_worktree() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    let (id, _session, tree, _dir) = agent_with_design(&f, &service).await;
+    host.calls();
+    let info = service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+
+    // Not a PNG, or not base64: refused, and no note is left.
+    for bad in ["bm90IGEgcG5n", "*&^", ""] {
+        assert_eq!(
+            service
+                .add_note(&id, element_note("x"), Some(bad))
+                .unwrap_err()
+                .code,
+            codes::INVALID_PARAMS,
+            "{bad}"
+        );
+    }
+    assert_eq!(designs_part(&f)[&id]["notes"], json!([]));
+
+    let png = png_b64();
+    let note = service
+        .add_note(&id, element_note("Bigger"), Some(&png))
+        .unwrap();
+    let rel = format!(".strata/design/shots/{}-{}.png", info.design, note.id);
+    assert_eq!(note.shot.as_deref(), Some(rel.as_str()));
+    assert!(std::fs::read(tree.join(&rel))
+        .unwrap()
+        .starts_with(b"\x89PNG"));
+    assert_eq!(designs_part(&f)[&id]["notes"][0]["shot"], rel);
+    // Removing the note deletes its file.
+    service.remove_note(&id, note.id).unwrap();
+    assert!(!tree.join(&rel).exists());
+
+    let note = service
+        .add_note(&id, element_note("Bigger"), Some(&png))
+        .unwrap();
+    let rel = note.shot.clone().unwrap();
+    service.prompt(&id, "go".into()).await.unwrap();
+    let calls = host.calls();
+    let prompt = calls[0].1["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains(&format!("(page px)\n   shot: \"{rel}\"\n   note: Bigger\n")),
+        "{prompt}"
+    );
+    // Sent, it stays for the agent to read; forgetting the design takes it.
+    service.close_design(&id).unwrap();
+    assert!(tree.join(&rel).exists());
+    service.forget_design(&id, info.design).unwrap();
+    assert!(!tree.join(&rel).exists());
+
+    // A shots folder that is a symlink out of the worktree is never written.
+    let out = tempfile::tempdir().unwrap();
+    std::fs::remove_dir_all(tree.join(".strata/design/shots")).unwrap();
+    std::os::unix::fs::symlink(out.path(), tree.join(".strata/design/shots")).unwrap();
+    service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    assert_eq!(
+        service
+            .add_note(&id, element_note("x"), Some(&png))
+            .unwrap_err()
+            .code,
+        codes::INTERNAL_ERROR
+    );
+    assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
+    assert_eq!(designs_part(&f)[&id]["notes"], json!([]));
+}
+
 #[tokio::test]
 async fn a_design_and_its_notes_go_to_the_agent_with_the_next_prompt() {
     let f = Fixture::new();
@@ -5569,9 +5840,11 @@ async fn a_design_and_its_notes_go_to_the_agent_with_the_next_prompt() {
 
     // Notes come and go; only the unsent ones are in the part.
     let first = service
-        .add_note(&id, element_note("Make it secondary"))
+        .add_note(&id, element_note("Make it secondary"), None)
         .unwrap();
-    let second = service.add_note(&id, element_note("Drop this")).unwrap();
+    let second = service
+        .add_note(&id, element_note("Drop this"), None)
+        .unwrap();
     service.remove_note(&id, second.id).unwrap();
     assert_eq!(
         service.remove_note(&id, second.id).unwrap_err().code,
@@ -5625,7 +5898,7 @@ async fn a_design_and_its_notes_go_to_the_agent_with_the_next_prompt() {
     );
 
     // With notes, the text may be empty: the block is the prompt.
-    service.add_note(&id, element_note("Again")).unwrap();
+    service.add_note(&id, element_note("Again"), None).unwrap();
     service.prompt(&id, "  ".into()).await.unwrap();
     let calls = host.calls();
     let prompt = calls[0].1["prompt"].as_str().unwrap();
@@ -5636,7 +5909,7 @@ async fn a_design_and_its_notes_go_to_the_agent_with_the_next_prompt() {
     );
 
     // A prompt the host refuses leaves the notes unsent.
-    service.add_note(&id, element_note("Later")).unwrap();
+    service.add_note(&id, element_note("Later"), None).unwrap();
     *host.fail.lock().unwrap() = Some(RpcError::internal("no"));
     service.prompt(&id, "x".into()).await.unwrap_err();
     assert_eq!(designs_part(&f)[&id]["notes"][0]["note"], "Later");
@@ -5649,7 +5922,10 @@ async fn a_design_and_its_notes_go_to_the_agent_with_the_next_prompt() {
     service.close_design(&id).unwrap();
     assert_eq!(designs_part(&f), json!({}));
     assert_eq!(
-        service.add_note(&id, element_note("x")).unwrap_err().code,
+        service
+            .add_note(&id, element_note("x"), None)
+            .unwrap_err()
+            .code,
         codes::NOT_FOUND
     );
     assert!(f.service().lock().designs.is_empty());
@@ -5672,7 +5948,7 @@ async fn opening_another_file_replaces_the_design_and_bad_paths_are_refused() {
         .open_design(&id, ".strata/design/settings.html")
         .await
         .unwrap();
-    service.add_note(&id, element_note("n")).unwrap();
+    service.add_note(&id, element_note("n"), None).unwrap();
     for bad in [
         "../outside.html",
         "link.html",
@@ -5751,23 +6027,29 @@ async fn at_most_fifty_notes_wait_unsent() {
         .unwrap();
     for i in 0..design::MAX_UNSENT {
         service
-            .add_note(&id, element_note(&format!("n{i}")))
+            .add_note(&id, element_note(&format!("n{i}")), None)
             .unwrap();
     }
-    let err = service.add_note(&id, element_note("one more")).unwrap_err();
+    let err = service
+        .add_note(&id, element_note("one more"), None)
+        .unwrap_err();
     assert_eq!(err.code, codes::INVALID_PARAMS);
     let long = "x".repeat(design::MAX_NOTE_CHARS + 1);
     service.clear_notes(&id).unwrap();
-    let err = service.add_note(&id, element_note(&long)).unwrap_err();
+    let err = service
+        .add_note(&id, element_note(&long), None)
+        .unwrap_err();
     assert_eq!(err.code, codes::INVALID_PARAMS);
     // Once sent, they leave room for more.
     for i in 0..design::MAX_UNSENT {
         service
-            .add_note(&id, element_note(&format!("n{i}")))
+            .add_note(&id, element_note(&format!("n{i}")), None)
             .unwrap();
     }
     service.prompt(&id, "go".into()).await.unwrap();
-    service.add_note(&id, element_note("one more")).unwrap();
+    service
+        .add_note(&id, element_note("one more"), None)
+        .unwrap();
 }
 
 #[tokio::test]
@@ -5781,7 +6063,7 @@ async fn a_design_stays_through_a_stop_and_goes_with_its_agent() {
             .open_design(&id, ".strata/design/settings.html")
             .await
             .unwrap();
-        service.add_note(&id, element_note("n")).unwrap();
+        service.add_note(&id, element_note("n"), None).unwrap();
     };
 
     // Stopped: the design and its notes stay for the next prompt.
@@ -9152,7 +9434,9 @@ async fn review_notes_go_to_the_agent_with_the_next_prompt() {
         .open_design(&id, ".strata/design/settings.html")
         .await
         .unwrap();
-    service.add_note(&id, element_note("Smaller")).unwrap();
+    service
+        .add_note(&id, element_note("Smaller"), None)
+        .unwrap();
     service.prompt(&id, "Two things".into()).await.unwrap();
     let calls = host.calls();
     let prompt = calls[0].1["prompt"].as_str().unwrap();

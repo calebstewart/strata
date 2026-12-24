@@ -38,6 +38,9 @@ Column {
     // “text” and selector.
     function anchorLine(n) {
         const flat = s => String(s ?? "").replace(/\s+/g, " ").trim();
+        // An answer (#132): its question; the note is what was picked.
+        if (n.kind === "answer")
+            return "Answer · " + flat(n.target);
         if (n.kind === "text")
             return "“" + flat(n.target) + "”";
         const excerpt = flat(n.excerpt);

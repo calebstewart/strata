@@ -33,6 +33,20 @@
 // the ones it cannot place are `unplacedNotes`, which the footer lists.
 // Only the user's own clicks and keys open, save or remove a note: the
 // page can do neither (DesignPage).
+//
+// Later additions (#132):
+// - Crops. A new note's card has "Attach crop"; the choice holds for the
+//   window (`cropNotes`). Saving with it on grabs the view (not the card
+//   over it) around the anchor, `cropPad` px each side, cut to what is in
+//   view, and sends it with the note (`shot`). An anchor out of view can't
+//   be cropped, and the box says so. Editing a saved note takes no new
+//   crop.
+// - Answers. A change the user makes to a question's controls in the page
+//   is its answer (`design.answer.set`); no values removes it. Answers
+//   have no pin and no card: × in the agent window removes one.
+// - Revisions. `showChanges` (the header's Changes) outlines the blocks
+//   the page marks with the current revision; `changeCount` says how many
+//   it has.
 import QtQuick
 import Quickshell.Io
 
@@ -47,7 +61,14 @@ Item {
     readonly property string file: design?.file ?? ""
     readonly property string worktree: design?.worktree ?? ""
     readonly property int rev: design?.rev ?? 0
+    readonly property real openedAt: design?.lastOpenedAt ?? 0
     readonly property bool remote: design?.remote ?? false
+    property bool showChanges: false
+    readonly property alias changeCount: page.changeCount
+    // "Attach crop" on new notes, for as long as the window lasts.
+    property bool cropNotes: false
+    // Around the anchor in a crop, in the page's px.
+    readonly property real cropPad: 16
 
     // Why the design is not shown, or why its renderer stopped ("" when all
     // is well). Either covers the view with a line and Reload.
@@ -81,6 +102,8 @@ Item {
     onFileChanged: settle.restart()
     onWorktreeChanged: settle.restart()
     onRevChanged: settle.restart()
+    // Opened again at the same revision: shown again.
+    onOpenedAtChanged: settle.restart()
     onRemoteChanged: settle.restart()
     Component.onCompleted: reload()
 
@@ -134,10 +157,37 @@ Item {
     }
 
     // The card for saved note `id` (a pin, or the footer's unplaced list).
+    // An answer has none: it is in the page's controls.
     function openNote(id) {
         const note = notes.find(n => n.id === id);
-        if (note)
+        if (note && note.kind !== "answer")
             openDraft(note, note.id, note.note);
+    }
+
+    // The rect to crop for the card's anchor, where it is in the view now
+    // with `cropPad` around it; null when none of it is in view.
+    function cropRect() {
+        const at = card.at;
+        if (!at || !page.view)
+            return null;
+        const pad = cropPad * page.view.zoomFactor;
+        const x0 = Math.max(0, at.x - pad);
+        const y0 = Math.max(0, at.y - pad);
+        const x1 = Math.min(page.width, at.x + at.width + pad);
+        const y1 = Math.min(page.height, at.y + at.height + pad);
+        return x1 - x0 >= 1 && y1 - y0 >= 1 ? Qt.rect(x0, y0, x1 - x0, y1 - y0) : null;
+    }
+
+    // The user's answer to a question in the page.
+    function setAnswer(a) {
+        StrataState.call("design.answer.set", {
+            agent: agentId,
+            question: a.question,
+            label: a.label,
+            values: a.values
+        }, err => {
+            noteStatus = err ? "Could not keep the answer: " + (err.message ?? "failed") : "";
+        });
     }
 
     function saveDraft(text) {
@@ -150,10 +200,32 @@ Item {
         }
         card.busy = true;
         card.error = "";
-        StrataState.call("design.note.add", {
+        const rect = d.id === 0 && cropNotes ? cropRect() : null;
+        if (rect) {
+            page.crop(rect, shot => {
+                if (draft !== d)
+                    return;
+                if (shot === "") {
+                    card.busy = false;
+                    card.error = "Could not crop the page; untick Attach crop to save without one.";
+                    return;
+                }
+                addNote(d, text, shot);
+            });
+            return;
+        }
+        addNote(d, text, "");
+    }
+
+    // design.note.add for the draft `d`, with a crop (`shot`) or none.
+    function addNote(d, text, shot) {
+        const params = {
             agent: agentId,
             note: page.noteInput(d.anchor, text)
-        }, err => {
+        };
+        if (shot !== "")
+            params.shot = shot;
+        StrataState.call("design.note.add", params, err => {
             if (draft !== d)
                 return;
             card.busy = false;
@@ -249,6 +321,8 @@ Item {
         themeVars: theme.vars
         remote: root.remote
         exploring: root.exploring
+        rev: root.rev
+        showChanges: root.showChanges
         markColor: Theme.attention
         markInk: Theme.background
         // Each note with its number, and the one being written.
@@ -263,6 +337,7 @@ Item {
         onPicked: anchor => root.openDraft(anchor, 0, "")
         onDismissed: root.dismissDraft()
         onPinClicked: id => root.openNote(Number(id))
+        onAnswered: a => root.setAnswer(a)
 
         onLoadFailed: error => root.problem = "Cannot load " + (root.design?.path ?? "the design") + ": " + error
         onRendererStopped: how => {
@@ -281,12 +356,15 @@ Item {
         visible: root.draft !== null
         anchor: root.draft?.anchor ?? null
         number: root.draft && root.draft.id !== 0 ? root.notes.findIndex(n => n.id === root.draft.id) + 1 : 0
+        cropOn: root.cropNotes
+        cropAvailable: root.draft !== null && root.cropRect() !== null
         width: Math.min(implicitWidth, root.width - 2 * Theme.spaceM)
         x: Math.max(Theme.spaceM, Math.min((at ? at.x : (root.width - width) / 2), root.width - width - Theme.spaceM))
         // Under the anchor, else over it; at the top when it is not shown.
         y: !at ? Theme.spaceM : at.y + at.height + Theme.spaceS + height <= room ? Math.max(Theme.spaceM, at.y + at.height + Theme.spaceS) : Math.max(Theme.spaceM, at.y - height - Theme.spaceS)
 
         onSave: text => root.saveDraft(text)
+        onCropToggled: on => root.cropNotes = on
         onCancel: root.closeDraft()
         onRemove: {
             root.removeNote(root.draft.id);

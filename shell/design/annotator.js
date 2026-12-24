@@ -20,10 +20,32 @@
 //                the card. Notes on the whole page go in the reply.
 //   pin(id)      a click on a note's pin.
 //   place(json)  where each note is now: {rects: {id: [x, y, w, h]}
-//                (viewport, CSS px), unplaced: [id]}; sent when it changes.
+//                (viewport, CSS px), unplaced: [id], changes: n (the
+//                blocks marked with the current revision)}; sent when it
+//                changes.
+//   answer(json) the user changed a control in a question (#132):
+//                {question, label, values}, the question's whole answer
+//                now (no values: none).
 // From QML (properties): `exploring`, `notes` (JSON: the notes to show,
 // each with `id`, `n` (its number, 0 for the one being written) and its
-// anchor fields), and `color` and `ink`, the marks' and the pins' text's.
+// anchor fields; answers too, which have no pin), `color` and `ink`, the
+// marks' and the pins' text's, `rev`, the design's revision, and
+// `changes`, whether to outline the blocks marked with it.
+//
+// Questions (#132). Controls the agent marks `data-strata-question` (on a
+// control, or on an element holding them: a fieldset) take clicks in
+// Annotate mode too: a click on a form control or a label inside a
+// question reaches the page, anything else in it pins a note as usual.
+// Each change the user makes (a trusted `change` event: a pick, or a text
+// field left) sends the question's answer, and so does typing in a text
+// field, once the user pauses or the page loses focus (moving to the
+// agent window blurs no field, so `change` alone would miss it); nothing
+// the page does can. The
+// unsent answers are put back into the controls once per page load, so a
+// reload or a revision shows what the user picked.
+//
+// Revisions (#132). With `changes` on, the blocks marked
+// `data-strata-revision` with the current revision are outlined.
 (() => {
     "use strict";
 
@@ -31,6 +53,10 @@
     // and only this much is read.
     const EXCERPT = 200;
     const CONTEXT = 40;
+    // design.answer.set's: a question's key and label, its values.
+    const QUESTION = 200;
+    const VALUE = 1000;
+    const VALUES = 50;
 
     // A move past this many pixels between press and release is a drag.
     const DRAG = 4;
@@ -40,6 +66,10 @@
     let color = "#cba6f7";
     let ink = "#1e1e2e";
     let notes = [];
+    let rev = 0;
+    let showChanges = false;
+    // The unsent answers were put back into this page's controls.
+    let restored = false;
 
     // Text as the notes keep it: no control or bidi formatting characters
     // (strata-core drops them), whitespace runs as one space.
@@ -79,6 +109,10 @@
                    font: 600 calc(var(--pin) * 0.55) / var(--pin) system-ui, sans-serif;
                    text-align: center; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); user-select: none; }
             .draft.pin { cursor: default; }
+            .changed { border: var(--line) dashed var(--c); border-radius: var(--corner); }
+            .changed-tag { position: absolute; pointer-events: none; padding: 0 5px; border-radius: var(--corner);
+                           background: var(--c); color: var(--ink); font: 600 10px / 16px system-ui, sans-serif;
+                           transform: translateY(-100%); white-space: nowrap; }
         `;
         shadow.appendChild(style);
         layer = document.createElement("div");
@@ -597,6 +631,118 @@
 
     // --- Drawing ---------------------------------------------------------
 
+    // --- Questions (#132) -------------------------------------------------
+
+    const CONTROL = "input, select, textarea";
+    // Inputs that are not answers.
+    const SKIPPED = new Set(["hidden", "password", "file", "submit", "reset", "button", "image"]);
+
+    const questionOf = el => el instanceof Element ? el.closest("[data-strata-question]") : null;
+
+    // The question `key` names, or null.
+    function findQuestion(key) {
+        for (const q of document.querySelectorAll("[data-strata-question]"))
+            if (norm(q.getAttribute("data-strata-question")).slice(0, QUESTION) === key)
+                return q;
+        return null;
+    }
+
+    // An event on a control (or a label) inside a question: the page has
+    // it, in Annotate mode too.
+    function inControl(e) {
+        const target = e.target instanceof Element ? e.target : null;
+        const q = questionOf(target);
+        if (!q)
+            return false;
+        const hit = target.closest(CONTROL + ", label, option");
+        return hit !== null && q.contains(hit);
+    }
+
+    function controlsOf(q) {
+        const all = q.matches(CONTROL) ? [q] : Array.from(q.querySelectorAll(CONTROL));
+        return all.filter(c => !c.disabled && !(c instanceof HTMLInputElement && SKIPPED.has(c.type)));
+    }
+
+    // A control's label: its <label>s, else its aria-label.
+    function labelText(c) {
+        const labels = c.labels ? Array.from(c.labels).map(l => norm(l.textContent)).filter(t => t) : [];
+        return labels.length ? labels.join(" ") : norm(c.getAttribute("aria-label"));
+    }
+
+    // What a question is called: its legend, its aria-label, a lone
+    // control's label; else its key.
+    function questionLabel(q, key) {
+        const legend = q.matches("fieldset") ? q.querySelector(":scope > legend") : null;
+        const text = legend ? norm(legend.textContent) : norm(q.getAttribute("aria-label")) || (q.matches(CONTROL) ? labelText(q) : "");
+        return (text || key).slice(0, QUESTION);
+    }
+
+    // A checkbox's or radio's value: its value attribute, else its label.
+    const choiceValue = c => c.hasAttribute("value") ? c.value : labelText(c) || "on";
+    const optionValue = o => o.hasAttribute("value") ? o.value : norm(o.text);
+    const isChoice = c => c instanceof HTMLInputElement && (c.type === "radio" || c.type === "checkbox");
+
+    // The question's answer as the controls have it now.
+    function answerOf(q) {
+        const key = norm(q.getAttribute("data-strata-question")).slice(0, QUESTION);
+        const values = [];
+        for (const c of controlsOf(q)) {
+            if (isChoice(c)) {
+                if (c.checked)
+                    values.push(choiceValue(c));
+            } else if (c instanceof HTMLSelectElement) {
+                for (const o of c.selectedOptions)
+                    values.push(optionValue(o));
+            } else {
+                const v = String(c.value ?? "").trim();
+                if (v !== "")
+                    values.push(v);
+            }
+        }
+        return {
+            question: key,
+            label: questionLabel(q, key),
+            values: values.map(v => String(v).slice(0, VALUE)).filter(v => v.trim() !== "").slice(0, VALUES)
+        };
+    }
+
+    // The unsent answers put back into the page's controls, once a load;
+    // not into the one the user is in.
+    function restoreAnswers() {
+        if (restored || document.readyState === "loading")
+            return;
+        restored = true;
+        for (const note of notes) {
+            if (note.kind !== "answer" || !Array.isArray(note.values))
+                continue;
+            const q = findQuestion(note.question);
+            if (!q || q.contains(document.activeElement))
+                continue;
+            const values = note.values.map(String);
+            const texts = [];
+            for (const c of controlsOf(q)) {
+                if (isChoice(c))
+                    c.checked = values.includes(choiceValue(c));
+                else if (c instanceof HTMLSelectElement)
+                    for (const o of c.options)
+                        o.selected = values.includes(optionValue(o));
+                else
+                    texts.push(c);
+            }
+            // Text goes back only where it can only have come from.
+            if (texts.length === 1 && controlsOf(q).length === 1)
+                texts[0].value = values.join("\n");
+        }
+    }
+
+    // --- Revisions (#132) ------------------------------------------------
+
+    function changedBlocks() {
+        if (!(rev > 0))
+            return [];
+        return Array.from(document.querySelectorAll('[data-strata-revision="' + rev + '"]'));
+    }
+
     // What each note is on now: an element or a range, or null.
     let anchors = new Map();
     let lastPlaced = "";
@@ -612,6 +758,8 @@
                 } else if (note.kind === "text") {
                     index = index ?? textIndex();
                     target = locateText(note, index);
+                } else if (note.kind === "answer") {
+                    target = findQuestion(String(note.question ?? ""));
                 }
             } catch (e) {
                 target = null;
@@ -666,6 +814,9 @@
                 unplaced.push(note.id);
                 continue;
             }
+            // An answer shows in its controls, not as a pin.
+            if (note.kind === "answer")
+                continue;
             const whole = target.getBoundingClientRect();
             rects[note.id] = viewportRect(whole).map(v => Math.round(v * 10) / 10);
             const draft = note.n === 0 ? " draft" : "";
@@ -685,6 +836,20 @@
             pin.style.top = (note.kind === "text" ? first.top : whole.top) - origin.top + "px";
             marks.appendChild(pin);
         }
+        const changed = changedBlocks();
+        if (showChanges)
+            for (const el of changed) {
+                const r = el.getBoundingClientRect();
+                if (r.width <= 0 && r.height <= 0)
+                    continue;
+                box(r, "changed");
+                const tag = document.createElement("div");
+                tag.className = "changed-tag";
+                tag.textContent = "rev " + rev;
+                tag.style.left = r.left - origin.left + "px";
+                tag.style.top = r.top - origin.top + "px";
+                marks.appendChild(tag);
+            }
         if (hovered && hovered.isConnected && !exploring)
             box(hovered.getBoundingClientRect(), "hover");
         layer.style.setProperty("--c", color);
@@ -692,7 +857,8 @@
         layer.replaceChildren(marks);
         const placed = JSON.stringify({
             rects,
-            unplaced
+            unplaced,
+            changes: changed.length
         });
         if (bridge && placed !== lastPlaced) {
             lastPlaced = placed;
@@ -735,6 +901,7 @@
         }
         notes = Array.isArray(list) ? list.filter(n => n && typeof n.id === "string") : [];
         if (document.readyState !== "loading") {
+            restoreAnswers();
             locate();
             scheduleRender();
         }
@@ -746,7 +913,7 @@
     let tookSelection = false;
 
     function annotating(e) {
-        return !exploring && e.isTrusted && bridge !== null;
+        return !exploring && e.isTrusted && bridge !== null && !inControl(e);
     }
 
     function onLayer(e) {
@@ -867,8 +1034,9 @@
     window.addEventListener("mousemove", e => {
         if (!e.isTrusted || exploring)
             return;
-        // Not the background: a click there picks nothing to outline.
-        const target = !onLayer(e) && e.target instanceof Element && !isBackground(e.target) ? e.target : null;
+        // Not the background: a click there picks nothing to outline; nor
+        // a question's control, which the page has.
+        const target = !onLayer(e) && e.target instanceof Element && !isBackground(e.target) && !inControl(e) ? e.target : null;
         if (target !== hovered) {
             hovered = target;
             scheduleRender();
@@ -914,6 +1082,58 @@
             passive: true
         });
 
+    // The user's own change to a question's control is its answer.
+    function sendAnswer(q) {
+        if (bridge && q.isConnected)
+            bridge.answer(JSON.stringify(answerOf(q)));
+    }
+
+    // Questions typed in, waiting for a pause: question → timer.
+    const typing = new Map();
+    const TYPING_PAUSE = 500;
+
+    function flushTyping() {
+        for (const [q, timer] of typing) {
+            clearTimeout(timer);
+            sendAnswer(q);
+        }
+        typing.clear();
+    }
+
+    window.addEventListener("change", e => {
+        if (!e.isTrusted || !bridge)
+            return;
+        const q = questionOf(e.target);
+        if (!q)
+            return;
+        clearTimeout(typing.get(q));
+        typing.delete(q);
+        sendAnswer(q);
+    }, {
+        capture: true,
+        passive: true
+    });
+
+    window.addEventListener("input", e => {
+        if (!e.isTrusted || !bridge)
+            return;
+        const q = questionOf(e.target);
+        if (!q || isChoice(e.target) || e.target instanceof HTMLSelectElement)
+            return;
+        clearTimeout(typing.get(q));
+        typing.set(q, setTimeout(() => {
+            typing.delete(q);
+            sendAnswer(q);
+        }, TYPING_PAUSE));
+    }, {
+        capture: true,
+        passive: true
+    });
+
+    // The window losing focus (the user went to the agent window to send).
+    window.addEventListener("blur", flushTyping);
+    document.addEventListener("visibilitychange", flushTyping);
+
     function start() {
         observer.observe(document.documentElement, {
             childList: true,
@@ -922,6 +1142,7 @@
             attributes: true
         });
         attachLayer();
+        restoreAnswers();
         locate();
         render();
     }
@@ -947,6 +1168,15 @@
             };
             bridge.colorChanged.connect(recolour);
             bridge.inkChanged.connect(recolour);
+            rev = Number(bridge.rev) || 0;
+            showChanges = bridge.changes === true;
+            const rechange = () => {
+                rev = Number(bridge.rev) || 0;
+                showChanges = bridge.changes === true;
+                scheduleRender();
+            };
+            bridge.revChanged.connect(rechange);
+            bridge.changesChanged.connect(rechange);
             bridge.notesChanged.connect(() => setNotes(bridge.notes));
             setNotes(bridge.notes);
             lastPlaced = "";
