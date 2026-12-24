@@ -373,15 +373,20 @@ enum AgentCommand {
         #[arg(long)]
         since: Option<String>,
     },
-    /// List what hosted agents are waiting on: permission requests and
-    /// questions.
+    /// List what hosted agents are waiting on: permission requests,
+    /// questions and plans.
     Requests,
     /// Answer a request: allow, always (allow this tool in this project
-    /// from now on), or deny. A question takes --text instead.
+    /// from now on), or deny. A question takes --text instead. A plan
+    /// (ExitPlanMode) takes --approve-plan, or deny to keep planning (with
+    /// --reason, and the plan's unsent design notes).
     Answer {
         /// The request's id, from `strata agent requests`.
         id: i64,
         decision: Option<CliDecision>,
+        /// Approve a plan: the only way one is allowed.
+        #[arg(long, conflicts_with_all = ["decision", "text", "reason"])]
+        approve_plan: bool,
         /// Why, with deny: the agent reads it.
         #[arg(long, requires = "decision")]
         reason: Option<String>,
@@ -1488,10 +1493,14 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Agent(AgentCommand::Answer {
             id,
             decision,
+            approve_plan,
             reason,
             text,
         }) => {
             let mut params = json!({ "id": id });
+            if approve_plan {
+                params["decision"] = json!("approvePlan");
+            }
             if let Some(decision) = decision {
                 params["decision"] = json!(match decision {
                     CliDecision::Allow => "allow",
@@ -2727,6 +2736,30 @@ mod tests {
                 .is_err()
         );
         assert!(Cli::try_parse_from(["strata", "agent", "answer", "3", "--reason", "no"]).is_err());
+        assert!(Cli::try_parse_from(["strata", "agent", "answer", "3", "--approve-plan"]).is_ok());
+        for bad in [
+            &["strata", "agent", "answer", "3", "allow", "--approve-plan"][..],
+            &[
+                "strata",
+                "agent",
+                "answer",
+                "3",
+                "--approve-plan",
+                "--text",
+                "a",
+            ],
+            &[
+                "strata",
+                "agent",
+                "answer",
+                "3",
+                "--approve-plan",
+                "--reason",
+                "x",
+            ],
+        ] {
+            assert!(Cli::try_parse_from(bad).is_err(), "{bad:?}");
+        }
         assert!(Cli::try_parse_from(["strata", "agent", "rules"]).is_ok());
         assert!(Cli::try_parse_from(["strata", "agent", "show", "claude-code:s1"]).is_ok());
         assert!(Cli::try_parse_from(["strata", "agent", "rules", "revoke", "2"]).is_ok());

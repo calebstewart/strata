@@ -74,6 +74,7 @@ pub mod live;
 pub mod machine;
 pub mod messages;
 pub mod model;
+pub mod plan;
 pub mod pull_request;
 pub mod remote;
 pub mod reopen;

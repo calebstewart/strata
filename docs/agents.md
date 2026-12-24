@@ -196,13 +196,15 @@ A hosted agent's permission requests and questions wait in strata until you answ
 - **inline** in the agent window: Allow, Always allow, Deny, or Deny and say why;
 - **in the [inbox](#inbox):** `y`, `a` or `n`;
 - **on a [toast](#toasts):** Allow or Deny only;
-- **from the CLI:** `strata agent requests`, then `strata agent answer <id> allow|always|deny [--reason …]`, or `--text …` for a question.
+- **from the CLI:** `strata agent requests`, then `strata agent answer <id> allow|always|deny [--reason …]`, `--text …` for a question, or `--approve-plan` for a [plan](#permission-requests).
 
 The first answer wins, and every other surface sees the request go.
 
 **Always allow** creates a rule for one tool name in one project. It covers every hosted agent in that project and never covers questions. List rules with `strata agent rules` and remove one with `strata agent rules revoke <id>`. Rules live in strata's database, never in your Claude Code settings.
 
 **Allow only for what's on screen.** When a request's input was cut short for display, Allow is offered only once the full input has been fetched and shown.
+
+**Plans.** When an agent in plan mode is ready to start (`ExitPlanMode`), strata writes its plan as `.strata/design/plan.html` and shows it as the session's [design](#design-mode), so you can pin notes to it. It follows the usual ask-first rules: if the plan doesn't open straight away, its card has **Show plan**. The card offers **Approve plan** and **Keep planning**, plus **Plan as text**. While a plan waits, the reply box answers it: Enter keeps planning, and Ctrl+Enter approves. Keep planning sends your reply and the plan's unsent notes to the agent with the denial, so it reads them right away. With notes still unsent, Approve plan takes a second click within 3 seconds ("Approve, 2 notes unsent?"), and those notes then go with your next prompt. A plan is approved only on its card or with `strata agent answer <id> --approve-plan`. The design window, the inbox, toasts and the phone can only keep it planning. No Always allow rule ever approves a plan.
 
 Interrupting a turn denies whatever it waits on. Requests survive a restart of strata-core.
 
@@ -213,7 +215,7 @@ Interrupting a turn denies whatever it waits on. Requests survive a restart of s
 | Key | Does |
 |---|---|
 | `↑` `↓` or `j` `k` | Move |
-| `y` / `a` / `n` | Allow / always allow / deny the selected request |
+| `y` / `a` / `n` | Allow / always allow / deny the selected request (`n` keeps a plan planning) |
 | `1`–`9` | Answer a single-choice question |
 | `Enter` / `p` | Open the session in its agent window / go to its project |
 | `d` `m` `r` `z`, `x` twice | On a done agent: [review](#diff-review), merge, rebase, dismiss, discard |
@@ -225,7 +227,7 @@ A request whose input can't be shown whole offers no `y` or `a`. Press `Enter` t
 
 ### Toasts
 
-A hosted agent's permission request raises a toast with **Allow** and **Deny**. The toast has no timeout and goes away once the request is answered anywhere. Allow is offered only when the toast shows the whole input: a short `Bash`, `Read`, `WebFetch` or `WebSearch` call. Anything else gets **Deny** and **Open**. "Always allow" is never on a toast. Several requests from one agent fold into one toast. A question has no buttons; click it to answer in the window. Clicking a toast's body opens the agent's session.
+A hosted agent's permission request raises a toast with **Allow** and **Deny**. The toast has no timeout and goes away once the request is answered anywhere. Allow is offered only when the toast shows the whole input: a short `Bash`, `Read`, `WebFetch` or `WebSearch` call. Anything else gets **Deny** and **Open**. "Always allow" is never on a toast. Several requests from one agent fold into one toast. A question has no buttons; click it to answer in the window. A plan gets **Keep planning** and **Open**; approve it in the window. Clicking a toast's body opens the agent's session.
 
 Terminal agents get read-only toasts.
 
@@ -323,6 +325,7 @@ A hosted agent can show an HTML design beside its agent window. You pin notes to
 - **Clicking the background.** A click on the page's background (the `html` or `body` element itself) pins nothing. It closes the open note card if closing loses nothing: a new note with no words yet, or a saved note you haven't changed. A card with words you typed stays open, and the footer says to save or cancel it first, so a stray click never loses your typing. A note about the whole page belongs in your reply. Only `html` and `body` count: a wrapper element that fills the page is still an element you can pin to, and a text selection can start on the background. Notes already pinned to `html` or `body` still show and open from their pins.
 - **Attaching a crop.** Tick **Attach crop** in a new note's card to send a screenshot of what the note is pinned to, with a little room around it, so the agent can look at it. It stays ticked for that window until you untick it. The crop is the page as you see it when you save, with the note's highlight but without the card, and only what is in view: an anchor scrolled out of view can't be cropped, and the card says so. strata saves it in the worktree under `.strata/design/shots/`, and deletes it once no note names it any more. Editing a saved note keeps its crop.
 - **Answering the design's questions.** A design can ask you to choose, with radios, checkboxes, a drop-down or a text field the agent marked as a question. They work as usual in Annotate mode too (only their legend and the text around them pin notes). What you pick is queued as an answer straight away, one per question: picking again replaces it, and clearing a field removes it. A text field's answer is queued when you leave the field. Answers show above the reply box beside the notes (× removes one) and go to the agent with them. After a reload or a revision, the page shows the answers you haven't sent yet.
+- **A plan as a design.** An `ExitPlanMode` plan opens as `.strata/design/plan.html`, and its notes go with **Keep planning** rather than your next prompt ([Plans](#permission-requests)). Each new plan is a revision of that design.
 - **Sending notes.** Unsent notes show above the reply box. Enter sends them with your reply, or on their own when the box is empty. Ctrl+Backspace in an empty box clears them.
 - **Revisions.** The agent edits the same file and reopens it, which reloads the view and keeps your unsent notes. The header shows the revision and, when the agent gave one, what changed in it (`rev 4 · tightened spacing`). Click the rev for the revisions so far, newest first. When the agent marked the blocks it changed, **Changes** in the header outlines them, each tagged with the revision. When it opens a different file, the design you had is hidden, not lost, and its unsent notes are dropped. Closing a design's window hides it too. The notes the agent receives name the design (its id and title).
 - **What a design can load.** It can't read any local file. Remote loads are blocked until you press **Allow** in its header.

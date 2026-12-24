@@ -11119,3 +11119,219 @@ async fn github_writes_are_checked_before_the_card_and_on_approve() {
         ]
     );
 }
+
+#[tokio::test]
+async fn a_plan_is_shown_as_a_design_and_answered_only_on_its_card() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    let (id, session, tree, _dir) = agent_with_design(&f, &service).await;
+    service.window_focus(&id, true, 1);
+    host.calls();
+    let plan =
+        |tool_use_id: &str, text: &str| request(tool_use_id, "ExitPlanMode", json!({"plan": text}));
+
+    let rid = service
+        .host_request(
+            &session,
+            &plan(
+                "toolu_p1",
+                "# Persist drafts\n\n1. Add a table\n2. Save on keystroke",
+            ),
+            5,
+        )
+        .unwrap()
+        .id
+        .unwrap();
+    service.show_plan(rid).await;
+    let part = requests_part(&f);
+    assert_eq!(part.len(), 1);
+    assert_eq!(part[0]["kind"], "plan");
+    assert_eq!(part[0]["summary"], "Plan: Persist drafts");
+    assert_eq!(part[0]["target"], plan::PLAN_PATH);
+    assert_eq!(part[0]["canAlwaysAllow"], false);
+    assert_eq!(state_of(&service, &id).0, "needs_permission");
+    // In focus with nothing else open: it opens as the design.
+    let page = std::fs::read_to_string(tree.join(plan::PLAN_PATH)).unwrap();
+    assert!(page.contains("<title>Plan: Persist drafts</title>"));
+    let shown = designs_part(&f);
+    assert_eq!(shown[&id]["path"], plan::PLAN_PATH);
+    assert_eq!(shown[&id]["designTitle"], "Plan: Persist drafts");
+
+    // Only approvePlan approves it, and not from the phone.
+    for params in [
+        json!({"decision": "allow"}),
+        json!({"decision": "allowAlways"}),
+        json!({"decision": "approvePlan", "via": "phone"}),
+        json!({"text": "yes"}),
+    ] {
+        let err = service
+            .answer_request(answer(rid, params.clone()))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS, "{params}");
+    }
+    assert!(host.calls().is_empty());
+
+    // Keep planning: the reply and the plan's notes go with the denial.
+    let note = service
+        .add_note(&id, element_note("Debounce this"), None)
+        .unwrap();
+    let reply = service
+        .answer_request(answer(
+            rid,
+            json!({"decision": "deny", "reason": "Smaller steps"}),
+        ))
+        .await
+        .unwrap();
+    assert!(reply.answered);
+    let calls = host.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "agent.host.answer");
+    assert_eq!(calls[0].1["decision"], "deny");
+    let message = calls[0].1["message"].as_str().unwrap();
+    assert!(message.starts_with("The user wants to keep planning and has not approved the plan.\n\nSmaller steps\n\n<design-notes "), "{message}");
+    assert!(message.contains("note: Debounce this"), "{message}");
+    assert!(
+        message.contains(&format!("file=\"{}\"", plan::PLAN_PATH)),
+        "{message}"
+    );
+    // Sent: the next prompt does not carry them again.
+    assert_eq!(designs_part(&f)[&id]["notes"], json!([]));
+    assert!(service.design_notes_block(&id).is_none());
+    let _ = note;
+
+    // The next plan is a revision of the same design, even out of focus.
+    service.window_focus(&id, false, 1);
+    let rid = service
+        .host_request(
+            &session,
+            &plan("toolu_p2", "# Persist drafts\n\nSmaller steps."),
+            6,
+        )
+        .unwrap()
+        .id
+        .unwrap();
+    service.show_plan(rid).await;
+    assert_eq!(designs_part(&f)[&id]["rev"], 2);
+    // A plan's decision answers nothing else.
+    let bash_id = service
+        .host_request(&session, &bash("toolu_b", "make"), 7)
+        .unwrap()
+        .id
+        .unwrap();
+    let err = service
+        .answer_request(answer(bash_id, json!({"decision": "approvePlan"})))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    host.calls();
+    let reply = service
+        .answer_request(answer(rid, json!({"decision": "approvePlan"})))
+        .await
+        .unwrap();
+    assert!(reply.answered);
+    assert_eq!(
+        host.calls(),
+        [(
+            "agent.host.answer".to_owned(),
+            json!({"session": session, "toolUseId": "toolu_p2", "decision": "allow"})
+        )]
+    );
+    // Keep planning with nothing to say still says the plan is not approved.
+    let rid = service
+        .host_request(&session, &plan("toolu_p3", "# Again"), 8)
+        .unwrap()
+        .id
+        .unwrap();
+    service
+        .answer_request(answer(rid, json!({"decision": "deny"})))
+        .await
+        .unwrap();
+    let calls = host.calls();
+    assert_eq!(
+        calls[0].1["message"],
+        "The user wants to keep planning and has not approved the plan."
+    );
+}
+
+#[tokio::test]
+async fn a_plan_out_of_focus_waits_on_its_card_and_no_rule_approves_one() {
+    let f = Fixture::new();
+    let service = f.service();
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (host, _, _) = attach(&service, vec![]);
+    let a = spawn_in(&service, &dirs[0]).await;
+    host.calls();
+    // A rule for ExitPlanMode (made before plans were their own kind) does
+    // not approve one.
+    requests::store::insert_rule(&service.store.conn(), 1, "ExitPlanMode", 0).unwrap();
+    let reply = service
+        .host_request(
+            &a.session,
+            &request("toolu_p", "ExitPlanMode", json!({"plan": "# Ship it"})),
+            5,
+        )
+        .unwrap();
+    assert_eq!(reply.answer, None);
+    let rid = reply.id.unwrap();
+    service.show_plan(rid).await;
+    // Not in focus: nothing opens; the card offers it.
+    assert_eq!(designs_part(&f), json!({}));
+    let part = requests_part(&f);
+    assert_eq!(part[0]["kind"], "plan");
+    assert_eq!(part[0]["target"], plan::PLAN_PATH);
+    // Shown from the card: the usual agent.design.open.
+    service
+        .open_design(&a.agent, plan::PLAN_PATH)
+        .await
+        .unwrap();
+    assert_eq!(designs_part(&f)[&a.agent]["path"], plan::PLAN_PATH);
+    // A plan without text: no page, and the summary says so.
+    let empty = service
+        .host_request(
+            &a.session,
+            &request("toolu_e", "ExitPlanMode", json!({})),
+            6,
+        )
+        .unwrap()
+        .id
+        .unwrap();
+    let info = requests_part(&f)
+        .into_iter()
+        .find(|r| r["id"] == empty)
+        .unwrap();
+    assert_eq!(info["summary"], "Plan");
+    assert_eq!(info["target"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_plan_does_not_open_over_a_design_with_unsent_notes() {
+    let f = Fixture::new();
+    let service = f.service();
+    attach(&service, vec![]);
+    let (id, session, _tree, _dir) = agent_with_design(&f, &service).await;
+    service.window_focus(&id, true, 1);
+    service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    service
+        .add_note(&id, element_note("Keep me"), None)
+        .unwrap();
+    let rid = service
+        .host_request(
+            &session,
+            &request("toolu_p", "ExitPlanMode", json!({"plan": "# Ship it"})),
+            5,
+        )
+        .unwrap()
+        .id
+        .unwrap();
+    service.show_plan(rid).await;
+    // The design and its note stay; the card offers the plan.
+    let shown = designs_part(&f);
+    assert_eq!(shown[&id]["path"], ".strata/design/settings.html");
+    assert_eq!(shown[&id]["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(requests_part(&f)[0]["target"], plan::PLAN_PATH);
+}

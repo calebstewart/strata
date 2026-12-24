@@ -45,6 +45,11 @@ Item {
     // The session was started from project intake: its first prompt is
     // its brief.
     property bool fromIntake: false
+    // A waiting plan's state, from the window (RequestCard's): whether it
+    // is the shown design, its unsent notes, and the plan armed to approve.
+    property bool planShown: false
+    property int planNotes: 0
+    property var planArmed: -1
 
     // What the conversation has cost so far (the last turn result's
     // running total, an estimate; -1 before any) and how many prompts it
@@ -87,6 +92,10 @@ Item {
     readonly property int maxRows: 1000
 
     signal requestReleased
+    // A plan card's Approve plan and Keep planning: the window answers
+    // them, with the reply box's text.
+    signal approvePlan(var id)
+    signal keepPlanning(var id)
 
     ListModel {
         id: rows
@@ -813,7 +822,12 @@ Item {
                     pending: root.pending[String(row.item.request?.id)] !== undefined
                     outcome: root.rev >= 0 ? root.outcomes[String(row.item.request?.id)] ?? "" : ""
                     via: root.rev >= 0 ? root.vias[String(row.item.request?.id)] ?? "" : ""
+                    planShown: root.planShown
+                    planNotes: root.planNotes
+                    armed: root.planArmed === row.item.request?.id
                     onReleased: root.requestReleased()
+                    onApprovePlan: root.approvePlan(request.id)
+                    onKeepPlanning: root.keepPlanning(request.id)
                 }
             }
 
