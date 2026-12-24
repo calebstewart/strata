@@ -27,6 +27,7 @@ and close the session's design through strata-core. An intake session
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import warnings
 from collections.abc import AsyncIterator
@@ -131,6 +132,24 @@ def permission_result(input: dict[str, Any], answer: dict[str, Any]) -> Permissi
     )
 
 
+# The tool whose input is a plan for the user to read (#378).
+PLAN_TOOL = "ExitPlanMode"
+
+
+def fit_request(tool: str, input: dict[str, Any]) -> tuple[Any, bool]:
+    """A request's input as strata-core is shown it, and whether it was cut.
+    `fit` cuts every string to `MAX_STRING` characters; an `ExitPlanMode`
+    plan is kept whole while the input fits `MAX_REQUEST_INPUT`."""
+    if tool == PLAN_TOOL and isinstance(input.get("plan"), str):
+        try:
+            size = len(json.dumps(input, separators=(",", ":")).encode())
+        except (TypeError, ValueError):
+            size = MAX_REQUEST_INPUT + 1
+        if size <= MAX_REQUEST_INPUT:
+            return input, False
+    return fit(input, MAX_REQUEST_INPUT)
+
+
 def can_use_tool(ask: Ask):
     """The SDK's permission callback: asks strata (through the host) and
     waits for the user's answer. Nothing is allowed here without one; what
@@ -140,8 +159,9 @@ def can_use_tool(ask: Ask):
         tool: str, input: dict[str, Any], ctx: ToolPermissionContext
     ) -> PermissionResult:
         # strata-core is shown the input cut short; the tool runs with the
-        # whole of it, so it is told when they differ.
-        shown, truncated = fit(input, MAX_REQUEST_INPUT)
+        # whole of it, so it is told when they differ. A plan goes whole when
+        # it fits: strata-core shows it as a page to read and pin notes to.
+        shown, truncated = fit_request(tool, input)
         about = context(ctx)
         if truncated:
             about["truncated"] = True

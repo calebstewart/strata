@@ -263,6 +263,22 @@ FloatingWindow {
         }
         return null;
     }
+    // A plan waiting for approval (an ExitPlanMode request, #378). The
+    // reply box answers it: Enter keeps planning (the text and the plan's
+    // notes go to the agent with the denial), Ctrl+Enter approves.
+    readonly property var plan: {
+        for (const id in pending) {
+            if (pending[id].kind === "plan")
+                return pending[id];
+        }
+        return null;
+    }
+    // The plan is the session's shown design, and its unsent notes.
+    readonly property bool planShown: !!plan && !!design && !!plan.target && design.path === plan.target
+    readonly property int planNotes: planShown ? notes.length : 0
+    // The plan whose Approve was clicked once with notes unsent: the next
+    // click approves. Disarms after a few seconds (planDisarm).
+    property var planArmed: -1
     readonly property bool busy: !!agent && ["running", "needs_permission", "waiting_input"].indexOf(agent.state) >= 0
     // Replies sent that have not reached the conversation yet: the agent's
     // queued prompts (`live.queued`) sent mid-turn and not taken yet (one
@@ -307,7 +323,7 @@ FloatingWindow {
         reportedFocus = now;
     }
     // Enter sends the notes from an empty box: a prompt, not an answer.
-    readonly property bool notesAlone: noteCount > 0 && !question && selectedId !== "new"
+    readonly property bool notesAlone: (plan ? planNotes > 0 : noteCount > 0) && !question && selectedId !== "new"
     // Attachments go without text (not with an answer, which is text).
     readonly property bool attachedAlone: attached.length > 0 && !question
     // Every tab, in order.
@@ -1180,6 +1196,63 @@ FloatingWindow {
         showChanges(false);
     }
 
+    // Keep planning: denies plan `id` with the reply box's text as the
+    // reason; strata-core adds the plan's unsent notes.
+    function keepPlanning(id) {
+        if (sending || !agent || handedOff)
+            return;
+        const tab = selectedId;
+        const text = reply.text.trim();
+        planArmed = -1;
+        sending = true;
+        StrataState.call("agent.request.answer", text ? {
+            id: id,
+            decision: "deny",
+            reason: text
+        } : {
+            id: id,
+            decision: "deny"
+        }, (err, result) => {
+            if (done(tab, err) && result && !result.answered)
+                status = "That plan was already answered.";
+        });
+    }
+
+    // Approve plan `id`. With the plan's notes unsent, the first call arms
+    // it (the card and the hint say what happens to them) and a second,
+    // within a few seconds, approves.
+    function approvePlan(id) {
+        if (sending || !agent || handedOff)
+            return;
+        if (planNotes > 0 && planArmed !== id) {
+            planArmed = id;
+            planDisarm.restart();
+            return;
+        }
+        planArmed = -1;
+        sending = true;
+        const tab = selectedId;
+        StrataState.call("agent.request.answer", {
+            id: id,
+            decision: "approvePlan"
+        }, (err, result) => {
+            sending = false;
+            if (err)
+                status = err.message;
+            else if (result && !result.answered)
+                status = "That plan was already answered.";
+            else if (selectedId === tab)
+                status = "";
+        });
+    }
+
+    Timer {
+        id: planDisarm
+
+        interval: 3000
+        onTriggered: win.planArmed = -1
+    }
+
     function send() {
         const text = reply.text.trim();
         const tab = selectedId;
@@ -1197,7 +1270,7 @@ FloatingWindow {
         // Nothing goes while an image waits for a choice (strata-core
         // would refuse it too). An answer takes no attachments, so it
         // goes all the same.
-        if (oversized.length > 0 && (tab === "new" || !question)) {
+        if (oversized.length > 0 && (tab === "new" || (!question && !plan))) {
             status = oversized[0].fitting ? oversized[0].name + " is being scaled down: send once it is done." : oversizeStatus(oversized[0]);
             return;
         }
@@ -1236,6 +1309,8 @@ FloatingWindow {
                 if (done(tab, err) && result && !result.answered)
                     status = "That question was already answered.";
             });
+        } else if (plan) {
+            keepPlanning(plan.id);
         } else {
             sending = true;
             const params = {
@@ -2311,6 +2386,11 @@ FloatingWindow {
                 anchors.bottomMargin: win.dock ? Theme.spaceM : 0
                 width: parent.width
                 pending: win.pendingFor[agentId] ?? ({})
+                planShown: shown && win.planShown
+                planNotes: shown ? win.planNotes : 0
+                planArmed: shown ? win.planArmed : -1
+                onApprovePlan: id => win.approvePlan(id)
+                onKeepPlanning: id => win.keepPlanning(id)
                 fromIntake: win.fromIntake[agentId] === true
                 // A resync's fresh history waits until the tab shows.
                 active: shown
@@ -2592,9 +2672,14 @@ FloatingWindow {
             height: implicitHeight
             readOnly: win.handedOff || win.sending
             busy: win.busy && !win.handedOff
-            asking: !!win.question
+            asking: !!win.question || !!win.plan
             moreKeys: {
                 const out = [];
+                if (win.plan && win.selectedId !== "new" && !win.handedOff)
+                    out.push({
+                        key: "Ctrl+Enter",
+                        label: win.planArmed === win.plan.id ? "approve, notes unsent" : "approve plan"
+                    });
                 if (win.oversized.some(a => !a.fitting))
                     out.push({
                         key: "Ctrl+Shift+S",
@@ -2624,9 +2709,14 @@ FloatingWindow {
             // Never the GitHub write card's: Ctrl+Enter here sends what is
             // typed (a "no, don't close it" must not close it). The card's
             // own fields and its button approve.
-            ctrlSubmits: win.intakeShown && !!win.cardProposal
-            onCtrlSubmit: background => card.submit(background)
-            sendLabel: win.selectedId === "new" ? (win.closedChosen >= 0 && reply.text.trim() === "" ? "reopen" : "start") : win.question ? "answer" : win.noteCount > 0 ? "send with " + win.noteCount + (win.noteCount === 1 ? " note" : " notes") : "send"
+            ctrlSubmits: (win.intakeShown && !!win.cardProposal) || (!!win.plan && win.selectedId !== "new")
+            onCtrlSubmit: background => {
+                if (win.plan && win.selectedId !== "new")
+                    win.approvePlan(win.plan.id);
+                else
+                    card.submit(background);
+            }
+            sendLabel: win.selectedId === "new" ? (win.closedChosen >= 0 && reply.text.trim() === "" ? "reopen" : "start") : win.question ? "answer" : win.plan ? (win.planNotes > 0 ? "keep planning with " + win.planNotes + (win.planNotes === 1 ? " note" : " notes") : "keep planning") : win.noteCount > 0 ? "send with " + win.noteCount + (win.noteCount === 1 ? " note" : " notes") : "send"
             notes: win.handedOff ? [] : win.notes
             reviewNotes: win.handedOff ? [] : win.reviewNotes
             reviewBranch: win.agent ? win.agent.branch ?? "" : ""
@@ -2652,6 +2742,8 @@ FloatingWindow {
                     return "Continues in a terminal.";
                 if (win.question)
                     return "Answer the question…";
+                if (win.plan)
+                    return "What should change in the plan?";
                 return "Reply…";
             }
             picking: win.selectedId === "new" && win.closedSessions.length > 0

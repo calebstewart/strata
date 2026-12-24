@@ -21,6 +21,13 @@
 // busy elsewhere) offers Open and Dismiss: Open shows the design, which is
 // only a file in the agent's worktree.
 //
+// A plan (an ExitPlanMode request, #378) is shown as a design, its page
+// written by strata-core (`target`). It offers Approve plan and Keep
+// planning, which the window answers (the reply box's text, and the plan's
+// notes, go with Keep planning); Show plan when the page is not the shown
+// design; and Plan as text. With the plan's notes unsent, Approve plan
+// takes a second click (`armed`). Only this card approves a plan.
+//
 // Everything the agent wrote is plain text, never markup.
 import QtQuick
 import ".."
@@ -48,9 +55,16 @@ Rectangle {
     property bool reasonOpen: false
     // A question's chosen options: one array of labels per question.
     property var choices: []
+    // A plan: its page is the shown design, the unsent notes on it, Approve
+    // plan was clicked once with notes unsent, and its text is open.
+    property bool planShown: false
+    property int planNotes: 0
+    property bool armed: false
+    property bool planText: false
 
     readonly property bool isQuestion: request.kind === "question"
     readonly property bool isDesign: request.kind === "design"
+    readonly property bool isPlan: request.kind === "plan"
     readonly property var questions: request.questions ?? []
     // What Allow would allow is on screen in full.
     readonly property bool hidesText: request.hiddenChars === true || (full !== null && full.hiddenChars === true)
@@ -58,6 +72,9 @@ Rectangle {
 
     // The reason field gave the keyboard back (sent or cancelled).
     signal released
+    // A plan's answers, given by the window.
+    signal approvePlan
+    signal keepPlanning
 
     width: parent ? parent.width : 0
     implicitHeight: pending ? body.implicitHeight + 2 * Theme.spaceM : line.implicitHeight
@@ -77,6 +94,18 @@ Rectangle {
                 error = err.message;
             else if (result && !result.answered)
                 error = "Already answered elsewhere.";
+        });
+    }
+
+    // Shows the plan's page as the session's design.
+    function showPlan() {
+        error = "";
+        StrataState.call("agent.design.open", {
+            agent: agentId,
+            path: request.target
+        }, err => {
+            if (err)
+                error = err.message;
         });
     }
 
@@ -132,6 +161,8 @@ Rectangle {
     // What the request acts on, in one block: the command, path or URL,
     // else the input as JSON.
     function shown() {
+        if (isPlan)
+            return request.input?.plan ?? pretty(request.input);
         if (full)
             return request.tool === "Bash" && typeof full.input?.command === "string" ? full.input.command : pretty(full.input);
         return request.target ?? pretty(request.input);
@@ -146,7 +177,9 @@ Rectangle {
             stopped: "stopped with the turn",
             opened: "opened",
             dismissed: "dismissed",
-            replaced: "replaced"
+            replaced: "replaced",
+            approved: "approved",
+            keptPlanning: "kept planning"
         })[outcome] ?? "answered"
 
     // Answered: one line.
@@ -157,7 +190,7 @@ Rectangle {
         width: parent.width
         elide: Text.ElideRight
         textFormat: Text.PlainText
-        text: (card.isDesign ? "" : card.isQuestion ? "Question: " : "Permission: ") + (card.request.summary ?? card.request.tool) + " · " + card.outcomeText + (card.via === "phone" ? " from the phone" : "")
+        text: (card.isDesign || card.isPlan ? "" : card.isQuestion ? "Question: " : "Permission: ") + (card.request.summary ?? card.request.tool) + " · " + card.outcomeText + (card.via === "phone" ? " from the phone" : "")
         color: Theme.text3
         font: Theme.hint
     }
@@ -175,7 +208,7 @@ Rectangle {
             width: parent.width
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            text: card.isDesign ? "Wants to show a design" : (card.isQuestion ? "Question" : "Permission: " + card.request.tool) + (card.request.subagent ? " (from a helper agent)" : "")
+            text: card.isDesign ? "Wants to show a design" : card.isPlan ? "Plan ready for approval" : (card.isQuestion ? "Question" : "Permission: " + card.request.tool) + (card.request.subagent ? " (from a helper agent)" : "")
             color: Theme.attention
             font: Theme.withFont(Theme.label, { weight: Font.DemiBold })
         }
@@ -183,7 +216,7 @@ Rectangle {
         // What the SDK says about it: "Claude wants to ...", a blocked
         // path, why a hook asked.
         Repeater {
-            model: card.isQuestion ? [] : [card.request.title, card.request.description, card.request.blockedPath ? "Outside the allowed directories: " + card.request.blockedPath : null, card.request.decisionReason].filter(s => s)
+            model: card.isQuestion ? [] : card.isPlan ? [card.request.summary + (card.planShown ? " · shown in the design window" : "")] : [card.request.title, card.request.description, card.request.blockedPath ? "Outside the allowed directories: " + card.request.blockedPath : null, card.request.decisionReason].filter(s => s)
 
             Text {
                 required property var modelData
@@ -200,7 +233,7 @@ Rectangle {
         // The command or input. Long input scrolls inside the card rather
         // than pushing the buttons out of reach.
         Flickable {
-            visible: !card.isQuestion
+            visible: !card.isQuestion && (!card.isPlan || card.planText || !card.request.target)
             width: parent.width
             height: Math.min(what.implicitHeight, Theme.rowHeight * 8)
             contentHeight: what.implicitHeight
@@ -221,7 +254,7 @@ Rectangle {
 
         // Cut short for display: say so, and offer the whole of it.
         Row {
-            visible: !card.isQuestion && card.request.truncated === true
+            visible: !card.isQuestion && !card.isPlan && card.request.truncated === true
             width: parent.width
             spacing: Theme.spaceS
 
@@ -248,7 +281,7 @@ Rectangle {
 
         // Characters that draw as nothing: say why Allow is not offered.
         Text {
-            visible: !card.isQuestion && card.hidesText
+            visible: !card.isQuestion && !card.isPlan && card.hidesText
             width: parent.width
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
@@ -309,7 +342,46 @@ Rectangle {
             font: Theme.hint
         }
 
+        // A plan's notes: where they go.
+        Text {
+            visible: card.isPlan && card.planNotes > 0
+            width: parent.width
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: card.armed ? card.planNotes + (card.planNotes === 1 ? " note isn't" : " notes aren't") + " sent. Approving leaves them for your next prompt; Keep planning sends them now." : card.planNotes + (card.planNotes === 1 ? " note" : " notes") + " on the plan. Keep planning sends them with your reply."
+            color: card.armed ? Theme.warn : Theme.text3
+            font: Theme.hint
+        }
+
         Flow {
+            visible: card.isPlan
+            width: parent.width
+            spacing: Theme.spaceS
+
+            ChatButton {
+                visible: !card.planShown && !!card.request.target
+                label: "Show plan"
+                onClicked: card.showPlan()
+            }
+            ChatButton {
+                tone: card.armed ? Theme.warn : Theme.attention
+                label: card.armed ? "Approve, " + card.planNotes + (card.planNotes === 1 ? " note" : " notes") + " unsent?" : "Approve plan"
+                primary: true
+                onClicked: card.approvePlan()
+            }
+            ChatButton {
+                label: "Keep planning"
+                onClicked: card.keepPlanning()
+            }
+            ChatButton {
+                visible: !!card.request.target
+                label: card.planText ? "Hide text" : "Plan as text"
+                onClicked: card.planText = !card.planText
+            }
+        }
+
+        Flow {
+            visible: !card.isPlan
             width: parent.width
             spacing: Theme.spaceS
 

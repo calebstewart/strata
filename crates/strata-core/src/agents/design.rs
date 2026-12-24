@@ -1676,19 +1676,41 @@ impl Dir {
 /// time from the worktree and never through a symlink (which the agent
 /// could point out of it); made where it is not there when `create`.
 fn shot_dir(tree: &Path, create: bool) -> std::io::Result<Dir> {
+    tree_dir(tree, SHOT_DIR, create)
+}
+
+/// The folder `rel` (`/`-separated) of the worktree `tree`, opened a
+/// folder at a time and never through a symlink; made where it is not
+/// there when `create`.
+fn tree_dir(tree: &Path, rel: &str, create: bool) -> std::io::Result<Dir> {
     let mut dir = Dir::open(tree)?;
-    for part in SHOT_DIR.split('/') {
+    for part in rel.split('/') {
         dir = dir.child(part, create).map_err(|e| {
             std::io::Error::new(
                 e.kind(),
                 format!(
-                    "{SHOT_DIR} in {} is not a folder of the worktree: {e}",
+                    "{rel} in {} is not a folder of the worktree: {e}",
                     tree.display()
                 ),
             )
         })?;
     }
     Ok(dir)
+}
+
+/// Writes `contents` as the file `name` in the worktree folder `rel`
+/// (made if need be). A file already there by that name (a symlink
+/// included) is replaced, never written through.
+pub(super) fn write_tree_file(
+    tree: &Path,
+    rel: &str,
+    name: &str,
+    contents: &[u8],
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = tree_dir(tree, rel, true)?;
+    dir.remove(name)?;
+    dir.create(name)?.write_all(contents)
 }
 
 /// The file name of note `note`'s screenshot on design `design`.
@@ -1750,7 +1772,7 @@ impl AgentService {
 
     /// The worktree of the hosted agent `id`, which a design can be opened
     /// for; or why it cannot.
-    fn design_worktree(inner: &mut Inner, id: &str) -> Result<PathBuf, RpcError> {
+    pub(super) fn design_worktree(inner: &mut Inner, id: &str) -> Result<PathBuf, RpcError> {
         Self::hosted(inner, id)?;
         inner
             .worktrees
@@ -1832,7 +1854,7 @@ impl AgentService {
     /// Refuses `rel` when it is a design of another session in the same
     /// worktree (one reopened in a kept worktree): a design belongs to the
     /// session that made it.
-    fn check_owner(&self, inner: &Inner, id: &str, rel: &str) -> Result<(), RpcError> {
+    pub(super) fn check_owner(&self, inner: &Inner, id: &str, rel: &str) -> Result<(), RpcError> {
         let Some(tree) = inner.worktrees.get(id).map(|w| w.path.clone()) else {
             return Ok(());
         };
@@ -2075,7 +2097,7 @@ impl AgentService {
     /// revision of the design it has open, or the agent is the session the
     /// user has in focus and no other agent's design is open. Another file
     /// in place of its open design asks, as it would drop the notes.
-    fn opens_unasked(inner: &Inner, id: &str, rel: &str) -> bool {
+    pub(super) fn opens_unasked(inner: &Inner, id: &str, rel: &str) -> bool {
         if inner.designs.get(id).is_some_and(|d| d.path == rel) {
             return true;
         }
@@ -2327,7 +2349,15 @@ impl AgentService {
     /// The `<design-notes>` block for `id`'s unsent notes, and their ids;
     /// `None` without any.
     pub(super) fn design_notes_block(&self, id: &str) -> Option<(String, Vec<i64>)> {
-        let inner = self.lock();
+        self.design_notes_block_locked(&self.lock(), id)
+    }
+
+    /// [`Self::design_notes_block`] under the lock.
+    pub(super) fn design_notes_block_locked(
+        &self,
+        inner: &Inner,
+        id: &str,
+    ) -> Option<(String, Vec<i64>)> {
         let design = inner.designs.get(id)?;
         let unsent: Vec<&Note> = design.unsent().collect();
         let title = display_title(&design.title, &design.path);

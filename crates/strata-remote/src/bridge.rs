@@ -57,6 +57,8 @@ pub fn ended(outcome: &str) -> Option<&'static str> {
         "allowed" => "allowed at the desk",
         "denied" => "denied at the desk",
         "answered" => "answered at the desk",
+        "approved" => "plan approved at the desk",
+        "keptPlanning" => "kept planning at the desk",
         "withdrawn" => "withdrawn: the agent stopped waiting",
         "stopped" => "stopped with the turn",
         "dropped" => "session ended",

@@ -68,6 +68,10 @@ pub fn fits(text: &str) -> bool {
 /// What a permission card for `r` offers. `full` is the input in full when
 /// the part's is cut short and it could be had.
 pub fn allow(r: &Request, allow_oversized: bool, full: Option<&Full>) -> Allow {
+    // strata-core takes a plan's approval only at the desk (#378).
+    if r.kind == "plan" {
+        return Allow::Withheld("Approve plans at your desk. Deny keeps it planning.");
+    }
     let Some(fields) = shown_fields(&r.tool) else {
         return Allow::Withheld("Open it at your desk to see the whole request.");
     };
@@ -138,7 +142,10 @@ mod tests {
         let mut write = bash(3, "x");
         write.tool = "Write".into();
         write.input = json!({"file_path": "/tmp/x", "content": "rm -rf ~"});
-        for r in [hidden, extra, write] {
+        // A plan, even one dressed as a Bash call.
+        let mut plan = bash(4, "ls");
+        plan.kind = "plan".into();
+        for r in [hidden, extra, write, plan] {
             // Not even with allow-oversized.
             assert!(matches!(allow(&r, true, None), Allow::Withheld(_)), "{r:?}");
         }

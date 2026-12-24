@@ -21,7 +21,15 @@ from claude_agent_sdk.types import _get_can_use_tool_shadowed_warning
 from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 
 from strata_sidecar import design, intake
-from strata_sidecar.claude import MAX_MESSAGE, ClaudeBackend, permission_result, read_error
+from strata_sidecar.claude import (
+    MAX_MESSAGE,
+    MAX_REQUEST_INPUT,
+    ClaudeBackend,
+    fit_request,
+    permission_result,
+    read_error,
+)
+from strata_sidecar.wire import MAX_STRING
 
 
 class Asked:
@@ -270,6 +278,19 @@ class ResultTest(unittest.TestCase):
         self.assertTrue(denied.message)
         # Anything but allow is a denial.
         self.assertIsInstance(permission_result({}, {}), PermissionResultDeny)
+
+    def test_a_plan_goes_whole_when_it_fits(self) -> None:
+        plan = "# Plan\n" + "step\n" * MAX_STRING
+        self.assertEqual(fit_request("ExitPlanMode", {"plan": plan}), ({"plan": plan}, False))
+        # Any other tool's long string is cut, as before.
+        shown, cut = fit_request("Bash", {"command": plan})
+        self.assertTrue(cut)
+        self.assertLessEqual(len(shown["command"]), MAX_STRING + 1)
+        # A plan past the request's bound is cut like anything else.
+        huge = "x" * (MAX_REQUEST_INPUT + 1)
+        shown, cut = fit_request("ExitPlanMode", {"plan": huge})
+        self.assertTrue(cut)
+        self.assertLess(len(shown["plan"]), len(huge))
 
     def test_questions_get_their_answers(self) -> None:
         input = {"questions": [{"question": "Which DB?", "options": []}, {"question": "Why?"}]}

@@ -658,9 +658,18 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
             let (session, request) = request_params(p)?;
             let _turn = order.lock().await;
             let now = now_ms();
-            tokio::task::spawn_blocking(move || s.host_request(&session, &request, now))
-                .await
-                .map_err(|e| RpcError::internal(format!("agent.host.request failed: {e}")))?
+            let plan = request.tool == super::requests::PLAN_TOOL;
+            let service = s.clone();
+            let result =
+                tokio::task::spawn_blocking(move || service.host_request(&session, &request, now))
+                    .await
+                    .map_err(|e| RpcError::internal(format!("agent.host.request failed: {e}")))??;
+            // A plan is shown as a design (#378), beside the answer: the
+            // host is not kept waiting on the page.
+            if let (true, Some(id), None) = (plan, result.id, &result.answer) {
+                tokio::spawn(async move { s.show_plan(id).await });
+            }
+            Ok(result)
         }
     });
     let s = service.clone();

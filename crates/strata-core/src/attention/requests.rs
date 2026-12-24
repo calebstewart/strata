@@ -15,6 +15,9 @@
 //!   only. Open takes the user to the agent window, which shows the input in
 //!   full.
 //! - A question has no buttons: clicking the toast opens the conversation.
+//! - A plan (`ExitPlanMode`) toasts with **Keep planning** and **Open**,
+//!   never Allow: a plan is approved only in the agent window, where Open
+//!   goes.
 //! - A design request (the agent wants to show a design) toasts with
 //!   **Open** and **Dismiss**: Open shows the design, which is only a file
 //!   in the agent's worktree.
@@ -106,10 +109,13 @@ fn incoming(requests: &[&RequestInfo], replaces: Option<u32>) -> (Incoming, Opti
     let name = &first.agent_name;
     let question = first.kind == "question";
     let design = first.kind == "design";
+    let plan = first.kind == "plan";
     let summary = if requests.len() > 1 {
         format!("{name}: {} requests", requests.len())
     } else if question {
         format!("{name} has a question")
+    } else if plan {
+        format!("{name} has a plan for you")
     } else if design {
         format!("{name} wants to show a design")
     } else if first.tool == "Bash" {
@@ -131,6 +137,20 @@ fn incoming(requests: &[&RequestInfo], replaces: Option<u32>) -> (Incoming, Opti
     let body;
     if question {
         body = cut(&clean_input(&first.summary), FIT_CHARS);
+    } else if plan {
+        // Approved only in the agent window (#378): Open goes there.
+        body = format!(
+            "{}\nApprove it in the agent window.",
+            cut(&clean_input(&first.summary), FIT_CHARS)
+        );
+        actions.push(Action {
+            key: format!("deny:{}", first.id),
+            label: "Keep planning".into(),
+        });
+        actions.push(Action {
+            key: "open".into(),
+            label: "Open".into(),
+        });
     } else if design {
         body = cut(
             &clean_input(first.target.as_deref().unwrap_or(&first.summary)),
@@ -566,6 +586,29 @@ mod tests {
             [Effect::Answer {
                 request: 5,
                 decision: Decision::Allow
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_plan_toasts_with_keep_planning_and_open_never_allow() {
+        let mut f = Fixture::new();
+        let mut p = request(6, "a", "ExitPlanMode", json!({"plan": "# Ship it"}));
+        p.kind = "plan";
+        p.summary = "Plan: Ship it".into();
+        p.target = Some(".strata/design/plan.html".into());
+        p.can_always_allow = false;
+        f.bridge.sync(&[p]);
+        let t = f.toasts().remove(0);
+        assert_eq!(t["summary"], "flaky-test has a plan for you");
+        assert_eq!(t["body"], "Plan: Ship it\nApprove it in the agent window.");
+        assert_eq!(keys(&t), ["default", "deny:6", "open"]);
+        let id = t["id"].as_u64().unwrap() as u32;
+        assert_eq!(
+            f.click(id, "deny:6"),
+            [Effect::Answer {
+                request: 6,
+                decision: Decision::Deny
             }]
         );
     }

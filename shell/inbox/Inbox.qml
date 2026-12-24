@@ -19,6 +19,8 @@
 //   ↑ ↓ (j k)   move
 //   y a n       allow, always allow, deny the selected permission request
 //   y n         open, dismiss the design the selected agent wants to show
+//   n           keep planning, for a plan (approved only in the agent
+//               window: Enter opens it there)
 //   1-9         pick an option of the selected question (one question,
 //               one choice); n dismisses it
 //   Enter       open its session in its project's agent window
@@ -329,6 +331,8 @@ PanelWindow {
             return "Question: " + (r.summary ?? "");
         if (r.kind === "design")
             return "Design: " + (r.target ?? "");
+        if (r.kind === "plan")
+            return (r.summary ?? "Plan") + " (approve it in the agent window)";
         return (r.tool ?? "") + ": " + (r.target ?? pretty(r.input));
     }
 

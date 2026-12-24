@@ -300,7 +300,7 @@ Item {
             KeyHint {
                 visible: !!row.request
                 key: "n"
-                label: row.request && (row.request.kind === "question" || row.request.kind === "design") ? "dismiss" : "deny"
+                label: row.request && row.request.kind === "plan" ? "keep planning" : row.request && (row.request.kind === "question" || row.request.kind === "design") ? "dismiss" : "deny"
             }
 
             // An agent holding a message from another session.

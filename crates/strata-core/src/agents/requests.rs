@@ -40,6 +40,11 @@ use super::{now_ms, AgentService, Inner};
 
 /// The tool whose permission request is really a question for the user.
 pub const QUESTION_TOOL: &str = "AskUserQuestion";
+/// The tool whose permission request is a plan for the user to approve
+/// (`plan`): it is shown as a design ([`super::plan`]), approved only with
+/// [`Decision::ApprovePlan`], and denied ("Keep planning") with the plan's
+/// notes.
+pub const PLAN_TOOL: &str = "ExitPlanMode";
 /// A design request's tool: the agent's `design_open`, when strata asks the
 /// user before showing the design (`design`).
 pub const DESIGN_TOOL: &str = "mcp__strata__design_open";
@@ -70,6 +75,10 @@ pub enum Decision {
     /// now on.
     AllowAlways,
     Deny,
+    /// Approve a plan (an `ExitPlanMode` request), the only way one is
+    /// allowed: the agent window's card and `strata agent answer
+    /// --approve-plan` send it. Not from the phone.
+    ApprovePlan,
 }
 
 /// What the host is told: allow or deny, with the message the agent reads
@@ -212,6 +221,19 @@ impl Request {
         self.tool == QUESTION_TOOL
     }
 
+    /// A plan to approve (`ExitPlanMode`).
+    pub fn is_plan(&self) -> bool {
+        self.tool == PLAN_TOOL
+    }
+
+    /// A plan's markdown, if it has any.
+    pub fn plan_text(&self) -> Option<&str> {
+        self.is_plan()
+            .then(|| self.input.get("plan").and_then(Value::as_str))
+            .flatten()
+            .filter(|p| !p.trim().is_empty())
+    }
+
     /// The agent asked to show a design. Strata made this request, not the
     /// host: nothing waits on its answer, and none is delivered.
     pub fn is_design(&self) -> bool {
@@ -248,6 +270,12 @@ impl Request {
         if let Some(path) = self.design_path() {
             return format!("Open design {}", file_name(path));
         }
+        if self.is_plan() {
+            return match self.plan_text() {
+                Some(plan) => format!("Plan: {}", super::plan::title(plan)),
+                None => "Plan".to_owned(),
+            };
+        }
         if self.is_question() {
             if let Some(q) = super::claude_code::ask_user_question(&self.input) {
                 return q;
@@ -270,6 +298,9 @@ impl Request {
     fn target(&self) -> Option<String> {
         if self.is_design() {
             return self.design_path().map(str::to_owned);
+        }
+        if self.is_plan() {
+            return self.plan_text().map(|_| super::plan::PLAN_PATH.to_owned());
         }
         let field = |f: &str| self.input.get(f).and_then(Value::as_str);
         match self.tool.as_str() {
@@ -311,10 +342,12 @@ pub struct RequestInfo {
     /// The tool call's id: `agent.messages.full` takes it, for the input
     /// in full.
     pub tool_use_id: String,
-    /// `permission`, `question`, or `design`: the agent asked to show a
-    /// design (its path is `target`, relative to its worktree). A design
-    /// request is answered with `allow` (open it) or `deny` (dismiss it);
-    /// the agent does not wait on it.
+    /// `permission`, `question`, `plan` or `design`. A design request: the
+    /// agent asked to show a design (its path is `target`, relative to its
+    /// worktree), answered with `allow` (open it) or `deny` (dismiss it);
+    /// the agent does not wait on it. A plan (`ExitPlanMode`): its page is
+    /// `target` (`.strata/design/plan.html`, when it has a plan), answered
+    /// with `approvePlan` or `deny` (keep planning), never `allow`.
     pub kind: &'static str,
     pub tool: String,
     pub input: Value,
@@ -324,7 +357,8 @@ pub struct RequestInfo {
     pub truncated: bool,
     /// One line: `Bash: cargo test`, or the first question.
     pub summary: String,
-    /// The command, file path, URL or search the call acts on.
+    /// The command, file path, URL or search the call acts on; a design's
+    /// or a plan's page.
     pub target: Option<String>,
     pub title: Option<String>,
     pub description: Option<String>,
@@ -368,6 +402,9 @@ pub struct Delivery {
     session: String,
     tool_use_id: String,
     answer: HostAnswer,
+    /// The design notes the answer carries (a plan kept planning with
+    /// them): the agent's, marked sent once the host has the answer.
+    notes: Option<(String, Vec<i64>)>,
 }
 
 /// The last part of a path.
@@ -433,6 +470,22 @@ fn check_request(r: &HostRequest) -> Result<(), RpcError> {
     Ok(())
 }
 
+/// What the agent reads when the user keeps planning: that the plan is
+/// not approved, the user's reply if any, and the plan's notes (a
+/// `<design-notes>` block) if any.
+pub(super) fn keep_planning(reason: Option<&str>, notes: Option<&str>) -> String {
+    let mut message = "The user wants to keep planning and has not approved the plan.".to_owned();
+    if let Some(reason) = reason.map(str::trim).filter(|r| !r.is_empty()) {
+        message.push_str("\n\n");
+        message.push_str(reason);
+    }
+    if let Some(notes) = notes {
+        message.push_str("\n\n");
+        message.push_str(notes);
+    }
+    message
+}
+
 /// The answer to send the host for a client's answer to `request`.
 fn host_answer(request: &Request, p: &AnswerParams) -> Result<HostAnswer, RpcError> {
     if let Some(reason) = &p.reason {
@@ -440,6 +493,29 @@ fn host_answer(request: &Request, p: &AnswerParams) -> Result<HostAnswer, RpcErr
         if p.decision != Some(Decision::Deny) {
             return Err(RpcError::invalid_params("a reason goes with deny"));
         }
+    }
+    if p.decision == Some(Decision::ApprovePlan) && !request.is_plan() {
+        return Err(RpcError::invalid_params("approvePlan answers only a plan"));
+    }
+    if request.is_plan() {
+        if p.text.is_some() || p.answers.is_some() {
+            return Err(RpcError::invalid_params(
+                "a plan is answered with approvePlan or deny (keep planning)",
+            ));
+        }
+        return match p.decision {
+            Some(Decision::ApprovePlan) => Ok(HostAnswer::allow()),
+            Some(Decision::Deny) => Ok(HostAnswer::deny(
+                keep_planning(p.reason.as_deref(), None),
+                false,
+            )),
+            Some(Decision::Allow | Decision::AllowAlways) => Err(RpcError::invalid_params(
+                "a plan is approved with approvePlan, from the agent window or `strata agent answer --approve-plan`",
+            )),
+            None => Err(RpcError::invalid_params(
+                "a plan is answered with approvePlan or deny (keep planning)",
+            )),
+        };
     }
     if p.decision == Some(Decision::Deny) {
         if p.text.is_some() || p.answers.is_some() {
@@ -529,6 +605,7 @@ impl AgentService {
         let questions = r.questions().into_iter().cloned().collect();
         let question = r.is_question();
         let design = r.is_design();
+        let plan = r.is_plan();
         let hidden_chars = super::messages::text::hides_text(&r.input);
         Some(RequestInfo {
             id: r.id,
@@ -539,6 +616,8 @@ impl AgentService {
             truncated: r.truncated,
             kind: if design {
                 "design"
+            } else if plan {
+                "plan"
             } else if question {
                 "question"
             } else {
@@ -555,7 +634,7 @@ impl AgentService {
             questions,
             subagent: r.subagent,
             asked_at: r.asked_at,
-            can_always_allow: info.project_id.is_some() && !question && !design,
+            can_always_allow: info.project_id.is_some() && !question && !design && !plan,
             hidden_chars,
             project: info.project,
             project_id: info.project_id,
@@ -644,7 +723,8 @@ impl AgentService {
 
     /// Whether an "always allow" rule covers `tool` for `agent`.
     fn rule_allows(&self, inner: &mut Inner, agent: &str, tool: &str) -> bool {
-        if tool == QUESTION_TOOL {
+        // A plan is approved by someone looking at it, never by a rule.
+        if tool == QUESTION_TOOL || tool == PLAN_TOOL {
             return false;
         }
         let Some(a) = inner.agents.get(agent).cloned() else {
@@ -811,6 +891,7 @@ impl AgentService {
                     session: session.to_owned(),
                     tool_use_id: w.tool_use_id.clone(),
                     answer,
+                    notes: None,
                 }),
                 Ok(_) => {}
                 Err(err) => {
@@ -824,6 +905,7 @@ impl AgentService {
                             format!("strata refused this request: {}", err.message),
                             false,
                         ),
+                        notes: None,
                     });
                 }
             }
@@ -845,7 +927,11 @@ impl AgentService {
                 p.insert("toolUseId".into(), json!(d.tool_use_id));
             }
             match Self::call_host(&conn, "agent.host.answer", params).await {
-                Ok(_) => {}
+                Ok(_) => {
+                    if let Some((agent, ids)) = &d.notes {
+                        self.mark_notes_sent(agent, ids, now_ms());
+                    }
+                }
                 Err(err) if err.code == codes::INTERNAL_ERROR => {
                     tracing::warn!(
                         "cannot send the answer to request {}: {}",
@@ -892,7 +978,27 @@ impl AgentService {
                     "\"always allow\" is only given at the desk",
                 ));
             }
-            let answer = host_answer(&request, &p)?;
+            if p.via.is_some() && p.decision == Some(Decision::ApprovePlan) {
+                return Err(RpcError::invalid_params(
+                    "a plan is only approved at the desk",
+                ));
+            }
+            let mut answer = host_answer(&request, &p)?;
+            // Keep planning: the plan's unsent notes go with the denial.
+            let mut notes = None;
+            if request.is_plan() && p.decision == Some(Decision::Deny) {
+                let plan_shown = inner
+                    .designs
+                    .get(&request.agent)
+                    .is_some_and(|d| d.path == super::plan::PLAN_PATH);
+                if let Some((block, ids)) = plan_shown
+                    .then(|| self.design_notes_block_locked(&inner, &request.agent))
+                    .flatten()
+                {
+                    answer.message = Some(keep_planning(p.reason.as_deref(), Some(&block)));
+                    notes = Some((request.agent.clone(), ids));
+                }
+            }
             let mut answered = vec![(request.clone(), answer)];
             if p.decision == Some(Decision::AllowAlways) {
                 let agent = inner.agents.get(&request.agent).cloned();
@@ -924,9 +1030,11 @@ impl AgentService {
                 if let Err(err) = store::set_answer(&self.store.conn(), r.id, &answer) {
                     tracing::warn!("cannot store the answer to request {}: {err}", r.id);
                 }
-                let outcome = match (answer.decision.as_str(), r.is_question()) {
-                    ("allow", true) => "answered",
-                    ("allow", false) => "allowed",
+                let outcome = match (answer.decision.as_str(), r.is_question(), r.is_plan()) {
+                    ("allow", true, _) => "answered",
+                    ("allow", _, true) => "approved",
+                    ("allow", _, _) => "allowed",
+                    (_, _, true) => "keptPlanning",
                     _ => "denied",
                 };
                 self.closed(&mut inner, r.id, outcome, p.via);
@@ -938,6 +1046,11 @@ impl AgentService {
                     session: r.session.clone(),
                     tool_use_id: r.tool_use_id.clone(),
                     answer,
+                    notes: if r.id == request.id {
+                        notes.take()
+                    } else {
+                        None
+                    },
                 });
                 self.settle_locked(&mut inner, &r.agent, Some(r.key()), now);
             }
@@ -969,6 +1082,7 @@ impl AgentService {
                         session: r.session.clone(),
                         tool_use_id: r.tool_use_id.clone(),
                         answer: answer.clone(),
+                        notes: None,
                     });
                 }
                 if let Err(err) = store::set_answer(&self.store.conn(), id, &answer) {
