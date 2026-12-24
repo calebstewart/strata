@@ -66,6 +66,7 @@ mod share;
 mod spawn;
 mod state;
 mod store;
+mod sysmon;
 mod tiles;
 mod tray;
 mod vpn;
@@ -548,6 +549,8 @@ async fn run(config: Config) -> Result<(), String> {
         nightlight::rpc::register(&mut registry, night_light);
     }
     calendar::rpc::register(&mut registry, calendar.clone());
+    // The system monitor popup (#397): samples only while it watches.
+    sysmon::register(&mut registry, sysmon::Sysmon::new());
     share::register(
         &mut registry,
         shares,

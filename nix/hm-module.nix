@@ -13,6 +13,7 @@
 #   hm/palette.nix   the palette key binding
 #   hm/agent-window.nix  the agent window key binding
 #   hm/inbox.nix     the agent inbox key binding
+#   hm/sysmon.nix    the system monitor key binding
 #   hm/agents.nix    the hooks agent CLIs (Claude Code) report through, and
 #                    the agent host that runs hosted agents (declares its
 #                    own options)
@@ -58,6 +59,7 @@
     ./hm/palette.nix
     ./hm/agent-window.nix
     ./hm/inbox.nix
+    ./hm/sysmon.nix
     ./hm/agents.nix
     ./hm/design.nix
     ./hm/remote.nix

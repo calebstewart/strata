@@ -391,6 +391,13 @@ let
     else
       "^bind=ALT, A, exec, .*/bin/quickshell ipc ";
 
+  # The system monitor's (#397).
+  sysmonBind =
+    if isLua then
+      ''hl\.bind\("ALT \+ M", \(hl\.dsp\.exec_cmd\(".*/bin/quickshell ipc ''
+    else
+      "^bind=ALT, M, exec, .*/bin/quickshell ipc ";
+
   # The notification centre's (#105).
   centreBind =
     if isLua then
@@ -411,7 +418,7 @@ let
         "hl.layer_rule({"
         ''["blur"] = true,''
         ''["ignore_alpha"] = 0.6,''
-        ''["namespace"] = "^strata-(overlay|palette|toasts|peek|inbox|notifications|osd|portal|polkit)$"''
+        ''["namespace"] = "^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit)$"''
         ''["active_border"] = "rgba(89b4faff)"''
         ''["allow_session_lock_restore"] = true''
         ''["focus_on_activate"] = true''
@@ -456,8 +463,8 @@ let
         # Blur behind the glass layer surfaces (not the lock screen), at the
         # theme's strength.
         "size=14"
-        "layerrule=blur on, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|notifications|osd|portal|polkit)$"
-        "layerrule=ignore_alpha 0.6, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|notifications|osd|portal|polkit)$"
+        "layerrule=blur on, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit)$"
+        "layerrule=ignore_alpha 0.6, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit)$"
         "col.active_border=rgba(89b4faff)"
         "allow_session_lock_restore=true"
         "focus_on_activate=true"
@@ -1100,6 +1107,10 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "no inbox bind on ALT+A"; exit 1; }
   grep -qF -- "ipc -p $shell call inbox toggle" "$hypr" \
     || { echo "the inbox bind does not target the running shell config"; exit 1; }
+  grep -qE -- ${pkgs.lib.escapeShellArg sysmonBind} "$hypr" \
+    || { echo "no system monitor bind on ALT+M"; exit 1; }
+  grep -qF -- "ipc -p $shell call sysmon toggle" "$hypr" \
+    || { echo "the system monitor bind does not target the running shell config"; exit 1; }
   grep -qE -- ${pkgs.lib.escapeShellArg centreBind} "$hypr" \
     || { echo "no notification centre bind on ALT+N"; exit 1; }
   grep -qF -- "ipc -p $shell call notifications toggle" "$hypr" \

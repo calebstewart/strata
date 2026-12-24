@@ -244,6 +244,19 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The system monitor's logic (#397): history, the process list's
+          # sort and filter, the kill bar's text, offscreen.
+          sysmon = import ./nix/tests/sysmon.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
+          # The system monitor's cards, rows and kill bar, offscreen.
+          sysmon-view = import ./nix/tests/sysmon-view.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The palette's clipboard history rows and preview footer,
           # offscreen.
           palette-clips = import ./nix/tests/palette-clips.nix {
