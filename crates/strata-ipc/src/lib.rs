@@ -214,6 +214,15 @@ pub struct ProjectInfo {
     /// daemon.
     #[serde(default)]
     pub first_open: Option<Vec<Opener>>,
+    /// Whether a design's Approve asks for a pull request, and for code
+    /// review, after implementing (`project.approve`, #386). `None` (JSON
+    /// `null`): the daemon's default (`design.approve` in its config), or
+    /// else whether the project's origin is on github.com. Absent from an
+    /// older daemon.
+    #[serde(default)]
+    pub approve_pull_request: Option<bool>,
+    #[serde(default)]
+    pub approve_code_review: Option<bool>,
     /// The Home project: $HOME, on every numbered workspace. It is never
     /// closed and has no colour; `open` says whether it has any windows. It
     /// has no agents. Absent (false) from an older daemon.
@@ -468,6 +477,8 @@ mod tests {
                 Opener::TERMINAL,
                 Opener::command(vec!["firefox".into()]),
             ]),
+            approve_pull_request: Some(false),
+            approve_code_review: None,
             home: false,
         };
         let value = serde_json::to_value(&info).unwrap();
@@ -479,6 +490,8 @@ mod tests {
             value["firstOpen"],
             json!(["terminal", {"command": ["firefox"]}])
         );
+        assert_eq!(value["approvePullRequest"], json!(false));
+        assert_eq!(value["approveCodeReview"], json!(null));
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! Queries on the `projects` and `project_terminals` tables
 //! (`store/migrations/0001_projects.sql`, `0005_project_colours.sql`,
 //! `0023_project_default_mode.sql`, `0026_project_monitor.sql`,
-//! `0035_project_default_model.sql`, `0041_project_first_open.sql`),
+//! `0035_project_default_model.sql`, `0041_project_first_open.sql`,
+//! `0046_project_approve.sql`),
 //! `monitors_seen`
 //! (`0026_project_monitor.sql`) and `forgotten_projects`
 //! (`0036_forgotten_projects.sql`).
@@ -35,6 +36,10 @@ pub struct ProjectRow {
     /// the daemon's default (`projects.firstOpen`). A stored list that no
     /// longer parses reads as `None`.
     pub first_open: Option<Vec<Opener>>,
+    /// Whether a design's Approve asks for a pull request, and for code
+    /// review (#386). `None`: the daemon's default (agents::approve).
+    pub approve_pull_request: Option<bool>,
+    pub approve_code_review: Option<bool>,
 }
 
 /// The Home project's workspace, as stored. Home owns every numbered
@@ -82,7 +87,7 @@ pub struct TerminalRow {
 
 const PROJECT_COLUMNS: &str =
     "id, path, name, workspace, is_open, last_opened_at, color, default_permission_mode, monitor, \
-     default_model, first_open";
+     default_model, first_open, approve_pull_request, approve_code_review";
 const TERMINAL_COLUMNS: &str = "id, project_id, window_address, cwd, command, position";
 
 fn project(row: &Row) -> rusqlite::Result<ProjectRow> {
@@ -106,6 +111,8 @@ fn project(row: &Row) -> rusqlite::Result<ProjectRow> {
                 }
             }
         }),
+        approve_pull_request: row.get(11)?,
+        approve_code_review: row.get(12)?,
     })
 }
 
@@ -427,6 +434,21 @@ pub fn set_first_open(
     Ok(changed > 0)
 }
 
+/// Sets (or, with `None`, clears) whether a design's Approve asks for a
+/// pull request, and for code review, in the project (#386).
+pub fn set_approve(
+    conn: &Connection,
+    id: i64,
+    pull_request: Option<bool>,
+    code_review: Option<bool>,
+) -> rusqlite::Result<bool> {
+    let changed = conn.execute(
+        "UPDATE projects SET approve_pull_request = ?2, approve_code_review = ?3 WHERE id = ?1",
+        params![id, pull_request, code_review],
+    )?;
+    Ok(changed > 0)
+}
+
 /// The model new hosted sessions in project `id` start on.
 pub fn default_model(conn: &Connection, id: i64) -> rusqlite::Result<Option<String>> {
     conn.query_row(
@@ -596,11 +618,11 @@ mod tests {
         assert_eq!(find(&conn, "strata-2").unwrap(), Some(b));
     }
 
-    /// Adds what later migrations give projects (columns from 0023, 0026
-    /// and 0035; forgotten ids from 0036), which the queries read, to a
-    /// database migrated only part of the way.
+    /// Adds what later migrations give projects (columns from 0023, 0026,
+    /// 0035, 0041 and 0046; forgotten ids from 0036), which the queries
+    /// read, to a database migrated only part of the way.
     fn later_project_columns(conn: &Connection) {
-        for version in [23, 26, 35, 36, 41] {
+        for version in [23, 26, 35, 36, 41, 46] {
             let m = crate::store::MIGRATIONS
                 .iter()
                 .find(|m| m.version == version)

@@ -309,6 +309,9 @@ Everything here but `agents.spend.weeklyAlertUsd` defaults to on when `programs.
 | `agents.host.enable` | `programs.claude-code.enable` | `strata-sidecar.service`, which runs [hosted agents](agents.md#hosted-agents) |
 | `agents.host.claude` | `programs.claude-code.package`'s `claude` | The `claude` the host runs and a hand-off resumes. `null` lets the Agent SDK find one on `PATH` |
 | `agents.design.enable` | `agents.host.enable` | The [design mode](agents.md#design-mode) viewer |
+| `agents.design.approve.pullRequest` | `null` | Whether a design's Approve asks the agent to open a pull request after implementing it. `null`: on for projects whose `origin` is on GitHub. A project's own setting wins (`strata project approve`, the palette) |
+| `agents.design.approve.codeReview` | `null` | Whether it asks for code review once done; `null` as above |
+| `agents.design.approve.message` | `null` | The whole message Approve sends, in place of the one built from the two above |
 | `agents.spend.weeklyAlertUsd` | `null` | A notification when the week's estimated [spend](agents.md#spend) passes this many US dollars. `null` turns it off |
 | `agents.remote.enable` | `false` | `strata-remote.service`, the bridge for [remote access](agents.md#remote-access). Set it up from strata: the token goes in the login keyring, not in Nix |
 

@@ -168,6 +168,7 @@ fn prompt(text: &str) -> Option<Body> {
             text,
             truncated,
             design_notes: None,
+            design_approved: None,
             review_notes: None,
             strata,
             receipts,
@@ -191,6 +192,7 @@ fn prompt(text: &str) -> Option<Body> {
             text,
             truncated,
             design_notes: None,
+            design_approved: None,
             review_notes: None,
             strata,
             receipts,
@@ -205,9 +207,14 @@ fn prompt(text: &str) -> Option<Body> {
     // show as cards; a block that does not read back stays in the text.
     let (text, receipts) = receipts::split(text);
     let (text, strata) = split_strata(&text);
-    let (text, design_notes) = match split_block(text) {
-        Some((rest, notes)) => (rest, Some(notes)),
+    // An approval (agents/approve.rs) carries its marker last.
+    let (text, design_approved) = match crate::agents::approve::split_marker(text) {
+        Some((rest, approved)) => (rest, Some(approved)),
         None => (text.to_owned(), None),
+    };
+    let (text, design_notes) = match split_block(&text) {
+        Some((rest, notes)) => (rest, Some(notes)),
+        None => (text, None),
     };
     let (text, review_notes) = match split_review_block(&text) {
         Some((rest, notes)) => (rest, Some(notes)),
@@ -218,6 +225,7 @@ fn prompt(text: &str) -> Option<Body> {
         text,
         truncated,
         design_notes,
+        design_approved,
         review_notes,
         strata,
         receipts,
@@ -290,6 +298,7 @@ fn attach_to_prompt(items: &mut Vec<Item>, found: Vec<Sent>, id: String, at: i64
             text: String::new(),
             truncated: false,
             design_notes: None,
+            design_approved: None,
             review_notes: None,
             strata: None,
             receipts: Vec::new(),
@@ -754,6 +763,7 @@ fn queued_command(entry: &Value, calls: &Calls) -> Option<Body> {
                     text: String::new(),
                     truncated: false,
                     design_notes: None,
+                    design_approved: None,
                     review_notes: None,
                     strata: None,
                     receipts: Vec::new(),

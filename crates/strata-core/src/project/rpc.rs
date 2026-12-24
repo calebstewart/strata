@@ -94,6 +94,18 @@ struct FirstOpenParams {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ApproveParams {
+    project: ProjectKey,
+    /// Whether a design's Approve asks for a pull request, and for code
+    /// review; `null` (or absent) clears it, so the default applies.
+    #[serde(default)]
+    pull_request: Option<bool>,
+    #[serde(default)]
+    code_review: Option<bool>,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NoParams {}
 
@@ -241,6 +253,15 @@ pub fn register(registry: &mut Registry, service: Arc<ProjectService>) {
     registry.register("project.forget", move |p: ForgetParams| {
         let s = s.clone();
         async move { s.forget(&p.project.as_string()).await }
+    });
+
+    let s = service.clone();
+    registry.register("project.approve", move |p: ApproveParams| {
+        let s = s.clone();
+        async move {
+            s.set_approve(&p.project.as_string(), p.pull_request, p.code_review)
+                .await
+        }
     });
 
     let s = service.clone();

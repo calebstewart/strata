@@ -104,6 +104,16 @@
 // session's own designs (`agent.design.list`), newest opened first, to show
 // one again, and takes the path of another file from the worktree.
 //
+// Approving a design (#386): while the session's design is shown, nothing
+// is pinned to it (or to its diff), nothing waits on the user and the
+// agent's turn is over (approve.js), an approve bar takes the notes bar's
+// place. Approve, or Ctrl+Enter, sends the approval (agent.design.approve)
+// with what is typed and attached after it; its chips drop or add "open a
+// PR" and "code review" for this approve, starting from the project's
+// settings (agent.design.approval). The agent closes the design itself.
+// A plan (#378) is approved on its request card instead: the bar waits
+// while any request does.
+//
 // Attachments (#235): Ctrl+V with an image on the clipboard (and no text)
 // attaches it; files dropped on the window are attached too. Each shows as
 // a chip above the reply box (× removes it) and goes with the next prompt
@@ -117,6 +127,7 @@
 import Quickshell
 import QtQuick
 import ".."
+import "approve.js" as Approve
 
 FloatingWindow {
     id: win
@@ -358,6 +369,38 @@ FloatingWindow {
     // The session's unsent review notes (the `reviewNotes` part).
     readonly property var reviewNotes: agent && agent.hosted ? (StrataState.parts.reviewNotes ?? {})[agent.id] ?? [] : []
     readonly property int noteCount: notes.length + reviewNotes.length
+    // The approve bar (#386, ApproveBar.qml): the session's design is ready
+    // to be judged (approve.js). What it starts from (agent.design.approval)
+    // is fetched for each design and revision (`approveKey`); its chips are
+    // this window's, from those defaults, until the next revision.
+    readonly property bool approveShown: Approve.shows({
+        agent: agent,
+        handedOff: handedOff,
+        newTab: selectedId === "new",
+        intake: intakeShown,
+        design: design,
+        notes: notes,
+        reviewNotes: reviewNotes,
+        pending: Object.keys(pending).length
+    })
+    // Kept while notes are pinned, so the chips stay as clicked once they
+    // are cleared: only the design and its revision start them again.
+    readonly property string approveKey: agent && design && !handedOff ? Approve.key(agent.id, design) : ""
+    property var approval: null
+    property string approvalKey: ""
+    property bool approvePullRequest: false
+    property bool approveCodeReview: false
+    onApproveKeyChanged: Qt.callLater(loadApproval)
+    onApproveShownChanged: Qt.callLater(loadApproval)
+    // What the reply box shows of it (Composer's `approve`), or null.
+    readonly property var approveBar: approveShown && approval !== null && approvalKey === approveKey ? {
+        path: design.path,
+        rev: design.rev,
+        pullRequest: approvePullRequest,
+        codeReview: approveCodeReview,
+        custom: approval.custom === true,
+        message: Approve.message(approval, approvePullRequest, approveCodeReview)
+    } : null
     // The session the user has in focus: this window is Hyprland's active
     // one and shows it. strata-core is told (agent.window.focus), since an
     // agent shows a design without asking only while the user is with it
@@ -1483,6 +1526,66 @@ FloatingWindow {
                     spentTurns = Object.assign({}, spentTurns, { [id]: turn });
             });
         }
+    }
+
+    // Fetches what the approve bar starts from, once per design and
+    // revision, when it is to show.
+    function loadApproval() {
+        const key = approveKey;
+        if (!approveShown || key === "" || approvalKey === key)
+            return;
+        StrataState.call("agent.design.approval", { agent: agent.id }, (err, result) => {
+            if (approveKey !== key)
+                return;
+            // Tried again in a while (strata-core restarting, say), while
+            // the bar is still wanted.
+            if (err || !result) {
+                approvalRetry.restart();
+                return;
+            }
+            approval = result;
+            approvePullRequest = result.pullRequest === true;
+            approveCodeReview = result.codeReview === true;
+            approvalKey = key;
+        });
+    }
+
+    Timer {
+        id: approvalRetry
+
+        interval: 3000
+        onTriggered: win.loadApproval()
+    }
+
+    // The approve bar's Approve (or Ctrl+Enter): approves the design with
+    // the chips as they stand, sending what is typed and attached after the
+    // message (agent.design.approve).
+    function approveDesign() {
+        if (!approveBar || sending)
+            return;
+        if (oversized.length > 0) {
+            status = oversized[0].fitting ? oversized[0].name + " is being scaled down: approve once it is done." : oversizeStatus(oversized[0]);
+            return;
+        }
+        const tab = selectedId;
+        const ids = attached.map(a => a.id);
+        const id = agent.id;
+        const turn = agent.since;
+        const params = {
+            agent: id,
+            pullRequest: approvePullRequest,
+            codeReview: approveCodeReview
+        };
+        const text = reply.text.trim();
+        if (text !== "")
+            params.text = text;
+        if (ids.length > 0)
+            params.attachments = ids;
+        sending = true;
+        StrataState.call("agent.design.approve", params, err => {
+            if (done(tab, err, ids))
+                spentTurns = Object.assign({}, spentTurns, { [id]: turn });
+        });
     }
 
     // Fetches the selected tab's slash commands: its own, or for + new (or
@@ -3008,6 +3111,14 @@ FloatingWindow {
             queuedSaving: !!win.agent && win.queuedBusy === win.agent.id
             attachments: win.handedOff ? [] : win.attached
             notesPath: win.design ? win.design.path : ""
+            approve: win.approveBar
+            onApproveWanted: win.approveDesign()
+            onApproveToggled: which => {
+                if (which === "pullRequest")
+                    win.approvePullRequest = !win.approvePullRequest;
+                else if (which === "codeReview")
+                    win.approveCodeReview = !win.approveCodeReview;
+            }
             sendsEmpty: (win.notesAlone || win.attachedAlone) && !win.handedOff
             status: win.status !== "" ? win.status : win.sending ? "Sending…" : win.notice
             statusIsError: win.status !== ""

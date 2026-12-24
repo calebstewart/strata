@@ -82,6 +82,8 @@ mod tests {
             default_permission_mode: None,
             default_model: None,
             first_open: None,
+            approve_pull_request: None,
+            approve_code_review: None,
             home: false,
         }
     }

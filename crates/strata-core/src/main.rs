@@ -225,6 +225,7 @@ async fn run(config: Config) -> Result<(), String> {
         ..Default::default()
     });
     agents.use_claude(config.claude.clone());
+    agents.use_approve(config.design.approve.clone());
     if config.remote.enable {
         agents.use_remote(Arc::new(agents::remote::Keyring));
     }

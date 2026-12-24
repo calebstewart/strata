@@ -1468,6 +1468,43 @@ impl ProjectService {
             })
     }
 
+    /// `project.approve`: sets (or, with `None`, clears, so the daemon's
+    /// default applies) whether a design's Approve asks for a pull request,
+    /// and for code review, after implementing (#386, agents::approve).
+    /// Both are set at once. Home has no agents, so it takes no setting.
+    pub async fn set_approve(
+        &self,
+        key: &str,
+        pull_request: Option<bool>,
+        code_review: Option<bool>,
+    ) -> Result<ProjectInfo, RpcError> {
+        let project = self.resolve(Some(key)).await?;
+        if project.is_home() {
+            return Err(RpcError::invalid_params(
+                "Home has no agents to approve designs of",
+            ));
+        }
+        store::set_approve(&self.store.conn(), project.id, pull_request, code_review)
+            .map_err(db_err)?;
+        let said = |v: Option<bool>| match v {
+            Some(true) => "on",
+            Some(false) => "off",
+            None => "the default",
+        };
+        tracing::info!(
+            "project {}: Approve asks for a pull request: {}, code review: {}",
+            project.name,
+            said(pull_request),
+            said(code_review)
+        );
+        let inner = self.inner.lock().await;
+        self.publish(&inner);
+        self.infos(&inner)?
+            .into_iter()
+            .find(|p| p.id == project.id)
+            .ok_or_else(|| RpcError::internal("project vanished"))
+    }
+
     /// `project.firstOpen`: sets (or, with `None`, clears, so the daemon's
     /// default applies) what the project opens with when it opens with
     /// nothing in it (#365, see [`first_open`]). Home opens with nothing,
@@ -1660,6 +1697,8 @@ fn project_infos(
                 default_permission_mode: p.default_permission_mode.clone(),
                 default_model: p.default_model.clone(),
                 first_open: p.first_open.clone(),
+                approve_pull_request: p.approve_pull_request,
+                approve_code_review: p.approve_code_review,
                 home: p.is_home(),
             }
         })

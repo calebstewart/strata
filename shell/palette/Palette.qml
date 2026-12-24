@@ -833,6 +833,9 @@ PanelWindow {
         // Rename and forget each project (#256).
         for (const e of Entries.projectActions(byActive))
             out.push(e);
+        // What approving a design asks for (#386).
+        for (const e of Entries.approveActions(byActive))
+            out.push(e);
         // Hosted agents can be handed over to a terminal (agent.handOff);
         // a project's intake conversation stays in strata.
         for (const a of (StrataState.parts.agents ?? []).filter(a => a.hosted && a.intake !== true)) {

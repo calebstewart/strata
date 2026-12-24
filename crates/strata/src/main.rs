@@ -174,6 +174,20 @@ enum ProjectCommand {
         /// the current setting.
         what: Vec<String>,
     },
+    /// Show or set what approving a design asks the agent for after it
+    /// implements it: a pull request (--pr) and code review (--review),
+    /// each on, off or default. `default` clears the project's own, so
+    /// `programs.strata.agents.design.approve` decides (on when the
+    /// project's origin is on github.com, unless set). Without either,
+    /// shows the current setting; one given leaves the other as it is.
+    Approve {
+        /// A project's name, id or path (see `strata project list`).
+        project: String,
+        #[arg(long, value_enum)]
+        pr: Option<FollowUp>,
+        #[arg(long, value_enum)]
+        review: Option<FollowUp>,
+    },
     /// Give a project a new name. Only the name changes: its workspace,
     /// windows, terminals and agents stay as they are. Home keeps its name.
     Rename {
@@ -435,6 +449,22 @@ enum AgentCommand {
         #[arg(long)]
         list: bool,
     },
+    /// Approve a hosted agent's shown design, as the agent window's
+    /// approve bar does: sends it one prompt saying the design is approved,
+    /// to close it and implement it if there are no more questions, then
+    /// to open a pull request and start code review as --pr and --review
+    /// say (the project's setting without them; see `strata project
+    /// approve`). Any text goes after that. Refused while the design has
+    /// unsent notes, a request waits, or the agent is still working.
+    Approve {
+        id: String,
+        #[arg(long, value_enum)]
+        pr: Option<OnOff>,
+        #[arg(long, value_enum)]
+        review: Option<OnOff>,
+        /// More for the agent, after the approval.
+        text: Vec<String>,
+    },
     /// Open an agent's session in its project's agent window (the shell
     /// switches to the project and selects the agent's tab).
     Show { id: String },
@@ -487,6 +517,32 @@ enum IntakeCommand {
         /// A project's name, id or path (see `strata project list`).
         project: String,
     },
+}
+
+/// A follow-up approving a design asks for, per project.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum FollowUp {
+    On,
+    Off,
+    /// The daemon's default.
+    Default,
+}
+
+impl FollowUp {
+    fn value(self) -> Value {
+        match self {
+            Self::On => json!(true),
+            Self::Off => json!(false),
+            Self::Default => Value::Null,
+        }
+    }
+}
+
+/// Whether one approval asks for a follow-up.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum OnOff {
+    On,
+    Off,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -871,6 +927,43 @@ fn run(cli: Cli) -> Result<(), String> {
                     Some(model) => format!("new sessions in {name} start on {}", clean(model)),
                     None => format!("new sessions in {name} start on Claude Code's default model"),
                 }
+            });
+        }
+        Command::Project(ProjectCommand::Approve {
+            project,
+            pr,
+            review,
+        }) => {
+            let current = project_info(&mut client, &project)?;
+            let reply = if pr.is_none() && review.is_none() {
+                current
+            } else {
+                let keep = |given: Option<FollowUp>, field: &str| {
+                    given.map_or_else(|| current[field].clone(), FollowUp::value)
+                };
+                call(
+                    &mut client,
+                    "project.approve",
+                    json!({
+                        "project": project,
+                        "pullRequest": keep(pr, "approvePullRequest"),
+                        "codeReview": keep(review, "approveCodeReview"),
+                    }),
+                )?
+            };
+            print_or(json_out, &reply, || {
+                let name = clean(reply["name"].as_str().unwrap_or("?"));
+                let said = |v: &Value| match v.as_bool() {
+                    Some(true) => "on",
+                    Some(false) => "off",
+                    None => "default",
+                };
+                format!(
+                    "approving a design in {name} asks for a pull request: {}, code review: {} \
+                     (default: programs.strata.agents.design.approve, else on with a GitHub origin)",
+                    said(&reply["approvePullRequest"]),
+                    said(&reply["approveCodeReview"])
+                )
             });
         }
         Command::Project(ProjectCommand::FirstOpen { project, what }) => {
@@ -1329,6 +1422,32 @@ fn run(cli: Cli) -> Result<(), String> {
                     });
                 }
             }
+        }
+        Command::Agent(AgentCommand::Approve {
+            id,
+            pr,
+            review,
+            text,
+        }) => {
+            let mut params = json!({ "agent": id });
+            let on = |v: OnOff| matches!(v, OnOff::On);
+            if let Some(pr) = pr {
+                params["pullRequest"] = json!(on(pr));
+            }
+            if let Some(review) = review {
+                params["codeReview"] = json!(on(review));
+            }
+            if !text.is_empty() {
+                params["text"] = json!(text.join(" "));
+            }
+            let reply = call(&mut client, "agent.design.approve", params)?;
+            print_or(json_out, &reply, || {
+                format!(
+                    "approved {} (rev {}) for {id}",
+                    clean(reply["approved"]["file"].as_str().unwrap_or("?")),
+                    reply["approved"]["rev"]
+                )
+            });
         }
         Command::Agent(AgentCommand::Show { id }) => {
             call(&mut client, "agent.window.open", json!({ "agent": id }))?;
@@ -2686,6 +2805,43 @@ mod tests {
                 if project == "notes" && what == &["terminal", "app:obsidian"]
         ));
         assert!(Cli::try_parse_from(["strata", "project", "first-open", "notes"]).is_ok());
+        let cli = Cli::try_parse_from([
+            "strata", "project", "approve", "notes", "--pr", "off", "--review", "default",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Project(ProjectCommand::Approve {
+                ref project,
+                pr: Some(FollowUp::Off),
+                review: Some(FollowUp::Default),
+            }) if project == "notes"
+        ));
+        assert!(Cli::try_parse_from(["strata", "project", "approve", "notes"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["strata", "project", "approve", "notes", "--pr", "maybe"])
+                .is_err()
+        );
+        let cli = Cli::try_parse_from([
+            "strata",
+            "agent",
+            "approve",
+            "claude-code:s1",
+            "--pr",
+            "on",
+            "use",
+            "Toggle",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Agent(AgentCommand::Approve {
+                ref id,
+                pr: Some(OnOff::On),
+                review: None,
+                ref text,
+            }) if id == "claude-code:s1" && text == &["use", "Toggle"]
+        ));
         let cli =
             Cli::try_parse_from(["strata", "project", "rename", "strata", "My repo"]).unwrap();
         assert!(matches!(

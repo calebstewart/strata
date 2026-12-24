@@ -31,6 +31,9 @@
 // records the conversation) shows its first prompt as its brief, marked
 // and folded (BriefBubble.qml). Design notes a prompt carried show as
 // cards under its text, not as the <design-notes> block (PromptNotes.qml);
+// an approval from the approve bar (#386) with a green "◧ approved
+// settings.html · rev 3" line over its text, not its <design-approved>
+// marker;
 // review notes likewise, not as the <review-notes> block
 // (PromptReviewNotes.qml). strata's notes on intake's cards (a GitHub
 // write approved or declined, a proposal closed) show as lines under the
@@ -361,6 +364,12 @@ Item {
         }
     }
 
+    // The last part of a path.
+    function fileName(path) {
+        const parts = (path ?? "").split("/").filter(s => s);
+        return parts.length > 0 ? parts[parts.length - 1] : "";
+    }
+
     // The design tools the sidecar gives a hosted agent (#131) show as one
     // mauve line, "◧ design_open settings.html", rather than the generic
     // one; "" for any other tool.
@@ -589,6 +598,9 @@ Item {
                         // has no text.
                         readonly property var notes: row.item.designNotes ?? null
                         readonly property var reviewNotes: row.item.reviewNotes ?? null
+                        // The design it approved (the approve bar, #386):
+                        // a green line over the text.
+                        readonly property var approved: row.item.designApproved ?? null
                         readonly property bool anyNotes: notes !== null || reviewNotes !== null
                         readonly property bool hasText: !anyNotes || (row.item.text ?? "") !== ""
                         readonly property real widest: row.inner * 0.8 - 2 * Theme.spaceM
@@ -597,7 +609,7 @@ Item {
                         visible: !parent.brief && (anyNotes || (row.item.text ?? "") !== "" || (parent.attached.length === 0 && !parent.hasBelow))
                         anchors.right: parent.right
                         y: parent.chipsHeight
-                        width: (anyNotes ? widest : Math.min(promptText.implicitWidth, widest)) + 2 * Theme.spaceM
+                        width: (anyNotes ? widest : Math.min(Math.max(promptText.implicitWidth, approvedLine.visible ? approvedLine.implicitWidth : 0), widest)) + 2 * Theme.spaceM
                         height: content.implicitHeight + 2 * Theme.spaceS
                         radius: Theme.radiusCard
                         color: Theme.surfaceHigh
@@ -609,6 +621,19 @@ Item {
                             y: Theme.spaceS
                             width: bubble.widest
                             spacing: Theme.spaceS
+
+                            Text {
+                                id: approvedLine
+
+                                objectName: "approvedLine"
+                                visible: bubble.approved !== null
+                                width: Math.min(implicitWidth, bubble.widest)
+                                elide: Text.ElideMiddle
+                                textFormat: Text.PlainText
+                                text: bubble.approved ? "◧ approved " + root.fileName(bubble.approved.file) + " · rev " + bubble.approved.rev : ""
+                                color: Theme.ok
+                                font: Theme.hint
+                            }
 
                             SelectableText {
                                 id: promptText

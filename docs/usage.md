@@ -380,6 +380,7 @@ strata project move [<project>] [--monitor DP-2]  # to another monitor (default:
 strata project mode <project> [<mode>]  # default permission mode for new agents, see agents.md
 strata project model <project> [<model>]  # default model for new agents, see agents.md
 strata project first-open <project> [agents|terminal|app:<id>|nothing|default]...
+strata project approve <project> [--pr on|off|default] [--review on|off|default]  # what approving a design asks for, see agents.md
 strata project rename <project> <name>    # a new name; the workspace stays
 strata project forget <project>           # drop a project whose repository moved or is gone
 strata project time [--since 2026-12-01]  # focused time per project and day (default: this week)
