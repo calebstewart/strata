@@ -65,6 +65,25 @@ TestCase {
         compare(Files.split("/etc/ho", "/p", home), { folder: "/etc", search: "ho", typedPath: true });
     }
 
+    function test_a_typed_folder_is_gone_into() {
+        // Once the folder the `/` names is listed: that folder.
+        compare(Files.typedFolder("assets/", "/p", home, "/p/assets", [], false), "/p/assets");
+        compare(Files.typedFolder("src/lib/", "/p", home, "/p/src/lib", listing, false), "/p/src/lib");
+        compare(Files.typedFolder("../", "/p/docs", home, "/p", listing, false), "/p");
+        compare(Files.typedFolder("/", "/p", home, "/", listing, false), "/");
+        compare(Files.typedFolder("~/", "/p", home, "/home/me", listing, false), "/home/me");
+        // Not listed yet, or listing another folder: wait.
+        compare(Files.typedFolder("assets/", "/p", home, "/p/assets", null, false), "");
+        compare(Files.typedFolder("assets/", "/p", home, "/p", listing, false), "");
+        // Not a folder: the text stays.
+        compare(Files.typedFolder("design.md/", "/p", home, "/p/design.md", [], true), "");
+        // No `/` at the end: a search, in the folder typed or this one.
+        compare(Files.typedFolder("assets", "/p", home, "/p", listing, false), "");
+        compare(Files.typedFolder("src/ch", "/p", home, "/p/src", listing, false), "");
+        compare(Files.typedFolder("~", "/p", home, "/home/me", listing, false), "");
+        compare(Files.typedFolder("", "/p", home, "/p", listing, false), "");
+    }
+
     function test_where_it_starts() {
         const ctx = { worktree: "/wt/strata-299", project: "/home/me/git/strata" };
         // Opening: the worktree, the project, the app's folder, home.

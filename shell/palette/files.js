@@ -93,6 +93,21 @@ function split(text, folder, home) {
     return { folder: resolve(dir, folder, home), search: t.slice(slash + 1), typedPath: true };
 }
 
+// The folder to go into when what is typed ends in `/` (`assets/`,
+// `src/lib/`, `../`, `/`, `~/`): once it is listed (`listed` is the folder
+// `listing` is of, `failed` whether listing it failed), the chooser goes
+// into it and the line empties. "" while it is not listed yet, and when
+// it is not a folder (the text stays as typed, with the error).
+function typedFolder(text, folder, home, listed, listing, failed) {
+    const t = text ?? "";
+    if (!t.endsWith("/"))
+        return "";
+    const sp = split(t, folder, home);
+    if (sp.folder !== listed || listing === null || listing === undefined || failed)
+        return "";
+    return sp.folder;
+}
+
 // A path as a URL for an Image: each part percent-encoded, so `#` and `?`
 // in a name are part of it.
 function fileUrl(path) {

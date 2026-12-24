@@ -112,6 +112,9 @@
 // typed up to the last `/` is the folder (from the crumb, or from `/` or
 // `~`), and the rest searches it, then the whole git project (from two
 // characters). With nothing typed, the project's recent files come first.
+// A folder typed with its `/` (`assets/`, `src/lib/`, `../`, `/`, `~/`)
+// is gone into once it is listed, and the line empties; one that is not a
+// folder stays as typed, with the error.
 // Enter goes into a folder or chooses a file; Backspace on an empty line
 // goes up, and past the place's root to Places (Ctrl+G): every project
 // with its worktrees, Home, Downloads and the app's folder. Tab ticks
@@ -292,6 +295,8 @@ PanelWindow {
     property var fileListing: null
     property string fileListed: ""
     property string fileError: ""
+    // Listing `fileListed` failed (not a folder, or not readable).
+    property bool fileListFailed: false
     property var fileRecent: null
     property var fileHits: []
     property string fileHitsFor: ""
@@ -2687,6 +2692,7 @@ PanelWindow {
         const seq = ++fileListSeq;
         fileListed = folder;
         fileListing = null;
+        fileListFailed = false;
         fileError = "";
         // Looked at again in the new folder (or with hidden files now).
         fileStats = {};
@@ -2699,6 +2705,7 @@ PanelWindow {
             if (seq !== fileListSeq || !filing)
                 return;
             fileListing = err ? [] : (result.entries ?? []);
+            fileListFailed = !!err;
             fileError = err ? err.message : (result.truncated ? "Only the first " + result.entries.length + " are listed" : "");
             refresh(false);
         });
@@ -2752,6 +2759,13 @@ PanelWindow {
         const sp = Files.split(query, fileFolder, body.home);
         if (!filePlaces && sp.folder !== fileListed)
             loadFolder(sp.folder);
+        // A folder typed with its `/`, listed: into it, as Enter on its
+        // row does, so Backspace on the empty line goes up again.
+        const into = filePlaces ? "" : Files.typedFolder(query, fileFolder, body.home, fileListed, fileListing, fileListFailed);
+        if (into !== "") {
+            goIntoFolder(into, false);
+            return;
+        }
         // From two characters, not saving, not a path from / or ~.
         const q = query.trim();
         const wantsHits = !filePlaces && !Files.saving(body) && sp.search.trim().length >= 2 && !q.startsWith("/") && !q.startsWith("~");
