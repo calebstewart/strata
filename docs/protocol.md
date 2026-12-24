@@ -338,6 +338,20 @@ Tiles that apps ask for over D-Bus (#367, [External tiles](external-tiles.md)), 
 - **`tiles.approve`**: params `{"key": string, "allow": bool}`. Answers a request row: stores `yes` or `no` in the permission store's `strata-tiles` table (id `key`, app the app id, and the tile's label as the id's data), and tells the app (`Approval`). Returns `{}`; -32001 for a key the part doesn't have, -32602 for a tile that isn't pending, -32603 when the store cannot be reached (the tile stays pending).
 - **`tiles.action`**: params `{"key": string, "action": string, "value"?: any}`. The user acted on an approved tile; strata-core sends the app `Action`. `toggle` (a toggle; the value sent is the opposite of its `on`, and the tile is `waiting` until the app sends `on`, at most 3 s), `select` (a toggle or menu; `value` a row's `id`), `open` (`value` a bool), `press` (a button), `level` (a slider; `value` 0 to 1, sent at most every 50 ms, the last one held back and sent after). Returns `{}`; -32001 for a key the part doesn't have, -32602 for an action the kind doesn't take, a tile that is gone, disabled or not approved, or a bad value.
 
+### Calendar
+
+The agenda under the overlay's clock (#261), in the [`calendar` part](#parts). Calendars are read by their secret iCal address, which strata-core keeps in the login keyring (Secret Service items with attributes `application=strata`, `kind=calendar-ical`, `calendar=<id>`) and never puts in a part, an error, the log or the database.
+
+- **`calendar.add`**: params `{"url": string}`. An `https://` address (`webcal://` is read as `https://`), at most 2048 characters. strata-core downloads it once and parses it, then stores the address in the keyring (unlocking it if needed: this is the user asking) and the calendar's name (the feed's `X-WR-CALNAME`, else `Calendar`), colour and place in the database. Returns the `calendar` part. -32602 for an address that is not https, a download that fails or a body that is not iCalendar (the message says which, never the address), or a 17th calendar; -32603 when the keyring or the database refuses.
+- **`calendar.remove`**: params `{"id": string}`. Deletes that calendar's keyring item and row. Returns the part; -32602 for an id it doesn't have.
+- **`calendar.forget`**: no params. Deletes every keyring item with `application=strata` and `kind=calendar-ical`, even ones the database lost, and every row. Returns the part.
+- **`calendar.refresh`**: no params. The shade opened: downloads every calendar again, in the background, if the last round started 5 minutes ago or more. Returns the part as it is now.
+- **`calendar.get`**: no params. Returns the part.
+
+A round downloads every calendar in turn, every 15 minutes by the wall clock (checked each minute, so a suspend counts), at once after an unlock, and on `calendar.refresh`. Each request is conditional (`If-None-Match`, `If-Modified-Since`) when the last answer gave an `ETag` or `Last-Modified`; a 304 counts as read. Bodies are capped at 20 MB, with a 30 s timeout and up to 5 redirects. A round reads the keyring without unlocking it: while it is locked, nothing is downloaded and the last events stay. A failed download also keeps them. Events are kept in memory only. One-off events that ended over two days ago are dropped once read; repeating events stay as rules and are expanded each time the part is rebuilt, which is after a round, on each change, and every minute (so it moves over midnight and follows a new time zone).
+
+Times are read in their `TZID`'s zone: an IANA name (also at the end of a path such as `/mozilla.org/…/Europe/London`), a common Windows name (`W. Europe Standard Time`), else the feed's `VTIMEZONE` at its standard offset, else the local zone. Floating times are local. Repeats (`RRULE`): `FREQ` `DAILY`, `WEEKLY`, `MONTHLY` or `YEARLY`, with `INTERVAL`, `COUNT`, `UNTIL`, `WKST`, `BYDAY` (with an ordinal within a month), `BYMONTHDAY`, `BYMONTH` and `BYSETPOS`, `EXDATE`s, and `RECURRENCE-ID` overrides (moved, renamed or `STATUS:CANCELLED` occurrences). Any other rule is shown on its first date only and counted in `skipped`; so is an event with `RDATE`s, which are not added. Cancelled events are left out.
+
 ### Night light
 
 - **`nightLight.set`**: params `{"on": true}`. Turns night light on or off. With a schedule, turning it against the schedule holds that until the schedule's next change, or for a day when none is in sight (a polar night), then the schedule takes over again; and turning it to what the schedule says ends a hold. Without one, it stays as set. Kept in the store across restarts. Returns the [`nightLight` part](#parts). Only registered while `nightLight.enable` is on.
@@ -785,6 +799,23 @@ With more than one monitor, each shows its own project (#240). A project remembe
 ```
 
 `networkManager` is `false` (and `connections` empty) while NetworkManager is not running. `connections` is by name. `kind` is `WireGuard`, the VPN plugin's name (`OpenVPN`, `OpenConnect`, `strongSwan`, …), or `VPN` for a plugin strata does not know. `state` is `off`, `activating`, `activated` or `deactivating`. `lastUsed` is NetworkManager's `connection.timestamp` (unix seconds; `0` for never). `pending` is `up` or `down` while strata's call is under way, else `""`. `error` is why the last attempt failed or the connection dropped, or `""`.
+**`calendar`**: the agenda under the overlay's clock (#261; `calendar.*`). Always there; `configured` is `false` (and `days` empty) until a calendar is added.
+
+```json
+{"configured": true,
+ "days": [{"date": "2026-12-24", "events": [
+            {"title": "Christmas Eve", "allDay": true, "continues": false, "calendar": "Family", "color": 1},
+            {"title": "Standup", "allDay": false, "continues": false, "start": 1798120800000, "end": 1798122600000,
+             "calendar": "Work", "color": 0, "location": "Room 2"}]},
+          {"date": "2026-12-25", "events": []}],
+ "calendars": [{"id": "c19b4…", "name": "Work", "color": 0, "fetched": 1798122000000, "error": null},
+               {"id": "c19b5…", "name": "Family", "color": 1, "fetched": null, "error": "not found (the address may have been reset)"}],
+ "skipped": 0,
+ "keyringLocked": false}
+```
+
+`days` is today and tomorrow in the local zone, each with every event that overlaps it, ended ones included (the shell drops those): all-day events first, then by `start`. `start` and `end` (unix ms) are there for timed events only; an all-day event covers its whole day. `continues`: it began on an earlier day. `color` is an index into the project colours (`Theme.projectColor`), handed out per calendar. `calendars` is in the order they were added; `fetched` is when it was last read or found unchanged (unix ms; `null` before the first read since strata-core started), and `error` why the last read failed (`not found (the address may have been reset)`, `cannot connect (offline?)`, `timed out`, `the server answered 500`, `not an iCalendar feed`, …), else `null`. `skipped` counts repeating events not fully expanded. `keyringLocked`: the last round found the keyring locked.
+
 **`nightLight`**: night light (#252; `nightLight.*`), while `nightLight.enable` is on.
 
 ```json

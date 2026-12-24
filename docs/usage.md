@@ -130,7 +130,7 @@ The status line is the 3px line along the top of each monitor:
 
 **Hold `Mod`** and a shade pulls down on the focused monitor. It has the following. Which sliders and tiles it shows, and their order, can be [chosen](configuration.md#overlay); by default it shows all of them but VPN.
 
-- **The clock and date.**
+- **The clock and date**, with today's and tomorrow's events under them once you [add a calendar](#calendar).
 - **Volume.** Drag or scroll the slider (5% a step) and click the icon to mute. Moving a muted slider unmutes it. With two or more outputs, a chevron at the right end opens a list for choosing the output.
 - **Mic.** A slider like volume for the default input, shown when there is one. The icon mutes it, the same as the mic-mute key, and with two or more inputs the chevron opens a list for choosing the input. While an app is listening, its name follows the input's in red and the icon is tinted red.
 - **Brightness.** A slider like volume, shown only when there is a backlight. It names the display it dims, such as "Built-in display · eDP-1".
@@ -156,6 +156,38 @@ Letting go of `Mod` hides the shade, except in two cases:
 - **With a list open.** The shade *pins*: it stays after `Mod` is released and takes the keyboard. It closes on `Esc`, a click outside it, or a change of workspace or window. While it is pinned, an app's own `Mod`+key chords go to the shade instead.
 
 If your own Hyprland config binds `Mod` with a mouse button (`bindm = SUPER, mouse:272, movewindow`), Hyprland takes those clicks before the shade sees them.
+
+### Calendar
+
+The shade lists today's and tomorrow's events under the clock, from your calendars' secret iCal addresses. Google Calendar has one per calendar, and any other calendar that publishes an https `.ics` feed works the same way (Outlook, iCloud, Nextcloud).
+
+**Adding one.**
+
+1. In Google Calendar on the web, open **Settings**, pick the calendar under **Settings for my calendars**, and go to **Integrate calendar**.
+2. Copy **Secret address in iCal format** (not the public address).
+3. In the palette, pick **Calendar: set up**, paste the address and click **Add**.
+
+strata reads the calendar once before keeping it, so a wrong address is refused straight away. The calendar's name comes from the feed. Add as many calendars as you like (up to 16): each gets its own colour.
+
+**What it costs you.** The address is a password: anyone who has it can read that calendar, without signing in. strata keeps it in your login keyring and nowhere else: not in Nix, a file, the database or the log, and the dialog never shows it again. If it leaks, open the calendar's settings in Google Calendar, click **Reset** next to the secret address, then remove the calendar in strata and add it again with the new address. A Google Workspace admin can turn secret addresses off.
+
+**What it shows.**
+
+- **Rows.** All-day events first, then each event's start time, its calendar's colour and its title. An event that began yesterday shows when it ends (`→06:00`).
+- **Today.** Events that have ended drop off. The one under way is tinted and says how long it has left.
+- **Little room.** The agenda only uses the room the tiles leave under the clock, so the shade is no taller with it. When the events don't all fit, the last row says how many more there are ("+3 more today · 4 tomorrow").
+- **Not clickable.** Rows do nothing when clicked, and the lock screen shows no events.
+
+**When it reads them.** Every 15 minutes, straight after you unlock, and when you open the shade if the last read is over 5 minutes old. Events are held in memory only, so their titles never reach the disk. After a restart without a network, the agenda stays empty until the first read.
+
+**When something is wrong**, one line at the bottom of the agenda says so, under the last events strata read:
+
+- `Calendar: keyring locked`: the login keyring is locked (after a fingerprint login, or after a sleep with [`lock.gnomeKeyring.lockOnSleep`](configuration.md#lock-and-idle)). strata never asks for the password itself; unlock the keyring and it reads again.
+- `Work: not found (the address may have been reset)`: the address no longer works. Add the new one.
+- `updated 2 h ago`: strata couldn't read the calendars for over an hour, offline for example.
+- `1 repeating event not shown`: a repeat strata can't work out. It shows on its first date only. strata handles daily, weekly, monthly and yearly repeats, with intervals, end dates and counts, weekdays (`every second Tuesday`, `last Friday`, `last weekday of the month`), and skipped or moved occurrences: what calendar apps write. It doesn't handle hourly repeats, repeats by week number or day of the year, or extra dates added to a repeat.
+
+**Changing or removing them.** **Calendars** in the palette opens the same dialog, with each calendar and when it was last read; **Remove** forgets one and its address. **Calendar: forget all** removes every calendar and every address strata stored.
 
 ### Camera, microphone and screen in use
 

@@ -1035,6 +1035,31 @@ PanelWindow {
                     remote: "forget"
                 });
         }
+        // Calendars under the overlay's clock (#261): add or remove them,
+        // and forget them all.
+        const calendar = StrataState.connected ? (StrataState.parts.calendar ?? null) : null;
+        if (calendar) {
+            out.push({
+                kind: "action",
+                key: "calendar-setup",
+                glyph: "▦",
+                label: calendar.configured ? "Calendars" : "Calendar: set up",
+                extra: "calendar agenda events google ical ics add remove",
+                hint: calendar.configured ? "add or remove" : "Google Calendar's secret address",
+                calendar: "setup"
+            });
+            if (calendar.configured)
+                out.push({
+                    kind: "action",
+                    key: "calendar-forget",
+                    glyph: "▦",
+                    label: "Calendar: forget all",
+                    extra: "calendar agenda remove delete keyring",
+                    hint: "remove every calendar and its address",
+                    confirm: true,
+                    calendar: "forget"
+                });
+        }
         // Suspend asks first only while an app holds it off (logind would
         // refuse it otherwise; "anyway" lets the app's inhibitor go).
         const sleepHeld = sleepHolders().length > 0;
@@ -1306,6 +1331,11 @@ PanelWindow {
         } else if (entry.remote === "setup") {
             done(entry);
             RemoteAccess.setup("");
+        } else if (entry.calendar === "setup") {
+            done(entry);
+            CalendarAccess.setup();
+        } else if (entry.calendar === "forget") {
+            StrataState.call("calendar.forget", {}, err => err ? fail(err.message) : done(entry));
         } else if (entry.remote === "forget") {
             StrataState.call("agent.remote.forget", {}, err => err ? fail(err.message) : done(entry));
         } else if (entry.handOff) {

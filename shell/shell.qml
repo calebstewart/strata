@@ -49,6 +49,10 @@ ShellRoot {
     // chip or the palette.
     RemoteSetup {}
 
+    // The calendars under the overlay's clock (#261): opened by the
+    // palette.
+    CalendarSetup {}
+
     // Dialogs strata's portal backend asks (#286).
     PortalDialogs {}
     // The polkit agent's "Authentication required" card (#359).

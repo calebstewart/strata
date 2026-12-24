@@ -22,6 +22,8 @@
 //!   notifications to the comms space, counts for the lock screen.
 //! - `logind`: the session's lock state and logind inhibitors.
 //! - `awake`: keep awake, an idle inhibitor held on request.
+//! - `calendar`: the agenda under the overlay's clock, from calendar feeds
+//!   read by their secret iCal address (kept in the login keyring).
 //! - `nightlight`: night light, hyprsunset's tint on a schedule or by hand.
 //! - `power`: the power profile and the battery's charge limit, through
 //!   power-profiles-daemon and UPower.
@@ -43,6 +45,7 @@
 mod agents;
 mod attention;
 mod awake;
+mod calendar;
 mod capture;
 mod clipboard;
 mod config;
@@ -317,6 +320,7 @@ async fn run(config: Config) -> Result<(), String> {
     let power_store = store.clone();
     let polkit_config = config.polkit.clone();
     let night_store = store.clone();
+    let calendar_store = store.clone();
     let night_config = config.night_light.clone();
     let tiles_config = config.tiles.clone();
     let projects = project::ProjectService::new(
@@ -502,6 +506,10 @@ async fn run(config: Config) -> Result<(), String> {
         service
     });
 
+    // The agenda under the overlay's clock (#261).
+    let calendar = calendar::Calendar::new(hub.clone(), calendar::Parts::system(calendar_store));
+    tokio::spawn(calendar.clone().run());
+
     let mut registry = Registry::new();
     register_core(&mut registry, hub.clone());
     attention::register(&mut registry, hub.clone());
@@ -524,6 +532,7 @@ async fn run(config: Config) -> Result<(), String> {
     if let Some(night_light) = night_light {
         nightlight::rpc::register(&mut registry, night_light);
     }
+    calendar::rpc::register(&mut registry, calendar.clone());
     share::register(
         &mut registry,
         shares,
@@ -584,6 +593,7 @@ async fn run(config: Config) -> Result<(), String> {
             inhibits.lock_sink(),
             focus_time.lock_sink(),
             remote_lock,
+            calendar.lock_sink(),
         ]
         .into_iter()
         .chain(clipboard_history.as_ref().map(|h| h.lock_sink()))
