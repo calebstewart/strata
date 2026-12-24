@@ -68,6 +68,33 @@ function within(path, folder) {
     return p === f || f === "/" || p.startsWith(f + "/");
 }
 
+// Whether typed text is a path from the root or home (`/…`, `~/…`):
+// read as one even from the places, which otherwise only search the
+// places (#370).
+function isPathText(text) {
+    const t = text ?? "";
+    return t.startsWith("/") || t.startsWith("~/");
+}
+
+// The places after the line changes to `text`: a path typed in them
+// leaves them, the text kept, and once the line is no longer a path
+// (deleted, or Ctrl+U) they are back. `s` is {inPlaces, pathFromPlaces};
+// going anywhere (a folder, a place) ends `pathFromPlaces` (#370).
+function placesFor(s, text) {
+    if (s.inPlaces && isPathText(text))
+        return { inPlaces: false, pathFromPlaces: true };
+    if (s.pathFromPlaces && !isPathText(text))
+        return { inPlaces: true, pathFromPlaces: false };
+    return { inPlaces: !!s.inPlaces, pathFromPlaces: !!s.pathFromPlaces };
+}
+
+// Where Backspace on an empty line goes from `folder`: up a folder, past a
+// place's root, as far as `/`; from `/`, null (the places, #370).
+function up(folder) {
+    const f = normalize(folder);
+    return f === "/" ? null : parent(f);
+}
+
 // `~` and `~/…` as `home`; anything not absolute relative to `folder`.
 function resolve(text, folder, home) {
     if (text === "~")
@@ -103,7 +130,7 @@ function fileUrl(path) {
 
 // Every place, in order: the projects (open first, as the palette lists
 // them) each followed by its hosted agents' worktrees, then Home,
-// Downloads, and the app's folder when it is none of those. `projects`
+// Downloads, the app's folder when it is none of those, and `/`. `projects`
 // is the projects part, `agents` the agents part, `colors` maps a
 // project's colour index to a colour (or null).
 function places(projects, agents, body, colors) {
@@ -142,6 +169,7 @@ function places(projects, agents, body, colors) {
     add({ kind: "folder", path: join(home, "Downloads"), name: "Downloads", hint: "~/Downloads", glyph: "↓" });
     if (body?.currentFolder)
         add({ kind: "folder", path: normalize(body.currentFolder), name: baseName(body.currentFolder) || "/", hint: "the app's folder", glyph: "★" });
+    add({ kind: "folder", path: "/", name: "Root", hint: "/", glyph: "/" });
     return out;
 }
 

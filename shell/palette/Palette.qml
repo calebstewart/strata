@@ -300,6 +300,9 @@ PanelWindow {
     property var fileChoices: ({})
     property var fileTicked: ({})
     property bool filePlaces: false
+    // A path is being typed from the places: deleting it goes back to
+    // them (files.js placesFor).
+    property bool filePathFromPlaces: false
     // What a save would write over (portal.files.stat): {path: {exists,
     // dir, size}}. A save row waits for it: the listing leaves out what
     // the filter and hidden files hide.
@@ -2648,6 +2651,7 @@ PanelWindow {
         fileTicked = {};
         fileHidden = false;
         filePlaces = false;
+        filePathFromPlaces = false;
         fileListing = null;
         fileListed = "";
         fileError = "";
@@ -2674,6 +2678,7 @@ PanelWindow {
     function endFilesState() {
         filing = null;
         filePlaces = false;
+        filePathFromPlaces = false;
         fileListing = null;
         fileListed = "";
         fileRecent = null;
@@ -2749,6 +2754,11 @@ PanelWindow {
 
     function refreshFiles(resetSelection) {
         const body = filing.body;
+        // A path typed in the places (`/etc/`, `~/x/`) is read as one: the
+        // places are left, the text kept, and are back once it is deleted.
+        const places = Files.placesFor({ inPlaces: filePlaces, pathFromPlaces: filePathFromPlaces }, query);
+        filePlaces = places.inPlaces;
+        filePathFromPlaces = places.pathFromPlaces;
         const sp = Files.split(query, fileFolder, body.home);
         if (!filePlaces && sp.folder !== fileListed)
             loadFolder(sp.folder);
@@ -2863,32 +2873,35 @@ PanelWindow {
         const moved = !filePlace || place.path !== filePlace.path;
         filePlace = place;
         filePlaces = false;
+        filePathFromPlaces = false;
         input.text = Files.method(body) === "save" ? name : "";
         if (moved)
             loadRecent();
         refresh(true);
     }
 
-    // Backspace on an empty line: up a folder, and from a place's root to
-    // the places.
+    // Backspace on an empty line: up a folder, past a place's root as far
+    // as /, and from / to the places (files.js up).
     function fileUp() {
         if (filePlaces)
             return;
-        if (!filePlace || fileFolder === filePlace.path || fileFolder === "/") {
+        const next = Files.up(fileFolder);
+        if (next === null)
             showFilePlaces();
-            return;
-        }
-        goIntoFolder(Files.parent(fileFolder));
+        else
+            goIntoFolder(next);
     }
 
     function showFilePlaces() {
         filePlaces = true;
+        filePathFromPlaces = false;
         input.text = "";
         refresh(true);
     }
 
     function endFilePlaces() {
         filePlaces = false;
+        filePathFromPlaces = false;
         input.text = "";
         refresh(true);
     }
@@ -2897,6 +2910,7 @@ PanelWindow {
         filePlace = place;
         fileFolder = place.path;
         filePlaces = false;
+        filePathFromPlaces = false;
         input.text = "";
         loadRecent();
         refresh(true);
