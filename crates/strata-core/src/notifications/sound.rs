@@ -19,15 +19,18 @@
 //!    skipped.
 //! 5. The app is in `selfSounding` (it plays its own sounds): silence.
 //! 6. Urgency and source: `critical`, `agent` (`normal` if unset), else
-//!    `normal`.
+//!    `normal`. None for a transient notification (an OSD) unless critical.
 //!
 //! **Playing** ([`Player`]): `pw-play` reads the sound on its stdin, from a
 //! file strata-core opened and checked itself, so the player never opens a
 //! path a sender chose. One plays at a time; a critical sound cuts the one
-//! playing short, any other is dropped while one plays or within
-//! [`GAP`] of the last ([`Limiter`]). A player still running after
-//! [`PLAY_MAX`] is killed. With the lid shut and nothing docked, nothing
-//! plays (`away`, from logind).
+//! playing short (but not another critical one within [`GAP`]), any other
+//! is dropped while one plays or within [`GAP`] of the last ([`Limiter`]).
+//! One sound of each kind waits for the player, so a burst cannot crowd
+//! out a critical one. Lookups run on the blocking pool, given
+//! [`RESOLVE_MAX`]: a hung mount never holds up the runtime. A player still
+//! running after [`PLAY_MAX`] is killed. With the lid shut and nothing
+//! docked, nothing plays (`away`, from logind).
 //!
 //! **Theme** ([`find`]): the freedesktop sound theme spec's lookup, in
 //! `$XDG_DATA_HOME/sounds`, `$XDG_DATA_DIRS/*/sounds`, then the bundled
@@ -37,15 +40,15 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::future::Future;
 use std::io::{Seek, SeekFrom};
-use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::{store, Incoming, Rule, Source, Urgency};
@@ -56,8 +59,8 @@ pub const FILE_MAX: u64 = 1024 * 1024;
 pub const GAP: Duration = Duration::from_millis(1500);
 /// How long a player may run before it is killed.
 pub const PLAY_MAX: Duration = Duration::from_secs(10);
-/// Sounds waiting for the player; more are dropped (a burst plays once).
-const QUEUE: usize = 8;
+/// The longest a sound's lookup may take before it is skipped.
+const RESOLVE_MAX: Duration = Duration::from_secs(2);
 /// How deep a theme's `Inherits` are followed.
 const INHERITS_MAX: usize = 8;
 /// Longest `sound-name` and `sound-file` kept.
@@ -185,8 +188,11 @@ pub fn choose(n: &Incoming, rule: Option<Rule>, s: &Settings) -> Option<Request>
         (_, Source::Agent) => s.agent.as_ref().unwrap_or(&s.normal),
         _ => &s.normal,
     };
+    // A transient notification (an OSD, a passing notice) gets the level's
+    // sound only when critical; one it names itself still plays.
+    let quiet = n.transient && n.urgency != Urgency::Critical;
     let level: Vec<String> = Some(level.clone())
-        .filter(|l| valid_name(l))
+        .filter(|l| !quiet && valid_name(l))
         .into_iter()
         .collect();
     let mut request = Request {
@@ -388,18 +394,38 @@ pub fn find(theme: &str, name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
 /// file, never the path, so swapping it after the check does nothing.
 pub fn open_file(raw: &str) -> Result<File, &'static str> {
     let path = super::image::local_path(raw).ok_or("not a local absolute path")?;
-    let path = std::fs::canonicalize(path).map_err(|_| "cannot resolve")?;
+    // O_PATH opens nothing: no device's open runs, no FIFO blocks. What it
+    // names is checked on the handle, then that same inode is opened for
+    // reading through /proc, so no rename or symlink in between matters.
+    let handle = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH)
+        .open(&path)
+        .map_err(|_| "cannot open")?;
+    let meta = handle.metadata().map_err(|_| "cannot stat")?;
+    if !meta.is_file() {
+        return Err("not a regular file");
+    }
+    if meta.len() == 0 || meta.len() > FILE_MAX {
+        return Err("empty or too big");
+    }
+    let by_fd = format!("/proc/self/fd/{}", handle.as_raw_fd());
+    let real = std::fs::read_link(&by_fd).map_err(|_| "cannot resolve")?;
     if ["/proc", "/sys", "/dev"]
         .iter()
-        .any(|d| path.starts_with(d))
+        .any(|d| real.starts_with(d))
     {
         return Err("a special file system");
     }
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(&path)
+        .open(&by_fd)
         .map_err(|_| "cannot open")?;
+    let opened = file.metadata().map_err(|_| "cannot stat")?;
+    if (opened.dev(), opened.ino()) != (meta.dev(), meta.ino()) {
+        return Err("changed while opened");
+    }
     checked(file)
 }
 
@@ -437,41 +463,102 @@ pub enum Admit {
 #[derive(Debug, Default)]
 pub struct Limiter {
     last: Option<Instant>,
+    last_critical: Option<Instant>,
 }
 
 impl Limiter {
+    /// A critical sound cuts in, but not on another critical one within
+    /// [`GAP`]; any other waits for silence and [`GAP`] since the last.
     pub fn admit(&self, now: Instant, critical: bool, playing: bool) -> Admit {
+        let recent = |t: Option<Instant>| t.is_some_and(|l| now.duration_since(l) < GAP);
         match (critical, playing) {
+            (true, _) if recent(self.last_critical) => Admit::Drop,
             (true, true) => Admit::Preempt,
             (true, false) => Admit::Play,
             (false, true) => Admit::Drop,
-            (false, false) if self.last.is_some_and(|l| now.duration_since(l) < GAP) => Admit::Drop,
+            (false, false) if recent(self.last) => Admit::Drop,
             (false, false) => Admit::Play,
         }
     }
 
-    pub fn started(&mut self, now: Instant) {
+    pub fn started(&mut self, now: Instant, critical: bool) {
         self.last = Some(now);
+        if critical {
+            self.last_critical = Some(now);
+        }
     }
 }
 
 /// The sound player: a task fed by [`Chime::chime`], which never waits.
 pub struct Player {
-    tx: mpsc::Sender<Request>,
+    shared: Arc<Shared>,
+}
+
+/// What waits for the player task: one sound of each kind, the first
+/// (a burst sounds once anyway), so a critical one is never crowded out.
+#[derive(Default)]
+struct Slots {
+    critical: Option<Request>,
+    normal: Option<Request>,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct Shared {
+    slots: std::sync::Mutex<Slots>,
+    wake: tokio::sync::Notify,
+}
+
+impl Shared {
+    fn slots(&self) -> std::sync::MutexGuard<'_, Slots> {
+        self.slots.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The next sound, critical first; `None` once the player is gone.
+    async fn next(&self) -> Option<Request> {
+        loop {
+            {
+                let mut slots = self.slots();
+                if let Some(r) = slots.critical.take().or_else(|| slots.normal.take()) {
+                    return Some(r);
+                }
+                if slots.closed {
+                    return None;
+                }
+            }
+            // A wake before this keeps its permit, so none is missed.
+            self.wake.notified().await;
+        }
+    }
 }
 
 impl Chime for Player {
     fn chime(&self, request: Request) {
-        // Full: a burst already queued sounds enough.
-        let _ = self.tx.try_send(request);
+        {
+            let mut slots = self.shared.slots();
+            let slot = if request.critical {
+                &mut slots.critical
+            } else {
+                &mut slots.normal
+            };
+            slot.get_or_insert(request);
+        }
+        self.shared.wake.notify_one();
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.shared.slots().closed = true;
+        self.shared.wake.notify_one();
     }
 }
 
 impl Player {
     pub fn start(config: PlayerConfig, away: Away) -> Self {
-        let (tx, rx) = mpsc::channel(QUEUE);
-        tokio::spawn(run(rx, config, away));
-        Self { tx }
+        let shared = Arc::new(Shared::default());
+        tokio::spawn(run(shared.clone(), Arc::new(config), away));
+        Self { shared }
     }
 }
 
@@ -513,18 +600,45 @@ fn resolve(request: &Request, config: &PlayerConfig) -> Option<File> {
     })
 }
 
-async fn run(mut rx: mpsc::Receiver<Request>, config: PlayerConfig, away: Away) {
+async fn run(shared: Arc<Shared>, config: Arc<PlayerConfig>, away: Away) {
     let mut limiter = Limiter::default();
     let mut playing: Option<Playing> = None;
     let mut warned = false;
     let mut missing: BTreeSet<String> = BTreeSet::new();
-    while let Some(request) = rx.recv().await {
+    // A lookup that ran over [`RESOLVE_MAX`] (a hung mount): none starts
+    // until it returns, so at most one thread is ever stuck.
+    let mut stuck: Option<tokio::task::JoinHandle<Option<File>>> = None;
+    while let Some(request) = shared.next().await {
         let running = playing.as_ref().is_some_and(Playing::running);
         let admit = limiter.admit(Instant::now(), request.critical, running);
         if admit == Admit::Drop || away().await {
             continue;
         }
-        let Some(input) = resolve(&request, &config) else {
+        if stuck.as_ref().is_some_and(|j| !j.is_finished()) {
+            continue;
+        }
+        // Stats and opens can block (a hung network mount); the runtime
+        // has one thread, which the notification path needs.
+        let mut job = {
+            let (request, config) = (request.clone(), config.clone());
+            tokio::task::spawn_blocking(move || resolve(&request, &config))
+        };
+        let input = match tokio::time::timeout(RESOLVE_MAX, &mut job).await {
+            Ok(Ok(input)) => input,
+            Ok(Err(_)) => None,
+            Err(_) => {
+                tracing::warn!(
+                    "notification sound: finding {:?} took over {RESOLVE_MAX:?}; skipped",
+                    request
+                        .file
+                        .as_deref()
+                        .or(request.names.first().map(String::as_str))
+                );
+                stuck = Some(job);
+                continue;
+            }
+        };
+        let Some(input) = input else {
             let key = request.names.join(",");
             if missing.insert(key) {
                 tracing::info!(
@@ -559,7 +673,7 @@ async fn run(mut rx: mpsc::Receiver<Request>, config: PlayerConfig, away: Away) 
                 continue;
             }
         };
-        limiter.started(Instant::now());
+        limiter.started(Instant::now(), request.critical);
         playing = Some(supervise(child, config.program.clone()));
     }
 }
@@ -703,6 +817,26 @@ mod tests {
             ..n("x")
         };
         assert!(choose(&silent, None, &s).is_none());
+
+        // Transient: the level's sound only when critical; a named one plays.
+        let osd = Incoming {
+            transient: true,
+            ..n("volume")
+        };
+        assert!(choose(&osd, None, &s).is_none());
+        let osd_named = Incoming {
+            sound: Hint::fdo(false, None, Some("bell".into())),
+            ..osd.clone()
+        };
+        assert_eq!(
+            names(choose(&osd_named, None, &s)),
+            Some(vec!["bell".into()])
+        );
+        let osd_critical = Incoming {
+            urgency: Urgency::Critical,
+            ..osd.clone()
+        };
+        assert!(choose(&osd_critical, None, &s).is_some());
 
         // Off is off.
         let off = Settings {
@@ -885,12 +1019,17 @@ mod tests {
         let mut l = Limiter::default();
         let t = Instant::now();
         assert_eq!(l.admit(t, false, false), Admit::Play);
-        l.started(t);
+        l.started(t, false);
         assert_eq!(l.admit(t, false, true), Admit::Drop);
         assert_eq!(l.admit(t + GAP / 2, false, false), Admit::Drop);
         assert_eq!(l.admit(t + GAP, false, false), Admit::Play);
         assert_eq!(l.admit(t, true, true), Admit::Preempt);
         assert_eq!(l.admit(t, true, false), Admit::Play);
+        // A critical burst sounds once per GAP too.
+        l.started(t, true);
+        assert_eq!(l.admit(t + GAP / 2, true, true), Admit::Drop);
+        assert_eq!(l.admit(t + GAP / 2, true, false), Admit::Drop);
+        assert_eq!(l.admit(t + GAP, true, true), Admit::Preempt);
     }
 
     /// A player that writes what it was given to `log`, then sleeps.
@@ -963,6 +1102,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_burst_cannot_crowd_out_a_critical_sound() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("log");
+        let player = Player::start(script(tmp.path(), &log, "30"), here());
+        // All before the player task runs: the normal ones share one slot.
+        for _ in 0..20 {
+            player.chime(request("message-new-instant", false));
+        }
+        player.chime(request("dialog-warning", true));
+        assert_eq!(played(&log, 1).await, ["critical"]);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(played(&log, 2).await, ["critical"]);
+    }
+
+    #[tokio::test]
     async fn away_plays_nothing_and_missing_sounds_are_skipped() {
         let tmp = tempfile::tempdir().unwrap();
         let log = tmp.path().join("log");
@@ -974,6 +1128,8 @@ mod tests {
 
         let player = Player::start(script(tmp.path(), &log, "0"), here());
         player.chime(request("camera-shutter", true));
+        // Missing, so nothing started: the next critical one is not held off.
+        tokio::time::sleep(Duration::from_millis(100)).await;
         player.chime(Request {
             file: Some("/dev/zero".into()),
             names: vec!["dialog-warning".into()],

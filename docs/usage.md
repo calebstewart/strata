@@ -293,11 +293,11 @@ Many chat apps play their own sounds, and strata can't tell when they do. So str
 3. An app that names a sound gets it: `sound-name` from the theme, or `sound-file` (a local file of at most 1 MiB). A portal app can also hand over a sound file.
 4. A portal app that asks for the `default` sound gets one, even if it's on the built-in list.
 5. Apps on the built-in list make no sound.
-6. Everything else plays the sound for its urgency.
+6. Everything else plays the sound for its urgency. A transient notification (an on-screen display, say) plays none unless it's critical.
 
 If an app you use doubles up (Discord in a browser tab, say), set it to silent with `m` or `strata notifications rule`. If the app's own sound is off and you want strata's, take it off the built-in list ([`selfSounding`](configuration.md#sounds)).
 
-Bursts play once: one sound at a time, at most one every 1.5 seconds. A critical sound cuts in. Sounds play through PipeWire as a notification stream, so the volume mixer shows them, and they need PipeWire running.
+Bursts play once: one sound at a time, at most one every 1.5 seconds. A critical sound cuts in, but critical ones too play at most once every 1.5 seconds. Sounds play through PipeWire as a notification stream, so the volume mixer shows them, and they need PipeWire running.
 
 ## Clipboard history
 
