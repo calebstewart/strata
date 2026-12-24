@@ -187,6 +187,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The palette's "<project> opens with…" (#365): rows, ticking,
+          # what is saved, offscreen.
+          first-open = import ./nix/tests/first-open.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # Portal dialogs in the shell: which are taken, which answered
           # 2, each once, offscreen.
           portal-dialogs = import ./nix/tests/portal-dialogs.nix {

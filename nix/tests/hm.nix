@@ -71,6 +71,11 @@ let
           lock.fingerprint.enable = true;
           lock.gnomeKeyring.enable = true;
           terminal.restoreCommands = [ "nvim" ];
+          projects.firstOpen = [
+            "agents"
+            { app = "obsidian"; }
+            { command = [ "true" ]; }
+          ];
           notifications.mute = [ "Spotify" ];
           notifications.noToasts = [ "Slack" ];
           binds.test = {
@@ -538,6 +543,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and (.share.slurp | endswith("/bin/slurp"))
     and (.capture.pwDump | endswith("/bin/pw-dump"))
     and .polkit == {"enable": true, "maxFailures": 3}
+    and .projects == {"firstOpen": ["agents", {"app": "obsidian"}, {"command": ["true"]}]}
     and (has("remote") | not)
     and .nightLight == {"enable": true, "temperature": 4000, "schedule": null, "location": null}
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }

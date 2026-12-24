@@ -44,6 +44,7 @@ mod awake;
 mod capture;
 mod clipboard;
 mod config;
+mod desktop;
 mod fdstore;
 mod hypr;
 mod logind;
@@ -165,6 +166,9 @@ async fn run(config: Config) -> Result<(), String> {
             "version": env!("CARGO_PKG_VERSION"),
             "protocol": strata_ipc::PROTOCOL_VERSION,
             "layout": config.layout,
+            // What a project with nothing in it opens with unless it has
+            // its own (project::first_open), for the palette to say.
+            "firstOpen": config.projects.first_open,
         }),
     );
 

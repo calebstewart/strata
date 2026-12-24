@@ -8827,6 +8827,7 @@ async fn home_claims_no_agents_and_has_no_agent_window() {
         color: None,
         default_permission_mode: None,
         default_model: None,
+        first_open: None,
         home: true,
     });
     service.set_projects(Some(&serde_json::to_value(&list).unwrap()));

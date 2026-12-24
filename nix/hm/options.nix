@@ -263,6 +263,55 @@ in
       };
     };
 
+    projects.firstOpen = lib.mkOption {
+      type = lib.types.listOf (
+        lib.types.either
+          (lib.types.enum [
+            "agents"
+            "terminal"
+          ])
+          (
+            lib.types.submodule {
+              options = {
+                app = lib.mkOption {
+                  type = lib.types.nullOr lib.types.str;
+                  default = null;
+                  example = "org.mozilla.firefox";
+                  description = "An installed app's desktop id (without `.desktop`), started in the project's root.";
+                };
+                command = lib.mkOption {
+                  type = lib.types.nullOr (lib.types.nonEmptyListOf lib.types.str);
+                  default = null;
+                  example = [
+                    "firefox"
+                    "--new-window"
+                  ];
+                  description = "A program and its arguments, started in the project's root.";
+                };
+              };
+            }
+          )
+      );
+      default = [ "agents" ];
+      example = lib.literalExpression ''
+        [ "terminal" { app = "obsidian"; } { command = [ "firefox" "--new-window" ]; } ]
+      '';
+      description = ''
+        What a project opens with when it opens with nothing in it: no saved
+        terminals, no windows on its workspace or hidden with it. `"agents"`
+        is its agent window, `"terminal"` a terminal at its root (what every
+        project opened with before), `{ app = "<desktop id>"; }` an installed
+        app (its desktop entry, in the terminal if it says so), and
+        `{ command = [ ... ]; }` a program, each started in the project's
+        root, in its own scope; a command is not in a terminal (wrap it in
+        your terminal yourself for one that is). Set exactly one of `app` and
+        `command` in an entry. In order; an empty list opens nothing. A
+        project's own setting (the palette's "opens with…", or
+        `strata project first-open`) wins; it picks from agents, terminal and
+        installed apps, so a command is set here.
+      '';
+    };
+
     ui.scale = lib.mkOption {
       type = lib.types.numbers.positive;
       default = 1.0;

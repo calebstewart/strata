@@ -28,6 +28,7 @@
 //! `snapshotIntervalSecs`. Diffing the list is simpler and more robust than
 //! interpreting each event.
 
+pub mod first_open;
 pub mod idle;
 mod monitors;
 pub mod rpc;
@@ -43,7 +44,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::json;
-use strata_ipc::{ProjectInfo, RpcError, WindowInfo};
+use strata_ipc::{Opener, OpenerName, ProjectInfo, RpcError, WindowInfo};
 use tokio::sync::{mpsc, Mutex};
 
 use crate::config::Config;
@@ -67,6 +68,18 @@ const DEBOUNCE: Duration = Duration::from_millis(40);
 /// The title of a project's agent window, before the project's workspace
 /// (`AgentWindows.title` in the shell: "Agents · strata").
 pub const AGENT_WINDOW_TITLE_PREFIX: &str = "Agents · ";
+
+/// The workspace named in an agent window's title ("Agents · strata"), or
+/// None for any other window. Its first title, since a window may retitle
+/// itself.
+fn agent_window_workspace(client: &hypr::Client) -> Option<&str> {
+    let title = if client.initial_title.is_empty() {
+        &client.title
+    } else {
+        &client.initial_title
+    };
+    title.strip_prefix(AGENT_WINDOW_TITLE_PREFIX)
+}
 
 /// Events after which the window list or workspaces may have changed: these
 /// re-read `j/clients` (debounced). Title and focus changes, which shells
@@ -108,6 +121,10 @@ struct Inner {
     /// The project on the focused workspace, as of the last full publish.
     active_project: Option<i64>,
     launches: Vec<PendingLaunch>,
+    /// Project id -> when its agent window was asked for as what it opens
+    /// with, until the window maps (or [`LAUNCH_TIMEOUT`]): like a pending
+    /// launch, it keeps a second open from asking again.
+    agent_window_asks: HashMap<i64, Instant>,
     /// Terminal row id -> when its window closed.
     removals: HashMap<i64, Instant>,
     /// Scratch terminals started and not yet mapped.
@@ -158,8 +175,12 @@ pub struct OpenResult {
     pub project: ProjectInfo,
     /// Hidden windows brought back.
     pub shown: usize,
-    /// Terminals started (restored, or a first one for a new project).
+    /// Terminals and programs started: restored terminals, or what a
+    /// project with nothing in it opens with (see [`first_open`]).
     pub launched: usize,
+    /// The project opened with nothing in it and its agent window was asked
+    /// for (the `agent.window.open` event).
+    pub agents: bool,
 }
 
 /// A terminal start, ready to hand to the spawner.
@@ -172,8 +193,11 @@ struct Launch {
 struct Prepared {
     /// By terminal row id.
     saved: HashMap<i64, Launch>,
-    /// The first terminal of a project that has none.
-    fresh: Launch,
+    /// What a project with nothing in it starts (its first terminal, its
+    /// commands), in order (see [`first_open`]).
+    first: Vec<Launch>,
+    /// It asks for its agent window as well.
+    first_agents: bool,
 }
 
 pub struct ProjectService {
@@ -391,6 +415,9 @@ impl ProjectService {
         inner
             .launches
             .retain(|l| l.started.elapsed() < LAUNCH_TIMEOUT);
+        inner
+            .agent_window_asks
+            .retain(|_, at| at.elapsed() < LAUNCH_TIMEOUT);
         let proc = &self.proc;
         inner.scratch_launches.retain(|l| l.pending(proc));
         if !inner.connected {
@@ -486,6 +513,28 @@ impl ProjectService {
         let mut detached: Vec<i64> = Vec::new();
         for (address, client) in &windows {
             if client.class != self.config.terminal.class {
+                // An app or command a project opened with (first_open), as
+                // it maps: put on its project even if the user switched
+                // workspace meanwhile, and no longer pending (so the
+                // project can open with it again once it is closed).
+                // Only new windows: one already listed is the user's.
+                if inner.listed && !inner.windows.contains_key(address) {
+                    if let Some(i) = inner.launches.iter().position(|l| {
+                        l.terminal_id.is_none() && self.proc.descends_from(client.pid, l.pid)
+                    }) {
+                        let launch = inner.launches.remove(i);
+                        let on_it = projects
+                            .iter()
+                            .find(|p| p.id == launch.project_id)
+                            .is_some_and(|p| p.owns(client.workspace.key()));
+                        if !on_it {
+                            moves.push(Dispatch::MoveWindowSilent {
+                                address: address.clone(),
+                                workspace: launch.workspace.clone(),
+                            });
+                        }
+                    }
+                }
                 continue;
             }
             let ws = client.workspace.key();
@@ -549,6 +598,17 @@ impl ProjectService {
                 (None, Some(project)) => created.push((project.id, address.clone())),
                 (None, None) => {}
             }
+        }
+        // An agent window asked for has mapped: its project is no longer
+        // waiting for it.
+        if !inner.agent_window_asks.is_empty() {
+            let mapped: Vec<i64> = windows
+                .values()
+                .filter_map(agent_window_workspace)
+                .filter_map(|ws| projects.iter().find(|p| p.workspace == ws))
+                .map(|p| p.id)
+                .collect();
+            inner.agent_window_asks.retain(|id, _| !mapped.contains(id));
         }
         if inner.listed {
             moves.extend(self.place_design_windows(&inner.windows, &windows, &projects));
@@ -750,12 +810,7 @@ impl ProjectService {
             if before.contains_key(address) {
                 continue;
             }
-            let title = if client.initial_title.is_empty() {
-                &client.title
-            } else {
-                &client.initial_title
-            };
-            let Some(workspace) = title.strip_prefix(AGENT_WINDOW_TITLE_PREFIX) else {
+            let Some(workspace) = agent_window_workspace(client) else {
                 continue;
             };
             let Some(project) = projects.iter().find(|p| p.workspace == workspace) else {
@@ -982,10 +1037,12 @@ impl ProjectService {
             .any(|c| project.owns(c.workspace.key()));
 
         let mut launched = 0;
-        // (Opening twice before the first terminal maps must not start a
+        // (Opening twice before the first window maps must not start a
         // second one.)
-        let launching =
-            extra.is_some() || inner.launches.iter().any(|l| l.project_id == project.id);
+        let launching = extra.is_some()
+            || inner.launches.iter().any(|l| l.project_id == project.id)
+            || inner.agent_window_asks.contains_key(&project.id);
+        let mut agents = false;
         if fresh
             && rows.is_empty()
             && !on_workspace
@@ -993,9 +1050,20 @@ impl ProjectService {
             && !launching
             && !project.is_home()
         {
-            // A new project starts with one terminal at its root.
-            self.launch(&mut inner, &project, &target, None, &prepared.fresh)?;
-            launched += 1;
+            // A project with nothing in it starts what it is set to open
+            // with: by default its agent window (#365).
+            // One that fails to start is logged and skipped: the rest, and
+            // the project itself, still open.
+            for launch in &prepared.first {
+                match self.launch(&mut inner, &project, &target, None, launch) {
+                    Ok(()) => launched += 1,
+                    Err(err) => tracing::warn!("project {}: {}", project.name, err.message),
+                }
+            }
+            if prepared.first_agents {
+                inner.agent_window_asks.insert(project.id, Instant::now());
+                agents = true;
+            }
         }
         for row in detached {
             // A row saved after the snapshot was prepared has no launch
@@ -1013,6 +1081,16 @@ impl ProjectService {
         }
         // Reflect the moves and focus without waiting for the events.
         self.refresh(&mut inner).await?;
+        if agents {
+            // After the refresh, which publishes the project (a new one
+            // included), so the shell knows it when it hears this. The
+            // shell opens the project again without a terminal, and maps
+            // the window on its workspace.
+            self.hub.emit(
+                "agent.window.open",
+                json!({"project": project.id, "agent": null}),
+            );
+        }
         let info = self
             .infos(&inner)?
             .into_iter()
@@ -1028,11 +1106,13 @@ impl ProjectService {
             project: info,
             shown: parked.len(),
             launched,
+            agents,
         })
     }
 
     /// The launches `open` may need, for the project's saved terminals and
-    /// for a first one at its root, with their arguments already sanitised.
+    /// for what it opens with when it has nothing in it, with their
+    /// arguments already sanitised.
     async fn prepare_launches(&self, project: &ProjectRow) -> Result<Prepared, RpcError> {
         let rows: Vec<TerminalRow> = store::terminals(&self.store.conn())
             .map_err(db_err)?
@@ -1041,6 +1121,10 @@ impl ProjectService {
             .collect();
         let config = self.config.terminal.clone();
         let root = PathBuf::from(&project.path);
+        let openers = project
+            .first_open
+            .clone()
+            .unwrap_or_else(|| self.config.projects.first_open.clone());
         tokio::task::spawn_blocking(move || {
             let saved = rows
                 .iter()
@@ -1057,11 +1141,47 @@ impl ProjectService {
                     )
                 })
                 .collect();
-            let fresh = Launch {
-                argv: terminal::launch_argv(&config, &root, None),
-                cwd: root.clone(),
-            };
-            Prepared { saved, fresh }
+            let mut first = Vec::new();
+            let mut first_agents = false;
+            for opener in &openers {
+                match opener {
+                    Opener::Named(OpenerName::Agents) => first_agents = true,
+                    Opener::Named(OpenerName::Terminal) => first.push(Launch {
+                        argv: terminal::launch_argv(&config, &root, None),
+                        cwd: root.clone(),
+                    }),
+                    Opener::App(a) => match first_open::app_launch(&config, &a.app) {
+                        Ok(argv) => first.push(Launch {
+                            argv,
+                            cwd: root.clone(),
+                        }),
+                        Err(err) => tracing::warn!("cannot open {opener}: {err}"),
+                    },
+                    Opener::Command(c) => {
+                        let Some(program) = c.command.first() else {
+                            continue;
+                        };
+                        match crate::palette::launch::command(
+                            &config,
+                            &c.command,
+                            crate::palette::launch::fallback_id(program),
+                            false,
+                            &crate::palette::random_suffix(),
+                        ) {
+                            Ok(argv) => first.push(Launch {
+                                argv,
+                                cwd: root.clone(),
+                            }),
+                            Err(err) => tracing::warn!("cannot open {opener}: {err}"),
+                        }
+                    }
+                }
+            }
+            Prepared {
+                saved,
+                first,
+                first_agents,
+            }
         })
         .await
         .map_err(|e| RpcError::internal(format!("cannot prepare terminals: {e}")))
@@ -1314,6 +1434,7 @@ impl ProjectService {
         // Nothing kept in memory may name it, or its workspace, which the
         // next project of that name takes.
         inner.launches.retain(|l| l.project_id != project.id);
+        inner.agent_window_asks.remove(&project.id);
         for id in terminals {
             inner.removals.remove(&id);
         }
@@ -1345,6 +1466,44 @@ impl ProjectService {
                     .filter(|a| a["projectId"].as_i64() == Some(id))
                     .count()
             })
+    }
+
+    /// `project.firstOpen`: sets (or, with `None`, clears, so the daemon's
+    /// default applies) what the project opens with when it opens with
+    /// nothing in it (#365, see [`first_open`]). Home opens with nothing,
+    /// so it takes no setting.
+    pub async fn set_first_open(
+        &self,
+        key: &str,
+        first_open: Option<Vec<Opener>>,
+    ) -> Result<ProjectInfo, RpcError> {
+        if let Some(list) = &first_open {
+            first_open::check_project(list).map_err(RpcError::invalid_params)?;
+        }
+        let project = self.resolve(Some(key)).await?;
+        if project.is_home() {
+            return Err(RpcError::invalid_params("Home opens with nothing"));
+        }
+        store::set_first_open(&self.store.conn(), project.id, first_open.as_deref())
+            .map_err(db_err)?;
+        let list = first_open
+            .as_ref()
+            .unwrap_or(&self.config.projects.first_open);
+        let what = if list.is_empty() {
+            "nothing".to_owned()
+        } else {
+            list.iter()
+                .map(|o| o.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        tracing::info!("project {} opens with {what} when empty", project.name);
+        let inner = self.inner.lock().await;
+        self.publish(&inner);
+        self.infos(&inner)?
+            .into_iter()
+            .find(|p| p.id == project.id)
+            .ok_or_else(|| RpcError::internal("project vanished"))
     }
 
     pub async fn list(&self) -> Result<Vec<ProjectInfo>, RpcError> {
@@ -1500,6 +1659,7 @@ fn project_infos(
                 color: p.color,
                 default_permission_mode: p.default_permission_mode.clone(),
                 default_model: p.default_model.clone(),
+                first_open: p.first_open.clone(),
                 home: p.is_home(),
             }
         })

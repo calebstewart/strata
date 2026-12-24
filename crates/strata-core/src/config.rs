@@ -47,6 +47,7 @@ pub struct Config {
     pub share: ShareConfig,
     pub capture: CaptureConfig,
     pub polkit: PolkitConfig,
+    pub projects: ProjectsConfig,
     /// The Home project's directory (every numbered workspace is Home).
     /// Default: `$HOME`, filled in by the daemon at start. `None` here
     /// (and in tests) means no Home project.
@@ -84,6 +85,7 @@ impl Default for Config {
             share: ShareConfig::default(),
             capture: CaptureConfig::default(),
             polkit: PolkitConfig::default(),
+            projects: ProjectsConfig::default(),
             home: None,
             remote: RemoteConfig::default(),
             theme: None,
@@ -112,6 +114,24 @@ impl Default for AgentHostConfig {
             restart: ["systemctl", "--user", "restart", "strata-sidecar.service"]
                 .map(String::from)
                 .to_vec(),
+        }
+    }
+}
+
+/// Projects (crate::project).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectsConfig {
+    /// What a project opens with when it opens with nothing in it, unless
+    /// it has its own (`project.firstOpen`): see project::first_open.
+    /// Default: the agent window alone.
+    pub first_open: Vec<strata_ipc::Opener>,
+}
+
+impl Default for ProjectsConfig {
+    fn default() -> Self {
+        Self {
+            first_open: crate::project::first_open::default_openers(),
         }
     }
 }
@@ -486,7 +506,19 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        serde_json::from_str(&text).map_err(|e| format!("invalid {}: {e}", path.display()))
+        let mut config: Self =
+            serde_json::from_str(&text).map_err(|e| format!("invalid {}: {e}", path.display()))?;
+        // A bad entry is dropped, not fatal: the daemon still starts.
+        let (kept, dropped) =
+            crate::project::first_open::sanitize(std::mem::take(&mut config.projects.first_open));
+        for problem in dropped {
+            tracing::warn!(
+                "{}: projects.firstOpen: {problem}: left out",
+                path.display()
+            );
+        }
+        config.projects.first_open = kept;
+        Ok(config)
     }
 }
 
@@ -512,6 +544,7 @@ mod tests {
         assert_eq!(config.clipboard_history, ClipboardHistoryConfig::default());
         assert!(config.clipboard_history.enabled);
         assert!(!config.remote.enable);
+        assert_eq!(config.projects.first_open, vec![strata_ipc::Opener::AGENTS]);
     }
 
     #[test]
@@ -530,7 +563,8 @@ mod tests {
                 "share": {"slurp": "/bin/slurp"},
                 "capture": {"pwDump": "/bin/pw-dump"},
                 "clipboardHistory": {"enabled": true, "maxEntries": 20, "maxTextBytes": 1024, "maxImageBytes": 2048, "maxTotalBytes": 4096, "excludeClasses": ["KeePassXC"], "excludeSources": ["chrome-extension://x/"]},
-                "remote": {"enable": true}
+                "remote": {"enable": true},
+                "projects": {"firstOpen": ["terminal", {"command": ["firefox"]}]}
             }"#,
         )
         .unwrap();
@@ -555,6 +589,13 @@ mod tests {
             }
         );
         assert!(config.remote.enable);
+        assert_eq!(
+            config.projects.first_open,
+            vec![
+                strata_ipc::Opener::TERMINAL,
+                strata_ipc::Opener::command(vec!["firefox".into()])
+            ]
+        );
         assert_eq!(config.layout, Layout::Zones);
         assert_eq!(config.hyprland.dispatch_syntax, DispatchSyntax::Hyprlang);
         assert_eq!(config.terminal.restore_commands, vec!["nvim"]);

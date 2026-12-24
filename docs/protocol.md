@@ -30,7 +30,7 @@ Request (client → daemon):
 Response (daemon → client), exactly one of `result` and `error`:
 
 ```json
-{"jsonrpc": "2.0", "id": 1, "result": {"project": {"id": 1, "name": "strata"}, "shown": 0, "launched": 1}}
+{"jsonrpc": "2.0", "id": 1, "result": {"project": {"id": 1, "name": "strata"}, "shown": 0, "launched": 1, "agents": false}}
 {"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": "no project foo"}}
 ```
 
@@ -86,9 +86,9 @@ Params: exactly one of
 - `{"path": "/abs/dir"}`: a directory inside the project. The project is the nearest ancestor containing `.git` (or the directory itself outside a repository). Created on first use. Relative paths are refused: the daemon does not share the caller's working directory.
 - `{"project": <key>}`: an existing project, where a key is its id (number or numeric string), path, workspace name or display name.
 
-Shows the project's hidden windows, switches to its workspace, and starts every saved terminal that has no window (after a reboot, all of them). With more than one monitor: a project shown or open on another monitor is shown there and focus goes to it, without moving it; a closed one opens on the focused monitor, which becomes [its monitor](#monitors). A project with no terminals and no windows gets one terminal at its root, unless `"terminal": false` is given (with either form): the agent window opens its project so, to be the only window on an empty workspace.
+Shows the project's hidden windows, switches to its workspace, and starts every saved terminal that has no window (after a reboot, all of them). With more than one monitor: a project shown or open on another monitor is shown there and focus goes to it, without moving it; a closed one opens on the focused monitor, which becomes [its monitor](#monitors). A project other than Home with no terminals and no windows (none on its workspace, none hidden, none on their way) opens with its [first-open list](#projectfirstopen): by default its agent window, which strata-core asks the shell for with the [`agent.window.open` event](#events) once the project is published; else a terminal at its root, or programs started there. Not when `"terminal": false` is given (with either form): the agent window opens its project so, to be the only window on an empty workspace. Opening it again before what it opened with maps starts nothing more.
 
-Returns `{"project": Project, "shown": int, "launched": int}`: windows brought back and terminals started.
+Returns `{"project": Project, "shown": int, "launched": int, "agents": bool}`: windows brought back, terminals and programs started, and whether the agent window was asked for.
 
 ### `project.close`
 
@@ -115,6 +115,10 @@ Params: `{"project": <key>, "mode": string | null}`. Sets the permission mode ne
 ### `project.defaultModel`
 
 Params: `{"project": <key>, "model": string | null}`. Sets the model new hosted sessions in the project start on when none is picked for them ([agents.md](agents.md#a-projects-default-model)): an alias Claude Code takes (`sonnet`, `opus[1m]`) or a full id (`claude-opus-5-5`), as `agent.model` takes it. `null`, `"default"` or `"none"` clears it, leaving it to Claude Code's settings. -32602 for a value that is not a model name, and -32001 for an unknown project. It is stored (`projects.default_model`) and published in the `projects` part. Sessions that exist already keep their own model. Returns the `Project`.
+
+### `project.firstOpen`
+
+Params: `{"project": <key>, "firstOpen": [Opener] | null}`. Sets what the project opens with when it opens with nothing in it (see [`project.open`](#projectopen)), in order. An `Opener` is `"agents"` (its agent window), `"terminal"` (a terminal at its root) or `{"app": "<desktop id>"}` (an installed app, without `.desktop`: strata-core reads its desktop entry when the project opens and starts its `Exec` in the project's root, as `app.launch` does, in the terminal for `Terminal=true`; one no longer installed is skipped). `[]` opens nothing; `null` clears it, so `projects.firstOpen` in the daemon's config decides (the `core` part's `firstOpen`, `["agents"]` by default). The config also takes `{"command": [program, args...]}`, a program started in the root through the terminal launcher's scope, not in a terminal; a project's own list does not. -32602 for more than 8, an opener listed twice, an app that is not a desktop id, a `command`, or Home, which opens with nothing; -32001 for an unknown project. Stored (`projects.first_open`) and published in the `projects` part. Returns the `Project`. The palette's "<project> opens with…" and `strata project first-open` call it.
 
 ### `project.rename`
 
@@ -654,6 +658,7 @@ A `ReviewNote` is `{"id", "path", "lines": [Line], "more", "new": [first, last] 
   "color": 0,
   "defaultPermissionMode": "auto",
   "defaultModel": "sonnet",
+  "firstOpen": null,
   "home": false
 }
 ```
@@ -671,6 +676,7 @@ A `ReviewNote` is `{"id", "path", "lines": [Line], "more", "new": [first, last] 
 | `color` | Index into the theme's project colours (`Theme.projectColor(index)` in QML), or `null`. An open project holds the smallest index no other open project holds, taken when it is opened and kept until it is closed, including across a daemon restart. A closed project has `null`: its colour is freed for others, and it gets the lowest free one when opened again. Show a neutral swatch for `null`. The theme wraps the index around its palette, so colours repeat only past the palette's length. |
 | `defaultPermissionMode` | The permission mode new hosted sessions in it start in when none is picked for them (`project.defaultMode`), or `null`: Claude Code's settings decide. Never `bypassPermissions`. Absent from an older daemon. |
 | `defaultModel` | The model new hosted sessions in it start on when none is picked for them (`project.defaultModel`): an alias or a full id, or `null`, in which case Claude Code's settings decide. Absent from an older daemon. |
+| `firstOpen` | What it opens with when it opens with nothing in it (`project.firstOpen`): a list of openers, or `null` for the daemon's default (`projects.firstOpen` in its config). Absent from an older daemon. |
 | `home` | The Home project: the home directory (`home` in the config, default `$HOME`), which owns every numbered workspace (`1`, `2`, …), so each monitor starts in it. Select its workspaces by number. It is never closed, holds no colour (`color` is `null`), and has no agents: no session links to it, and `agent.window.open` refuses it. Absent (false) from an older daemon. |
 
 ## State stream
@@ -689,10 +695,10 @@ After `state.subscribe`, the daemon sends:
 **`core`**: the daemon itself.
 
 ```json
-{"version": "0.1.0", "protocol": 1, "layout": "scrolling"}
+{"version": "0.1.0", "protocol": 1, "layout": "scrolling", "firstOpen": ["agents"]}
 ```
 
-`layout` is `programs.strata.layout`: `"scrolling"` or `"zones"`.
+`layout` is `programs.strata.layout`: `"scrolling"` or `"zones"`. `firstOpen` is what a project with nothing in it opens with unless it has its own (`programs.strata.projects.firstOpen`; see [`project.firstOpen`](#projectfirstopen)). Absent from an older daemon.
 
 **`hyprland`**: the compositor connection and focus.
 
