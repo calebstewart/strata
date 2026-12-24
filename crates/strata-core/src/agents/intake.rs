@@ -1467,11 +1467,15 @@ impl AgentService {
             })?;
         // Told with the next prompt, as the GitHub writes' outcomes are,
         // but stored: the closed card is.
-        intake.closed_notes.push(format!(
-            "[strata] The user closed your proposed session {} (branch {}) without starting \
-             it. Propose it again only if they ask.",
-            quote(&proposal.title),
-            quote(&proposal.branch)
+        intake.closed_notes.push(super::receipts::proposal_block(
+            &proposal.title,
+            &proposal.branch,
+            &format!(
+                "The user closed your proposed session {} (branch {}) without starting it. \
+                 Propose it again only if they ask.",
+                quote(&proposal.title),
+                quote(&proposal.branch)
+            ),
         ));
         let id = intake.agent.clone();
         self.save_intake_locked(&mut inner, &id);

@@ -32,7 +32,11 @@
 // and folded (BriefBubble.qml). Design notes a prompt carried show as
 // cards under its text, not as the <design-notes> block (PromptNotes.qml);
 // review notes likewise, not as the <review-notes> block
-// (PromptReviewNotes.qml).
+// (PromptReviewNotes.qml). strata's notes on intake's cards (a GitHub
+// write approved or declined, a proposal closed) show as lines under the
+// prompt (ReceiptLine.qml), not as their blocks; a filed issue's line
+// offers a session for it, through the window (`issueSession`,
+// `issueStarting`, the receipt* signals).
 import QtQuick
 import ".."
 
@@ -50,6 +54,10 @@ Item {
     property bool planShown: false
     property int planNotes: 0
     property var planArmed: -1
+    // For a receipt's filed issue n: the session open for it ("": none),
+    // and whether one is being started. The window's, read in bindings.
+    property var issueSession: n => ""
+    property var issueStarting: n => false
 
     // What the conversation has cost so far (the last turn result's
     // running total, an estimate; -1 before any) and how many prompts it
@@ -58,6 +66,9 @@ Item {
     property int prompts: 0
     // The first prompt's key, when the history starts at the beginning.
     property string firstPrompt: ""
+    // The newest prompt's key: only its receipts start a session in one
+    // click (ReceiptLine.qml's `fresh`).
+    property string lastPrompt: ""
     // The uuids its prompts were sent with: a queued reply (`live.queued`)
     // listed here has reached the conversation. Read with `rev`.
     property var delivered: ({})
@@ -96,6 +107,10 @@ Item {
     // them, with the reply box's text.
     signal approvePlan(var id)
     signal keepPlanning(var id)
+    signal receiptStartSession(int issue, string repo)
+    signal receiptEditSession(int issue, string repo)
+    signal receiptOpenSession(string agent)
+    signal receiptOpenUrl(string url)
 
     ListModel {
         id: rows
@@ -117,6 +132,7 @@ Item {
         spentUsd = -1;
         prompts = 0;
         firstPrompt = "";
+        lastPrompt = "";
         delivered = {};
         rev++;
     }
@@ -197,6 +213,7 @@ Item {
         if (item.kind === "prompt") {
             if (prompts === 0 && omitted === 0)
                 firstPrompt = key;
+            lastPrompt = key;
             prompts++;
             if (typeof item.uuid === "string") {
                 delivered[item.uuid] = true;
@@ -521,9 +538,9 @@ Item {
             // What you asked, on the right; a brief from intake marked
             // as one. What it carried (#235) shows as chips above it:
             // names and sizes, never an image. What strata added to it
-            // (`strata`: a resumed idea's snapshot, a request to park)
-            // is a quiet line under it, or all there is when strata
-            // sent it alone.
+            // (`strata`: a resumed idea's snapshot, a request to park;
+            // `receipts`: its notes on intake's cards) is quiet lines
+            // under it, or all there is when strata sent it alone.
             Component {
                 id: promptRow
 
@@ -531,12 +548,14 @@ Item {
                     readonly property bool brief: root.fromIntake && row.key === root.firstPrompt
                     readonly property var attached: row.item.attachments ?? []
                     readonly property string strata: root.strataLine(row.item.strata)
+                    readonly property var receipts: row.item.receipts ?? []
+                    readonly property bool hasBelow: strata !== "" || receipts.length > 0
                     readonly property real chipsHeight: attached.length > 0 ? sentChips.implicitHeight + (bubble.visible ? Theme.spaceXs : 0) : 0
-                    // The chips and bubble, above the strata line.
+                    // The chips and bubble, above strata's lines.
                     readonly property real above: brief ? briefBubble.height : chipsHeight + (bubble.visible ? bubble.height : 0)
 
                     width: row.inner
-                    height: above + (strata !== "" ? (above > 0 ? Theme.spaceXs : 0) + strataLine.implicitHeight : 0)
+                    height: above + (hasBelow ? (above > 0 ? Theme.spaceXs : 0) + below.implicitHeight : 0)
 
                     AttachmentChips {
                         id: sentChips
@@ -574,8 +593,8 @@ Item {
                         readonly property bool hasText: !anyNotes || (row.item.text ?? "") !== ""
                         readonly property real widest: row.inner * 0.8 - 2 * Theme.spaceM
 
-                        // Attachments or strata's line alone: no bubble.
-                        visible: !parent.brief && (anyNotes || (row.item.text ?? "") !== "" || (parent.attached.length === 0 && parent.strata === ""))
+                        // Attachments or strata's lines alone: no bubble.
+                        visible: !parent.brief && (anyNotes || (row.item.text ?? "") !== "" || (parent.attached.length === 0 && !parent.hasBelow))
                         anchors.right: parent.right
                         y: parent.chipsHeight
                         width: (anyNotes ? widest : Math.min(promptText.implicitWidth, widest)) + 2 * Theme.spaceM
@@ -616,18 +635,49 @@ Item {
                         }
                     }
 
-                    Text {
-                        id: strataLine
+                    Column {
+                        id: below
 
-                        visible: parent.strata !== ""
+                        readonly property var receipts: parent.receipts
+
+                        visible: parent.hasBelow
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
-                        width: Math.min(implicitWidth, row.inner * 0.8)
-                        wrapMode: Text.Wrap
-                        textFormat: Text.PlainText
-                        text: parent.strata
-                        color: Theme.text3
-                        font: Theme.hint
+                        width: row.inner * 0.8
+                        spacing: Theme.spaceXs
+
+                        Text {
+                            id: strataLine
+
+                            visible: text !== ""
+                            anchors.right: parent.right
+                            width: Math.min(implicitWidth, parent.width)
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                            text: below.parent.strata
+                            color: Theme.text3
+                            font: Theme.hint
+                        }
+
+                        Repeater {
+                            model: below.receipts
+
+                            ReceiptLine {
+                                required property var modelData
+                                readonly property int issue: modelData.created === true ? modelData.number ?? 0 : 0
+
+                                anchors.right: parent.right
+                                width: Math.min(implicitWidth, below.width)
+                                receipt: modelData
+                                fresh: row.key === root.lastPrompt
+                                sessionAgent: issue > 0 ? root.issueSession(issue) : ""
+                                startingSession: issue > 0 && root.issueStarting(issue)
+                                onStartSession: (n, repo) => root.receiptStartSession(n, repo)
+                                onEditSession: (n, repo) => root.receiptEditSession(n, repo)
+                                onOpenSession: agent => root.receiptOpenSession(agent)
+                                onOpenUrl: url => root.receiptOpenUrl(url)
+                            }
+                        }
                     }
 
                     CopyButton {

@@ -595,6 +595,82 @@ fn what_strata_added_shows_apart_from_the_prompt() {
     assert!(mention.get("strata").is_none());
 }
 
+#[test]
+fn intake_receipts_show_apart_from_the_prompt() {
+    let prompt = |uuid: &str, text: &str| {
+        let items = item(
+            json!({"type": "user", "uuid": uuid, "message": {"role": "user", "content": text}}),
+        );
+        assert_eq!(items.len(), 1, "{text}");
+        items[0].clone()
+    };
+    let filed = "<strata-github-write status=\"filed\" ok=\"true\" created=\"true\" repo=\"o/r\" number=\"352\" url=\"https://github.com/o/r/issues/352\" text=\"Filed #352 \\\"Rows\\\"\">\nThe user approved your GitHub write (filing an issue \"Rows\"): Filed #352 \"Rows\" (https://github.com/o/r/issues/352).\n</strata-github-write>";
+    // After a resumed idea's snapshot, as the host appends them.
+    let p = prompt(
+        "r1",
+        &format!("next\n\n[strata] This conversation was parked and has been resumed. x\n<strata-snapshot>y</strata-snapshot>\n\n{filed}"),
+    );
+    assert_eq!(p["text"], "next");
+    assert_eq!(p["strata"], "resumed");
+    assert_eq!(p["receipts"][0]["status"], "filed");
+    assert_eq!(p["receipts"][0]["text"], "Filed #352 \"Rows\"");
+    assert_eq!(p["receipts"][0]["number"], 352);
+    assert_eq!(p["receipts"][0]["repo"], "o/r");
+    assert_eq!(p["receipts"][0]["created"], true);
+    // Sent alone: no text.
+    let alone = prompt("r2", filed);
+    assert_eq!(alone["text"], "");
+    assert_eq!(alone["receipts"].as_array().unwrap().len(), 1);
+    // The old sentences (the bare sentences), after a resumed note too.
+    let old = prompt(
+        "r3",
+        "ok\n\n[strata] This conversation was parked and has been resumed. x\n<strata-snapshot>y</strata-snapshot>\n\n[strata] The user approved your GitHub write (editing issue #7): Edited #7 \"T\" (https://github.com/o/r/issues/7).\n\n[strata] The user declined your GitHub write (editing issue #9): nothing was posted.",
+    );
+    assert_eq!(old["text"], "ok");
+    assert_eq!(old["strata"], "resumed");
+    assert_eq!(old["receipts"][0]["status"], "edited");
+    assert_eq!(old["receipts"][0]["number"], 7);
+    assert_eq!(old["receipts"][0]["created"], false);
+    assert_eq!(old["receipts"][1]["text"], "Declined: editing issue #9");
+    // In a slash command's arguments.
+    let command = prompt(
+        "r4",
+        &format!("<command-name>/compact</command-name>\n<command-args>keep it\n\n{filed}</command-args>"),
+    );
+    assert_eq!(command["text"], "/compact keep it");
+    assert_eq!(command["receipts"][0]["number"], 352);
+    // None: no field.
+    assert!(prompt("r5", "plain").get("receipts").is_none());
+}
+
+#[test]
+fn turns_keep_receipts_as_lines_of_their_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.jsonl");
+    let text = "next\n\n<strata-github-write status=\"filed\" ok=\"true\" created=\"true\" repo=\"o/r\" number=\"3\" url=\"https://github.com/o/r/issues/3\" text=\"Filed #3 \\\"R\\\"\">\nThe user approved your GitHub write.\n</strata-github-write>";
+    let line = json!({"type": "user", "uuid": "u1", "message": {"role": "user", "content": text}});
+    std::fs::write(&path, format!("{line}\n")).unwrap();
+    let turns = transcript::turns(&path).unwrap();
+    assert_eq!(
+        turns,
+        [
+            (true, "next".to_owned()),
+            (
+                false,
+                "GitHub: Filed #3 \"R\" (https://github.com/o/r/issues/3)".to_owned()
+            )
+        ]
+    );
+    let (title, archived) = crate::agents::archive::archive_text(&turns);
+    assert_eq!(title.as_deref(), Some("next"));
+    assert_eq!(
+        archived,
+        "> next\n\nGitHub: Filed #3 \"R\" (https://github.com/o/r/issues/3)"
+    );
+    let (from, _) = transcript::turns_from(&path, 0).unwrap();
+    assert_eq!(from, turns);
+}
+
 /// The items of several transcript lines, read in order with one `Calls`,
 /// as a stream reads them.
 fn conversation(entries: &[Value]) -> Vec<Value> {

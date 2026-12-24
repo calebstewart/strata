@@ -2655,6 +2655,13 @@ FloatingWindow {
                 onApprovePlan: id => win.approvePlan(id)
                 onKeepPlanning: id => win.keepPlanning(id)
                 fromIntake: win.fromIntake[agentId] === true
+                // A filed issue's receipt line, as the write card's.
+                issueSession: n => win.sessionForIssue(n)
+                issueStarting: n => win.issueLoading === n || win.startingIssues[n] === true
+                onReceiptStartSession: (n, repo) => win.startReceiptIssue(n, repo)
+                onReceiptEditSession: (n, repo) => win.editReceiptIssue(n, repo)
+                onReceiptOpenSession: agent => win.selectTab(agent)
+                onReceiptOpenUrl: url => win.openGithubUrl(url)
                 // A resync's fresh history waits until the tab shows.
                 active: shown
                 onRequestReleased: reply.forceActiveFocus()

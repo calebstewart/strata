@@ -27,7 +27,9 @@
 //!   (remote control) nor the `strata` command.
 //! - **The outcome** is a receipt on the card (`githubReceipt`) until the
 //!   user's next prompt, which carries it to the orchestrator as a
-//!   `[strata]` line ([`AgentService::intake_launch`]). A decline
+//!   `<strata-github-write>` block ([`receipts`],
+//!   [`AgentService::intake_launch`]), shown in the conversation as a
+//!   receipt line under the prompt. A decline
 //!   (`project.intake.github.decline`) is carried the same way.
 //! - **Not stored.** A pending write, a receipt and the lines still to tell
 //!   the orchestrator live in memory: a restart of strata-core, or the
@@ -44,6 +46,7 @@ use strata_ipc::RpcError;
 use super::design::quote;
 use super::github::{self, Closed, IssueFields, IssueNow, ItemRef};
 use super::intake::HostIntakeParams;
+use super::receipts;
 use super::{now_ms, AgentService};
 use crate::rpc::{Peer, Registry};
 
@@ -395,22 +398,39 @@ impl AgentService {
             .await;
         // A write GitHub may have taken without saying: the card goes, so
         // it is not approved again blindly, and the receipt says to look.
+        let mut status = match write.action {
+            Action::Create { .. } => "filed",
+            Action::Update { .. } => "edited",
+            Action::CloseDuplicate { .. } => "closed",
+        };
         let receipt = match done {
             Ok(receipt) => receipt,
-            Err(err) if github::written_unknown(&err) => Receipt {
-                ok: false,
-                text: format!("Unknown whether it was written: {}", err.message),
-                url: None,
-                number: None,
-                created: false,
-                repo: write.repo.clone(),
-            },
+            Err(err) if github::written_unknown(&err) => {
+                status = "unknown";
+                Receipt {
+                    ok: false,
+                    text: format!("Unknown whether it was written: {}", err.message),
+                    url: None,
+                    number: None,
+                    created: false,
+                    repo: write.repo.clone(),
+                }
+            }
             Err(err) => return Err(err),
         };
-        let note = format!(
-            "[strata] The user approved your GitHub write ({}): {}.",
-            write.action.describe(),
-            receipt_note(&receipt)
+        let note = receipts::github_block(
+            status,
+            receipt.ok,
+            receipt.created,
+            &receipt.text,
+            &receipt.repo,
+            receipt.number,
+            receipt.url.as_deref(),
+            &format!(
+                "The user approved your GitHub write ({}): {}.",
+                write.action.describe(),
+                receipt_note(&receipt)
+            ),
         );
         let mut inner = self.lock();
         let current = inner.intakes.get_mut(&project).filter(|i| i.agent == agent);
@@ -448,9 +468,16 @@ impl AgentService {
                      dropped",
             )
         })?;
-        intake.github.notes.push(format!(
-            "[strata] The user declined your GitHub write ({}): nothing was posted.",
-            write.action.describe()
+        let action = write.action.describe();
+        intake.github.notes.push(receipts::github_block(
+            "declined",
+            true,
+            false,
+            &receipts::declined_text(&action),
+            &write.repo,
+            None,
+            None,
+            &format!("The user declined your GitHub write ({action}): nothing was posted."),
         ));
         self.publish(&mut inner);
         Ok(())

@@ -61,7 +61,7 @@ pkgs.runCommand "strata-conversation-test"
       echo 'singleton Modifiers 1.0 Modifiers.qml'
       echo 'singleton StrataState 1.0 StrataState.qml'
     } > t/qmldir
-    cp ${shell}/share/strata/shell/agents/{Conversation,Markdown,ToolDetail,CopyButton,SelectableText,BriefBubble,RequestCard,ChatButton,PromptNotes,PromptReviewNotes,AttachmentChips}.qml \
+    cp ${shell}/share/strata/shell/agents/{Conversation,Markdown,ToolDetail,CopyButton,SelectableText,BriefBubble,RequestCard,ChatButton,PromptNotes,PromptReviewNotes,AttachmentChips,ReceiptLine}.qml \
       ${shell}/share/strata/shell/agents/{syntax,links}.js t/agents/
     cp ${./conversation.qml} t/tests/tst_conversation.qml
     qmltestrunner -input t/tests
