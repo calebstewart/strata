@@ -33,6 +33,23 @@ pub fn default_openers() -> Vec<Opener> {
     vec![Opener::AGENTS]
 }
 
+/// The daemon config's list, with what [`check`] would refuse left out:
+/// past [`MAX_OPENERS`], repeats, and bad apps and commands. Returns what is
+/// kept and why each of the rest was dropped.
+pub fn sanitize(list: Vec<Opener>) -> (Vec<Opener>, Vec<String>) {
+    let mut kept: Vec<Opener> = Vec::new();
+    let mut dropped = Vec::new();
+    for opener in list {
+        let mut candidate = kept.clone();
+        candidate.push(opener.clone());
+        match check(&candidate) {
+            Ok(()) => kept = candidate,
+            Err(err) => dropped.push(format!("{opener}: {err}")),
+        }
+    }
+    (kept, dropped)
+}
+
 /// Checks a project's own list (`project.firstOpen`): as [`check`], and no
 /// `command`, which only the daemon's config takes.
 pub fn check_project(list: &[Opener]) -> Result<(), String> {
@@ -138,6 +155,22 @@ mod tests {
         assert!(check(&[Opener::app("code"), Opener::app("code")]).is_err());
         assert!(check(&[Opener::app("../x")]).is_err());
         assert!(check(&[Opener::app("")]).is_err());
+    }
+
+    #[test]
+    fn a_bad_config_entry_is_dropped_not_fatal() {
+        let (kept, dropped) = sanitize(vec![
+            Opener::app("code"),
+            Opener::app("code"),
+            Opener::app("Visual Studio Code"),
+            cmd(&[]),
+            Opener::TERMINAL,
+        ]);
+        assert_eq!(kept, vec![Opener::app("code"), Opener::TERMINAL]);
+        assert_eq!(dropped.len(), 3, "{dropped:?}");
+        let (kept, dropped) = sanitize(vec![cmd(&["x"]); MAX_OPENERS + 2]);
+        assert_eq!(kept.len(), MAX_OPENERS);
+        assert_eq!(dropped.len(), 2);
     }
 
     #[test]

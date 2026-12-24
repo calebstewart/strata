@@ -16,6 +16,9 @@ struct Recorder {
 
 impl Spawner for Recorder {
     fn spawn(&self, argv: &[String], cwd: &Path) -> std::io::Result<i64> {
+        if argv.iter().any(|a| a == "strata-test-fail") {
+            return Err(std::io::Error::other("no such program"));
+        }
         let mut launches = self.launches.lock().unwrap();
         launches.push((argv.to_vec(), cwd.to_owned()));
         Ok(1000 + 10 * launches.len() as i64)
@@ -2463,4 +2466,49 @@ async fn home_opens_with_nothing_whatever_the_default() {
             .unwrap_err();
         assert_eq!(err.code, strata_ipc::codes::INVALID_PARAMS);
     }
+}
+
+#[tokio::test]
+async fn an_app_a_project_opens_with_is_put_on_it_as_it_maps() {
+    let f = Fixture::new().await;
+    let service = f.service_opening(None, Some(vec![Opener::command(vec!["firefox".into()])]));
+    let project = service.open_path(&f.repo_path()).await.unwrap().project;
+    service.refresh_logged().await;
+    assert_eq!(f.spawner.take().len(), 1);
+    assert_eq!(service.inner.lock().await.launches.len(), 1);
+
+    // The user switched to another workspace before it mapped: it goes to
+    // its project, and is no longer pending.
+    f.hypr.add_client("0xb1", "firefox", 1010, "3", 0);
+    service.refresh_logged().await;
+    assert_eq!(
+        f.hypr.workspace_of("0xb1").as_deref(),
+        Some(project.workspace.as_str())
+    );
+    assert!(service.inner.lock().await.launches.is_empty());
+
+    // Closed, the project opens with it again at once.
+    f.hypr.remove_client("0xb1");
+    service.refresh_logged().await;
+    assert_eq!(service.open_path(&f.repo_path()).await.unwrap().launched, 1);
+}
+
+#[tokio::test]
+async fn an_opener_that_fails_to_start_is_skipped() {
+    let f = Fixture::new().await;
+    let service = f.service_opening(
+        None,
+        Some(vec![
+            Opener::command(vec!["strata-test-fail".into()]),
+            Opener::TERMINAL,
+            Opener::AGENTS,
+        ]),
+    );
+    let mut events = f.hub.events();
+    let opened = service.open_path(&f.repo_path()).await.unwrap();
+    // The rest still open, and so does the project.
+    assert_eq!(opened.launched, 1);
+    assert!(opened.agents);
+    assert!(opened.project.open);
+    assert_eq!(agent_window_asks(&mut events).len(), 1);
 }

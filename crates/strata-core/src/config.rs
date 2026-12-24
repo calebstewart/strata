@@ -506,10 +506,18 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let config: Self =
+        let mut config: Self =
             serde_json::from_str(&text).map_err(|e| format!("invalid {}: {e}", path.display()))?;
-        crate::project::first_open::check(&config.projects.first_open)
-            .map_err(|e| format!("invalid {}: projects.firstOpen: {e}", path.display()))?;
+        // A bad entry is dropped, not fatal: the daemon still starts.
+        let (kept, dropped) =
+            crate::project::first_open::sanitize(std::mem::take(&mut config.projects.first_open));
+        for problem in dropped {
+            tracing::warn!(
+                "{}: projects.firstOpen: {problem}: left out",
+                path.display()
+            );
+        }
+        config.projects.first_open = kept;
         Ok(config)
     }
 }

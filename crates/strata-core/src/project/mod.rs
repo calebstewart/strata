@@ -513,6 +513,28 @@ impl ProjectService {
         let mut detached: Vec<i64> = Vec::new();
         for (address, client) in &windows {
             if client.class != self.config.terminal.class {
+                // An app or command a project opened with (first_open), as
+                // it maps: put on its project even if the user switched
+                // workspace meanwhile, and no longer pending (so the
+                // project can open with it again once it is closed).
+                // Only new windows: one already listed is the user's.
+                if inner.listed && !inner.windows.contains_key(address) {
+                    if let Some(i) = inner.launches.iter().position(|l| {
+                        l.terminal_id.is_none() && self.proc.descends_from(client.pid, l.pid)
+                    }) {
+                        let launch = inner.launches.remove(i);
+                        let on_it = projects
+                            .iter()
+                            .find(|p| p.id == launch.project_id)
+                            .is_some_and(|p| p.owns(client.workspace.key()));
+                        if !on_it {
+                            moves.push(Dispatch::MoveWindowSilent {
+                                address: address.clone(),
+                                workspace: launch.workspace.clone(),
+                            });
+                        }
+                    }
+                }
                 continue;
             }
             let ws = client.workspace.key();
@@ -1030,9 +1052,13 @@ impl ProjectService {
         {
             // A project with nothing in it starts what it is set to open
             // with: by default its agent window (#365).
+            // One that fails to start is logged and skipped: the rest, and
+            // the project itself, still open.
             for launch in &prepared.first {
-                self.launch(&mut inner, &project, &target, None, launch)?;
-                launched += 1;
+                match self.launch(&mut inner, &project, &target, None, launch) {
+                    Ok(()) => launched += 1,
+                    Err(err) => tracing::warn!("project {}: {}", project.name, err.message),
+                }
             }
             if prepared.first_agents {
                 inner.agent_window_asks.insert(project.id, Instant::now());
