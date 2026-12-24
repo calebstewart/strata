@@ -4,6 +4,9 @@
 // window shows.
 .pragma library
 
+// The page an ExitPlanMode plan is shown as (crates/strata-core/src/agents/plan.rs).
+var PLAN_PATH = ".strata/design/plan.html";
+
 // `s`: {agent (the `agents` part's entry, or null), handedOff, newTab,
 // intake (the intake tab is shown), design (the `designs` part's entry,
 // or null), notes (its unsent ones), reviewNotes, pending (how many
@@ -18,7 +21,9 @@ function shows(s) {
     if ((s.pending ?? 0) > 0)
         return false;
     const d = s.design;
-    if (!d || d.approved === true)
+    // A plan's page (#378) is approved on its request card, and stays shown
+    // once it is: never here.
+    if (!d || d.approved === true || d.path === PLAN_PATH)
         return false;
     return (s.notes ?? []).length === 0 && (s.reviewNotes ?? []).length === 0;
 }

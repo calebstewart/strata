@@ -5946,7 +5946,7 @@ async fn approving_a_design_sends_the_message_once_per_revision() {
     let f = Fixture::new();
     let service = f.service();
     let (host, _, _) = attach(&service, vec![]);
-    let (id, session, _tree, _dir) = agent_with_design(&f, &service).await;
+    let (id, session, tree, _dir) = agent_with_design(&f, &service).await;
     host.calls();
     let rpc = registry_of(&service);
 
@@ -6092,6 +6092,19 @@ async fn approving_a_design_sends_the_message_once_per_revision() {
         .unwrap();
     assert_eq!(designs_part(&f)[&id]["approved"], false);
     assert!(!f.service().lock().designs[&id].approved());
+
+    // Never a plan's page: a plan is approved on its request card.
+    std::fs::write(tree.join(plan::PLAN_PATH), "<p>plan</p>").unwrap();
+    service.open_design(&id, plan::PLAN_PATH).await.unwrap();
+    let err = registry_of(&service)
+        .call("agent.design.approve", json!({"agent": id}))
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("request card"), "{}", err.message);
+    service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
 
     // The config's message replaces the whole text.
     service.use_approve(crate::config::ApproveConfig {

@@ -473,6 +473,7 @@ Rectangle {
                 "a request waiting (a plan, say)": {pending: 1},
                 "no design": {design: null},
                 "approved already": {design: Object.assign({}, design, {approved: true})},
+                "a plan's page (#378)": {design: Object.assign({}, design, {path: ".strata/design/plan.html"})},
                 "a design note": {notes: [{id: 1}]},
                 "a review note": {reviewNotes: [{id: 2}]}
             };

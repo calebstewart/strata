@@ -29,7 +29,9 @@
 //!
 //! An `ExitPlanMode` plan (#378) is approved by answering its request, not
 //! by a prompt: while any request waits, the bar is not offered, and this
-//! call refuses.
+//! call refuses. Nor is the plan's own page ([`super::plan::PLAN_PATH`]),
+//! which stays shown once the plan is approved: it was approved on its
+//! card.
 
 use std::path::PathBuf;
 
@@ -249,6 +251,11 @@ impl AgentService {
         let Some(design) = inner.designs.get(id) else {
             return Err(RpcError::invalid_params(format!("{id} has no design open")));
         };
+        if design.path == super::plan::PLAN_PATH {
+            return Err(RpcError::invalid_params(
+                "a plan is approved on its request card, not with the approve bar",
+            ));
+        }
         if design.unsent().next().is_some() {
             return Err(RpcError::invalid_params(
                 "the design has unsent notes: send them, or clear them, before approving",
