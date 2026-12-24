@@ -165,6 +165,8 @@ Rectangle {
     SignalSpy { id: issueRefreshes; target: issues; signalName: "refresh" }
     SignalSpy { id: cardTalks; target: card; signalName: "talkItThrough" }
     SignalSpy { id: cardDismisses; target: card; signalName: "dismiss" }
+    SignalSpy { id: cardDiscards; target: card; signalName: "discard" }
+    SignalSpy { id: cardInterrupts; target: card; signalName: "interrupt" }
     SignalSpy { id: cardIssueLinks; target: card; signalName: "openIssue" }
 
     // The agent window's session tabs, as it draws them: a keyed
@@ -295,6 +297,8 @@ Rectangle {
             issueRefreshes.clear();
             cardTalks.clear();
             cardDismisses.clear();
+            cardDiscards.clear();
+            cardInterrupts.clear();
             cardIssueLinks.clear();
             approves.clear();
             declines.clear();
@@ -311,6 +315,9 @@ Rectangle {
             card.z = 0;
             card.issue = 0;
             card.issueUrl = "";
+            card.busy = false;
+            card.starting = false;
+            card.visible = true;
             writeCard.write = null;
             writeCard.receipt = null;
             writeCard.error = "";
@@ -736,6 +743,47 @@ Rectangle {
             // A new proposal clears it.
             card.proposal = proposal({ proposedAt: 6 });
             compare(card.error, "");
+        }
+
+        function test_esc_closes_the_proposal_as_the_reply_box_does() {
+            card.proposal = proposal({ proposedAt: 40 });
+            // From a field: closed (discard), not kept open with the
+            // keyboard handed back.
+            find(card, "brief").forceActiveFocus();
+            keyClick(Qt.Key_Escape);
+            compare(cardDiscards.count, 1);
+            compare(talks.count, 0);
+            compare(cardDismisses.count, 0);
+            // From anywhere else (the window calls esc()): the same.
+            verify(card.esc());
+            compare(cardDiscards.count, 2);
+            // The orchestrator's turn runs: Esc interrupts it, the card
+            // stays, from a field as from outside.
+            card.busy = true;
+            find(card, "title").forceActiveFocus();
+            keyClick(Qt.Key_Escape);
+            verify(card.esc());
+            compare(cardInterrupts.count, 2);
+            compare(cardDiscards.count, 2);
+            card.busy = false;
+            // Its Start under way: nothing, so the window can fall through.
+            card.starting = true;
+            verify(!card.esc());
+            keyClick(Qt.Key_Escape);
+            compare(cardDiscards.count, 2);
+            card.starting = false;
+            // No card shown: nothing to close.
+            card.visible = false;
+            verify(!card.esc());
+            card.visible = true;
+            compare(cardDiscards.count, 2);
+            // An issue's card is dismissed instead.
+            card.issue = 257;
+            card.proposal = proposal({ proposedAt: 41 });
+            verify(card.esc());
+            compare(cardDismisses.count, 1);
+            compare(cardDiscards.count, 2);
+            card.issue = 0;
         }
 
         function test_the_card_is_plain_text() {

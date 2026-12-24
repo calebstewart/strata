@@ -100,7 +100,7 @@ Each of these opens the new session in the project's agent window. The branch na
 | Key | Does |
 |---|---|
 | `Enter` / `Shift+Enter` | Send / new line |
-| `Esc` | Interrupt the turn |
+| `Esc` | Interrupt the turn; on the project tab, between turns, close the proposal card |
 | `Ctrl+U` | Clear the reply box (`Ctrl+Z` brings it back) |
 | `Shift+Tab` | Cycle the mode: Default → Accept edits → Plan |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+1`…`9` | Switch tabs |
@@ -303,7 +303,7 @@ Claude Code may hold a message, for example when one session bypasses permission
 The first tab of each agent window is the project's intake conversation: a place to talk an idea through before any worktree exists.
 
 - **The orchestrator** runs on Sonnet in your main checkout with read-only tools. It sees a snapshot of the project: open sessions and their briefs, parked ideas, orphaned worktrees and recent commits.
-- **It proposes, you start.** The orchestrator fills a **proposal card** with a title, branch, brief and model. You can edit any of them. **Start** (`Ctrl+Enter`, or `strata intake start <project>`) spawns the session with the brief as its first prompt, resets the tab and shows the new session. **In background** (`Ctrl+Shift+Enter`) does the same but leaves you on the project tab: the new session's tab joins the strip and the status line says it started. The orchestrator can't start anything itself.
+- **It proposes, you start.** The orchestrator fills a **proposal card** with a title, branch, brief and model. You can edit any of them. **Start** (`Ctrl+Enter`, or `strata intake start <project>`) spawns the session with the brief as its first prompt, resets the tab and shows the new session. **In background** (`Ctrl+Shift+Enter`) does the same but leaves you on the project tab: the new session's tab joins the strip and the status line says it started. The orchestrator can't start anything itself. **Esc** closes the card without starting or parking anything: the conversation goes on, the orchestrator hears you closed it with your next message, and a new proposal brings a card back. (While the orchestrator is mid-turn, Esc interrupts the turn first.)
 - **Park** keeps the conversation as an idea to resume later. A conversation idle for 4 hours is parked on its own. Parked ideas are listed on the blank tab with Resume and Drop.
 - **Close conversation** ends the conversation and archives it.
 - **Search the past.** Nothing from earlier conversations is loaded into a new one. Ask ("what did we say last week about the drawer?") and the orchestrator searches archived conversations, sessions' briefs and conversations, and ideas. You can search them yourself with the palette's "Search conversations…" ([usage.md](usage.md#searching-conversations)).

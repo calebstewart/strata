@@ -42,7 +42,8 @@
 //!   [`super::archive`]) and `github_get` and `github_search` (the
 //!   project's GitHub issues and pull requests, [`super::github`]) read,
 //!   `propose_session` only publishes a [`Proposal`] (the card), cleaned,
-//!   in the `intake` part (a second proposal replaces the first),
+//!   in the `intake` part (a second proposal replaces the first; the
+//!   user can close it, `project.intake.dismiss`),
 //!   `github_create_issue`, `github_update_issue` and
 //!   `github_close_duplicate` only publish a pending GitHub write (its
 //!   card) that the user approves or declines
@@ -1421,6 +1422,37 @@ impl AgentService {
         Ok(serde_json::to_value(proposal).unwrap_or_default())
     }
 
+    /// `project.intake.dismiss`: the user closed `project`'s proposal card
+    /// (the one proposed at `proposed_at`) without starting or parking it.
+    /// The conversation goes on; the orchestrator is told with the next
+    /// prompt, and a new proposal brings a card back.
+    pub fn dismiss_proposal(&self, project: i64, proposed_at: i64) -> Result<(), RpcError> {
+        let mut inner = self.lock();
+        let intake = inner.intakes.get_mut(&project).ok_or_else(|| {
+            RpcError::not_found(format!("project {project} has no intake conversation"))
+        })?;
+        let proposal = intake
+            .proposal
+            .take_if(|p| p.proposed_at == proposed_at)
+            .ok_or_else(|| {
+                RpcError::invalid_params(
+                    "this proposal is not the one shown: it was replaced, started or closed",
+                )
+            })?;
+        // Told as the GitHub write's outcomes are, with the next prompt.
+        intake.github.notes.push(format!(
+            "[strata] The user closed your proposed session {} (branch {}) without starting \
+             it. Propose it again only if they ask.",
+            quote(&proposal.title),
+            quote(&proposal.branch)
+        ));
+        let id = intake.agent.clone();
+        self.save_intake_locked(&mut inner, &id);
+        self.publish(&mut inner);
+        tracing::info!("intake {id}'s proposal on {} closed", proposal.branch);
+        Ok(())
+    }
+
     /// `project.intake.start`: the user pressed Start on `project`'s card,
     /// whose values (as they edited them, not necessarily the proposal's)
     /// are `card`. Spawns the session as `agent.spawn` does in the
@@ -1524,6 +1556,13 @@ impl AgentService {
 #[serde(deny_unknown_fields)]
 struct ProjectParams {
     project: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct DismissParams {
+    project: i64,
+    proposed_at: i64,
 }
 
 /// A Start in progress for a project; ends with the guard.
@@ -1634,6 +1673,15 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     registry.register_peer("project.intake.start", move |p: StartParams, peer| {
         let s = s.clone();
         async move { s.start_intake_from(&peer, p).await }
+    });
+    let s = service.clone();
+    registry.register_peer("project.intake.dismiss", move |p: DismissParams, peer| {
+        let s = s.clone();
+        async move {
+            s.user_only(&peer, "project.intake.dismiss")?;
+            s.dismiss_proposal(p.project, p.proposed_at)
+                .map(|()| Value::Null)
+        }
     });
     let s = service;
     registry.register("agent.host.intake", move |p: HostIntakeParams| {

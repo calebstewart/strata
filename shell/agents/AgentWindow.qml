@@ -47,7 +47,10 @@
 //                  choose, Tab or Enter complete, Esc dismisses)
 //   @              at the start or after a space: the worktree's files,
 //                  matched fuzzily; Tab or Enter inserts the path
-//   Esc            interrupt the turn (the button in the box too)
+//   Esc            interrupt the turn (the button in the box too); between
+//                  turns on the project tab, close the proposal card
+//                  (an issue's, or the orchestrator's: project.intake.dismiss)
+//                  from anywhere a field or popup does not take it first
 //   Ctrl+Tab       next tab (Ctrl+Shift+Tab the previous one)
 //   Ctrl+1…9       the first to ninth tab (Ctrl+1: the project)
 //   Ctrl+N         the + new tab, which starts a session without intake
@@ -658,6 +661,33 @@ FloatingWindow {
             if (!err)
                 selectTab("intake");
         });
+    }
+
+    // Esc on the orchestrator's proposal: closed, the conversation goes on
+    // (strata-core tells the orchestrator with the next prompt). Named by
+    // when it was proposed, so a newer one that crossed it stays.
+    property real dismissedAt: 0
+    function dismissProposal() {
+        // Once per card: a second Esc before the part catches up is not an
+        // error.
+        if (!proposal || !intake || proposal.proposedAt === dismissedAt)
+            return;
+        dismissedAt = proposal.proposedAt;
+        StrataState.call("project.intake.dismiss", {
+            project: projectId,
+            proposedAt: proposal.proposedAt
+        }, err => {
+            if (!err)
+                return;
+            dismissedAt = 0;
+            status = err.code === -32601 ? "Closing a proposal needs a newer strata-core." : err.message;
+        });
+    }
+
+    // Esc that nothing else took, while the project tab shows a card: as
+    // ProposalCard.esc. False if it did nothing.
+    function escapeCard() {
+        return intakeShown && !!cardProposal && card.esc();
     }
 
     function dropIdea(id) {
@@ -1855,10 +1885,12 @@ FloatingWindow {
         // Ctrl, for Ctrl+click on a web address (Modifiers.qml): a key the
         // focused item leaves (the reply box and the text leave Ctrl alone)
         // comes up to here. Cleared when the window loses the keyboard, as
-        // the release may go elsewhere.
+        // the release may go elsewhere. Esc the focused item leaves (a
+        // card's button, a menu chip) goes to the project tab's card, as
+        // from the reply box.
         Keys.onPressed: event => {
             Modifiers.ctrl = event.key === Qt.Key_Control || (event.modifiers & Qt.ControlModifier) !== 0;
-            event.accepted = false;
+            event.accepted = event.key === Qt.Key_Escape && win.escapeCard();
         }
         Keys.onReleased: event => {
             if (event.key === Qt.Key_Control)
@@ -2522,7 +2554,13 @@ FloatingWindow {
                 else
                     win.startProposal(title, branch, brief, model, background);
             }
+            busy: win.busy && !win.handedOff
+            onInterrupt: win.interrupt()
             onKeepTalking: reply.forceActiveFocus()
+            onDiscard: {
+                win.dismissProposal();
+                reply.forceActiveFocus();
+            }
             onPark: win.park()
             onTalkItThrough: win.talkIssue()
             onDismiss: {
@@ -2764,7 +2802,12 @@ FloatingWindow {
                     win.discardClosed(win.closedSessions[win.closedChosen]);
             }
             onSubmit: win.send()
-            onStop: win.interrupt()
+            // Esc (or the stop button, only while busy): the project tab's
+            // card, which interrupts a running turn first, else the turn.
+            onStop: {
+                if (!win.escapeCard())
+                    win.interrupt();
+            }
             onCycle: delta => win.cycle(delta)
             onCycleMode: win.cycleMode()
             onCommandsWanted: win.loadCommands()
