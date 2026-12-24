@@ -532,8 +532,12 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
 
   # Night light (#252): hyprsunset under strata.target, untinted and with
   # no profiles of its own, and the schedule in strata-core's config.
-  grep -qE '^ExecStart=/nix/store/[^ ]*-hyprsunset-[^/]*/bin/hyprsunset --identity --config /nix/store/[^ ]*-hyprsunset.conf$' "$units/strata-hyprsunset.service" \
+  # Exactly `--identity`: hyprsunset 0.4.0 exits on `--config <path>`.
+  grep -qE '^ExecStart=/nix/store/[^ ]*-hyprsunset-[^/]*/bin/hyprsunset --identity$' "$units/strata-hyprsunset.service" \
     || { echo "strata-hyprsunset.service does not run hyprsunset untinted"; cat "$units/strata-hyprsunset.service"; exit 1; }
+  sunsetHome=$(sed -n 's/^Environment=XDG_CONFIG_HOME=//p' "$units/strata-hyprsunset.service")
+  test -f "$sunsetHome/hypr/hyprsunset.conf" && test ! -s "$sunsetHome/hypr/hyprsunset.conf" \
+    || { echo "strata-hyprsunset.service has no empty config to find"; cat "$units/strata-hyprsunset.service"; exit 1; }
   grep -qx 'PartOf=strata.target' "$units/strata-hyprsunset.service" \
     && test -e "$units/strata.target.wants/strata-hyprsunset.service" \
     || { echo "strata-hyprsunset.service is not part of strata.target"; exit 1; }

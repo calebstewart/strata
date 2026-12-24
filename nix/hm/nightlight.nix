@@ -3,7 +3,10 @@
 #
 # hyprsunset runs as strata-hyprsunset.service, started untinted
 # (`--identity`) and with an empty config, so profiles of its own in
-# ~/.config/hypr/hyprsunset.conf never fight strata-core's schedule.
+# ~/.config/hypr/hyprsunset.conf never fight strata-core's schedule. The
+# empty config is found through XDG_CONFIG_HOME, which hyprsunset looks in
+# first: its `--config` takes the path but does not step past it (0.4.0),
+# so the path is then read as an unknown argument and it exits.
 # strata-core tells it what to do over its socket; the settings reach
 # strata-core in its config file (services.nix, `nightLight`).
 {
@@ -18,8 +21,9 @@ let
 
   end = lib.types.strMatching "([01]?[0-9]|2[0-3]):[0-5][0-9]|sunset|sunrise";
 
-  # No profiles: strata-core decides when to tint.
-  emptyConfig = pkgs.writeText "hyprsunset.conf" "";
+  # No profiles: strata-core decides when to tint. A directory to stand
+  # for XDG_CONFIG_HOME, holding hypr/hyprsunset.conf.
+  emptyConfigHome = pkgs.writeTextDir "hypr/hyprsunset.conf" "";
 in
 {
   options.programs.strata.nightLight = {
@@ -126,7 +130,8 @@ in
         ConditionEnvironment = "WAYLAND_DISPLAY";
       };
       Service = {
-        ExecStart = "${lib.getExe' nl.package "hyprsunset"} --identity --config ${emptyConfig}";
+        ExecStart = "${lib.getExe' nl.package "hyprsunset"} --identity";
+        Environment = [ "XDG_CONFIG_HOME=${emptyConfigHome}" ];
         Restart = "on-failure";
         RestartSec = 2;
       };
