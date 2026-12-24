@@ -52,6 +52,9 @@ WlSessionLockSurface {
     // From shell.qml: the volume and brightness pill's state (LockOsd), or
     // null in safe mode or if it failed to load.
     property var osd: null
+    // From shell.qml: bumped each time the machine resumes. The clock then
+    // reads the wall time again (see `clock`).
+    property int wakes: 0
 
     readonly property bool seeThrough: LockConfig.desktopFade && !LockConfig.safeMode
 
@@ -265,10 +268,24 @@ WlSessionLockSurface {
             }
         }
 
+        // Its minute timer is a QTimer, which counts monotonic time and so
+        // stands still through a suspend: on resume it can still be up to a
+        // minute from firing, and the time shown is the one the lid was shut
+        // at (#396). Turning it off and on makes SystemClock read the wall
+        // time now and arm the timer from there.
         SystemClock {
             id: clock
 
             precision: SystemClock.Minutes
+        }
+
+        Connections {
+            target: surface
+
+            function onWakesChanged(): void {
+                clock.enabled = false;
+                clock.enabled = true;
+            }
         }
 
         Column {

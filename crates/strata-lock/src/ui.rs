@@ -2,8 +2,9 @@
 //!
 //! Quickshell's IPC protocol is private to Quickshell, so this runs the
 //! `quickshell ipc` client rather than speaking it. The lock screen exposes
-//! exactly five things on its `lock` target: `lock()`, `lockFromDesktop()`,
-//! `getStatus()`, `setPasswordRequired()` and the `statusChanged` signal.
+//! exactly six things on its `lock` target: `lock()`, `lockFromDesktop()`,
+//! `getStatus()`, `setPasswordRequired()`, `resumed()` (the machine woke:
+//! read the wall clock again) and the `statusChanged` signal.
 //! There is no unlock
 //! function, so nothing that can reach the IPC socket can unlock the session;
 //! the most `setPasswordRequired(false)` can do is offer the fingerprint
@@ -110,6 +111,13 @@ impl Quickshell {
     pub async fn set_password_required(&self, required: bool) -> io::Result<UiStatus> {
         let arg = if required { "true" } else { "false" };
         self.call("setPasswordRequired", &[arg]).await
+    }
+
+    /// Tells the lock screen the machine just resumed, so its clock reads
+    /// the wall time again rather than waiting out a timer that stood still
+    /// through the suspend (#396).
+    pub async fn resumed(&self) -> io::Result<UiStatus> {
+        self.call("resumed", &[]).await
     }
 
     fn listen(&self) -> io::Result<Child> {
@@ -225,6 +233,7 @@ case "$4 $6" in
     if [ -e "$dir/nodesktop" ]; then echo "Function not found." >&2; exit 0; fi
     echo lockFromDesktop >> "$dir/calls"; echo locking ;;
   "call setPasswordRequired") echo "$7" >> "$dir/required"; cat "$dir/status" ;;
+  "call resumed") touch "$dir/resumed"; cat "$dir/status" ;;
   # Give the caller time to read the status first, as a real listener
   # would sit idle until something changes.
   "listen statusChanged") sleep 1; cat "$dir/events" 2>/dev/null; touch "$dir/down" ;;
@@ -294,6 +303,12 @@ esac
             fs::read_to_string(dir.join("required")).expect("required"),
             "true\nfalse\n"
         );
+
+        assert_eq!(
+            quickshell.resumed().await.expect("resumed"),
+            UiStatus::Locked
+        );
+        assert!(dir.join("resumed").exists());
 
         write(&dir, "status", "open sesame\n");
         assert!(quickshell.status().await.is_err());

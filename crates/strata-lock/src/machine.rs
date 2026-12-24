@@ -96,6 +96,11 @@ pub enum Action {
     /// lock screen is up. Bounded and best effort: a failure must never hold
     /// the sleep up.
     LockKeyring,
+    /// Tell the lock screen the machine just resumed, so it reads the wall
+    /// clock again: its timers run on the monotonic clock, which stops while
+    /// suspended (#396). Emitted on `Resumed` while the lock screen is up
+    /// and locked. Best effort: nothing waits for it.
+    TellResumed,
     /// Mirror the lock state into logind's `LockedHint`.
     SetLockedHint(bool),
     /// Send [`Event::GraceElapsed`] after [`UNLOCKED_GRACE`].
@@ -193,12 +198,18 @@ impl Machine {
             }
             Event::Resumed => {
                 self.sleeping = false;
-                if self.inhibiting {
-                    Vec::new()
-                } else {
-                    self.inhibiting = true;
-                    vec![Action::TakeInhibitor]
+                let mut actions = Vec::new();
+                if matches!(
+                    self.ui,
+                    Some(UiStatus::Locking | UiStatus::Locked | UiStatus::Unlocking)
+                ) {
+                    actions.push(Action::TellResumed);
                 }
+                if !self.inhibiting {
+                    self.inhibiting = true;
+                    actions.push(Action::TakeInhibitor);
+                }
+                actions
             }
             Event::GraceElapsed => {
                 self.grace_running = false;
@@ -481,7 +492,7 @@ mod tests {
             machine.handle(Ui(Locked)),
             vec![SetLockedHint(true), ReleaseInhibitor]
         );
-        assert_eq!(machine.handle(Resumed), vec![TakeInhibitor]);
+        assert_eq!(machine.handle(Resumed), vec![TellResumed, TakeInhibitor]);
     }
 
     #[test]
@@ -503,7 +514,16 @@ mod tests {
         machine.handle(LockRequested);
         machine.handle(Ui(Locked));
         assert_eq!(machine.handle(PrepareForSleep), vec![ReleaseInhibitor]);
-        assert_eq!(machine.handle(Resumed), vec![TakeInhibitor]);
+        assert_eq!(machine.handle(Resumed), vec![TellResumed, TakeInhibitor]);
+    }
+
+    #[test]
+    fn resume_without_a_lock_screen_up_tells_nobody() {
+        let mut machine = started(false);
+        machine.handle(Ui(Idle));
+        // The sleep's lock was asked for but never came up.
+        assert_eq!(machine.handle(PrepareForSleep), vec![RequestLock]);
+        assert!(!machine.handle(Resumed).contains(&TellResumed));
     }
 
     fn locking_keyring(hint: bool) -> Machine {
@@ -525,7 +545,7 @@ mod tests {
             machine.handle(Ui(Locked)),
             vec![SetLockedHint(true), ReleaseInhibitor]
         );
-        assert_eq!(machine.handle(Resumed), vec![TakeInhibitor]);
+        assert_eq!(machine.handle(Resumed), vec![TellResumed, TakeInhibitor]);
         // Every sleep locks it again: it was unlocked by the password since.
         machine.handle(Ui(Unlocked));
         assert_eq!(
