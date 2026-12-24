@@ -118,12 +118,16 @@ TestCase {
         compare(Centre.ruleOf(rules, "SLACK").config, false);
         compare(Centre.ruleOf(rules, "Firefox"), null);
         compare(Centre.ruleOf(undefined, "Firefox"), null);
-        // m: none, no toasts, muted, none.
-        compare(Centre.nextRule(null), "noToasts");
+        // m: none, silent, no toasts, muted, none.
+        compare(Centre.nextRule(null), "silent");
+        compare(Centre.nextRule("silent"), "noToasts");
         compare(Centre.nextRule("noToasts"), "mute");
         compare(Centre.nextRule("mute"), null);
         compare(Centre.ruleLabel("mute"), "muted");
         compare(Centre.ruleLabel("noToasts"), "no toasts");
+        compare(Centre.ruleLabel("silent"), "silent");
+        verify(Centre.ruleNotice("Spotify", "silent").includes("no sound"));
+        verify(Centre.ruleNotice("Spotify", null).endsWith("m again: silent"));
         compare(Centre.ruleLabel(undefined), "");
         verify(Centre.ruleNotice("Spotify", "mute").startsWith("Spotify muted"));
     }

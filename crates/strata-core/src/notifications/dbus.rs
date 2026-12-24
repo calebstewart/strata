@@ -26,7 +26,8 @@
 //! `image_data`, `icon_data`), else `image-path` (or `image_path`), else
 //! `app_icon`, made safe by [`super::image`] (a file is only stat'ed here;
 //! remote URLs are dropped). A themed `app_icon` name is kept as the app
-//! icon as well. Sounds are ignored.
+//! icon as well. Sounds: `suppress-sound`, `sound-file` and `sound-name`
+//! ([`super::sound`]), and the `sound` capability is advertised.
 //!
 //! **Markup.** `body-markup` is advertised: bodies may use `<b>`, `<i>`,
 //! `<u>` and `<a href>`. The router never publishes them as sent: it
@@ -84,6 +85,8 @@ impl Server {
             "body-markup",
             "inline-reply",
             "persistence",
+            // Senders may leave the sound to us (sound-name, sound-file).
+            "sound",
         ]
     }
 
@@ -389,6 +392,11 @@ fn incoming(
         transient: hint(hints, &["transient"]).is_some_and(as_bool),
         resident: hint(hints, &["resident"]).is_some_and(as_bool),
         desktop_entry: hint(hints, &["desktop-entry"]).and_then(as_str),
+        sound: super::sound::Hint::fdo(
+            hint(hints, &["suppress-sound"]).is_some_and(as_bool),
+            hint(hints, &["sound-file"]).and_then(as_str),
+            hint(hints, &["sound-name"]).and_then(as_str),
+        ),
         ..Incoming::default()
     }
 }
@@ -530,6 +538,7 @@ mod tests {
         // Both the image and the app's themed icon; bodies are markup.
         assert_eq!(n.image, Some(format!("file://{avatar}")));
         assert_eq!(n.app_icon.as_deref(), Some("signal-desktop"));
+        assert!(matches!(n.sound, super::super::sound::Hint::Unset));
         assert!(n.markup);
 
         let n = incoming(
@@ -588,6 +597,49 @@ mod tests {
         );
         assert_eq!(n.image, None);
         assert_eq!(n.app_icon.as_deref(), Some("dialog-warning"));
+    }
+
+    #[test]
+    fn sound_hints() {
+        use super::super::sound::Hint;
+        let call = |pairs: &[(&str, Value<'static>)]| {
+            incoming(
+                "a".into(),
+                0,
+                String::new(),
+                "s".into(),
+                String::new(),
+                &[],
+                &hints(pairs),
+                -1,
+            )
+            .sound
+        };
+        assert!(matches!(
+            call(&[
+                ("suppress-sound", Value::Bool(true)),
+                ("sound-name", Value::from("bell")),
+            ]),
+            Hint::Silent
+        ));
+        match call(&[
+            ("sound-name", Value::from("bell")),
+            ("sound-file", Value::from("/tmp/a.oga")),
+        ]) {
+            Hint::Named { file, name } => {
+                assert_eq!(file.as_deref(), Some("/tmp/a.oga"));
+                assert_eq!(name.as_deref(), Some("bell"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            call(&[("sound-name", Value::from("../../etc/passwd"))]),
+            Hint::Unset
+        ));
+        assert!(matches!(
+            call(&[("suppress-sound", Value::Bool(false))]),
+            Hint::Unset
+        ));
     }
 
     #[test]

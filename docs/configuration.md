@@ -173,6 +173,7 @@ programs.strata.tray.hidden = [ "nm-applet" ];
 |---|---|---|
 | `notifications.mute` | `[]` | Apps whose notifications go only to the history, already read: no toast, nothing unread, critical ones included. Named as the notification centre and `strata notifications list` show them, or by desktop entry id (a portal app's id, `org.gnome.Fractal`), in any case. An app in both lists is muted |
 | `notifications.noToasts` | `[]` | Apps whose notifications never toast, critical ones included: they go to the history unread |
+| `notifications.silent` | `[]` | Apps whose notifications toast as usual but make no sound, even if the app asks for one. An app in this list and another gets the other's rule |
 
 These [app rules](usage.md#notifications) cannot be changed from the notification centre or the CLI; rules set there are kept by strata-core and give way to these.
 
@@ -180,8 +181,34 @@ These [app rules](usage.md#notifications) cannot be changed from the notificatio
 programs.strata.notifications = {
   mute = [ "Spotify" ];
   noToasts = [ "Slack" ];
+  silent = [ "Steam" ];
 };
 ```
+
+### Sounds
+
+| Option | Default | |
+|---|---|---|
+| `notifications.sound.enable` | `true` | Play a [notification sound](usage.md#sounds) when a notification toasts |
+| `notifications.sound.whileLocked` | `true` | Also behind the lock screen, where nothing toasts. Says only that something arrived |
+| `notifications.sound.whileSharing` | `false` | Also while a screencast runs. Off because a share often carries audio |
+| `notifications.sound.theme` | `"freedesktop"` | The freedesktop sound theme, looked up in `~/.local/share/sounds` and `XDG_DATA_DIRS`, then in sound-theme-freedesktop, which the module brings along |
+| `notifications.sound.normal` | `"message-new-instant"` | The theme's sound for normal notifications; `""` for none |
+| `notifications.sound.critical` | `"dialog-warning"` | For critical ones; `""` for none |
+| `notifications.sound.agent` | `null` | For an agent that needs you; `null` uses `normal`'s |
+| `notifications.sound.volume` | `0.8` | The sound's stream volume, 0 to 1, under the system volume |
+| `notifications.sound.selfSounding` | Discord (and Vesktop, Equibop, Legcord), Slack, Signal, Telegram, Element, Teams for Linux | Apps that play their own sounds: strata stays quiet for them unless one asks it for a sound. Named as for `mute`. Setting it replaces the list |
+
+```nix
+programs.strata.notifications.sound = {
+  theme = "ocean";
+  agent = "complete";
+  # Keep strata's list, and add one.
+  selfSounding = options.programs.strata.notifications.sound.selfSounding.default ++ [ "zoom" ];
+};
+```
+
+(`options` is the module argument, as `config` is.)
 
 ## Power
 

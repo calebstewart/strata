@@ -33,8 +33,10 @@
 //! | category `call.incoming`, `alarm.ringing` | sticky                          |
 //! | category `call.ongoing`                   | resident, never a toast         |
 //! | hint `transient` / `tray` / `persistent`  | transient / tray / resident     |
+//! | `sound` `default` / `silent` / fd         | [`router::sound::Hint`]          |
 //!
-//! Sounds are ignored, as for fdo. `system.custom-alert` buttons are never
+//! `sound`: `default`, `silent` or a file descriptor
+//! ([`router::sound`]). `system.custom-alert` buttons are never
 //! invoked: strata does not run an app's action unasked. The lock screen
 //! shows only a count, so the lock-screen hints need nothing.
 //!
@@ -374,6 +376,34 @@ fn icon(value: &Value) -> (Option<String>, Option<String>) {
     }
 }
 
+/// The `sound` value: `"default"`, `"silent"`, or `("file-descriptor", h)`
+/// (checked and kept, see [`router::sound::checked_fd`]). Anything else,
+/// like a missing one, leaves it to strata.
+fn sound(value: &Value) -> router::sound::Hint {
+    use router::sound::Hint;
+    match value {
+        Value::Value(inner) => sound(inner),
+        Value::Str(s) if s.as_str() == "default" => Hint::Default,
+        Value::Str(s) if s.as_str() == "silent" => Hint::Silent,
+        Value::Structure(st) => match st.fields() {
+            [Value::Str(kind), data] if kind.as_str() == "file-descriptor" => {
+                let data = match data {
+                    Value::Value(inner) => &**inner,
+                    other => other,
+                };
+                match data {
+                    Value::Fd(fd) => router::sound::checked_fd(fd)
+                        .map(Hint::Fd)
+                        .unwrap_or(Hint::Default),
+                    _ => Hint::Unset,
+                }
+            }
+            _ => Hint::Unset,
+        },
+        _ => Hint::Unset,
+    }
+}
+
 /// An icon's file, from its start, if it is no bigger than [`ICON_MAX`].
 fn read_fd(fd: &impl AsFd) -> Option<Vec<u8>> {
     let file = std::fs::File::from(fd.as_fd().try_clone_to_owned().ok()?);
@@ -504,6 +534,7 @@ pub fn parse(n: &HashMap<String, OwnedValue>) -> Parsed {
         transient: hint("transient") && !hint("tray"),
         tray: hint("tray") || ongoing,
         resident: hint("persistent") || ongoing,
+        sound: n.get("sound").map(|v| sound(v)).unwrap_or_default(),
         ..Incoming::default()
     };
     Parsed {
@@ -869,6 +900,7 @@ mod tests {
         assert_eq!(parsed.buttons[1].name, "app.decline");
         assert_eq!(parsed.reply.as_ref().unwrap().name, "app.reply");
         assert!(parsed.quiet);
+        assert!(matches!(n.sound, router::sound::Hint::Default));
 
         // Plain body; urgent; ringing is sticky; ongoing is resident tray.
         let parsed = parse(&dict(vec![
@@ -896,6 +928,27 @@ mod tests {
         assert!(n.tray && n.resident);
         let n = parse(&dict(vec![("display-hint", v(Value::from(vec!["tray"])))])).incoming;
         assert!(n.tray && !n.transient);
+    }
+
+    #[test]
+    fn sounds() {
+        use router::sound::Hint;
+        let sound = |value: OwnedValue| parse(&dict(vec![("sound", value)])).incoming.sound;
+        assert!(matches!(sound(v("default".into())), Hint::Default));
+        assert!(matches!(sound(v("silent".into())), Hint::Silent));
+        assert!(matches!(sound(v("loud".into())), Hint::Unset));
+        assert!(matches!(parse(&dict(vec![])).incoming.sound, Hint::Unset));
+
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"ogg").unwrap();
+        let fd = zbus::zvariant::Fd::from(std::os::fd::OwnedFd::from(file));
+        let value = v(Value::from(("file-descriptor", Value::Fd(fd))));
+        assert!(matches!(sound(value), Hint::Fd(_)));
+        // An empty file is refused: the default sound instead.
+        let empty = tempfile::tempfile().unwrap();
+        let fd = zbus::zvariant::Fd::from(std::os::fd::OwnedFd::from(empty));
+        let value = v(Value::from(("file-descriptor", Value::Fd(fd))));
+        assert!(matches!(sound(value), Hint::Default));
     }
 
     #[test]

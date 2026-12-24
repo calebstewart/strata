@@ -155,14 +155,17 @@ function ruleOf(rules, app) {
     return (rules ?? []).find(r => String(r.app).toLowerCase() === name) ?? null;
 }
 
-// The rule `m` moves an app to: none, then no toasts, then muted, then none.
+// The rule `m` moves an app to: none, then silent (no sound), then no
+// toasts, then muted, then none.
 function nextRule(rule) {
-    return rule === null || rule === undefined ? "noToasts" : rule === "noToasts" ? "mute" : null;
+    if (rule === null || rule === undefined)
+        return "silent";
+    return rule === "silent" ? "noToasts" : rule === "noToasts" ? "mute" : null;
 }
 
 // A rule as the group header's chip says it, or "" for none.
 function ruleLabel(rule) {
-    return rule === "mute" ? "muted" : rule === "noToasts" ? "no toasts" : "";
+    return rule === "mute" ? "muted" : rule === "noToasts" ? "no toasts" : rule === "silent" ? "silent" : "";
 }
 
 // What the centre says after `m` (or a click on the chip) set a rule.
@@ -171,5 +174,7 @@ function ruleNotice(app, rule) {
         return app + " muted: history only, marked read · m again: normal";
     if (rule === "noToasts")
         return app + ": no toasts, still unread · m again: muted";
-    return app + ": toasts as usual · m again: no toasts";
+    if (rule === "silent")
+        return app + ": toasts, no sound · m again: no toasts";
+    return app + ": toasts as usual · m again: silent";
 }

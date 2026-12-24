@@ -38,18 +38,25 @@ pub enum Named {
 
 /// Classifies `image-path` or `app_icon`.
 pub fn classify(raw: &str) -> Option<Named> {
-    if let Some(rest) = raw.strip_prefix("file://") {
-        // file:///path or file://localhost/path.
-        let path = rest.strip_prefix("localhost").unwrap_or(rest);
-        return file_url(Path::new(std::ffi::OsStr::from_bytes(&percent_decode(
-            path,
-        )?)))
-        .map(Named::File);
-    }
-    if raw.starts_with('/') {
-        return file_url(Path::new(raw)).map(Named::File);
+    if raw.starts_with("file://") || raw.starts_with('/') {
+        return file_url(&local_path(raw)?).map(Named::File);
     }
     icon_name(raw).map(Named::Icon)
+}
+
+/// The local path a sender's string names: an absolute path, or a
+/// `file:///path` (or `file://localhost/path`) URI, percent-decoded. Not
+/// checked any further: anything else (a remote URL, a relative path) is
+/// `None`.
+pub fn local_path(raw: &str) -> Option<std::path::PathBuf> {
+    if let Some(rest) = raw.strip_prefix("file://") {
+        let path = rest.strip_prefix("localhost").unwrap_or(rest);
+        if !path.starts_with('/') {
+            return None;
+        }
+        return Some(std::ffi::OsStr::from_bytes(&percent_decode(path)?).into());
+    }
+    raw.starts_with('/').then(|| raw.into())
 }
 
 /// A plain icon name: letters, digits, `.`, `_`, `-` and `+`, not starting

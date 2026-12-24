@@ -81,7 +81,7 @@ struct FocusParams {
 #[serde(deny_unknown_fields)]
 struct RuleParams {
     app: String,
-    /// `"mute"`, `"noToasts"`, or `null` to clear it.
+    /// `"mute"`, `"noToasts"`, `"silent"`, or `null` to clear it.
     rule: Option<String>,
 }
 
@@ -171,7 +171,7 @@ pub fn register(registry: &mut Registry, service: Arc<Notifications>) {
                 None => None,
                 Some(text) => Some(super::Rule::parse(text).ok_or_else(|| {
                     RpcError::invalid_params(format!(
-                        "unknown rule {text:?}: \"mute\", \"noToasts\" or null"
+                        "unknown rule {text:?}: \"mute\", \"noToasts\", \"silent\" or null"
                     ))
                 })?),
             };

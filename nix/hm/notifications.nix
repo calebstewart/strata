@@ -1,5 +1,6 @@
-# Notifications: the focus-mode and notification-centre bindings, and the
-# per-app rules (#248), which services.nix hands strata-core in its config.
+# Notifications: the focus-mode and notification-centre bindings, the
+# per-app rules (#248) and the sounds (#387), which services.nix hands
+# strata-core in its config.
 # The notification server itself runs inside strata-core, and the toasts and
 # the notification centre inside the shell.
 {
@@ -46,6 +47,97 @@ in
         to the history unread, and still light the status line. Named as for
         `mute`.
       '';
+    };
+    silent = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "Spotify" ];
+      description = ''
+        Apps whose notifications toast as usual but make no sound, even when
+        the app asks strata for one. Named as for `mute`. An app in this list
+        and another gets the other's rule.
+      '';
+    };
+
+    sound = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Play a sound when a notification toasts (or would, behind the lock
+          screen), with pw-play from the sound theme. Never for apps that
+          play their own (`selfSounding`), nor with the lid shut and nothing
+          docked.
+        '';
+      };
+      whileLocked = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Play sounds while the screen is locked (the toasts wait in the history).";
+      };
+      whileSharing = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Play sounds while a screencast runs. A share often carries audio.";
+      };
+      theme = lib.mkOption {
+        type = lib.types.str;
+        default = "freedesktop";
+        description = ''
+          The freedesktop sound theme, looked up in ~/.local/share/sounds and
+          XDG_DATA_DIRS, then sound-theme-freedesktop.
+        '';
+      };
+      normal = lib.mkOption {
+        type = lib.types.str;
+        default = "message-new-instant";
+        description = ''Sound theme name for normal notifications; "" for none.'';
+      };
+      critical = lib.mkOption {
+        type = lib.types.str;
+        default = "dialog-warning";
+        description = ''Sound theme name for critical notifications; "" for none.'';
+      };
+      agent = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "bell";
+        description = "Sound theme name for an agent that needs you; null for `normal`'s.";
+      };
+      volume = lib.mkOption {
+        type = lib.types.numbers.between 0 1;
+        default = 0.8;
+        description = "The sound stream's volume, 0 to 1, under the system volume.";
+      };
+      selfSounding = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [
+          "discord"
+          "com.discordapp.Discord"
+          "vesktop"
+          "dev.vencord.Vesktop"
+          "equibop"
+          "legcord"
+          "app.legcord.Legcord"
+          "slack"
+          "com.slack.Slack"
+          "signal"
+          "signal-desktop"
+          "org.signal.Signal"
+          "org.telegram.desktop"
+          "element"
+          "im.riot.Riot"
+          "teams-for-linux"
+          "com.github.IsmaelMartinez.teams_for_linux"
+        ];
+        description = ''
+          Apps that play their own notification sounds, so strata stays quiet
+          for them unless one asks for a sound (`sound-name`, `sound-file`, or
+          the portal's `default`). Named as for `mute`. Setting this replaces
+          the list; to add to it, use
+          `options.programs.strata.notifications.sound.selfSounding.default ++ [ … ]`.
+        '';
+      };
     };
   };
 

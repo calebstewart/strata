@@ -1,0 +1,1001 @@
+//! Notification sounds (#387): which sound a notification gets, if any, and
+//! playing it without holding up the router.
+//!
+//! **When.** The router asks for a sound only when a notification would
+//! newly toast ([`super::Notifications::notify`]): the toast rules decide,
+//! with the lock set aside (unless `whileLocked` is off) and, if
+//! `whileSharing` is on, the screencast too. So focus mode, app rules, `tray`
+//! and low urgency are silent, and so is a replacement whose toast is still
+//! up (a progress bar), a quiet update, and any replacement while locked.
+//!
+//! **Which** ([`choose`]): the first step that applies decides.
+//!
+//! 1. The app asks for silence: fdo `suppress-sound`, portal `"silent"`.
+//! 2. The user's `silent` rule for the app (config or stored).
+//! 3. The app names a sound: fdo `sound-file` ([`open_file`]), else
+//!    `sound-name` (in the theme), or a portal file-descriptor sound. One
+//!    that cannot be played falls back to step 6's sound.
+//! 4. Portal `"default"`: the app wants the shell's sound, so step 5 is
+//!    skipped.
+//! 5. The app is in `selfSounding` (it plays its own sounds): silence.
+//! 6. Urgency and source: `critical`, `agent` (`normal` if unset), else
+//!    `normal`.
+//!
+//! **Playing** ([`Player`]): `pw-play` reads the sound on its stdin, from a
+//! file strata-core opened and checked itself, so the player never opens a
+//! path a sender chose. One plays at a time; a critical sound cuts the one
+//! playing short, any other is dropped while one plays or within
+//! [`GAP`] of the last ([`Limiter`]). A player still running after
+//! [`PLAY_MAX`] is killed. With the lid shut and nothing docked, nothing
+//! plays (`away`, from logind).
+//!
+//! **Theme** ([`find`]): the freedesktop sound theme spec's lookup, in
+//! `$XDG_DATA_HOME/sounds`, `$XDG_DATA_DIRS/*/sounds`, then the bundled
+//! fallback (sound-theme-freedesktop, from the home-manager module).
+
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::future::Future;
+use std::io::{Seek, SeekFrom};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
+
+use super::{store, Incoming, Rule, Source, Urgency};
+
+/// The largest sound file played: several seconds of vorbis.
+pub const FILE_MAX: u64 = 1024 * 1024;
+/// The least time between the starts of two sounds that are not critical.
+pub const GAP: Duration = Duration::from_millis(1500);
+/// How long a player may run before it is killed.
+pub const PLAY_MAX: Duration = Duration::from_secs(10);
+/// Sounds waiting for the player; more are dropped (a burst plays once).
+const QUEUE: usize = 8;
+/// How deep a theme's `Inherits` are followed.
+const INHERITS_MAX: usize = 8;
+/// Longest `sound-name` and `sound-file` kept.
+pub const NAME_MAX: usize = 255;
+pub const PATH_MAX: usize = 4096;
+
+/// What a notification said about its sound.
+#[derive(Debug, Clone, Default)]
+pub enum Hint {
+    /// Nothing: strata decides.
+    #[default]
+    Unset,
+    /// No sound (fdo `suppress-sound`, portal `"silent"`).
+    Silent,
+    /// The shell's sound (portal `"default"`).
+    Default,
+    /// fdo `sound-file` and `sound-name`, as sent (checked when played).
+    Named {
+        file: Option<String>,
+        name: Option<String>,
+    },
+    /// A portal file-descriptor sound, already checked ([`checked_fd`]).
+    Fd(Arc<OwnedFd>),
+}
+
+impl Hint {
+    /// From fdo hints: `suppress-sound` wins, then `sound-file` and
+    /// `sound-name`.
+    pub fn fdo(suppress: bool, file: Option<String>, name: Option<String>) -> Self {
+        if suppress {
+            return Self::Silent;
+        }
+        let file = file.filter(|f| !f.is_empty() && f.len() <= PATH_MAX);
+        let name = name.filter(|n| valid_name(n));
+        if file.is_none() && name.is_none() {
+            return Self::Unset;
+        }
+        Self::Named { file, name }
+    }
+}
+
+/// A theme sound name: what an icon name may be, so no `/` or `..`.
+pub fn valid_name(name: &str) -> bool {
+    super::image::icon_name(name).is_some() && name.len() <= NAME_MAX
+}
+
+/// The router's sound settings (`notifications.sound` in the config).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub enable: bool,
+    pub while_locked: bool,
+    pub while_sharing: bool,
+    pub normal: String,
+    pub critical: String,
+    /// `None`: `normal`.
+    pub agent: Option<String>,
+    /// Apps that play their own sounds, as rule keys.
+    pub self_sounding: BTreeSet<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            enable: true,
+            while_locked: true,
+            while_sharing: false,
+            normal: "message-new-instant".into(),
+            critical: "dialog-warning".into(),
+            agent: None,
+            self_sounding: BTreeSet::new(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn from_config(c: &crate::config::SoundConfig) -> Self {
+        Self {
+            enable: c.enable,
+            while_locked: c.while_locked,
+            while_sharing: c.while_sharing,
+            normal: c.normal.clone(),
+            critical: c.critical.clone(),
+            agent: c.agent.clone(),
+            self_sounding: c
+                .self_sounding
+                .iter()
+                .map(|a| a.trim())
+                .filter(|a| !a.is_empty())
+                .map(store::rule_key)
+                .collect(),
+        }
+    }
+
+    fn plays_its_own(&self, n: &Incoming) -> bool {
+        std::iter::once(n.app.as_str())
+            .chain(n.desktop_entry.as_deref())
+            .any(|k| self.self_sounding.contains(&store::rule_key(k)))
+    }
+}
+
+/// A sound to play: the first of `fd`, `file`, then `names` (in the theme)
+/// that can be.
+#[derive(Debug, Clone, Default)]
+pub struct Request {
+    pub fd: Option<Arc<OwnedFd>>,
+    pub file: Option<String>,
+    pub names: Vec<String>,
+    /// Cuts a sound playing short, and is never rate-limited.
+    pub critical: bool,
+}
+
+/// The sound for a notification that would newly toast (see the module
+/// docs), given its app's rule.
+pub fn choose(n: &Incoming, rule: Option<Rule>, s: &Settings) -> Option<Request> {
+    if !s.enable || matches!(n.sound, Hint::Silent) {
+        return None;
+    }
+    // Rules are the user's word about an app's notifications only.
+    let app = n.source == Source::App;
+    if app && rule == Some(Rule::Silent) {
+        return None;
+    }
+    let level = match (n.urgency, n.source) {
+        (Urgency::Critical, _) => &s.critical,
+        (_, Source::Agent) => s.agent.as_ref().unwrap_or(&s.normal),
+        _ => &s.normal,
+    };
+    let level: Vec<String> = Some(level.clone())
+        .filter(|l| valid_name(l))
+        .into_iter()
+        .collect();
+    let mut request = Request {
+        critical: n.urgency == Urgency::Critical,
+        ..Request::default()
+    };
+    match &n.sound {
+        Hint::Silent => return None,
+        Hint::Named { file, name } => {
+            request.file = file.clone();
+            request.names = name.iter().cloned().chain(level).collect();
+        }
+        Hint::Fd(fd) => {
+            request.fd = Some(fd.clone());
+            request.names = level;
+        }
+        Hint::Default => request.names = level,
+        Hint::Unset => {
+            if app && s.plays_its_own(n) {
+                return None;
+            }
+            request.names = level;
+        }
+    }
+    (request.fd.is_some() || request.file.is_some() || !request.names.is_empty()).then_some(request)
+}
+
+/// Where the router sends its sounds.
+pub trait Chime: Send + Sync {
+    fn chime(&self, request: Request);
+}
+
+/// Whether nobody is at the machine (the lid shut, nothing docked).
+pub type Away = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
+
+/// How the player runs.
+#[derive(Debug, Clone)]
+pub struct PlayerConfig {
+    /// The program (`pw-play`), given the sound on stdin.
+    pub program: String,
+    pub args: Vec<String>,
+    pub theme: String,
+    /// Sound theme directories, searched in order.
+    pub dirs: Vec<PathBuf>,
+}
+
+impl PlayerConfig {
+    pub fn from_config(c: &crate::config::SoundConfig) -> Self {
+        Self {
+            program: c.player.clone(),
+            args: pw_play_args(c.volume),
+            theme: c.theme.clone(),
+            dirs: theme_dirs(
+                std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
+                std::env::var_os("HOME").map(PathBuf::from),
+                std::env::var_os("XDG_DATA_DIRS"),
+                c.fallback.as_deref().map(Path::new),
+            ),
+        }
+    }
+}
+
+/// `pw-play`'s arguments: a notification stream at `volume`, from stdin.
+pub fn pw_play_args(volume: f64) -> Vec<String> {
+    let volume = if volume.is_finite() {
+        volume.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    vec![
+        "--media-role".into(),
+        "Notification".into(),
+        "--volume".into(),
+        format!("{volume:.2}"),
+        "-".into(),
+    ]
+}
+
+/// The sound theme directories: `$XDG_DATA_HOME/sounds` (or
+/// `~/.local/share/sounds`), each of `$XDG_DATA_DIRS` (or `/usr/local/share`
+/// and `/usr/share`) with `/sounds`, then `fallback`.
+pub fn theme_dirs(
+    data_home: Option<PathBuf>,
+    home: Option<PathBuf>,
+    data_dirs: Option<std::ffi::OsString>,
+    fallback: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    match data_home.filter(|p| p.is_absolute()) {
+        Some(d) => dirs.push(d.join("sounds")),
+        None => dirs.extend(home.map(|h| h.join(".local/share/sounds"))),
+    }
+    let data_dirs = data_dirs
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    dirs.extend(
+        std::env::split_paths(&data_dirs)
+            .filter(|p| p.is_absolute())
+            .map(|p| p.join("sounds")),
+    );
+    dirs.extend(fallback.map(Path::to_path_buf));
+    let mut seen = BTreeSet::new();
+    dirs.retain(|d| seen.insert(d.clone()));
+    dirs
+}
+
+/// A theme's `index.theme`, from the first directory that has one:
+/// `(Inherits, Directories)`.
+fn index(theme: &str, dirs: &[PathBuf]) -> (Vec<String>, Vec<String>) {
+    let list = |v: &str| -> Vec<String> {
+        v.split(',')
+            .map(str::trim)
+            .filter(|s| valid_name(s))
+            .map(str::to_owned)
+            .collect()
+    };
+    for dir in dirs {
+        let Ok(text) = std::fs::read_to_string(dir.join(theme).join("index.theme")) else {
+            continue;
+        };
+        let (mut inherits, mut directories) = (Vec::new(), Vec::new());
+        let mut in_theme = false;
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                in_theme = line == "[Sound Theme]";
+            } else if let (true, Some((key, value))) = (in_theme, line.split_once('=')) {
+                match key.trim() {
+                    "Inherits" => inherits = list(value),
+                    "Directories" => directories = list(value),
+                    _ => {}
+                }
+            }
+        }
+        return (inherits, directories);
+    }
+    (Vec::new(), Vec::new())
+}
+
+/// The themes to look in: `theme`, what it inherits (breadth first, at most
+/// [`INHERITS_MAX`] deep), then `freedesktop`; each with its directories
+/// (`stereo` if it lists none).
+fn chain(theme: &str, dirs: &[PathBuf]) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    let mut level = vec![theme.to_owned()];
+    for _ in 0..INHERITS_MAX {
+        let mut next = Vec::new();
+        for t in level {
+            if !valid_name(&t) || out.iter().any(|(seen, _)| *seen == t) {
+                continue;
+            }
+            let (inherits, mut directories) = index(&t, dirs);
+            if directories.is_empty() {
+                directories.push("stereo".into());
+            }
+            out.push((t, directories));
+            next.extend(inherits);
+        }
+        if next.is_empty() {
+            break;
+        }
+        level = next;
+    }
+    if !out.iter().any(|(t, _)| t == "freedesktop") {
+        out.push(("freedesktop".into(), vec!["stereo".into()]));
+    }
+    out
+}
+
+/// A themed sound's file: `name`, then with its last `-part` dropped, and
+/// so on (`message-new-instant`, `message-new`, `message`), each through
+/// the theme [`chain`].
+pub fn find(theme: &str, name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    if !valid_name(name) {
+        return None;
+    }
+    let themes = chain(theme, dirs);
+    let mut variant = name;
+    loop {
+        for (t, directories) in &themes {
+            for dir in dirs {
+                for sub in directories {
+                    for ext in ["oga", "ogg", "wav"] {
+                        let path = dir.join(t).join(sub).join(format!("{variant}.{ext}"));
+                        if path.is_file() {
+                            return Some(path);
+                        }
+                    }
+                }
+            }
+        }
+        variant = &variant[..variant.rfind('-')?];
+    }
+}
+
+/// Opens a sound file a sender named (`sound-file`): an absolute path or a
+/// `file://` URI, not under `/proc`, `/sys` or `/dev`, opened without
+/// blocking (a FIFO cannot hold us up) and then checked on the open file: a
+/// regular file, not empty, at most [`FILE_MAX`]. The player reads this
+/// file, never the path, so swapping it after the check does nothing.
+pub fn open_file(raw: &str) -> Result<File, &'static str> {
+    let path = super::image::local_path(raw).ok_or("not a local absolute path")?;
+    let path = std::fs::canonicalize(path).map_err(|_| "cannot resolve")?;
+    if ["/proc", "/sys", "/dev"]
+        .iter()
+        .any(|d| path.starts_with(d))
+    {
+        return Err("a special file system");
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(&path)
+        .map_err(|_| "cannot open")?;
+    checked(file)
+}
+
+/// A file checked as [`open_file`] says, rewound.
+fn checked(mut file: File) -> Result<File, &'static str> {
+    let meta = file.metadata().map_err(|_| "cannot stat")?;
+    if !meta.is_file() {
+        return Err("not a regular file");
+    }
+    if meta.len() == 0 || meta.len() > FILE_MAX {
+        return Err("empty or too big");
+    }
+    file.seek(SeekFrom::Start(0)).map_err(|_| "cannot seek")?;
+    Ok(file)
+}
+
+/// A portal file-descriptor sound, if it is a regular file (a sealed memfd
+/// is one) no bigger than [`FILE_MAX`]: a copy of the descriptor to keep.
+pub fn checked_fd(fd: &impl AsFd) -> Option<Arc<OwnedFd>> {
+    let owned = fd.as_fd().try_clone_to_owned().ok()?;
+    let file = checked(File::from(owned)).ok()?;
+    Some(Arc::new(file.into()))
+}
+
+/// What the player should do with a sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admit {
+    Play,
+    /// Play it, cutting the one playing short.
+    Preempt,
+    Drop,
+}
+
+/// The burst rules (see the module docs).
+#[derive(Debug, Default)]
+pub struct Limiter {
+    last: Option<Instant>,
+}
+
+impl Limiter {
+    pub fn admit(&self, now: Instant, critical: bool, playing: bool) -> Admit {
+        match (critical, playing) {
+            (true, true) => Admit::Preempt,
+            (true, false) => Admit::Play,
+            (false, true) => Admit::Drop,
+            (false, false) if self.last.is_some_and(|l| now.duration_since(l) < GAP) => Admit::Drop,
+            (false, false) => Admit::Play,
+        }
+    }
+
+    pub fn started(&mut self, now: Instant) {
+        self.last = Some(now);
+    }
+}
+
+/// The sound player: a task fed by [`Chime::chime`], which never waits.
+pub struct Player {
+    tx: mpsc::Sender<Request>,
+}
+
+impl Chime for Player {
+    fn chime(&self, request: Request) {
+        // Full: a burst already queued sounds enough.
+        let _ = self.tx.try_send(request);
+    }
+}
+
+impl Player {
+    pub fn start(config: PlayerConfig, away: Away) -> Self {
+        let (tx, rx) = mpsc::channel(QUEUE);
+        tokio::spawn(run(rx, config, away));
+        Self { tx }
+    }
+}
+
+/// One player process, as far as the player task needs to know.
+struct Playing {
+    done: tokio::task::JoinHandle<()>,
+    kill: Option<oneshot::Sender<()>>,
+}
+
+impl Playing {
+    fn running(&self) -> bool {
+        !self.done.is_finished()
+    }
+}
+
+/// The sound's input: the first of the request's sounds that can be had.
+fn resolve(request: &Request, config: &PlayerConfig) -> Option<File> {
+    if let Some(fd) = &request.fd {
+        match fd.try_clone().map(File::from).map(checked) {
+            Ok(Ok(file)) => return Some(file),
+            _ => tracing::debug!("notification sound: the portal's file is gone"),
+        }
+    }
+    if let Some(raw) = &request.file {
+        match open_file(raw) {
+            Ok(file) => return Some(file),
+            Err(why) => tracing::debug!("notification sound file {raw:?} refused: {why}"),
+        }
+    }
+    request.names.iter().find_map(|name| {
+        let path = find(&config.theme, name, &config.dirs)?;
+        match open_file(&path.to_string_lossy()) {
+            Ok(file) => Some(file),
+            Err(why) => {
+                tracing::debug!("theme sound {} refused: {why}", path.display());
+                None
+            }
+        }
+    })
+}
+
+async fn run(mut rx: mpsc::Receiver<Request>, config: PlayerConfig, away: Away) {
+    let mut limiter = Limiter::default();
+    let mut playing: Option<Playing> = None;
+    let mut warned = false;
+    let mut missing: BTreeSet<String> = BTreeSet::new();
+    while let Some(request) = rx.recv().await {
+        let running = playing.as_ref().is_some_and(Playing::running);
+        let admit = limiter.admit(Instant::now(), request.critical, running);
+        if admit == Admit::Drop || away().await {
+            continue;
+        }
+        let Some(input) = resolve(&request, &config) else {
+            let key = request.names.join(",");
+            if missing.insert(key) {
+                tracing::info!(
+                    "notification sound: none of {:?} in the {:?} sound theme or the fallback",
+                    request.names,
+                    config.theme
+                );
+            }
+            continue;
+        };
+        if admit == Admit::Preempt {
+            if let Some(mut p) = playing.take() {
+                if let Some(kill) = p.kill.take() {
+                    let _ = kill.send(());
+                }
+                let _ = p.done.await;
+            }
+        }
+        let child = tokio::process::Command::new(&config.program)
+            .args(&config.args)
+            .stdin(Stdio::from(input))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn();
+        let child = match child {
+            Ok(child) => child,
+            Err(err) => {
+                if !std::mem::replace(&mut warned, true) {
+                    tracing::warn!("notification sounds: cannot run {}: {err}", config.program);
+                }
+                continue;
+            }
+        };
+        limiter.started(Instant::now());
+        playing = Some(supervise(child, config.program.clone()));
+    }
+}
+
+/// Waits for a player, killing it after [`PLAY_MAX`] or when told.
+fn supervise(mut child: tokio::process::Child, program: String) -> Playing {
+    let (kill, killed) = oneshot::channel::<()>();
+    let done = tokio::spawn(async move {
+        tokio::select! {
+            status = child.wait() => match status {
+                Ok(s) if !s.success() => tracing::debug!("{program} exited with {s}"),
+                Err(err) => tracing::debug!("{program}: {err}"),
+                Ok(_) => {}
+            },
+            _ = tokio::time::sleep(PLAY_MAX) => {
+                tracing::debug!("{program} ran over {PLAY_MAX:?}; killed");
+                let _ = child.kill().await;
+            }
+            Ok(()) = killed => {
+                let _ = child.kill().await;
+            }
+        }
+    });
+    Playing {
+        done,
+        kill: Some(kill),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn n(app: &str) -> Incoming {
+        Incoming {
+            app: app.into(),
+            summary: "hi".into(),
+            ..Incoming::default()
+        }
+    }
+
+    fn settings() -> Settings {
+        Settings {
+            self_sounding: ["discord", "com.slack.slack"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            ..Settings::default()
+        }
+    }
+
+    fn names(r: Option<Request>) -> Option<Vec<String>> {
+        r.map(|r| r.names)
+    }
+
+    #[test]
+    fn the_ladder() {
+        let s = settings();
+        // 6: urgency.
+        assert_eq!(
+            names(choose(&n("notify-send"), None, &s)),
+            Some(vec!["message-new-instant".into()])
+        );
+        let critical = Incoming {
+            urgency: Urgency::Critical,
+            ..n("strata")
+        };
+        let r = choose(&critical, None, &s).unwrap();
+        assert_eq!(r.names, ["dialog-warning"]);
+        assert!(r.critical);
+        let agent = Incoming {
+            source: Source::Agent,
+            ..n("strata agents")
+        };
+        assert_eq!(
+            names(choose(&agent, None, &s)),
+            Some(vec!["message-new-instant".into()])
+        );
+        let own = Settings {
+            agent: Some("bell".into()),
+            ..settings()
+        };
+        assert_eq!(names(choose(&agent, None, &own)), Some(vec!["bell".into()]));
+
+        // 5: plays its own, by name or desktop entry, in any case.
+        assert!(choose(&n("Discord"), None, &s).is_none());
+        let slack = Incoming {
+            desktop_entry: Some("com.slack.Slack".into()),
+            ..n("Slack")
+        };
+        assert!(choose(&slack, None, &s).is_none());
+        // Only apps: an agent is never "self-sounding".
+        let agent_named = Incoming {
+            source: Source::Agent,
+            ..n("discord")
+        };
+        assert!(choose(&agent_named, None, &s).is_some());
+
+        // 4: portal default beats 5.
+        let portal = Incoming {
+            sound: Hint::Default,
+            ..slack.clone()
+        };
+        assert_eq!(
+            names(choose(&portal, None, &s)),
+            Some(vec!["message-new-instant".into()])
+        );
+
+        // 3: a named sound beats 5, and falls back to the level's.
+        let named = Incoming {
+            sound: Hint::fdo(false, None, Some("complete".into())),
+            ..n("discord")
+        };
+        assert_eq!(
+            names(choose(&named, None, &s)),
+            Some(vec!["complete".into(), "message-new-instant".into()])
+        );
+        let file = Incoming {
+            sound: Hint::fdo(false, Some("/tmp/x.oga".into()), None),
+            ..n("x")
+        };
+        assert_eq!(
+            choose(&file, None, &s).unwrap().file.as_deref(),
+            Some("/tmp/x.oga")
+        );
+
+        // 2: the user's silence beats 3 and 4, for apps only.
+        assert!(choose(&named, Some(Rule::Silent), &s).is_none());
+        assert!(choose(&portal, Some(Rule::Silent), &s).is_none());
+        assert!(choose(&agent, Some(Rule::Silent), &s).is_some());
+
+        // 1: the app's silence beats everything.
+        let quiet = Incoming {
+            sound: Hint::fdo(true, None, Some("complete".into())),
+            ..n("x")
+        };
+        assert!(choose(&quiet, None, &s).is_none());
+        let silent = Incoming {
+            sound: Hint::Silent,
+            ..n("x")
+        };
+        assert!(choose(&silent, None, &s).is_none());
+
+        // Off is off.
+        let off = Settings {
+            enable: false,
+            ..settings()
+        };
+        assert!(choose(&n("x"), None, &off).is_none());
+        // No level sound and nothing named: nothing to play.
+        let unnamed = Settings {
+            normal: String::new(),
+            ..settings()
+        };
+        assert!(choose(&n("x"), None, &unnamed).is_none());
+    }
+
+    #[test]
+    fn fdo_hints() {
+        assert!(matches!(Hint::fdo(false, None, None), Hint::Unset));
+        assert!(matches!(
+            Hint::fdo(true, Some("/a".into()), None),
+            Hint::Silent
+        ));
+        // Names that could leave the theme are dropped.
+        for bad in ["../x", "a/b", ".hidden", ""] {
+            assert!(matches!(
+                Hint::fdo(false, None, Some(bad.into())),
+                Hint::Unset
+            ));
+        }
+        assert!(matches!(
+            Hint::fdo(false, Some("x".repeat(PATH_MAX + 1)), None),
+            Hint::Unset
+        ));
+    }
+
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn theme_lookup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = tmp.path().join("user");
+        let system = tmp.path().join("system");
+        let fallback = tmp.path().join("fallback");
+        write(
+            &user.join("mine/index.theme"),
+            "[Sound Theme]\nName=Mine\nInherits=parent\nDirectories=stereo\n",
+        );
+        write(&user.join("mine/stereo/bell.oga"), "x");
+        write(
+            &system.join("parent/index.theme"),
+            "[Sound Theme]\nInherits=mine\nDirectories=stereo,5.1\n",
+        );
+        write(&system.join("parent/5.1/complete.ogg"), "x");
+        write(&fallback.join("freedesktop/stereo/message.oga"), "x");
+        write(&fallback.join("freedesktop/stereo/dialog-warning.oga"), "x");
+        let dirs = vec![user.clone(), system.clone(), fallback.clone()];
+
+        assert_eq!(
+            find("mine", "bell", &dirs),
+            Some(user.join("mine/stereo/bell.oga"))
+        );
+        // Inherited, in another listed directory (and a cycle back).
+        assert_eq!(
+            find("mine", "complete", &dirs),
+            Some(system.join("parent/5.1/complete.ogg"))
+        );
+        // freedesktop last, and the dash fallback.
+        assert_eq!(
+            find("mine", "message-new-instant", &dirs),
+            Some(fallback.join("freedesktop/stereo/message.oga"))
+        );
+        assert_eq!(
+            find("none-such", "dialog-warning", &dirs),
+            Some(fallback.join("freedesktop/stereo/dialog-warning.oga"))
+        );
+        assert_eq!(find("mine", "camera-shutter", &dirs), None);
+        assert_eq!(find("mine", "../mine/stereo/bell", &dirs), None);
+        assert_eq!(find("../user/mine", "bell", &dirs), None);
+    }
+
+    #[test]
+    fn theme_directories() {
+        let dirs = theme_dirs(
+            Some("/home/u/.data".into()),
+            Some("/home/u".into()),
+            Some("/a/share:relative:/b/share:/a/share".into()),
+            Some(Path::new("/nix/store/x/share/sounds")),
+        );
+        assert_eq!(
+            dirs,
+            [
+                "/home/u/.data/sounds",
+                "/a/share/sounds",
+                "/b/share/sounds",
+                "/nix/store/x/share/sounds"
+            ]
+            .map(PathBuf::from)
+        );
+        let dirs = theme_dirs(None, Some("/home/u".into()), None, None);
+        assert_eq!(
+            dirs,
+            [
+                "/home/u/.local/share/sounds",
+                "/usr/local/share/sounds",
+                "/usr/share/sounds"
+            ]
+            .map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn sound_files_are_checked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ok = tmp.path().join("ok sound.oga");
+        std::fs::write(&ok, "x").unwrap();
+        assert!(open_file(ok.to_str().unwrap()).is_ok());
+        let url = format!("file://{}", tmp.path().join("ok%20sound.oga").display());
+        assert!(open_file(&url).is_ok(), "{url}");
+
+        let big = tmp.path().join("big.oga");
+        std::fs::write(&big, vec![0u8; FILE_MAX as usize + 1]).unwrap();
+        let empty = tmp.path().join("empty.oga");
+        std::fs::write(&empty, "").unwrap();
+        let fifo = tmp.path().join("fifo.oga");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let link = tmp.path().join("zero.oga");
+        std::os::unix::fs::symlink("/dev/zero", &link).unwrap();
+        let unreadable = tmp.path().join("secret.oga");
+        std::fs::write(&unreadable, "x").unwrap();
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        for bad in [
+            big.to_str().unwrap(),
+            empty.to_str().unwrap(),
+            fifo.to_str().unwrap(),
+            link.to_str().unwrap(),
+            tmp.path().to_str().unwrap(),
+            "relative.oga",
+            "http://example.com/a.oga",
+            "file://example.com/a.oga",
+            "/proc/self/environ",
+            "/dev/zero",
+        ] {
+            assert!(open_file(bad).is_err(), "{bad} was let through");
+        }
+        // Root reads anything; elsewhere an unreadable file is refused.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(open_file(unreadable.to_str().unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn descriptors_are_checked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ok = tmp.path().join("ok.oga");
+        std::fs::write(&ok, "x").unwrap();
+        assert!(checked_fd(&File::open(&ok).unwrap()).is_some());
+        assert!(checked_fd(&File::open(tmp.path()).unwrap()).is_none());
+        let big = tmp.path().join("big.oga");
+        std::fs::write(&big, vec![0u8; FILE_MAX as usize + 1]).unwrap();
+        assert!(checked_fd(&File::open(&big).unwrap()).is_none());
+    }
+
+    #[test]
+    fn pw_play_arguments() {
+        assert_eq!(
+            pw_play_args(0.8),
+            ["--media-role", "Notification", "--volume", "0.80", "-"]
+        );
+        assert_eq!(pw_play_args(3.0)[3], "1.00");
+        assert_eq!(pw_play_args(f64::NAN)[3], "1.00");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bursts() {
+        let mut l = Limiter::default();
+        let t = Instant::now();
+        assert_eq!(l.admit(t, false, false), Admit::Play);
+        l.started(t);
+        assert_eq!(l.admit(t, false, true), Admit::Drop);
+        assert_eq!(l.admit(t + GAP / 2, false, false), Admit::Drop);
+        assert_eq!(l.admit(t + GAP, false, false), Admit::Play);
+        assert_eq!(l.admit(t, true, true), Admit::Preempt);
+        assert_eq!(l.admit(t, true, false), Admit::Play);
+    }
+
+    /// A player that writes what it was given to `log`, then sleeps.
+    fn script(dir: &Path, log: &Path, sleep: &str) -> PlayerConfig {
+        let program = dir.join("player.sh");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\ncat >> '{}'\necho >> '{}'\nexec sleep {sleep}\n",
+                log.display(),
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write(&dir.join("sounds/freedesktop/stereo/message.oga"), "normal");
+        write(
+            &dir.join("sounds/freedesktop/stereo/dialog-warning.oga"),
+            "critical",
+        );
+        PlayerConfig {
+            program: program.to_string_lossy().into_owned(),
+            args: Vec::new(),
+            theme: "freedesktop".into(),
+            dirs: vec![dir.join("sounds")],
+        }
+    }
+
+    async fn played(log: &Path, lines: usize) -> Vec<String> {
+        for _ in 0..200 {
+            let text = std::fs::read_to_string(log).unwrap_or_default();
+            if text.lines().count() >= lines {
+                return text.lines().map(str::to_owned).collect();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn request(name: &str, critical: bool) -> Request {
+        Request {
+            names: vec![name.into()],
+            critical,
+            ..Request::default()
+        }
+    }
+
+    fn here() -> Away {
+        Arc::new(|| Box::pin(async { false }))
+    }
+
+    #[tokio::test]
+    async fn the_player_plays_one_at_a_time_and_critical_cuts_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("log");
+        let player = Player::start(script(tmp.path(), &log, "30"), here());
+        player.chime(request("message-new-instant", false));
+        assert_eq!(played(&log, 1).await, ["normal"]);
+        // Still playing: dropped.
+        player.chime(request("message-new-instant", false));
+        // Critical: cuts the first short and plays.
+        player.chime(request("dialog-warning", true));
+        assert_eq!(played(&log, 2).await, ["normal", "critical"]);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(played(&log, 3).await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn away_plays_nothing_and_missing_sounds_are_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("log");
+        let away: Away = Arc::new(|| Box::pin(async { true }));
+        let player = Player::start(script(tmp.path(), &log, "0"), away);
+        player.chime(request("dialog-warning", true));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!log.exists());
+
+        let player = Player::start(script(tmp.path(), &log, "0"), here());
+        player.chime(request("camera-shutter", true));
+        player.chime(Request {
+            file: Some("/dev/zero".into()),
+            names: vec!["dialog-warning".into()],
+            critical: true,
+            ..Request::default()
+        });
+        assert_eq!(played(&log, 1).await, ["critical"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stuck_player_is_killed() {
+        let child = tokio::process::Command::new("sleep")
+            .arg("600")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = child.id().unwrap() as i32;
+        let playing = supervise(child, "sleep".into());
+        assert!(playing.running());
+        // The paused clock jumps to the deadline once the runtime idles.
+        playing.done.await.unwrap();
+        // Killed and reaped: the pid is gone.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    }
+}

@@ -250,7 +250,7 @@ strata is the notification server itself. Toasts appear top-right over the focus
 | `Enter` | Open (or show a group's older notifications) |
 | `r` | Reply |
 | `x` or `Delete` | Dismiss |
-| `m` | Change the app's rule: normal, no toasts, muted, normal again |
+| `m` | Change the app's rule: normal, silent, no toasts, muted, normal again |
 | `c` / `C` | Clear this app / clear everything (press twice) |
 | `Esc` or `Mod+N` | Close |
 
@@ -262,8 +262,9 @@ While the drawer is open, new notifications appear in it instead of as toasts. W
 
 - **Muted**: its notifications go only to the history, already read. No toast, and the status line does not light for them.
 - **No toasts**: they go to the history unread, and light the status line, but never toast, and the summary toast on unlocking does not count them.
+- **Silent**: they toast as usual, but strata plays no [sound](#sounds) for them, even if the app asks for one.
 
-Press `m` on one of the app's notifications in the drawer to step through the rules; the group's header shows the rule as a chip, and clicking it does the same. `strata notifications rule <app> --mute | --no-toasts | --clear` sets one from a shell, and `strata notifications rule` lists them. Apps are named as the drawer shows them, in any case. Rules can also be [set in Nix](configuration.md#notifications), and those cannot be changed from the drawer or the CLI. A rule applies to notifications that arrive after it is set.
+Press `m` on one of the app's notifications in the drawer to step through the rules; the group's header shows the rule as a chip, and clicking it does the same. `strata notifications rule <app> --mute | --no-toasts | --silent | --clear` sets one from a shell, and `strata notifications rule` lists them. Apps are named as the drawer shows them, in any case. Rules can also be [set in Nix](configuration.md#notifications), and those cannot be changed from the drawer or the CLI. A rule applies to notifications that arrive after it is set.
 
 **While you share your screen** (any screencast, a whole monitor or one window), no toast appears, not even a critical or agent one, and a toast already up goes away. Notifications still reach the centre unread and light the status line as usual. Toasts come back when the last share stops. If they stay away after a share ended (the app sharing crashed and Hyprland never said it stopped), `strata notifications end-sharing` brings them back. A share already running when strata-core starts is not noticed.
 
@@ -275,9 +276,28 @@ Press `m` on one of the app's notifications in the drawer to step through the ru
 strata notifications list [--limit 20]
 strata notifications clear [--app <name>]
 strata notifications focus [<project>] [--on | --off | --for 1h]
-strata notifications rule [<app> --mute | --no-toasts | --clear]
+strata notifications rule [<app> --mute | --no-toasts | --silent | --clear]
 strata notifications end-sharing
 ```
+
+### Sounds
+
+A notification that toasts plays a sound from your freedesktop sound theme: `message-new-instant` for normal ones and agents, `dialog-warning` for critical ones. If no theme is installed, strata uses sound-theme-freedesktop. The [options](configuration.md#sounds) choose the theme and the sounds.
+
+Sounds follow the toasts. No toast means no sound: focus mode, an app's rule, low urgency, while sharing your screen, and an update to a notification whose toast is still up (a download's progress) are all silent. The lock screen is the exception: a notification that would have toasted still makes its sound there, since the sound says only that something arrived. With the lid shut and no external display, nothing plays.
+
+Many chat apps play their own sounds, and strata can't tell when they do. So strata stays quiet for the ones it knows (Discord and its clients, Slack, Signal, Telegram, Element, Teams for Linux) and plays for everything else. The order:
+
+1. An app that asks for silence gets silence. fdo apps ask with `suppress-sound`, portal apps with `sound` set to `silent`.
+2. An app you set to **silent** makes no sound.
+3. An app that names a sound gets it: `sound-name` from the theme, or `sound-file` (a local file of at most 1 MiB). A portal app can also hand over a sound file.
+4. A portal app that asks for the `default` sound gets one, even if it's on the built-in list.
+5. Apps on the built-in list make no sound.
+6. Everything else plays the sound for its urgency.
+
+If an app you use doubles up (Discord in a browser tab, say), set it to silent with `m` or `strata notifications rule`. If the app's own sound is off and you want strata's, take it off the built-in list ([`selfSounding`](configuration.md#sounds)).
+
+Bursts play once: one sound at a time, at most one every 1.5 seconds. A critical sound cuts in. Sounds play through PipeWire as a notification stream, so the volume mixer shows them, and they need PipeWire running.
 
 ## Clipboard history
 

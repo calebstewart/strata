@@ -29,8 +29,9 @@
 //! only, critical ones included, matched by `app` or by `desktop_entry` (a
 //! portal app's id) case-insensitively: `mute`
 //! keeps an app's notifications in the history, already read; `noToasts`
-//! keeps them there unread. They come from the daemon config
-//! (`notifications.mute`, `notifications.noToasts`: the home-manager
+//! keeps them there unread; `silent` routes them as usual, without a sound.
+//! They come from the daemon config (`notifications.mute`,
+//! `notifications.noToasts`, `notifications.silent`: the home-manager
 //! module's options), which no RPC changes, and from `notifications.rule`
 //! (the centre's `m`, `strata notifications rule`), kept in the database.
 //! A config rule wins over a stored one for the same app.
@@ -78,6 +79,10 @@
 //! when sharing stops. When unsure whether a share still runs (the event
 //! socket reconnected), the router keeps counting it as shared.
 //!
+//! **Sounds** ([`sound`]) go with toasts: one plays when a notification
+//! would newly toast, behind the lock screen too, unless the app, its rule
+//! or the list of apps that play their own say otherwise.
+//!
 //! **Activating** a notification (clicking it: the `default` action) tells
 //! its sender, and may make strata act itself: an [`Activator`] (the comms
 //! space, see `attention::comms`) claims notifications it can do something
@@ -88,6 +93,7 @@ pub mod dbus;
 pub mod image;
 pub mod markup;
 pub mod rpc;
+pub mod sound;
 pub mod store;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -239,6 +245,8 @@ pub enum Rule {
     Mute,
     /// The history, unread; never a toast.
     NoToasts,
+    /// Routed as usual, but strata plays no sound ([`sound`]).
+    Silent,
 }
 
 impl Rule {
@@ -246,6 +254,7 @@ impl Rule {
         match self {
             Self::Mute => "mute",
             Self::NoToasts => "noToasts",
+            Self::Silent => "silent",
         }
     }
 
@@ -253,6 +262,7 @@ impl Rule {
         match text {
             "mute" => Some(Self::Mute),
             "noToasts" => Some(Self::NoToasts),
+            "silent" => Some(Self::Silent),
             _ => None,
         }
     }
@@ -358,6 +368,8 @@ pub struct Incoming {
     pub image: Option<String>,
     /// A themed icon name ([`image::icon_name`]).
     pub app_icon: Option<String>,
+    /// What the sender said about its sound ([`sound`]).
+    pub sound: sound::Hint,
 }
 
 /// The `app` of an agent's notification: "<project name> agents", or
@@ -564,7 +576,8 @@ pub fn route(n: &Incoming, ctx: &Context) -> Route {
                     unread: n.urgency != Urgency::Low,
                 }
             }
-            None => {}
+            // Only the sound differs ([`sound::choose`]).
+            Some(Rule::Silent) | None => {}
         }
     }
     if n.tray {
@@ -722,6 +735,7 @@ struct Inner {
     /// Notifications that arrived while locked and went to the history
     /// unread (agents aside): the unlock summary counts those still unread.
     missed: BTreeSet<u32>,
+    sound: sound::Settings,
 }
 
 pub struct Notifications {
@@ -731,6 +745,8 @@ pub struct Notifications {
     activator: OnceLock<Arc<dyn Activator>>,
     /// The wall clock; [`now_ms`] unless a test set one.
     clock: OnceLock<Clock>,
+    /// Where sounds go; none until one is installed.
+    chime: OnceLock<Arc<dyn sound::Chime>>,
 }
 
 impl Inner {
@@ -805,9 +821,11 @@ impl Notifications {
                 next_id: max_id.checked_add(1).unwrap_or(1),
                 server: ServerStatus::Starting,
                 missed: BTreeSet::new(),
+                sound: sound::Settings::default(),
             }),
             activator: OnceLock::new(),
             clock: OnceLock::new(),
+            chime: OnceLock::new(),
         });
         service.arm_focus_timer(&mut service.lock());
         service.publish();
@@ -827,14 +845,18 @@ impl Notifications {
     }
 
     /// The app rules from the daemon config (`notifications.mute`,
-    /// `notifications.noToasts`). They win over stored ones, and
-    /// `notifications.rule` cannot change them. An app in both lists is
-    /// muted.
-    pub fn set_config_rules(&self, mute: &[String], no_toasts: &[String]) {
+    /// `notifications.noToasts`, `notifications.silent`). They win over
+    /// stored ones, and `notifications.rule` cannot change them. An app in
+    /// several lists gets the quietest: muted, then no toasts, then silent.
+    pub fn set_config_rules(&self, mute: &[String], no_toasts: &[String], silent: &[String]) {
         {
             let mut inner = self.lock();
             inner.config_rules.clear();
-            for (apps, rule) in [(no_toasts, Rule::NoToasts), (mute, Rule::Mute)] {
+            for (apps, rule) in [
+                (silent, Rule::Silent),
+                (no_toasts, Rule::NoToasts),
+                (mute, Rule::Mute),
+            ] {
                 for app in apps.iter().map(|a| a.trim()).filter(|a| !a.is_empty()) {
                     inner.config_rules.insert(
                         store::rule_key(app),
@@ -847,6 +869,18 @@ impl Notifications {
             }
         }
         self.publish();
+    }
+
+    /// The sound settings (`notifications.sound`).
+    pub fn set_sound(&self, settings: sound::Settings) {
+        self.lock().sound = settings;
+    }
+
+    /// Installs the sound player. Only the first call counts.
+    pub fn set_chime(&self, chime: Arc<dyn sound::Chime>) {
+        if self.chime.set(chime).is_err() {
+            tracing::warn!("notifications: a sound player is already installed");
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -924,7 +958,7 @@ impl Notifications {
         let activatable = self.activator.get().is_some_and(|a| a.handles(&n));
         let current = self.current_project();
         let names = self.project_names();
-        let id = {
+        let (id, chime) = {
             let mut inner = self.lock();
             let ctx = Context {
                 locked: inner.locked,
@@ -961,6 +995,27 @@ impl Notifications {
                     },
                 };
             }
+
+            // A sound when it would newly toast, the lock (and, if the
+            // settings say so, a screencast) set aside; never for a
+            // replacement whose toast is still up, a quiet update, or a
+            // replacement while locked (see [`sound`]).
+            let replacing_open = n.replaces == Some(id) && inner.open.contains_key(&id);
+            let chime = if inner.toasts.contains_key(&id)
+                || (replacing_open && (ctx.locked || n.quiet_update))
+            {
+                None
+            } else {
+                let heard = Context {
+                    locked: ctx.locked && !inner.sound.while_locked,
+                    sharing: ctx.sharing && !inner.sound.while_sharing,
+                    ..ctx
+                };
+                match route(&n, &heard) {
+                    Route::Toast { .. } => sound::choose(&n, ctx.rule, &inner.sound),
+                    Route::History { .. } => None,
+                }
+            };
 
             if !n.transient {
                 let row = HistoryRow {
@@ -1064,8 +1119,11 @@ impl Notifications {
                 };
                 self.finish(&mut inner, oldest, CloseReason::Expired);
             }
-            id
+            (id, chime)
         };
+        if let (Some(request), Some(player)) = (chime, self.chime.get()) {
+            player.chime(request);
+        }
         self.publish();
         Ok(id)
     }
@@ -1373,10 +1431,7 @@ impl Notifications {
         {
             let mut inner = self.lock();
             if let Some(fixed) = inner.config_rules.get(&key) {
-                let option = match fixed.rule {
-                    Rule::Mute => "mute",
-                    Rule::NoToasts => "noToasts",
-                };
+                let option = fixed.rule.as_str();
                 return Err(RpcError::invalid_params(format!(
                     "{} has its rule in programs.strata.notifications.{option}; change it there",
                     fixed.app
@@ -1529,6 +1584,8 @@ impl Notifications {
             project,
             // A toast or nothing: the history already holds what it counts.
             transient: true,
+            // What it counts made their sounds when they arrived.
+            sound: sound::Hint::Silent,
             ..Incoming::default()
         };
         if let Err(err) = self.notify(n, None) {

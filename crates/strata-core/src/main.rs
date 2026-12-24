@@ -183,7 +183,21 @@ async fn run(config: Config) -> Result<(), String> {
     tokio::spawn(hypr::events::run(hypr.locator().clone(), hypr_tx));
 
     let notifications = notifications::Notifications::new(store.clone(), hub.clone())?;
-    notifications.set_config_rules(&config.notifications.mute, &config.notifications.no_toasts);
+    notifications.set_config_rules(
+        &config.notifications.mute,
+        &config.notifications.no_toasts,
+        &config.notifications.silent,
+    );
+    // Notification sounds (#387): pw-play, in a task of its own, quiet
+    // with the lid shut.
+    let sound = &config.notifications.sound;
+    notifications.set_sound(notifications::sound::Settings::from_config(sound));
+    if sound.enable {
+        notifications.set_chime(Arc::new(notifications::sound::Player::start(
+            notifications::sound::PlayerConfig::from_config(sound),
+            Arc::new(logind::Lid::default()).into_away(),
+        )));
+    }
     let battery = config.battery;
     // Hyprland's events pass the screencast watch on their way to the
     // project service: no toasts while the screen is shared.
