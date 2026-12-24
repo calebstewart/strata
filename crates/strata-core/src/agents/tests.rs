@@ -11157,3 +11157,34 @@ async fn a_plan_out_of_focus_waits_on_its_card_and_no_rule_approves_one() {
     assert_eq!(info["summary"], "Plan");
     assert_eq!(info["target"], Value::Null);
 }
+
+#[tokio::test]
+async fn a_plan_does_not_open_over_a_design_with_unsent_notes() {
+    let f = Fixture::new();
+    let service = f.service();
+    attach(&service, vec![]);
+    let (id, session, _tree, _dir) = agent_with_design(&f, &service).await;
+    service.window_focus(&id, true, 1);
+    service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    service
+        .add_note(&id, element_note("Keep me"), None)
+        .unwrap();
+    let rid = service
+        .host_request(
+            &session,
+            &request("toolu_p", "ExitPlanMode", json!({"plan": "# Ship it"})),
+            5,
+        )
+        .unwrap()
+        .id
+        .unwrap();
+    service.show_plan(rid).await;
+    // The design and its note stay; the card offers the plan.
+    let shown = designs_part(&f);
+    assert_eq!(shown[&id]["path"], ".strata/design/settings.html");
+    assert_eq!(shown[&id]["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(requests_part(&f)[0]["target"], plan::PLAN_PATH);
+}

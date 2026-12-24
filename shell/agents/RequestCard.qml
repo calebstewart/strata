@@ -65,6 +65,20 @@ Rectangle {
     readonly property bool isQuestion: request.kind === "question"
     readonly property bool isDesign: request.kind === "design"
     readonly property bool isPlan: request.kind === "plan"
+    // A plan's input but the plan itself, or null without any.
+    readonly property var planExtra: {
+        if (!isPlan || !request.input || typeof request.input !== "object")
+            return null;
+        const out = {};
+        let any = false;
+        for (const k in request.input) {
+            if (k !== "plan") {
+                out[k] = request.input[k];
+                any = true;
+            }
+        }
+        return any ? out : null;
+    }
     readonly property var questions: request.questions ?? []
     // What Allow would allow is on screen in full.
     readonly property bool hidesText: request.hiddenChars === true || (full !== null && full.hiddenChars === true)
@@ -277,6 +291,30 @@ Rectangle {
                 available: !card.fetching
                 onClicked: card.fetchFull()
             }
+        }
+
+        // A plan's input besides the plan (Claude Code's allowedPrompts,
+        // say): approving gives it too, so it is always on screen.
+        Text {
+            visible: card.isPlan && card.planExtra !== null
+            width: parent.width
+            wrapMode: Text.WrapAnywhere
+            textFormat: Text.PlainText
+            text: card.planExtra === null ? "" : "Approving also allows:\n" + card.pretty(card.planExtra)
+            color: Theme.warn
+            font: Theme.hint
+        }
+
+        // A plan with characters that draw as nothing: its page and text
+        // are not all of what the agent reads.
+        Text {
+            visible: card.isPlan && card.hidesText
+            width: parent.width
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: "The plan has characters that don't show (zero-width, direction or control characters), so what is shown is not all of what the agent reads."
+            color: Theme.warn
+            font: Theme.label
         }
 
         // Characters that draw as nothing: say why Allow is not offered.

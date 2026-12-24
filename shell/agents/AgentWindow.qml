@@ -1310,6 +1310,10 @@ FloatingWindow {
                     status = "That question was already answered.";
             });
         } else if (plan) {
+            // Attachments alone do not answer a plan (an answer takes
+            // none): only text or the plan's notes keep it planning.
+            if (!text && planNotes === 0)
+                return;
             keepPlanning(plan.id);
         } else {
             sending = true;

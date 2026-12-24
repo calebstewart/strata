@@ -193,7 +193,11 @@ impl AgentService {
             let Some(plan) = r.plan_text().map(str::to_owned) else {
                 return;
             };
-            match Self::design_worktree(&mut inner, &r.agent) {
+            // Another session's page in the same worktree is not written
+            // over: refused before the file is touched, not after.
+            let tree = Self::design_worktree(&mut inner, &r.agent)
+                .and_then(|tree| self.check_owner(&inner, &r.agent, PLAN_PATH).map(|()| tree));
+            match tree {
                 Ok(tree) => Some((r.agent, plan, r.truncated, tree)),
                 Err(err) => {
                     tracing::info!("{}: the plan is not shown: {}", r.agent, err.message);
@@ -232,7 +236,13 @@ impl AgentService {
             tracing::info!("{agent}: the plan is not shown: {}", err.message);
             return;
         }
-        if !Self::opens_unasked(&inner, &agent, &resolved.rel) {
+        // In focus, another file of its own would open in place of its
+        // design; the plan does not drop that design's unsent notes.
+        let notes_left = inner
+            .designs
+            .get(&agent)
+            .is_some_and(|d| d.path != resolved.rel && d.notes.iter().any(|n| n.sent_at.is_none()));
+        if notes_left || !Self::opens_unasked(&inner, &agent, &resolved.rel) {
             tracing::info!("{agent}: the plan waits to be shown from its card");
             return;
         }
