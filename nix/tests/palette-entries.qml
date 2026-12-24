@@ -136,6 +136,26 @@ TestCase {
         compare(Entries.projectActions(null), []);
     }
 
+    // What approving a design asks for (#386): the two settings each
+    // follow-up does not have, the other carried as it is. Not Home.
+    function test_approve_actions() {
+        const list = Entries.approveActions([
+            { id: 1, name: "strata", path: "/src/strata", approvePullRequest: false, approveCodeReview: null },
+            { id: 4, name: "Home", path: "/home/me", home: true }
+        ]);
+        compare(keys(list), ["approve:pr:true:/src/strata", "approve:pr:null:/src/strata", "approve:review:true:/src/strata", "approve:review:false:/src/strata"]);
+        compare(list[0].label, "Approving a design in strata: ask for a pull request");
+        compare(list[0].hint, "now off");
+        compare(list[0].powerCall, { method: "project.approve", params: { project: 1, pullRequest: true, codeReview: null } });
+        compare(list[1].powerCall.params, { project: 1, pullRequest: null, codeReview: null });
+        compare(list[3].label, "Approving a design in strata: don't ask for code review");
+        compare(list[3].hint, "now the default");
+        compare(list[3].powerCall.params, { project: 1, pullRequest: false, codeReview: false });
+        // An older daemon's projects have neither: both default.
+        compare(Entries.approveActions([{ id: 2, name: "x", path: "/x" }]).length, 4);
+        compare(Entries.approveActions(null), []);
+    }
+
     // Timed focus mode (#248).
     function clock(ms) {
         return "@" + ms;

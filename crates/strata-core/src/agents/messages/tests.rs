@@ -497,6 +497,29 @@ fn design_notes_show_apart_from_the_prompt() {
 }
 
 #[test]
+fn an_approval_shows_apart_from_its_marker() {
+    let text = "The design is approved.\n\nUse the Toggle.\n\n<design-approved design=\"36\" title=\"Settings\" file=\".strata/design/settings.html\" rev=\"3\">\n</design-approved>";
+    let items =
+        item(json!({"type": "user", "uuid": "a1", "message": {"role": "user", "content": text}}));
+    assert_eq!(items[0]["kind"], "prompt");
+    assert_eq!(
+        items[0]["text"],
+        "The design is approved.\n\nUse the Toggle."
+    );
+    assert_eq!(
+        items[0]["designApproved"],
+        json!({"design": 36, "title": "Settings", "file": ".strata/design/settings.html", "rev": 3})
+    );
+    assert!(items[0].get("designNotes").is_none());
+    // A marker that does not read back is shown as it is.
+    let broken = text.replace("rev=\"3\"", "rev=\"three\"");
+    let raw =
+        item(json!({"type": "user", "uuid": "a2", "message": {"role": "user", "content": broken}}));
+    assert_eq!(raw[0]["text"], broken);
+    assert!(raw[0].get("designApproved").is_none());
+}
+
+#[test]
 fn review_notes_show_apart_from_the_prompt() {
     let review = "<review-notes branch=\"strata/fix\" base=\"a1b2c3d\">\n1. \"src/lib.rs\"  line 19 (old 19)\n   - \"let d = 200;\"\n   + \"let d = 450;\"\n   note: Use the theme\n</review-notes>";
     let design = "<design-notes file=\"a.html\" rev=\"1\">\n1. element  button  \"#b\"\n   text: \"Save\"   box: 1,2 3×4 (page px)\n   note: Smaller\n</design-notes>";

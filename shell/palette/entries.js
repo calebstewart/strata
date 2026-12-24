@@ -170,6 +170,48 @@ function nightLight(part, after) {
         }];
 }
 
+// What approving a design asks for in each project (#386,
+// project.approve): for each follow-up (a pull request, code review), the
+// two settings it does not have of on, off and the default
+// (programs.strata.agents.design.approve, else on with a GitHub origin).
+// Both are set at once, so each row carries the other's as it is. Home has
+// no agents: leave it out of `projects`.
+function approveActions(projects) {
+    const out = [];
+    const said = v => v === true ? "on" : v === false ? "off" : "the default";
+    const follow = [
+        { field: "approvePullRequest", param: "pullRequest", slug: "pr", what: "a pull request", words: "pr pull request github" },
+        { field: "approveCodeReview", param: "codeReview", slug: "review", what: "code review", words: "code review" }
+    ];
+    for (const p of projects ?? []) {
+        if (p.home)
+            continue;
+        for (const f of follow) {
+            const now = p[f.field] ?? null;
+            for (const [to, label] of [[true, "ask for " + f.what], [false, "don't ask for " + f.what], [null, "use the default for " + f.what]]) {
+                if (to === now)
+                    continue;
+                const params = {
+                    project: p.id,
+                    pullRequest: p.approvePullRequest ?? null,
+                    codeReview: p.approveCodeReview ?? null
+                };
+                params[f.param] = to;
+                out.push({
+                    kind: "action",
+                    key: "approve:" + f.slug + ":" + String(to) + ":" + p.path,
+                    glyph: "◧",
+                    label: "Approving a design in " + p.name + ": " + label,
+                    extra: "approve design follow up " + f.words + " " + p.path,
+                    hint: "now " + said(now),
+                    powerCall: { method: "project.approve", params: params }
+                });
+            }
+        }
+    }
+    return out;
+}
+
 // "<project> opens with…" for each project (project.firstOpen, #365:
 // Palette.qml's `opensFor` mode, firstopen.js), "Rename <project>…" for
 // each project (project.rename: Palette.qml then

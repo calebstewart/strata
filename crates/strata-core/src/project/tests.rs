@@ -2115,6 +2115,46 @@ async fn a_project_has_a_default_model() {
 }
 
 #[tokio::test]
+async fn a_project_sets_what_approving_a_design_asks_for() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let project = service.open_path(&f.repo_path()).await.unwrap().project;
+    assert_eq!(
+        (project.approve_pull_request, project.approve_code_review),
+        (None, None)
+    );
+    let key = project.workspace.clone();
+
+    let set = service
+        .set_approve(&key, Some(false), Some(true))
+        .await
+        .unwrap();
+    assert_eq!(
+        (set.approve_pull_request, set.approve_code_review),
+        (Some(false), Some(true))
+    );
+    // Published, and kept across a restart.
+    let part = &f.hub.snapshot().parts["projects"];
+    assert_eq!(part[0]["approvePullRequest"], false);
+    assert_eq!(part[0]["approveCodeReview"], true);
+    let service = f.service();
+    let listed = service.list().await.unwrap();
+    assert_eq!(listed[0].approve_pull_request, Some(false));
+
+    // No such project: refused. Cleared, both at once.
+    let err = service
+        .set_approve("nope", Some(true), None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, strata_ipc::codes::NOT_FOUND);
+    let cleared = service.set_approve(&key, None, None).await.unwrap();
+    assert_eq!(
+        (cleared.approve_pull_request, cleared.approve_code_review),
+        (None, None)
+    );
+}
+
+#[tokio::test]
 async fn rename_changes_only_the_name() {
     let f = Fixture::new().await;
     let service = f.service_with(Some(&f.db.path().canonicalize().unwrap()));

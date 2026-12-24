@@ -208,10 +208,15 @@ let
       // lib.optionalAttrs cfg.scratch.enable {
         scratch = { inherit (cfg.scratch) class args; };
       }
-      # Design mode's viewer (hm/design.nix), which strata-core starts
-      # through `terminal.launcher` while a design is open.
-      // lib.optionalAttrs cfg.agents.design.enable {
-        design.viewer = cfg.agents.design.command;
+      # Design mode (hm/design.nix): the viewer, which strata-core starts
+      # through `terminal.launcher` while a design is open, and what a
+      # design's Approve asks for, where set.
+      // {
+        design = lib.optionalAttrs cfg.agents.design.enable { viewer = cfg.agents.design.command; } // {
+          approve = lib.filterAttrs (_: v: v != null) {
+            inherit (cfg.agents.design.approve) pullRequest codeReview message;
+          };
+        };
       }
       # Remote access (hm/remote.nix): the bridge is installed, so strata
       # offers its setup.

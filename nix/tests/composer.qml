@@ -2,6 +2,7 @@
 import QtQuick
 import QtTest
 import "../agents"
+import "../agents/approve.js" as Approve
 import ".."
 
 Rectangle {
@@ -47,6 +48,8 @@ Rectangle {
     SignalSpy { id: queuedSaves; target: c; signalName: "saveQueued" }
     SignalSpy { id: queuedKeeps; target: c; signalName: "keepQueued" }
     SignalSpy { id: queuedDrafts; target: c; signalName: "queuedDraft" }
+    SignalSpy { id: approves; target: c; signalName: "approveWanted" }
+    SignalSpy { id: approveToggles; target: c; signalName: "approveToggled" }
 
     function find(item, test) {
         for (const child of item.children) {
@@ -371,6 +374,119 @@ Rectangle {
             c.notes = [];
             tryVerify(() => !bar.visible);
             compare(c.implicitHeight, plain);
+        }
+
+        function test_the_approve_bar_takes_the_notes_bars_place() {
+            c.text = "";
+            c.notes = [];
+            c.reviewNotes = [];
+            approves.clear();
+            approveToggles.clear();
+            const bar = find(c, x => x instanceof ApproveBar);
+            const notesBar = find(c, x => x instanceof NotesBar);
+            verify(!bar.visible);
+            const plain = c.implicitHeight;
+            c.approve = {path: ".strata/design/settings.html", rev: 3, pullRequest: true, codeReview: false, custom: false, message: "The design is approved."};
+            tryVerify(() => bar.visible);
+            verify(!notesBar.visible);
+            verify(c.implicitHeight > plain);
+            compare(texts(bar, []), ["◧ settings.html · rev 3", "then:", "open a PR", "code review", "Approve"]);
+            // The follow-up turned off is crossed out.
+            const pr = find(bar, x => x.objectName === "pullRequestChip");
+            const review = find(bar, x => x.objectName === "codeReviewChip");
+            verify(!find(pr, x => x instanceof Text).font.strikeout);
+            verify(find(review, x => x instanceof Text).font.strikeout);
+            // The hint line names Ctrl+Enter.
+            const hintTexts = texts(c, []);
+            const at = hintTexts.indexOf("Ctrl+Enter");
+            verify(at >= 0, JSON.stringify(hintTexts));
+            compare(hintTexts[at + 1], "approve design");
+
+            // A chip flips its follow-up; the button approves.
+            mouseClick(review);
+            compare(approveToggles.count, 1);
+            compare(approveToggles.signalArguments[0][0], "codeReview");
+            mouseClick(find(bar, x => x.objectName === "approveButton"));
+            compare(approves.count, 1);
+
+            // Ctrl+Enter approves, with text in the box too; Enter still
+            // sends.
+            c.forceActiveFocus();
+            c.text = "use the Toggle";
+            const sent = submits.count;
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
+            compare(approves.count, 2);
+            compare(submits.count, sent);
+            compare(c.text, "use the Toggle");
+            keyClick(Qt.Key_Return);
+            compare(submits.count, sent + 1);
+            c.text = "";
+
+            // Locked while a send is on its way.
+            c.readOnly = true;
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
+            mouseClick(find(bar, x => x.objectName === "approveButton"));
+            compare(approves.count, 2);
+            c.readOnly = false;
+            submits.clear();
+
+            // The window's own message: no chips.
+            c.approve = Object.assign({}, c.approve, {custom: true});
+            compare(texts(bar, []), ["◧ settings.html · rev 3", "Approve"]);
+
+            // A note puts the notes bar back, and Ctrl+Enter sends again.
+            c.notes = [{id: 12, kind: "text", note: "Too wordy.", quote: "how", prefix: "", suffix: "", start: ["p", 0], end: ["p", 3], createdAt: 1, sentAt: null}];
+            c.notesPath = ".strata/design/settings.html";
+            tryVerify(() => notesBar.visible && !bar.visible);
+            verify(texts(c, []).indexOf("approve design") < 0);
+            c.text = "x";
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
+            compare(approves.count, 2);
+            compare(submits.count, 1);
+            c.text = "";
+            c.notes = [];
+            tryVerify(() => bar.visible && !notesBar.visible);
+
+            c.approve = null;
+            tryVerify(() => !bar.visible);
+            compare(c.implicitHeight, plain);
+            submits.clear();
+            approves.clear();
+            approveToggles.clear();
+        }
+
+        function test_the_approve_bar_shows_only_for_a_design_ready_to_judge() {
+            const agent = {id: "claude-code:s1", hosted: true, state: "done"};
+            const design = {design: 36, rev: 3, path: "a.html", approved: false};
+            const ready = {agent: agent, handedOff: false, newTab: false, intake: false, design: design, notes: [], reviewNotes: [], pending: 0};
+            verify(Approve.shows(ready));
+            verify(Approve.shows(Object.assign({}, ready, {agent: Object.assign({}, agent, {state: "idle"})})));
+            const not = {
+                "no agent": {agent: null},
+                "a terminal agent": {agent: Object.assign({}, agent, {hosted: false})},
+                "handed off": {handedOff: true},
+                "the + new tab": {newTab: true},
+                "the intake tab": {intake: true},
+                "working": {agent: Object.assign({}, agent, {state: "running"})},
+                "asking": {agent: Object.assign({}, agent, {state: "needs_permission"})},
+                "failed": {agent: Object.assign({}, agent, {state: "failed"})},
+                "a request waiting (a plan, say)": {pending: 1},
+                "no design": {design: null},
+                "approved already": {design: Object.assign({}, design, {approved: true})},
+                "a design note": {notes: [{id: 1}]},
+                "a review note": {reviewNotes: [{id: 2}]}
+            };
+            for (const why in not)
+                verify(!Approve.shows(Object.assign({}, ready, not[why])), why);
+
+            compare(Approve.key("a", design), "a\u000036\u00003");
+            compare(Approve.key("a", null), "");
+            const approval = {messages: ["none", "review", "pr", "both"]};
+            compare(Approve.message(approval, false, false), "none");
+            compare(Approve.message(approval, false, true), "review");
+            compare(Approve.message(approval, true, false), "pr");
+            compare(Approve.message(approval, true, true), "both");
+            compare(Approve.message(null, true, true), "");
         }
 
         function test_review_notes_show_in_their_own_group() {

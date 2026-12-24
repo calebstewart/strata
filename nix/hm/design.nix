@@ -60,6 +60,40 @@ in
       '';
     };
 
+    # What the agent window's approve bar asks for (#386,
+    # crates/strata-core/src/agents/approve.rs). A project's own setting
+    # (`strata project approve`, the palette) wins over these.
+    approve = {
+      pullRequest = lib.mkOption {
+        type = lib.types.nullOr lib.types.bool;
+        default = null;
+        description = ''
+          Whether approving a design asks the agent to open a pull request
+          after implementing it. `null`: when the project's `origin` is on
+          github.com.
+        '';
+      };
+      codeReview = lib.mkOption {
+        type = lib.types.nullOr lib.types.bool;
+        default = null;
+        description = ''
+          Whether approving a design asks the agent to start code review
+          once it is done. `null`: when the project's `origin` is on
+          github.com.
+        '';
+      };
+      message = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "Approved. Implement it and open a PR.";
+        description = ''
+          The whole message approving a design sends, in place of the one
+          built from {option}`pullRequest` and {option}`codeReview` (which
+          then do nothing, and the approve bar shows no chips for them).
+        '';
+      };
+    };
+
     command = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       readOnly = true;

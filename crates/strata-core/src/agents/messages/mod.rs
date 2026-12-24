@@ -110,7 +110,8 @@ pub enum Body {
     /// What the user (or strata, for them) asked. `designNotes`: the
     /// design notes it carried, read back from its `<design-notes>` block
     /// (no longer in `text`), when it had one; `reviewNotes` the same for
-    /// its `<review-notes>` block. `uuid` is the one it was
+    /// its `<review-notes>` block, and `designApproved` for an approval's
+    /// marker. `uuid` is the one it was
     /// sent with, where the transcript has it: the `uuid` of a queued
     /// prompt (`AgentInfo.live.queued`) once the session has taken it.
     /// `attachments`: what it carried, read from its `<attachment>`
@@ -124,6 +125,10 @@ pub enum Body {
         truncated: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         design_notes: Option<SentNotes>,
+        /// The design it approved (`agent.design.approve`, #386), read
+        /// back from its `<design-approved>` marker (no longer in `text`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        design_approved: Option<crate::agents::approve::Approved>,
         #[serde(skip_serializing_if = "Option::is_none")]
         review_notes: Option<SentReviewNotes>,
         #[serde(skip_serializing_if = "Option::is_none")]

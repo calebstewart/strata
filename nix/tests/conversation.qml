@@ -299,6 +299,20 @@ Item {
             verify(alone.parent.height > 0);
         }
 
+        // An approval (#386) shows a green line over its text, the
+        // marker never.
+        function test_anApprovalIsMarked() {
+            push({ id: "ap", at: 0, kind: "prompt", text: "The design is approved.", truncated: false,
+                   designApproved: { design: 36, title: "Settings", file: ".strata/design/settings.html", rev: 3 } });
+            push({ id: "pl", at: 0, kind: "prompt", text: "plain", truncated: false });
+            const lines = () => find(list.contentItem, c => c.objectName === "approvedLine");
+            tryVerify(() => lines().some(l => l.visible));
+            const shown = lines().filter(l => l.visible);
+            compare(shown.length, 1);
+            compare(shown[0].text, "◧ approved settings.html · rev 3");
+            compare(shown[0].textFormat, Text.PlainText);
+        }
+
         // Messages between sessions: a card for one that came in, ✉ on a
         // send, and a held message's card, which Deliver asks strata-core
         // to deliver and its release folds to one line.

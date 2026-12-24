@@ -218,6 +218,9 @@ pub struct Design {
     pub created_at: i64,
     pub last_opened_at: i64,
     pub remote: bool,
+    /// When the user approved it (`agent.design.approve`), if they have
+    /// since it was last opened: opening it again clears this.
+    pub approved_at: Option<i64>,
     /// Sent and unsent, oldest first.
     pub notes: Vec<Note>,
     /// The revisions it was opened at, newest first.
@@ -225,8 +228,13 @@ pub struct Design {
 }
 
 impl Design {
-    fn unsent(&self) -> impl Iterator<Item = &Note> {
+    pub(super) fn unsent(&self) -> impl Iterator<Item = &Note> {
         self.notes.iter().filter(|n| n.sent_at.is_none())
+    }
+
+    /// Approved since it was last opened: its current revision is.
+    pub(super) fn approved(&self) -> bool {
+        self.approved_at.is_some()
     }
 }
 
@@ -257,6 +265,10 @@ pub struct DesignInfo {
     pub opened_at: i64,
     pub last_opened_at: i64,
     pub remote: bool,
+    /// The user approved it (`agent.design.approve`, #386) since it was
+    /// last opened: the approve bar is not offered again until the agent
+    /// opens a new revision.
+    pub approved: bool,
     /// Its unsent notes, oldest first.
     pub notes: Vec<Note>,
 }
@@ -1243,6 +1255,7 @@ pub(super) struct Record {
     pub last_opened_at: i64,
     pub shown: bool,
     pub remote: bool,
+    pub approved_at: Option<i64>,
 }
 
 impl Record {
@@ -1256,6 +1269,7 @@ impl Record {
             created_at: self.created_at,
             last_opened_at: self.last_opened_at,
             remote: self.remote,
+            approved_at: self.approved_at,
             notes,
             revisions,
         }
@@ -1263,7 +1277,7 @@ impl Record {
 }
 
 const RECORD_COLUMNS: &str =
-    "id, agent, path, title, rev, created_at, last_opened_at, shown, remote";
+    "id, agent, path, title, rev, created_at, last_opened_at, shown, remote, approved_at";
 
 fn record(r: &rusqlite::Row<'_>) -> rusqlite::Result<Record> {
     Ok(Record {
@@ -1276,6 +1290,7 @@ fn record(r: &rusqlite::Row<'_>) -> rusqlite::Result<Record> {
         last_opened_at: r.get(6)?,
         shown: r.get(7)?,
         remote: r.get(8)?,
+        approved_at: r.get(9)?,
     })
 }
 
@@ -1416,9 +1431,25 @@ fn insert(conn: &Connection, d: &Design, shown: bool) -> rusqlite::Result<i64> {
 /// Saves the shown design `d`'s record (not its notes).
 fn save(conn: &Connection, d: &Design) -> rusqlite::Result<()> {
     conn.execute(
-        "UPDATE designs SET title = ?2, rev = ?3, last_opened_at = ?4, remote = ?5, shown = 1
-         WHERE id = ?1",
-        params![d.id, d.title, d.rev, d.last_opened_at, d.remote],
+        "UPDATE designs SET title = ?2, rev = ?3, last_opened_at = ?4, remote = ?5, shown = 1,
+         approved_at = ?6 WHERE id = ?1",
+        params![
+            d.id,
+            d.title,
+            d.rev,
+            d.last_opened_at,
+            d.remote,
+            d.approved_at
+        ],
+    )?;
+    Ok(())
+}
+
+/// Records that the design `id` was approved at `at`.
+pub(super) fn set_approved(conn: &Connection, id: i64, at: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE designs SET approved_at = ?2 WHERE id = ?1",
+        params![id, at],
     )?;
     Ok(())
 }
@@ -1914,6 +1945,7 @@ impl AgentService {
                 same.rev = next(same.rev);
                 same.title = title;
                 same.last_opened_at = now;
+                same.approved_at = None;
                 save(&tx, &same).map_err(db_err)?;
                 same
             }
@@ -1929,6 +1961,7 @@ impl AgentService {
                         d.rev = next(d.rev);
                         d.title = title;
                         d.last_opened_at = now;
+                        d.approved_at = None;
                         save(&tx, &d).map_err(db_err)?;
                         d
                     }
@@ -1942,6 +1975,7 @@ impl AgentService {
                             created_at: now,
                             last_opened_at: now,
                             remote: false,
+                            approved_at: None,
                             notes: Vec::new(),
                             revisions: Vec::new(),
                         };
@@ -2441,6 +2475,7 @@ impl AgentService {
             opened_at: design.created_at,
             last_opened_at: design.last_opened_at,
             remote: design.remote,
+            approved: design.approved(),
             notes: design.unsent().cloned().collect(),
         })
     }
@@ -3114,6 +3149,7 @@ mod tests {
             created_at: 4,
             last_opened_at: 5,
             remote: true,
+            approved_at: None,
             notes: Vec::new(),
             revisions: Vec::new(),
         };

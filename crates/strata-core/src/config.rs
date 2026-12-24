@@ -455,6 +455,23 @@ pub struct DesignConfig {
     /// is open and no viewer is attached. Empty (the default): never
     /// started.
     pub viewer: Vec<String>,
+    /// What the approve bar's Approve asks for (agents::approve).
+    pub approve: ApproveConfig,
+}
+
+/// The approve bar's message (#386, agents::approve): the follow-ups it
+/// asks for after implementing, unless a project sets its own, and the
+/// whole message in their place.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApproveConfig {
+    /// Ask for a pull request. `None`: when the project's origin is on
+    /// github.com.
+    pub pull_request: Option<bool>,
+    /// Ask for code review once done. `None`: as `pull_request`.
+    pub code_review: Option<bool>,
+    /// The whole message, in place of the one built from the follow-ups.
+    pub message: Option<String>,
 }
 
 /// The scratch terminal (project::scratch): a floating terminal per project,
@@ -596,6 +613,8 @@ mod tests {
         assert_eq!(config.terminal.class, "Alacritty");
         assert_eq!(config.agent_host.build, None);
         assert!(config.design.viewer.is_empty());
+        assert_eq!(config.design.approve.pull_request, None);
+        assert_eq!(config.design.approve.message, None);
         assert_eq!(config.spend.weekly_alert_usd, None);
         assert_eq!(config.battery, BatteryConfig::default());
         assert_eq!(config.battery.critical_action, CriticalAction::None);
@@ -653,7 +672,7 @@ mod tests {
                 "terminal": {"command": ["/bin/alacritty"], "restoreCommands": ["nvim"]},
                 "snapshotIntervalSecs": 5,
                 "agentHost": {"build": "/nix/store/abc-strata-sidecar-0.1.0"},
-                "design": {"viewer": ["/bin/strata-design"]},
+                "design": {"viewer": ["/bin/strata-design"], "approve": {"pullRequest": false, "codeReview": true, "message": "Go."}},
                 "spend": {"weeklyAlertUsd": 50},
                 "battery": {"low": 25, "critical": 7, "criticalAction": "hibernate"},
                 "screenshots": {"dir": "/home/u/Shots", "grimblast": "/bin/grimblast", "copy": "/bin/wl-copy", "open": "/bin/xdg-open"},
@@ -666,6 +685,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(config.spend.weekly_alert_usd, Some(50.0));
+        assert_eq!(config.design.approve.pull_request, Some(false));
+        assert_eq!(config.design.approve.code_review, Some(true));
+        assert_eq!(config.design.approve.message.as_deref(), Some("Go."));
         assert_eq!(config.design.viewer, vec!["/bin/strata-design"]);
         assert_eq!(config.screenshots.dir.as_deref(), Some("/home/u/Shots"));
         assert_eq!(config.share.slurp, "/bin/slurp");

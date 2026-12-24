@@ -5934,6 +5934,132 @@ async fn a_design_and_its_notes_go_to_the_agent_with_the_next_prompt() {
     assert_eq!((listed[0].id, listed[0].shown), (info.design, false));
 }
 
+/// The RPC methods, over `service`.
+fn registry_of(service: &Arc<AgentService>) -> Registry {
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    registry
+}
+
+#[tokio::test]
+async fn approving_a_design_sends_the_message_once_per_revision() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    let (id, session, _tree, _dir) = agent_with_design(&f, &service).await;
+    host.calls();
+    let rpc = registry_of(&service);
+
+    // Nothing to approve without a design.
+    let err = rpc
+        .call("agent.design.approve", json!({"agent": id}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS, "{}", err.message);
+    let info = service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    assert_eq!(designs_part(&f)[&id]["approved"], false);
+
+    // The scratch repository has no origin on GitHub: no follow-ups by
+    // default, and a message for each choice of the chips.
+    let approval: Value = rpc
+        .call("agent.design.approval", json!({"agent": id}))
+        .await
+        .unwrap();
+    assert_eq!(approval["pullRequest"], false);
+    assert_eq!(approval["codeReview"], false);
+    assert_eq!(approval["custom"], false);
+    assert_eq!(approval["messages"][0], approve::message(false, false));
+    assert_eq!(approval["messages"][3], approve::message(true, true));
+
+    // Not with an unsent note.
+    let note = service
+        .add_note(&id, element_note("Smaller"), None)
+        .unwrap();
+    let err = rpc
+        .call("agent.design.approve", json!({"agent": id}))
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("unsent notes"), "{}", err.message);
+    service.remove_note(&id, note.id).unwrap();
+
+    // The chips choose the follow-ups; the user's text goes after the
+    // message, and the marker names the design.
+    let done: Value = rpc
+        .call(
+            "agent.design.approve",
+            json!({"agent": id, "text": " Use the Toggle. ", "pullRequest": true, "codeReview": false}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(done["approved"]["rev"], 1);
+    let calls = host.calls();
+    let prompt = calls[0].1["prompt"].as_str().unwrap();
+    assert_eq!(
+        prompt,
+        format!(
+            "{}\n\nUse the Toggle.\n\n<design-approved design=\"{}\" title=\"settings\" \
+             file=\".strata/design/settings.html\" rev=\"1\">\n</design-approved>",
+            approve::message(true, false),
+            info.design
+        )
+    );
+    assert_eq!(designs_part(&f)[&id]["approved"], true);
+
+    // Not while the agent works, nor twice for one revision.
+    let err = rpc
+        .call("agent.design.approve", json!({"agent": id}))
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("still working"), "{}", err.message);
+    service
+        .host_message(&session, &sdk_turn()[6], now_ms())
+        .unwrap();
+    let err = rpc
+        .call("agent.design.approve", json!({"agent": id}))
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("approved already"), "{}", err.message);
+
+    // The approval survives a restart; a new revision clears it.
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    assert_eq!(designs_part(&f)[&id]["approved"], true);
+    service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    assert_eq!(designs_part(&f)[&id]["approved"], false);
+    assert!(!f.service().lock().designs[&id].approved());
+
+    // The config's message replaces the whole text.
+    service.use_approve(crate::config::ApproveConfig {
+        pull_request: Some(true),
+        code_review: None,
+        message: Some("  Ship it.  ".into()),
+    });
+    let rpc = registry_of(&service);
+    let approval: Value = rpc
+        .call("agent.design.approval", json!({"agent": id}))
+        .await
+        .unwrap();
+    assert_eq!(approval["pullRequest"], true);
+    assert_eq!(approval["codeReview"], false);
+    assert_eq!(approval["custom"], true);
+    assert_eq!(approval["messages"][1], "Ship it.");
+    rpc.call("agent.design.approve", json!({"agent": id}))
+        .await
+        .unwrap();
+    let calls = host.calls();
+    let prompt = calls[0].1["prompt"].as_str().unwrap();
+    assert!(
+        prompt.starts_with("Ship it.\n\n<design-approved "),
+        "{prompt}"
+    );
+}
+
 #[tokio::test]
 async fn opening_another_file_replaces_the_design_and_bad_paths_are_refused() {
     let f = Fixture::new();
@@ -9248,6 +9374,8 @@ async fn home_claims_no_agents_and_has_no_agent_window() {
         default_permission_mode: None,
         default_model: None,
         first_open: None,
+        approve_pull_request: None,
+        approve_code_review: None,
         home: true,
     });
     service.set_projects(Some(&serde_json::to_value(&list).unwrap()));

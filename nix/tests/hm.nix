@@ -133,6 +133,10 @@ let
           ];
           programs.strata.overlay.sliders = [ ];
           programs.strata.sharePicker.rememberByDefault = true;
+          programs.strata.agents.design.approve = {
+            pullRequest = false;
+            message = "Ship it.";
+          };
           programs.strata.sharePicker.extraConfig = ''
             screencopy {
               max_fps = 30
@@ -546,6 +550,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and (.agentHost.restart | .[0] | endswith("/bin/systemctl"))
     and (.agentHost.restart[1:] == ["--user", "restart", "strata-sidecar.service"])
     and (.design.viewer | length == 1 and (.[0] | endswith("/bin/strata-design")))
+    and .design.approve == {}
     and .scratch.class == "strata-scratch"
     and .scratch.args == ["-o", "window.opacity=0.78", "-o", "window.padding.x=16", "-o", "window.padding.y=12"]
     and .clipboardHistory.enabled == true
@@ -564,6 +569,10 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   altCore=$(grep -o -- '--config /nix/store/[^ ]*' ${altFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
   ${pkgs.lib.getExe pkgs.jq} -e '.tiles == {"approved": ["org.syncthing.Syncthing/sync"]}' "$altCore" >/dev/null \
     || { echo "a tile named in Nix is not approved in strata-core's config:"; cat "$altCore"; exit 1; }
+  # What a design's Approve asks for, only where set (#386), beside the
+  # viewer.
+  ${pkgs.lib.getExe pkgs.jq} -e '.design.approve == {"pullRequest": false, "message": "Ship it."} and (.design.viewer | length == 1)' "$altCore" >/dev/null \
+    || { echo "design.approve is not in strata-core's config as set:"; cat "$altCore"; exit 1; }
 
   # Night light (#252): hyprsunset under strata.target, untinted and with
   # no profiles of its own, and the schedule in strata-core's config.

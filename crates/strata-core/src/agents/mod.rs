@@ -54,6 +54,7 @@
 //! hook events for their sessions are ignored, so no turn counts twice.
 
 pub mod adapter;
+pub mod approve;
 pub mod archive;
 pub mod attachment;
 pub mod brief;
@@ -366,6 +367,9 @@ pub struct AgentService {
     /// How the intake orchestrator's GitHub tools read GitHub (`gh` on
     /// `PATH` for the token unless [`AgentService::use_github`]).
     github: OnceLock<github::Github>,
+    /// What a design's Approve asks for by default ([`approve`]; the
+    /// config's `design.approve` once [`AgentService::use_approve`]).
+    approve: OnceLock<crate::config::ApproveConfig>,
     /// The Claude Code a hand-off runs in the terminal (`claude` on `PATH`
     /// unless [`AgentService::use_claude`]).
     claude: OnceLock<String>,
@@ -571,6 +575,7 @@ impl AgentService {
             host: Mutex::new(host::HostSlot::detached(now_ms())),
             git: OnceLock::new(),
             github: OnceLock::new(),
+            approve: OnceLock::new(),
             claude: OnceLock::new(),
             terminals: OnceLock::new(),
             worktree_lock: tokio::sync::Mutex::new(()),
