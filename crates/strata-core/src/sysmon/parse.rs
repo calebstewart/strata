@@ -136,6 +136,8 @@ pub struct PidStat {
     /// Start time after boot, in ticks: with the PID, it names one process.
     pub start: u64,
     pub kernel_thread: bool,
+    /// Exited and not yet reaped (state Z, or X): no signal can reach it.
+    pub exited: bool,
 }
 
 const PF_KTHREAD: u64 = 0x0020_0000;
@@ -154,6 +156,7 @@ pub fn pid_stat(text: &str) -> Option<PidStat> {
         ticks: num(14)? + num(15)?,
         start: num(22)?,
         kernel_thread: num(9)? & PF_KTHREAD != 0,
+        exited: matches!(*f.first()?, "Z" | "X"),
     })
 }
 

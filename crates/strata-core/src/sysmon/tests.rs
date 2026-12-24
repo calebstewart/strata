@@ -68,10 +68,22 @@ wlp0s20f3: 5000 10 0 0 0 0 0 0 2000 5 0 0 0 0 0 0\n";
 }
 
 fn stat_line(pid: u32, comm: &str, flags: u64, utime: u64, stime: u64, start: u64) -> String {
+    stat_line_in(pid, comm, "S", flags, utime, stime, start)
+}
+
+fn stat_line_in(
+    pid: u32,
+    comm: &str,
+    state: &str,
+    flags: u64,
+    utime: u64,
+    stime: u64,
+    start: u64,
+) -> String {
     // pid (comm) state ppid pgrp session tty tpgid flags minflt cminflt
     // majflt cmajflt utime stime cutime cstime priority nice threads
     // itrealvalue starttime ...
-    format!("{pid} ({comm}) S 1 1 1 0 -1 {flags} 0 0 0 0 {utime} {stime} 0 0 20 0 1 0 {start} 1000 10 0\n")
+    format!("{pid} ({comm}) {state} 1 1 1 0 -1 {flags} 0 0 0 0 {utime} {stime} 0 0 20 0 1 0 {start} 1000 10 0\n")
 }
 
 #[test]
@@ -81,6 +93,12 @@ fn pid_stat_with_awkward_names() {
     assert_eq!(s.ticks, 10);
     assert_eq!(s.start, 999);
     assert!(!s.kernel_thread);
+    assert!(!s.exited);
+    assert!(
+        parse::pid_stat(&stat_line_in(43, "z", "Z", 0, 0, 0, 1))
+            .unwrap()
+            .exited
+    );
     assert!(
         parse::pid_stat(&stat_line(2, "kthreadd", 0x0020_8040, 0, 0, 1))
             .unwrap()
@@ -256,6 +274,13 @@ fn a_sample_then_the_next() {
     process(root, 100, "cargo", 1000, 110, 5);
     // PID 200 was reused by a new process: no share yet.
     process(root, 200, "other", 0, 50, 77);
+    // A process that exited and was not reaped yet is not listed.
+    process(root, 300, "zombie", 1000, 0, 9);
+    write(
+        root,
+        "proc/300/stat",
+        &stat_line_in(300, "zombie", "Z", 0, 0, 0, 9),
+    );
     let second = s.sample(t0 + Duration::from_secs(2));
     assert_eq!(second["cpu"]["total"], 0.3);
     assert_eq!(second["cpu"]["cores"], json!([0.75, 0.0]));
@@ -268,6 +293,7 @@ fn a_sample_then_the_next() {
         procs.iter().find(|p| p["pid"] == 200).unwrap()["cpu"],
         Value::Null
     );
+    assert!(procs.iter().all(|p| p["pid"] != 300));
 }
 
 #[test]
@@ -298,6 +324,17 @@ fn kill_refuses_what_it_must() {
         kill(root, 10, uid + 1, pid, real.start, false, false),
         Outcome::NotYours
     );
+    // Exited but not reaped: gone, nothing sent.
+    write(
+        root,
+        &format!("proc/{pid}/stat"),
+        &stat_line_in(pid, "sleep", "Z", 0, 0, 0, real.start),
+    );
+    assert_eq!(
+        kill(root, 10, uid, pid, real.start, true, false),
+        Outcome::Gone
+    );
+    process(root, pid, "sleep", uid, 0, real.start);
     // Guarded (as strata-core itself) without the extra step.
     assert_eq!(
         kill(root, pid, uid, pid, real.start, false, false),

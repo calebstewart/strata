@@ -41,6 +41,8 @@ Card {
     }
 
     Rectangle {
+        id: track
+
         width: parent.width
         height: Theme.dotSize
         radius: Theme.radiusChip
@@ -49,12 +51,12 @@ Card {
 
         Row {
             Rectangle {
-                width: (card.mem?.used ?? 0) / card.total * card.width
+                width: (card.mem?.used ?? 0) / card.total * track.width
                 height: Theme.dotSize
                 color: Theme.accent
             }
             Rectangle {
-                width: (card.mem?.cached ?? 0) / card.total * card.width
+                width: (card.mem?.cached ?? 0) / card.total * track.width
                 height: Theme.dotSize
                 color: Qt.alpha(Theme.accent, 0.35)
             }

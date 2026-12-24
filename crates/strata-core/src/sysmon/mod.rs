@@ -216,7 +216,9 @@ impl Sampler {
             let Some(stat) = parse::pid_stat(&self.read(&format!("proc/{pid}/stat"))) else {
                 continue;
             };
-            if stat.kernel_thread {
+            // A zombie has exited: it is not listed, so a terminated
+            // process its parent has not reaped yet is gone here too.
+            if stat.kernel_thread || stat.exited {
                 continue;
             }
             let (uid, rss) = parse::pid_status(&self.read(&format!("proc/{pid}/status")));
@@ -372,7 +374,7 @@ pub fn kill(
     let Some(stat) = parse::pid_stat(&read("stat")) else {
         return Outcome::Gone;
     };
-    if stat.start != start {
+    if stat.start != start || stat.exited {
         return Outcome::Gone;
     }
     let (uid, _) = parse::pid_status(&read("status"));

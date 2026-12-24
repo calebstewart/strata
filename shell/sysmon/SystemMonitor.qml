@@ -47,6 +47,9 @@ PanelWindow {
     property int opening: 0
     // Watches given up, whose samples may still be on their way.
     property var dropped: ({})
+    // Samples that came before the answer to this opening's sysmon.watch,
+    // by watch: taken only once the answer says which watch is ours.
+    property var early: ({})
 
     property var sample: null
     property var hist: Sysmon.history(null, null)
@@ -146,6 +149,7 @@ PanelWindow {
     function watch() {
         const mine = ++opening;
         watchId = -1;
+        early = {};
         StrataState.call("sysmon.watch", {}, (err, result) => {
             if (err) {
                 if (mine === opening)
@@ -158,6 +162,10 @@ PanelWindow {
                 return;
             }
             watchId = result.watch;
+            const first = early[result.watch];
+            early = {};
+            if (first)
+                take(first);
         });
     }
 
@@ -179,18 +187,23 @@ PanelWindow {
         function onEvent(method, params) {
             if (method !== "sysmon.sample" || !root.open || root.dropped[params.watch])
                 return;
-            // The first sample can come before the answer to sysmon.watch.
-            if (root.watchId < 0)
-                root.watchId = params.watch;
+            // The first sample can come before the answer to sysmon.watch:
+            // kept until the answer says whether it is this opening's.
+            if (root.watchId < 0) {
+                root.early[params.watch] = params;
+                return;
+            }
             if (params.watch !== root.watchId)
                 return;
             root.take(params);
         }
 
-        // A new connection: the old one's watch ended with it.
+        // Resubscribed: on a new connection (whose old watch ended with
+        // it), or on the same one after a snapshot, where the old watch
+        // still runs. Either way it is given up and a new one asked for.
         function onResynced() {
             if (root.open) {
-                root.watchId = -1;
+                root.unwatch();
                 root.watch();
             }
         }
@@ -198,7 +211,10 @@ PanelWindow {
 
     function take(s) {
         hist = Sysmon.history(hist, s);
+        // A new list resets the view to the top: put it back after.
+        const y = list.contentY;
         sample = s;
+        Qt.callLater(keepInView, y);
         // Keep a selection: the first row until one is chosen, and the row
         // in its place when the selected process goes.
         if (current < 0 && rows.length > 0)
@@ -208,6 +224,19 @@ PanelWindow {
     }
 
     property int lastIndex: 0
+
+    // The list scrolled back to `y` (where it was before it was
+    // replaced; none on a sort or filter change), then the selected row
+    // in view.
+    function keepInView(y) {
+        if (typeof y === "number")
+            list.contentY = Math.max(0, Math.min(y, list.contentHeight - list.height));
+        if (current >= 0)
+            list.positionViewAtIndex(current, ListView.Contain);
+    }
+
+    onSortByChanged: Qt.callLater(keepInView)
+    onQueryChanged: Qt.callLater(keepInView)
 
     function select(i) {
         if (rows.length === 0)
