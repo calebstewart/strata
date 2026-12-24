@@ -228,6 +228,11 @@ async fn stream_state(
     let wanted = |part: &str| parts.as_ref().is_none_or(|p| p.iter().any(|n| n == part));
     loop {
         let update = tokio::select! {
+            // Updates first: a part set before an event was emitted goes
+            // out before it, so an event that names something new (the
+            // project `agent.window.open` names as a project first opens)
+            // finds it already in the client's state.
+            biased;
             update = updates.recv() => update,
             // Events are not filtered by part: every subscriber gets all of
             // them. One that falls behind loses the oldest, and gets a

@@ -150,6 +150,9 @@ let
         # The polkit authentication agent (hm/polkit.nix,
         # crates/strata-core/src/polkit).
         polkit = { inherit (cfg.polkit) enable maxFailures; };
+        # What a project with nothing in it opens with
+        # (crates/strata-core/src/project/first_open.rs).
+        projects = { inherit (cfg.projects) firstOpen; };
       }
       # The intake orchestrator's GitHub tools read with `gh auth token`'s
       # token when strata-core has no GITHUB_TOKEN; without this, `gh` on
@@ -223,6 +226,13 @@ in
         {
           assertion = lib.allUnique cfg.overlay.sliders;
           message = "programs.strata.overlay.sliders lists a slider more than once.";
+        }
+        {
+          # strata-core refuses more (crates/strata-core/src/project/first_open.rs).
+          assertion =
+            lib.allUnique (lib.filter lib.isString cfg.projects.firstOpen)
+            && lib.length cfg.projects.firstOpen <= 8;
+          message = "programs.strata.projects.firstOpen lists agents or terminal twice, or more than 8 things.";
         }
       ];
 

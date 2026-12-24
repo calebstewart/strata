@@ -93,7 +93,7 @@ Each of these opens the new session in the project's agent window. The branch na
 
 ### Agent window
 
-`Mod+Shift+A` opens the focused project's agent window. If the window is open elsewhere, the key focuses it, and if the window has focus, the key closes it. It's an ordinary tiled window on the project's workspace. Closing it never stops an agent. In [Home](usage.md#home), which has no agents, or on a workspace that is no project's, the key opens the inbox instead.
+`Mod+Shift+A` opens the focused project's agent window. If the window is open elsewhere, the key focuses it, and if the window has focus, the key closes it. It's an ordinary tiled window on the project's workspace. Closing it never stops an agent. In [Home](usage.md#home), which has no agents, or on a workspace that is no project's, the key opens the inbox instead. A project that opens with nothing in it (no saved terminals, no windows) opens with its agent window instead of a terminal, unless `programs.strata.projects.firstOpen` or `strata project first-open` says otherwise ([usage.md](usage.md#projects)).
 
 **Tabs.** The first tab is the project's own [intake conversation](#project-intake). One tab follows for each hosted session, and for each session handed off to a terminal (those are read-only). A tab's dot is mauve when it needs you, blue and turning while it works, green when done and red when failed. A session gets a short title after its first reply. You can rename it, and other Claude Code sessions use the title to address it.
 

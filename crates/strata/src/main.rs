@@ -152,6 +152,24 @@ enum ProjectCommand {
         /// The model; without one, shows the current default.
         model: Option<String>,
     },
+    /// Show or set what a project opens with when it opens with nothing in
+    /// it (no saved terminals, no windows): `agents` (its agent window),
+    /// `terminal` (a terminal at its root), or both, and any program given
+    /// after `--`, started in the project's root (not in a terminal):
+    /// `strata project first-open notes terminal -- firefox --new-window`.
+    /// `nothing` opens nothing; `default` clears the project's own, so
+    /// `programs.strata.projects.firstOpen` decides (the agent window unless
+    /// set). Home opens with nothing.
+    FirstOpen {
+        /// A project's name, id or path (see `strata project list`).
+        project: String,
+        /// agents, terminal, nothing or default; with none (and no
+        /// command), shows the current setting.
+        what: Vec<String>,
+        /// A program and its arguments, after `--`.
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
     /// Give a project a new name. Only the name changes: its workspace,
     /// windows, terminals and agents stay as they are. Home keeps its name.
     Rename {
@@ -629,7 +647,10 @@ fn run(cli: Cli) -> Result<(), String> {
                     line += &format!(", {shown} window(s) shown");
                 }
                 if launched > 0 {
-                    line += &format!(", {launched} terminal(s) started");
+                    line += &format!(", {launched} terminal(s) or program(s) started");
+                }
+                if reply["agents"].as_bool() == Some(true) {
+                    line += ", its agent window asked for";
                 }
                 line
             });
@@ -739,6 +760,47 @@ fn run(cli: Cli) -> Result<(), String> {
                 match reply["defaultModel"].as_str() {
                     Some(model) => format!("new sessions in {name} start on {}", clean(model)),
                     None => format!("new sessions in {name} start on Claude Code's default model"),
+                }
+            });
+        }
+        Command::Project(ProjectCommand::FirstOpen {
+            project,
+            what,
+            command,
+        }) => {
+            let reply = match first_open_value(&what, command)? {
+                Some(first_open) => call(
+                    &mut client,
+                    "project.firstOpen",
+                    json!({ "project": project, "firstOpen": first_open }),
+                )?,
+                None => project_info(&mut client, &project)?,
+            };
+            print_or(json_out, &reply, || {
+                let name = clean(reply["name"].as_str().unwrap_or("?"));
+                if reply["home"].as_bool() == Some(true) {
+                    return format!("{name} opens with nothing");
+                }
+                match serde_json::from_value::<Option<Vec<strata_ipc::Opener>>>(
+                    reply["firstOpen"].clone(),
+                ) {
+                    Ok(Some(list)) if list.is_empty() => {
+                        format!("{name} opens with nothing when empty")
+                    }
+                    Ok(Some(list)) => format!(
+                        "{name} opens with {} when empty",
+                        clean(
+                            &list
+                                .iter()
+                                .map(|o| o.to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    ),
+                    _ => format!(
+                        "{name} opens with the default when empty \
+                         (programs.strata.projects.firstOpen; the agent window unless set)"
+                    ),
                 }
             });
         }
@@ -1807,6 +1869,46 @@ fn project_dir(projects: &Value, target: &str) -> Result<String, String> {
         .ok_or_else(|| format!("no project {target:?} (see `strata project list`)"))
 }
 
+/// `strata project first-open`'s words and command as `project.firstOpen`'s
+/// `firstOpen`: a list, `null` for `default`, or `None` (nothing given) to
+/// show the current setting.
+fn first_open_value(what: &[String], command: Vec<String>) -> Result<Option<Value>, String> {
+    if what.is_empty() && command.is_empty() {
+        return Ok(None);
+    }
+    let alone = |word: &str| {
+        if what.len() > 1 || !command.is_empty() {
+            Err(format!("{word} goes alone"))
+        } else {
+            Ok(())
+        }
+    };
+    let mut list = Vec::new();
+    for word in what {
+        match word.as_str() {
+            "default" => {
+                alone("default")?;
+                return Ok(Some(Value::Null));
+            }
+            "nothing" => {
+                alone("nothing")?;
+                return Ok(Some(json!([])));
+            }
+            "agents" | "terminal" => list.push(json!(word)),
+            other => {
+                return Err(format!(
+                    "{}: not agents, terminal, nothing or default (a program goes after --)",
+                    clean(other)
+                ))
+            }
+        }
+    }
+    if !command.is_empty() {
+        list.push(json!({ "command": command }));
+    }
+    Ok(Some(Value::Array(list)))
+}
+
 /// The id of the project `target` names (its name, id or path), from a
 /// `project.list` reply.
 /// The `Project` that `target` (a name, id or path) names, from `project.list`.
@@ -2448,6 +2550,23 @@ mod tests {
         ));
         assert!(Cli::try_parse_from(["strata", "project", "model", "strata"]).is_ok());
         assert!(Cli::try_parse_from(["strata", "project", "model"]).is_err());
+        let cli = Cli::try_parse_from([
+            "strata",
+            "project",
+            "first-open",
+            "notes",
+            "terminal",
+            "--",
+            "firefox",
+            "--new-window",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Project(ProjectCommand::FirstOpen { ref project, ref what, ref command })
+                if project == "notes" && what == &["terminal"] && command == &["firefox", "--new-window"]
+        ));
+        assert!(Cli::try_parse_from(["strata", "project", "first-open", "notes"]).is_ok());
         let cli =
             Cli::try_parse_from(["strata", "project", "rename", "strata", "My repo"]).unwrap();
         assert!(matches!(
@@ -2757,5 +2876,30 @@ mod tests {
         );
         assert_eq!(clean("tab\there"), "tab here");
         assert_eq!(clean("ünïcode ✓"), "ünïcode ✓");
+    }
+
+    #[test]
+    fn first_open_words_become_a_list() {
+        let w = |words: &[&str]| words.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(first_open_value(&[], vec![]).unwrap(), None);
+        assert_eq!(
+            first_open_value(&w(&["default"]), vec![]).unwrap(),
+            Some(Value::Null)
+        );
+        assert_eq!(
+            first_open_value(&w(&["nothing"]), vec![]).unwrap(),
+            Some(json!([]))
+        );
+        assert_eq!(
+            first_open_value(&w(&["agents", "terminal"]), w(&["code", "."])).unwrap(),
+            Some(json!(["agents", "terminal", {"command": ["code", "."]}]))
+        );
+        assert_eq!(
+            first_open_value(&[], w(&["firefox"])).unwrap(),
+            Some(json!([{"command": ["firefox"]}]))
+        );
+        assert!(first_open_value(&w(&["default", "agents"]), vec![]).is_err());
+        assert!(first_open_value(&w(&["nothing"]), w(&["x"])).is_err());
+        assert!(first_open_value(&w(&["browser"]), vec![]).is_err());
     }
 }

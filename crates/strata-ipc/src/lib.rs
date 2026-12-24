@@ -208,11 +208,65 @@ pub struct ProjectInfo {
     /// `null`): Claude Code's settings decide. Absent from an older daemon.
     #[serde(default)]
     pub default_model: Option<String>,
+    /// What the project opens with when it opens with nothing in it
+    /// (`project.firstOpen`, #365). `None` (JSON `null`): the daemon's
+    /// default (`projects.firstOpen` in its config). Absent from an older
+    /// daemon.
+    #[serde(default)]
+    pub first_open: Option<Vec<Opener>>,
     /// The Home project: $HOME, on every numbered workspace. It is never
     /// closed and has no colour; `open` says whether it has any windows. It
     /// has no agents. Absent (false) from an older daemon.
     #[serde(default)]
     pub home: bool,
+}
+
+/// One thing a project opens with when it opens with nothing in it: no
+/// saved terminals, no windows, nothing parked (#365). Home never opens
+/// with anything. In JSON, `"agents"`, `"terminal"` or
+/// `{"command": [argv...]}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Opener {
+    Named(OpenerName),
+    Command(OpenerCommand),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OpenerName {
+    /// The project's agent window.
+    Agents,
+    /// A terminal at the project's root.
+    Terminal,
+}
+
+/// A program started in the project's root (a browser, an editor), as
+/// given: not in a terminal, and not restored after a reboot unless its
+/// window is a terminal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenerCommand {
+    pub command: Vec<String>,
+}
+
+impl Opener {
+    pub const AGENTS: Opener = Opener::Named(OpenerName::Agents);
+    pub const TERMINAL: Opener = Opener::Named(OpenerName::Terminal);
+
+    pub fn command(argv: Vec<String>) -> Opener {
+        Opener::Command(OpenerCommand { command: argv })
+    }
+}
+
+impl fmt::Display for Opener {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Opener::Named(OpenerName::Agents) => f.write_str("the agent window"),
+            Opener::Named(OpenerName::Terminal) => f.write_str("a terminal"),
+            Opener::Command(c) => write!(f, "`{}`", c.command.join(" ")),
+        }
+    }
 }
 
 /// A Hyprland window as the daemon tracks it (`window.list`).
@@ -394,6 +448,10 @@ mod tests {
             color: Some(3),
             default_permission_mode: Some("auto".into()),
             default_model: Some("sonnet".into()),
+            first_open: Some(vec![
+                Opener::TERMINAL,
+                Opener::command(vec!["firefox".into()]),
+            ]),
             home: false,
         };
         let value = serde_json::to_value(&info).unwrap();
@@ -401,6 +459,27 @@ mod tests {
         assert_eq!(value["color"], json!(3));
         assert_eq!(value["defaultPermissionMode"], json!("auto"));
         assert_eq!(value["defaultModel"], json!("sonnet"));
+        assert_eq!(
+            value["firstOpen"],
+            json!(["terminal", {"command": ["firefox"]}])
+        );
+    }
+
+    #[test]
+    fn openers_parse() {
+        let list: Vec<Opener> =
+            serde_json::from_value(json!(["agents", "terminal", {"command": ["code", "."]}]))
+                .unwrap();
+        assert_eq!(
+            list,
+            vec![
+                Opener::AGENTS,
+                Opener::TERMINAL,
+                Opener::command(vec!["code".into(), ".".into()])
+            ]
+        );
+        assert!(serde_json::from_value::<Opener>(json!("browser")).is_err());
+        assert!(serde_json::from_value::<Opener>(json!({"command": ["x"], "cwd": "/"})).is_err());
     }
 
     #[test]
@@ -413,5 +492,6 @@ mod tests {
         assert_eq!(info.color, None);
         assert_eq!(info.default_permission_mode, None);
         assert_eq!(info.default_model, None);
+        assert_eq!(info.first_open, None);
     }
 }

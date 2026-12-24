@@ -1,11 +1,13 @@
 //! Queries on the `projects` and `project_terminals` tables
 //! (`store/migrations/0001_projects.sql`, `0005_project_colours.sql`,
 //! `0023_project_default_mode.sql`, `0026_project_monitor.sql`,
-//! `0035_project_default_model.sql`), `monitors_seen`
+//! `0035_project_default_model.sql`, `0041_project_first_open.sql`),
+//! `monitors_seen`
 //! (`0026_project_monitor.sql`) and `forgotten_projects`
 //! (`0036_forgotten_projects.sql`).
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
+use strata_ipc::Opener;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectRow {
@@ -29,6 +31,10 @@ pub struct ProjectRow {
     /// The monitor it belongs to (#240), by its key (see
     /// `project::monitors`); kept while that monitor is unplugged.
     pub monitor: Option<String>,
+    /// What it opens with when it opens with nothing in it (#365). `None`:
+    /// the daemon's default (`projects.firstOpen`). A stored list that no
+    /// longer parses reads as `None`.
+    pub first_open: Option<Vec<Opener>>,
 }
 
 /// The Home project's workspace, as stored. Home owns every numbered
@@ -76,7 +82,7 @@ pub struct TerminalRow {
 
 const PROJECT_COLUMNS: &str =
     "id, path, name, workspace, is_open, last_opened_at, color, default_permission_mode, monitor, \
-     default_model";
+     default_model, first_open";
 const TERMINAL_COLUMNS: &str = "id, project_id, window_address, cwd, command, position";
 
 fn project(row: &Row) -> rusqlite::Result<ProjectRow> {
@@ -91,6 +97,15 @@ fn project(row: &Row) -> rusqlite::Result<ProjectRow> {
         default_permission_mode: row.get(7)?,
         monitor: row.get(8)?,
         default_model: row.get(9)?,
+        first_open: row.get::<_, Option<String>>(10)?.and_then(|text| {
+            match serde_json::from_str(&text) {
+                Ok(list) => Some(list),
+                Err(err) => {
+                    tracing::warn!("ignoring a project's stored first open {text:?}: {err}");
+                    None
+                }
+            }
+        }),
     })
 }
 
@@ -397,6 +412,21 @@ pub fn set_default_model(
     Ok(changed > 0)
 }
 
+/// Sets (or, with `None`, clears) what the project opens with when it opens
+/// with nothing in it. The caller checks the list.
+pub fn set_first_open(
+    conn: &Connection,
+    id: i64,
+    first_open: Option<&[Opener]>,
+) -> rusqlite::Result<bool> {
+    let text = first_open.map(|list| serde_json::to_string(list).unwrap_or_default());
+    let changed = conn.execute(
+        "UPDATE projects SET first_open = ?2 WHERE id = ?1",
+        params![id, text],
+    )?;
+    Ok(changed > 0)
+}
+
 /// The model new hosted sessions in project `id` start on.
 pub fn default_model(conn: &Connection, id: i64) -> rusqlite::Result<Option<String>> {
     conn.query_row(
@@ -570,7 +600,7 @@ mod tests {
     /// and 0035; forgotten ids from 0036), which the queries read, to a
     /// database migrated only part of the way.
     fn later_project_columns(conn: &Connection) {
-        for version in [23, 26, 35, 36] {
+        for version in [23, 26, 35, 36, 41] {
             let m = crate::store::MIGRATIONS
                 .iter()
                 .find(|m| m.version == version)

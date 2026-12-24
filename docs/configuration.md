@@ -85,6 +85,17 @@ The bind names are in [usage.md](usage.md#keys).
 | `terminal.appId` | the desktop id of a known `terminal.package` (`Alacritty`, `foot`, `com.mitchellh.ghostty`, `kitty`, `org.wezfurlong.wezterm`), else its package name | The terminal's desktop file id: strata's terminals run in `app-strata-<id>-<random>.scope`, so portals see the terminal's id |
 | `terminal.restoreCommands` | `nvim`, `vim`, `hx`, `less`, `man`, `htop`, `btop`, `top` | Programs restarted when a project's terminals are restored |
 
+## Projects
+
+| Option | Default | |
+|---|---|---|
+| `projects.firstOpen` | `[ "agents" ]` | What a project opens with when it has nothing in it: no saved terminals and no windows, shown or hidden. A list, in order, of `"agents"` (its [agent window](agents.md#agent-window)), `"terminal"` (a terminal at its root) and `{ command = [ "firefox" "--new-window" ]; }` (a program started in its root, not in a terminal). `[ ]` opens nothing. A project's own list (`strata project first-open`) wins. Home opens with nothing |
+
+```nix
+# A terminal and an editor instead of the agent window.
+programs.strata.projects.firstOpen = [ "terminal" { command = [ "code" "." ]; } ];
+```
+
 ## Overlay
 
 Which sliders and tiles the [overlay](usage.md#status-line-and-overlay) shows, and in what order:

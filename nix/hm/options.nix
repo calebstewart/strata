@@ -263,6 +263,42 @@ in
       };
     };
 
+    projects.firstOpen = lib.mkOption {
+      type = lib.types.listOf (
+        lib.types.either
+          (lib.types.enum [
+            "agents"
+            "terminal"
+          ])
+          (
+            lib.types.submodule {
+              options.command = lib.mkOption {
+                type = lib.types.nonEmptyListOf lib.types.str;
+                example = [
+                  "firefox"
+                  "--new-window"
+                ];
+                description = "A program and its arguments, started in the project's root.";
+              };
+            }
+          )
+      );
+      default = [ "agents" ];
+      example = lib.literalExpression ''
+        [ "terminal" { command = [ "firefox" "--new-window" ]; } ]
+      '';
+      description = ''
+        What a project opens with when it opens with nothing in it: no saved
+        terminals, no windows on its workspace or hidden with it. `"agents"`
+        is its agent window, `"terminal"` a terminal at its root (what every
+        project opened with before), and `{ command = [ ... ]; }` a program
+        started in its root, in its own scope but not in a terminal (wrap it
+        in your terminal yourself for one that is). In order; an empty list
+        opens nothing. A project's own setting (`strata project first-open`)
+        wins. Home opens with nothing.
+      '';
+    };
+
     ui.scale = lib.mkOption {
       type = lib.types.numbers.positive;
       default = 1.0;

@@ -58,12 +58,28 @@ impl Fixture {
         self.service_with(None)
     }
 
-    /// The same, with a Home project at `home`.
+    /// The same, with a Home project at `home`. A project with nothing in
+    /// it opens with a terminal, as every project did before #365 and as
+    /// the tests here expect; [`Fixture::service_opening`] takes the
+    /// daemon's default or another list.
     fn service_with(&self, home: Option<&Path>) -> Arc<ProjectService> {
+        self.service_opening(home, Some(vec![Opener::TERMINAL]))
+    }
+
+    /// The same, with a project with nothing in it opening with
+    /// `first_open` (`None`: the daemon's default, the agent window).
+    fn service_opening(
+        &self,
+        home: Option<&Path>,
+        first_open: Option<Vec<Opener>>,
+    ) -> Arc<ProjectService> {
         let mut config = Config {
             home: home.map(|h| h.to_string_lossy().into_owned()),
             ..Config::default()
         };
+        if let Some(first_open) = first_open {
+            config.projects.first_open = first_open;
+        }
         config.terminal.command = vec!["alacritty".into()];
         config.terminal.launcher = vec!["systemd-run".into(), "--user".into(), "--scope".into()];
         config.terminal.restore_commands = vec!["nvim".into()];
@@ -2199,4 +2215,232 @@ async fn forget_deletes_a_closed_project_with_nothing_left() {
     // Opening the directory again makes a new project.
     let again = service.open_path(&f.repo_path()).await.unwrap().project;
     assert_ne!(again.id, opened.id);
+}
+
+/// The `agent.window.open` events announced since `events` subscribed.
+fn agent_window_asks(
+    events: &mut tokio::sync::broadcast::Receiver<crate::state::Event>,
+) -> Vec<serde_json::Value> {
+    let mut asks = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if event.method == "agent.window.open" {
+            asks.push(event.params);
+        }
+    }
+    asks
+}
+
+/// The shell's agent window for `workspace`'s project, mapped there.
+fn map_agent_window(f: &Fixture, address: &str, workspace: &str) {
+    let title = format!("{AGENT_WINDOW_TITLE_PREFIX}{workspace}");
+    f.hypr.state.lock().unwrap().clients.push(json!({
+        "address": address, "mapped": true, "class": "org.quickshell", "pid": 77,
+        "title": title, "initialTitle": title, "at": [0, 0],
+        "workspace": {"address": workspace, "id": -98, "name": workspace},
+    }));
+}
+
+#[tokio::test]
+async fn an_empty_project_opens_its_agent_window_by_default() {
+    let f = Fixture::new().await;
+    let service = f.service_opening(None, None);
+    let mut events = f.hub.events();
+
+    // No terminal: the shell is asked for the agent window, once the
+    // project is published.
+    let opened = service.open_path(&f.repo_path()).await.unwrap();
+    let project = opened.project;
+    assert_eq!(opened.launched, 0);
+    assert!(opened.agents);
+    assert!(f.spawner.take().is_empty());
+    assert_eq!(
+        agent_window_asks(&mut events),
+        vec![json!({"project": project.id, "agent": null})]
+    );
+    assert_eq!(project_info(&f, project.id)["firstOpen"], json!(null));
+    assert_eq!(f.hypr.active_workspace(), project.workspace);
+
+    // Opened again before the window maps, from the CLI or by the shell
+    // itself (`"terminal": false`): it is not asked for twice.
+    let again = service.open_path(&f.repo_path()).await.unwrap();
+    assert!(!again.agents);
+    let shell = service
+        .open_key_with(&project.workspace, false)
+        .await
+        .unwrap();
+    assert!(!shell.agents);
+    assert!(agent_window_asks(&mut events).is_empty());
+    assert!(f.spawner.take().is_empty());
+
+    // Once it maps the project has a window: opening only focuses.
+    map_agent_window(&f, "0xa1", &project.workspace);
+    service.refresh_logged().await;
+    assert!(service.inner.lock().await.agent_window_asks.is_empty());
+    assert!(!service.open_path(&f.repo_path()).await.unwrap().agents);
+    assert!(agent_window_asks(&mut events).is_empty());
+
+    // Closed, the project is empty again, and it opens with it again.
+    f.hypr.remove_client("0xa1");
+    service.refresh_logged().await;
+    assert!(service.open_path(&f.repo_path()).await.unwrap().agents);
+    assert_eq!(agent_window_asks(&mut events).len(), 1);
+
+    // An ask whose window never maps lapses, as a launch does.
+    for at in service.inner.lock().await.agent_window_asks.values_mut() {
+        *at = Instant::now().checked_sub(LAUNCH_TIMEOUT * 2).unwrap();
+    }
+    service.housekeeping().await;
+    assert!(service.open_path(&f.repo_path()).await.unwrap().agents);
+    assert_eq!(agent_window_asks(&mut events).len(), 1);
+}
+
+#[tokio::test]
+async fn saved_terminals_restore_as_before_with_the_agent_window_default() {
+    let f = Fixture::new().await;
+    let service = f.service_opening(None, None);
+    let ws = service
+        .open_path(&f.repo_path())
+        .await
+        .unwrap()
+        .project
+        .workspace;
+    // A terminal the user started is saved for the project.
+    f.appear("0xa1", 5000, &ws, &f.repo_path().join("src"), 0);
+    service.refresh_logged().await;
+    assert_eq!(store::terminals(&service.store.conn()).unwrap().len(), 1);
+
+    // After a reboot: the terminal comes back, and nothing else does.
+    f.hypr.remove_client("0xa1");
+    f.hypr.state.lock().unwrap().clients.clear();
+    f.hypr.state.lock().unwrap().active_workspace = "1".into();
+    let rebooted = f.service_opening(None, None);
+    let mut events = f.hub.events();
+    let opened = rebooted.open_key(&ws).await.unwrap();
+    assert_eq!(opened.launched, 1);
+    assert!(!opened.agents);
+    assert!(agent_window_asks(&mut events).is_empty());
+    let launches = f.spawner.take();
+    assert_eq!(launches.len(), 1);
+    assert_eq!(launches[0].1, f.repo_path().join("src"));
+}
+
+#[tokio::test]
+async fn an_empty_project_can_open_a_terminal_and_commands_instead() {
+    let f = Fixture::new().await;
+    let service = f.service_opening(
+        None,
+        Some(vec![
+            Opener::TERMINAL,
+            Opener::command(vec!["firefox".into(), "--new-window".into()]),
+        ]),
+    );
+    let mut events = f.hub.events();
+    let opened = service.open_path(&f.repo_path()).await.unwrap();
+    assert_eq!(opened.launched, 2);
+    assert!(!opened.agents);
+    assert!(agent_window_asks(&mut events).is_empty());
+
+    let launches = f.spawner.take();
+    assert_eq!(launches.len(), 2);
+    // Today's terminal at the root, then the command there, in its own
+    // scope but not in a terminal.
+    assert!(launches[0].0.contains(&"alacritty".to_owned()));
+    assert_eq!(launches[0].1, f.repo_path());
+    let (argv, cwd) = &launches[1];
+    assert_eq!(cwd, &f.repo_path());
+    assert_eq!(argv[..3], ["systemd-run", "--user", "--scope"]);
+    assert!(
+        argv[3].starts_with("--unit=app-strata-firefox-"),
+        "{argv:?}"
+    );
+    assert_eq!(argv[4..], ["--", "firefox", "--new-window"]);
+
+    // Opened again before either maps: nothing more.
+    let again = service.open_path(&f.repo_path()).await.unwrap();
+    assert_eq!(again.launched, 0);
+    assert!(f.spawner.take().is_empty());
+}
+
+#[tokio::test]
+async fn a_project_can_open_with_its_own_list() {
+    let f = Fixture::new().await;
+    let service = f.service_opening(None, None);
+    let project = service.open_path(&f.repo_path()).await.unwrap().project;
+    let key = project.workspace.clone();
+    // Nothing mapped: drop the pending ask so the next open is a first one.
+    service.inner.lock().await.agent_window_asks.clear();
+
+    let set = service
+        .set_first_open(&key, Some(vec![Opener::TERMINAL]))
+        .await
+        .unwrap();
+    assert_eq!(set.first_open, Some(vec![Opener::TERMINAL]));
+    assert_eq!(
+        project_info(&f, project.id)["firstOpen"],
+        json!(["terminal"])
+    );
+    // Kept across a restart, and used instead of the default.
+    let service = f.service_opening(None, None);
+    let mut events = f.hub.events();
+    let opened = service.open_key(&key).await.unwrap();
+    assert_eq!(opened.launched, 1);
+    assert!(!opened.agents);
+    assert!(agent_window_asks(&mut events).is_empty());
+    assert_eq!(f.spawner.take().len(), 1);
+    service.inner.lock().await.launches.clear();
+
+    // Refused, and left as it was: a bad list, or no such project.
+    let err = service
+        .set_first_open(&key, Some(vec![Opener::TERMINAL, Opener::TERMINAL]))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, strata_ipc::codes::INVALID_PARAMS);
+    let err = service
+        .set_first_open("nope", Some(vec![]))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, strata_ipc::codes::NOT_FOUND);
+    assert_eq!(
+        service.list().await.unwrap()[0].first_open,
+        Some(vec![Opener::TERMINAL])
+    );
+
+    // An empty list opens nothing at all.
+    service.set_first_open(&key, Some(vec![])).await.unwrap();
+    let opened = service.open_key(&key).await.unwrap();
+    assert_eq!(opened.launched, 0);
+    assert!(!opened.agents);
+    assert!(f.spawner.take().is_empty());
+
+    // Cleared: the default again.
+    let cleared = service.set_first_open(&key, None).await.unwrap();
+    assert_eq!(cleared.first_open, None);
+    assert!(service.open_key(&key).await.unwrap().agents);
+    assert_eq!(agent_window_asks(&mut events).len(), 1);
+}
+
+#[tokio::test]
+async fn home_opens_with_nothing_whatever_the_default() {
+    let f = Fixture::new().await;
+    let home = tempfile::tempdir().unwrap();
+    for first_open in [
+        None,
+        Some(vec![Opener::TERMINAL, Opener::command(vec!["x".into()])]),
+    ] {
+        let service = f.service_opening(Some(home.path()), first_open);
+        let mut events = f.hub.events();
+        let opened = service.open_key("Home").await.unwrap();
+        assert!(opened.project.home);
+        assert_eq!(opened.launched, 0);
+        assert!(!opened.agents);
+        assert!(f.spawner.take().is_empty());
+        assert!(agent_window_asks(&mut events).is_empty());
+
+        // Nor can it be given a list of its own.
+        let err = service
+            .set_first_open("Home", Some(vec![Opener::TERMINAL]))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, strata_ipc::codes::INVALID_PARAMS);
+    }
 }

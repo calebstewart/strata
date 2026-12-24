@@ -85,6 +85,15 @@ struct ForgetParams {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct FirstOpenParams {
+    project: ProjectKey,
+    /// What it opens with when it opens with nothing in it; `null` clears
+    /// it, so the daemon's default applies.
+    first_open: Option<Vec<strata_ipc::Opener>>,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NoParams {}
 
@@ -232,6 +241,12 @@ pub fn register(registry: &mut Registry, service: Arc<ProjectService>) {
     registry.register("project.forget", move |p: ForgetParams| {
         let s = s.clone();
         async move { s.forget(&p.project.as_string()).await }
+    });
+
+    let s = service.clone();
+    registry.register("project.firstOpen", move |p: FirstOpenParams| {
+        let s = s.clone();
+        async move { s.set_first_open(&p.project.as_string(), p.first_open).await }
     });
 
     let s = service.clone();

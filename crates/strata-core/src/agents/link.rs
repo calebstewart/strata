@@ -81,6 +81,7 @@ mod tests {
             color: None,
             default_permission_mode: None,
             default_model: None,
+            first_open: None,
             home: false,
         }
     }
