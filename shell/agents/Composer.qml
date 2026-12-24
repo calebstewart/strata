@@ -289,13 +289,10 @@ FocusScope {
 
     // ---- Suggestion ----
 
-    // A suggestion that was typed over stays hidden until a new one comes,
-    // even if the box is emptied again. Any change of suggestion (a new
-    // turn, or another tab's) forgets it, so a draft restored on a tab
-    // switch cannot hide another tab's suggestion for good.
-    property string ignored: ""
-    readonly property bool suggesting: suggestion !== "" && suggestion !== ignored && edit.text === "" && !readOnly && !edit.inputMethodComposing
-    onSuggestionChanged: ignored = ""
+    // Shown whenever the box is empty: typing hides it, erasing what was
+    // typed brings it back. Whoever sets `suggestion` clears it once it is
+    // spent (the window does on send).
+    readonly property bool suggesting: suggestion !== "" && edit.text === "" && !readOnly && !edit.inputMethodComposing
 
     function takeSuggestion() {
         if (!suggesting)
@@ -687,11 +684,6 @@ FocusScope {
                         return;
                     }
                     event.accepted = true;
-                }
-
-                onTextChanged: {
-                    if (text !== "" && root.suggestion !== "")
-                        root.ignored = root.suggestion;
                 }
 
                 // The suggestion, after the caret.

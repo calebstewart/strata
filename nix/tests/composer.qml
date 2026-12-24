@@ -549,9 +549,9 @@ Rectangle {
             compare(submits.count, 0);
             verify(!c.suggesting);
 
-            // Emptied again, it stays hidden: it was typed over.
+            // Emptied again, it shows again.
             c.text = "";
-            verify(!c.suggesting);
+            verify(c.suggesting);
             // A new one shows, and Right takes it.
             c.suggestion = "commit it";
             verify(c.suggesting);
@@ -567,15 +567,13 @@ Rectangle {
             keyClick(Qt.Key_Tab);
             compare(c.text, "x\t");
 
-            // Switching tabs: a draft restored before the new tab's
-            // suggestion arrives does not hide the old tab's for good.
-            c.text = "";
-            c.suggestion = "for b";
-            c.text = "a's draft";
-            c.suggestion = "for a";
-            c.text = "";
-            c.suggestion = "for b";
+            // Erasing what was typed brings it back, and Tab takes it.
+            keyClick(Qt.Key_Backspace);
+            keyClick(Qt.Key_Backspace);
+            compare(c.text, "");
             verify(c.suggesting);
+            keyClick(Qt.Key_Tab);
+            compare(c.text, "push");
 
             // Not offered when nothing can be typed, or when there is none.
             c.text = "";
