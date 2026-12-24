@@ -11,6 +11,14 @@
 // alone. The tiles in a row share its width. A tile whose service is merely
 // down (no PipeWire, no NetworkManager, no strata-core) stays, as "--".
 //
+// External tiles (#367), which apps ask for over D-Bus, come from the
+// `tiles` part (`external`). One is named `external:<app-id>/<tile-id>` in
+// either list, and `external` stands for every approved one not named, in
+// name order: sliders in the slider row (at most `sliderLimit`), the rest
+// among the tiles. A tile not approved shows as a request row under the
+// tiles (at most two), never as a tile. An external tile whose app left is
+// dimmed, as "--", until strata-core drops it.
+//
 // The sliders take drag and wheel, the round buttons toggle, and a tile's
 // list opens below the rows, as wide as the block (ListPanel), pushing the
 // boxes down. One list is open at a time (`openList`): opening another swaps
@@ -83,6 +91,27 @@ Column {
     // lower it below the catalogue.
     property int tileLimit: 8
     readonly property int tilesPerRow: 4
+    // One row of sliders, however many external ones there are.
+    readonly property int sliderLimit: 4
+
+    // The `tiles` part (#367), or null.
+    property var external: null
+    // A theme icon's file (Quickshell.iconPath), and an app id's desktop
+    // entry name: OverlayWindow's, since the test has no Quickshell.
+    property var iconPath: name => ""
+    property var appTitle: id => ""
+
+    readonly property var externalTiles: external?.tiles ?? []
+    // Each external tile by its name in the lists.
+    readonly property var externalByName: {
+        const out = {};
+        for (const t of externalTiles)
+            out["external:" + t.key] = t;
+        return out;
+    }
+    function isExternal(name) {
+        return name.startsWith("external:");
+    }
 
     // Whether each one's device is there; a name not here is always there.
     readonly property var sliderPresent: ({
@@ -101,16 +130,78 @@ Column {
             "night-light": !nightLightOff
         })
 
-    // The names listed, known, once each and present, in order.
-    function chosen(names, present) {
+    // The names with `external` spelled out: each approved external tile
+    // of the row's kind (sliders or not) that neither list names.
+    function expanded(names, sliders) {
+        const named = (tileNames ?? []).concat(sliderNames ?? []);
         const out = [];
-        for (const n of names ?? [])
-            if (n in present && present[n] && !out.includes(n))
+        for (const n of names ?? []) {
+            if (n !== "external") {
                 out.push(n);
+                continue;
+            }
+            for (const t of externalTiles)
+                if ((t.kind === "slider") === sliders && !named.includes("external:" + t.key))
+                    out.push("external:" + t.key);
+        }
         return out;
     }
-    readonly property var shownSliders: chosen(sliderNames, sliderPresent)
-    readonly property var shownTiles: chosen(tileNames, tilePresent).slice(0, tileLimit)
+
+    // The names listed, known, once each and present, in order.
+    function chosen(names, present, sliders) {
+        const out = [];
+        for (const n of expanded(names, sliders)) {
+            const ext = externalByName[n];
+            const here = isExternal(n) ? ext !== undefined && (ext.kind === "slider") === sliders : n in present && present[n];
+            if (here && !out.includes(n))
+                out.push(n);
+        }
+        return out;
+    }
+    readonly property var shownSliders: chosen(sliderNames, sliderPresent, true).slice(0, sliderLimit)
+    readonly property var shownTiles: chosen(tileNames, tilePresent, false).slice(0, tileLimit)
+
+    // An external tile takes input: its app is there and it is enabled.
+    function externalLive(t) {
+        return t !== null && t !== undefined && !t.gone && t.enabled;
+    }
+    function externalIconKind(t) {
+        if (!externalLive(t))
+            return "disabled";
+        if (t.kind !== "toggle")
+            return "label";
+        return t.waiting ? "waiting" : t.on ? "on" : "off";
+    }
+    // A theme icon, its symbolic variant first.
+    function themedIcon(name) {
+        if (!name)
+            return "";
+        return iconPath(name + "-symbolic") || iconPath(name) || "";
+    }
+    function appLabel(id) {
+        return appTitle(id) || appName(id);
+    }
+    function externalAction(t, action, value) {
+        daemon?.call("tiles.action", { key: t.key, action: action, value: value ?? null });
+    }
+    function externalHasList(t) {
+        return externalLive(t) && (t.kind === "toggle" || t.kind === "menu") && (t.items ?? []).length > 0;
+    }
+    function externalList(key) {
+        const t = externalByName["external:" + key];
+        if (!t)
+            return { title: "", rows: [] };
+        return {
+            title: t.itemsTitle || t.label,
+            rows: (t.items ?? []).map(i => ({
+                        key: i.id,
+                        glyph: i.glyph || (i.current ? "check" : ""),
+                        name: i.label,
+                        meta: i.meta,
+                        current: i.current
+                    }))
+        };
+    }
 
     // How many tiles each row holds: rows of four, but a last row of one
     // takes one from the row above (5 is 3 + 2, 6 is 4 + 2).
@@ -166,6 +257,8 @@ Column {
             "vpn": "vpn"
         })
     function ownerShown(list) {
+        if (list.startsWith("ext:"))
+            return shownTiles.includes("external:" + list.slice(4)) && externalHasList(externalByName["external:" + list.slice(4)]);
         const owner = listOwner[list];
         return owner === undefined || shownTiles.includes(owner) || shownSliders.includes(owner);
     }
@@ -177,17 +270,34 @@ Column {
         if (openList !== "" && !ownerShown(openList))
             closeList();
     }
+    // An external tile's rows can go while it stays.
+    onExternalTilesChanged: {
+        if (openList.startsWith("ext:") && !ownerShown(openList))
+            closeList();
+    }
 
     // The list that is open below the rows: "output", "input", "wifi",
-    // "bluetooth", "awake", "spend", "profile", "charge", "vpn", or "" for
-    // none.
+    // "bluetooth", "awake", "spend", "profile", "charge", "vpn",
+    // "ext:<app-id>/<tile-id>" (an external tile's menu), or "" for none.
     property string openList: ""
+    // The one open before, so an external tile hears its menu close.
+    property string lastOpenList: ""
 
     // Networks are looked for, and the audio devices tracked, only while
     // their list is open.
     onOpenListChanged: {
         system.wifiScanning = openList === "wifi";
         system.listingAudio = openList === "output" || openList === "input";
+        if (lastOpenList.startsWith("ext:"))
+            sendOpen(lastOpenList.slice(4), false);
+        if (openList.startsWith("ext:"))
+            sendOpen(openList.slice(4), true);
+        lastOpenList = openList;
+    }
+    function sendOpen(key, open) {
+        const t = externalByName["external:" + key];
+        if (externalLive(t))
+            externalAction(t, "open", open);
     }
 
     // Open a tile's list, swapping out any other, or close it if it is the
@@ -235,7 +345,7 @@ Column {
         case "vpn":
             return vpnList;
         default:
-            return { title: "", rows: [] };
+            return openList.startsWith("ext:") ? externalList(openList.slice(4)) : { title: "", rows: [] };
         }
     }
 
@@ -273,6 +383,13 @@ Column {
             // Up or on its way: down (a connect that hangs can be called
             // off).
             daemon?.call(row.current || row.activating ? "vpn.down" : "vpn.up", { uuid: row.key });
+            break;
+        default:
+            if (name.startsWith("ext:")) {
+                const t = externalByName["external:" + name.slice(4)];
+                if (externalLive(t))
+                    externalAction(t, "select", row.key);
+            }
             break;
         }
     }
@@ -1128,6 +1245,34 @@ Column {
             level: block.system.brightnessPercent >= 0 ? block.system.brightnessPercent / 100 : -1
             onMoved: level => block.system.setBrightness(level)
         }
+
+        // External sliders (#367).
+        Repeater {
+            model: block.shownSliders.filter(n => block.isExternal(n))
+
+            SliderTile {
+                required property string modelData
+                readonly property var t: block.externalByName[modelData] ?? null
+                readonly property var slot: block.sliderSlot(modelData)
+                readonly property bool live: block.externalLive(t)
+
+                objectName: "externalSlider"
+                visible: slot !== null && t !== null
+                x: slot?.x ?? 0
+                width: slot?.width ?? 0
+                opacity: t?.gone ? 0.55 : 1
+                glyph: t?.glyph ?? ""
+                glyphPath: t?.glyphPath ?? ""
+                iconImage: block.themedIcon(t?.icon ?? "")
+                iconKind: live ? "label" : "disabled"
+                eyebrow: t?.label ?? ""
+                detail: t?.gone ? block.appLabel(t.app) + " closed" : t?.detail ?? ""
+                level: live ? t.level : -1
+                step: t?.step ?? 0.05
+                host: block.host
+                onMoved: level => block.externalAction(t, "level", level)
+            }
+        }
     }
 
     // The toggle tiles, in `shownTiles` order, in `tileRows`.
@@ -1353,6 +1498,82 @@ Column {
             onIconClicked: {
                 if (block.nightLight?.available)
                     block.setNightLight(!block.nightLight.on);
+            }
+        }
+
+        // External tiles (#367): a toggle's round button sends `toggle`
+        // and waits for the app; a tile with rows opens them as a list; a
+        // button is one press target; a text tile only shows.
+        Repeater {
+            model: block.shownTiles.filter(n => block.isExternal(n))
+
+            Tile {
+                required property string modelData
+                readonly property var t: block.externalByName[modelData] ?? null
+                readonly property var slot: block.tileSlot(modelData)
+                readonly property bool live: block.externalLive(t)
+                readonly property string listName: "ext:" + (t?.key ?? "")
+
+                objectName: "externalTile"
+                visible: slot !== null && t !== null
+                x: slot?.x ?? 0
+                y: slot?.y ?? 0
+                width: slot?.width ?? 0
+                opacity: t?.gone ? 0.55 : 1
+                glyph: t?.glyph ?? ""
+                glyphPath: t?.glyphPath ?? ""
+                iconImage: block.themedIcon(t?.icon ?? "")
+                iconKind: block.externalIconKind(t)
+                eyebrow: t?.label ?? ""
+                value: t?.gone ? "--" : t?.value ?? ""
+                valueColor: live ? Theme.foreground : Theme.text3
+                detail: t?.gone ? block.appLabel(t.app) + " closed" : t?.detail ?? ""
+                connected: live && t.kind === "toggle" && t.on
+                chevron: block.externalHasList(t)
+                clickable: live && (t.kind === "button" || block.externalHasList(t))
+                open: block.openList === listName
+                host: block.host
+                onClicked: {
+                    if (t.kind === "button")
+                        block.externalAction(t, "press");
+                    else
+                        block.toggleList(listName);
+                }
+                onIconClicked: {
+                    if (live && t.kind === "toggle" && !t.waiting)
+                        block.externalAction(t, "toggle");
+                }
+            }
+        }
+    }
+
+    // External tiles waiting for the user's answer (#367), two at a time:
+    // the rest wait their turn.
+    Column {
+        id: requestRows
+
+        readonly property var rows: (block.external?.requests ?? []).slice(0, 2)
+
+        visible: rows.length > 0
+        width: block.width
+        spacing: Theme.spaceXs
+
+        Repeater {
+            model: requestRows.rows
+
+            TileRequest {
+                required property var modelData
+
+                objectName: "tileRequest"
+                width: requestRows.width
+                request: modelData
+                appName: block.appLabel(modelData.app)
+                iconImage: block.themedIcon(modelData.icon ?? "")
+                host: block.host
+                onAnswered: allow => block.daemon?.call("tiles.approve", {
+                        key: modelData.key,
+                        allow: allow
+                    })
             }
         }
     }

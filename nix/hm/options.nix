@@ -16,6 +16,11 @@ let
   ownPackages = self.packages.${system};
   theme = import ../theme.nix { inherit lib; };
 
+  # An external tile's name in overlay.tiles and overlay.sliders (#367):
+  # `external:<app-id>/<tile-id>`, as strata-core checks them
+  # (crates/strata-core/src/tiles).
+  externalTile = lib.types.strMatching "external:[A-Za-z0-9_.-]{1,255}/[a-z0-9-]{1,32}";
+
   # One of the UI's two font faces: a fontconfig family name and the package
   # that provides it, installed with the home configuration.
   fontOption =
@@ -350,10 +355,11 @@ in
     };
 
     # The overlay's catalogues (#249): shell/overlay/SystemTiles.qml knows
-    # the same names.
+    # the same names. `external:<app-id>/<tile-id>` and `external` are the
+    # tiles apps ask for over D-Bus (#367, docs/external-tiles.md).
     overlay.tiles = lib.mkOption {
       type = lib.types.listOf (
-        lib.types.enum [
+        lib.types.either (lib.types.enum [
           "network"
           "bluetooth"
           "keep-awake"
@@ -362,7 +368,8 @@ in
           "charge-limit"
           "vpn"
           "night-light"
-        ]
+          "external"
+        ]) externalTile
       );
       default = [
         "network"
@@ -372,6 +379,7 @@ in
         "power-mode"
         "charge-limit"
         "night-light"
+        "external"
       ];
       example = [
         "network"
@@ -390,30 +398,44 @@ in
         {option}`programs.strata.nightLight.enable` is off. At most 8 are shown; further names are fallbacks for a
         machine that lacks some devices. An empty list leaves only the
         sliders. Each name once.
+
+        Apps can ask for tiles of their own over D-Bus
+        (`art.calebstew.Strata.Tiles`). `external:<app-id>/<tile-id>`
+        (`external:org.syncthing.Syncthing/sync`) puts that tile here and
+        approves it, so it never asks. `external` stands for every other
+        approved external tile, in name order; without it, only the ones
+        named show. A named tile whose app is not running drops out like a
+        missing device. A slider tile goes in {option}`overlay.sliders`
+        instead.
       '';
     };
 
     overlay.sliders = lib.mkOption {
       type = lib.types.listOf (
-        lib.types.enum [
+        lib.types.either (lib.types.enum [
           "volume"
           "mic"
           "brightness"
-        ]
+          "external"
+        ]) externalTile
       );
       default = [
         "volume"
         "mic"
         "brightness"
+        "external"
       ];
       example = [
         "brightness"
         "volume"
       ];
       description = ''
-        The overlay's sliders, in order, in one row. Mic drops out with no
-        input device, and brightness with no backlight. An empty list leaves
-        out the row. Each name once.
+        The overlay's sliders, in order, in one row of at most 4. Mic drops
+        out with no input device, and brightness with no backlight. An
+        empty list leaves out the row. Each name once. External slider
+        tiles are named as in {option}`overlay.tiles`
+        (`external:<app-id>/<tile-id>`, which also approves it, and
+        `external` for any other approved one).
       '';
     };
 

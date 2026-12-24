@@ -126,6 +126,7 @@ let
           programs.strata.lock.gnomeKeyring.lockOnSleep = false;
           programs.strata.overlay.tiles = [
             "spend"
+            "external:org.syncthing.Syncthing/sync"
             "network"
           ];
           programs.strata.overlay.sliders = [ ];
@@ -168,6 +169,8 @@ let
       "spend"
     ];
   };
+  # A name that is neither a tile nor `external:<app-id>/<tile-id>`.
+  oddTile = evaluates { tiles = [ "external:no-tile-id" ]; };
   repeatedSlider = evaluates {
     sliders = [
       "mic"
@@ -546,7 +549,12 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .projects == {"firstOpen": ["agents", {"app": "obsidian"}, {"command": ["true"]}]}
     and (has("remote") | not)
     and .nightLight == {"enable": true, "temperature": 4000, "schedule": null, "location": null}
+    and .tiles == {"approved": []}
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
+  # External tiles named in Nix are approved in strata-core's config (#367).
+  altCore=$(grep -o -- '--config /nix/store/[^ ]*' ${altFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
+  ${pkgs.lib.getExe pkgs.jq} -e '.tiles == {"approved": ["org.syncthing.Syncthing/sync"]}' "$altCore" >/dev/null \
+    || { echo "a tile named in Nix is not approved in strata-core's config:"; cat "$altCore"; exit 1; }
 
   # Night light (#252): hyprsunset under strata.target, untinted and with
   # no profiles of its own, and the schedule in strata-core's config.
@@ -569,7 +577,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   ${pkgs.lib.getExe pkgs.jq} -e '.nightLight.enable == false' "$noNightCore" >/dev/null \
     || { echo "strata-core is not told night light is off"; cat "$noNightCore"; exit 1; }
   noNightShell=$(grep -o '/nix/store/[^ ]*/share/strata/shell' ${noNightFiles}/.config/systemd/user/strata-shell.service | head -n1)
-  grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","spend","power-mode","charge-limit"]' "$noNightShell/ShellConfig.qml" \
+  grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","spend","power-mode","charge-limit","external"]' "$noNightShell/ShellConfig.qml" \
     || { echo "night light's tile stays with night light off"; cat "$noNightShell/ShellConfig.qml"; exit 1; }
 
   # Remote access: off by default (no unit, nothing in the config above);
@@ -890,11 +898,11 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "ShellConfig.qml lacks a skipped lock as -1"; cat "$qshell/ShellConfig.qml"; exit 1; }
   # The overlay's tiles and sliders (#249): today's set by default, and the
   # home's own, in its order.
-  grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","spend","power-mode","charge-limit","night-light"]' "$shell/ShellConfig.qml" \
+  grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","spend","power-mode","charge-limit","night-light","external"]' "$shell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks the default overlay tiles"; cat "$shell/ShellConfig.qml"; exit 1; }
-  grep -qF 'overlaySliders: ["volume","mic","brightness"]' "$shell/ShellConfig.qml" \
+  grep -qF 'overlaySliders: ["volume","mic","brightness","external"]' "$shell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks the default overlay sliders"; cat "$shell/ShellConfig.qml"; exit 1; }
-  grep -qF 'overlayTiles: ["spend","network"]' "$qshell/ShellConfig.qml" \
+  grep -qF 'overlayTiles: ["spend","external:org.syncthing.Syncthing/sync","network"]' "$qshell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks the chosen overlay tiles"; cat "$qshell/ShellConfig.qml"; exit 1; }
   grep -qF 'overlaySliders: []' "$qshell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks the empty overlay sliders"; cat "$qshell/ShellConfig.qml"; exit 1; }
@@ -911,6 +919,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
       "echo 'hyprpolkitagent with strata polkit off does not evaluate'; exit 1"
   }
   ${if repeatedTile then "echo 'a repeated overlay tile does not fail evaluation'; exit 1" else ""}
+  ${if oddTile then "echo 'a malformed external tile name does not fail evaluation'; exit 1" else ""}
   ${
     if repeatedSlider then "echo 'a repeated overlay slider does not fail evaluation'; exit 1" else ""
   }

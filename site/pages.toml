@@ -74,6 +74,12 @@ title = "Protocol"
 group = "Reference"
 description = "The strata-core socket API: methods, the state stream and its parts."
 
+[[page]]
+source = "external-tiles.md"
+title = "External tiles"
+group = "Reference"
+description = "Adding a tile to the overlay from an app or a script, over D-Bus."
+
 # ---------------------------------------------------------------- features
 
 [[feature]]

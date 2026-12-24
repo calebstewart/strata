@@ -1717,9 +1717,12 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "clap_complete",
+ "futures-util",
  "serde",
  "serde_json",
  "strata-ipc",
+ "tokio",
+ "zbus",
 ]
 
 [[package]]

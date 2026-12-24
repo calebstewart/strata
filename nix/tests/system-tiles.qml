@@ -396,6 +396,7 @@ Rectangle {
             block.nightLightOff = false;
             block.battery = null;
             block.vpn = null;
+            block.external = null;
             block.tileNames = ["network", "bluetooth", "keep-awake", "spend", "power-mode", "charge-limit"];
             block.sliderNames = ["volume", "mic", "brightness"];
             block.tileLimit = 8;
@@ -2267,6 +2268,204 @@ Rectangle {
                     return false;
                 }, 5000, name);
             }
+        }
+
+        // External tiles (#367): the `tiles` part's entries.
+        function extTile(key, fields) {
+            const [app, id] = key.split("/");
+            return Object.assign({ key: key, app: app, id: id, kind: "toggle", label: id, value: "", detail: "", glyph: "", glyphPath: "", icon: "", on: false, enabled: true, level: -1, step: 0.05, items: [], itemsTitle: "", nix: false, gone: false, waiting: false }, fields);
+        }
+
+        function externalTiles() {
+            return tiles().filter(t => t.objectName === "externalTile" && t.visible);
+        }
+
+        function externalSliders() {
+            return sliders().filter(t => t.objectName === "externalSlider" && t.visible);
+        }
+
+        function test_external_names_and_where_they_go() {
+            block.external = { server: "owned", requests: [], tiles: [
+                    extTile("org.a.A/x", {}),
+                    extTile("org.b.B/fan", { kind: "slider", level: 0.4 }),
+                    extTile("org.c.C/y", { kind: "button" })
+                ] };
+            // Named, then the rest in name order where `external` is.
+            block.tileNames = ["network", "external:org.c.C/y", "external", "keep-awake"];
+            block.sliderNames = ["volume", "external"];
+            compare(block.shownTiles, ["network", "external:org.c.C/y", "external:org.a.A/x", "keep-awake"]);
+            compare(block.shownSliders, ["volume", "external:org.b.B/fan"]);
+            // Without `external`, only the named ones; one not there, or of
+            // the other row's kind, drops out quietly.
+            block.tileNames = ["network", "external:org.gone.G/z", "external:org.b.B/fan", "external:org.a.A/x"];
+            block.sliderNames = ["volume"];
+            compare(block.shownTiles, ["network", "external:org.a.A/x"]);
+            compare(block.shownSliders, ["volume"]);
+            // A tile named in one list is not repeated by the other's
+            // `external`.
+            block.tileNames = ["external"];
+            block.sliderNames = ["external:org.b.B/fan", "external"];
+            compare(block.shownTiles, ["external:org.a.A/x", "external:org.c.C/y"]);
+            compare(block.shownSliders, ["external:org.b.B/fan"]);
+        }
+
+        function test_external_tiles_keep_the_cap_and_rows() {
+            const many = [];
+            for (let i = 0; i < 6; i++)
+                many.push(extTile("org.a.A/t" + i, {}));
+            block.external = { server: "owned", requests: [], tiles: many };
+            block.tileNames = ["network", "keep-awake", "spend", "external"];
+            compare(block.shownTiles.length, 8);
+            compare(block.tileRows, [4, 4]);
+            block.tileNames = ["network", "keep-awake", "spend", "power-mode", "external"];
+            block.external = { server: "owned", requests: [], tiles: many.slice(0, 1) };
+            compare(block.shownTiles.length, 4);
+            block.external = { server: "owned", requests: [], tiles: many.slice(0, 2) };
+            // Five: 3 + 2, never a row of one.
+            compare(block.tileRows, [3, 2]);
+        }
+
+        function test_an_external_toggle() {
+            block.tileNames = ["network", "external"];
+            block.external = { server: "owned", requests: [], tiles: [extTile("org.syncthing.Syncthing/sync", { label: "Sync", value: "Paused", detail: "3 folders", glyph: "check" })] };
+            powerRowShown();
+            const t = externalTiles()[0];
+            compare(t.eyebrow, "Sync");
+            compare(t.value, "Paused");
+            compare(t.detail, "3 folders");
+            compare(t.iconKind, "off");
+            verify(!t.connected);
+            verify(!t.chevron);
+            const icon = find(t, TileIcon, [])[0];
+            mouseClick(icon);
+            compare(daemon.calls, [["tiles.action", { key: "org.syncthing.Syncthing/sync", action: "toggle", value: null }]]);
+            // Waiting for the app: a ring, and no second click.
+            daemon.calls = [];
+            block.external = { server: "owned", requests: [], tiles: [extTile("org.syncthing.Syncthing/sync", { waiting: true })] };
+            compare(t.iconKind, "waiting");
+            mouseClick(icon);
+            compare(daemon.calls, []);
+            block.external = { server: "owned", requests: [], tiles: [extTile("org.syncthing.Syncthing/sync", { on: true })] };
+            compare(t.iconKind, "on");
+            verify(t.connected);
+            // Its app left: dimmed, "--", no input.
+            block.external = { server: "owned", requests: [], tiles: [extTile("org.syncthing.Syncthing/sync", { on: true, gone: true })] };
+            compare(t.value, "--");
+            compare(t.detail, "Syncthing closed");
+            compare(t.iconKind, "disabled");
+            verify(!t.connected);
+            verify(t.opacity < 1);
+            mouseClick(icon);
+            compare(daemon.calls, []);
+            // Disabled by the app.
+            block.external = { server: "owned", requests: [], tiles: [extTile("org.syncthing.Syncthing/sync", { enabled: false })] };
+            compare(t.iconKind, "disabled");
+        }
+
+        function test_an_external_menu() {
+            block.tileNames = ["network", "external"];
+            const rows = [{ id: "docs", label: "Documents", meta: "synced", current: true, glyph: "" }, { id: "music", label: "Music", meta: "12 MB left", current: false, glyph: "note" }];
+            block.external = { server: "owned", requests: [], tiles: [extTile("org.a.A/m", { kind: "menu", label: "Sync", items: rows, itemsTitle: "Sync · 2 folders" })] };
+            powerRowShown();
+            const t = externalTiles()[0];
+            verify(t.chevron);
+            verify(t.clickable);
+            compare(t.iconKind, "label");
+            mouseClick(t, t.width / 2, t.height - 4);
+            compare(block.openList, "ext:org.a.A/m");
+            verify(t.open);
+            compare(daemon.calls, [["tiles.action", { key: "org.a.A/m", action: "open", value: true }]]);
+            const list = find(block, ListPanel, [])[0];
+            tryVerify(() => list.visible && list.height > Theme.rowHeight);
+            compare(list.title, "Sync · 2 folders");
+            compare(rowsOf(list), ["Documents", "Music"]);
+            compare(list.rows.map(r => r.glyph), ["check", "note"]);
+            daemon.calls = [];
+            mouseClick(find(list, Text, []).find(x => x.text === "Music").parent);
+            compare(daemon.calls, [["tiles.action", { key: "org.a.A/m", action: "select", value: "music" }]]);
+            // Its rows gone: the list closes, and the app hears it.
+            daemon.calls = [];
+            block.external = { server: "owned", requests: [], tiles: [extTile("org.a.A/m", { kind: "menu", label: "Sync" })] };
+            compare(block.openList, "");
+            compare(daemon.calls, [["tiles.action", { key: "org.a.A/m", action: "open", value: false }]]);
+            // Closed by hand: the app hears that.
+            block.external = { server: "owned", requests: [], tiles: [extTile("org.a.A/m", { kind: "menu", items: rows })] };
+            block.toggleList("ext:org.a.A/m");
+            daemon.calls = [];
+            block.toggleList("ext:org.a.A/m");
+            compare(daemon.calls, [["tiles.action", { key: "org.a.A/m", action: "open", value: false }]]);
+        }
+
+        function test_an_external_button_and_text() {
+            block.tileNames = ["network", "external"];
+            block.external = { server: "owned", requests: [], tiles: [
+                    extTile("org.a.A/run", { kind: "button", label: "Backup", value: "Run now" }),
+                    extTile("org.a.A/info", { kind: "text", label: "Brew", value: "3 updates" })
+                ] };
+            powerRowShown();
+            const run = externalTiles().find(t => t.eyebrow === "Backup");
+            const info = externalTiles().find(t => t.eyebrow === "Brew");
+            compare(run.eyebrow, "Backup");
+            verify(run.clickable);
+            mouseClick(run, run.width / 2, run.height - 4);
+            compare(daemon.calls, [["tiles.action", { key: "org.a.A/run", action: "press", value: null }]]);
+            daemon.calls = [];
+            verify(!info.clickable);
+            mouseClick(info, info.width / 2, info.height - 4);
+            mouseClick(find(info, TileIcon, [])[0]);
+            compare(daemon.calls, []);
+        }
+
+        function test_an_external_slider() {
+            block.sliderNames = ["volume", "external"];
+            block.external = { server: "owned", requests: [], tiles: [extTile("org.b.B/fan", { kind: "slider", label: "Fan", detail: "quiet", level: 0.4 })] };
+            const f = externalSliders()[0];
+            tryVerify(() => f.width > 0);
+            compare(f.eyebrow, "Fan");
+            compare(f.level, 0.4);
+            mouseClick(f, volumeX(f, 0.7), f.height / 2);
+            compare(daemon.calls.length, 1);
+            compare(daemon.calls[0][0], "tiles.action");
+            compare(daemon.calls[0][1].action, "level");
+            fuzzyCompare(daemon.calls[0][1].value, 0.7, 0.02);
+            // Gone: no level, no input.
+            daemon.calls = [];
+            block.external = { server: "owned", requests: [], tiles: [extTile("org.b.B/fan", { kind: "slider", label: "Fan", level: 0.4, gone: true })] };
+            compare(f.level, -1);
+            compare(f.detail, "B closed");
+            mouseClick(f, volumeX(f, 0.2), f.height / 2);
+            compare(daemon.calls, []);
+        }
+
+        function test_tile_requests() {
+            const req = (key, fields) => Object.assign({ key: key, app: key.split("/")[0], id: key.split("/")[1], kind: "toggle", label: "Sync", glyph: "", glyphPath: "", icon: "", items: true }, fields);
+            block.external = { server: "owned", tiles: [], requests: [req("org.syncthing.Syncthing/sync", {}), req("org.b.B/fan", { kind: "slider", label: "Fan" }), req("org.c.C/z", {})] };
+            const rows = () => find(block, TileRequest, []).filter(r => r.visible);
+            tryCompare(rows(), "length", 2);
+            const [first, second] = rows();
+            tryVerify(() => first.width > 0 && second.y > first.y);
+            waitForRendering(block);
+            const t = texts(first, []);
+            verify(t.includes("Syncthing wants a tile: “Sync”"), t);
+            verify(t.includes("org.syncthing.Syncthing · toggle with a menu"), t);
+            verify(texts(second, []).includes("org.b.B · slider"));
+            const button = (r, name) => find(r, Rectangle, []).find(b => b.objectName === name);
+            mouseClick(button(first, "allowButton"));
+            mouseClick(button(second, "denyButton"));
+            compare(daemon.calls, [["tiles.approve", { key: "org.syncthing.Syncthing/sync", allow: true }], ["tiles.approve", { key: "org.b.B/fan", allow: false }]]);
+            // A request is never a tile.
+            compare(externalTiles(), []);
+            block.external = { server: "owned", tiles: [], requests: [] };
+            tryCompare(rows(), "length", 0);
+        }
+
+        function test_a_path_glyph() {
+            glyph.name = "not-a-glyph";
+            glyph.path = "M4 4h16v16h-16z";
+            verify(!glyph.known);
+            glyph.name = "wifi";
+            verify(glyph.known);
+            glyph.path = "";
         }
     }
 

@@ -19,6 +19,9 @@ Rectangle {
     id: tile
 
     property string glyph
+    // An external slider's own icon (TileIcon).
+    property string glyphPath
+    property string iconImage
     property string iconKind: "label"
     property string eyebrow
     property string detail
@@ -221,6 +224,8 @@ Rectangle {
 
             anchors.verticalCenter: parent.verticalCenter
             glyph: tile.glyph
+            glyphPath: tile.glyphPath
+            image: tile.iconImage
             kind: tile.iconKind
             host: tile.host
             onClicked: {

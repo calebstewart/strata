@@ -38,11 +38,13 @@
     "power-mode"
     "charge-limit"
     "night-light"
+    "external"
   ],
   overlaySliders ? [
     "volume"
     "mic"
     "brightness"
+    "external"
   ],
   # programs.strata.tray.hidden (#343): tray items the overlay leaves out.
   trayHidden ? [ ],

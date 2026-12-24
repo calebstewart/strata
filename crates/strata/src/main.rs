@@ -18,6 +18,7 @@ const BYPASS_WARNING: &str = "bypassPermissions lets Claude Code run every tool 
 
 mod hook;
 mod share_picker;
+mod tile;
 
 #[derive(Parser)]
 #[command(name = "strata", version, about = "Control the strata desktop")]
@@ -78,6 +79,11 @@ enum Command {
     /// nm-applet…).
     #[command(subcommand)]
     Tray(TrayCommand),
+    /// Offer an overlay tile from a script (docs/external-tiles.md): owns
+    /// the bus name APP, registers the tile, prints one line per event
+    /// (`approval approved`, `action toggle true`) and takes one update per
+    /// line on stdin (`value=Running…`), until stopped.
+    Tile(TileArgs),
     /// Print the state the UI draws (and follow it with --watch).
     State {
         /// Keep printing updates, one JSON object per line.
@@ -505,6 +511,91 @@ enum ShortcutsCommand {
     },
 }
 
+#[derive(clap::Args)]
+struct TileArgs {
+    /// The app id, also the bus name the command owns
+    /// (`org.example.Backup`).
+    #[arg(long)]
+    app: String,
+    /// The tile's id within the app: a-z, 0-9 and -.
+    #[arg(long)]
+    id: String,
+    #[arg(long, value_enum)]
+    kind: TileKind,
+    /// The eyebrow, and the tile's name when it asks for approval.
+    #[arg(long)]
+    label: Option<String>,
+    #[arg(long)]
+    value: Option<String>,
+    #[arg(long)]
+    detail: Option<String>,
+    /// One of strata's glyph names.
+    #[arg(long)]
+    glyph: Option<String>,
+    /// A line icon as SVG path data on a 24-unit grid.
+    #[arg(long)]
+    glyph_path: Option<String>,
+    /// A theme icon name (its -symbolic variant is tried first).
+    #[arg(long)]
+    icon: Option<String>,
+    /// A toggle starts on.
+    #[arg(long)]
+    on: bool,
+    /// A slider's level, 0 to 1.
+    #[arg(long)]
+    level: Option<f64>,
+    /// Menu rows, as a JSON array of {id, label, meta, current, glyph}.
+    #[arg(long)]
+    items: Option<String>,
+    #[arg(long)]
+    items_title: Option<String>,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum TileKind {
+    Toggle,
+    Menu,
+    Button,
+    Text,
+    Slider,
+}
+
+impl TileArgs {
+    fn into_args(self) -> tile::Args {
+        let kind = match self.kind {
+            TileKind::Toggle => "toggle",
+            TileKind::Menu => "menu",
+            TileKind::Button => "button",
+            TileKind::Text => "text",
+            TileKind::Slider => "slider",
+        };
+        let mut keys = vec![("kind".to_owned(), kind.to_owned())];
+        for (k, v) in [
+            ("label", self.label),
+            ("value", self.value),
+            ("detail", self.detail),
+            ("glyph", self.glyph),
+            ("glyph-path", self.glyph_path),
+            ("icon", self.icon),
+            ("level", self.level.map(|l| l.to_string())),
+            ("items", self.items),
+            ("items-title", self.items_title),
+        ] {
+            if let Some(v) = v {
+                keys.push((k.to_owned(), v));
+            }
+        }
+        if self.on {
+            keys.push(("on".to_owned(), "true".to_owned()));
+        }
+        tile::Args {
+            app: self.app,
+            id: self.id,
+            keys,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum TrayCommand {
     /// Every tray item: its id, app, status and title.
@@ -592,6 +683,19 @@ fn main() -> ExitCode {
             &mut std::io::stdout(),
         );
         return ExitCode::SUCCESS;
+    }
+    // A tile is offered over D-Bus, not the daemon's socket.
+    if matches!(cli.command, Command::Tile(_)) {
+        let Command::Tile(args) = cli.command else {
+            unreachable!()
+        };
+        return match tile::run(args.into_args()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("strata tile: {err}");
+                ExitCode::FAILURE
+            }
+        };
     }
     // So must the idle check: any error means "not awake".
     if let Command::Awake {
@@ -884,6 +988,7 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::SharePicker { .. } => unreachable!("handled in main"),
         Command::Completions { .. } => unreachable!("handled in main"),
+        Command::Tile(_) => unreachable!("handled in main"),
         Command::Screenshot { target } => {
             call(
                 &mut client,

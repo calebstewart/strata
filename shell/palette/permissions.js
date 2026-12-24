@@ -8,7 +8,10 @@
 // again on "ask"). `app` "" is every unsandboxed app. A restore token
 // (#340: a share made with "don't ask again") is an id of its own in
 // `screencast`, `remote-desktop` or `input-capture`, with `detail`
-// `{kind, name}` when strata-core could read what it shares.
+// `{kind, name}` when strata-core could read what it shares. An external
+// overlay tile (#367) is an id of its own in `strata-tiles`,
+// `<app-id>/<tile-id>`, with the `label` it had when it was answered; one
+// named in Nix is `nix` (in no table, and fixed).
 
 // What a table/id is, as people say it.
 const names = {
@@ -41,7 +44,13 @@ function token(g) {
     return tokens[g.table] !== undefined;
 }
 
+function tile(g) {
+    return g.table === "strata-tiles";
+}
+
 function what(g) {
+    if (tile(g))
+        return "Overlay tile “" + (g.label || String(g.id).split("/").pop()) + "”";
     if (token(g)) {
         const k = g.table === "screencast" && g.detail ? shares[g.detail.kind] : undefined;
         return (k ?? tokens[g.table]) + ", without asking";
@@ -90,6 +99,10 @@ function state(g) {
 // output, window class or workspace), a value strata does not know.
 function detail(g) {
     const v = g.values ?? [];
+    if (g.nix)
+        return "set in Nix";
+    if (tile(g))
+        return "";
     if (token(g))
         return g.detail && g.detail.name ? String(g.detail.name) : "";
     if (g.table === "location")
@@ -141,7 +154,7 @@ function entries(grants, appNames, icons) {
             glyph: g.app === "" ? "◇" : undefined,
             icon: g.app === "" ? "" : (icons && icons[g.app]) || "",
             label: app + " · " + what(g),
-            extra: [g.app, state(g), d, token(g) ? g.table + " restore token" : "", "permission access portal"].filter(s => s).join(" "),
+            extra: [g.app, state(g), d, token(g) ? g.table + " restore token" : "", tile(g) ? "overlay tile" : "", "permission access portal"].filter(s => s).join(" "),
             hint: d,
             selectedHint: everyHostApp(g) ? [d, "every app not in a sandbox"].filter(s => s).join(" · ") : "",
             grant: g,
@@ -157,11 +170,11 @@ function entries(grants, appNames, icons) {
 // The mode's footer: its keys for the selected grant.
 function footer(g) {
     const keys = ["↑↓ choose"];
-    if (g) {
+    if (g && !g.nix) {
         const n = next(g);
         if (n)
             keys.push("Tab " + (n === "no" ? "deny" : "ask every time"));
-        keys.push("Shift+Del revoke" + (everyHostApp(g) ? " for every unsandboxed app" : ""));
+        keys.push((tile(g) ? "Shift+Del forget" : "Shift+Del revoke") + (everyHostApp(g) ? " for every unsandboxed app" : ""));
     }
     keys.push("Esc back");
     return keys.join("  -  ");
@@ -173,6 +186,9 @@ function footer(g) {
 function note(g, change, appNames) {
     if (!allows(g))
         return "";
+    // A tile leaves the overlay at once.
+    if (tile(g))
+        return change === "remove" ? "Forgotten. The tile asks again when its app next offers it." : "Denied. The tile leaves the overlay.";
     const who = g.app === "" ? "An unsandboxed app" : appName(g, appNames);
     const done = change === "remove" ? "Revoked" : change === "no" ? "Denied" : "Set to ask";
     return done + ". " + who + " keeps what it already has open until it asks again.";

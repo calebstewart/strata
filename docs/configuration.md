@@ -111,10 +111,10 @@ programs.strata.overlay = {
 
 | Option | Default | |
 |---|---|---|
-| `overlay.sliders` | `[ "volume" "mic" "brightness" ]` | The sliders, in order, in one row. `[ ]` leaves out the row |
-| `overlay.tiles` | `[ "network" "bluetooth" "keep-awake" "spend" "power-mode" "charge-limit" "night-light" ]` | The toggle tiles, in order. `[ ]` leaves only the sliders |
+| `overlay.sliders` | `[ "volume" "mic" "brightness" "external" ]` | The sliders, in order, in one row of at most 4. `[ ]` leaves out the row |
+| `overlay.tiles` | `[ "network" "bluetooth" "keep-awake" "spend" "power-mode" "charge-limit" "night-light" "external" ]` | The toggle tiles, in order. `[ ]` leaves only the sliders |
 
-Each name can appear once.
+Each name can appear once. Apps can add tiles of their own over D-Bus ([External tiles](external-tiles.md)). `external:<app-id>/<tile-id>` places that tile (in `sliders` for a slider tile) and approves it without asking. `external` stands for every other tile you approved, in name order. Without it, only the external tiles you name show.
 
 | Slider | | Drops out when |
 |---|---|---|

@@ -76,6 +76,26 @@ TestCase {
         compare(Permissions.note(notifications, "remove", names), "");
     }
 
+    // External overlay tiles (#367): named by their label, Tab denies,
+    // Shift+Del forgets; one named in Nix is fixed.
+    function test_overlay_tiles() {
+        const sync = grant("strata-tiles", "org.syncthing.Syncthing/sync", "org.syncthing.Syncthing", ["yes"], { label: "Sync" });
+        const fan = grant("strata-tiles", "org.example.Fan/speed", "org.example.Fan", ["no"]);
+        const nix = grant("strata-tiles", "org.example.Nix/a", "org.example.Nix", ["yes"], { settable: false, nix: true, label: "Nixed" });
+        const list = Permissions.entries([sync, fan, nix], { "org.syncthing.Syncthing": "Syncthing" }, {});
+        compare(list.map(e => e.label), ["org.example.Fan · Overlay tile “speed”", "org.example.Nix · Overlay tile “Nixed”", "Syncthing · Overlay tile “Sync”"]);
+        compare(list.map(e => e.kind), ["denied", "allowed", "allowed"]);
+        compare(list.map(e => e.hint), ["", "set in Nix", ""]);
+        verify(list[2].extra.includes("overlay tile"));
+        compare(Permissions.next(sync), "no");
+        compare(Permissions.next(fan), null);
+        compare(Permissions.next(nix), null);
+        compare(Permissions.footer(sync), "↑↓ choose  -  Tab deny  -  Shift+Del forget  -  Esc back");
+        compare(Permissions.footer(nix), "↑↓ choose  -  Esc back");
+        compare(Permissions.note(sync, "no", {}), "Denied. The tile leaves the overlay.");
+        compare(Permissions.note(sync, "remove", {}), "Forgotten. The tile asks again when its app next offers it.");
+    }
+
     // A share made with "don't ask again" (#340): what it shares when the
     // backend's data said, the table otherwise; revoke only.
     function test_restore_tokens() {

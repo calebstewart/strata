@@ -7,7 +7,7 @@ use futures_util::StreamExt;
 use zbus::zvariant::OwnedValue;
 use zbus::Connection;
 
-use super::{changed, detail, BoxFuture, Grant, Permissions, TABLES};
+use super::{changed, detail, label, BoxFuture, Grant, Permissions, TABLES};
 use crate::state::StateHub;
 
 #[zbus::proxy(
@@ -15,7 +15,7 @@ use crate::state::StateHub;
     default_service = "org.freedesktop.impl.portal.PermissionStore",
     default_path = "/org/freedesktop/impl/portal/PermissionStore"
 )]
-trait PermissionStore {
+pub(crate) trait PermissionStore {
     fn list(&self, table: &str) -> zbus::Result<Vec<String>>;
 
     fn lookup(
@@ -31,6 +31,14 @@ trait PermissionStore {
         id: &str,
         app: &str,
         permissions: &[&str],
+    ) -> zbus::Result<()>;
+
+    fn set_value(
+        &self,
+        table: &str,
+        create: bool,
+        id: &str,
+        data: &zbus::zvariant::Value<'_>,
     ) -> zbus::Result<()>;
 
     fn delete_permission(&self, table: &str, id: &str, app: &str) -> zbus::Result<()>;
@@ -66,6 +74,7 @@ impl Store {
                     continue;
                 };
                 let detail = detail(&data);
+                let label = label(&data);
                 for (app, values) in apps {
                     out.push(Grant {
                         table: table.name,
@@ -73,6 +82,8 @@ impl Store {
                         app,
                         values,
                         detail: detail.clone(),
+                        label: label.clone(),
+                        nix: false,
                     });
                 }
             }
