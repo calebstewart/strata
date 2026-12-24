@@ -53,10 +53,18 @@ Rectangle {
     // The issue it was built from, and its page; 0 for the orchestrator's.
     property int issue: 0
     property string issueUrl: ""
+    // The orchestrator's turn runs, or a prompt is on its way to it: Esc
+    // interrupts the turn (if any) and leaves the card.
+    property bool busy: false
 
     readonly property string title: titleField.text.trim()
     readonly property string branch: branchField.text.trim()
     readonly property string brief: briefField.text.trim()
+    // Changed from the proposal: Esc in a field then only leaves the field.
+    readonly property bool edited: {
+        const p = proposal ?? {};
+        return titleField.text !== (p.title ?? "") || branchField.text !== (p.branch ?? "") || briefField.text !== (p.brief ?? "") || model !== (p.model ?? "");
+    }
     readonly property bool ready: title !== "" && branch !== "" && brief !== "" && !starting
     // Too narrow for the buttons with their keys: the labels drop them.
     readonly property bool narrow: wideButtons.advanceWidth + 8 * Theme.spaceM + 3 * Theme.spaceS > body.width
@@ -67,6 +75,10 @@ Rectangle {
     signal park
     signal talkItThrough
     signal dismiss
+    // Esc on a session proposal: closed without starting or parking.
+    signal discard
+    // Esc while the orchestrator's turn runs: that turn, not the card.
+    signal interrupt
     signal openIssue(string url)
     signal modelClicked(Item chip)
     signal modeClicked(Item chip)
@@ -102,18 +114,41 @@ Rectangle {
             start(title, branch, brief, model);
     }
 
+    // Esc, from a field or (AgentWindow) anywhere in the project tab, as
+    // in the reply box: interrupts the orchestrator's turn while it runs
+    // (`busy`), else closes the card, an issue's (dismiss) or the
+    // orchestrator's (discard), unless its Start is under way. False if it
+    // did neither.
+    function esc() {
+        if (!visible)
+            return false;
+        if (busy) {
+            interrupt();
+            return true;
+        }
+        if (starting)
+            return false;
+        if (issue > 0)
+            dismiss();
+        else
+            discard();
+        return true;
+    }
+
     // Ctrl+Enter in a field starts, Ctrl+Shift+Enter in the background;
-    // Esc gives the keyboard back.
+    // Esc closes the card, as it does from the reply box, except on a card
+    // that was edited: then it only hands the keyboard back, and Esc from
+    // the reply box closes it.
     function fieldKey(event) {
         const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
         if (enter && (event.modifiers & Qt.ControlModifier)) {
             submit((event.modifiers & Qt.ShiftModifier) !== 0);
             event.accepted = true;
         } else if (event.key === Qt.Key_Escape) {
-            if (issue > 0)
-                dismiss();
-            else
+            if (edited && !busy)
                 keepTalking();
+            else
+                esc();
             event.accepted = true;
         }
     }

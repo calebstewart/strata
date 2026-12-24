@@ -7403,6 +7403,139 @@ async fn a_proposal_fills_the_card_and_never_spawns() {
     assert_eq!(err.code, codes::INVALID_PARAMS);
 }
 
+#[tokio::test]
+async fn a_closed_proposal_goes_and_the_orchestrator_is_told() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    project(&f, &service, &[(1, "strata")]);
+    let host_peer = Arc::new(crate::rpc::Peer::detached());
+    let (generation, _, _) = service
+        .host_attach(
+            Arc::new(host::PeerHost(host_peer.clone())),
+            vec![],
+            None,
+            now_ms(),
+        )
+        .unwrap();
+    let opened = service.open_intake(1).await.unwrap();
+    let session = intake_session(&opened.agent);
+    let card = tool(
+        &registry,
+        &session,
+        "propose_session",
+        json!({"title": "Lock footer", "branch": "lock-footer", "brief": "Goal: x"}),
+    )
+    .await
+    .unwrap();
+    let at = card["proposedAt"].clone();
+
+    // The agent host cannot close it, nor can a close of another card.
+    let err = registry
+        .call_from(
+            "project.intake.dismiss",
+            json!({"project": 1, "proposedAt": at}),
+            host_peer,
+        )
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("agent host"), "{}", err.message);
+    let err = registry
+        .call(
+            "project.intake.dismiss",
+            json!({"project": 1, "proposedAt": at.as_i64().unwrap() - 1}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    assert!(err.message.contains("not the one shown"), "{}", err.message);
+    assert_eq!(intake_part(&f)[0]["proposal"], card);
+    let err = registry
+        .call(
+            "project.intake.dismiss",
+            json!({"project": 9, "proposedAt": at}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+    // Nor while a Start of it is under way: a failed spawn keeps the card.
+    service.lock().intake_starting.insert(1);
+    let err = registry
+        .call(
+            "project.intake.dismiss",
+            json!({"project": 1, "proposedAt": at}),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("Start"), "{}", err.message);
+    service.lock().intake_starting.remove(&1);
+    assert_eq!(intake_part(&f)[0]["proposal"], card);
+
+    // Closed: the card goes, nothing is started, and the conversation
+    // stays the same one.
+    let closed = registry
+        .call(
+            "project.intake.dismiss",
+            json!({"project": 1, "proposedAt": at}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(closed, Value::Null);
+    let part = &intake_part(&f)[0];
+    assert_eq!(part["proposal"], Value::Null);
+    assert_eq!(part["agent"], opened.agent.as_str());
+    assert!(service.worktrees().is_empty());
+    // Closed once: again is refused.
+    assert!(registry
+        .call(
+            "project.intake.dismiss",
+            json!({"project": 1, "proposedAt": at}),
+        )
+        .await
+        .is_err());
+
+    // A restart of strata-core keeps the card closed, and what the
+    // orchestrator is still to be told.
+    service.host_detach(generation, now_ms());
+    drop(service);
+    let service = f.service();
+    project_list(&f, &service, &[(1, "strata")]);
+    assert_eq!(intake_part(&f)[0]["proposal"], Value::Null);
+
+    // The next prompt tells the orchestrator, once.
+    let (host, _, _) = attach(&service, vec![]);
+    service.prompt(&opened.agent, "next".into()).await.unwrap();
+    let prompt = host
+        .calls()
+        .iter()
+        .find(|(m, _)| m == "agent.host.spawn")
+        .map(|(_, p)| p["prompt"].as_str().unwrap().to_owned())
+        .unwrap();
+    assert!(
+        prompt.starts_with(
+            "next\n\n[strata] The user closed your proposed session \"Lock footer\" \
+             (branch \"lock-footer\") without starting it."
+        ),
+        "{prompt}"
+    );
+    service.prompt(&opened.agent, "again".into()).await.unwrap();
+    assert!(host.calls().iter().all(|(_, p)| !p["prompt"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("[strata]")));
+    // Told: not again after another restart.
+    drop(service);
+    let service = f.service();
+    project_list(&f, &service, &[(1, "strata")]);
+    let (host, _, _) = attach(&service, vec![]);
+    service.prompt(&opened.agent, "third".into()).await.unwrap();
+    assert!(host.calls().iter().all(|(_, p)| !p["prompt"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("[strata] The user closed")));
+}
+
 /// The project list again, after a restart (the projects are in the
 /// database already).
 fn project_list(f: &Fixture, service: &AgentService, projects: &[(i64, &str)]) {

@@ -8,7 +8,7 @@
 # mode on the
 # blank tab and the card (#175), the open issues (rows, hover Start and
 # Open, taken, labels, stale lists and errors) and an issue's card, a brief
-# from intake folding, and the tab's menu.
+# from intake folding, Esc closing either card, and the tab's menu.
 #
 # The pieces use QtQuick alone, besides the Theme; the generated Theme is a
 # Quickshell Singleton, so the test gets the same file as a plain QtObject.

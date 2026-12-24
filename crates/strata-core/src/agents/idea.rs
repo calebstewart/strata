@@ -621,6 +621,7 @@ impl AgentService {
                 snapshot: None,
                 proposal: None,
                 idea: Some(id),
+                closed_notes: Vec::new(),
                 snapshot_due: true,
                 first_prompt: None,
                 park: None,
