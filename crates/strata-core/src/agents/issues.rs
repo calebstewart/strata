@@ -31,8 +31,7 @@ use strata_ipc::{codes, RpcError};
 
 use super::design::quote;
 use super::github::{self, Issue, IssuePage, IssueRow, Order, Repo};
-use super::host::Spawned;
-use super::intake::{first_line, Proposal};
+use super::intake::{first_line, Proposal, Started};
 use super::machine::AgentState;
 use super::messages::text;
 use super::model::Start;
@@ -600,21 +599,33 @@ impl AgentService {
     }
 
     /// `project.issue.start`: spawns the card's session in `project` and
-    /// records the issue on it.
+    /// records the issue on it. With `intake`, the agent of the project's
+    /// intake conversation whose receipt filed the issue: the session is
+    /// recorded as started from it, and the conversation then ends as
+    /// started, as `project.intake.start` ends it. Only if it is still the
+    /// project's conversation and has had no prompt since the Start began:
+    /// one the user has moved on in stays. A failed spawn changes nothing.
     pub async fn start_issue(
         &self,
         project: i64,
         issue: u64,
         card: Proposal,
-    ) -> Result<Spawned, RpcError> {
-        let cwd = {
+        intake: Option<String>,
+    ) -> Result<Started, RpcError> {
+        let (cwd, from) = {
             let inner = self.lock();
-            inner
+            let cwd = inner
                 .projects
                 .iter()
                 .find(|p| p.id == project)
                 .map(|p| p.path.clone())
-                .ok_or_else(|| RpcError::not_found(format!("no project {project}")))?
+                .ok_or_else(|| RpcError::not_found(format!("no project {project}")))?;
+            // An older conversation's receipt: started as from the list.
+            let from = intake.and_then(|agent| {
+                let i = inner.intakes.get(&project).filter(|i| i.agent == agent)?;
+                Some((agent, i.prompts))
+            });
+            (cwd, from)
         };
         let start = Start::new(card.model.as_deref(), None, false)?;
         let spawned = self
@@ -624,7 +635,7 @@ impl AgentService {
                 Some(card.branch),
                 Some(card.title),
                 start,
-                None,
+                from.as_ref().map(|(agent, _)| agent.clone()),
                 &[],
             )
             .await?;
@@ -632,14 +643,32 @@ impl AgentService {
             tracing::warn!("cannot record issue #{issue} on {}: {err}", spawned.agent);
         }
         tracing::info!("started {} for issue #{issue}", spawned.agent);
-        Ok(spawned)
+        let mut next = None;
+        if let Some((agent, prompts)) = from {
+            let unchanged = self
+                .lock()
+                .intakes
+                .get(&project)
+                .is_some_and(|i| i.agent == agent && i.prompts == prompts);
+            if unchanged {
+                next = self
+                    .end_started_intake(project, &agent, &spawned.agent)
+                    .await;
+            } else {
+                tracing::info!("intake {agent} went on meanwhile: it stays");
+            }
+        }
+        Ok(Started {
+            spawned,
+            intake: next,
+        })
     }
 
     async fn start_issue_from(
         &self,
         peer: &Arc<Peer>,
         p: StartParams,
-    ) -> Result<Spawned, RpcError> {
+    ) -> Result<Started, RpcError> {
         if self.is_host(peer) {
             return Err(RpcError::invalid_params(
                 "project.issue.start is the user's: the agent host cannot call it",
@@ -649,7 +678,7 @@ impl AgentService {
             return Err(RpcError::invalid_params("issue must be 1 or more"));
         }
         let card = Proposal::checked(&p.title, &p.branch, &p.brief, p.model.as_deref(), now_ms())?;
-        self.start_issue(p.project, p.issue, card).await
+        self.start_issue(p.project, p.issue, card, p.intake).await
     }
 }
 
@@ -687,6 +716,9 @@ struct StartParams {
     brief: String,
     #[serde(default)]
     model: Option<String>,
+    /// The intake conversation whose receipt filed the issue (its agent).
+    #[serde(default)]
+    intake: Option<String>,
 }
 
 pub fn register(registry: &mut Registry, service: Arc<AgentService>) {

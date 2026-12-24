@@ -1046,12 +1046,35 @@ FloatingWindow {
         return named ? named.id : "";
     }
 
+    // A receipt in conversation `agent`, on its newest prompt if `fresh`:
+    // the project's current intake conversation as it stands now
+    // ({agent, prompts}), which a session started from it ends; else null
+    // (an older conversation's receipt, or an older prompt's).
+    function intakeReceipt(agent, fresh) {
+        if (!fresh || !intake || intake.agent !== agent)
+            return null;
+        return {
+            agent: agent,
+            prompts: intake.prompts ?? 0
+        };
+    }
+
+    // `from` (intakeReceipt's) if the conversation has had no prompt since:
+    // the agent to end once the session starts, else "".
+    function receiptIntake(from) {
+        if (!from || !intake || intake.agent !== from.agent || (intake.prompts ?? 0) !== from.prompts)
+            return "";
+        return from.agent;
+    }
+
     // Start session on a filed issue's receipt: its card, started as it
     // comes, with the project's default model. Not again while one is
     // open for it or under way: a session strata-core says has taken it
     // (one this window does not know of, e.g. after a restart of the
-    // shell) is shown instead.
-    function startReceiptIssue(n, repo) {
+    // shell) is shown instead. With `from` (intakeReceipt's), the intake
+    // conversation ends once the session starts, as a proposal's Start
+    // ends it, unless it went on meanwhile.
+    function startReceiptIssue(n, repo, from) {
         if (sessionForIssue(n) !== "" || issueLoading === n || startingIssues[n])
             return;
         openIssueCard(n, c => {
@@ -1065,19 +1088,20 @@ FloatingWindow {
                 selectTab(c.taken.agent);
                 return;
             }
-            startIssue(c.issue, c.title, c.branch, c.brief, "", false);
+            startIssue(c.issue, c.title, c.branch, c.brief, "", false, receiptIntake(from));
         }, repo);
     }
 
     // Edit first… on the receipt: the issue's card, to change before
-    // Start.
-    function editReceiptIssue(n, repo) {
+    // Start; `from` as startReceiptIssue's, for the card's Start.
+    function editReceiptIssue(n, repo, from) {
         openIssueCard(n, c => {
             card.error = "";
             issueCard = Object.assign({}, c, {
                 proposedAt: ++issueCards,
                 model: null,
-                fromReceipt: true
+                fromReceipt: true,
+                intakeFrom: from ?? null
             });
         }, repo);
     }
@@ -1142,7 +1166,10 @@ FloatingWindow {
 
     // Starts issue `issue`'s card; shows the new session unless
     // `background`, which leaves the issue list in view for the next.
-    function startIssue(issue, title, branch, brief, model, background) {
+    // With `endIntake`, the intake conversation whose receipt filed it:
+    // strata-core ends it once the session starts (if it is still current
+    // and unprompted since), and the tab shows the blank one after it.
+    function startIssue(issue, title, branch, brief, model, background, endIntake) {
         if (startingIssues[issue])
             return;
         startingIssues = Object.assign({}, startingIssues, { [issue]: true });
@@ -1159,6 +1186,8 @@ FloatingWindow {
         // "default" is Claude Code's, picked over the project's default.
         if (model !== "")
             params.model = model;
+        if (endIntake)
+            params.intake = endIntake;
         StrataState.call("project.issue.start", params, (err, result) => {
             const left = Object.assign({}, startingIssues);
             delete left[issue];
@@ -1184,6 +1213,8 @@ FloatingWindow {
             // Its row moves under Taken (strata-core works that out from
             // the open sessions, not GitHub, so no fetch from GitHub).
             fetchIssues(false);
+            if (endIntake && result.intake)
+                adoptIntake(endIntake, result.intake);
             started(result.agent, title, background, begun);
         });
     }
@@ -2761,8 +2792,8 @@ FloatingWindow {
                 // A filed issue's receipt line, as the write card's.
                 issueSession: n => win.sessionForIssue(n)
                 issueStarting: n => win.issueLoading === n || win.startingIssues[n] === true
-                onReceiptStartSession: (n, repo) => win.startReceiptIssue(n, repo)
-                onReceiptEditSession: (n, repo) => win.editReceiptIssue(n, repo)
+                onReceiptStartSession: (n, repo) => win.startReceiptIssue(n, repo, win.intakeReceipt(agentId, true))
+                onReceiptEditSession: (n, repo, fresh) => win.editReceiptIssue(n, repo, win.intakeReceipt(agentId, fresh))
                 onReceiptOpenSession: agent => win.selectTab(agent)
                 onReceiptOpenUrl: url => win.openGithubUrl(url)
                 // A resync's fresh history waits until the tab shows.
@@ -2873,7 +2904,7 @@ FloatingWindow {
 
             function startCard(title, branch, brief, model, background) {
                 if (card.issue > 0)
-                    win.startIssue(card.issue, title, branch, brief, model, background);
+                    win.startIssue(card.issue, title, branch, brief, model, background, win.issueCard && win.issueCard.issue === card.issue ? win.receiptIntake(win.issueCard.intakeFrom) : "");
                 else
                     win.startProposal(title, branch, brief, model, background);
             }
@@ -2919,8 +2950,8 @@ FloatingWindow {
             onOpenUrl: url => win.openGithubUrl(url)
             sessionAgent: win.receiptSession
             startingSession: win.receiptIssue > 0 && (win.issueLoading === win.receiptIssue || win.startingIssues[win.receiptIssue] === true)
-            onStartSession: (issue, repo) => win.startReceiptIssue(issue, repo)
-            onEditSession: (issue, repo) => win.editReceiptIssue(issue, repo)
+            onStartSession: (issue, repo) => win.startReceiptIssue(issue, repo, win.intakeReceipt(win.intake ? win.intake.agent : "", true))
+            onEditSession: (issue, repo) => win.editReceiptIssue(issue, repo, win.intakeReceipt(win.intake ? win.intake.agent : "", true))
             onOpenSession: agent => win.selectTab(agent)
         }
 

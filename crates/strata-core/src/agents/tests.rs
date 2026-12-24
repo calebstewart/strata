@@ -9712,6 +9712,132 @@ async fn the_agent_host_cannot_start_an_issue() {
     assert!(service.worktrees().is_empty());
 }
 
+/// Start session on a filed issue's receipt (`project.issue.start` with
+/// `intake`): the conversation the receipt is in ends as started, archived
+/// with the receipt; an older conversation's, a failed start, or one that
+/// went on meanwhile leaves the project's conversation as it is.
+#[tokio::test]
+async fn a_receipt_start_ends_its_intake_conversation() {
+    let f = Fixture::new();
+    let config = tempfile::tempdir().unwrap();
+    let service = f.service();
+    service
+        .messages
+        .use_config_dirs(vec![config.path().to_owned()]);
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (_host, _, _) = attach(&service, vec![]);
+    let folder: String = dirs[0]
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let transcripts = config.path().join("projects").join(folder);
+    std::fs::create_dir_all(&transcripts).unwrap();
+    let start = |issue: u64, branch: &str, intake: &str| {
+        json!({"project": 1, "issue": issue, "title": "T", "branch": branch,
+               "brief": "b", "intake": intake})
+    };
+
+    // Filed, and started from its receipt.
+    let filing = service.open_intake(1).await.unwrap().agent;
+    talk(&service, &filing, "file the drawer issue", now_ms()).await;
+    append(
+        &transcripts.join(format!("{}.jsonl", intake_session(&filing))),
+        &[
+            asked("p1", "file the drawer issue"),
+            said("a1", "Proposed."),
+            asked(
+                "p2",
+                "thanks\n\n[strata] The user approved your GitHub write (filing an issue \"R\"): Filed #3 \"R\" (https://github.com/o/r/issues/3).",
+            ),
+        ],
+    );
+    // A failed start (a bad branch) changes nothing.
+    let err = registry
+        .call("project.issue.start", start(3, "-bad", &filing))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    assert_eq!(service.intake_info(1).unwrap().agent, filing);
+    let started = registry
+        .call("project.issue.start", start(3, "issue-3-r", &filing))
+        .await
+        .unwrap();
+    let id = started["agent"].as_str().unwrap().to_owned();
+    assert_eq!(
+        brief::issue_of(&service.store.conn(), &id).unwrap(),
+        Some(3)
+    );
+    assert_eq!(
+        service.brief(&id).unwrap().intake.as_deref(),
+        Some(filing.as_str())
+    );
+    let next = started["intake"]["agent"].as_str().unwrap().to_owned();
+    assert_ne!(next, filing);
+    assert_eq!(service.intake_info(1).unwrap().agent, next);
+    assert!(started["intake"]["startedAt"].is_null(), "a blank one");
+    let a = archive::get(&service.store.conn(), &intake_session(&filing))
+        .unwrap()
+        .unwrap();
+    assert_eq!(a.outcome, intake::Outcome::Started);
+    assert!(
+        a.text
+            .ends_with("> thanks\n\nGitHub: Filed #3 \"R\" (https://github.com/o/r/issues/3)"),
+        "{}",
+        a.text
+    );
+
+    // The old conversation's receipt again: started, the new one stays.
+    talk(&service, &next, "something else", now_ms()).await;
+    let again = registry
+        .call("project.issue.start", start(3, "issue-3-r-2", &filing))
+        .await
+        .unwrap();
+    assert!(again["intake"].is_null());
+    assert!(service
+        .brief(again["agent"].as_str().unwrap())
+        .unwrap()
+        .intake
+        .is_none());
+    assert_eq!(service.intake_info(1).unwrap().agent, next);
+
+    // Without `intake` (the list's Start): the conversation stays.
+    let listed = registry
+        .call(
+            "project.issue.start",
+            json!({"project": 1, "issue": 4, "title": "T", "branch": "issue-4", "brief": "b"}),
+        )
+        .await
+        .unwrap();
+    assert!(listed["intake"].is_null());
+    assert_eq!(service.intake_info(1).unwrap().agent, next);
+}
+
+/// A receipt Start that the user prompted past while it spawned: the
+/// conversation has moved on, so it stays.
+#[tokio::test]
+async fn a_receipt_start_leaves_a_conversation_prompted_meanwhile() {
+    let f = Fixture::new();
+    let service = f.service();
+    project(&f, &service, &[(1, "strata")]);
+    let (_host, _, _) = attach(&service, vec![]);
+    let agent = service.open_intake(1).await.unwrap().agent;
+    talk(&service, &agent, "file it", now_ms()).await;
+    assert_eq!(service.lock().intakes[&1].prompts, 1);
+    // The Start reads the conversation before its spawn's first await;
+    // the prompt goes while the worktree is made.
+    let card = intake::Proposal::checked("T", "issue-3", "b", None, now_ms()).unwrap();
+    let (started, ()) = tokio::join!(
+        service.start_issue(1, 3, card, Some(agent.clone())),
+        talk(&service, &agent, "and another thing", now_ms()),
+    );
+    let started = started.unwrap();
+    assert!(started.intake.is_none());
+    assert_eq!(service.lock().intakes[&1].prompts, 2);
+    assert_eq!(service.intake_info(1).unwrap().agent, agent);
+}
+
 // ---- Review notes ----
 
 fn review_part(f: &Fixture) -> Value {

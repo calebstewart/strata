@@ -198,6 +198,9 @@ pub(super) struct Intake {
     /// Its pending GitHub write, receipt and what the orchestrator is still
     /// to be told ([`super::intake_github`]). Not stored.
     pub github: GithubState,
+    /// Prompts sent to it since strata-core started: a Start from one of
+    /// its receipts ends it only if none was sent meanwhile. Not stored.
+    pub prompts: u64,
 }
 
 /// A project's intake conversation, as `project.intake.open` returns it and
@@ -227,6 +230,8 @@ pub struct IntakeInfo {
     pub github_write: Option<GithubWrite>,
     /// How the last answered write ended, until the user's next prompt.
     pub github_receipt: Option<Receipt>,
+    /// Prompts sent to it since strata-core started ([`Intake::prompts`]).
+    pub prompts: u64,
 }
 
 impl Intake {
@@ -246,6 +251,7 @@ impl Intake {
             ideas_total,
             github_write: self.github.write.clone(),
             github_receipt: self.github.receipt.clone(),
+            prompts: self.prompts,
         }
     }
 }
@@ -583,6 +589,7 @@ pub(super) fn load(conn: &Connection) -> rusqlite::Result<Vec<Intake>> {
             first_prompt: r.get(7)?,
             park: None,
             github: Default::default(),
+            prompts: 0,
         })
     })?;
     rows.collect()
@@ -693,6 +700,7 @@ impl AgentService {
             first_prompt: None,
             park: None,
             github: Default::default(),
+            prompts: 0,
         };
         let title = title::clean(&format!("{name} intake"));
         self.install_intake_locked(&mut inner, intake, &session, &repo, title, now)
@@ -1098,6 +1106,7 @@ impl AgentService {
             }
             intake.started_at.get_or_insert(now);
             intake.snapshot_due = false;
+            intake.prompts += 1;
             intake.last_activity = now;
             self.save_intake_locked(&mut inner, id);
             self.publish(&mut inner);
@@ -1533,42 +1542,59 @@ impl AgentService {
         tracing::info!("intake {intake} started {}", spawned.agent);
 
         // Started: the card is spent, even if the conversation cannot end
-        // yet, so a second Start cannot start it again; and the idea it was
-        // resumed from, if any, is started.
-        let idea = {
+        // yet, so a second Start cannot start it again.
+        {
             let mut inner = self.lock();
-            let idea = inner
+            let current = inner
                 .intakes
                 .get_mut(&project)
                 .filter(|i| i.agent == intake)
-                .map(|i| {
-                    i.proposal = None;
-                    i.idea
-                });
-            if idea.is_some() {
+                .map(|i| i.proposal = None)
+                .is_some();
+            if current {
                 self.save_intake_locked(&mut inner, &intake);
                 self.publish(&mut inner);
             }
-            idea.flatten()
-        };
-        if let Some(idea) = idea {
-            self.end_idea(project, idea, idea::Status::Started);
         }
-        let next = match self.reset_intake(project, Outcome::Started).await {
-            Ok(next) => Some(next),
-            Err(err) => {
-                tracing::warn!(
-                    "started {}, but cannot end intake {intake}: {}",
-                    spawned.agent,
-                    err.message
-                );
-                None
-            }
-        };
+        let next = self
+            .end_started_intake(project, &intake, &spawned.agent)
+            .await;
         Ok(Started {
             spawned,
             intake: next,
         })
+    }
+
+    /// Session `started` came out of `intake`, `project`'s conversation (a
+    /// Start on its card or on a filed issue's receipt): the idea it was
+    /// resumed from, if any, is started, and the conversation ends as
+    /// started ([`reset_intake`](Self::reset_intake)). The project's new
+    /// conversation, or `None` when this one is no longer current or
+    /// cannot end yet (a prompt on its way): the session stands either way.
+    pub(super) async fn end_started_intake(
+        &self,
+        project: i64,
+        intake: &str,
+        started: &str,
+    ) -> Option<IntakeInfo> {
+        let idea = {
+            let inner = self.lock();
+            let current = inner.intakes.get(&project).filter(|i| i.agent == intake)?;
+            current.idea
+        };
+        if let Some(idea) = idea {
+            self.end_idea(project, idea, idea::Status::Started);
+        }
+        match self.reset_intake(project, Outcome::Started).await {
+            Ok(next) => Some(next),
+            Err(err) => {
+                tracing::warn!(
+                    "started {started}, but cannot end intake {intake}: {}",
+                    err.message
+                );
+                None
+            }
+        }
     }
 
     /// The `intake` part: each project's conversation, by project.
