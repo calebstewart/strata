@@ -645,3 +645,161 @@ async fn begin_authentication_over_dbus_answers_cancelled() {
         other => panic!("not a method error: {other}"),
     }
 }
+
+/// systemd as the agent sees it: units it has, and the lookups asked.
+struct FakeUnits {
+    known: HashMap<&'static str, &'static str>,
+    /// Never answer.
+    stall: bool,
+    asked: Mutex<Vec<String>>,
+}
+
+impl FakeUnits {
+    fn new(known: &[(&'static str, &'static str)], stall: bool) -> Arc<Self> {
+        Arc::new(Self {
+            known: known.iter().copied().collect(),
+            stall,
+            asked: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+impl Units for FakeUnits {
+    fn description<'a>(&'a self, name: &'a str) -> BoxFuture<'a, zbus::Result<Option<String>>> {
+        Box::pin(async move {
+            self.asked.lock().unwrap().push(name.to_owned());
+            if self.stall {
+                std::future::pending::<()>().await;
+            }
+            Ok(self.known.get(name).map(|d| d.to_string()))
+        })
+    }
+}
+
+fn unit_request(unit: &str, verb: &str, transient: bool) -> Request {
+    let message = if transient {
+        "Authentication is required to start transient unit '$(unit)'."
+    } else {
+        "Authentication is required to $(verb) '$(unit)'."
+    };
+    Request {
+        action_id: unit::ACTION.into(),
+        message: format!("Authentication is required to {verb} '{unit}'."),
+        icon_name: "".into(),
+        details: HashMap::from([
+            ("polkit.caller-pid".into(), "1".into()),
+            ("polkit.subject-pid".into(), "30".into()),
+            ("polkit.message".into(), message.into()),
+            ("polkit.gettext_domain".into(), "systemd".into()),
+            ("unit".into(), unit.into()),
+            ("verb".into(), verb.into()),
+        ]),
+        cookie: COOKIE.into(),
+        uids: vec![1000],
+    }
+}
+
+#[tokio::test]
+async fn a_unit_job_shows_the_units_description_from_systemd() {
+    let (hub, agent) = agent(Fake::new(Script::Password), 3);
+    let units = FakeUnits::new(&[("tailscaled.service", "Tailscale node agent")], false);
+    agent.attach_units(units.clone());
+    let run = tokio::spawn({
+        let agent = agent.clone();
+        async move {
+            agent
+                .authenticate(unit_request("tailscaled.service", "restart", false))
+                .await
+        }
+    });
+    let r = until(&hub, |r| r["unit"]["description"] != "").await;
+    assert_eq!(
+        r["unit"],
+        json!({
+            "name": "tailscaled.service",
+            "verb": "restart",
+            "description": "Tailscale node agent",
+            "transient": false,
+        })
+    );
+    // The box carries them: no hint lines.
+    assert_eq!(r["details"], json!([]));
+    assert_eq!(*units.asked.lock().unwrap(), vec!["tailscaled.service"]);
+    let id = r["id"].as_u64().unwrap();
+    agent.shown(id);
+    agent.visible(id, true);
+    until(&hub, prompting).await;
+    agent.respond(id, Secret::new(PASSWORD.into()));
+    assert_eq!(run.await.unwrap(), Outcome::Authenticated);
+}
+
+#[tokio::test]
+async fn a_transient_unit_is_not_looked_up() {
+    let (hub, agent) = agent(Fake::new(Script::Password), 3);
+    let units = FakeUnits::new(&[], false);
+    agent.attach_units(units.clone());
+    let run = tokio::spawn({
+        let agent = agent.clone();
+        async move {
+            agent
+                .authenticate(unit_request("run-p48213-i5512.service", "start", true))
+                .await
+        }
+    });
+    let r = until(&hub, |_| true).await;
+    assert_eq!(r["unit"]["transient"], true);
+    assert_eq!(r["unit"]["description"], "");
+    // run0's argv is not trusted: no command.
+    assert_eq!(r["commandLine"], "");
+    let id = r["id"].as_u64().unwrap();
+    agent.shown(id);
+    agent.visible(id, true);
+    until(&hub, prompting).await;
+    assert!(units.asked.lock().unwrap().is_empty());
+    agent.cancel(id);
+    assert_eq!(run.await.unwrap(), Outcome::Cancelled);
+}
+
+#[tokio::test]
+async fn a_unit_systemd_lacks_or_a_slow_lookup_leaves_the_name_alone() {
+    for stall in [false, true] {
+        let (hub, agent) = agent(Fake::new(Script::Password), 3);
+        agent.attach_units(FakeUnits::new(&[], stall));
+        let run = tokio::spawn({
+            let agent = agent.clone();
+            async move {
+                agent
+                    .authenticate(unit_request("nope.service", "start", false))
+                    .await
+            }
+        });
+        let id = until(&hub, |_| true).await["id"].as_u64().unwrap();
+        // The card is not held back by the lookup.
+        agent.shown(id);
+        agent.visible(id, true);
+        let r = until(&hub, prompting).await;
+        assert_eq!(r["unit"]["name"], "nope.service");
+        assert_eq!(r["unit"]["description"], "");
+        if stall {
+            // Past the bound, the request carries on as it is.
+            tokio::time::sleep(unit::LOOKUP_TIMEOUT + Duration::from_millis(50)).await;
+            assert_eq!(until(&hub, prompting).await["unit"]["description"], "");
+        }
+        agent.respond(id, Secret::new(PASSWORD.into()));
+        assert_eq!(run.await.unwrap(), Outcome::Authenticated);
+    }
+}
+
+#[test]
+fn only_unit_jobs_have_a_unit() {
+    let r = unit_request("foo.service", "stop", false);
+    let u = Unit::from_request(&r.action_id, &r.details).unwrap();
+    assert_eq!((u.name.as_str(), u.verb.as_str()), ("foo.service", "stop"));
+    assert!(!u.transient);
+    assert!(Unit::from_request("org.freedesktop.policykit.exec", &r.details).is_none());
+    let mut no_unit = r.details.clone();
+    no_unit.remove("unit");
+    assert!(Unit::from_request(unit::ACTION, &no_unit).is_none());
+    let p = pkexec_request(vec![1000]);
+    assert!(Unit::from_request(&p.action_id, &p.details).is_none());
+}

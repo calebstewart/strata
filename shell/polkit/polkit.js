@@ -4,7 +4,7 @@
 //
 // A request is the `polkit` part's (docs/protocol.md): id, actionId,
 // message, iconName, program, pid, commandLine, details [[key, value]],
-// identities [{uid, name, realName}], uid, prompt {text, echo} or null,
+// unit {name, verb, description, transient} or null, identities [{uid, name, realName}], uid, prompt {text, echo} or null,
 // checking, info, error, failures, maxFailures, since. Never anything typed.
 
 // The requests the card shows, oldest first (the part's order).
@@ -70,7 +70,26 @@ function detailLines(request) {
     return (request?.details ?? []).map(d => d[0] + ": " + d[1]);
 }
 
-// A screen is being shared: the command line stays off the card.
+// The unit box's first line: systemd's description of the unit, a note
+// for a transient one (systemd has nothing to say about it yet), else "".
+function unitTitle(request) {
+    const unit = request?.unit;
+    if (!unit)
+        return "";
+    if (unit.transient)
+        return "A new transient unit. strata can't see what it will run.";
+    return unit.description ?? "";
+}
+
+// The unit box's second line: "tailscaled.service · restart".
+function unitLine(request) {
+    const unit = request?.unit;
+    if (!unit)
+        return "";
+    return unit.verb ? unit.name + " · " + unit.verb : unit.name;
+}
+
+// A screen is being shared: a command line collapses behind "Show command".
 function sharing(capture) {
     return (capture?.uses ?? []).some(u => u.kind === "screen");
 }
@@ -89,11 +108,21 @@ function portalWaits(dialog, requests, locked) {
     return !!dialog && !!first && !locked && (first.since ?? 0) < (dialog.since ?? 0);
 }
 
-// Where the keyboard ring is: 0 the field, 1 Authenticate, 2 Cancel, 3 the
-// identities (only with more than one). Tab and Shift+Tab move it.
-function nextFocus(focus, step, identities) {
-    const n = identities > 1 ? 4 : 3;
-    return ((focus + step) % n + n) % n;
+// Where the keyboard ring is: 0 the field, 1 Authenticate, 2 Cancel, 4
+// the command's Show/Hide (while sharing, with a command), 3 the
+// identities (only with more than one), in that order. Tab and Shift+Tab
+// move it; from a stop that has gone, a step lands on the field.
+function nextFocus(focus, step, identities, commandToggle) {
+    const ring = [0, 1, 2];
+    if (commandToggle)
+        ring.push(4);
+    if (identities > 1)
+        ring.push(3);
+    const i = ring.indexOf(focus);
+    if (i < 0)
+        return 0;
+    const n = ring.length;
+    return ring[((i + step) % n + n) % n];
 }
 
 // The uid ← or → picks from the identity picker.
@@ -113,6 +142,8 @@ function hint(request, focus) {
         return "Checking · Esc cancels";
     if (focus === 3)
         return "← → picks who · Esc cancels";
+    if (focus === 4)
+        return "Space shows or hides the command · Esc cancels";
     if (!request.prompt)
         return "Esc cancels";
     return "Enter authenticates · Esc cancels";
