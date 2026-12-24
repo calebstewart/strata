@@ -1,6 +1,6 @@
 # Apps fit in
 
-The apps you already use work with strata without any setup. They take its colours, they ask for the camera and for global keys on one card, and the status line shows when they're using your camera, microphone or screen.
+The apps you already use work with strata without any setup. They take its colours, they ask for the camera and for global keys on one card, they pick files in the palette, and the status line shows when they're using your camera, microphone or screen.
 
 ## They ask on one card
 
@@ -9,6 +9,10 @@ When an app wants the camera, or keys that work everywhere (Discord's push to ta
 For keys, the card lists each shortcut with the key the app suggests. A key the keymap or another app already has shows who has it, and can't be ticked until you give it another key.
 
 Allowed keys work in every project, even when the app isn't focused, and strata remembers them, so the app isn't asked again. "App shortcuts…" in the palette lists them all. From there you can give one a new key, or remove it.
+
+## They pick files in the palette
+
+When an app asks for a file (an upload, a Save As), the palette is the dialog, headed by the app's name. It starts in the folder of the project you're in, with the files you picked there last and the ones that just changed at the top, so the screenshot an agent made is one `Enter` away. Type to search the folder or the whole project. The app's filters sit under the line, and `Ctrl+G` jumps to your other projects, Home and Downloads.
 
 ## You see what runs in the background
 
@@ -29,6 +33,7 @@ strata tells apps whether your palette is light or dark, and gives them its acce
 ## In the documentation
 
 - [App shortcuts](../../docs/usage.md#app-shortcuts): approving, rebinding and removing keys.
+- [Choosing a file](../../docs/usage.md#choosing-a-file): where it starts, paths, saving, filters.
 - [Apps in the background](../../docs/usage.md#apps-in-the-background): the card and the list.
 - [The tray](../../docs/usage.md#the-tray): chips, menus, and keeping an item out.
 - [Camera, microphone and screen in use](../../docs/usage.md#camera-microphone-and-screen-in-use): what lights the segment, and what can't.
