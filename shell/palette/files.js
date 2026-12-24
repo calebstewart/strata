@@ -96,16 +96,18 @@ function split(text, folder, home) {
 // The folder to go into when what is typed ends in `/` (`assets/`,
 // `src/lib/`, `../`, `/`, `~/`): once it is listed (`listed` is the folder
 // `listing` is of, `failed` whether listing it failed), the chooser goes
-// into it and the line empties. "" while it is not listed yet, and when
-// it is not a folder (the text stays as typed, with the error).
-function typedFolder(text, folder, home, listed, listing, failed) {
+// into it and the line empties: {folder, clearName}. Saving, `clearName`,
+// so the app's name comes back, as with Enter on "Go into …/". null while
+// it is not listed yet, and when it is not a folder (the text stays as
+// typed, with the error).
+function typedFolder(body, text, folder, listed, listing, failed) {
     const t = text ?? "";
     if (!t.endsWith("/"))
-        return "";
-    const sp = split(t, folder, home);
+        return null;
+    const sp = split(t, folder, body?.home || "/");
     if (sp.folder !== listed || listing === null || listing === undefined || failed)
-        return "";
-    return sp.folder;
+        return null;
+    return { folder: sp.folder, clearName: saving(body) };
 }
 
 // A path as a URL for an Image: each part percent-encoded, so `#` and `?`

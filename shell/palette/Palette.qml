@@ -2761,9 +2761,9 @@ PanelWindow {
             loadFolder(sp.folder);
         // A folder typed with its `/`, listed: into it, as Enter on its
         // row does, so Backspace on the empty line goes up again.
-        const into = filePlaces ? "" : Files.typedFolder(query, fileFolder, body.home, fileListed, fileListing, fileListFailed);
-        if (into !== "") {
-            goIntoFolder(into, false);
+        const into = filePlaces ? null : Files.typedFolder(body, query, fileFolder, fileListed, fileListing, fileListFailed);
+        if (into) {
+            goIntoFolder(into.folder, into.clearName);
             return;
         }
         // From two characters, not saving, not a path from / or ~.
