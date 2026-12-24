@@ -65,6 +65,30 @@ TestCase {
         compare(Files.split("/etc/ho", "/p", home), { folder: "/etc", search: "ho", typedPath: true });
     }
 
+    function test_a_typed_folder_is_gone_into() {
+        const open = body();
+        const into = f => ({ folder: f, clearName: false });
+        // Once the folder the `/` names is listed: that folder.
+        compare(Files.typedFolder(open, "assets/", "/p", "/p/assets", [], false), into("/p/assets"));
+        compare(Files.typedFolder(open, "src/lib/", "/p", "/p/src/lib", listing, false), into("/p/src/lib"));
+        compare(Files.typedFolder(open, "../", "/p/docs", "/p", listing, false), into("/p"));
+        compare(Files.typedFolder(open, "/", "/p", "/", listing, false), into("/"));
+        compare(Files.typedFolder(open, "~/", "/p", "/home/me", listing, false), into("/home/me"));
+        // Saving: the app's name comes back, as with Enter on its row.
+        compare(Files.typedFolder(body({ method: "save", currentName: "report.txt" }), "assets/", "/p", "/p/assets", [], false), { folder: "/p/assets", clearName: true });
+        compare(Files.typedFolder(body({ method: "saveFiles" }), "assets/", "/p", "/p/assets", [], false), { folder: "/p/assets", clearName: true });
+        // Not listed yet, or listing another folder: wait.
+        compare(Files.typedFolder(open, "assets/", "/p", "/p/assets", null, false), null);
+        compare(Files.typedFolder(open, "assets/", "/p", "/p", listing, false), null);
+        // Not a folder: the text stays.
+        compare(Files.typedFolder(open, "design.md/", "/p", "/p/design.md", [], true), null);
+        // No `/` at the end: a search, in the folder typed or this one.
+        compare(Files.typedFolder(open, "assets", "/p", "/p", listing, false), null);
+        compare(Files.typedFolder(open, "src/ch", "/p", "/p/src", listing, false), null);
+        compare(Files.typedFolder(open, "~", "/p", "/home/me", listing, false), null);
+        compare(Files.typedFolder(open, "", "/p", "/p", listing, false), null);
+    }
+
     function test_backspace_goes_up_to_the_root_then_the_places() {
         // Past a project's root and Home, as far as / (#370).
         compare(Files.up("/home/me/git/strata/docs"), "/home/me/git/strata");
