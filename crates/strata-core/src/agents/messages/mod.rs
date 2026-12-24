@@ -56,6 +56,7 @@ use tokio::task::AbortHandle;
 use super::attachment::Sent;
 use super::design::SentNotes;
 use super::live::Held;
+use super::receipts::SentReceipt;
 use super::requests::RequestInfo;
 use super::review_notes::SentReviewNotes;
 use super::{now_ms, AgentService};
@@ -127,6 +128,10 @@ pub enum Body {
         review_notes: Option<SentReviewNotes>,
         #[serde(skip_serializing_if = "Option::is_none")]
         strata: Option<&'static str>,
+        /// strata's notes on the user's answers to intake's cards
+        /// ([`super::receipts`]), shown as lines under the prompt.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        receipts: Vec<SentReceipt>,
         uuid: Option<String>,
         /// What was attached to it ([`super::attachment`]): name, kind and
         /// size only. An image's data never leaves the transcript.

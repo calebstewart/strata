@@ -6,10 +6,12 @@
 //!   prompts and replies in order, from its transcript as the message
 //!   stream reads it ([`transcript::turns`]), never a tool's input or
 //!   output, and without the prompts strata itself sent (`[strata] …`: a
-//!   request to park, a resumed idea's snapshot). One row per Claude Code
-//!   session: a parked conversation is archived as it stands, and archived
-//!   again over the same row when it ends after a resume. A conversation
-//!   that never started has nothing to archive.
+//!   request to park, a resumed idea's snapshot); strata's notes on the
+//!   user's answers to its cards are kept as lines of their own
+//!   ([`receipts`]). One row per Claude Code session: a parked
+//!   conversation is archived as it stands, and archived again over the
+//!   same row when it ends after a resume. A conversation that never
+//!   started has nothing to archive.
 //! - **The index** (`history_index`, an FTS5 table): the archive, session
 //!   briefs (title and brief) and project ideas (title and brief), one row
 //!   each, kept in step by triggers on the three tables; and hosted
@@ -41,6 +43,7 @@ use strata_ipc::RpcError;
 use super::design::quote;
 use super::intake::{self, Outcome};
 use super::messages::transcript::{self, Locator};
+use super::receipts;
 use super::title::{self, MAX_TITLE_CHARS};
 use super::{brief, idea, now_ms, AgentService};
 
@@ -97,19 +100,23 @@ pub fn split_strata(text: &str) -> (&str, Option<&'static str>) {
 
 /// A conversation's turns ([`transcript::turns`]) as the archive keeps
 /// them: each prompt's lines after `> `, each reply as it is, separated by
-/// blank lines; strata's own prompts left out. And its title: the first
+/// blank lines; strata's own prompts left out, and its notes on intake's
+/// cards each a line of its own after the prompt that carried them
+/// (`GitHub: Filed #352 "…" (url)`, [`receipts`]). And its title: the first
 /// prompt's first line, cleaned as titles are.
 pub fn archive_text(turns: &[(bool, String)]) -> (Option<String>, String) {
     let mut title = None;
     let mut parts = Vec::new();
     for (prompt, text) in turns {
-        let text = if *prompt {
-            split_strata(text).0
+        let (text, receipts) = if *prompt {
+            let (rest, receipts) = receipts::split(text);
+            (split_strata(&rest).0.to_owned(), receipts)
         } else {
-            text.as_str()
+            (text.clone(), Vec::new())
         };
         let text = text.trim();
         if text.is_empty() {
+            parts.extend(receipts.iter().map(|r| r.archive_line()));
             continue;
         }
         if *prompt {
@@ -123,6 +130,7 @@ pub fn archive_text(turns: &[(bool, String)]) -> (Option<String>, String) {
                 .map(|l| format!("> {l}").trim_end().to_owned())
                 .collect();
             parts.push(quoted.join("\n"));
+            parts.extend(receipts.iter().map(|r| r.archive_line()));
         } else {
             parts.push(text.to_owned());
         }
@@ -600,6 +608,26 @@ mod tests {
 
     fn turns(t: &[(bool, &str)]) -> Vec<(bool, String)> {
         t.iter().map(|(p, s)| (*p, (*s).to_owned())).collect()
+    }
+
+    #[test]
+    fn receipts_are_lines_of_their_own() {
+        let (title, text) = archive_text(&turns(&[
+            (
+                true,
+                "<strata-proposal-closed title=\"Lock\" branch=\"lock\">\nx\n</strata-proposal-closed>",
+            ),
+            (false, "Noted."),
+            (
+                true,
+                "file it\n\n[strata] The user approved your GitHub write (filing an issue \"R\"): Filed #3 \"R\" (https://github.com/o/r/issues/3).",
+            ),
+        ]));
+        assert_eq!(title.as_deref(), Some("file it"));
+        assert_eq!(
+            text,
+            "strata: Closed proposal \"Lock\"\n\nNoted.\n\n> file it\n\nGitHub: Filed #3 \"R\" (https://github.com/o/r/issues/3)"
+        );
     }
 
     #[test]

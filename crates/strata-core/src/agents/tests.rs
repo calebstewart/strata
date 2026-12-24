@@ -7514,16 +7514,21 @@ async fn a_closed_proposal_goes_and_the_orchestrator_is_told() {
         .unwrap();
     assert!(
         prompt.starts_with(
-            "next\n\n[strata] The user closed your proposed session \"Lock footer\" \
-             (branch \"lock-footer\") without starting it."
+            "next\n\n<strata-proposal-closed title=\"Lock footer\" branch=\"lock-footer\">\n\
+             The user closed your proposed session \"Lock footer\" (branch \"lock-footer\") \
+             without starting it."
         ),
         "{prompt}"
     );
+    // The conversation shows it as a receipt, not as the user's words.
+    let (rest, receipts) = super::receipts::split(&prompt);
+    assert_eq!(rest, "next");
+    assert_eq!(receipts[0].text, "Closed proposal \"Lock footer\"");
     service.prompt(&opened.agent, "again".into()).await.unwrap();
     assert!(host.calls().iter().all(|(_, p)| !p["prompt"]
         .as_str()
         .unwrap_or_default()
-        .contains("[strata]")));
+        .contains("<strata-proposal-closed")));
     // Told: not again after another restart.
     drop(service);
     let service = f.service();
@@ -7533,7 +7538,7 @@ async fn a_closed_proposal_goes_and_the_orchestrator_is_told() {
     assert!(host.calls().iter().all(|(_, p)| !p["prompt"]
         .as_str()
         .unwrap_or_default()
-        .contains("[strata] The user closed")));
+        .contains("The user closed")));
 }
 
 /// The project list again, after a restart (the projects are in the
@@ -10909,15 +10914,29 @@ async fn github_writes_wait_for_the_users_approve() {
         .map(|(_, p)| p["prompt"].as_str().unwrap().to_owned())
         .unwrap();
     assert!(
-        prompt.starts_with("next\n\n[strata] The user approved"),
+        prompt.starts_with("next\n\n<strata-github-write status=\"filed\""),
         "{prompt}"
     );
-    assert!(prompt.contains("Filed #352"), "{prompt}");
     assert!(
-        prompt.contains(
-            "[strata] The user declined your GitHub write (closing #41 as a duplicate of #43)"
-        ),
+        prompt.contains("\nThe user approved your GitHub write (filing an issue"),
         "{prompt}"
+    );
+    assert!(
+        prompt
+            .contains("\nThe user declined your GitHub write (closing #41 as a duplicate of #43)"),
+        "{prompt}"
+    );
+    // The conversation shows them as receipts, not as the user's words.
+    let (rest, receipts) = super::receipts::split(&prompt);
+    assert_eq!(rest, "next");
+    assert_eq!(receipts.len(), 2, "{receipts:?}");
+    assert_eq!(receipts[0].status, "filed");
+    assert_eq!(receipts[0].number, Some(352));
+    assert!(receipts[0].created);
+    assert_eq!(receipts[0].repo, "o/r");
+    assert_eq!(
+        receipts[1].text,
+        "Declined: closing #41 as a duplicate of #43"
     );
     assert_eq!(intake_part(&f)[0]["githubReceipt"], Value::Null);
     service.prompt(&agent, "again".into()).await.unwrap();
@@ -10925,7 +10944,7 @@ async fn github_writes_wait_for_the_users_approve() {
     assert!(calls.iter().all(|(_, p)| !p["prompt"]
         .as_str()
         .unwrap_or_default()
-        .contains("[strata]")));
+        .contains("<strata-github-write")));
 }
 
 #[tokio::test]

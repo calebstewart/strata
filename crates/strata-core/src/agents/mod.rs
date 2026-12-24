@@ -76,6 +76,7 @@ pub mod messages;
 pub mod model;
 pub mod plan;
 pub mod pull_request;
+pub mod receipts;
 pub mod remote;
 pub mod reopen;
 pub mod requests;

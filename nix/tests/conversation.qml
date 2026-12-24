@@ -257,6 +257,41 @@ Item {
             verify(only.parent.height > 0);
         }
 
+        // strata's notes on intake's cards are lines under the prompt, not
+        // its text; a filed issue's offers a session through the window,
+        // and a note sent alone has no bubble.
+        function test_receiptsAreLines() {
+            const filed = { status: "filed", ok: true, text: "Filed #352 \"Rows\"", url: "https://github.com/o/r/issues/352", number: 352, repo: "o/r", created: true };
+            const declined = { status: "declined", ok: true, text: "Declined: editing issue #9", created: false };
+            const failed = { status: "closed", ok: false, text: "Commented on #41, but did not close it", url: "https://github.com/o/r/issues/41", number: 41, repo: "o/r", created: false };
+            push({ id: "pr1", at: 0, kind: "prompt", text: "next, the footer", truncated: false, receipts: [filed, failed] });
+            push({ id: "pr2", at: 0, kind: "prompt", text: "", truncated: false, receipts: [declined] });
+            const lines = () => find(list.contentItem, c => c.objectName === "receiptLine" && c.visible);
+            tryVerify(() => lines().length === 3);
+            compare(lines().map(l => l.text), ["✓ Filed #352 \"Rows\"", "✕ Commented on #41, but did not close it", "Declined: editing issue #9"]);
+            for (const l of lines())
+                compare(l.textFormat, Text.PlainText);
+            // The note is not the user's words.
+            verify(find(list.contentItem, c => c.visible && typeof c.content === "string" && c.content.indexOf("Filed") >= 0).length === 0);
+            // Only the filed issue's line offers a session.
+            const starts = find(list.contentItem, c => c.objectName === "receiptStart" && c.visible);
+            compare(starts.length, 1);
+            const started = [];
+            conv.receiptStartSession.connect((n, repo) => started.push(n + " " + repo));
+            starts[0].clicked();
+            compare(started, ["352 o/r"]);
+            // A session open for it: go to session instead.
+            conv.issueSession = n => n === 352 ? "claude-code:x" : "";
+            tryVerify(() => find(list.contentItem, c => c.objectName === "receiptGoTo" && c.visible).length === 1);
+            compare(find(list.contentItem, c => c.objectName === "receiptStart" && c.visible).length, 0);
+            conv.issueSession = n => "";
+            // The decline alone: no bubble.
+            const bubbles = find(list.contentItem, c => c.notes !== undefined && c.hasText !== undefined);
+            const alone = bubbles.find(b => b.parent.receipts.length === 1 && b.parent.receipts[0].status === "declined");
+            verify(alone && !alone.visible);
+            verify(alone.parent.height > 0);
+        }
+
         // Messages between sessions: a card for one that came in, ✉ on a
         // send, and a held message's card, which Deliver asks strata-core
         // to deliver and its release folds to one line.

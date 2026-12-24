@@ -48,6 +48,7 @@ use super::super::archive::split_strata;
 use super::super::attachment::{self, Sent};
 use super::super::claude_code::describe_tool;
 use super::super::design::split_block;
+use super::super::receipts;
 use super::super::review_notes::split_block as split_review_block;
 use super::super::spend::transcript::parse_timestamp;
 use super::code::{self, Call, Calls};
@@ -159,7 +160,8 @@ fn prompt(text: &str) -> Option<Body> {
     // A resumed idea's snapshot goes after its arguments.
     if let Some(name) = between(t, "<command-name>", "</command-name>") {
         let args = between(t, "<command-args>", "</command-args>").unwrap_or("");
-        let (args, strata) = split_strata(args);
+        let (args, receipts) = receipts::split(args);
+        let (args, strata) = split_strata(&args);
         let (text, truncated) =
             cut_text(format!("{} {}", name.trim(), args.trim()).trim(), TEXT_MAX);
         return Some(Body::Prompt {
@@ -168,6 +170,7 @@ fn prompt(text: &str) -> Option<Body> {
             design_notes: None,
             review_notes: None,
             strata,
+            receipts,
             uuid: None,
             attachments: Vec::new(),
         });
@@ -181,7 +184,8 @@ fn prompt(text: &str) -> Option<Body> {
     }
     // A shell command run with `!`.
     if let Some(command) = between(t, "<bash-input>", "</bash-input>") {
-        let (command, strata) = split_strata(command);
+        let (command, receipts) = receipts::split(command);
+        let (command, strata) = split_strata(&command);
         let (text, truncated) = cut_text(&format!("!{}", command.trim_end()), TEXT_MAX);
         return Some(Body::Prompt {
             text,
@@ -189,15 +193,18 @@ fn prompt(text: &str) -> Option<Body> {
             design_notes: None,
             review_notes: None,
             strata,
+            receipts,
             uuid: None,
             attachments: Vec::new(),
         });
     }
-    // What strata added (a resumed idea's snapshot, a request to park),
-    // shown as a line, not text; then design and review notes strata
+    // strata's notes on intake's cards (`agents/receipts.rs`) and what
+    // else strata added (a resumed idea's snapshot, a request to park),
+    // shown as lines, not text; then design and review notes strata
     // added (`agents/design.rs`, `agents/review_notes.rs`), split off to
     // show as cards; a block that does not read back stays in the text.
-    let (text, strata) = split_strata(text);
+    let (text, receipts) = receipts::split(text);
+    let (text, strata) = split_strata(&text);
     let (text, design_notes) = match split_block(text) {
         Some((rest, notes)) => (rest, Some(notes)),
         None => (text.to_owned(), None),
@@ -213,6 +220,7 @@ fn prompt(text: &str) -> Option<Body> {
         design_notes,
         review_notes,
         strata,
+        receipts,
         uuid: None,
         attachments: Vec::new(),
     })
@@ -284,6 +292,7 @@ fn attach_to_prompt(items: &mut Vec<Item>, found: Vec<Sent>, id: String, at: i64
             design_notes: None,
             review_notes: None,
             strata: None,
+            receipts: Vec::new(),
             uuid: None,
             attachments: found,
         },
@@ -747,6 +756,7 @@ fn queued_command(entry: &Value, calls: &Calls) -> Option<Body> {
                     design_notes: None,
                     review_notes: None,
                     strata: None,
+                    receipts: Vec::new(),
                     uuid: None,
                     attachments: Vec::new(),
                 },
