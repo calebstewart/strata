@@ -204,8 +204,34 @@ FloatingWindow {
         if (intakeStarted)
             issueCard = null;
     }
-    // The sessions started from an issue here (by number: agent id).
+    // A card opened from a receipt goes with it: when another write is
+    // proposed, or the receipt is another's or gone (the next prompt).
+    onGithubWriteChanged: {
+        if (githubWrite && issueCard && issueCard.fromReceipt)
+            issueCard = null;
+    }
+    onGithubReceiptChanged: {
+        if (issueCard && issueCard.fromReceipt && (!githubReceipt || githubReceipt.number !== issueCard.issue))
+            issueCard = null;
+    }
+    // The sessions started from an issue here (by number: {agent, seen}).
+    // One counts from its Start's answer, before the agents part has it,
+    // until it has been seen there and gone.
     property var issueSessions: ({})
+    onSessionsChanged: {
+        let changed = false;
+        const out = Object.assign({}, issueSessions);
+        for (const n in out)
+            if (!out[n].seen && sessions.some(a => a.id === out[n].agent)) {
+                out[n] = {
+                    agent: out[n].agent,
+                    seen: true
+                };
+                changed = true;
+            }
+        if (changed)
+            issueSessions = out;
+    }
     // The receipt's filed issue: the session open for it, if any.
     readonly property int receiptIssue: githubReceipt && githubReceipt.created === true ? githubReceipt.number ?? 0 : 0
     readonly property string receiptSession: receiptIssue > 0 ? sessionForIssue(receiptIssue) : ""
@@ -891,9 +917,9 @@ FloatingWindow {
     // An open session for issue `n`, else "": one started from it here, or
     // one whose branch names it (as strata-core's Taken works it out).
     function sessionForIssue(n) {
-        const id = issueSessions[n];
-        if (id && sessions.some(a => a.id === id))
-            return id;
+        const started = issueSessions[n];
+        if (started && (!started.seen || sessions.some(a => a.id === started.agent)))
+            return started.agent;
         const named = sessions.find(a => {
             const parts = (a.branch ?? "").toLowerCase().split(/[-_/.]/);
             if (parts.length > 1 && parts[0] === String(n))
@@ -908,11 +934,25 @@ FloatingWindow {
 
     // Start session on a filed issue's receipt: its card, started as it
     // comes, with the project's default model. Not again while one is
-    // open for it or under way.
+    // open for it or under way: a session strata-core says has taken it
+    // (one this window does not know of, e.g. after a restart of the
+    // shell) is shown instead.
     function startReceiptIssue(n, repo) {
         if (sessionForIssue(n) !== "" || issueLoading === n || startingIssues[n])
             return;
-        openIssueCard(n, c => startIssue(c.issue, c.title, c.branch, c.brief, "", false), repo);
+        openIssueCard(n, c => {
+            if (c.taken && c.taken.kind === "session") {
+                issueSessions = Object.assign({}, issueSessions, {
+                    [n]: {
+                        agent: c.taken.agent,
+                        seen: false
+                    }
+                });
+                selectTab(c.taken.agent);
+                return;
+            }
+            startIssue(c.issue, c.title, c.branch, c.brief, "", false);
+        }, repo);
     }
 
     // Edit first… on the receipt: the issue's card, to change before
@@ -1018,7 +1058,12 @@ FloatingWindow {
                 return;
             }
             fromIntake = Object.assign({}, fromIntake, { [result.agent]: true });
-            issueSessions = Object.assign({}, issueSessions, { [issue]: result.agent });
+            issueSessions = Object.assign({}, issueSessions, {
+                [issue]: {
+                    agent: result.agent,
+                    seen: false
+                }
+            });
             // Another issue's card, open meanwhile, stays with its edits.
             if (issueCard && issueCard.issue === issue)
                 issueCard = null;
