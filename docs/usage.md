@@ -90,13 +90,17 @@ An app can also ask to start at login. Allowing it on the card is not enough: it
 
 ### Authentication required
 
-When something asks polkit for your password (`pkexec`, mounting a disk, restarting a system service), strata asks on a card. It shows what is asked ("Authentication is needed to run … as the super user"), who asks, and for `pkexec` the command that will run, in a box of its own (not while you share the screen). Type the password and press `Enter`; `Esc` cancels.
+When something asks polkit for your password (`pkexec`, mounting a disk, restarting a system service), strata asks on a card. It shows what is asked ("Authentication is needed to run … as the super user"), who asks, and for `pkexec` the command that will run, in a box of its own. Type the password and press `Enter`; `Esc` cancels.
+
+- **Starting, stopping or restarting a service** (`systemctl restart tailscaled`) shows the unit in a box: systemd's description of it ("Tailscale node agent"), then its name and what will happen to it ("tailscaled.service · restart").
+- **A new transient unit** (`run0`, `systemd-run`) says "A new transient unit. strata can't see what it will run.", with its name. systemd doesn't create the unit until you approve it, so the card can't show what it will run. For now that includes run0's command (#363). Check the terminal you ran it from.
+- **While you share the screen**, the command box reads "Command hidden while the screen is shared". To read it before approving, click "Show command" or `Tab` to it and press `Space` or `Enter`. The command stays open until the request ends. Unit descriptions are always shown.
 
 - What you type goes into the field as soon as the card is up. `Enter` counts only half a second after it appears, so an Enter meant for another window does not send half a password.
 - A wrong password empties the field and turns it red, with "attempt 2 of 3". After the last attempt (`polkit.maxFailures`, [configuration](configuration.md#polkit)), polkit refuses the request.
 - With a fingerprint reader set up for polkit, the card says "Place your finger on the fingerprint reader" first; the password field comes once the reader gives up.
 - When more than one user may authenticate (members of `wheel`, root), "Authenticate as" picks one: `Tab` to it, then `←` `→`.
-- `Tab` also reaches Authenticate and Cancel; `Space` presses them.
+- `Tab` also reaches Authenticate and Cancel; `Space` presses them. `Enter` and `Space` on "Show command" only open or close the command.
 
 Locked, the card waits: it appears after you unlock, empty. One card is up at a time: a portal card already up stays until answered, and one that comes later waits for this one.
 

@@ -6,8 +6,11 @@
 //
 // Drawn as the portal card is (glass, the accent border, its buttons),
 // headed by a padlock (or the action's icon) and who asks. Then the
-// action's message, pkexec's command line (not while the screen is shared),
-// other details as hint lines, the identity picker when polkit offers
+// action's message, the unit box for a systemd unit job (systemd's
+// description, the name and the verb; for a transient unit, a note that
+// strata can't see what it will run), pkexec's command line (collapsed
+// behind "Show command" while the screen is shared), other details as hint
+// lines, the identity picker when polkit offers
 // several, and the field for PAM's prompt. A PAM info message with no
 // prompt (a fingerprint reader) shows on its own; a failed attempt empties
 // the field, turns it red, and counts toward `maxFailures`.
@@ -23,8 +26,10 @@
 //               never on auto-repeat (an Enter meant for another window
 //               must not cost an attempt); nothing with an empty field
 //   Esc         cancel
-//   Tab         the field, Authenticate, Cancel, the identities
-//   Space       press the focused button (in the field it is a space)
+//   Tab         the field, Authenticate, Cancel, Show command (while
+//               sharing), the identities
+//   Space       press the focused button (in the field it is a space);
+//               on Show command, Enter too, and never authenticates
 //   ← →         on the identities: the previous or next one
 //
 // It waits, hidden, while the screen is locked (what was typed is dropped;
@@ -64,9 +69,18 @@ PanelWindow {
     readonly property bool multiple: (request?.identities ?? []).length > 1
     readonly property bool sharing: Polkit.sharing(capture)
     readonly property string errorText: Polkit.errorText(request)
+    readonly property bool hasCommand: (request?.commandLine ?? "") !== ""
+    // While sharing, the command waits behind a toggle, closed for each
+    // new request.
+    readonly property bool commandToggle: hasCommand && sharing
+    property bool commandOpen: false
+    readonly property bool commandShown: hasCommand && (!sharing || commandOpen)
+    onCommandToggleChanged: if (!commandToggle && focusIndex === 4)
+        focusIndex = 0
 
     property bool armed: false
-    // 0 the field, 1 Authenticate, 2 Cancel, 3 the identities.
+    // 0 the field, 1 Authenticate, 2 Cancel, 3 the identities, 4 the
+    // command's Show/Hide.
     property int focusIndex: 0
     // How long the sent answer was, for the dots while it is checked.
     property int sentLength: 0
@@ -93,6 +107,7 @@ PanelWindow {
         sentLength = 0;
         flagged = false;
         focusIndex = 0;
+        commandOpen = false;
         rearm();
     }
 
@@ -200,6 +215,9 @@ PanelWindow {
         const key = event.key;
         if (key === Qt.Key_Escape) {
             cancel();
+        } else if (focusIndex === 4 && (key === Qt.Key_Return || key === Qt.Key_Enter || key === Qt.Key_Space)) {
+            if (!event.isAutoRepeat)
+                commandOpen = !commandOpen;
         } else if (key === Qt.Key_Return || key === Qt.Key_Enter) {
             if (focusIndex === 2)
                 cancel();
@@ -207,7 +225,7 @@ PanelWindow {
                 respond();
         } else if (key === Qt.Key_Tab || key === Qt.Key_Backtab) {
             const step = key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier) ? -1 : 1;
-            focusIndex = Polkit.nextFocus(focusIndex, step, request?.identities?.length ?? 0);
+            focusIndex = Polkit.nextFocus(focusIndex, step, request?.identities?.length ?? 0, commandToggle);
         } else if (key === Qt.Key_Space && (focusIndex === 1 || focusIndex === 2)) {
             if (!event.isAutoRepeat) {
                 if (focusIndex === 1)
@@ -385,24 +403,75 @@ PanelWindow {
                 font: Theme.withFont(Theme.body, { weight: Font.DemiBold })
             }
 
-            // pkexec's command: what will run as another user.
+            // A systemd unit job: what the unit is, and what happens to it.
             Rectangle {
-                objectName: "commandLine"
+                objectName: "unitBox"
 
-                visible: (root.request?.commandLine ?? "") !== "" && !root.sharing
+                visible: root.request?.unit != null
                 width: parent.width
-                height: commandText.implicitHeight + 2 * Theme.spaceXs + Theme.spaceXs
+                height: unitColumn.implicitHeight + 2 * Theme.spaceS
                 radius: Theme.radiusRow
                 color: Theme.background
                 border.width: Theme.hairline
                 border.color: Theme.muted
 
+                Column {
+                    id: unitColumn
+
+                    x: Theme.spaceS
+                    y: Theme.spaceS
+                    width: parent.width - 2 * x
+                    spacing: Theme.spaceXs
+
+                    Text {
+                        objectName: "unitTitle"
+
+                        visible: text !== ""
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 3
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        text: Polkit.unitTitle(root.request)
+                        color: root.request?.unit?.transient ? Theme.text2 : Theme.foreground
+                        font: root.request?.unit?.transient ? Theme.label : Theme.withFont(Theme.label, { weight: Font.DemiBold })
+                    }
+                    Text {
+                        objectName: "unitLine"
+
+                        width: parent.width
+                        elide: Text.ElideMiddle
+                        textFormat: Text.PlainText
+                        text: Polkit.unitLine(root.request)
+                        color: Theme.text2
+                        font: Theme.withFont(Theme.hint, { family: Theme.mono })
+                    }
+                }
+            }
+
+            // pkexec's command: what will run as another user. While the
+            // screen is shared it is one step away, never gone: approving
+            // something unseen is worse than the share seeing it.
+            Rectangle {
+                objectName: "commandLine"
+
+                visible: root.hasCommand
+                width: parent.width
+                height: Math.max(commandText.visible ? commandText.implicitHeight : 0, toggle.visible ? toggle.implicitHeight : 0, collapsed.visible ? collapsed.implicitHeight : 0) + 3 * Theme.spaceXs
+                radius: Theme.radiusRow
+                color: Theme.background
+                border.width: root.focusIndex === 4 ? 2 * Theme.hairline : Theme.hairline
+                border.color: root.focusIndex === 4 ? Theme.accent : Theme.muted
+
                 Text {
                     id: commandText
 
+                    objectName: "commandText"
+
+                    visible: root.commandShown
                     x: Theme.spaceS
                     anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width - 2 * x
+                    width: parent.width - 2 * x - (toggle.visible ? toggle.implicitWidth + Theme.spaceS : 0)
                     wrapMode: Text.WrapAnywhere
                     maximumLineCount: 4
                     elide: Text.ElideRight
@@ -410,6 +479,39 @@ PanelWindow {
                     text: root.request?.commandLine ?? ""
                     color: Theme.foreground
                     font: Theme.hint
+                }
+
+                Text {
+                    id: collapsed
+
+                    visible: !root.commandShown
+                    x: Theme.spaceS
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width - 2 * x - toggle.implicitWidth - Theme.spaceS
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: "Command hidden while the screen is shared"
+                    color: Theme.text3
+                    font: Theme.hint
+                }
+
+                Text {
+                    id: toggle
+
+                    objectName: "commandToggle"
+
+                    visible: root.commandToggle
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.spaceS
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: root.commandOpen ? "Hide ▾" : "Show command ▸"
+                    color: Theme.accent
+                    font: Theme.hint
+
+                    TapHandler {
+                        onTapped: root.commandOpen = !root.commandOpen
+                    }
                 }
             }
 

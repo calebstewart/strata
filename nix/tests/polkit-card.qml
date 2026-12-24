@@ -31,6 +31,7 @@ Item {
             pid: 48213,
             commandLine: "nixos-rebuild switch --flake .#host",
             details: [],
+            unit: null,
             identities: [{ uid: 1000, name: "caleb", realName: "Caleb Stewart" }],
             uid: 1000,
             prompt: { text: "Password: ", echo: false },
@@ -204,11 +205,64 @@ Item {
             compare(calls("polkit.identity")[1], { id: 13, uid: 0 });
         }
 
-        function test_the_command_line_stays_off_while_sharing() {
+        function test_the_command_collapses_while_sharing_and_opens_on_request() {
+            const share = { capture: { uses: [{ kind: "screen" }] } };
             set([request(14)]);
+            verify(findChild(card, "commandText").visible);
+            verify(!findChild(card, "commandToggle").visible);
+            set([request(14)], share);
+            // Still there, one step away.
             verify(findChild(card, "commandLine").visible);
-            set([request(14)], { capture: { uses: [{ kind: "screen" }] } });
+            verify(!findChild(card, "commandText").visible);
+            compare(findChild(card, "commandToggle").text, "Show command ▸");
+            // field → Authenticate → Cancel → Show command.
+            keyClick(Qt.Key_Tab);
+            keyClick(Qt.Key_Tab);
+            keyClick(Qt.Key_Tab);
+            compare(card.focusIndex, 4);
+            tryCompare(card, "armed", true, 2000);
+            keyClick(Qt.Key_Return);
+            verify(findChild(card, "commandText").visible);
+            compare(findChild(card, "commandToggle").text, "Hide ▾");
+            keyClick(Qt.Key_Space);
+            verify(!findChild(card, "commandText").visible);
+            // Enter and Space there never authenticate or cancel.
+            compare(calls("polkit.respond"), []);
+            compare(calls("polkit.cancel"), []);
+            keyClick(Qt.Key_Space);
+            verify(card.commandOpen);
+            // The next request starts closed.
+            set([request(16)], share);
+            verify(!card.commandOpen);
+            verify(!findChild(card, "commandText").visible);
+            compare(card.focusIndex, 0);
+        }
+
+        function test_the_share_ending_leaves_the_toggle() {
+            set([request(17)], { capture: { uses: [{ kind: "screen" }] } });
+            keyClick(Qt.Key_Backtab);
+            compare(card.focusIndex, 4);
+            set([request(17)]);
+            compare(card.focusIndex, 0);
+            verify(findChild(card, "commandText").visible);
+        }
+
+        function test_a_unit_job_shows_its_unit() {
+            const unit = { name: "tailscaled.service", verb: "restart", description: "Tailscale node agent", transient: false };
+            set([request(18, { actionId: "org.freedesktop.systemd1.manage-units", program: "systemctl", commandLine: "", unit: unit })]);
+            verify(findChild(card, "unitBox").visible);
+            compare(findChild(card, "unitTitle").text, "Tailscale node agent");
+            compare(findChild(card, "unitLine").text, "tailscaled.service · restart");
             verify(!findChild(card, "commandLine").visible);
+            // Still shown while sharing.
+            set([request(18, { commandLine: "", unit: unit })], { capture: { uses: [{ kind: "screen" }] } });
+            verify(findChild(card, "unitTitle").visible);
+            // Not known yet (or not found): the name and verb alone.
+            set([request(19, { commandLine: "", unit: Object.assign({}, unit, { description: "" }) })]);
+            verify(!findChild(card, "unitTitle").visible);
+            verify(findChild(card, "unitLine").visible);
+            set([request(19)]);
+            verify(!findChild(card, "unitBox").visible);
         }
 
         function test_no_card_while_disconnected() {
@@ -235,6 +289,16 @@ Item {
             set([request(24, { prompt: null, info: "Place your finger on the fingerprint reader", commandLine: "", program: "systemctl" })]);
             wait(100);
             grabImage(top).save(Out.dir + "/fingerprint.png");
+            const units = { actionId: "org.freedesktop.systemd1.manage-units", commandLine: "", program: "systemctl", pid: 50122 };
+            set([request(25, Object.assign({ message: "Authentication is required to restart 'tailscaled.service'.", unit: { name: "tailscaled.service", verb: "restart", description: "Tailscale node agent", transient: false } }, units))]);
+            wait(100);
+            grabImage(top).save(Out.dir + "/unit.png");
+            set([request(26, Object.assign({}, units, { program: "run0", pid: 48213, message: "Authentication is required to start transient unit 'run-p48213-i5512.service'.", unit: { name: "run-p48213-i5512.service", verb: "start", description: "", transient: true } }))]);
+            wait(100);
+            grabImage(top).save(Out.dir + "/transient.png");
+            set([request(27)], { capture: { uses: [{ kind: "screen" }] } });
+            wait(100);
+            grabImage(top).save(Out.dir + "/sharing.png");
         }
     }
 
@@ -273,6 +337,22 @@ Item {
             compare(Polkit.nextFocus(2, 1, 1), 0);
             compare(Polkit.nextFocus(2, 1, 2), 3);
             compare(Polkit.nextFocus(0, -1, 1), 2);
+            // The command's toggle comes before the identities.
+            compare(Polkit.nextFocus(2, 1, 2, true), 4);
+            compare(Polkit.nextFocus(4, 1, 2, true), 3);
+            compare(Polkit.nextFocus(4, 1, 1, true), 0);
+            compare(Polkit.nextFocus(0, -1, 1, true), 4);
+            // A stop that went: back to the field.
+            compare(Polkit.nextFocus(4, 1, 1, false), 0);
+        }
+
+        function test_unit_lines() {
+            const unit = { name: "a.service", verb: "stop", description: "A", transient: false };
+            compare(Polkit.unitTitle({ unit: unit }), "A");
+            compare(Polkit.unitLine({ unit: unit }), "a.service · stop");
+            compare(Polkit.unitTitle({ unit: Object.assign({}, unit, { transient: true, description: "" }) }), "A new transient unit. strata can't see what it will run.");
+            compare(Polkit.unitTitle({ unit: null }), "");
+            compare(Polkit.unitLine({}), "");
         }
 
         function test_stepped_uid() {

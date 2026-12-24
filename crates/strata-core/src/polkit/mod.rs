@@ -35,6 +35,7 @@ pub mod helper;
 pub mod rpc;
 #[cfg(test)]
 mod tests;
+pub mod unit;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -47,6 +48,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::state::StateHub;
 
 pub use helper::{Helper, Line};
+pub use unit::{Unit, Units};
 
 /// The part's name.
 pub const PART: &str = "polkit";
@@ -158,6 +160,8 @@ struct View {
     command_line: String,
     /// The other details, `[key, value]`, sorted by key.
     details: Vec<(String, String)>,
+    /// The systemd unit a unit job is about, or null.
+    unit: Option<Unit>,
     identities: Vec<Identity>,
     /// The identity being authenticated.
     uid: u32,
@@ -232,6 +236,8 @@ pub struct Agent {
     hub: Arc<StateHub>,
     helper: Arc<dyn Helper>,
     directory: Arc<dyn Directory>,
+    /// systemd, once the bus is up.
+    units: Mutex<Option<Arc<dyn Units>>>,
     max_failures: u32,
     inner: Mutex<Inner>,
 }
@@ -263,6 +269,7 @@ impl Agent {
             hub,
             helper,
             directory,
+            units: Mutex::new(None),
             max_failures: max_failures.max(1),
             inner: Mutex::new(Inner {
                 next: 0,
@@ -292,6 +299,11 @@ impl Agent {
                 "requests": requests,
             }),
         );
+    }
+
+    /// Where unit descriptions come from (systemd on the system bus).
+    pub fn attach_units(&self, units: Arc<dyn Units>) {
+        *self.units.lock().unwrap_or_else(|e| e.into_inner()) = Some(units);
     }
 
     pub fn set_status(&self, status: Status) {
@@ -342,10 +354,15 @@ impl Agent {
         let program = pid
             .and_then(|p| self.directory.process_name(p))
             .unwrap_or_default();
+        let unit = Unit::from_request(&request.action_id, &request.details);
+        // The unit box carries `unit` and `verb`.
+        let boxed = |k: &str| unit.is_some() && (k == "unit" || k == "verb");
         let mut details: Vec<(String, String)> = request
             .details
             .iter()
-            .filter(|(k, _)| !k.starts_with("polkit.") && !HANDLED_DETAILS.contains(&k.as_str()))
+            .filter(|(k, _)| {
+                !k.starts_with("polkit.") && !HANDLED_DETAILS.contains(&k.as_str()) && !boxed(k)
+            })
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         details.sort();
@@ -373,6 +390,7 @@ impl Agent {
             pid,
             command_line,
             details,
+            unit,
             uid: identities.first().map_or(0, |i| i.uid),
             identities,
             prompt: None,
@@ -417,6 +435,33 @@ impl Agent {
             request.action_id
         );
 
+        // The unit's description comes in while the card is up.
+        let body = self.run(id, &request.cookie, shown_rx, &mut events);
+        let lookup = self.look_up_unit(id);
+        tokio::pin!(body, lookup);
+        let mut looked = false;
+        let outcome = loop {
+            tokio::select! {
+                outcome = &mut body => break outcome,
+                () = &mut lookup, if !looked => looked = true,
+            }
+        };
+        match &outcome {
+            Outcome::Authenticated => tracing::info!("polkit: request {id} authenticated"),
+            Outcome::Cancelled => tracing::info!("polkit: request {id} cancelled"),
+            Outcome::Failed(why) => tracing::info!("polkit: request {id} failed: {why}"),
+        }
+        outcome
+    }
+
+    /// Waits for a shell to show request `id`, then talks to the helper.
+    async fn run(
+        &self,
+        id: u64,
+        cookie: &str,
+        shown_rx: oneshot::Receiver<()>,
+        events: &mut mpsc::UnboundedReceiver<Event>,
+    ) -> Outcome {
         // Cancelled before any shell showed it counts as cancelled.
         let mut visible = false;
         tokio::select! {
@@ -427,22 +472,41 @@ impl Agent {
                 }
             }
             // On screen before `shown` came: shown, then.
-            outcome = self.wait_hidden(id, &mut events, &mut visible) => {
+            outcome = self.wait_hidden(id, events, &mut visible) => {
                 if let Some(outcome) = outcome {
                     return outcome;
                 }
             }
         }
 
-        let outcome = self
-            .converse(id, &request.cookie, &mut events, visible)
-            .await;
-        match &outcome {
-            Outcome::Authenticated => tracing::info!("polkit: request {id} authenticated"),
-            Outcome::Cancelled => tracing::info!("polkit: request {id} cancelled"),
-            Outcome::Failed(why) => tracing::info!("polkit: request {id} failed: {why}"),
+        self.converse(id, cookie, events, visible).await
+    }
+
+    /// Fills in request `id`'s unit description from systemd, if it is
+    /// about a unit systemd may have. Gives up after [`unit::LOOKUP_TIMEOUT`];
+    /// the box then shows the name and verb alone.
+    async fn look_up_unit(&self, id: u64) {
+        let Some(name) = self
+            .view(id)
+            .and_then(|v| v.unit)
+            .filter(|u| !u.transient)
+            .map(|u| u.name)
+        else {
+            return;
+        };
+        let Some(units) = self.units.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+            return;
+        };
+        match tokio::time::timeout(unit::LOOKUP_TIMEOUT, units.description(&name)).await {
+            Ok(Ok(Some(description))) => self.edit(id, |v| {
+                if let Some(u) = v.unit.as_mut() {
+                    u.description = description;
+                }
+            }),
+            Ok(Ok(None)) => tracing::debug!("polkit: systemd has no unit {name}"),
+            Ok(Err(err)) => tracing::debug!("polkit: cannot look up unit {name}: {err}"),
+            Err(_) => tracing::debug!("polkit: looking up unit {name} took too long"),
         }
-        outcome
     }
 
     /// Helper sessions until one succeeds, the user gives up, or too many

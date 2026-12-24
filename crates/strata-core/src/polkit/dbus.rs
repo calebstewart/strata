@@ -239,6 +239,7 @@ pub async fn run(agent: Arc<Agent>) {
             return;
         }
     };
+    agent.attach_units(Arc::new(super::unit::Systemd(connection.clone())));
     let session = match session_id(&connection).await {
         Ok(s) => s,
         Err(err) => {
