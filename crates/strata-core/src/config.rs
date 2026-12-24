@@ -46,6 +46,7 @@ pub struct Config {
     pub screenshots: ScreenshotsConfig,
     pub share: ShareConfig,
     pub capture: CaptureConfig,
+    pub polkit: PolkitConfig,
     /// The Home project's directory (every numbered workspace is Home).
     /// Default: `$HOME`, filled in by the daemon at start. `None` here
     /// (and in tests) means no Home project.
@@ -82,6 +83,7 @@ impl Default for Config {
             screenshots: ScreenshotsConfig::default(),
             share: ShareConfig::default(),
             capture: CaptureConfig::default(),
+            polkit: PolkitConfig::default(),
             home: None,
             remote: RemoteConfig::default(),
             theme: None,
@@ -265,6 +267,37 @@ impl Default for CaptureConfig {
     fn default() -> Self {
         Self {
             pw_dump: "pw-dump".into(),
+        }
+    }
+}
+
+/// The polkit authentication agent (crate::polkit, #359).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct PolkitConfig {
+    /// Register as the session's polkit agent. Off without the home-manager
+    /// module (whose `programs.strata.polkit.enable` is on by default), so
+    /// a strata-core run by hand does not take the session from another.
+    pub enable: bool,
+    /// Failed attempts before a request fails (at least 1).
+    pub max_failures: u32,
+    /// The socket-activated helper's socket (polkit 126+).
+    pub socket: String,
+    /// The setuid helpers tried, in order, when there is no socket.
+    pub helpers: Vec<String>,
+}
+
+impl Default for PolkitConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            max_failures: 3,
+            socket: crate::polkit::helper::SOCKET.into(),
+            helpers: vec![
+                "/run/wrappers/bin/polkit-agent-helper-1".into(),
+                "/usr/lib/polkit-1/polkit-agent-helper-1".into(),
+                "/usr/libexec/polkit-agent-helper-1".into(),
+            ],
         }
     }
 }

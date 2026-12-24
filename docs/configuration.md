@@ -244,6 +244,19 @@ Options under `programs.strata.portals`; see [Portals](design.md#portals). They 
 | `enable` | `true` | strata's routing and backend. Off: no `strata-portals.conf`, and `XDG_CURRENT_DESKTOP` is Hyprland's own |
 | `routes` | `{}` | Backends per interface, merged over strata's (`default` = `hyprland`, `gtk`; `org.freedesktop.impl.portal.Settings`, `org.freedesktop.impl.portal.Access`, `org.freedesktop.impl.portal.Notification` and `org.freedesktop.impl.portal.AppChooser` = `strata`, `gtk`; `org.freedesktop.impl.portal.Wallpaper` = `none`; `org.freedesktop.impl.portal.Inhibit` = `strata`; `org.freedesktop.impl.portal.Screenshot` = `strata`; with Hyprland's Lua config, `org.freedesktop.impl.portal.GlobalShortcuts` = `strata`). Keys are `org.freedesktop.impl.portal.<Name>` or `default`; values list `.portal` names in order of preference, `none` or `*`. Example: `{ "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ]; }` |
 
+## Polkit
+
+Options under `programs.strata.polkit`; see [Authentication required](usage.md#authentication-required). strata-core registers as the session's polkit authentication agent, so a request for a password (pkexec, a privileged D-Bus action) is strata's card.
+
+| Option | Default | |
+|---|---|---|
+| `enable` | `true` | Register strata's agent. Off: strata-core leaves polkit alone |
+| `maxFailures` | `3` | Failed attempts before strata gives up on a request and polkit refuses it |
+
+polkit keeps **one agent per session**. Turn any other one off, or strata-core leaves the session to it: it logs `another authentication agent (…) is registered` and shows no card. With home-manager's `services.hyprpolkitagent.enable` on, the configuration does not evaluate until one of the two is off. Other agents usually start from Hyprland's `exec-once` (`polkit-gnome-authentication-agent-1`, `lxpolkit`, `polkit-kde-authentication-agent-1`) or a user unit (`systemctl --user disable --now hyprpolkitagent`). After turning one off, restart strata-core (`systemctl --user restart strata-core`), which registers once at start.
+
+polkit itself is the system's. strata's NixOS module turns it on (`programs.strata.polkit.enable`, on by default, sets `security.polkit.enable` as a default). The password is checked by polkit's helper: with polkit 126 and later it runs as root from `polkit-agent-helper.socket` (on with polkit on NixOS); with older polkit, strata runs the setuid `polkit-agent-helper-1` (`/run/wrappers/bin`, `/usr/lib/polkit-1`, `/usr/libexec`). Either way it runs the `polkit-1` PAM stack, so whatever that stack asks for (a fingerprint, a security key) works as with polkit's own agents.
+
 ## Agents
 
 Everything here but `agents.spend.weeklyAlertUsd` defaults to on when `programs.claude-code.enable` is set.

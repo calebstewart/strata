@@ -91,7 +91,8 @@
       homeModules.default = homeModule;
       homeManagerModules.default = homeModule;
 
-      # The system half (nix/nixos-module.nix): the battery's charge limit.
+      # The system half (nix/nixos-module.nix): the battery's charge limit,
+      # and polkit for the authentication agent.
       nixosModules.default = nixosModule;
 
       # Pure helpers (base16 palette -> strata colour roles), for consumers
@@ -189,6 +190,14 @@
           # Portal dialogs in the shell: which are taken, which answered
           # 2, each once, offscreen.
           portal-dialogs = import ./nix/tests/portal-dialogs.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
+          # The polkit card (#359): shown once, Enter only once armed, the
+          # field emptied as it is sent, Esc cancels, the lock and the
+          # portal card make it wait, offscreen.
+          polkit-card = import ./nix/tests/polkit-card.nix {
             inherit pkgs;
             shell = (mkPackages pkgs).strata-shell;
           };

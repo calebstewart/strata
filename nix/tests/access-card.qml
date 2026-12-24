@@ -87,6 +87,7 @@ Item {
             StrataState.connected = true;
             StrataState.calls = [];
             StrataState.replies = {};
+            StrataState.parts = {};
             card.dialogs = [];
             card.forceActiveFocus();
         }
@@ -164,6 +165,21 @@ Item {
             compare(card.values, { remember: "true" });
             keyClick(Qt.Key_Return);
             compare(answers(), []);
+        }
+
+        function test_an_older_polkit_request_goes_first() {
+            // #359: one exclusive card at a time, the older first.
+            StrataState.parts = { polkit: { requests: [{ id: 1, since: -1 }] } };
+            show([camera(40)]);
+            verify(!card.visible);
+            StrataState.parts = {};
+            verify(card.visible);
+            compare(card.armed, false);
+            keyClick(Qt.Key_Return);
+            compare(answers(), []);
+            // Not while the screen is locked: the polkit card is hidden.
+            StrataState.parts = { polkit: { requests: [{ id: 1, since: -1 }] }, notifications: { locked: true } };
+            verify(card.visible);
         }
 
         function test_no_card_while_disconnected() {

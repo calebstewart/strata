@@ -11,6 +11,7 @@ import "osd"
 import "agents"
 import "inbox"
 import "scratch"
+import "polkit"
 import "portal"
 
 ShellRoot {
@@ -50,6 +51,8 @@ ShellRoot {
 
     // Dialogs strata's portal backend asks (#286).
     PortalDialogs {}
+    // The polkit agent's "Authentication required" card (#359).
+    PolkitCard {}
 
     Variants {
         model: Quickshell.screens

@@ -33,7 +33,10 @@ pkgs.runCommand "strata-access-card-test"
       ${shell}/share/strata/shell/Theme.qml > t/Theme.qml
     cp ${shell}/share/strata/shell/GlassPanel.qml t/
     cp ${shell}/share/strata/shell/agents/ChatButton.qml t/agents/
-    cp ${shell}/share/strata/shell/portal/access.js ${shell}/share/strata/shell/portal/shortcuts.js ${shell}/share/strata/shell/portal/background.js t/portal/
+    cp ${shell}/share/strata/shell/portal/access.js ${shell}/share/strata/shell/portal/shortcuts.js ${shell}/share/strata/shell/portal/background.js ${shell}/share/strata/shell/portal/FocusRing.qml t/portal/
+    # The card takes turns with the polkit card (#359).
+    mkdir -p t/polkit
+    cp ${shell}/share/strata/shell/polkit/polkit.js t/polkit/
     # The window's own lines go; the rest of the card is as shipped.
     sed -e '/^import Quickshell/d' \
       -e 's/^PanelWindow {/Item {/' \
@@ -47,6 +50,7 @@ pkgs.runCommand "strata-access-card-test"
 
     QtObject {
         property bool connected: true
+        property var parts: ({})
         signal resynced
         signal event(string method, var params)
         property var calls: []
