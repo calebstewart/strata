@@ -11335,3 +11335,337 @@ async fn a_plan_does_not_open_over_a_design_with_unsent_notes() {
     assert_eq!(shown[&id]["notes"].as_array().unwrap().len(), 1);
     assert_eq!(requests_part(&f)[0]["target"], plan::PLAN_PATH);
 }
+
+/// #388: a queued reply is held to be edited, and sent again in its place.
+#[tokio::test]
+async fn a_queued_reply_is_held_edited_and_sent_again_in_its_place() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (_dir, cwd) = scratch_repo();
+    let (host, generation, _) = attach(&service, vec![]);
+    let spawned = service
+        .spawn(cwd.clone(), Some("fix the bug".into()), None)
+        .await
+        .unwrap();
+    let id = spawned.agent.clone();
+    let session = spawned.session.clone();
+    host.calls();
+    let lifecycle = |uuid: &str, state: &str| json!({"type": "command_lifecycle", "command_uuid": uuid, "state": state});
+    // Two replies wait behind the running turn.
+    let mut uuids = Vec::new();
+    for text in ["also the changelg", "and clippy"] {
+        service.prompt(&id, text.into()).await.unwrap();
+        let uuid = host.calls()[0].1["uuid"].as_str().unwrap().to_owned();
+        service
+            .host_message(&session, &lifecycle(&uuid, "queued"), 10)
+            .unwrap();
+        uuids.push(uuid);
+    }
+    let queued = || f.agents()[0]["live"]["queued"].as_array().unwrap().clone();
+    let (first, second) = (uuids[0].clone(), uuids[1].clone());
+
+    // A host too old to hold: refused, plainly.
+    service.set_host_features(generation, vec![host::ATTACHMENTS_FEATURE.into()]);
+    let err = service.hold_prompt(&id, &first).await.unwrap_err();
+    assert!(err.message.contains("older build"), "{}", err.message);
+    service.set_host_features(
+        generation,
+        vec![host::ATTACHMENTS_FEATURE.into(), host::HOLD_FEATURE.into()],
+    );
+
+    // Held: both wait in the host; their `cancelled`, which comes while
+    // the host is asked, does not take them out of the queue.
+    host.results.lock().unwrap().insert(
+        "agent.host.hold".into(),
+        json!({"held": true, "uuids": [first, second]}),
+    );
+    let held = service.hold_prompt(&id, &first).await.unwrap();
+    assert_eq!(
+        held,
+        json!({"held": true, "text": "also the changelg", "truncated": false})
+    );
+    assert_eq!(
+        host.calls(),
+        [(
+            "agent.host.hold".to_owned(),
+            json!({"session": session, "uuid": first})
+        )]
+    );
+    for uuid in [&first, &second] {
+        service
+            .host_message(&session, &lifecycle(uuid, "cancelled"), 11)
+            .unwrap();
+    }
+    let q = queued();
+    assert_eq!(q.len(), 2, "{q:?}");
+    assert_eq!(
+        (q[0]["held"].clone(), q[1]["held"].clone()),
+        (json!(true), json!(true))
+    );
+
+    // One sent meanwhile is held behind them.
+    host.results
+        .lock()
+        .unwrap()
+        .insert("agent.host.prompt".into(), json!({"held": true}));
+    service.prompt(&id, "thanks".into()).await.unwrap();
+    let third = host.calls()[0].1["uuid"].as_str().unwrap().to_owned();
+    assert_eq!(queued()[2]["held"], true);
+    assert_eq!(queued()[2]["midTurn"], true);
+
+    // Released with the edit: each in its place, under its new uuid.
+    let renamed = json!({"renamed": [
+        {"old": first, "new": "n1"}, {"old": second, "new": "n2"}, {"old": third, "new": "n3"}]});
+    host.results
+        .lock()
+        .unwrap()
+        .insert("agent.host.release".into(), renamed);
+    // An edit over the limit is refused before the host is asked.
+    let long = "x".repeat(256 * 1024 + 1);
+    assert!(service
+        .release_prompt(&id, &first, Some(long))
+        .await
+        .is_err());
+    assert!(host.calls().is_empty());
+    service
+        .release_prompt(&id, &first, Some("also the changelog".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        host.calls(),
+        [(
+            "agent.host.release".to_owned(),
+            json!({"session": session, "uuid": first, "text": "also the changelog"})
+        )]
+    );
+    let q = queued();
+    let row = |i: usize| {
+        (
+            q[i]["uuid"].clone(),
+            q[i]["text"].clone(),
+            q[i].get("held").cloned(),
+        )
+    };
+    assert_eq!(row(0), (json!("n1"), json!("also the changelog"), None));
+    assert_eq!(row(1), (json!("n2"), json!("and clippy"), None));
+    assert_eq!(row(2), (json!("n3"), json!("thanks"), None));
+    // Nothing is held now.
+    assert_eq!(
+        service
+            .release_prompt(&id, "n1", None)
+            .await
+            .unwrap_err()
+            .code,
+        codes::NOT_FOUND
+    );
+
+    // Taken while it was being held: not held, and the one after it the
+    // host had withdrawn is in its place under its new uuid.
+    host.results.lock().unwrap().insert(
+        "agent.host.hold".into(),
+        json!({"held": false, "renamed": [{"old": "n3", "new": "n4"}]}),
+    );
+    assert_eq!(
+        service.hold_prompt(&id, "n2").await.unwrap(),
+        json!({"held": false})
+    );
+    let q = queued();
+    assert_eq!(q[2]["uuid"], "n4");
+    assert!(q.iter().all(|q| q.get("held").is_none()));
+    // Taken already, as strata-core knows: the host is not asked.
+    service
+        .host_message(&session, &lifecycle("n1", "started"), 12)
+        .unwrap();
+    host.calls();
+    assert_eq!(
+        service.hold_prompt(&id, "n1").await.unwrap(),
+        json!({"held": false})
+    );
+    assert!(host.calls().is_empty());
+
+    // The session ends with replies held: they are given back, whole.
+    host.results.lock().unwrap().insert(
+        "agent.host.hold".into(),
+        json!({"held": true, "uuids": ["n2", "n4"]}),
+    );
+    assert_eq!(service.hold_prompt(&id, "n2").await.unwrap()["held"], true);
+    service.stop(&id).await.unwrap();
+    let back = service.take_unsent(&id).unwrap();
+    let texts: Vec<&str> = back["prompts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["and clippy", "thanks"]);
+}
+
+/// #388: review notes on their way with a held reply go with it when it is
+/// sent again under a new uuid: withdrawn later, they wait again.
+#[tokio::test]
+async fn review_notes_follow_a_held_reply_to_its_new_uuid() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (_dir, cwd) = scratch_repo();
+    let (host, generation, _) = attach(&service, vec![]);
+    service.set_host_features(
+        generation,
+        vec![host::ATTACHMENTS_FEATURE.into(), host::HOLD_FEATURE.into()],
+    );
+    let spawned = service
+        .spawn(cwd.clone(), Some("fix the bug".into()), None)
+        .await
+        .unwrap();
+    let id = spawned.agent.clone();
+    host.calls();
+    service.add_review_note(&id, line_note("Again")).unwrap();
+    service.prompt(&id, "with notes".into()).await.unwrap();
+    let old = host.calls()[0].1["uuid"].as_str().unwrap().to_owned();
+    let lifecycle = |uuid: &str, state: &str| json!({"type": "command_lifecycle", "command_uuid": uuid, "state": state});
+    service
+        .host_message(&spawned.session, &lifecycle(&old, "queued"), 10)
+        .unwrap();
+    assert_eq!(review_part(&f), json!({}));
+    host.results.lock().unwrap().insert(
+        "agent.host.hold".into(),
+        json!({"held": true, "uuids": [old]}),
+    );
+    service.hold_prompt(&id, &old).await.unwrap();
+    // Its `cancelled`, to be held: still on their way.
+    service
+        .host_message(&spawned.session, &lifecycle(&old, "cancelled"), 11)
+        .unwrap();
+    assert_eq!(review_part(&f), json!({}));
+    host.results.lock().unwrap().insert(
+        "agent.host.release".into(),
+        json!({"renamed": [{"old": old, "new": "n1"}]}),
+    );
+    service
+        .release_prompt(&id, &old, Some("with the notes".into()))
+        .await
+        .unwrap();
+    // Not taken for gone with the old uuid.
+    assert_eq!(review_part(&f), json!({}));
+    assert!(!service.lock().review_notes.is_empty());
+    // Withdrawn under the new one: they wait again.
+    service
+        .host_message(&spawned.session, &lifecycle("n1", "cancelled"), 12)
+        .unwrap();
+    assert_eq!(review_part(&f)[&id][0]["note"], "Again");
+}
+
+/// #388: what can happen around a hold: Claude Code reports a re-sent reply
+/// before the host's answer names it, the hold call fails, and a reply is
+/// sent to an idle agent while others are held.
+#[tokio::test]
+async fn a_held_reply_survives_the_races_around_it() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (_dir, cwd) = scratch_repo();
+    let (host, generation, _) = attach(&service, vec![]);
+    service.set_host_features(
+        generation,
+        vec![host::ATTACHMENTS_FEATURE.into(), host::HOLD_FEATURE.into()],
+    );
+    let spawned = service
+        .spawn(cwd.clone(), Some("fix the bug".into()), None)
+        .await
+        .unwrap();
+    let id = spawned.agent.clone();
+    let session = spawned.session.clone();
+    host.calls();
+    let lifecycle = |uuid: &str, state: &str| json!({"type": "command_lifecycle", "command_uuid": uuid, "state": state});
+    let mut uuids = Vec::new();
+    for text in ["one", "two"] {
+        service.prompt(&id, text.into()).await.unwrap();
+        let uuid = host.calls()[0].1["uuid"].as_str().unwrap().to_owned();
+        service
+            .host_message(&session, &lifecycle(&uuid, "queued"), 10)
+            .unwrap();
+        uuids.push(uuid);
+    }
+    let queued = || f.agents()[0]["live"]["queued"].as_array().unwrap().clone();
+
+    // The hold call fails: the one Claude Code said it withdrew stays
+    // held, the other does not.
+    *host.during.lock().unwrap() = Some(Box::new({
+        let service = service.clone();
+        let (session, two) = (session.clone(), uuids[1].clone());
+        move || {
+            service
+                .host_message(&session, &lifecycle(&two, "cancelled"), 11)
+                .unwrap();
+        }
+    }));
+    *host.fail.lock().unwrap() = Some(RpcError::internal("the agent host did not answer"));
+    assert!(service.hold_prompt(&id, &uuids[0]).await.is_err());
+    *host.fail.lock().unwrap() = None;
+    let q = queued();
+    assert_eq!(
+        (q[0].get("held"), q[1]["held"].clone()),
+        (None, json!(true))
+    );
+
+    // Held in the host; then the turn ends while the user edits.
+    host.results.lock().unwrap().insert(
+        "agent.host.hold".into(),
+        json!({"held": true, "uuids": [uuids[0], uuids[1]]}),
+    );
+    service.hold_prompt(&id, &uuids[0]).await.unwrap();
+    for message in sdk_turn() {
+        service.host_message(&session, &message, 20).unwrap();
+    }
+    assert_eq!(state_of(&service, &id).0, "done");
+    // A reply sent now waits behind them, and the agent stays idle.
+    host.results
+        .lock()
+        .unwrap()
+        .insert("agent.host.prompt".into(), json!({"held": true}));
+    service.prompt(&id, "three".into()).await.unwrap();
+    let three = host.calls()[0].1["uuid"].as_str().unwrap().to_owned();
+    assert_eq!(state_of(&service, &id).0, "done");
+    let q = queued();
+    assert_eq!(
+        (q[2]["held"].clone(), q[2]["midTurn"].clone()),
+        (json!(true), json!(true))
+    );
+
+    // Released: Claude Code takes the first under its new uuid before the
+    // host's answer names it. It is taken all the same.
+    host.results.lock().unwrap().insert(
+        "agent.host.release".into(),
+        json!({"renamed": [{"old": uuids[0], "new": "n1"}, {"old": uuids[1], "new": "n2"},
+            {"old": three, "new": "n3"}]}),
+    );
+    *host.during.lock().unwrap() = Some(Box::new({
+        let service = service.clone();
+        let session = session.clone();
+        move || {
+            for (u, state) in [("n1", "queued"), ("n1", "started")] {
+                service
+                    .host_message(&session, &lifecycle(u, state), 21)
+                    .unwrap();
+            }
+        }
+    }));
+    service.release_prompt(&id, &uuids[0], None).await.unwrap();
+    let q = queued();
+    assert_eq!(
+        (q[0]["uuid"].clone(), q[0]["taken"].clone()),
+        (json!("n1"), json!(true))
+    );
+    assert_eq!(
+        (q[1]["uuid"].clone(), q[1]["taken"].clone()),
+        (json!("n2"), json!(false))
+    );
+    // Stopped now: only what it never took comes back.
+    service.stop(&id).await.unwrap();
+    let back = service.take_unsent(&id).unwrap();
+    let texts: Vec<&str> = back["prompts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["two", "three"]);
+}

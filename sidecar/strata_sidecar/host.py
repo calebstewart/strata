@@ -38,6 +38,14 @@ keeps the prompts not done yet (`queued`, `track_queued`), so each attach
 carries them, and withdraws one not taken yet when strata-core asks
 (`agent.host.cancel`).
 
+Claude Code cannot change a queued prompt's text, nor take one back under
+the uuid it was withdrawn with (#388). So to edit one, strata-core holds it
+(`agent.host.hold`): it and every prompt after it are withdrawn, newest
+first, and kept here, `held`, in their place; a prompt sent meanwhile is
+held behind them. `agent.host.release` sends them all again, in order, each
+under a new uuid, one perhaps with new text. A session that ends with
+prompts held leaves them unsent, as any it never took.
+
 A message from another session that a session holds back from Claude
 (Claude Code's `peer_message_hold` messages, forwarded like any other) is
 delivered when strata-core asks, for the person who pressed Deliver
@@ -60,6 +68,7 @@ import asyncio
 import contextlib
 import logging
 import time
+import uuid as uuids
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
@@ -74,7 +83,8 @@ log = logging.getLogger(__name__)
 
 # What this host tells strata-core it can do (`agent.host.attach`):
 # `attachments`, `content` blocks on `agent.host.prompt` and `.spawn`.
-FEATURES = ("attachments",)
+# `hold`, `agent.host.hold` and `agent.host.release`.
+FEATURES = ("attachments", "hold")
 
 
 @dataclass
@@ -103,8 +113,53 @@ class Hosted:
     tasks: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
     # Prompts sent with a uuid and not done yet (`track_queued`), by uuid,
     # oldest first: `{"uuid", "prompt", "sentAt", "taken", "truncated",
-    # "attachments"}`.
+    # "attachments", "held"?}`.
     queued: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
+    # What each prompt in `queued` was sent as, to send it again once held
+    # (`Sent`), by uuid. Not reported.
+    sends: dict[str, Sent] = field(default_factory=dict, repr=False)
+    # Holds and releases one at a time.
+    holding: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+
+
+@dataclass
+class Sent:
+    """A queued prompt as it went to Claude Code: the whole prompt, the
+    user's own text in it (`_text`), and its content blocks (None for text
+    alone)."""
+
+    prompt: str
+    text: str
+    content: list[dict[str, Any]] | None = None
+
+    def edited(self, text: str) -> Sent:
+        """This prompt with the user's text replaced by `text`: what
+        strata-core added after it (notes, a snapshot) and the attachments
+        stay. RpcError when nothing would be left to send."""
+        old = self.text.rstrip()
+        if old and not self.prompt.startswith(old):
+            raise RpcError(INVALID_PARAMS, "this prompt's text cannot be told from what was added to it")
+        rest = self.prompt[len(old) :].strip()
+        new = text.rstrip()
+        prompt = (new + "\n\n" + rest if new else rest) if rest else text
+        content = None
+        if self.content is not None:
+            blocks = self.content
+            if self.prompt.strip() and blocks and blocks[0] == {"type": "text", "text": self.prompt}:
+                blocks = blocks[1:]
+            content = ([{"type": "text", "text": prompt}] if prompt.strip() else []) + blocks
+        if not prompt.strip() and not content:
+            raise RpcError(INVALID_PARAMS, "an empty reply cannot be sent: withdraw it instead")
+        return Sent(prompt, text, content)
+
+
+class _ResendFailed(Exception):
+    """A held prompt could not be sent again: the renames done before it."""
+
+    def __init__(self, renamed: list[dict[str, str]], message: str):
+        super().__init__(message)
+        self.renamed = renamed
+        self.message = message
 
 
 @dataclass
@@ -214,8 +269,24 @@ def track_queued(queued: dict[str, dict[str, Any]], message: dict[str, Any]) -> 
         entry["taken"] = True
     elif state == "queued":
         entry["taken"] = False
+    elif state == "cancelled" and entry.get("held"):
+        # Withdrawn to be held (`agent.host.hold`): it waits here.
+        pass
     elif state in ("completed", "cancelled"):
         del queued[entry["uuid"]]
+
+
+def _held(hosted: Hosted) -> list[str]:
+    """The prompts held, oldest first."""
+    return [e["uuid"] for e in hosted.queued.values() if e.get("held")]
+
+
+def _renamed(
+    queued: dict[str, dict[str, Any]], old: str, new: str, entry: dict[str, Any]
+) -> dict[str, dict[str, Any]]:
+    """`queued` with the prompt `old` replaced by `entry` under `new`, in
+    the same place."""
+    return {(new if k == old else k): (entry if k == old else v) for k, v in queued.items()}
 
 
 def _text(params: dict[str, Any], prompt: str | None) -> str:
@@ -290,6 +361,8 @@ class Host:
             "agent.host.prompt": self.prompt,
             "agent.host.interrupt": self.interrupt,
             "agent.host.cancel": self.cancel,
+            "agent.host.hold": self.hold,
+            "agent.host.release": self.release,
             "agent.host.deliver": self.deliver,
             "agent.host.stop": self.stop,
             "agent.host.answer": self.answer,
@@ -405,7 +478,7 @@ class Host:
                 self.sessions[session] = hosted
                 hosted.pump = asyncio.create_task(self._pump(hosted))
         if prompt is not None:
-            await self._send(
+            return await self._send(
                 hosted, prompt, uuid, _text(params, prompt), content, attachments.sent(params)
             )
         return {}
@@ -416,31 +489,120 @@ class Host:
         runs. With `uuid` (strata-core's), it is kept in `queued` until
         Claude Code reports it done, as `text` with its `attachments`. With
         `content` (attachments), those blocks are sent rather than
-        `prompt`."""
+        `prompt`. Returns `{"held": true}` when it was held behind prompts
+        held (`hold`) rather than sent."""
         hosted = self._get(_str(params, "session"))
         prompt = _prompt(params)
         uuid = _str(params, "uuid", optional=True)
         assert prompt is not None
         content = await asyncio.to_thread(attachments.content, params, self._staging, prompt)
-        await self._send(
+        return await self._send(
             hosted, prompt, uuid, _text(params, prompt), content, attachments.sent(params)
         )
-        return {}
 
     async def cancel(self, params: dict[str, Any]) -> dict[str, Any]:
         """`{"session", "uuid"}`: withdraws a queued prompt. Returns
         `{"cancelled": bool}`: false when Claude Code had already taken it
-        (or never had it). -32001 if the session is not open."""
+        (or never had it). A held one (`hold`) is dropped here. -32001 if the
+        session is not open."""
         hosted = self._get(_str(params, "session"))
         uuid = _str(params, "uuid")
         assert uuid is not None
+        entry = hosted.queued.get(uuid)
+        if entry is not None and entry.get("held"):
+            # Held, it is out of Claude Code's queue already: only here.
+            hosted.queued.pop(uuid, None)
+            hosted.sends.pop(uuid, None)
+            return {"cancelled": True}
         try:
             cancelled = await hosted.handle.cancel(uuid)
         except Exception as err:
             raise RpcError(INTERNAL_ERROR, f"cannot cancel the prompt: {err}") from err
         if cancelled:
             hosted.queued.pop(uuid, None)
+            hosted.sends.pop(uuid, None)
         return {"cancelled": cancelled}
+
+    async def hold(self, params: dict[str, Any]) -> dict[str, Any]:
+        """`{"session", "uuid"}`: holds a queued prompt, to be edited: it
+        and every prompt after it not taken are withdrawn from Claude Code,
+        newest first, and wait here (`held`) until `release`. Returns
+        `{"held": true, "uuids": [...]}`, every prompt held, oldest first;
+        or `{"held": false, "renamed": [{"old", "new"}], "uuids": [...],
+        "error"?}` when Claude Code had taken it (or does not have it): the
+        ones withdrawn before that was known were after it, and are sent
+        again under new uuids; `uuids` are any still held (one that could
+        not be sent again, with `error`)."""
+        hosted = self._get(_str(params, "session"))
+        uuid = _str(params, "uuid")
+        assert uuid is not None
+        async with hosted.holding:
+            entries = list(hosted.queued.values())
+            at = next((i for i, e in enumerate(entries) if e["uuid"] == uuid), None)
+            if at is None or entries[at]["taken"]:
+                return {"held": False, "renamed": [], "uuids": _held(hosted)}
+            if not entries[at].get("held"):
+                tail = [e for e in entries[at:] if not e["taken"] and not e.get("held")]
+                # Marked first: their `cancelled` may come before the answer.
+                for e in tail:
+                    e["held"] = True
+                withdrawn: list[dict[str, Any]] = []
+                refused: dict[str, Any] | None = None
+                for e in reversed(tail):
+                    try:
+                        ok = await hosted.handle.cancel(e["uuid"])
+                    except Exception as err:
+                        log.info("cannot withdraw %s to hold it: %s", e["uuid"], err)
+                        ok = False
+                    if not ok:
+                        refused = e
+                        break
+                    withdrawn.append(e)
+                if refused is not None:
+                    # Taken, and so is every one before it: only the ones
+                    # after it are out of Claude Code's queue.
+                    for e in tail:
+                        if e not in withdrawn:
+                            e.pop("held", None)
+                    try:
+                        renamed = await self._resend(hosted, list(reversed(withdrawn)))
+                    except _ResendFailed as failed:
+                        # The session is going: what stays held is given
+                        # back with it.
+                        return {
+                            "held": False,
+                            "renamed": failed.renamed,
+                            "uuids": _held(hosted),
+                            "error": failed.message,
+                        }
+                    return {"held": False, "renamed": renamed, "uuids": _held(hosted)}
+            return {"held": True, "uuids": _held(hosted)}
+
+    async def release(self, params: dict[str, Any]) -> dict[str, Any]:
+        """`{"session", "uuid", "text"?}`: sends the held prompts again, in
+        order, each under a new uuid; the one `uuid` with `text` (the user's
+        own) in place of what it had, when given. Returns `{"renamed":
+        [{"old", "new"}]}`, and `error` when one could not be sent: it and
+        those after it stay held. -32001 if `uuid` is not held."""
+        hosted = self._get(_str(params, "session"))
+        uuid = _str(params, "uuid")
+        assert uuid is not None
+        text = params.get("text")
+        if text is not None and not isinstance(text, str):
+            raise RpcError(INVALID_PARAMS, "text must be a string")
+        async with hosted.holding:
+            held = [e for e in hosted.queued.values() if e.get("held")]
+            if not any(e["uuid"] == uuid for e in held):
+                raise RpcError(NOT_FOUND, f"no held prompt {uuid}")
+            edits: dict[str, Sent] = {}
+            if text is not None:
+                edits[uuid] = self._sent(hosted, uuid).edited(text)
+            renamed: list[dict[str, str]] = []
+            try:
+                renamed = await self._resend(hosted, held, edits)
+            except _ResendFailed as failed:
+                return {"renamed": failed.renamed, "error": failed.message}
+            return {"renamed": renamed}
 
     async def deliver(self, params: dict[str, Any]) -> dict[str, Any]:
         """`{"session", "holdId"}`: delivers a message from another session
@@ -618,12 +780,33 @@ class Host:
         text: str = "",
         content: list[dict[str, Any]] | None = None,
         attached: list[dict[str, Any]] | None = None,
-    ) -> None:
-        hosted.busy = True
+    ) -> dict[str, Any]:
+        # Not while a hold or release is under way: whether it waits behind
+        # held prompts is only known once that is done.
+        async with hosted.holding:
+            return await self._send_now(hosted, prompt, uuid, text, content, attached)
+
+    async def _send_now(
+        self,
+        hosted: Hosted,
+        prompt: str,
+        uuid: str | None,
+        text: str,
+        content: list[dict[str, Any]] | None,
+        attached: list[dict[str, Any]] | None,
+    ) -> dict[str, Any]:
         # Before it goes: Claude Code may report it taken before `send`
         # returns.
         if uuid is not None:
             queue_prompt(hosted.queued, uuid, text, int(time.time() * 1000), attached)
+            hosted.sends[uuid] = Sent(prompt, text, content)
+            for gone in set(hosted.sends) - set(hosted.queued):
+                del hosted.sends[gone]
+            # Prompts are held (to be edited): this one waits behind them.
+            if any(e.get("held") for e in hosted.queued.values() if e["uuid"] != uuid):
+                hosted.queued[uuid]["held"] = True
+                return {"held": True}
+        hosted.busy = True
         try:
             if content is not None:
                 await hosted.handle.send(prompt, uuid, content)
@@ -635,7 +818,63 @@ class Host:
             hosted.busy = False
             if uuid is not None:
                 hosted.queued.pop(uuid, None)
+                hosted.sends.pop(uuid, None)
             raise RpcError(INTERNAL_ERROR, f"cannot send the prompt: {err}") from err
+        return {}
+
+    def _sent(self, hosted: Hosted, uuid: str) -> Sent:
+        sent = hosted.sends.get(uuid)
+        if sent is None:
+            # Kept since this host started; one from before has its text.
+            entry = hosted.queued[uuid]
+            if entry.get("truncated") or entry.get("attachments"):
+                raise RpcError(INTERNAL_ERROR, "this host no longer has the whole prompt to send again")
+            sent = Sent(entry["prompt"], entry["prompt"])
+        return sent
+
+    async def _resend(
+        self,
+        hosted: Hosted,
+        entries: list[dict[str, Any]],
+        edits: dict[str, Sent] | None = None,
+    ) -> list[dict[str, str]]:
+        """Sends `entries` (held, oldest first) again, each under a new uuid
+        in its old place in `queued`, with `edits` by old uuid. Returns the
+        renames. Raises `_ResendFailed` when one cannot be sent: it and
+        those after it stay held, under their old uuids."""
+        edits = edits or {}
+        renamed: list[dict[str, str]] = []
+        for e in entries:
+            old = e["uuid"]
+            try:
+                sent = edits.get(old) or self._sent(hosted, old)
+            except RpcError as err:
+                raise _ResendFailed(renamed, err.message) from err
+            new = str(uuids.uuid4())
+            entry = {**e, "uuid": new, "taken": False}
+            entry.pop("held", None)
+            if old in edits:
+                entry["prompt"] = sent.text[:MAX_QUEUED_TEXT]
+                entry["truncated"] = len(sent.text) > MAX_QUEUED_TEXT
+            # In its old place: Claude Code may report it before `send`
+            # returns.
+            original = hosted.sends.pop(old, None)
+            hosted.queued = _renamed(hosted.queued, old, new, entry)
+            hosted.sends[new] = sent
+            hosted.busy = True
+            try:
+                if sent.content is not None:
+                    await hosted.handle.send(sent.prompt, new, sent.content)
+                else:
+                    await hosted.handle.send(sent.prompt, new)
+            except Exception as err:
+                hosted.queued = _renamed(hosted.queued, new, old, e)
+                hosted.sends.pop(new, None)
+                if original is not None:
+                    hosted.sends[old] = original
+                raise _ResendFailed(renamed, f"cannot send the prompt: {err}") from err
+            renamed.append({"old": old, "new": new})
+        return renamed
 
     async def _close(self, hosted: Hosted) -> None:
         log.info("closing session %s", hosted.session)

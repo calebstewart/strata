@@ -30,7 +30,7 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         self.stop = asyncio.Event()
         self.runner = asyncio.create_task(run(self.host, self.path, self.stop))
         self.assertEqual(
-            await self.core.next(), ("agent.host.attach", {"sessions": [], "features": ["attachments"]})
+            await self.core.next(), ("agent.host.attach", {"sessions": [], "features": ["attachments", "hold"]})
         )
 
     async def asyncTearDown(self) -> None:
@@ -206,7 +206,7 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
             await self.core.next(),
             (
                 "agent.host.attach",
-                {"sessions": [], "features": ["attachments"], "build": "/nix/store/abc-strata-sidecar-0.1.0"},
+                {"sessions": [], "features": ["attachments", "hold"], "build": "/nix/store/abc-strata-sidecar-0.1.0"},
             ),
         )
 
@@ -349,6 +349,151 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply["error"]["code"], INVALID_PARAMS)
         self.assertEqual(len(session.prompts), 2)
         self.assertNotIn("u2", self.host.sessions["s1"].queued)
+
+    async def queue_three(self):
+        """A session with three prompts waiting: u1 (taken, the turn), then
+        u2, u3, u4 queued behind it."""
+        await self.spawn(uuid="u1")
+        (session,) = self.backend.sessions
+        queued = self.host.sessions["s1"].queued
+        queued["u1"]["taken"] = True
+        await self.core.call(
+            "agent.host.prompt",
+            {"session": "s1", "prompt": "and this\n\n<design-notes/>", "uuid": "u2", "text": "and this"},
+        )
+        for u in ("u3", "u4"):
+            await self.core.call("agent.host.prompt", {"session": "s1", "prompt": u, "uuid": u})
+        return session, self.host.sessions["s1"]
+
+    async def test_a_held_prompt_is_edited_and_sent_again_in_its_place(self) -> None:
+        session, hosted = await self.queue_three()
+        reply = await self.core.call("agent.host.hold", {"session": "s1", "uuid": "u2"})
+        self.assertEqual(reply["result"], {"held": True, "uuids": ["u2", "u3", "u4"]})
+        # Withdrawn newest first, so none overtakes the one held.
+        self.assertEqual(session.cancelled, ["u4", "u3", "u2"])
+        # Their `cancelled` keeps them, held, as attach reports them.
+        cancelled = {"type": "command_lifecycle", "command_uuid": "u3", "state": "cancelled"}
+        session.say(cancelled)
+        await self.core.next()
+        self.assertEqual([e.get("held", False) for e in hosted.queued.values()], [False, True, True, True])
+        # Held again: nothing more is withdrawn.
+        reply = await self.core.call("agent.host.hold", {"session": "s1", "uuid": "u3"})
+        self.assertEqual(reply["result"]["held"], True)
+        self.assertEqual(len(session.cancelled), 3)
+        # A prompt sent meanwhile waits behind them, unsent.
+        reply = await self.core.call("agent.host.prompt", {"session": "s1", "prompt": "u5", "uuid": "u5"})
+        self.assertEqual(reply["result"], {"held": True})
+        self.assertEqual(session.uuids, ["u1", "u2", "u3", "u4"])
+
+        sent = len(session.prompts)
+        reply = await self.core.call("agent.host.release", {"session": "s1", "uuid": "u2", "text": "and that"})
+        renamed = reply["result"]["renamed"]
+        self.assertEqual([r["old"] for r in renamed], ["u2", "u3", "u4", "u5"])
+        new = [r["new"] for r in renamed]
+        self.assertEqual(len(set(new) | {"u2", "u3", "u4", "u5"}), 8)
+        # In order, under new uuids; the notes strata-core added stay.
+        self.assertEqual(session.prompts[sent:], ["and that\n\n<design-notes/>", "u3", "u4", "u5"])
+        self.assertEqual(session.uuids[sent:], new)
+        self.assertEqual(list(hosted.queued), ["u1", *new])
+        self.assertEqual(hosted.queued[new[0]]["prompt"], "and that")
+        self.assertFalse(any(e.get("held") for e in hosted.queued.values()))
+        # Nothing held now.
+        reply = await self.core.call("agent.host.release", {"session": "s1", "uuid": new[0]})
+        self.assertEqual(reply["error"]["code"], NOT_FOUND)
+
+    async def test_a_prompt_taken_before_it_is_held_is_not_held(self) -> None:
+        session, hosted = await self.queue_three()
+        # Claude Code took up to u3 while the withdrawals were on their way.
+        session.refuses = {"u3"}
+        reply = await self.core.call("agent.host.hold", {"session": "s1", "uuid": "u2"})
+        result = reply["result"]
+        self.assertEqual(result["held"], False)
+        self.assertEqual(result["uuids"], [])
+        self.assertEqual(session.cancelled, ["u4", "u3"])
+        # u4 was out of the queue: sent again, once, after the others.
+        (r,) = result["renamed"]
+        self.assertEqual(r["old"], "u4")
+        self.assertEqual((session.prompts[-1], session.uuids[-1]), ("u4", r["new"]))
+        self.assertEqual(list(hosted.queued), ["u1", "u2", "u3", r["new"]])
+        self.assertFalse(any(e.get("held") for e in hosted.queued.values()))
+        # Taken already: not held at all.
+        hosted.queued["u2"]["taken"] = True
+        reply = await self.core.call("agent.host.hold", {"session": "s1", "uuid": "u2"})
+        self.assertEqual(reply["result"], {"held": False, "renamed": [], "uuids": []})
+
+    async def test_an_edit_keeps_the_attachments_and_refuses_an_empty_reply(self) -> None:
+        await self.spawn(uuid="u1")
+        (session,) = self.backend.sessions
+        hosted = self.host.sessions["s1"]
+        hosted.queued["u1"]["taken"] = True
+        content = [{"type": "text", "text": "<attachment name=\"a\"/>"}]
+        await self.core.call(
+            "agent.host.prompt",
+            {"session": "s1", "prompt": "look", "uuid": "u2", "content": content},
+        )
+        await self.core.call("agent.host.prompt", {"session": "s1", "prompt": "plain", "uuid": "u3"})
+        await self.core.call("agent.host.hold", {"session": "s1", "uuid": "u2"})
+        reply = await self.core.call("agent.host.release", {"session": "s1", "uuid": "u3", "text": "  "})
+        self.assertEqual(reply["error"]["code"], INVALID_PARAMS)
+        # Still held, as they were.
+        self.assertEqual([e.get("held", False) for e in hosted.queued.values()], [False, True, True])
+        reply = await self.core.call("agent.host.release", {"session": "s1", "uuid": "u2", "text": "look here"})
+        self.assertNotIn("error", reply["result"])
+        self.assertEqual(
+            session.contents[-2],
+            [{"type": "text", "text": "look here"}, {"type": "text", "text": "<attachment name=\"a\"/>"}],
+        )
+        # Kept as it was (no text): sent as it was.
+        self.assertEqual((session.prompts[-1], session.contents[-1]), ("plain", None))
+
+    async def test_a_held_prompt_is_withdrawn_here(self) -> None:
+        session, hosted = await self.queue_three()
+        await self.core.call("agent.host.hold", {"session": "s1", "uuid": "u3"})
+        asked = len(session.cancelled)
+        # Claude Code no longer has it: not asked again.
+        session.cancels = False
+        reply = await self.core.call("agent.host.cancel", {"session": "s1", "uuid": "u4"})
+        self.assertEqual(reply["result"], {"cancelled": True})
+        self.assertEqual(len(session.cancelled), asked)
+        self.assertEqual(list(hosted.queued), ["u1", "u2", "u3"])
+        self.assertNotIn("u4", hosted.sends)
+
+    async def test_a_prompt_sent_during_a_hold_waits_for_its_end(self) -> None:
+        session, hosted = await self.queue_three()
+        # Claude Code had taken u2 by the time u2's cancel came: nothing is
+        # held once the hold is over, so the prompt sent meanwhile goes.
+        session.refuses = {"u2"}
+        gate = asyncio.Event()
+        cancel = session.cancel
+
+        async def slow(uuid: str) -> bool:
+            await gate.wait()
+            return await cancel(uuid)
+
+        session.cancel = slow
+        hold = asyncio.create_task(self.core.call("agent.host.hold", {"session": "s1", "uuid": "u2"}))
+        await asyncio.sleep(0.05)
+        send = asyncio.create_task(
+            self.core.call("agent.host.prompt", {"session": "s1", "prompt": "thanks", "uuid": "u5"})
+        )
+        await asyncio.sleep(0.05)
+        gate.set()
+        self.assertEqual((await hold)["result"]["held"], False)
+        self.assertEqual((await send)["result"], {})
+        self.assertEqual(session.prompts[-1], "thanks")
+        self.assertFalse(any(e.get("held") for e in hosted.queued.values()))
+
+    async def test_a_held_prompt_that_cannot_be_sent_again_stays_held(self) -> None:
+        session, hosted = await self.queue_three()
+        await self.core.call("agent.host.hold", {"session": "s1", "uuid": "u3"})
+        session.closed = True
+        reply = await self.core.call("agent.host.release", {"session": "s1", "uuid": "u3", "text": "x"})
+        result = reply["result"]
+        self.assertEqual(result["renamed"], [])
+        self.assertIn("cannot send", result["error"])
+        self.assertEqual(list(hosted.queued), ["u1", "u2", "u3", "u4"])
+        self.assertEqual(hosted.queued["u3"]["prompt"], "u3")
+        self.assertTrue(hosted.queued["u3"]["held"])
 
     async def test_a_held_message_is_delivered(self) -> None:
         await self.spawn(prompt=None)

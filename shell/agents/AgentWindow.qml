@@ -328,8 +328,29 @@ FloatingWindow {
     // they go back into its reply box (restoreUnsent). Another tab's wait
     // in strata-core until that tab is shown.
     readonly property int unsentCount: agent && !handedOff && agent.live ? (agent.live.unsent ?? []).length : 0
+    // A reply being edited that left the queue some other way (sent again
+    // under a new uuid, withdrawn elsewhere): its editor goes. One the
+    // session ended with comes back in the box first (restoreUnsent).
+    // Read from the agent itself: the properties made from it may not have
+    // caught up yet.
+    onQueuedChanged: {
+        const a = agent;
+        const open = a ? queuedEdits[a.id] ?? null : null;
+        if (!open || !a.live || restoring !== "" || queuedBusy !== "")
+            return;
+        const there = list => (list ?? []).some(q => q.uuid === open.uuid);
+        if (!there(a.live.queued) && !there(a.live.unsent))
+            setQueuedEdit(a.id, null);
+    }
     // The agent whose unsent replies are being taken back, or "".
     property string restoring: ""
+    // The queued reply being edited in each session (#388): agent id →
+    // {uuid, text}, its draft. It stays (and the replies stay held) across
+    // a change of tab, until it is saved or kept.
+    property var queuedEdits: ({})
+    readonly property var queuedEdit: agent && !handedOff ? queuedEdits[agent.id] ?? null : null
+    // A hold, save or keep is on its way, for this agent id.
+    property string queuedBusy: ""
     onUnsentCountChanged: Qt.callLater(restoreUnsent)
     // The session's open design (the `designs` part), and its unsent notes.
     readonly property var design: agent && agent.hosted ? (StrataState.parts.designs ?? {})[agent.id] ?? null : null
@@ -1520,6 +1541,17 @@ FloatingWindow {
         StrataState.call("agent.prompt.unsent", { id: a.id }, (err, result) => {
             restoring = "";
             const prompts = err || !result ? [] : result.prompts ?? [];
+            // One being edited comes back as it was typed (#388).
+            const editing = queuedEdits[a.id] ?? null;
+            if (editing) {
+                for (const p of prompts) {
+                    if (p.uuid === editing.uuid) {
+                        p.text = editing.text;
+                        p.truncated = false;
+                    }
+                }
+                setQueuedEdit(a.id, null);
+            }
             const texts = prompts.map(p => p.text ?? "").filter(t => t.trim() !== "");
             // Their attachments come back as chips while still staged.
             const back = prompts.flatMap(p => p.attachments ?? []);
@@ -1548,17 +1580,110 @@ FloatingWindow {
     // Withdraws a queued reply the agent has not taken yet. Too late, it
     // stays: the conversation shows it once the agent has it.
     function cancelQueued(uuid) {
-        if (!agent || handedOff)
+        const a = agent;
+        if (!a || handedOff)
             return;
         StrataState.call("agent.prompt.cancel", {
-            id: agent.id,
+            id: a.id,
             uuid: uuid
         }, (err, result) => {
             if (err)
                 status = err.message;
             else if (result && !result.cancelled)
                 status = "Too late to cancel: the agent already took that reply.";
+            else if (queuedEdits[a.id] && queuedEdits[a.id].uuid === uuid)
+                setQueuedEdit(a.id, null);
         });
+    }
+
+    function setQueuedEdit(id, edit) {
+        const next = Object.assign({}, queuedEdits);
+        if (edit)
+            next[id] = edit;
+        else
+            delete next[id];
+        queuedEdits = next;
+    }
+
+    // Edits a queued reply (#388): holds it, and the ones after it, so the
+    // agent cannot take them meanwhile, and opens it as an editor with its
+    // whole text. Too late, it stays where it is and says so; nothing has
+    // been typed yet.
+    function editQueued(uuid) {
+        const a = agent;
+        if (!a || handedOff || queuedBusy !== "")
+            return;
+        const open = queuedEdits[a.id];
+        if (open) {
+            if (open.uuid !== uuid)
+                status = "Save or keep the reply you are editing first.";
+            return;
+        }
+        queuedBusy = a.id;
+        StrataState.call("agent.prompt.hold", {
+            id: a.id,
+            uuid: uuid
+        }, (err, result) => {
+            queuedBusy = "";
+            const shown = agent && agent.id === a.id;
+            if (err) {
+                if (shown)
+                    status = err.message;
+                return;
+            }
+            if (!result || !result.held) {
+                if (shown)
+                    status = "Too late to edit: the agent already took that reply.";
+                return;
+            }
+            setQueuedEdit(a.id, {
+                uuid: uuid,
+                text: result.text ?? ""
+            });
+            if (shown)
+                status = result.truncated ? "Only the start of this reply was kept: what is shown is all that will be sent." : "";
+        });
+    }
+
+    // Sends the held replies again, in order: the one edited with `text`
+    // (when it changed), the others as they were. Refused, the editor
+    // stays open with what was typed.
+    function releaseQueued(uuid, text) {
+        const a = agent;
+        if (!a || handedOff || queuedBusy !== "")
+            return;
+        const params = {
+            id: a.id,
+            uuid: uuid
+        };
+        if (text !== null)
+            params.text = text;
+        queuedBusy = a.id;
+        StrataState.call("agent.prompt.release", params, err => {
+            queuedBusy = "";
+            const shown = agent && agent.id === a.id;
+            if (err) {
+                if (shown)
+                    status = err.message;
+                return;
+            }
+            const open = queuedEdits[a.id];
+            if (open && open.uuid === uuid)
+                setQueuedEdit(a.id, null);
+            if (shown)
+                status = "";
+        });
+    }
+
+    function saveQueued(uuid, text) {
+        const was = (queued.find(q => q.uuid === uuid) ?? {}).text;
+        releaseQueued(uuid, text === was ? null : text);
+    }
+
+    // The editor's text, kept with the session.
+    function queuedDraft(text) {
+        if (agent && queuedEdits[agent.id])
+            queuedEdits[agent.id].text = text;
     }
 
     function interrupt() {
@@ -2872,6 +2997,8 @@ FloatingWindow {
             reviewNotes: win.handedOff ? [] : win.reviewNotes
             reviewBranch: win.agent ? win.agent.branch ?? "" : ""
             queued: win.queued
+            queuedEdit: win.queuedEdit && win.queued.some(q => q.uuid === win.queuedEdit.uuid) ? win.queuedEdit : null
+            queuedSaving: !!win.agent && win.queuedBusy === win.agent.id
             attachments: win.handedOff ? [] : win.attached
             notesPath: win.design ? win.design.path : ""
             sendsEmpty: (win.notesAlone || win.attachedAlone) && !win.handedOff
@@ -2919,6 +3046,10 @@ FloatingWindow {
                     id: id
                 }, err => win.report(err))
             onCancelQueued: uuid => win.cancelQueued(uuid)
+            onEditQueued: uuid => win.editQueued(uuid)
+            onSaveQueued: (uuid, text) => win.saveQueued(uuid, text)
+            onKeepQueued: uuid => win.releaseQueued(uuid, null)
+            onQueuedDraft: text => win.queuedDraft(text)
             onRemoveAttachment: id => win.removeAttached(id)
             onPasteWanted: win.pasteAttachment()
             onFitAttachment: (id, how) => win.fitAttached(id, how)
