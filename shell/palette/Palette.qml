@@ -2749,6 +2749,10 @@ PanelWindow {
 
     function refreshFiles(resetSelection) {
         const body = filing.body;
+        // A path typed in the places (`/etc/`, `~/x/`) is read as one: the
+        // places are left, the text kept.
+        if (filePlaces && Files.isPathText(query))
+            filePlaces = false;
         const sp = Files.split(query, fileFolder, body.home);
         if (!filePlaces && sp.folder !== fileListed)
             loadFolder(sp.folder);
@@ -2869,16 +2873,16 @@ PanelWindow {
         refresh(true);
     }
 
-    // Backspace on an empty line: up a folder, and from a place's root to
-    // the places.
+    // Backspace on an empty line: up a folder, past a place's root as far
+    // as /, and from / to the places (files.js up).
     function fileUp() {
         if (filePlaces)
             return;
-        if (!filePlace || fileFolder === filePlace.path || fileFolder === "/") {
+        const next = Files.up(fileFolder);
+        if (next === null)
             showFilePlaces();
-            return;
-        }
-        goIntoFolder(Files.parent(fileFolder));
+        else
+            goIntoFolder(next);
     }
 
     function showFilePlaces() {

@@ -65,6 +65,52 @@ TestCase {
         compare(Files.split("/etc/ho", "/p", home), { folder: "/etc", search: "ho", typedPath: true });
     }
 
+    function test_backspace_goes_up_to_the_root_then_the_places() {
+        // Past a project's root and Home, as far as / (#370).
+        compare(Files.up("/home/me/git/strata/docs"), "/home/me/git/strata");
+        compare(Files.up("/home/me/git/strata"), "/home/me/git");
+        compare(Files.up("/home/me"), "/home");
+        compare(Files.up("/home"), "/");
+        // From /, the places.
+        compare(Files.up("/"), null);
+    }
+
+    function test_a_path_typed_from_the_root_or_home() {
+        // Read as a path, in the places too (#370).
+        verify(Files.isPathText("/"));
+        verify(Files.isPathText("/etc/ho"));
+        verify(Files.isPathText("~/"));
+        verify(Files.isPathText("~/x/y"));
+        verify(!Files.isPathText("~"));
+        verify(!Files.isPathText("strata"));
+        verify(!Files.isPathText("src/"));
+        verify(!Files.isPathText(""));
+        // Each typed / a folder deeper, whatever the folder it is typed in.
+        compare(Files.split("/", "/home/me/git/strata", home).folder, "/");
+        compare(Files.split("/e", "/home/me/git/strata", home), { folder: "/", search: "e", typedPath: true });
+        compare(Files.split("/etc/", "/home/me/git/strata", home).folder, "/etc");
+        compare(Files.split("/etc/nix/", "/home/me/git/strata", home).folder, "/etc/nix");
+        compare(Files.split("~/x/", "/etc", home).folder, "/home/me/x");
+        // The folder is listed under its path and searched; no recent
+        // files of the project it was typed in, no project matches.
+        const etc = [
+            { name: "nix", dir: true, size: null, modified: 0, image: false },
+            { name: "hosts", dir: false, size: 10, modified: 0, image: false }
+        ];
+        const recent = { chosen: [{ path: "/home/me/git/strata/a.png", name: "a.png", folder: "", modified: 0, image: true }], changed: [] };
+        const hits = [{ path: "/home/me/git/strata/hosts.md", name: "hosts.md", folder: "", positions: [0] }];
+        const listed = Files.rows({ body: body(), folder: "/home/me/git/strata", place: strata, start: "/home/me/git/strata", query: "/etc/", listing: etc, recent: recent, hits: hits });
+        compare(keys(listed), ["# / etc /", "nix", "hosts"]);
+        compare(listed[1].entry.goTo, "/etc/nix");
+        compare(listed[2].entry.open, "/etc/hosts");
+        const searched = Files.rows({ body: body(), folder: "/home/me/git/strata", place: strata, start: "/home/me/git/strata", query: "/etc/ho", listing: etc, recent: recent, ranked: [{ index: 1, positions: [0, 1] }] });
+        compare(keys(searched), ["# / etc /", "hosts"]);
+        compare(searched[1].entry.open, "/etc/hosts");
+        const fromHome = Files.rows({ body: body(), folder: "/etc", place: null, query: "~/x/", listing: etc });
+        compare(keys(fromHome), ["# ~ / x /", "nix", "hosts"]);
+        compare(fromHome[1].entry.goTo, "/home/me/x/nix");
+    }
+
     function test_where_it_starts() {
         const ctx = { worktree: "/wt/strata-299", project: "/home/me/git/strata" };
         // Opening: the worktree, the project, the app's folder, home.
@@ -86,17 +132,24 @@ TestCase {
         ];
         const agents = [{ id: "a", projectId: 1, worktree: "/wt/strata-299", branch: "issue-299" }, { id: "b", projectId: 2, worktree: null }];
         const list = Files.places(projects, agents, body({ currentFolder: "/srv/share" }), i => "c" + i);
-        compare(list.map(p => p.name), ["strata", "strata · issue-299", "stewos", "Home", "Downloads", "share"]);
+        compare(list.map(p => p.name), ["strata", "strata · issue-299", "stewos", "Home", "Downloads", "share", "Root"]);
         compare(list[0].swatch, "c0");
         compare(list[0].hint, "active");
         compare(list[1].kind, "worktree");
         compare(list[5].hint, "the app's folder");
+        // The root is a place (#370).
+        compare(list[6].path, "/");
+        compare(list[6].hint, "/");
         // The app's folder when it is one already is not listed twice.
-        compare(Files.places(projects, [], body({ currentFolder: "/home/me/Downloads" }), null).length, 4);
+        compare(Files.places(projects, [], body({ currentFolder: "/home/me/Downloads" }), null).length, 5);
+        compare(Files.places(projects, [], body({ currentFolder: "/" }), null).length, 5);
         // The deepest place holding a folder; else /.
         compare(Files.placeFor("/home/me/git/strata/docs", list).name, "strata");
         compare(Files.placeFor("/home/me/notes", list).name, "Home");
         compare(Files.placeFor("/etc", list).path, "/");
+        compare(Files.placeFor("/etc", []).path, "/");
+        compare(Files.crumb("/etc", Files.placeFor("/etc", list), home), "/ etc /");
+        compare(Files.crumb("/", Files.placeFor("/", list), home), "/");
         compare(Files.crumb("/home/me/git/strata/docs", strata, home), "strata / docs /");
         compare(Files.crumb("/home/me/git/strata", strata, home), "strata /");
         compare(Files.crumb("/home/me/Music", strata, home), "~ / Music /");
