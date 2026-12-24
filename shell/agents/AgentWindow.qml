@@ -50,7 +50,8 @@
 //   Esc            interrupt the turn (the button in the box too); between
 //                  turns on the project tab, close the proposal card
 //                  (an issue's, or the orchestrator's: project.intake.dismiss)
-//                  from anywhere a field or popup does not take it first
+//                  from anywhere a field or popup does not take it first (in
+//                  an edited card's field, the first Esc only leaves it)
 //   Ctrl+Tab       next tab (Ctrl+Shift+Tab the previous one)
 //   Ctrl+1…9       the first to ninth tab (Ctrl+1: the project)
 //   Ctrl+N         the + new tab, which starts a session without intake
@@ -2554,7 +2555,9 @@ FloatingWindow {
                 else
                     win.startProposal(title, branch, brief, model, background);
             }
-            busy: win.busy && !win.handedOff
+            // A prompt on its way counts: Esc then must not close the card
+            // the user is refining.
+            busy: (win.busy || win.sending) && !win.handedOff
             onInterrupt: win.interrupt()
             onKeepTalking: reply.forceActiveFocus()
             onDiscard: {

@@ -1629,9 +1629,8 @@ impl AgentService {
                     on_the_way.armed = false;
                     self.handed_review_notes(id, &uuid);
                 }
-                if intake.is_some() {
-                    let notes = intake.as_ref().map_or(0, |l| l.notes);
-                    self.note_intake_prompt(id, &text, notes, now_ms());
+                if let Some(launch) = &intake {
+                    self.note_intake_prompt(id, &text, launch, now_ms());
                 }
                 self.note_prompt_model(id, &text);
                 Ok(())

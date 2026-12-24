@@ -786,6 +786,47 @@ Rectangle {
             card.issue = 0;
         }
 
+        function test_esc_in_an_edited_card_only_leaves_the_field() {
+            card.proposal = proposal({ proposedAt: 42 });
+            verify(!card.edited);
+            const briefField = find(card, "brief");
+            briefField.text = "Goal: changed.";
+            verify(card.edited);
+            // The first Esc, in the field: the keyboard goes back, the card
+            // (and the edits) stay.
+            briefField.forceActiveFocus();
+            keyClick(Qt.Key_Escape);
+            compare(talks.count, 1);
+            compare(cardDiscards.count, 0);
+            compare(briefField.text, "Goal: changed.");
+            // The next, from the reply box: closed.
+            verify(card.esc());
+            compare(cardDiscards.count, 1);
+            // A model picked is an edit too; picked back, it is not.
+            card.proposal = proposal({ proposedAt: 43 });
+            card.model = "opus";
+            verify(card.edited);
+            card.model = "";
+            verify(!card.edited);
+            // An issue's card, edited: the same.
+            card.issue = 257;
+            card.proposal = proposal({ proposedAt: 44 });
+            find(card, "title").text = "Projects: a default";
+            find(card, "title").forceActiveFocus();
+            keyClick(Qt.Key_Escape);
+            compare(talks.count, 2);
+            compare(cardDismisses.count, 0);
+            // While a turn runs or a prompt is on its way, Esc in an edited
+            // field interrupts as the reply box does; the card stays.
+            card.busy = true;
+            keyClick(Qt.Key_Escape);
+            compare(cardInterrupts.count, 1);
+            compare(talks.count, 2);
+            compare(cardDismisses.count, 0);
+            card.busy = false;
+            card.issue = 0;
+        }
+
         function test_the_card_is_plain_text() {
             card.proposal = proposal({ proposedAt: 7, title: "<b>bold</b>", brief: "<img src=x>" });
             compare(find(card, "brief").textFormat, TextEdit.PlainText);

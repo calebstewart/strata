@@ -7459,6 +7459,18 @@ async fn a_closed_proposal_goes_and_the_orchestrator_is_told() {
         .await
         .unwrap_err();
     assert_eq!(err.code, codes::NOT_FOUND);
+    // Nor while a Start of it is under way: a failed spawn keeps the card.
+    service.lock().intake_starting.insert(1);
+    let err = registry
+        .call(
+            "project.intake.dismiss",
+            json!({"project": 1, "proposedAt": at}),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("Start"), "{}", err.message);
+    service.lock().intake_starting.remove(&1);
+    assert_eq!(intake_part(&f)[0]["proposal"], card);
 
     // Closed: the card goes, nothing is started, and the conversation
     // stays the same one.
@@ -7483,8 +7495,15 @@ async fn a_closed_proposal_goes_and_the_orchestrator_is_told() {
         .await
         .is_err());
 
-    // The next prompt tells the orchestrator, once.
+    // A restart of strata-core keeps the card closed, and what the
+    // orchestrator is still to be told.
     service.host_detach(generation, now_ms());
+    drop(service);
+    let service = f.service();
+    project_list(&f, &service, &[(1, "strata")]);
+    assert_eq!(intake_part(&f)[0]["proposal"], Value::Null);
+
+    // The next prompt tells the orchestrator, once.
     let (host, _, _) = attach(&service, vec![]);
     service.prompt(&opened.agent, "next".into()).await.unwrap();
     let prompt = host
@@ -7505,12 +7524,16 @@ async fn a_closed_proposal_goes_and_the_orchestrator_is_told() {
         .as_str()
         .unwrap_or_default()
         .contains("[strata]")));
-
-    // Gone for good: not back after a restart of strata-core.
+    // Told: not again after another restart.
     drop(service);
     let service = f.service();
     project_list(&f, &service, &[(1, "strata")]);
-    assert_eq!(intake_part(&f)[0]["proposal"], Value::Null);
+    let (host, _, _) = attach(&service, vec![]);
+    service.prompt(&opened.agent, "third".into()).await.unwrap();
+    assert!(host.calls().iter().all(|(_, p)| !p["prompt"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("[strata] The user closed")));
 }
 
 /// The project list again, after a restart (the projects are in the

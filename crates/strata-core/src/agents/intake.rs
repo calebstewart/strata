@@ -182,6 +182,10 @@ pub(super) struct Intake {
     pub proposal: Option<Proposal>,
     /// The parked idea it was resumed from (or has been parked as), if any.
     pub idea: Option<i64>,
+    /// Proposals the user closed (`project.intake.dismiss`) that the
+    /// orchestrator has not been told of yet, oldest first: its next prompt
+    /// carries them. Stored, as the closed card is.
+    pub closed_notes: Vec<String>,
     /// Resumed and not prompted since: its next prompt carries a fresh
     /// snapshot.
     pub snapshot_due: bool,
@@ -555,12 +559,13 @@ fn checkout(program: &str, repo: &Path) -> (Option<String>, Vec<String>) {
 pub(super) fn load(conn: &Connection) -> rusqlite::Result<Vec<Intake>> {
     let mut stmt = conn.prepare(
         "SELECT project, session, started_at, last_activity, proposal, idea, snapshot_due,
-                first_prompt
+                first_prompt, closed_notes
          FROM project_intakes",
     )?;
     let rows = stmt.query_map([], |r| {
         let session: String = r.get(1)?;
         let proposal: Option<String> = r.get(4)?;
+        let closed_notes: Option<String> = r.get(8)?;
         Ok(Intake {
             project: r.get(0)?,
             agent: hosted_id(&session),
@@ -571,6 +576,9 @@ pub(super) fn load(conn: &Connection) -> rusqlite::Result<Vec<Intake>> {
             // propose again.
             proposal: proposal.and_then(|p| serde_json::from_str(&p).ok()),
             idea: r.get(5)?,
+            closed_notes: closed_notes
+                .and_then(|n| serde_json::from_str(&n).ok())
+                .unwrap_or_default(),
             snapshot_due: r.get(6)?,
             first_prompt: r.get(7)?,
             park: None,
@@ -585,11 +593,14 @@ fn save(conn: &Connection, session: &str, i: &Intake) -> rusqlite::Result<()> {
         .proposal
         .as_ref()
         .and_then(|p| serde_json::to_string(p).ok());
+    let closed_notes = (!i.closed_notes.is_empty())
+        .then(|| serde_json::to_string(&i.closed_notes).ok())
+        .flatten();
     conn.execute(
         "INSERT OR REPLACE INTO project_intakes
              (project, session, started_at, last_activity, proposal, idea, snapshot_due,
-              first_prompt)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+              first_prompt, closed_notes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             i.project,
             session,
@@ -598,7 +609,8 @@ fn save(conn: &Connection, session: &str, i: &Intake) -> rusqlite::Result<()> {
             proposal,
             i.idea,
             i.snapshot_due,
-            i.first_prompt
+            i.first_prompt,
+            closed_notes
         ],
     )?;
     Ok(())
@@ -616,11 +628,13 @@ pub(super) struct Launch {
     /// The snapshot, rendered for its system prompt.
     pub snapshot: String,
     /// What goes after the prompt's text: for a resumed idea's first new
-    /// prompt the fresh snapshot, and how the GitHub writes the user
-    /// answered since the last prompt ended.
+    /// prompt the fresh snapshot, the proposals the user closed and how the
+    /// GitHub writes the user answered since the last prompt ended.
     pub append: Option<String>,
     /// How many of the conversation's GitHub notes `append` carries.
     pub notes: usize,
+    /// How many of its closed proposals' notes.
+    pub closed: usize,
 }
 
 /// What goes before the snapshot appended to a resumed idea's first new
@@ -674,6 +688,7 @@ impl AgentService {
             snapshot: Some(snapshot),
             proposal: None,
             idea: None,
+            closed_notes: Vec::new(),
             snapshot_due: false,
             first_prompt: None,
             park: None,
@@ -1047,6 +1062,7 @@ impl AgentService {
             .map(|s| format!("{RESUMED}\n{}", s.render()))
             .into_iter()
             .collect();
+        append.extend(intake.closed_notes.iter().cloned());
         append.extend(intake.github.notes.iter().cloned());
         Ok(Some(Launch {
             resume: intake.started_at.is_some(),
@@ -1057,17 +1073,21 @@ impl AgentService {
                 .unwrap_or_default(),
             append: (!append.is_empty()).then(|| append.join("\n\n")),
             notes: intake.github.notes.len(),
+            closed: intake.closed_notes.len(),
         }))
     }
 
     /// The host has a prompt for intake agent `id` (whose session has now
     /// started, if it had not): `text`, as the user wrote it. The first is
     /// kept; a resumed idea's snapshot has gone with this one, and so have
-    /// the first `notes` GitHub notes. With them told, the receipt is done
-    /// with (one that came while this prompt was on its way stays).
-    pub(super) fn note_intake_prompt(&self, id: &str, text: &str, notes: usize, now: i64) {
+    /// the notes `launch` carried (one that came while this prompt was on
+    /// its way stays). With the GitHub notes told, the receipt is done with.
+    pub(super) fn note_intake_prompt(&self, id: &str, text: &str, launch: &Launch, now: i64) {
+        let (notes, closed) = (launch.notes, launch.closed);
         let mut inner = self.lock();
         if let Some(intake) = Self::intake_of(&mut inner, id) {
+            let closed = closed.min(intake.closed_notes.len());
+            intake.closed_notes.drain(..closed);
             let notes = notes.min(intake.github.notes.len());
             intake.github.notes.drain(..notes);
             if notes > 0 && intake.github.notes.is_empty() {
@@ -1428,6 +1448,12 @@ impl AgentService {
     /// prompt, and a new proposal brings a card back.
     pub fn dismiss_proposal(&self, project: i64, proposed_at: i64) -> Result<(), RpcError> {
         let mut inner = self.lock();
+        // A Start of it keeps the card if the spawn fails: not closed under it.
+        if inner.intake_starting.contains(&project) {
+            return Err(RpcError::invalid_params(
+                "a Start of this proposal is under way",
+            ));
+        }
         let intake = inner.intakes.get_mut(&project).ok_or_else(|| {
             RpcError::not_found(format!("project {project} has no intake conversation"))
         })?;
@@ -1439,8 +1465,9 @@ impl AgentService {
                     "this proposal is not the one shown: it was replaced, started or closed",
                 )
             })?;
-        // Told as the GitHub write's outcomes are, with the next prompt.
-        intake.github.notes.push(format!(
+        // Told with the next prompt, as the GitHub writes' outcomes are,
+        // but stored: the closed card is.
+        intake.closed_notes.push(format!(
             "[strata] The user closed your proposed session {} (branch {}) without starting \
              it. Propose it again only if they ask.",
             quote(&proposal.title),

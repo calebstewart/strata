@@ -53,12 +53,18 @@ Rectangle {
     // The issue it was built from, and its page; 0 for the orchestrator's.
     property int issue: 0
     property string issueUrl: ""
-    // The orchestrator's turn runs (Esc interrupts it first).
+    // The orchestrator's turn runs, or a prompt is on its way to it: Esc
+    // interrupts the turn (if any) and leaves the card.
     property bool busy: false
 
     readonly property string title: titleField.text.trim()
     readonly property string branch: branchField.text.trim()
     readonly property string brief: briefField.text.trim()
+    // Changed from the proposal: Esc in a field then only leaves the field.
+    readonly property bool edited: {
+        const p = proposal ?? {};
+        return titleField.text !== (p.title ?? "") || branchField.text !== (p.branch ?? "") || briefField.text !== (p.brief ?? "") || model !== (p.model ?? "");
+    }
     readonly property bool ready: title !== "" && branch !== "" && brief !== "" && !starting
     // Too narrow for the buttons with their keys: the labels drop them.
     readonly property bool narrow: wideButtons.advanceWidth + 8 * Theme.spaceM + 3 * Theme.spaceS > body.width
@@ -130,14 +136,19 @@ Rectangle {
     }
 
     // Ctrl+Enter in a field starts, Ctrl+Shift+Enter in the background;
-    // Esc closes the card, as it does from the reply box.
+    // Esc closes the card, as it does from the reply box, except on a card
+    // that was edited: then it only hands the keyboard back, and Esc from
+    // the reply box closes it.
     function fieldKey(event) {
         const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
         if (enter && (event.modifiers & Qt.ControlModifier)) {
             submit((event.modifiers & Qt.ShiftModifier) !== 0);
             event.accepted = true;
         } else if (event.key === Qt.Key_Escape) {
-            esc();
+            if (edited && !busy)
+                keepTalking();
+            else
+                esc();
             event.accepted = true;
         }
     }
