@@ -106,6 +106,20 @@
 // default), and closing any other way answers cancelled. The dialog
 // leaving the part (the app gave up) closes it.
 //
+// Apps' open and save dialogs (#299) are a mode the portal opens the same
+// way: strata-core's FileChooser puts a `fileChooser` dialog in the part,
+// and the palette lists a folder (files.js). The input is a path: what is
+// typed up to the last `/` is the folder (from the crumb, or from `/` or
+// `~`), and the rest searches it, then the whole git project (from two
+// characters). With nothing typed, the project's recent files come first.
+// Enter goes into a folder or chooses a file; Backspace on an empty line
+// goes up, and past the place's root to Places (Ctrl+G): every project
+// with its worktrees, Home, Downloads and the app's folder. Tab ticks
+// files when the app takes several, Ctrl+F the next filter, Alt+1…9 the
+// app's choices, Ctrl+H hidden files. Saving, the input is the name, and
+// a name that exists takes a second Enter. strata-core reads the disk
+// (portal.files.*) and checks the answer; closing without one cancels.
+//
 // The system tray (#343): every tray item is an entry (Enter activates it,
 // `tray.activate`), and one with a menu has "<app> menu…" too. A tray menu
 // is a mode of its own (`trayMenu`), entered from that entry or from the
@@ -133,6 +147,7 @@ import "conversations.js" as Conversations
 import "share.js" as Share
 import "permissions.js" as Permissions
 import "chooser.js" as Chooser
+import "files.js" as Files
 import "firstopen.js" as FirstOpen
 import "../tray"
 import "../tray/tray.js" as Tray
@@ -262,6 +277,36 @@ PanelWindow {
     property var choosing: null
     property bool chooseAlways: false
     property var choosersDone: ({})
+    // The file chooser being answered (#299, a `fileChooser` portal
+    // dialog; files.js): { id, body, app }. While set, the list is
+    // `fileFolder`'s entries (`fileListing`, for the folder `fileListed`)
+    // or, with `filePlaces`, the places. `filePlace` is the place the
+    // folder is in (its crumb, its recent files, the project searched),
+    // `fileStart` where it started. `fileFilter` is the filter's index,
+    // `fileChoices` the app's choices changed ({id: value}), `fileTicked`
+    // the files ticked ({path: true}).
+    property var filing: null
+    property string fileFolder: ""
+    property var filePlace: null
+    property string fileStart: ""
+    property var fileListing: null
+    property string fileListed: ""
+    property string fileError: ""
+    property var fileRecent: null
+    property var fileHits: []
+    property string fileHitsFor: ""
+    property bool fileHidden: false
+    property var fileFilter: null
+    property var fileChoices: ({})
+    property var fileTicked: ({})
+    property bool filePlaces: false
+    // What a save would write over (portal.files.stat): {path: {exists,
+    // dir, size}}. A save row waits for it: the listing leaves out what
+    // the filter and hidden files hide.
+    property var fileStats: ({})
+    property int fileListSeq: 0
+    property int fileHitSeq: 0
+    readonly property var filePlaceList: filing ? Files.places(StrataState.projects, StrataState.parts.agents ?? [], filing.body, i => Theme.projectColor(i)) : []
     // The clipboard history mode: while set, the list is the clips and
     // Enter puts one back on the clipboard. `clipsFrom` is how it was
     // entered: "bind" (Esc closes) or "palette" (Esc goes back to the
@@ -377,7 +422,7 @@ PanelWindow {
     readonly property string toggleLabels: Entries.toggles(toggleState).map(e => e.label).join("\n")
 
     onToggleLabelsChanged: {
-        if (open && !sending && !sharing && !choosing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !clipping && !searchingHistory && !focusFor && !opensFor && !trayMenu)
+        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !clipping && !searchingHistory && !focusFor && !opensFor && !trayMenu)
             refresh(false);
     }
 
@@ -467,7 +512,7 @@ PanelWindow {
         // Windows are fetched fresh: they change far more often than
         // anything else the palette lists. Picking an agent or a clip
         // needs neither.
-        if (!sending && !sharing && !choosing && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !searchingHistory && !trayMenu) {
+        if (!sending && !sharing && !choosing && !filing && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !searchingHistory && !trayMenu) {
             StrataState.call("window.list", {}, (err, list) => {
                 if (!err && open) {
                     windows = list;
@@ -625,6 +670,13 @@ PanelWindow {
             choosing = null;
             answerChooser({ id: id, response: 1 });
         }
+        // Closed without a choice: the app gets no file.
+        if (filing) {
+            const id = filing.id;
+            filing = null;
+            answerChooser(Files.cancel(id));
+        }
+        endFilesState();
         // Closed without going ahead: the apps asked at query-end are told
         // the session runs on (goAhead clears the query before closing).
         confirming = -1;
@@ -1030,6 +1082,10 @@ PanelWindow {
             refreshChooser(resetSelection);
             return;
         }
+        if (filing) {
+            refreshFiles(resetSelection);
+            return;
+        }
         if (searchingHistory) {
             refreshHistory(resetSelection);
             return;
@@ -1137,7 +1193,9 @@ PanelWindow {
         if (entry.power && entry.key === endKey && endAsking)
             return;
 
-        if (opensFor && entry.opener !== undefined) {
+        if (filing) {
+            activateFile(entry, false);
+        } else if (opensFor && entry.opener !== undefined) {
             saveOpeners(entry);
         } else if (entry.share) {
             chooseShare(entry.share);
@@ -1464,7 +1522,7 @@ PanelWindow {
     // A menu, from "<app> menu…" (`from` "palette") or the overlay's chips
     // (`from` "overlay"). `target` is { id, name, stop }: TrayMenus.show's.
     function showTrayMenu(target, from) {
-        if (open && (sending || sharing || choosing || typing || listingDesigns || listingKeys || listingPermissions || clipping || searchingHistory || focusFor || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || clipping || searchingHistory || focusFor || opensFor || trayMenu))
             close();
         trayMenu = {
             id: target.id ?? "",
@@ -1619,7 +1677,7 @@ PanelWindow {
     // "App shortcuts…" (`from` "palette"), or an app's ConfigureShortcuts
     // (`from` "app", only `app`'s; Esc closes).
     function showKeys(app, from) {
-        if (open && (sending || sharing || choosing || typing || listingDesigns || listingPermissions || clipping || searchingHistory || focusFor || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingPermissions || clipping || searchingHistory || focusFor || opensFor || trayMenu))
             close();
         listingKeys = true;
         keysApp = app ?? "";
@@ -1918,7 +1976,7 @@ PanelWindow {
     // search) or `palette conversations` (`from` "bind": Esc closes).
     function showConversations(from) {
         // Over another mode: that one is left the way closing would.
-        if (open && (sending || sharing || choosing || typing || listingDesigns || listingKeys || listingPermissions || clipping || focusFor || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || clipping || focusFor || opensFor || trayMenu))
             close();
         searchingHistory = true;
         historyFrom = from;
@@ -2070,7 +2128,7 @@ PanelWindow {
 
     function showClipboard(from) {
         // Mod+V over another mode leaves it the way closing would.
-        if (open && (sending || sharing || choosing || typing || listingDesigns || listingKeys || listingPermissions || searchingHistory || focusFor || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || searchingHistory || focusFor || opensFor || trayMenu))
             close();
         clipping = true;
         clipsFrom = from;
@@ -2141,8 +2199,8 @@ PanelWindow {
     function beginSend(params) {
         if (!params || typeof params.shot !== "number")
             return;
-        // Over a share or an app chooser: that one is cancelled.
-        if (open && (sharing || choosing))
+        // Over a share or a chooser: that one is cancelled.
+        if (open && (sharing || choosing || filing))
             close();
         // A pick replacing another: strata-core has offered that one's toast
         // again already, so it is not cancelled here.
@@ -2473,12 +2531,23 @@ PanelWindow {
             }
             return;
         }
+        // The app gave up (the frontend closed the request).
+        if (filing) {
+            if (!list.find(d => d.id === filing.id && d.kind === "fileChooser")) {
+                filing = null;
+                close();
+            }
+            return;
+        }
         // The palette in use (a search, a share being picked, a prompt
         // being written): the chooser waits until it closes.
         if (open)
             return;
-        const next = Chooser.pending(list, choosersDone);
-        if (next)
+        // The oldest of either kind.
+        const next = Files.pending(list, choosersDone);
+        if (next && next.kind === "fileChooser")
+            beginFiles(next);
+        else if (next)
             beginChooser(next);
     }
 
@@ -2552,6 +2621,412 @@ PanelWindow {
                 activate(current);
             }
         });
+    }
+
+    // --- the file chooser (#299) ---------------------------------------------
+
+    // Where the dialog starts: the focused project's agent window's
+    // worktree, else the project (files.js startFolder).
+    function fileContext() {
+        const p = StrataState.projects.find(x => x.active) ?? null;
+        if (!p || p.home)
+            return { worktree: "", project: "" };
+        const shown = AgentWindows.selected[String(p.id)] ?? "";
+        const agent = (StrataState.parts.agents ?? []).find(a => a.id === shown) ?? null;
+        return { worktree: agent?.worktree ?? "", project: p.path ?? "" };
+    }
+
+    function beginFiles(d) {
+        const body = d.body ?? {};
+        const entry = d.appId ? (DesktopEntries.byId(d.appId) ?? DesktopEntries.heuristicLookup(d.appId)) : null;
+        filing = { id: d.id, body: body, app: entry?.name ?? "" };
+        fileStart = Files.startFolder(body, fileContext());
+        fileFolder = fileStart;
+        filePlace = Files.placeFor(fileStart, filePlaceList);
+        fileFilter = typeof body.currentFilter === "number" ? body.currentFilter : null;
+        fileChoices = {};
+        fileTicked = {};
+        fileHidden = false;
+        filePlaces = false;
+        fileListing = null;
+        fileListed = "";
+        fileError = "";
+        fileRecent = null;
+        fileHits = [];
+        fileHitsFor = "";
+        fileStats = {};
+        show();
+        const screen = Quickshell.screens.find(s => s.name === d.monitor);
+        if (screen)
+            targetScreen = screen;
+        // Saving: the app's name (else the name of the file it saves
+        // over), its stem selected, so typing replaces it and keeps the
+        // extension.
+        const name = body.currentName || (body.currentFile ? Files.baseName(body.currentFile) : "");
+        if (Files.method(body) === "save" && name) {
+            input.text = name;
+            const dot = name.lastIndexOf(".");
+            input.select(0, dot > 0 ? dot : name.length);
+        }
+        loadRecent();
+    }
+
+    function endFilesState() {
+        filing = null;
+        filePlaces = false;
+        fileListing = null;
+        fileListed = "";
+        fileRecent = null;
+        fileHits = [];
+        fileListSeq++;
+        fileHitSeq++;
+        fileSearchTimer.stop();
+    }
+
+    function loadFolder(folder) {
+        const seq = ++fileListSeq;
+        fileListed = folder;
+        fileListing = null;
+        fileError = "";
+        // Looked at again in the new folder (or with hidden files now).
+        fileStats = {};
+        StrataState.call("portal.files.list", {
+            dialog: filing.id,
+            folder: folder,
+            hidden: fileHidden,
+            filter: fileFilter ?? undefined
+        }, (err, result) => {
+            if (seq !== fileListSeq || !filing)
+                return;
+            fileListing = err ? [] : (result.entries ?? []);
+            fileError = err ? err.message : (result.truncated ? "Only the first " + result.entries.length + " are listed" : "");
+            refresh(false);
+        });
+    }
+
+    function loadRecent() {
+        if (!filing || !filePlace)
+            return;
+        const dialog = filing.id;
+        StrataState.call("portal.files.recent", {
+            dialog: dialog,
+            root: filePlace.path,
+            filter: fileFilter ?? undefined
+        }, (err, result) => {
+            if (!filing || filing.id !== dialog)
+                return;
+            fileRecent = err ? null : result;
+            refresh(false);
+        });
+    }
+
+    // The project search, 120 ms after the typing stops.
+    Timer {
+        id: fileSearchTimer
+
+        interval: 120
+        onTriggered: root.searchFiles()
+    }
+
+    function searchFiles() {
+        if (!filing || !filePlace)
+            return;
+        const q = query.trim();
+        const seq = ++fileHitSeq;
+        StrataState.call("portal.files.search", {
+            dialog: filing.id,
+            root: filePlace.path,
+            query: q,
+            filter: fileFilter ?? undefined
+        }, (err, result) => {
+            if (seq !== fileHitSeq || !filing)
+                return;
+            fileHits = err ? [] : (result.hits ?? []);
+            fileHitsFor = q;
+            refresh(false);
+        });
+    }
+
+    function refreshFiles(resetSelection) {
+        const body = filing.body;
+        const sp = Files.split(query, fileFolder, body.home);
+        if (!filePlaces && sp.folder !== fileListed)
+            loadFolder(sp.folder);
+        // From two characters, not saving, not a path from / or ~.
+        const q = query.trim();
+        const wantsHits = !filePlaces && !Files.saving(body) && sp.search.trim().length >= 2 && !q.startsWith("/") && !q.startsWith("~");
+        if (!wantsHits) {
+            fileSearchTimer.stop();
+            fileHits = [];
+            fileHitsFor = "";
+        } else if (q !== fileHitsFor) {
+            fileSearchTimer.restart();
+        }
+        const seq = ++rankSeq;
+        resetOnRank = resetOnRank || resetSelection;
+        // Saving: what the save would write over is looked at first, and
+        // the rows (and an Enter meanwhile) wait for it.
+        if (!filePlaces && Files.saving(body)) {
+            const unseen = Files.saveTargets(body, query, fileFolder).filter(t => !fileStats[t]);
+            if (unseen.length > 0) {
+                rankPending = true;
+                statFiles(unseen, seq);
+                return;
+            }
+        }
+        const selected = results[current] ? results[current].entry.key : null;
+        const search = filePlaces ? q : sp.search.trim();
+        const finish = (ranked, placeRanked) => {
+            if (seq !== rankSeq || !filing)
+                return;
+            rankPending = false;
+            const reset = resetOnRank;
+            resetOnRank = false;
+            confirming = -1;
+            const rows = Files.rows({
+                body: body,
+                folder: fileFolder,
+                place: filePlace,
+                start: fileStart,
+                query: filePlaces ? "" : query,
+                listing: sp.folder === fileListed ? fileListing : null,
+                ranked: ranked,
+                recent: fileRecent,
+                hits: fileHits,
+                ticked: fileTicked,
+                now: Date.now(),
+                clock: ms => clockText(ms),
+                inPlaces: filePlaces,
+                placeList: filePlaceList,
+                placeRanked: placeRanked,
+                stats: fileStats
+            });
+            results = rows;
+            const kept = reset || !selected ? -1 : rows.findIndex(r => !r.entry.header && r.entry.key === selected);
+            current = kept >= 0 ? kept : Files.preselected(rows);
+            if (activateWhenRanked) {
+                activateWhenRanked = false;
+                if (bringWhenRanked)
+                    activateFile(results[current]?.entry ?? null, true);
+                else
+                    activate(current);
+            }
+        };
+        rankPending = true;
+        if (filePlaces) {
+            if (search === "") {
+                finish(null, null);
+                return;
+            }
+            const items = filePlaceList.map(p => ({ kind: "place", key: p.path, label: p.name, extra: p.path }));
+            StrataState.call("palette.rank", { query: search, items: items, limit: 200 }, (err, ranked) => finish(null, err ? null : ranked));
+            return;
+        }
+        const listing = sp.folder === fileListed ? fileListing : null;
+        if (search === "" || !listing) {
+            finish(null, null);
+            return;
+        }
+        const entries = listing.map(e => Files.entryFor(e, sp.folder, 0, null));
+        StrataState.call("palette.rank", { query: search, items: Files.rankItems(entries), limit: 200 }, (err, ranked) => finish(err ? null : ranked, null));
+    }
+
+    function statFiles(paths, seq) {
+        const dialog = filing.id;
+        StrataState.call("portal.files.stat", { dialog: dialog, paths: paths }, (err, result) => {
+            if (!filing || filing.id !== dialog)
+                return;
+            const next = Object.assign({}, fileStats);
+            if (err) {
+                // Not known: taken as there, so replacing still asks.
+                for (const p of paths)
+                    next[p] = { exists: true, dir: false, unknown: true };
+                status = "Cannot check the name: " + err.message;
+            } else {
+                for (const st of result.stats ?? [])
+                    next[st.path] = st;
+            }
+            fileStats = next;
+            if (seq === rankSeq)
+                refresh(false);
+        });
+    }
+
+    // Into `folder`, keeping a name being typed for a save (`clearName`:
+    // the name was the folder's, so the app's own comes back).
+    function goIntoFolder(folder, clearName) {
+        const body = filing.body;
+        const typed = Files.saving(body) ? Files.split(query, fileFolder, body.home).search : "";
+        const name = clearName ? (body.currentName || "") : typed;
+        fileFolder = Files.normalize(folder);
+        const place = Files.placeFor(fileFolder, filePlaceList);
+        const moved = !filePlace || place.path !== filePlace.path;
+        filePlace = place;
+        filePlaces = false;
+        input.text = Files.method(body) === "save" ? name : "";
+        if (moved)
+            loadRecent();
+        refresh(true);
+    }
+
+    // Backspace on an empty line: up a folder, and from a place's root to
+    // the places.
+    function fileUp() {
+        if (filePlaces)
+            return;
+        if (!filePlace || fileFolder === filePlace.path || fileFolder === "/") {
+            showFilePlaces();
+            return;
+        }
+        goIntoFolder(Files.parent(fileFolder));
+    }
+
+    function showFilePlaces() {
+        filePlaces = true;
+        input.text = "";
+        refresh(true);
+    }
+
+    function endFilePlaces() {
+        filePlaces = false;
+        input.text = "";
+        refresh(true);
+    }
+
+    function goPlace(place) {
+        filePlace = place;
+        fileFolder = place.path;
+        filePlaces = false;
+        input.text = "";
+        loadRecent();
+        refresh(true);
+    }
+
+    function answerFiles(params) {
+        filing = null;
+        answerChooser(params);
+        close();
+    }
+
+    // Enter (or Shift+Enter, `shift`) on a row of the file chooser.
+    function activateFile(entry, shift) {
+        if (!filing || !entry || entry.header || entry.inert)
+            return;
+        const body = filing.body;
+        const id = filing.id;
+        const filter = (body.filters ?? []).length > 0 ? fileFilter : null;
+        if (entry.place) {
+            goPlace(entry.place);
+        } else if (entry.checking) {
+            // Still being looked at: the Enter waits for it.
+            activateWhenRanked = true;
+            bringWhenRanked = false;
+            refresh(false);
+        } else if (shift && body.directory && entry.choose) {
+            const ticked = Files.tickedPaths(fileTicked);
+            answerFiles(Files.answerOpen(id, body.multiple && ticked.length > 0 ? ticked : [entry.choose], fileChoices, filter));
+        } else if (shift && Files.saving(body) && entry.goTo && !entry.clearName) {
+            // Save in the selected folder: in, then Enter on its save row
+            // once what it would replace is known.
+            goIntoFolder(entry.goTo, false);
+            bringWhenRanked = false;
+            if (rankPending)
+                activateWhenRanked = true;
+            else
+                activate(current);
+        } else if (entry.goTo) {
+            goIntoFolder(entry.goTo, !!entry.clearName);
+        } else if (entry.choose) {
+            const ticked = Files.tickedPaths(fileTicked);
+            answerFiles(Files.answerOpen(id, body.multiple && ticked.length > 0 ? ticked : [entry.choose], fileChoices, filter));
+        } else if (entry.open) {
+            const ticked = Files.tickedPaths(fileTicked);
+            answerFiles(Files.answerOpen(id, body.multiple && ticked.length > 0 ? ticked : [entry.open], fileChoices, filter));
+        } else if (entry.nameFrom) {
+            // Saving over a file: its name, then Enter on the save row.
+            const slash = query.lastIndexOf("/");
+            input.text = query.slice(0, slash + 1) + entry.nameFrom;
+        } else if (entry.saveTo !== undefined) {
+            if (!entry.saveTo)
+                fail("Type a name to save as");
+            else
+                answerFiles(Files.answerSave(id, entry.saveTo, fileChoices, filter));
+        } else if (entry.saveFolder) {
+            answerFiles(Files.answerSaveFiles(id, entry.saveFolder, fileChoices));
+        }
+    }
+
+    // The file chooser's keys; false for a key it leaves to the palette.
+    function fileKey(event) {
+        const ctrl = event.modifiers & Qt.ControlModifier;
+        const alt = event.modifiers & Qt.AltModifier;
+        const shift = event.modifiers & Qt.ShiftModifier;
+        const body = filing.body;
+        if (event.key === Qt.Key_Escape) {
+            if (filePlaces)
+                endFilePlaces();
+            else
+                close();
+            return true;
+        }
+        if (event.key === Qt.Key_Backspace && input.text === "" && !ctrl) {
+            fileUp();
+            return true;
+        }
+        if (ctrl && event.key === Qt.Key_G) {
+            filePlaces ? endFilePlaces() : showFilePlaces();
+            return true;
+        }
+        if (ctrl && event.key === Qt.Key_H) {
+            fileHidden = !fileHidden;
+            fileListed = "";
+            refresh(false);
+            return true;
+        }
+        if (ctrl && event.key === Qt.Key_F) {
+            if (body.directory || Files.method(body) === "saveFiles")
+                return true;
+            const next = Files.nextFilter(body, fileFilter);
+            if (next !== null && next !== fileFilter) {
+                fileFilter = next;
+                fileListed = "";
+                fileHitsFor = "";
+                loadRecent();
+                refresh(false);
+            }
+            return true;
+        }
+        if (alt && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
+            fileChoices = Files.stepChoice(body, fileChoices, event.key - Qt.Key_1);
+            return true;
+        }
+        if (body.multiple && !filePlaces && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
+            const entry = results[current]?.entry;
+            if (entry?.tick) {
+                const next = Object.assign({}, fileTicked);
+                if (next[entry.tick])
+                    delete next[entry.tick];
+                else
+                    next[entry.tick] = true;
+                fileTicked = next;
+                refresh(false);
+            }
+            return true;
+        }
+        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+            if (shift && !filePlaces && (body.directory || Files.saving(body))) {
+                if (rankPending) {
+                    activateWhenRanked = true;
+                    bringWhenRanked = true;
+                } else {
+                    activateFile(results[current]?.entry ?? null, true);
+                }
+            } else {
+                activate(current);
+            }
+            return true;
+        }
+        return false;
     }
 
     // Agents come and go, and change state, while it is up.
@@ -2652,6 +3127,21 @@ PanelWindow {
             y: box.border.width
             width: box.width - 2 * box.border.width
 
+            // Choosing a file: which app asks, and its title.
+            Text {
+                visible: !!root.filing
+                width: parent.width
+                height: visible ? implicitHeight : 0
+                topPadding: Theme.spaceM
+                leftPadding: Theme.spaceL + Theme.spaceXs
+                rightPadding: Theme.spaceL + Theme.spaceXs
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: root.filing ? Files.heading(root.filing.app, root.filing.body) : ""
+                color: Theme.text2
+                font: Theme.eyebrow
+            }
+
             Item {
                 width: parent.width
                 height: Theme.controlHeight + Theme.spaceS
@@ -2677,7 +3167,7 @@ PanelWindow {
                 Rectangle {
                     id: shareChip
 
-                    visible: !!root.sharing || !!root.choosing
+                    visible: !!root.sharing || !!root.choosing || !!root.filing
                     anchors.left: parent.left
                     anchors.leftMargin: Theme.spaceL
                     anchors.verticalCenter: parent.verticalCenter
@@ -2690,7 +3180,7 @@ PanelWindow {
                         id: shareLabel
 
                         anchors.centerIn: parent
-                        text: root.choosing ? "OPEN WITH" : "SHARE"
+                        text: root.filing ? Files.chip(root.filing.body, root.filePlaces) : root.choosing ? "OPEN WITH" : "SHARE"
                         color: Theme.background
                         font: Theme.eyebrow
                     }
@@ -2723,10 +3213,15 @@ PanelWindow {
                 Text {
                     id: prompt
                     anchors.left: parent.left
-                    anchors.leftMargin: Theme.spaceL + (root.sending ? thumb.width + Theme.spaceS : root.sharing || root.choosing ? shareChip.width + Theme.spaceS : root.searchingHistory ? historyChip.width + Theme.spaceS : 0)
+                    anchors.leftMargin: Theme.spaceL + (root.sending ? thumb.width + Theme.spaceS : root.sharing || root.choosing || root.filing ? shareChip.width + Theme.spaceS : root.searchingHistory ? historyChip.width + Theme.spaceS : 0)
                     anchors.verticalCenter: parent.verticalCenter
-                    text: root.sending || root.sharing || root.choosing || root.searchingHistory ? "" : "›"
-                    color: Theme.accent
+                    // Choosing a file: the folder's crumb, its start cut
+                    // off when long.
+                    width: root.filing ? Math.min(implicitWidth, box.width * 0.45) : implicitWidth
+                    elide: root.filing ? Text.ElideLeft : Text.ElideNone
+                    textFormat: Text.PlainText
+                    text: root.filing ? (root.filePlaces ? "" : Files.crumb(Files.split(root.query, root.fileFolder, root.filing.body.home).folder, root.filePlace, root.filing.body.home)) : root.sending || root.sharing || root.choosing || root.searchingHistory ? "" : "›"
+                    color: root.filing ? Theme.text3 : Theme.accent
                     font: Theme.withFont(Theme.title, { weight: Font.Normal })
                 }
 
@@ -2760,9 +3255,9 @@ PanelWindow {
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: (!!root.sending || !!root.sharing || !!root.choosing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor || !!root.opensFor || !!root.trayMenu) && input.text === ""
+                        visible: (!!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor || !!root.opensFor || !!root.trayMenu) && input.text === ""
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.trayMenu ? "Search " + Tray.crumbs(root.trayMenu.name, root.trayMenu.path) + "…" : root.opensFor ? root.opensFor.name + " opens with…" : root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? "Send screenshot to…" : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
+                        text: root.filing ? (root.filePlaces ? "Search projects and places" : Files.method(root.filing.body) === "save" ? "Type a name" : Files.method(root.filing.body) === "saveFiles" ? "Search for a folder" : "Search this folder, or type a path") : root.trayMenu ? "Search " + Tray.crumbs(root.trayMenu.name, root.trayMenu.path) + "…" : root.opensFor ? root.opensFor.name + " opens with…" : root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? "Send screenshot to…" : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
                         color: Theme.text3
                         font: parent.font
                     }
@@ -2804,6 +3299,8 @@ PanelWindow {
                                 root.switchSpawnField();
                             else
                                 return;
+                        } else if (root.filing && root.fileKey(event)) {
+                            // The file chooser's own keys (fileKey).
                         } else if (root.sharing && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
                             root.shareRemember = !root.shareRemember;
                         } else if (root.choosing && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
@@ -2865,6 +3362,44 @@ PanelWindow {
                             return;
                         }
                         event.accepted = true;
+                    }
+                }
+            }
+
+            // Choosing a file: the app's filters and choices.
+            Flow {
+                id: fileStrip
+
+                readonly property var chips: root.filing && !root.filePlaces ? Files.strip(root.filing.body, root.fileFilter, root.fileChoices) : []
+
+                visible: chips.length > 0
+                x: Theme.spaceL
+                width: parent.width - 2 * Theme.spaceL
+                height: visible ? implicitHeight + Theme.spaceS : 0
+                spacing: Theme.spaceS
+
+                Repeater {
+                    model: fileStrip.chips
+
+                    delegate: Rectangle {
+                        required property var modelData
+
+                        width: chipText.implicitWidth + 2 * Theme.spaceS
+                        height: chipText.implicitHeight + Theme.spaceXs
+                        radius: Theme.radiusChip
+                        color: "transparent"
+                        border.width: Theme.hairline
+                        border.color: modelData.on ? Theme.accent : Theme.muted
+
+                        Text {
+                            id: chipText
+
+                            anchors.centerIn: parent
+                            textFormat: Text.PlainText
+                            text: (modelData.hint ? modelData.hint + "  " : "") + modelData.label
+                            color: modelData.on ? Theme.accent : Theme.text2
+                            font: Theme.hint
+                        }
                     }
                 }
             }
@@ -3179,9 +3714,9 @@ PanelWindow {
                     query: root.query,
                     scope: root.historyScope,
                     all: root.historyAll
-                }) : root.sharing ? (root.query === "" ? "Nothing to share" : "No matches") : root.choosing ? (root.rankPending ? "" : root.query === "" ? "No apps" : "No matches") : root.query === "" ? "No agents or open projects" : "No matches"
+                }) : root.sharing ? (root.query === "" ? "Nothing to share" : "No matches") : root.choosing ? (root.rankPending ? "" : root.query === "" ? "No apps" : "No matches") : root.filing ? (root.fileError !== "" ? root.fileError : root.fileListing === null || root.rankPending ? "" : root.query === "" ? "Nothing here" : "No matches") : root.query === "" ? "No agents or open projects" : "No matches"
 
-                visible: root.status !== "" || (root.results.length === 0 && (root.query !== "" || !!root.sending || !!root.sharing || !!root.choosing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor || !!root.opensFor || !!root.trayMenu) && emptyText !== "")
+                visible: root.status !== "" || ((root.results.length === 0 || (!!root.filing && root.fileError !== "")) && (root.query !== "" || !!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor || !!root.opensFor || !!root.trayMenu) && emptyText !== "")
                 width: parent.width
                 height: visible ? Theme.rowHeight - Theme.spaceXs : 0
                 leftPadding: Theme.spaceL + Theme.spaceXs
@@ -3190,6 +3725,68 @@ PanelWindow {
                 text: root.status !== "" ? root.status : emptyText
                 color: root.status !== "" ? Theme.error : Theme.text3
                 font: Theme.body
+            }
+
+            // Choosing a file in a folder with images: the selected one's
+            // thumbnail, or what the file is. Always this tall while the
+            // rows have an image, so moving never resizes the box.
+            Item {
+                id: filePreview
+
+                readonly property var shown: Files.preview(root.results[root.current]?.entry ?? null)
+
+                visible: !!root.filing && !root.filePlaces && Files.method(root.filing.body) === "open" && !root.filing.body.directory && Files.hasImages(root.results)
+                width: parent.width
+                height: visible ? 3 * Theme.rowHeight - Theme.spaceS : 0
+
+                Rectangle {
+                    x: Theme.spaceS
+                    y: 0
+                    width: parent.width - 2 * Theme.spaceS
+                    height: parent.height - Theme.spaceXs
+                    radius: Theme.radiusRow
+                    color: Theme.surface
+
+                    Image {
+                        id: fileThumb
+
+                        x: Theme.spaceM
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 2 * height
+                        height: parent.height - 2 * Theme.spaceS
+                        visible: filePreview.shown.image !== ""
+                        source: filePreview.visible ? filePreview.shown.image : ""
+                        sourceSize.width: 2 * width
+                        sourceSize.height: 2 * height
+                        fillMode: Image.PreserveAspectFit
+                        asynchronous: true
+                    }
+
+                    Column {
+                        anchors.left: fileThumb.visible ? fileThumb.right : parent.left
+                        anchors.leftMargin: Theme.spaceM
+                        anchors.right: parent.right
+                        anchors.rightMargin: Theme.spaceM
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Theme.spaceXs
+
+                        Repeater {
+                            model: filePreview.shown.lines
+
+                            delegate: Text {
+                                required property var modelData
+                                required property int index
+
+                                width: parent.width
+                                elide: Text.ElideMiddle
+                                textFormat: Text.PlainText
+                                text: modelData
+                                color: index === 0 ? Theme.foreground : Theme.text3
+                                font: index === 0 ? Theme.label : Theme.hint
+                            }
+                        }
+                    }
+                }
             }
 
             // The clipboard history: the selected clip, always this tall
@@ -3426,6 +4023,27 @@ PanelWindow {
                             root.shareRemember = !root.shareRemember;
                     }
                 }
+            }
+
+            // Choosing a file: the keys.
+            Text {
+                visible: !!root.filing
+                width: parent.width
+                height: visible ? Theme.rowHeight - Theme.spaceXs : 0
+                leftPadding: Theme.spaceL + Theme.spaceXs
+                rightPadding: Theme.spaceL + Theme.spaceXs
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: root.filing ? Files.footer({
+                    body: root.filing.body,
+                    inPlaces: root.filePlaces,
+                    ticked: Files.tickedPaths(root.fileTicked).length,
+                    selected: root.results[root.current]?.entry ?? null,
+                    back: Files.crumb(root.fileFolder, root.filePlace, root.filing.body.home)
+                }) : ""
+                color: Theme.text3
+                font: Theme.hint
             }
 
             // What a project opens with: its setting now, and the keys.

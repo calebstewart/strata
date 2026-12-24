@@ -12,7 +12,7 @@
 //! wants to rank for itself). See docs/protocol.md.
 
 pub(crate) mod launch;
-mod rank;
+pub(crate) mod rank;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -38,7 +38,7 @@ fn decay(score: f64, age_secs: i64) -> f64 {
     score * 0.5f64.powf(age_secs.max(0) as f64 / HALF_LIFE_SECS)
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -46,7 +46,7 @@ fn now() -> i64 {
 }
 
 /// Adds one use of (`kind`, `key`) at time `at`.
-fn record(conn: &Connection, kind: &str, key: &str, at: i64) -> rusqlite::Result<()> {
+pub(crate) fn record(conn: &Connection, kind: &str, key: &str, at: i64) -> rusqlite::Result<()> {
     let previous: Option<(f64, i64)> = conn
         .query_row(
             "SELECT score, updated_at FROM palette_frecency WHERE kind = ?1 AND key = ?2",
@@ -66,7 +66,10 @@ fn record(conn: &Connection, kind: &str, key: &str, at: i64) -> rusqlite::Result
 }
 
 /// Every stored score, decayed to time `at`.
-fn scores(conn: &Connection, at: i64) -> rusqlite::Result<HashMap<(String, String), f64>> {
+pub(crate) fn scores(
+    conn: &Connection,
+    at: i64,
+) -> rusqlite::Result<HashMap<(String, String), f64>> {
     let mut stmt = conn.prepare("SELECT kind, key, score, updated_at FROM palette_frecency")?;
     let rows = stmt.query_map([], |row| {
         let (kind, key, score, updated): (String, String, f64, i64) =

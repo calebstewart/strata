@@ -28,7 +28,8 @@ use super::request::{self, Response};
 /// The dialog's kind in the `portalDialogs` part.
 pub const KIND: &str = "access";
 
-/// One of the dialog's `choices`.
+/// One of the dialog's `choices` (FileChooser's too: the same
+/// `a(ssa(ss)s)`, [`super::files`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Choice {
     pub id: String,
@@ -57,7 +58,7 @@ impl Choice {
         }
     }
 
-    fn allows(&self, value: &str) -> bool {
+    pub(crate) fn allows(&self, value: &str) -> bool {
         if self.options.is_empty() {
             value == "true" || value == "false"
         } else {
@@ -82,6 +83,51 @@ pub struct Dialog {
 
 type RawChoice = (String, String, Vec<(String, String)>, String);
 
+/// The call's `choices`: of the wrong type, none; an id given twice, the
+/// first (it could not be answered for each).
+pub(crate) fn parse_choices(options: &HashMap<String, OwnedValue>) -> Vec<Choice> {
+    let choices = options
+        .get("choices")
+        .and_then(|v| Vec::<RawChoice>::try_from(v.try_clone().ok()?).ok())
+        .unwrap_or_default();
+    let mut seen = std::collections::HashSet::new();
+    choices
+        .into_iter()
+        .filter(|(id, ..)| seen.insert(id.clone()))
+        .map(|(id, label, options, initial)| Choice::new(id, label, options, initial))
+        .collect()
+}
+
+/// `choices` as the part shows them.
+pub(crate) fn choices_view(choices: &[Choice]) -> Json {
+    json!(choices
+        .iter()
+        .map(|c| json!({
+            "id": c.id,
+            "label": c.label,
+            "options": c.options.iter().map(|(id, label)| json!({ "id": id, "label": label })).collect::<Vec<_>>(),
+            "initial": c.initial,
+        }))
+        .collect::<Vec<_>>())
+}
+
+/// Every choice's value, from the shell's `results.choices` (an object of
+/// id to value) where it is one the choice allows, else its initial one.
+pub(crate) fn chosen(choices: &[Choice], results: &Map<String, Json>) -> Vec<(String, String)> {
+    let answered = results.get("choices").and_then(Json::as_object);
+    choices
+        .iter()
+        .map(|c| {
+            let value = answered
+                .and_then(|a| a.get(&c.id))
+                .and_then(Json::as_str)
+                .filter(|v| c.allows(v))
+                .unwrap_or(&c.initial);
+            (c.id.clone(), value.to_owned())
+        })
+        .collect()
+}
+
 fn string(options: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
     options
         .get(key)
@@ -97,17 +143,7 @@ impl Dialog {
         body: String,
         options: &HashMap<String, OwnedValue>,
     ) -> Self {
-        let choices = options
-            .get("choices")
-            .and_then(|v| Vec::<RawChoice>::try_from(v.try_clone().ok()?).ok())
-            .unwrap_or_default();
-        let mut seen = std::collections::HashSet::new();
-        let choices = choices
-            .into_iter()
-            // An id twice could not be answered for each.
-            .filter(|(id, ..)| seen.insert(id.clone()))
-            .map(|(id, label, options, initial)| Choice::new(id, label, options, initial))
-            .collect();
+        let choices = parse_choices(options);
         Self {
             title,
             subtitle,
@@ -133,30 +169,14 @@ impl Dialog {
             "denyLabel": self.deny_label,
             "icon": self.icon,
             "modal": self.modal,
-            "choices": self.choices.iter().map(|c| json!({
-                "id": c.id,
-                "label": c.label,
-                "options": c.options.iter().map(|(id, label)| json!({ "id": id, "label": label })).collect::<Vec<_>>(),
-                "initial": c.initial,
-            })).collect::<Vec<_>>(),
+            "choices": choices_view(&self.choices),
         })
     }
 
     /// Every choice's value, from the shell's `results.choices` (an object
     /// of id to value) where it is one the choice allows.
     pub fn chosen(&self, results: &Map<String, Json>) -> Vec<(String, String)> {
-        let answered = results.get("choices").and_then(Json::as_object);
-        self.choices
-            .iter()
-            .map(|c| {
-                let value = answered
-                    .and_then(|a| a.get(&c.id))
-                    .and_then(Json::as_str)
-                    .filter(|v| c.allows(v))
-                    .unwrap_or(&c.initial);
-                (c.id.clone(), value.to_owned())
-            })
-            .collect()
+        chosen(&self.choices, results)
     }
 
     /// The call's response for the shell's answer.

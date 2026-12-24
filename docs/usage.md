@@ -303,6 +303,18 @@ When an app opens a file or link that no app is set to open (a PDF from the file
 
 **Always use this for every *PDF document*** (`Tab`, or click it) makes the app the default: the app that asked opens that kind of file with it from then on without asking, and other apps get it selected. strata keeps defaults in `~/.config/strata-mimeapps.list`, which comes before `mimeapps.list` and is strata's own, so it works when Home Manager manages `mimeapps.list`. To be asked again, remove the type's line there and the portal's own record of the choice, which it keeps per app: `flatpak permission-remove desktop-used-apps application/pdf`.
 
+## Choosing a file
+
+When an app asks for a file to open or a place to save one (an upload or a download in Chromium, an Electron app's Open or Save), the [palette](#palette) is the dialog, marked **FILES**, **SAVE** or **FOLDER**, with the app and its title above: "Chromium · Upload file".
+
+- **It starts where you work.** Opening, it starts in the focused project, or in the worktree of the session its agent window shows. With nothing typed, the project's recent files come first: up to five you chose here before, then up to three changed in the last day (a screenshot an agent just made). Saving, it starts where the app suggests (`~/Downloads` for a download).
+- **Type to search the folder, or type a path.** `src/por` lists `src/` and searches it for "por"; `/` and `~/` start from the root and home, and `../` goes up. From two letters, matches from the whole project (its git files) follow under "in *project*".
+- **`Enter`** goes into a folder or chooses a file. **`Backspace`** on an empty line goes up a folder, and from the top of a project to **Places** (also `Ctrl+G`): every project with its agents' worktrees, Home, Downloads and the app's folder. `Esc` goes back from Places.
+- **`Tab`** ticks files (or folders) when the app takes several; `Enter` then chooses the ticked ones. Choosing a folder, `Shift+Enter` chooses the selected one, and the first row chooses the folder you are in.
+- **Saving**, the line holds the name, its extension kept as you type. `Enter` on a folder goes in with the name, and `Shift+Enter` saves in it; a name that already exists (hidden or not) asks for a second `Enter` to replace it. Saving several files lists them, and which ones would be replaced.
+- **The app's filters and options** are under the line: `Ctrl+F` changes the filter (files it does not take are hidden), `Alt+1`…`Alt+9` flip the app's options. `Ctrl+H` shows hidden files. In a folder of images, the selected one is previewed under the list.
+- `Esc` or a click outside cancels: the app gets no file.
+
 ## Projects
 
 A project is a git repository with its own Hyprland workspace, named after its directory.

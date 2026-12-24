@@ -216,7 +216,7 @@ pub fn check_name(name: &str) -> Result<(), RpcError> {
 
 /// `git -C dir`, with no input, and none of the daemon's own environment
 /// pointing it at another repository.
-pub(super) fn command(program: &str, dir: &Path) -> Command {
+pub(crate) fn command(program: &str, dir: &Path) -> Command {
     let mut cmd = Command::new(program);
     cmd.arg("-C")
         .arg(dir)

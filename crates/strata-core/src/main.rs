@@ -301,6 +301,9 @@ async fn run(config: Config) -> Result<(), String> {
     // Portal dialogs (#286) are centred on the asking app's monitor.
     let portal_dialogs =
         portal::dialog::Dialogs::new(hub.clone(), Arc::new(PortalPlacer { hypr: hypr.clone() }));
+    // What the file chooser (#299) keeps recent files in, and lists git
+    // projects with: taken before the projects take theirs.
+    let (files_store, files_git) = (store.clone(), config.git.clone());
     // The Settings portal's appearance (#287), from theme.json.
     let portal_settings = portal::settings::Settings::new(
         config.theme.clone().map(PathBuf::from).unwrap_or_default(),
@@ -530,6 +533,15 @@ async fn run(config: Config) -> Result<(), String> {
         }),
     );
     portal::dialog::register(&mut registry, portal_dialogs.clone());
+    // Apps' open and save dialogs, in the palette (#299).
+    let portal_files = portal::files::rpc::Files::new(
+        portal_dialogs.clone(),
+        hub.clone(),
+        files_store,
+        files_git,
+        portal::chooser::data_dirs(),
+    );
+    portal::files::rpc::register(&mut registry, portal_files.clone());
     portal::settings::register(&mut registry, portal_settings.clone());
     if let Some(s) = &app_shortcuts {
         portal::shortcuts::rpc::register(&mut registry, s.clone());
@@ -606,6 +618,7 @@ async fn run(config: Config) -> Result<(), String> {
             portal::inhibit::names::from_desktop_entries,
             Some(tokens),
         ),
+        portal_files,
     ));
 
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -762,6 +775,7 @@ async fn start_portal(
     shortcuts: Option<Arc<portal::shortcuts::Shortcuts>>,
     background: Arc<portal::background::Background>,
     notifications: Arc<portal::notification::Intake>,
+    files: Arc<portal::files::rpc::Files>,
 ) {
     let builder = match zbus::connection::Builder::session() {
         Ok(builder) => builder,
@@ -783,6 +797,7 @@ async fn start_portal(
         Some(background),
         Some(notifications),
         portal::chooser::Defaults::from_env(),
+        Some(files),
     )
     .await
     {

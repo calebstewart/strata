@@ -187,6 +187,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The palette's file chooser (#299): paths, places, rows, the
+          # strip and the answers, offscreen.
+          file-chooser = import ./nix/tests/file-chooser.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The palette's "<project> opens with…" (#365): rows, ticking,
           # what is saved, offscreen.
           first-open = import ./nix/tests/first-open.nix {
