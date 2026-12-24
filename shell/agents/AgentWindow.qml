@@ -331,10 +331,16 @@ FloatingWindow {
     // A reply being edited that left the queue some other way (sent again
     // under a new uuid, withdrawn elsewhere): its editor goes. One the
     // session ended with comes back in the box first (restoreUnsent).
+    // Read from the agent itself: the properties made from it may not have
+    // caught up yet.
     onQueuedChanged: {
-        const open = queuedEdit;
-        if (open && unsentCount === 0 && restoring === "" && queuedBusy === "" && !queued.some(q => q.uuid === open.uuid))
-            setQueuedEdit(agent.id, null);
+        const a = agent;
+        const open = a ? queuedEdits[a.id] ?? null : null;
+        if (!open || !a.live || restoring !== "" || queuedBusy !== "")
+            return;
+        const there = list => (list ?? []).some(q => q.uuid === open.uuid);
+        if (!there(a.live.queued) && !there(a.live.unsent))
+            setQueuedEdit(a.id, null);
     }
     // The agent whose unsent replies are being taken back, or "".
     property string restoring: ""
@@ -2991,8 +2997,7 @@ FloatingWindow {
             reviewNotes: win.handedOff ? [] : win.reviewNotes
             reviewBranch: win.agent ? win.agent.branch ?? "" : ""
             queued: win.queued
-            queuedEditing: win.queuedEdit && win.queued.some(q => q.uuid === win.queuedEdit.uuid) ? win.queuedEdit.uuid : ""
-            queuedEditText: win.queuedEdit ? win.queuedEdit.text : ""
+            queuedEdit: win.queuedEdit && win.queued.some(q => q.uuid === win.queuedEdit.uuid) ? win.queuedEdit : null
             queuedSaving: !!win.agent && win.queuedBusy === win.agent.id
             attachments: win.handedOff ? [] : win.attached
             notesPath: win.design ? win.design.path : ""

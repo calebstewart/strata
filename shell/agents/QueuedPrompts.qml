@@ -40,9 +40,10 @@ FocusScope {
 
     // What to show: `live.queued` entries not taken yet, oldest first.
     property var prompts: []
-    // The uuid whose editor is open, and its draft when it opened.
-    property string editing: ""
-    property string editText: ""
+    // The open editor's reply and draft, {uuid, text} (the window's; its
+    // text is kept up to date as it is typed), or null.
+    property var draftOf: null
+    readonly property string editing: draftOf ? draftOf.uuid : ""
     // A save or keep is on its way: the editor is read-only.
     property bool saving: false
 
@@ -97,10 +98,58 @@ FocusScope {
         if (current >= prompts.length)
             current = prompts.length - 1;
     }
-    // The editor closed (saved, kept, the reply gone): back to the box.
+    // The rows, by uuid: kept across each publish of the queue (which
+    // happens on every tool call mid-turn), so an open editor, its caret
+    // and the hover stay as they are.
+    ListModel {
+        id: rowModel
+    }
+    property var byUuid: ({})
+    onShownChanged: sync()
+    Component.onCompleted: sync()
+
+    function sync() {
+        const map = {};
+        for (const p of prompts)
+            map[p.uuid] = p;
+        byUuid = map;
+        const want = shown.map(p => p.uuid);
+        for (let i = rowModel.count - 1; i >= 0; i--)
+            if (!want.includes(rowModel.get(i).uuid))
+                rowModel.remove(i);
+        for (let i = 0; i < want.length; i++) {
+            if (i < rowModel.count && rowModel.get(i).uuid === want[i])
+                continue;
+            let at = -1;
+            for (let k = i + 1; k < rowModel.count; k++)
+                if (rowModel.get(k).uuid === want[i]) {
+                    at = k;
+                    break;
+                }
+            if (at >= 0)
+                rowModel.move(at, i, 1);
+            else
+                rowModel.insert(i, {
+                    uuid: want[i]
+                });
+        }
+    }
+
+    // The editor had focus: when it closes (saved, kept, the reply gone),
+    // focus goes back to the box. So too when the queue empties under it.
+    property bool editorFocused: false
     onEditingChanged: {
-        if (editing === "" && activeFocus)
+        if (editing === "" && (activeFocus || editorFocused)) {
+            editorFocused = false;
             leave();
+        }
+    }
+    // Hidden, it keeps the focus (Qt does not move it): hand it on.
+    onVisibleChanged: {
+        if (!visible && (activeFocus || editorFocused)) {
+            editorFocused = false;
+            leave();
+        }
     }
 
     // Ctrl+Up from the reply box.
@@ -131,6 +180,12 @@ FocusScope {
     Keys.onPressed: event => {
         const q = current >= 0 && current < prompts.length ? prompts[current] : null;
         const plain = !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier));
+        // What the editor does not take (Up on its first line, anything
+        // while it saves) is not the list's.
+        if (editing !== "") {
+            event.accepted = plain;
+            return;
+        }
         if (event.key === Qt.Key_Up)
             move(-1);
         else if (event.key === Qt.Key_Down)
@@ -217,15 +272,15 @@ FocusScope {
             spacing: Theme.spaceXs
 
             Repeater {
-                model: root.shown
+                model: rowModel
 
                 delegate: Item {
                     id: row
 
-                    required property var modelData
+                    required property string uuid
                     required property int index
+                    readonly property var modelData: root.byUuid[uuid] ?? ({})
 
-                    readonly property string uuid: modelData.uuid
                     // Its place in the whole queue, oldest 0.
                     readonly property int place: root.hidden + index
                     readonly property bool editing: root.editing === uuid
@@ -427,9 +482,13 @@ FocusScope {
                                     font: Theme.body
 
                                     Component.onCompleted: {
-                                        text = root.editText;
+                                        text = root.draftOf ? root.draftOf.text : "";
                                         cursorPosition = length;
                                         forceActiveFocus();
+                                    }
+                                    onActiveFocusChanged: {
+                                        if (activeFocus)
+                                            root.editorFocused = true;
                                     }
                                     onTextChanged: root.draft(text)
 

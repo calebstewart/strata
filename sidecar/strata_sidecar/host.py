@@ -276,6 +276,11 @@ def track_queued(queued: dict[str, dict[str, Any]], message: dict[str, Any]) -> 
         del queued[entry["uuid"]]
 
 
+def _held(hosted: Hosted) -> list[str]:
+    """The prompts held, oldest first."""
+    return [e["uuid"] for e in hosted.queued.values() if e.get("held")]
+
+
 def _renamed(
     queued: dict[str, dict[str, Any]], old: str, new: str, entry: dict[str, Any]
 ) -> dict[str, dict[str, Any]]:
@@ -498,10 +503,17 @@ class Host:
     async def cancel(self, params: dict[str, Any]) -> dict[str, Any]:
         """`{"session", "uuid"}`: withdraws a queued prompt. Returns
         `{"cancelled": bool}`: false when Claude Code had already taken it
-        (or never had it). -32001 if the session is not open."""
+        (or never had it). A held one (`hold`) is dropped here. -32001 if the
+        session is not open."""
         hosted = self._get(_str(params, "session"))
         uuid = _str(params, "uuid")
         assert uuid is not None
+        entry = hosted.queued.get(uuid)
+        if entry is not None and entry.get("held"):
+            # Held, it is out of Claude Code's queue already: only here.
+            hosted.queued.pop(uuid, None)
+            hosted.sends.pop(uuid, None)
+            return {"cancelled": True}
         try:
             cancelled = await hosted.handle.cancel(uuid)
         except Exception as err:
@@ -516,9 +528,11 @@ class Host:
         and every prompt after it not taken are withdrawn from Claude Code,
         newest first, and wait here (`held`) until `release`. Returns
         `{"held": true, "uuids": [...]}`, every prompt held, oldest first;
-        or `{"held": false, "renamed": [{"old", "new"}]}` when Claude Code
-        had taken it (or does not have it): the ones withdrawn before that
-        was known were after it, and are sent again under new uuids."""
+        or `{"held": false, "renamed": [{"old", "new"}], "uuids": [...],
+        "error"?}` when Claude Code had taken it (or does not have it): the
+        ones withdrawn before that was known were after it, and are sent
+        again under new uuids; `uuids` are any still held (one that could
+        not be sent again, with `error`)."""
         hosted = self._get(_str(params, "session"))
         uuid = _str(params, "uuid")
         assert uuid is not None
@@ -526,7 +540,7 @@ class Host:
             entries = list(hosted.queued.values())
             at = next((i for i, e in enumerate(entries) if e["uuid"] == uuid), None)
             if at is None or entries[at]["taken"]:
-                return {"held": False, "renamed": []}
+                return {"held": False, "renamed": [], "uuids": _held(hosted)}
             if not entries[at].get("held"):
                 tail = [e for e in entries[at:] if not e["taken"] and not e.get("held")]
                 # Marked first: their `cancelled` may come before the answer.
@@ -555,10 +569,14 @@ class Host:
                     except _ResendFailed as failed:
                         # The session is going: what stays held is given
                         # back with it.
-                        return {"held": False, "renamed": failed.renamed, "error": failed.message}
-                    return {"held": False, "renamed": renamed}
-            held = [e["uuid"] for e in hosted.queued.values() if e.get("held")]
-            return {"held": True, "uuids": held}
+                        return {
+                            "held": False,
+                            "renamed": failed.renamed,
+                            "uuids": _held(hosted),
+                            "error": failed.message,
+                        }
+                    return {"held": False, "renamed": renamed, "uuids": _held(hosted)}
+            return {"held": True, "uuids": _held(hosted)}
 
     async def release(self, params: dict[str, Any]) -> dict[str, Any]:
         """`{"session", "uuid", "text"?}`: sends the held prompts again, in
@@ -763,6 +781,20 @@ class Host:
         content: list[dict[str, Any]] | None = None,
         attached: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
+        # Not while a hold or release is under way: whether it waits behind
+        # held prompts is only known once that is done.
+        async with hosted.holding:
+            return await self._send_now(hosted, prompt, uuid, text, content, attached)
+
+    async def _send_now(
+        self,
+        hosted: Hosted,
+        prompt: str,
+        uuid: str | None,
+        text: str,
+        content: list[dict[str, Any]] | None,
+        attached: list[dict[str, Any]] | None,
+    ) -> dict[str, Any]:
         # Before it goes: Claude Code may report it taken before `send`
         # returns.
         if uuid is not None:
@@ -771,7 +803,7 @@ class Host:
             for gone in set(hosted.sends) - set(hosted.queued):
                 del hosted.sends[gone]
             # Prompts are held (to be edited): this one waits behind them.
-            if any(e.get("held") for e in hosted.queued.values()):
+            if any(e.get("held") for e in hosted.queued.values() if e["uuid"] != uuid):
                 hosted.queued[uuid]["held"] = True
                 return {"held": True}
         hosted.busy = True

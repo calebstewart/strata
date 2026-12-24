@@ -408,6 +408,7 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         reply = await self.core.call("agent.host.hold", {"session": "s1", "uuid": "u2"})
         result = reply["result"]
         self.assertEqual(result["held"], False)
+        self.assertEqual(result["uuids"], [])
         self.assertEqual(session.cancelled, ["u4", "u3"])
         # u4 was out of the queue: sent again, once, after the others.
         (r,) = result["renamed"]
@@ -418,7 +419,7 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         # Taken already: not held at all.
         hosted.queued["u2"]["taken"] = True
         reply = await self.core.call("agent.host.hold", {"session": "s1", "uuid": "u2"})
-        self.assertEqual(reply["result"], {"held": False, "renamed": []})
+        self.assertEqual(reply["result"], {"held": False, "renamed": [], "uuids": []})
 
     async def test_an_edit_keeps_the_attachments_and_refuses_an_empty_reply(self) -> None:
         await self.spawn(uuid="u1")
@@ -444,6 +445,43 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         )
         # Kept as it was (no text): sent as it was.
         self.assertEqual((session.prompts[-1], session.contents[-1]), ("plain", None))
+
+    async def test_a_held_prompt_is_withdrawn_here(self) -> None:
+        session, hosted = await self.queue_three()
+        await self.core.call("agent.host.hold", {"session": "s1", "uuid": "u3"})
+        asked = len(session.cancelled)
+        # Claude Code no longer has it: not asked again.
+        session.cancels = False
+        reply = await self.core.call("agent.host.cancel", {"session": "s1", "uuid": "u4"})
+        self.assertEqual(reply["result"], {"cancelled": True})
+        self.assertEqual(len(session.cancelled), asked)
+        self.assertEqual(list(hosted.queued), ["u1", "u2", "u3"])
+        self.assertNotIn("u4", hosted.sends)
+
+    async def test_a_prompt_sent_during_a_hold_waits_for_its_end(self) -> None:
+        session, hosted = await self.queue_three()
+        # Claude Code had taken u2 by the time u2's cancel came: nothing is
+        # held once the hold is over, so the prompt sent meanwhile goes.
+        session.refuses = {"u2"}
+        gate = asyncio.Event()
+        cancel = session.cancel
+
+        async def slow(uuid: str) -> bool:
+            await gate.wait()
+            return await cancel(uuid)
+
+        session.cancel = slow
+        hold = asyncio.create_task(self.core.call("agent.host.hold", {"session": "s1", "uuid": "u2"}))
+        await asyncio.sleep(0.05)
+        send = asyncio.create_task(
+            self.core.call("agent.host.prompt", {"session": "s1", "prompt": "thanks", "uuid": "u5"})
+        )
+        await asyncio.sleep(0.05)
+        gate.set()
+        self.assertEqual((await hold)["result"]["held"], False)
+        self.assertEqual((await send)["result"], {})
+        self.assertEqual(session.prompts[-1], "thanks")
+        self.assertFalse(any(e.get("held") for e in hosted.queued.values()))
 
     async def test_a_held_prompt_that_cannot_be_sent_again_stays_held(self) -> None:
         session, hosted = await self.queue_three()

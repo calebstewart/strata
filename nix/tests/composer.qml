@@ -601,13 +601,13 @@ Rectangle {
             queuedSaves.clear();
             queuedKeeps.clear();
             queuedDrafts.clear();
+            queuedCancels.clear();
             c.queued = [
                 {uuid: "a", text: "also the changelg", truncated: false, midTurn: true, taken: false, held: true},
                 {uuid: "b", text: "and clippy", truncated: false, midTurn: true, taken: false, held: true}
             ];
             const q = queue();
-            c.queuedEditText = "also the changelg";
-            c.queuedEditing = "a";
+            c.queuedEdit = {uuid: "a", text: "also the changelg"};
             // It opens as an editor, focused, with the whole text.
             let editor = null;
             tryVerify(() => {
@@ -637,14 +637,30 @@ Rectangle {
             c.queuedSaving = false;
             keyClick(Qt.Key_Escape);
             compare(queuedKeeps.signalArguments[0][0], "a");
+            // Republished mid-turn (a new array, the same replies): the
+            // editor stays, with what was typed.
+            c.queued = c.queued.map(x => Object.assign({}, x));
+            wait(0);
+            verify(editor.activeFocus);
+            compare(editor.text, "also the changelog");
+            // Keys the editor does not take are not the list's.
+            keyClick(Qt.Key_Delete, Qt.NoModifier);
+            keyClick(Qt.Key_Up);
+            keyClick(Qt.Key_Up);
+            compare(queuedCancels.count, 0);
+            verify(editor.activeFocus);
             // Closed: back to the box.
-            c.queuedEditing = "";
+            c.queuedEdit = null;
             tryVerify(() => !q.activeFocus && layers()[2].activeFocus);
             // Held with no editor open (the shell restarted): Edit and Send.
             shown = texts(q, []);
             verify(shown.includes("↑ send"), shown);
             verify(shown.includes("held"), shown);
+            // The queue empties while the list has focus: back to the box.
+            keyClick(Qt.Key_Up, Qt.ControlModifier);
+            verify(q.activeFocus);
             c.queued = [];
+            tryVerify(() => layers()[2].activeFocus);
         }
 
         function test_more_than_three_queued_open_as_a_list() {

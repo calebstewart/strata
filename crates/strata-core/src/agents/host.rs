@@ -1546,6 +1546,10 @@ impl AgentService {
         let _claim;
         let (session, cwd, loaded, start) = {
             let mut inner = self.lock();
+            let behind_held = inner
+                .live
+                .get(id)
+                .is_some_and(|live| live.queued.iter().any(|q| q.held));
             let agent = Self::hosted(&mut inner, id)?;
             let start = Start {
                 model: agent.model.clone(),
@@ -1553,8 +1557,11 @@ impl AgentService {
                 model_picked: true,
             };
             // Sent while a turn runs, it waits behind it; sent to an idle
-            // agent, it is taken at once and never shown as waiting.
-            let mid_turn = agent.state.is_busy();
+            // agent, it is taken at once and never shown as waiting. Sent
+            // while replies are held (#388), it waits behind them, and an
+            // idle agent stays idle until they go.
+            let busy = agent.state.is_busy();
+            let mid_turn = busy || behind_held;
             let found = (
                 agent.session.clone(),
                 agent.cwd.clone(),
@@ -1595,14 +1602,16 @@ impl AgentService {
             let live = inner.live.entry(id.to_owned()).or_default();
             live.queue(&uuid, &shown, &text, mid_turn, now_ms());
             live.attach(&uuid, staged.iter().map(Sent::from).collect());
-            self.apply_locked(
-                &mut inner,
-                id,
-                &Activity::Working { tool: None },
-                detail,
-                false,
-                now_ms(),
-            );
+            if busy || !behind_held {
+                self.apply_locked(
+                    &mut inner,
+                    id,
+                    &Activity::Working { tool: None },
+                    detail,
+                    false,
+                    now_ms(),
+                );
+            }
             found
         };
 
@@ -1809,7 +1818,12 @@ impl AgentService {
             .unwrap_or_default();
         let renamed = reply.as_ref().ok().map(renames).unwrap_or_default();
         if let Some(live) = inner.live.get_mut(id) {
-            live.set_held(if held { &uuids } else { &[] });
+            // What the host still holds, whatever its answer; unknown when
+            // the call failed.
+            match &reply {
+                Ok(_) => live.set_held(&uuids),
+                Err(_) => live.hold_unknown(),
+            }
             for (old, new) in &renamed {
                 live.rename(old, new, None);
             }

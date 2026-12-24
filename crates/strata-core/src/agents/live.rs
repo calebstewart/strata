@@ -163,10 +163,30 @@ pub struct Live {
     /// the review notes they carried are put back ([`Self::was_untaken`]).
     #[serde(skip)]
     untaken: Vec<String>,
+    /// The last `command_lifecycle` state of prompts not (yet) queued here,
+    /// by uuid: a held prompt sent again under a new uuid can be reported
+    /// before the host's answer names it (#388), and [`Self::rename`] takes
+    /// it then.
+    #[serde(skip)]
+    unknown: Unknown,
 }
+
+/// [`Live::unknown`]: bookkeeping, never a change worth publishing.
+#[derive(Debug, Clone, Default)]
+struct Unknown(Vec<(String, String)>);
+
+impl PartialEq for Unknown {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Unknown {}
 
 /// Untaken prompts remembered, at most.
 const MAX_UNTAKEN: usize = 64;
+/// Lifecycle states of unknown prompts remembered, at most.
+const MAX_UNKNOWN: usize = 16;
 
 /// How full a session's context is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -393,6 +413,10 @@ pub struct Queued {
     /// `whole` is cut short (the host keeps only the start).
     #[serde(skip)]
     pub whole_truncated: bool,
+    /// Held, Claude Code has said it is withdrawn (`cancelled`): out of its
+    /// queue whatever the host's answer.
+    #[serde(skip)]
+    pub withdrawn: bool,
     /// Claude Code has reported it (`command_lifecycle`): it knows it, so
     /// it can be withdrawn, and is given back if never taken. One never
     /// reported (a host older than uuids) goes when the turn ends.
@@ -669,6 +693,7 @@ impl Live {
             held: false,
             whole: whole.to_owned(),
             whole_truncated: false,
+            withdrawn: false,
             attachments: Vec::new(),
             seen: false,
             in_flight: true,
@@ -714,10 +739,19 @@ impl Live {
         if self.queued[at].taken {
             return false;
         }
-        for q in self.queued[at..].iter_mut().filter(|q| !q.taken) {
+        for q in self.queued[at..].iter_mut().filter(|q| !q.taken && !q.held) {
             q.held = true;
+            q.withdrawn = false;
         }
         true
+    }
+
+    /// The host's hold call failed: what it holds is not known. Those
+    /// Claude Code said it withdrew are held; the others are not.
+    pub fn hold_unknown(&mut self) {
+        for q in &mut self.queued {
+            q.held = q.held && q.withdrawn;
+        }
     }
 
     /// The prompts the host holds are `uuids`, exactly.
@@ -757,6 +791,7 @@ impl Live {
         };
         q.uuid = new.to_owned();
         q.held = false;
+        q.withdrawn = false;
         q.taken = false;
         // The host has it, and Claude Code will report it under `new`.
         q.seen = true;
@@ -767,6 +802,11 @@ impl Live {
             q.truncated = truncated;
             q.whole = whole.to_owned();
             q.whole_truncated = false;
+        }
+        // Reported already, before the host's answer named it.
+        if let Some(at) = self.unknown.0.iter().position(|(u, _)| u == new) {
+            let (_, state) = self.unknown.0.remove(at);
+            self.lifecycle(&json!({"command_uuid": new, "state": state}));
         }
         true
     }
@@ -852,6 +892,7 @@ impl Live {
                         held: false,
                         whole: r.prompt.clone(),
                         whole_truncated: r.truncated,
+                        withdrawn: false,
                         attachments: r.attachments.clone(),
                         seen: true,
                         in_flight: false,
@@ -875,6 +916,16 @@ impl Live {
         let Some(uuid) = str_field(message, "command_uuid") else {
             return;
         };
+        // Not queued here (yet): kept, for [`Self::rename`].
+        if !self.queued.iter().any(|q| q.uuid == uuid) {
+            if let Some(state) = str_field(message, "state") {
+                let unknown = &mut self.unknown.0;
+                unknown.retain(|(u, _)| u != uuid);
+                unknown.push((uuid.to_owned(), state.to_owned()));
+                let skip = unknown.len().saturating_sub(MAX_UNKNOWN);
+                unknown.drain(..skip);
+            }
+        }
         match str_field(message, "state") {
             Some("started") | Some("queued") => {
                 let taken = str_field(message, "state") == Some("started");
@@ -887,7 +938,11 @@ impl Live {
                 self.unqueue(uuid);
             }
             // Withdrawn to be held: it waits in the host.
-            Some("cancelled") if self.queued.iter().any(|q| q.uuid == uuid && q.held) => {}
+            Some("cancelled") if self.queued.iter().any(|q| q.uuid == uuid && q.held) => {
+                if let Some(q) = self.queued.iter_mut().find(|q| q.uuid == uuid) {
+                    q.withdrawn = true;
+                }
+            }
             Some("cancelled") => {
                 let taken = self.queued.iter().any(|q| q.uuid == uuid && q.taken);
                 if self.unqueue(uuid) && !taken {

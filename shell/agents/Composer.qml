@@ -43,7 +43,7 @@
 // with × to withdraw it (`cancelQueued`) and Edit (`editQueued`) until the
 // agent takes it. Up in an empty box edits the newest; Ctrl+Up goes into
 // the list. The edit's draft, and its save and keep, are the window's
-// (`queuedEditing`, `queuedDraft`, `saveQueued`, `keepQueued`).
+// (`queuedEdit`, `queuedDraft`, `saveQueued`, `keepQueued`).
 //
 // Attachments (#235): what goes with the next prompt shows as chips
 // (AttachmentChips) between the queued replies and the box, each with × to
@@ -93,10 +93,9 @@ FocusScope {
     readonly property bool hasNotes: notes.length > 0 || reviewNotes.length > 0
     // Replies waiting for the agent (QueuedPrompts' `prompts`).
     property var queued: []
-    // The queued reply being edited (its uuid; "" for none), its draft
-    // when the editor opens, and whether its save is on its way.
-    property string queuedEditing: ""
-    property string queuedEditText: ""
+    // The queued reply being edited, {uuid, text} (its draft), or null;
+    // and whether its save is on its way.
+    property var queuedEdit: null
     property bool queuedSaving: false
     // What goes with the next prompt (AttachmentChips' `attachments`).
     property var attachments: []
@@ -490,8 +489,7 @@ FocusScope {
         width: box.width
         height: visible ? implicitHeight : 0
         prompts: root.queued
-        editing: root.queuedEditing
-        editText: root.queuedEditText
+        draftOf: root.queuedEdit
         saving: root.queuedSaving
         onCancel: uuid => root.cancelQueued(uuid)
         onEdit: uuid => root.editQueued(uuid)
@@ -837,7 +835,7 @@ FocusScope {
                     key: "Esc",
                     label: "stop turn"
                 });
-            if (root.queued.length > 0 && root.queuedEditing === "" && edit.text === "" && !root.picking)
+            if (root.queued.length > 0 && !root.queuedEdit && edit.text === "" && !root.picking)
                 out.unshift({
                     key: "↑",
                     label: "edit queued"
