@@ -18,8 +18,16 @@
 // issue, go with Approve; strata-core checks them again.
 //
 // Ctrl+Enter in its own title or body approves; in the reply box it never
-// does (it sends what is typed there). After Approve the card folds to the receipt (`receipt`: {ok, text, url})
-// until the next prompt is sent. A failure that wrote nothing stays on the
+// does (it sends what is typed there). After Approve the card folds to the
+// receipt (`receipt`: {ok, text, url, number, created, repo}) until the next
+// prompt is sent. A filed issue's receipt offers a session for it (#383):
+//
+//   Filed #352 "Drawer"     [Start session]  edit first…  open on GitHub ↗
+//
+// Start session starts the issue's card as it comes (startSession), edit
+// first… shows that card to change it first (editSession); while one is
+// open for the issue (`sessionAgent`), go to session instead. Only for an
+// issue filed here: an edit's or a close's receipt has none. A failure that wrote nothing stays on the
 // card as `error`, to try again or decline.
 //
 // Everything on it was written by the orchestrator or taken from GitHub:
@@ -36,6 +44,11 @@ Rectangle {
     property var receipt: null
     property bool approving: false
     property string error: ""
+    // The open session for the receipt's filed issue ("": none), and
+    // whether its Start is under way.
+    property string sessionAgent: ""
+    property bool startingSession: false
+    readonly property bool offersSession: folded && receipt.created === true && (receipt.number ?? 0) > 0
 
     readonly property string kind: write ? write.kind ?? "" : ""
     readonly property bool folded: !write && !!receipt
@@ -49,6 +62,9 @@ Rectangle {
     signal approve(var fields)
     signal decline
     signal openUrl(string url)
+    signal startSession(int issue, string repo)
+    signal editSession(int issue, string repo)
+    signal openSession(string agent)
 
     // The write the fields were filled from: only a new one replaces the
     // edits.
@@ -181,6 +197,27 @@ Rectangle {
 
     // ---- The receipt ----
 
+    // A link in the hint's grey, the foreground when hovered.
+    component Link: Text {
+        id: link
+
+        signal clicked
+
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        color: linkArea.containsMouse ? Theme.foreground : Theme.text3
+        font: Theme.hint
+
+        MouseArea {
+            id: linkArea
+
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: link.clicked()
+        }
+    }
+
     Row {
         id: receiptRow
 
@@ -189,13 +226,14 @@ Rectangle {
         x: Theme.spaceL
         y: Theme.spaceM
         width: parent.width - 2 * x
-        spacing: Theme.spaceS
+        spacing: Theme.spaceM
 
         Text {
             id: receiptText
 
             objectName: "receiptText"
-            width: parent.width - (receiptLink.visible ? receiptLink.width + parent.spacing : 0)
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - receiptActions.width - parent.spacing
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
             text: card.receipt ? card.receipt.text ?? "" : ""
@@ -203,22 +241,45 @@ Rectangle {
             font: Theme.label
         }
 
-        Text {
-            id: receiptLink
+        Row {
+            id: receiptActions
 
-            objectName: "receiptLink"
-            visible: !!card.receipt && (card.receipt.url ?? "") !== ""
-            textFormat: Text.PlainText
-            text: "open on GitHub ↗"
-            color: receiptLinkArea.containsMouse ? Theme.foreground : Theme.text3
-            font: Theme.hint
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Theme.spaceM
 
-            MouseArea {
-                id: receiptLinkArea
+            ChatButton {
+                objectName: "startSession"
+                visible: card.offersSession && card.sessionAgent === ""
+                label: card.startingSession ? "Starting…" : "Start session"
+                primary: true
+                tone: Theme.accent
+                available: !card.startingSession
+                onClicked: {
+                    if (!card.startingSession)
+                        card.startSession(card.receipt.number, card.receipt.repo ?? "");
+                }
+            }
 
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
+            Link {
+                objectName: "editSession"
+                visible: card.offersSession && card.sessionAgent === "" && !card.startingSession
+                text: "edit first…"
+                onClicked: card.editSession(card.receipt.number, card.receipt.repo ?? "")
+            }
+
+            Link {
+                objectName: "openSession"
+                visible: card.offersSession && card.sessionAgent !== ""
+                text: "go to session"
+                onClicked: card.openSession(card.sessionAgent)
+            }
+
+            Link {
+                id: receiptLink
+
+                objectName: "receiptLink"
+                visible: !!card.receipt && (card.receipt.url ?? "") !== ""
+                text: "open on GitHub ↗"
                 onClicked: card.openUrl(card.receipt.url)
             }
         }

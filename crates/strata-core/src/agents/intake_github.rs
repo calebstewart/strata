@@ -102,6 +102,11 @@ pub struct Receipt {
     /// The issue's or pull request's page.
     pub url: Option<String>,
     pub number: Option<u64>,
+    /// `number` is an issue this write filed (not one edited or closed):
+    /// the card offers to start a session for it (#383).
+    pub created: bool,
+    /// `owner/name`: where it was written.
+    pub repo: String,
 }
 
 /// An intake conversation's GitHub writes. Not stored.
@@ -397,6 +402,8 @@ impl AgentService {
                 text: format!("Unknown whether it was written: {}", err.message),
                 url: None,
                 number: None,
+                created: false,
+                repo: write.repo.clone(),
             },
             Err(err) => return Err(err),
         };
@@ -453,6 +460,7 @@ impl AgentService {
 /// Writes `action` with `c`, after checking GitHub has not moved since the
 /// card was made. An error only if nothing was written.
 fn perform(c: &github::Client, action: Action) -> Result<Receipt, RpcError> {
+    let repo = c.repo().to_string();
     let labelled = |w: &github::Written, did: &str| {
         let mut text = format!("{did} #{} {}", w.number, quote(&w.title));
         if !w.dropped.is_empty() {
@@ -471,6 +479,8 @@ fn perform(c: &github::Client, action: Action) -> Result<Receipt, RpcError> {
             text,
             url: Some(w.url.clone()),
             number: Some(w.number),
+            created: false,
+            repo: repo.clone(),
         }
     };
     match action {
@@ -485,7 +495,9 @@ fn perform(c: &github::Client, action: Action) -> Result<Receipt, RpcError> {
                 body: Some(body),
                 labels: Some(labels),
             };
-            Ok(labelled(&c.create_issue(&fields)?, "Filed"))
+            let mut receipt = labelled(&c.create_issue(&fields)?, "Filed");
+            receipt.created = true;
+            Ok(receipt)
         }
         Action::Update {
             issue,
@@ -543,6 +555,8 @@ fn perform(c: &github::Client, action: Action) -> Result<Receipt, RpcError> {
                 text,
                 url: Some(target.url),
                 number: Some(n),
+                created: false,
+                repo,
             })
         }
     }
