@@ -76,6 +76,18 @@ function isPathText(text) {
     return t.startsWith("/") || t.startsWith("~/");
 }
 
+// The places after the line changes to `text`: a path typed in them
+// leaves them, the text kept, and once the line is no longer a path
+// (deleted, or Ctrl+U) they are back. `s` is {inPlaces, pathFromPlaces};
+// going anywhere (a folder, a place) ends `pathFromPlaces` (#370).
+function placesFor(s, text) {
+    if (s.inPlaces && isPathText(text))
+        return { inPlaces: false, pathFromPlaces: true };
+    if (s.pathFromPlaces && !isPathText(text))
+        return { inPlaces: true, pathFromPlaces: false };
+    return { inPlaces: !!s.inPlaces, pathFromPlaces: !!s.pathFromPlaces };
+}
+
 // Where Backspace on an empty line goes from `folder`: up a folder, past a
 // place's root, as far as `/`; from `/`, null (the places, #370).
 function up(folder) {

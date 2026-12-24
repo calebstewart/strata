@@ -85,6 +85,19 @@ TestCase {
         verify(!Files.isPathText("strata"));
         verify(!Files.isPathText("src/"));
         verify(!Files.isPathText(""));
+        // Typed in the places, a path leaves them; deleted, they are back.
+        const places = { inPlaces: true, pathFromPlaces: false };
+        compare(Files.placesFor(places, "str"), places);
+        const typed = Files.placesFor(places, "/");
+        compare(typed, { inPlaces: false, pathFromPlaces: true });
+        compare(Files.placesFor(typed, "/etc/"), typed);
+        compare(Files.placesFor(typed, "~/x"), typed);
+        compare(Files.placesFor(typed, ""), places);
+        compare(Files.placesFor(typed, "~"), places);
+        // Typed in a folder, the places stay out of it.
+        const folder = { inPlaces: false, pathFromPlaces: false };
+        compare(Files.placesFor(folder, "/etc/"), folder);
+        compare(Files.placesFor(folder, ""), folder);
         // Each typed / a folder deeper, whatever the folder it is typed in.
         compare(Files.split("/", "/home/me/git/strata", home).folder, "/");
         compare(Files.split("/e", "/home/me/git/strata", home), { folder: "/", search: "e", typedPath: true });
