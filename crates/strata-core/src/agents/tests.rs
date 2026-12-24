@@ -6007,6 +6007,33 @@ async fn approving_a_design_sends_the_message_once_per_revision() {
         )
     );
     assert_eq!(designs_part(&f)[&id]["approved"], true);
+    assert_eq!(calls[0].1["text"], "Use the Toggle.");
+
+    // Stopped before it took the approval: the approval is undone, and
+    // only the user's own words come back for the reply box.
+    let uuid = calls[0].1["uuid"].as_str().unwrap().to_owned();
+    let queued = json!({"type": "command_lifecycle", "command_uuid": uuid, "state": "queued"});
+    service.host_message(&session, &queued, now_ms()).unwrap();
+    service.stop(&id).await.unwrap();
+    host.calls();
+    assert_eq!(designs_part(&f)[&id]["approved"], false);
+    let back = service.take_unsent(&id).unwrap();
+    assert_eq!(back["prompts"][0]["text"], "Use the Toggle.");
+
+    // Approved again, alone: nothing of the user's, and taken this time.
+    rpc.call("agent.design.approve", json!({"agent": id}))
+        .await
+        .unwrap();
+    let calls = host.calls();
+    let prompt = calls.last().unwrap().1["prompt"].as_str().unwrap();
+    assert!(
+        prompt.starts_with(&format!(
+            "{}\n\n<design-approved ",
+            approve::message(false, false)
+        )),
+        "{prompt}"
+    );
+    assert_eq!(designs_part(&f)[&id]["approved"], true);
 
     // Not while the agent works, nor twice for one revision.
     let err = rpc

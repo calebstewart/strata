@@ -37,6 +37,7 @@ use strata_ipc::RpcError;
 
 use super::design::{display_title, page_title_text, quote, split_tagged, unquote};
 use super::github::Repo;
+use super::host::Around;
 use super::machine::AgentState;
 use super::AgentService;
 use crate::config::ApproveConfig;
@@ -291,13 +292,11 @@ impl AgentService {
                 (p.unwrap_or(dp), r.unwrap_or(dr))
             }
         };
-        let mut prompt = self.approve_message(pr, review);
-        if let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) {
-            prompt.push_str("\n\n");
-            prompt.push_str(text);
-        }
-        prompt.push_str("\n\n");
-        prompt.push_str(&marker(&approved));
+        let message = self.approve_message(pr, review);
+        let marked = marker(&approved);
+        // The user's own words, all that comes back if the session never
+        // takes the prompt: the message and the marker are strata's.
+        let text = text.map(str::trim).unwrap_or_default().to_owned();
         // Checked again: a note pinned meanwhile would go with the prompt
         // unseen, as an approval.
         let again = self.approvable(id)?;
@@ -306,7 +305,14 @@ impl AgentService {
                 "the design changed meanwhile: look at it again before approving",
             ));
         }
-        self.prompt_with(id, prompt, attachments).await?;
+        let around = Around {
+            before: &message,
+            after: &marked,
+            line: "Approved the design",
+        };
+        let uuid = self
+            .prompt_around(id, text, attachments, Some(around))
+            .await?;
         let now = super::now_ms();
         let mut inner = self.lock();
         if let Some(design) = inner
@@ -316,6 +322,9 @@ impl AgentService {
             .filter(|d| d.id == approved.design && d.last_opened_at == opened_at)
         {
             design.approved_at = Some(now);
+            // Until the session takes it: untaken, the approval is undone
+            // ([`Self::settle_approvals`]).
+            design.approving = Some(uuid);
             if let Err(err) = super::design::set_approved(&self.store.conn(), approved.design, now)
             {
                 tracing::warn!("cannot record the approval of {id}'s design: {err}");
@@ -328,6 +337,43 @@ impl AgentService {
         );
         self.publish(&mut inner);
         Ok(approved)
+    }
+}
+
+impl AgentService {
+    /// Settles the approvals on their way against what the session did
+    /// with their prompt (`live`): taken, the approval stands; left untaken
+    /// (the session ended first), it is undone, so the bar offers it again.
+    /// Called as the `designs` part is published.
+    pub(super) fn settle_approvals(&self, inner: &mut super::Inner) {
+        let ids: Vec<String> = inner
+            .designs
+            .iter()
+            .filter(|(_, d)| d.approving.is_some())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            let Some(uuid) = inner.designs[&id].approving.clone() else {
+                continue;
+            };
+            let mut live = inner.live.get_mut(&id);
+            let untaken = live.as_mut().is_some_and(|l| l.was_untaken(&uuid));
+            let taken = !untaken && live.as_ref().is_none_or(|l| l.taken(&uuid));
+            if !untaken && !taken {
+                continue;
+            }
+            let Some(design) = inner.designs.get_mut(&id) else {
+                continue;
+            };
+            design.approving = None;
+            if untaken {
+                design.approved_at = None;
+                if let Err(err) = super::design::clear_approved(&self.store.conn(), design.id) {
+                    tracing::warn!("cannot undo the approval of {id}'s design: {err}");
+                }
+                tracing::info!("{id} did not take the approval of its design: it is undone");
+            }
+        }
     }
 }
 

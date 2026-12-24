@@ -216,6 +216,16 @@ pub(super) enum ClaimKind {
 /// Review notes on their way with a prompt that has not reached the host
 /// yet: put back to wait again if it never does (an error, or the call
 /// failing), unless disarmed once the host has it.
+/// What strata says for the user around their text in a prompt
+/// ([`AgentService::prompt_around`]): `before` it, `after` it and any
+/// notes, and the `line` that stands for it in the queue and the agent's
+/// detail line when the user wrote nothing.
+pub(super) struct Around<'a> {
+    pub before: &'a str,
+    pub after: &'a str,
+    pub line: &'a str,
+}
+
 struct OnTheWay<'a> {
     service: &'a AgentService,
     id: &'a str,
@@ -1479,6 +1489,23 @@ impl AgentService {
         text: String,
         attachments: &[String],
     ) -> Result<(), RpcError> {
+        self.prompt_around(id, text, attachments, None)
+            .await
+            .map(|_| ())
+    }
+
+    /// [`prompt_with`](Self::prompt_with), with what strata says for the
+    /// user `around` their text (an approval: [`super::approve`]). `text`
+    /// stays the user's own, all that is given back if the session never
+    /// takes the prompt; with `around`, it may be empty. Returns the
+    /// prompt's uuid.
+    pub(super) async fn prompt_around(
+        &self,
+        id: &str,
+        text: String,
+        attachments: &[String],
+        around: Option<Around<'_>>,
+    ) -> Result<String, RpcError> {
         let attached = self.resolve_attachments(attachments)?;
         let staged = &attached.staged;
         // Claude Code reports what becomes of the prompt under this id
@@ -1494,7 +1521,9 @@ impl AgentService {
             uuid: &uuid,
             armed: reviewed.is_some(),
         };
-        if (notes.is_none() && reviewed.is_none() && staged.is_empty()) || !text.trim().is_empty() {
+        if (notes.is_none() && reviewed.is_none() && staged.is_empty() && around.is_none())
+            || !text.trim().is_empty()
+        {
             check_prompt(&text)?;
         }
         // The user's text, then each block, a blank line between.
@@ -1522,6 +1551,17 @@ impl AgentService {
         if sent.is_empty() && reviewed_sent.is_empty() {
             prompt = text.clone();
         }
+        if let Some(a) = &around {
+            let mut whole = a.before.to_owned();
+            if !prompt.trim().is_empty() {
+                whole.push_str("\n\n");
+                whole.push_str(prompt.trim());
+            }
+            whole.push_str("\n\n");
+            whole.push_str(a.after);
+            check_prompt(&whole)?;
+            prompt = whole;
+        }
         // What stands for notes sent without text, in the queue and the
         // agent's detail line.
         let notes_line = match (sent.len(), reviewed_sent.len()) {
@@ -1529,7 +1569,8 @@ impl AgentService {
             (d, 0) => Some(format!("Design notes ({d})")),
             (0, r) => Some(format!("Review notes ({r})")),
             (d, r) => Some(format!("Notes ({})", d + r)),
-        };
+        }
+        .or_else(|| around.as_ref().map(|a| a.line.to_owned()));
         // A session reopened as transcript only has nowhere to work.
         if let Some(err) = self.worktree_gone(id) {
             return Err(err);
@@ -1666,7 +1707,7 @@ impl AgentService {
                     self.note_intake_prompt(id, &text, launch, now_ms());
                 }
                 self.note_prompt_model(id, &text);
-                Ok(())
+                Ok(uuid.clone())
             }
             Err(err) => {
                 if let Some(live) = inner.live.get_mut(id) {

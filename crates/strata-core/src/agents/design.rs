@@ -221,6 +221,10 @@ pub struct Design {
     /// When the user approved it (`agent.design.approve`), if they have
     /// since it was last opened: opening it again clears this.
     pub approved_at: Option<i64>,
+    /// The approval's prompt, until the session takes it (its uuid; not
+    /// stored): left untaken, the approval is undone
+    /// ([`AgentService::settle_approvals`]).
+    pub approving: Option<String>,
     /// Sent and unsent, oldest first.
     pub notes: Vec<Note>,
     /// The revisions it was opened at, newest first.
@@ -1270,6 +1274,7 @@ impl Record {
             last_opened_at: self.last_opened_at,
             remote: self.remote,
             approved_at: self.approved_at,
+            approving: None,
             notes,
             revisions,
         }
@@ -1451,6 +1456,12 @@ pub(super) fn set_approved(conn: &Connection, id: i64, at: i64) -> rusqlite::Res
         "UPDATE designs SET approved_at = ?2 WHERE id = ?1",
         params![id, at],
     )?;
+    Ok(())
+}
+
+/// Undoes [`set_approved`] for the design `id`.
+pub(super) fn clear_approved(conn: &Connection, id: i64) -> rusqlite::Result<()> {
+    conn.execute("UPDATE designs SET approved_at = NULL WHERE id = ?1", [id])?;
     Ok(())
 }
 
@@ -1946,6 +1957,7 @@ impl AgentService {
                 same.title = title;
                 same.last_opened_at = now;
                 same.approved_at = None;
+                same.approving = None;
                 save(&tx, &same).map_err(db_err)?;
                 same
             }
@@ -1962,6 +1974,7 @@ impl AgentService {
                         d.title = title;
                         d.last_opened_at = now;
                         d.approved_at = None;
+                        d.approving = None;
                         save(&tx, &d).map_err(db_err)?;
                         d
                     }
@@ -1976,6 +1989,7 @@ impl AgentService {
                             last_opened_at: now,
                             remote: false,
                             approved_at: None,
+                            approving: None,
                             notes: Vec::new(),
                             revisions: Vec::new(),
                         };
@@ -2482,6 +2496,7 @@ impl AgentService {
 
     /// Publishes the `designs` part: agent id → its open design.
     pub(super) fn publish_designs(&self, inner: &mut Inner) {
+        self.settle_approvals(inner);
         let ids: Vec<String> = inner.designs.keys().cloned().collect();
         let designs: BTreeMap<String, DesignInfo> = ids
             .into_iter()
@@ -3150,6 +3165,7 @@ mod tests {
             last_opened_at: 5,
             remote: true,
             approved_at: None,
+            approving: None,
             notes: Vec::new(),
             revisions: Vec::new(),
         };
