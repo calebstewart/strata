@@ -5,7 +5,9 @@ use std::collections::{HashMap, HashSet};
 
 use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
-use jiff::ToSpan;
+use jiff::{Span, ToSpan};
+
+use super::ics::MAX_LENGTH_DAYS;
 
 use super::ics::{Event, Feed, When};
 use super::repeat::{self, Rule};
@@ -144,7 +146,7 @@ fn length(event: &Event, feed: &Feed, local: &TimeZone, resolve: Resolve<'_>) ->
             (_, Some(l)) => l.days + l.seconds / 86_400,
             _ => 1,
         };
-        return days.max(1);
+        return days.clamp(1, MAX_LENGTH_DAYS);
     }
     let (sdt, stz) = wall(&event.start, feed, local, resolve);
     let start = instant(sdt, &stz);
@@ -156,7 +158,7 @@ fn length(event: &Event, feed: &Feed, local: &TimeZone, resolve: Resolve<'_>) ->
         (None, Some(l)) => (l.days * 86_400 + l.seconds) * 1000,
         (None, None) => 0,
     };
-    ms.max(0)
+    ms.clamp(0, MAX_LENGTH_DAYS * 86_400_000)
 }
 
 /// Today's and tomorrow's events in `feeds`, each day sorted: all-day
@@ -207,7 +209,11 @@ pub fn days(feeds: &[&Feed], today: Date, local: &TimeZone, resolve: Resolve<'_>
                         // Back far enough to catch one that began earlier
                         // and still runs, with a day's slack for zones.
                         let back = if all_day { len } else { len / 86_400_000 } + 2;
-                        let from = today.checked_sub(back.days()).unwrap_or(today);
+                        let from = Span::new()
+                            .try_days(back)
+                            .ok()
+                            .and_then(|s| today.checked_sub(s).ok())
+                            .unwrap_or(today);
                         let to = dates[1].checked_add(2.days()).unwrap_or(dates[1]);
                         let until =
                             |at: DateTime| repeat::within(&rule.until, at, &|dt| instant(dt, &tz));
@@ -244,7 +250,11 @@ pub fn days(feeds: &[&Feed], today: Date, local: &TimeZone, resolve: Resolve<'_>
                 for (i, day) in days.iter_mut().enumerate() {
                     let item = if all_day {
                         let first = at.date();
-                        let last = first.checked_add((len - 1).days()).unwrap_or(first);
+                        let last = Span::new()
+                            .try_days(len - 1)
+                            .ok()
+                            .and_then(|s| first.checked_add(s).ok())
+                            .unwrap_or(first);
                         (first <= day.date && day.date <= last).then(|| Item {
                             title: event.title.clone(),
                             location: event.location.clone(),
@@ -301,10 +311,11 @@ pub fn prune(feed: &mut Feed, today: Date) {
             || e.end.as_ref().unwrap_or(&e.start).rough_date() >= cut
             || e.length.is_some_and(|l| {
                 let days = l.days + l.seconds / 86_400 + 1;
-                e.start
-                    .rough_date()
-                    .checked_add(days.days())
-                    .is_ok_and(|end| end >= cut)
+                Span::new()
+                    .try_days(days)
+                    .ok()
+                    .and_then(|s| e.start.rough_date().checked_add(s).ok())
+                    .is_some_and(|end| end >= cut)
             })
     });
 }

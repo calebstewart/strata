@@ -15,6 +15,9 @@ use jiff::Timestamp;
 
 /// The longest title or location kept, in characters.
 const MAX_TEXT_CHARS: usize = 200;
+/// The longest event taken, in days (ten years): a longer DURATION is
+/// ignored, so a hostile feed cannot overflow the date arithmetic.
+pub const MAX_LENGTH_DAYS: i64 = 3660;
 /// The longest calendar name kept, in characters.
 const MAX_NAME_CHARS: usize = 80;
 
@@ -268,18 +271,19 @@ pub fn parse_duration(s: &str) -> Option<Length> {
             unit => {
                 let n: i64 = num.parse().ok()?;
                 num.clear();
-                match (unit, in_time) {
-                    ('W', false) => days += 7 * n,
-                    ('D', false) => days += n,
-                    ('H', true) => seconds += 3600 * n,
-                    ('M', true) => seconds += 60 * n,
-                    ('S', true) => seconds += n,
+                let (into, by) = match (unit, in_time) {
+                    ('W', false) => (&mut days, 7),
+                    ('D', false) => (&mut days, 1),
+                    ('H', true) => (&mut seconds, 3600),
+                    ('M', true) => (&mut seconds, 60),
+                    ('S', true) => (&mut seconds, 1),
                     _ => return None,
-                }
+                };
+                *into = into.checked_add(n.checked_mul(by)?)?;
             }
         }
     }
-    if !num.is_empty() {
+    if !num.is_empty() || days.checked_add(seconds / 86_400)? > MAX_LENGTH_DAYS {
         return None;
     }
     Some(Length {
@@ -367,6 +371,29 @@ impl Draft {
             has_rdate: self.has_rdate,
         })
     }
+}
+
+/// A feed's bytes as text. Folds are joined before decoding, so a line
+/// folded inside a multibyte character (RFC 5545 only says SHOULD NOT)
+/// comes back whole; what still is not UTF-8 (a Latin-1 feed) becomes
+/// U+FFFD rather than failing the whole feed.
+pub fn decode(bytes: &[u8]) -> String {
+    let mut joined = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let fold = match bytes[i..] {
+            [b'\r', b'\n', b' ' | b'\t', ..] => 3,
+            [b'\n', b' ' | b'\t', ..] => 2,
+            _ => 0,
+        };
+        if fold > 0 {
+            i += fold;
+            continue;
+        }
+        joined.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&joined).into_owned()
 }
 
 /// Reads a feed. Events without a start, and lines strata cannot read, are

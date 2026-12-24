@@ -108,9 +108,9 @@ impl Fetcher for Http {
                     .body_mut()
                     .with_config()
                     .limit(MAX_FEED_BYTES)
-                    .read_to_string()
+                    .read_to_vec()
                     .map_err(|e| describe(&e))?;
-                Ok(Fetched::Body(text, validators))
+                Ok(Fetched::Body(super::ics::decode(&text), validators))
             })
             .await
             .map_err(|_| "the download failed".to_owned())?

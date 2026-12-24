@@ -11,7 +11,17 @@
 //! 09:00 meeting stays at 09:00 across a DST change, as RFC 5545 wants.
 
 use jiff::civil::{Date, DateTime, Weekday};
-use jiff::ToSpan;
+use jiff::Span;
+
+/// `n` days or months as a span, or `None` past what a span holds (a
+/// huge INTERVAL from a feed must not panic).
+fn days(n: i64) -> Option<Span> {
+    Span::new().try_days(n).ok()
+}
+
+fn months(n: i64) -> Option<Span> {
+    Span::new().try_months(n).ok()
+}
 
 /// A rule strata does not expand.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,7 +124,8 @@ impl Rule {
                 "BYDAY" => {
                     for d in value.split(',') {
                         let d = d.trim();
-                        if d.len() < 2 {
+                        // Sliced by bytes below, so ASCII only.
+                        if d.len() < 2 || !d.is_ascii() {
                             return Err(Unsupported);
                         }
                         let (ord, day) = d.split_at(d.len() - 2);
@@ -237,7 +248,7 @@ fn period(rule: &Rule, start: Date, p: i64) -> Option<(Date, Vec<Date>)> {
     let in_months = |d: &Date| rule.by_month.is_empty() || rule.by_month.contains(&d.month());
     Some(match rule.freq {
         Freq::Daily => {
-            let day = start.checked_add(step.days()).ok()?;
+            let day = start.checked_add(days(step)?).ok()?;
             let ok = in_months(&day)
                 && (rule.by_day.is_empty() || rule.by_day.iter().any(|(_, w)| *w == day.weekday()))
                 && (rule.by_month_day.is_empty()
@@ -252,12 +263,12 @@ fn period(rule: &Rule, start: Date, p: i64) -> Option<(Date, Vec<Date>)> {
                 - rule.week_start.to_monday_zero_offset())
                 % 7;
             let week = start
-                .checked_sub((back as i64).days())
+                .checked_sub(days(back as i64)?)
                 .ok()?
-                .checked_add((step * 7).days())
+                .checked_add(days(step.checked_mul(7)?)?)
                 .ok()?;
             let days: Vec<Date> = (0..7)
-                .filter_map(|i| week.checked_add((i as i64).days()).ok())
+                .filter_map(|i| days(i as i64).and_then(|s| week.checked_add(s).ok()))
                 .filter(|d| {
                     if rule.by_day.is_empty() {
                         d.weekday() == start.weekday()
@@ -270,7 +281,7 @@ fn period(rule: &Rule, start: Date, p: i64) -> Option<(Date, Vec<Date>)> {
             (week, set_pos(rule, days))
         }
         Freq::Monthly => {
-            let first = start.first_of_month().checked_add(step.months()).ok()?;
+            let first = start.first_of_month().checked_add(months(step)?).ok()?;
             let days = if in_months(&first) {
                 month_days(rule, first.year(), first.month(), start)
             } else {
@@ -281,17 +292,21 @@ fn period(rule: &Rule, start: Date, p: i64) -> Option<(Date, Vec<Date>)> {
         Freq::Yearly => {
             let year = start.year() as i64 + step;
             let year: i16 = year.try_into().ok()?;
-            let months: Vec<i8> = if rule.by_month.is_empty() {
-                vec![start.month()]
-            } else {
+            // BYMONTHDAY alone falls in every month (RFC 5545); with
+            // neither, only DTSTART's month.
+            let in_year: Vec<i8> = if !rule.by_month.is_empty() {
                 rule.by_month.clone()
+            } else if !rule.by_month_day.is_empty() {
+                (1..=12).collect()
+            } else {
+                vec![start.month()]
             };
-            let mut days: Vec<Date> = months
+            let mut found: Vec<Date> = in_year
                 .iter()
                 .flat_map(|&m| month_days(rule, year, m, start))
                 .collect();
-            days.sort_unstable();
-            (Date::new(year, 1, 1).ok()?, set_pos(rule, days))
+            found.sort_unstable();
+            (Date::new(year, 1, 1).ok()?, set_pos(rule, found))
         }
     })
 }

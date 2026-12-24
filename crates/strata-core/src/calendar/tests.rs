@@ -394,6 +394,8 @@ fn pruning_keeps_repeats_and_what_is_still_to_come() {
 struct FakeSecrets {
     items: StdMutex<HashMap<String, String>>,
     locked: std::sync::atomic::AtomicBool,
+    /// Deleting fails, as with the keyring unreachable.
+    refuse_delete: std::sync::atomic::AtomicBool,
 }
 
 type Boxed<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
@@ -401,6 +403,10 @@ type Boxed<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send
 impl Secrets for Arc<FakeSecrets> {
     fn store<'a>(&'a self, id: &'a str, url: &'a str) -> Boxed<'a, Result<(), String>> {
         Box::pin(async move {
+            // As the keyring's unlock prompt would: let another add run.
+            for _ in 0..5 {
+                tokio::task::yield_now().await;
+            }
             self.items.lock().unwrap().insert(id.into(), url.into());
             Ok(())
         })
@@ -420,6 +426,9 @@ impl Secrets for Arc<FakeSecrets> {
     }
     fn delete<'a>(&'a self, id: Option<&'a str>) -> Boxed<'a, Result<(), String>> {
         Box::pin(async move {
+            if self.refuse_delete.load(Ordering::SeqCst) {
+                return Err("cannot reach the keyring: no Secret Service".into());
+            }
             let mut items = self.items.lock().unwrap();
             match id {
                 Some(id) => {
@@ -779,4 +788,122 @@ async fn the_http_fetcher_uses_etags_and_never_quotes_the_address() {
         .await
         .unwrap_err();
     assert!(!err.contains("s3cr3t"), "{err}");
+}
+
+// ---- Review fixes ----
+
+#[test]
+fn a_non_ascii_byday_is_refused_not_a_panic() {
+    assert_eq!(Rule::parse("FREQ=MONTHLY;BYDAY=éA"), Err(Unsupported));
+    assert_eq!(Rule::parse("FREQ=WEEKLY;BYDAY=MO,€"), Err(Unsupported));
+    let text = feed(&event(
+        "UID:x\nSUMMARY:Odd\nDTSTART:20261224T100000Z\nRRULE:FREQ=MONTHLY;BYDAY=éA",
+    ));
+    let a = agenda_of(&text, date(2026, 12, 24));
+    assert_eq!(
+        (a.skipped, titles(&a)[0].clone()),
+        (1, vec!["10:00 Odd".to_owned()])
+    );
+}
+
+#[test]
+fn huge_durations_and_intervals_do_not_panic() {
+    assert!(ics::parse_duration("P99999999D").is_none());
+    assert!(ics::parse_duration("P9999999999999999999W").is_none());
+    assert!(ics::parse_duration("PT9223372036854775807H").is_none());
+    let text = feed(&[
+        event("UID:a\nSUMMARY:Long\nDTSTART;VALUE=DATE:20261224\nDURATION:P99999999D"),
+        event("UID:b\nSUMMARY:Far end\nDTSTART;VALUE=DATE:20261224\nDTEND;VALUE=DATE:99991231"),
+        event("UID:c\nSUMMARY:Sparse\nDTSTART;VALUE=DATE:18000101\nRRULE:FREQ=DAILY;INTERVAL=10000"),
+        event("UID:d\nSUMMARY:Sparse months\nDTSTART;VALUE=DATE:18000101\nRRULE:FREQ=MONTHLY;INTERVAL=10000"),
+        event("UID:e\nSUMMARY:Sparse weeks\nDTSTART;VALUE=DATE:18000101\nRRULE:FREQ=WEEKLY;INTERVAL=10000"),
+    ].concat());
+    let mut parsed = ics::parse(&text).unwrap();
+    agenda::prune(&mut parsed, date(2026, 12, 24));
+    let a = agenda::days(&[&parsed], date(2026, 12, 24), &london(), &resolve);
+    // The bad DURATION is ignored (a one-day event); the far DTEND is cut
+    // to ten years.
+    assert_eq!(titles(&a)[0], vec!["all day Far end", "all day Long"]);
+    assert_eq!(titles(&a)[1], vec!["all day Far end"]);
+}
+
+#[test]
+fn yearly_by_month_day_falls_in_every_month() {
+    let got = dates(
+        "FREQ=YEARLY;BYMONTHDAY=1",
+        date(2026, 1, 1),
+        date(2026, 3, 1),
+        date(2026, 4, 30),
+    );
+    assert_eq!(got, vec![date(2026, 3, 1), date(2026, 4, 1)]);
+    let last = dates(
+        "FREQ=YEARLY;BYMONTHDAY=-1",
+        date(2026, 1, 31),
+        date(2026, 2, 1),
+        date(2026, 2, 28),
+    );
+    assert_eq!(last, vec![date(2026, 2, 28)]);
+}
+
+#[test]
+fn bytes_are_unfolded_before_decoding() {
+    // "Café", folded between the two bytes of é, then a Latin-1 byte.
+    let raw = b"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:1\r\nSUMMARY:Caf\xc3\r\n \xa9 \xe9t\xe9\r\nDTSTART;VALUE=DATE:20261224\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let parsed = ics::parse(&ics::decode(raw)).unwrap();
+    assert_eq!(parsed.events[0].title, "Café \u{fffd}t\u{fffd}");
+}
+
+#[tokio::test]
+async fn two_adds_at_once_get_their_own_id_colour_and_place() {
+    let r = rig();
+    let second = "https://calendar.google.com/calendar/ical/family/private-x/basic.ics";
+    r.fetcher
+        .feeds
+        .lock()
+        .unwrap()
+        .insert(second.into(), Ok(feed("")));
+    let (a, b) = tokio::join!(r.service.add(URL), r.service.add(second));
+    a.unwrap();
+    let part = b.unwrap();
+    let cals = part["calendars"].as_array().unwrap();
+    assert_eq!(cals.len(), 2);
+    assert_ne!(cals[0]["id"], cals[1]["id"]);
+    assert_ne!(cals[0]["color"], cals[1]["color"]);
+    let places: i64 = r
+        .store
+        .conn()
+        .query_row(
+            "SELECT count(DISTINCT position) FROM calendars",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(places, 2);
+    assert_eq!(r.secrets.items.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn remove_and_forget_go_through_when_the_keyring_refuses() {
+    let r = rig();
+    let part = r.service.add(URL).await.unwrap();
+    let id = part["calendars"][0]["id"].as_str().unwrap().to_owned();
+    r.secrets.refuse_delete.store(true, Ordering::SeqCst);
+    let err = r.service.remove(&id).await.unwrap_err();
+    assert!(
+        err.message.contains("still in the keyring"),
+        "{}",
+        err.message
+    );
+    assert_eq!(r.service.get().await["configured"], false);
+    assert_eq!(r.hub.snapshot().parts[PART]["configured"], false);
+    let n: i64 = r
+        .store
+        .conn()
+        .query_row("SELECT count(*) FROM calendars", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
+    // Forget, once the keyring works, takes the leftover address.
+    r.secrets.refuse_delete.store(false, Ordering::SeqCst);
+    r.service.forget().await.unwrap();
+    assert!(r.secrets.items.lock().unwrap().is_empty());
 }

@@ -113,6 +113,10 @@ pub struct Calendar {
     inner: Mutex<Inner>,
     /// One round at a time.
     round: Mutex<()>,
+    /// One add at a time: an add drops `inner` while the keyring asks to
+    /// be unlocked, and two in flight must not take the same id, colour
+    /// or place.
+    adding: Mutex<()>,
     force: AtomicBool,
     wake: Notify,
 }
@@ -156,6 +160,7 @@ impl Calendar {
                 ..Inner::default()
             }),
             round: Mutex::new(()),
+            adding: Mutex::new(()),
             force: AtomicBool::new(true),
             wake: Notify::new(),
         });
@@ -279,6 +284,7 @@ impl Calendar {
     /// at once, then stores the address in the keyring.
     pub async fn add(&self, url: &str) -> Result<Value, RpcError> {
         let url = normalise(url, self.parts.allow_http)?;
+        let _one = self.adding.lock().await;
         if self.inner.lock().await.feeds.len() >= MAX_CALENDARS {
             return Err(RpcError::invalid_params(format!(
                 "at most {MAX_CALENDARS} calendars"
@@ -351,16 +357,15 @@ impl Calendar {
         Ok(value)
     }
 
-    /// `calendar.remove`: forgets one calendar and its address.
+    /// `calendar.remove`: forgets one calendar and its address. The
+    /// calendar goes even when the keyring cannot delete the address
+    /// (unreachable, or the unlock dismissed): the error then says so, and
+    /// `calendar.forget` deletes it later.
     pub async fn remove(&self, id: &str) -> Result<Value, RpcError> {
         if !self.inner.lock().await.feeds.iter().any(|f| f.id == id) {
             return Err(RpcError::invalid_params(format!("no calendar {id}")));
         }
-        self.parts
-            .secrets
-            .delete(Some(id))
-            .await
-            .map_err(RpcError::internal)?;
+        let kept = self.parts.secrets.delete(Some(id)).await.err();
         if let Some(store) = &self.parts.store {
             store
                 .conn()
@@ -371,17 +376,18 @@ impl Calendar {
         inner.feeds.retain(|f| f.id != id);
         let value = self.render(&inner);
         self.hub.set(PART, value.clone());
-        Ok(value)
+        drop(inner);
+        match kept {
+            None => Ok(value),
+            Some(err) => Err(left_in_keyring(err)),
+        }
     }
 
     /// `calendar.forget`: every calendar and every address, including any
-    /// the database lost track of.
+    /// the database lost track of. As `remove`, the calendars go even when
+    /// the keyring refuses.
     pub async fn forget(&self) -> Result<Value, RpcError> {
-        self.parts
-            .secrets
-            .delete(None)
-            .await
-            .map_err(RpcError::internal)?;
+        let kept = self.parts.secrets.delete(None).await.err();
         if let Some(store) = &self.parts.store {
             store
                 .conn()
@@ -393,7 +399,11 @@ impl Calendar {
         inner.keyring_locked = false;
         let value = self.render(&inner);
         self.hub.set(PART, value.clone());
-        Ok(value)
+        drop(inner);
+        match kept {
+            None => Ok(value),
+            Some(err) => Err(left_in_keyring(err)),
+        }
     }
 
     /// The part's current value.
@@ -474,6 +484,16 @@ impl Calendar {
             "keyringLocked": inner.keyring_locked,
         })
     }
+}
+
+/// The calendar is gone, but its address is still in the keyring.
+fn left_in_keyring(err: String) -> RpcError {
+    tracing::warn!("calendar removed, its address left in the keyring: {err}");
+    RpcError::internal(format!(
+        "removed, but its address is still in the keyring ({err}). \
+         \"Calendar: forget all\" deletes it once the keyring works, or delete \
+         \"strata calendar address\" in Seahorse"
+    ))
 }
 
 fn load(store: &Store) -> Vec<Feed> {
