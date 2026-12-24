@@ -14,5 +14,5 @@ strata-ipc.workspace = true
 # `strata tile` (#367) holds a session bus connection for a script. The
 # same zbus and tokio features as strata-core, so both share one build.
 futures-util = { version = "0.3", default-features = false }
-tokio = { version = "1", features = ["rt", "io-std", "io-util", "macros", "time"] }
+tokio = { version = "1", features = ["rt", "io-std", "io-util", "macros", "sync", "time"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }

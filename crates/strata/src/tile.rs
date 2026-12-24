@@ -12,6 +12,7 @@
 //!   `true` or `false`; `level`, `step` numbers; `items` a JSON array of
 //!   rows; anything else a string. An update strata refuses is reported on
 //!   stderr and the command goes on. The end of stdin ends nothing.
+//! - Only signals from the service's own connection are believed.
 //! - When strata-core starts again, the tile is registered again with
 //!   every update so far.
 
@@ -175,37 +176,48 @@ async fn serve(args: Args) -> Result<(), String> {
         .receive_name_owner_changed_with_args(&[(0, NAME)])
         .await
         .map_err(|e| e.to_string())?;
+    let service = BusName::try_from(NAME).map_err(|e| e.to_string())?;
+    // Only the service's own signals count: any peer can send this
+    // connection a signal with the same interface and path.
+    let mut owner = dbus
+        .get_name_owner(service.clone())
+        .await
+        .map(|o| o.to_string())
+        .ok();
     println!("approval {}", register(&connection, &args, &dict).await?);
 
-    let mut stdin = tokio::io::BufReader::new(tokio::io::stdin());
-    let mut buf = String::new();
-    let mut stdin_open = true;
-    loop {
+    // Whole lines, read on a task of their own: a line half read when a
+    // signal comes in is not lost (read_line is not cancel safe).
+    let (lines_tx, mut lines) = tokio::sync::mpsc::channel::<String>(64);
+    tokio::spawn(async move {
         use tokio::io::AsyncBufReadExt;
+        let mut stdin = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+        while let Ok(Some(l)) = stdin.next_line().await {
+            if lines_tx.send(l).await.is_err() {
+                break;
+            }
+        }
+    });
+    loop {
         tokio::select! {
-            read = stdin.read_line(&mut buf), if stdin_open => {
-                match read {
-                    Ok(0) | Err(_) => stdin_open = false,
-                    Ok(_) => {
-                        let l = buf.trim_end_matches(['\n', '\r']).to_owned();
-                        buf.clear();
-                        if l.trim().is_empty() {
-                            continue;
-                        }
-                        match line(&l) {
-                            Ok((k, v)) => {
-                                let change = HashMap::from([(k.clone(), v.try_clone().map_err(|e| e.to_string())?)]);
-                                match connection
-                                    .call_method(Some(NAME), PATH, Some(INTERFACE), "Update", &(args.id.as_str(), &change))
-                                    .await
-                                {
-                                    Ok(_) => { dict.insert(k, v); }
-                                    Err(err) => eprintln!("strata tile: {}", error_text(err)),
-                                }
+            Some(l) = lines.recv() => {
+                if l.trim().is_empty() {
+                    continue;
+                }
+                match line(l.trim_end_matches('\r')) {
+                    Ok((k, v)) => {
+                        let change = HashMap::from([(k.clone(), v.try_clone().map_err(|e| e.to_string())?)]);
+                        match connection
+                            .call_method(Some(NAME), PATH, Some(INTERFACE), "Update", &(args.id.as_str(), &change))
+                            .await
+                        {
+                            Ok(_) => {
+                                dict.insert(k, v);
                             }
-                            Err(err) => eprintln!("strata tile: {err}"),
+                            Err(err) => eprintln!("strata tile: {}", error_text(err)),
                         }
                     }
+                    Err(err) => eprintln!("strata tile: {err}"),
                 }
             }
             Some(m) = messages.next() => {
@@ -214,6 +226,8 @@ async fn serve(args: Args) -> Result<(), String> {
                 if h.message_type() != zbus::message::Type::Signal
                     || h.interface().is_none_or(|i| i.as_str() != INTERFACE)
                     || h.path().is_none_or(|p| p.as_str() != PATH)
+                    || owner.is_none()
+                    || h.sender().map(|s| s.to_string()) != owner
                 {
                     continue;
                 }
@@ -238,7 +252,11 @@ async fn serve(args: Args) -> Result<(), String> {
             }
             Some(change) = restarts.next() => {
                 let Ok(a) = change.args() else { continue };
-                if a.name() == &BusName::try_from(NAME).map_err(|e| e.to_string())? && a.new_owner().is_some() {
+                if *a.name() != service {
+                    continue;
+                }
+                owner = a.new_owner().as_ref().map(|o| o.to_string());
+                if owner.is_some() {
                     match register(&connection, &args, &dict).await {
                         Ok(approval) => println!("approval {approval}"),
                         Err(err) => eprintln!("strata tile: {err}"),

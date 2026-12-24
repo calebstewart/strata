@@ -38,7 +38,7 @@ A Flatpak needs `--talk-name=art.calebstew.Strata.Tiles` in its `finish-args`.
 </interface>
 ```
 
-The app calls strata, and strata answers with signals sent to the app's connection only. strata never calls the app. Errors are `art.calebstew.Strata.Tiles1.Error.` followed by `UnknownApp` (the app id is not the caller's), `InvalidTile` (a bad id, kind, key or size), `TooMany`, `InUse` (another live connection holds that tile) or `NoSuchTile` (no tile of that id from this connection).
+The app calls strata, and strata answers with signals sent to the app's connection only. strata never calls the app. Any peer on the bus can send the app a signal, so check that a signal's sender is the owner of `art.calebstew.Strata.Tiles` (`GetNameOwner`, again after it changes). `strata tile` does this. Errors are `art.calebstew.Strata.Tiles1.Error.` followed by `UnknownApp` (the app id is not the caller's), `InvalidTile` (a bad id, kind, key or size), `TooMany`, `InUse` (another live connection holds that tile) or `NoSuchTile` (no tile of that id from this connection).
 
 ## Who the app is
 
@@ -73,7 +73,7 @@ A tile named in Nix (`programs.strata.overlay.tiles` or `.sliders`, below) is ap
 | `items` | aa{sv} | toggle, menu | the rows of the tile's list: `id` (s, `[a-z0-9-]`), `label` (s), `meta` (s, small at the right), `current` (b), `glyph` (s) | 12 rows; label 48, meta 24 |
 | `items-title` | s | toggle, menu | the list's title | 40 |
 
-The first icon that draws wins: `glyph`, then `glyph-path`, then `icon`. Text is plain: control characters are dropped, line breaks become spaces, and longer text is cut with "…". Unknown keys are ignored, so an app can send keys a later version adds. A known key with the wrong type fails the call, and nothing in it is applied. A `Register` or `Update` dictionary is at most 16 KiB. An app has at most 4 tiles, and there are 32 in all. strata draws at most ten updates a second, and only the last value of each key counts.
+The first icon that draws wins: `glyph`, then `glyph-path`, then `icon`. Text is plain: control characters are dropped, line breaks become spaces, and longer text is cut with "…". Unknown keys are ignored, so an app can send keys a later version adds. A known key with the wrong type fails the call, and nothing in it is applied. A `Register` or `Update` dictionary is at most 16 KiB. An app has at most 4 tiles, and there are 32 in all. Separately, at most 8 tiles can wait for an answer, 2 per app. The request rows show one tile from each app before showing a second from any. strata draws at most ten updates a second, and only the last value of each key counts.
 
 ## Actions
 
@@ -143,6 +143,11 @@ async def call(bus, member, sig, body):
 async def main():
     bus = await MessageBus().connect()
     await bus.request_name(APP)          # the app id is a name we own
+    # Believe only strata's own signals: any peer can send us one.
+    # (Ask again when NameOwnerChanged says strata-core restarted.)
+    owner = (await bus.call(Message(destination="org.freedesktop.DBus", path="/org/freedesktop/DBus",
+                                    interface="org.freedesktop.DBus", member="GetNameOwner",
+                                    signature="s", body=[NAME]))).body[0]
     on = False
 
     def tile():
@@ -152,6 +157,8 @@ async def main():
 
     def handler(msg):
         nonlocal on
+        if msg.message_type != MessageType.SIGNAL or msg.sender != owner:
+            return
         if msg.interface == IFACE and msg.member == "Action":
             tile_id, action, value = msg.body
             if action == "toggle":

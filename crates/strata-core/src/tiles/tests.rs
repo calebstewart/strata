@@ -484,8 +484,67 @@ async fn one_id_per_connection() {
 }
 
 #[tokio::test]
+async fn pending_tiles_have_their_own_limits() {
+    let r = rig();
+    // Two waiting per app.
+    r.tiles
+        .register(":1.1", "org.a.A", "t0", &toggle())
+        .await
+        .unwrap();
+    r.tiles
+        .register(":1.1", "org.a.A", "t1", &toggle())
+        .await
+        .unwrap();
+    let third = r.tiles.register(":1.1", "org.a.A", "t2", &toggle()).await;
+    assert!(matches!(third, Err(Refused::TooMany(_))));
+    // Eight waiting in all.
+    for i in 1..PENDING_MAX / 2 {
+        for t in 0..2 {
+            r.tiles
+                .register(
+                    ":1.2",
+                    &format!("org.p.P{i}"),
+                    &format!("t{i}{t}"),
+                    &toggle(),
+                )
+                .await
+                .unwrap();
+        }
+    }
+    let ninth = r.tiles.register(":1.3", "org.late.L", "t", &toggle()).await;
+    assert!(matches!(ninth, Err(Refused::TooMany(_))));
+    // An approved tile still gets in.
+    r.allow("org.ok.Ok/t", "org.ok.Ok");
+    assert_eq!(
+        r.tiles.register(":1.4", "org.ok.Ok", "t", &toggle()).await,
+        Ok(Approval::Approved)
+    );
+    // The rows take each app's first before anyone's second.
+    let part = r.part().await;
+    let apps: Vec<&str> = part["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|q| q["app"].as_str().unwrap())
+        .take(4)
+        .collect();
+    assert_eq!(apps, ["org.a.A", "org.p.P1", "org.p.P2", "org.p.P3"]);
+}
+
+#[tokio::test]
 async fn limits_per_app_and_in_all() {
     let r = rig();
+    // Approved, so the waiting limits are not what is tested.
+    for i in 0..TOTAL_MAX {
+        let app = if i < PER_APP_MAX {
+            APP.to_owned()
+        } else {
+            format!("org.app.A{}", i / PER_APP_MAX)
+        };
+        r.allow(&key(&app, &format!("t{i}")), &app);
+    }
+    r.allow(&key(APP, "t9"), APP);
+    r.allow("org.new.App/t", "org.new.App");
     for i in 0..PER_APP_MAX {
         r.tiles
             .register(":1.1", APP, &format!("t{i}"), &toggle())

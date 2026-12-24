@@ -35,7 +35,10 @@
 //!
 //! **Untrusted.** Every string is plain text, cut to its limit; the whole
 //! dictionary is at most [`MESSAGE_MAX`] bytes; an app has at most
-//! [`PER_APP_MAX`] tiles and there are [`TOTAL_MAX`] in all. The part is
+//! [`PER_APP_MAX`] tiles and there are [`TOTAL_MAX`] in all, besides at
+//! most [`PENDING_MAX`] waiting for an answer ([`PENDING_PER_APP_MAX`] an
+//! app). The request rows take one app's at a time, so one app's requests
+//! never hide another's. The part is
 //! published at most once per [`TICK`], so an app sending a flood of
 //! updates costs the shell ten redraws a second.
 
@@ -68,7 +71,11 @@ pub const TABLE: &str = "strata-tiles";
 pub const PART: &str = "tiles";
 
 pub const PER_APP_MAX: usize = 4;
+/// Approved and denied tiles; pending ones have their own limits, so
+/// requests nobody answers never keep an approved tile out.
 pub const TOTAL_MAX: usize = 32;
+pub const PENDING_MAX: usize = 8;
+pub const PENDING_PER_APP_MAX: usize = 2;
 /// The serialised body of a `Register` or `Update`.
 pub const MESSAGE_MAX: usize = 16 * 1024;
 pub const LABEL_MAX: usize = 24;
@@ -600,7 +607,7 @@ impl Tiles {
             .apply(kind, changes)
             .map_err(|Invalid(m)| Refused::InvalidTile(m))?;
         let k = key(app, id);
-        self.room_for(owner, app, &k)?;
+        Self::check_room(&self.lock(), owner, app, &k, None)?;
 
         let nix = self.nix.contains(&k);
         let approval = if nix {
@@ -621,8 +628,9 @@ impl Tiles {
         };
 
         let mut inner = self.lock();
-        // Checked again: another registration may have come in meanwhile.
-        Self::check_room(&inner, owner, app, &k)?;
+        // Checked again, now with its approval: another registration may
+        // have come in meanwhile.
+        Self::check_room(&inner, owner, app, &k, Some(approval))?;
         inner.seq += 1;
         let seq = inner.seq;
         inner.tiles.insert(
@@ -648,11 +656,15 @@ impl Tiles {
         Ok(approval)
     }
 
-    fn room_for(&self, owner: &str, app: &str, k: &str) -> Result<(), Refused> {
-        Self::check_room(&self.lock(), owner, app, k)
-    }
-
-    fn check_room(inner: &Inner, owner: &str, app: &str, k: &str) -> Result<(), Refused> {
+    /// Whether `owner` may register `k`; the limits by approval only once
+    /// it is known.
+    fn check_room(
+        inner: &Inner,
+        owner: &str,
+        app: &str,
+        k: &str,
+        approval: Option<Approval>,
+    ) -> Result<(), Refused> {
         // `Update` and `Remove` name a tile by its id alone: one id per
         // connection, whatever app ids it owns.
         if let Some((other, _)) = inner.tiles.iter().find(|(key, t)| {
@@ -679,8 +691,30 @@ impl Tiles {
                 "an app has at most {PER_APP_MAX} tiles"
             )));
         }
-        if inner.tiles.len() >= TOTAL_MAX {
-            return Err(Refused::TooMany(format!("at most {TOTAL_MAX} tiles")));
+        let pending = |t: &&Tile| t.approval == Approval::Pending;
+        match approval {
+            None => {}
+            Some(Approval::Pending) => {
+                if inner.tiles.values().filter(pending).count() >= PENDING_MAX {
+                    return Err(Refused::TooMany(format!(
+                        "at most {PENDING_MAX} tiles wait for an answer"
+                    )));
+                }
+                let mine = inner
+                    .tiles
+                    .values()
+                    .filter(pending)
+                    .filter(|t| t.app == app);
+                if mine.count() >= PENDING_PER_APP_MAX {
+                    return Err(Refused::TooMany(format!(
+                        "an app has at most {PENDING_PER_APP_MAX} tiles waiting for an answer"
+                    )));
+                }
+            }
+            Some(_) if inner.tiles.values().filter(|t| !pending(t)).count() >= TOTAL_MAX => {
+                return Err(Refused::TooMany(format!("at most {TOTAL_MAX} tiles")));
+            }
+            Some(_) => {}
         }
         Ok(())
     }
@@ -966,7 +1000,20 @@ impl Tiles {
             .values()
             .filter(|t| t.approval == Approval::Pending && t.gone.is_none())
             .collect();
+        // Each app's first, then each app's second: one app's requests
+        // never fill the rows the shell shows.
         pending.sort_by_key(|t| t.seq);
+        let mut nth: HashMap<&str, usize> = HashMap::new();
+        let mut ranked: Vec<(usize, &Tile)> = pending
+            .into_iter()
+            .map(|t| {
+                let n = nth.entry(t.app.as_str()).or_default();
+                *n += 1;
+                (*n, t)
+            })
+            .collect();
+        ranked.sort_by_key(|(n, t)| (*n, t.seq));
+        let pending: Vec<&Tile> = ranked.into_iter().map(|(_, t)| t).collect();
         let requests: Vec<Value> = pending
             .iter()
             .map(|t| {
