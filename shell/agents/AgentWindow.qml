@@ -361,6 +361,11 @@ FloatingWindow {
     property var attachedDrafts: ({})
     property string status: ""
     property bool sending: false
+    // Per agent id, the turn (its `since`) a prompt was sent after. That
+    // turn's suggestion stays hidden: the box empties on send before the
+    // agent's next state arrives, and the old suggestion must not show
+    // again meanwhile. The next turn has a new `since`.
+    property var spentTurns: ({})
     // Said in the status line, not as an error, until the tab changes: a
     // session started in the background.
     property string notice: ""
@@ -1239,7 +1244,12 @@ FloatingWindow {
             };
             if (ids.length > 0)
                 params.attachments = ids;
-            StrataState.call("agent.prompt", params, err => done(tab, err, ids));
+            const id = agent.id;
+            const turn = agent.since;
+            StrataState.call("agent.prompt", params, err => {
+                if (done(tab, err, ids))
+                    spentTurns = Object.assign({}, spentTurns, { [id]: turn });
+            });
         }
     }
 
@@ -2630,19 +2640,19 @@ FloatingWindow {
             commandsFrom: win.commandsFrom
             files: win.files
             filesTruncated: win.filesTruncated
-            suggestion: win.agent && win.selectedId !== "new" && !win.handedOff ? (win.agent.suggestion ?? "") : ""
+            suggestion: win.agent && win.selectedId !== "new" && !win.handedOff && win.spentTurns[win.agent.id] !== win.agent.since ? (win.agent.suggestion ?? "") : ""
             placeholder: {
                 if (win.selectedId === "new")
                     return "What should the new agent do?";
                 if (!win.agent)
                     return "";
                 if (win.intakeShown && !win.question)
-                    return win.proposal ? "Edit the proposal above, or keep talking…" : win.issueCard && !win.intakeStarted ? "Edit the card above, or talk it through with intake…" : win.intakeStarted ? "Reply to the orchestrator…" + (win.busy ? " (queued until it is free)" : "") : "Describe something you want to work on, or ask about the project…";
+                    return win.proposal ? "Edit the proposal above, or keep talking…" : win.issueCard && !win.intakeStarted ? "Edit the card above, or talk it through with intake…" : win.intakeStarted ? "Reply to the orchestrator…" : "Describe something you want to work on, or ask about the project…";
                 if (win.handedOff)
-                    return win.agentTitle + " continues in a terminal.";
+                    return "Continues in a terminal.";
                 if (win.question)
-                    return "Answer " + win.agentTitle + "'s question…";
-                return "Reply to " + win.agentTitle + "…" + (win.busy ? " (queued until it is free)" : "");
+                    return "Answer the question…";
+                return "Reply…";
             }
             picking: win.selectedId === "new" && win.closedSessions.length > 0
             onPick: delta => win.chooseClosed(delta)
