@@ -76,6 +76,27 @@ Rectangle {
         signalName: "openUrl"
     }
 
+    SignalSpy {
+        id: sessionStarts
+
+        target: writeCard
+        signalName: "startSession"
+    }
+
+    SignalSpy {
+        id: sessionEdits
+
+        target: writeCard
+        signalName: "editSession"
+    }
+
+    SignalSpy {
+        id: sessionOpens
+
+        target: writeCard
+        signalName: "openSession"
+    }
+
     function issueRef(n, extra) {
         return Object.assign({ number: n, title: "Issue " + n, state: "open", open: true, pull: false, url: "https://github.com/o/r/issues/" + n }, extra ?? {});
     }
@@ -278,6 +299,9 @@ Rectangle {
             approves.clear();
             declines.clear();
             writeUrls.clear();
+            sessionStarts.clear();
+            sessionEdits.clear();
+            sessionOpens.clear();
         }
 
         // Whatever a test moved on top goes back, even if it failed.
@@ -291,6 +315,8 @@ Rectangle {
             writeCard.receipt = null;
             writeCard.error = "";
             writeCard.approving = false;
+            writeCard.sessionAgent = "";
+            writeCard.startingSession = false;
         }
 
         // ---- The GitHub write card ----
@@ -369,6 +395,45 @@ Rectangle {
             writeCard.receipt = { ok: false, text: "Commented, but did not close it", url: null, number: 41 };
             compare(find(writeCard, "receiptText").color, Theme.error);
             compare(find(writeCard, "receiptLink"), null);
+            // An edit's or a close's receipt offers no session.
+            compare(find(writeCard, "startSession"), null);
+            compare(find(writeCard, "editSession"), null);
+        }
+
+        // A filed issue's receipt starts a session for it, or opens its
+        // card first; once one is open, it goes there instead (#383).
+        function test_a_filed_issue_offers_a_session() {
+            writeCard.receipt = { ok: true, text: "Filed #352 \"Drawer\"", url: "https://github.com/o/r/issues/352", number: 352, created: true, repo: "o/r" };
+            verify(texts(writeCard, []).indexOf("open on GitHub ↗") >= 0);
+            compare(find(writeCard, "startSession").label, "Start session");
+            find(writeCard, "startSession").clicked();
+            compare(sessionStarts.count, 1);
+            compare(sessionStarts.signalArguments[0][0], 352);
+            compare(sessionStarts.signalArguments[0][1], "o/r");
+            find(writeCard, "editSession").clicked();
+            compare(sessionEdits.count, 1);
+            compare(sessionEdits.signalArguments[0][0], 352);
+
+            // Under way: no second start, and no card to edit meanwhile.
+            writeCard.startingSession = true;
+            compare(find(writeCard, "startSession").label, "Starting…");
+            find(writeCard, "startSession").clicked();
+            compare(sessionStarts.count, 1);
+            compare(find(writeCard, "editSession"), null);
+
+            // Started: the session, not another.
+            writeCard.startingSession = false;
+            writeCard.sessionAgent = "a-352";
+            compare(find(writeCard, "startSession"), null);
+            compare(find(writeCard, "editSession"), null);
+            find(writeCard, "openSession").clicked();
+            compare(sessionOpens.count, 1);
+            compare(sessionOpens.signalArguments[0][0], "a-352");
+
+            // A labels-dropped filing (ok: false) is still a new issue.
+            writeCard.sessionAgent = "";
+            writeCard.receipt = Object.assign({}, writeCard.receipt, { ok: false });
+            verify(find(writeCard, "startSession") !== null);
         }
 
         // ---- The tab ----

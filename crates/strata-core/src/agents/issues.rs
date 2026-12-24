@@ -12,8 +12,9 @@
 //!   answer, from the sessions open now.
 //! - **`project.issue.card`** builds the card for one issue ([`card`]): its
 //!   title, a branch `issue-<n>-<slug>` not in use, and a brief from a
-//!   template, in four parts, with the issue's body quoted as data. No
-//!   model writes it.
+//!   template, in four parts, with the issue's body quoted as data, and
+//!   the open session that has taken it already, if any. No model writes
+//!   it.
 //! - **`project.issue.start`** spawns the session as `agent.spawn` does,
 //!   with the card as the user edited it, and records the issue on its
 //!   brief ([`brief::set_issue`]). Like `project.intake.start`, it is the
@@ -173,7 +174,16 @@ pub fn mentions(text: &str, n: u64) -> bool {
 /// whose branch names it, then one whose brief's first line mentions it,
 /// then an open pull request that will close it.
 fn taken(row: &IssueRow, sessions: &[OpenSession]) -> Option<Taken> {
-    let n = row.number;
+    session_for(row.number, sessions).or_else(|| {
+        row.pulls.first().map(|p| Taken::Pull {
+            number: p.number,
+            url: p.url.clone(),
+        })
+    })
+}
+
+/// The open session that has taken issue `n`, as [`taken`] finds it.
+fn session_for(n: u64, sessions: &[OpenSession]) -> Option<Taken> {
     let session = sessions
         .iter()
         .find(|s| s.issue == Some(n))
@@ -183,16 +193,10 @@ fn taken(row: &IssueRow, sessions: &[OpenSession]) -> Option<Taken> {
                 .iter()
                 .find(|s| s.goal.as_deref().is_some_and(|g| mentions(g, n)))
         });
-    if let Some(s) = session {
-        return Some(Taken::Session {
-            agent: s.agent.clone(),
-            title: s.title.clone(),
-            state: s.state,
-        });
-    }
-    row.pulls.first().map(|p| Taken::Pull {
-        number: p.number,
-        url: p.url.clone(),
+    session.map(|s| Taken::Session {
+        agent: s.agent.clone(),
+        title: s.title.clone(),
+        state: s.state,
     })
 }
 
@@ -257,6 +261,9 @@ pub struct Card {
     pub branch: String,
     pub brief: String,
     pub url: String,
+    /// The open session that has taken the issue already, if any: a
+    /// filed issue's Start session goes to it instead (#383).
+    pub taken: Option<Taken>,
 }
 
 /// `issue-<n>-` and the title's words, lowercase, joined by `-`, at most
@@ -418,6 +425,7 @@ pub fn card(repo: &Repo, issue: &Issue, branch: String) -> Card {
         branch,
         brief: brief::clean(&brief_for(repo, issue)),
         url: issue.url.clone(),
+        taken: None,
     }
 }
 
@@ -586,7 +594,9 @@ impl AgentService {
         })
         .await
         .map_err(|e| RpcError::internal(format!("cannot name the branch: {e}")))?;
-        Ok(card(&repo, &issue, branch))
+        let mut out = card(&repo, &issue, branch);
+        out.taken = session_for(number, &self.open_sessions(project));
+        Ok(out)
     }
 
     /// `project.issue.start`: spawns the card's session in `project` and

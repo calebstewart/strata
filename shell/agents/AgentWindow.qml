@@ -13,6 +13,8 @@
 // the user approves it there (project.intake.github.approve). Under the snapshot, the repository's open GitHub
 // issues (IssueList): a row's click fills the same card from the issue
 // (project.issue.card), its Start starts it at once (project.issue.start).
+// The receipt of an issue the orchestrator filed has the same Start, and
+// opens the same card (#383).
 // Start spawns it (project.intake.start) and
 // switches to its tab; the project tab is blank again behind it. The tab
 // has no ×: its menu has Close conversation and Park, and the conversation
@@ -190,8 +192,9 @@ FloatingWindow {
     readonly property bool snapshotShown: intakeShown && !intakeStarted
     readonly property bool issuesShown: issueList !== null || issuesLoading || (issueError !== null && !issueErrorHidden)
     // The card on the project tab: the orchestrator's proposal, else an
-    // issue's while the tab is blank.
-    readonly property var cardProposal: githubWrite ? null : proposal ?? (intakeStarted ? null : issueCard)
+    // issue's while the tab is blank, or one opened from a filed issue's
+    // receipt (`fromReceipt`).
+    readonly property var cardProposal: githubWrite ? null : proposal ?? (intakeStarted && !(issueCard && issueCard.fromReceipt) ? null : issueCard)
     onSnapshotShownChanged: {
         if (snapshotShown)
             fetchIssues(false);
@@ -201,6 +204,38 @@ FloatingWindow {
         if (intakeStarted)
             issueCard = null;
     }
+    // A card opened from a receipt goes with it: when another write is
+    // proposed, or the receipt is another's or gone (the next prompt).
+    onGithubWriteChanged: {
+        if (githubWrite && issueCard && issueCard.fromReceipt)
+            issueCard = null;
+    }
+    onGithubReceiptChanged: {
+        if (issueCard && issueCard.fromReceipt && (!githubReceipt || githubReceipt.number !== issueCard.issue))
+            issueCard = null;
+    }
+    // The sessions started from an issue here (by number: {agent, seen}).
+    // One counts from its Start's answer, before the agents part has it,
+    // until it has been seen there and gone.
+    property var issueSessions: ({})
+    onSessionsChanged: {
+        let changed = false;
+        const out = Object.assign({}, issueSessions);
+        for (const n in out)
+            if (!out[n].seen && sessions.some(a => a.id === out[n].agent)) {
+                out[n] = {
+                    agent: out[n].agent,
+                    seen: true
+                };
+                changed = true;
+            }
+        if (changed)
+            issueSessions = out;
+    }
+    // The receipt's filed issue: the session open for it, if any.
+    readonly property int receiptIssue: githubReceipt && githubReceipt.created === true ? githubReceipt.number ?? 0 : 0
+    readonly property string receiptSession: receiptIssue > 0 ? sessionForIssue(receiptIssue) : ""
+
     // Sessions (by agent id) started from intake, whose first prompt is
     // their brief (agent.brief's `intake`): true, false, or not asked yet.
     property var fromIntake: ({})
@@ -879,8 +914,63 @@ FloatingWindow {
             Qt.openUrlExternally(url);
     }
 
-    // Fetches issue `n`'s card: shown, or handed to `then`.
-    function openIssueCard(n, then) {
+    // An open session for issue `n`, else "": one started from it here, or
+    // one whose branch names it (as strata-core's Taken works it out).
+    function sessionForIssue(n) {
+        const started = issueSessions[n];
+        if (started && (!started.seen || sessions.some(a => a.id === started.agent)))
+            return started.agent;
+        const named = sessions.find(a => {
+            const parts = (a.branch ?? "").toLowerCase().split(/[-_/.]/);
+            if (parts.length > 1 && parts[0] === String(n))
+                return true;
+            for (let i = 0; i + 1 < parts.length; i++)
+                if (parts[i] === "issue" && parts[i + 1] === String(n))
+                    return true;
+            return false;
+        });
+        return named ? named.id : "";
+    }
+
+    // Start session on a filed issue's receipt: its card, started as it
+    // comes, with the project's default model. Not again while one is
+    // open for it or under way: a session strata-core says has taken it
+    // (one this window does not know of, e.g. after a restart of the
+    // shell) is shown instead.
+    function startReceiptIssue(n, repo) {
+        if (sessionForIssue(n) !== "" || issueLoading === n || startingIssues[n])
+            return;
+        openIssueCard(n, c => {
+            if (c.taken && c.taken.kind === "session") {
+                issueSessions = Object.assign({}, issueSessions, {
+                    [n]: {
+                        agent: c.taken.agent,
+                        seen: false
+                    }
+                });
+                selectTab(c.taken.agent);
+                return;
+            }
+            startIssue(c.issue, c.title, c.branch, c.brief, "", false);
+        }, repo);
+    }
+
+    // Edit first… on the receipt: the issue's card, to change before
+    // Start.
+    function editReceiptIssue(n, repo) {
+        openIssueCard(n, c => {
+            card.error = "";
+            issueCard = Object.assign({}, c, {
+                proposedAt: ++issueCards,
+                model: null,
+                fromReceipt: true
+            });
+        }, repo);
+    }
+
+    // Fetches issue `n`'s card: shown, or handed to `then`. `repo` is the
+    // repository it is from, else the listed one.
+    function openIssueCard(n, then, repo) {
         if (issueLoading !== 0 || starting || startingIssues[n])
             return;
         issueLoading = n;
@@ -889,7 +979,9 @@ FloatingWindow {
             issue: n
         };
         // The card is for the repository the row was listed from.
-        if (issueList)
+        if (repo)
+            params.repo = repo;
+        else if (issueList)
             params.repo = issueList.repo;
         StrataState.call("project.issue.card", params, (err, result) => {
             issueLoading = 0;
@@ -966,6 +1058,12 @@ FloatingWindow {
                 return;
             }
             fromIntake = Object.assign({}, fromIntake, { [result.agent]: true });
+            issueSessions = Object.assign({}, issueSessions, {
+                [issue]: {
+                    agent: result.agent,
+                    seen: false
+                }
+            });
             // Another issue's card, open meanwhile, stays with its edits.
             if (issueCard && issueCard.issue === issue)
                 issueCard = null;
@@ -2456,6 +2554,11 @@ FloatingWindow {
             onApprove: fields => win.approveGithubWrite(fields)
             onDecline: win.declineGithubWrite()
             onOpenUrl: url => win.openGithubUrl(url)
+            sessionAgent: win.receiptSession
+            startingSession: win.receiptIssue > 0 && (win.issueLoading === win.receiptIssue || win.startingIssues[win.receiptIssue] === true)
+            onStartSession: (issue, repo) => win.startReceiptIssue(issue, repo)
+            onEditSession: (issue, repo) => win.editReceiptIssue(issue, repo)
+            onOpenSession: agent => win.selectTab(agent)
         }
 
         DiffReview {

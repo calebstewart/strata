@@ -9243,6 +9243,7 @@ async fn issues_are_listed_cached_and_started_by_the_user() {
         .unwrap();
     assert_eq!(card["title"], "Drawer: group by project");
     assert_eq!(card["branch"], "issue-12-drawer-group-by-project");
+    assert!(card["taken"].is_null());
     let brief = card["brief"].as_str().unwrap();
     assert!(
         brief.starts_with("Goal: Resolve GitHub issue #12,"),
@@ -9283,6 +9284,13 @@ async fn issues_are_listed_cached_and_started_by_the_user() {
     assert!(list["issues"][1]["taken"].is_null());
     // From the cache: taken is worked out without GitHub.
     assert_eq!(seen.lock().unwrap().len(), 4);
+    // The card says so too (#383), and before the start it did not.
+    let again = registry
+        .call("project.issue.card", json!({"project": 1, "issue": 12}))
+        .await
+        .unwrap();
+    assert_eq!(again["taken"]["kind"], "session");
+    assert_eq!(again["taken"]["agent"], id.as_str());
 
     // GitHub cannot be read now: the list from before, saying why.
     ISSUES_LIMITED.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -10708,6 +10716,9 @@ async fn github_writes_wait_for_the_users_approve() {
     assert_eq!(receipt["ok"], true);
     assert_eq!(receipt["number"], 352);
     assert_eq!(receipt["url"], "https://github.com/o/r/issues/352");
+    // A filed issue: the card offers to start a session for it (#383).
+    assert_eq!(receipt["created"], true);
+    assert_eq!(receipt["repo"], "o/r");
     let w = writes(&seen);
     assert_eq!(w.len(), 1, "{w:?}");
     assert!(w[0].starts_with("POST /repos/o/r/issues {"), "{}", w[0]);
@@ -10891,6 +10902,8 @@ async fn github_writes_are_checked_before_the_card_and_on_approve() {
         .unwrap();
     // GitHub kept "ui" only: the dropped label is said.
     assert_eq!(receipt["ok"], false);
+    // An edit is no new issue: no session is offered for it.
+    assert_eq!(receipt["created"], false);
     assert!(receipt["text"]
         .as_str()
         .unwrap()
@@ -10953,6 +10966,7 @@ async fn github_writes_are_checked_before_the_card_and_on_approve() {
     assert_eq!(receipt["ok"], false);
     let text = receipt["text"].as_str().unwrap();
     assert!(text.starts_with("Unknown whether it was written"), "{text}");
+    assert_eq!(receipt["created"], false);
     assert!(text.contains("check on GitHub"), "{text}");
     assert_eq!(intake_part(&f)[0]["githubWrite"], Value::Null);
     assert!(registry
