@@ -40,6 +40,7 @@ pub struct Config {
     pub design: DesignConfig,
     pub spend: SpendConfig,
     pub battery: BatteryConfig,
+    pub night_light: NightLightConfig,
     pub notifications: NotificationsConfig,
     pub scratch: ScratchConfig,
     pub screenshots: ScreenshotsConfig,
@@ -76,6 +77,7 @@ impl Default for Config {
             design: DesignConfig::default(),
             spend: SpendConfig::default(),
             battery: BatteryConfig::default(),
+            night_light: NightLightConfig::default(),
             notifications: NotificationsConfig::default(),
             scratch: ScratchConfig::default(),
             screenshots: ScreenshotsConfig::default(),
@@ -167,6 +169,49 @@ impl Default for BatteryConfig {
             critical_action: CriticalAction::None,
         }
     }
+}
+
+/// Night light (crate::nightlight, #252): hyprsunset's tint, on a schedule
+/// or by hand.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct NightLightConfig {
+    /// Off (the default without the home-manager module): no `nightLight`
+    /// part, and hyprsunset is left alone.
+    pub enable: bool,
+    /// The tint, in kelvin (1000 to 20000; 6500 is neutral).
+    pub temperature: u32,
+    /// When it comes on and goes off by itself; none for a plain switch.
+    pub schedule: Option<ScheduleConfig>,
+    /// Where the sun is reckoned for, in degrees (north and east positive).
+    /// None: the time zone's main city, from tzdata's zone1970.tab.
+    pub location: Option<LocationConfig>,
+}
+
+impl Default for NightLightConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            temperature: 4000,
+            schedule: None,
+            location: None,
+        }
+    }
+}
+
+/// Each end is "HH:MM" (local time), "sunset" or "sunrise".
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduleConfig {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocationConfig {
+    pub latitude: f64,
+    pub longitude: f64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]

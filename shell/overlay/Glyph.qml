@@ -11,7 +11,7 @@ Canvas {
     // headphones, mouse, sun, coin, chevron, check, lock, cup, moon,
     // moon-off, clock,
     // play, pause, prev, next, note, close, bolt, leaf, gauge, battery,
-    // battery-full, battery-limit, plug.
+    // battery-full, battery-limit, plug, shield, shield-off, sunset.
     // Anything else draws nothing.
     property string name
     property color color: Theme.text2
@@ -52,6 +52,9 @@ Canvas {
             "moon": [{ d: "M20 14.5A8.5 8.5 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z" }],
             // Focus mode turning off (the OSD's focus pill, #248).
             "moon-off": [{ d: "M20 14.5A8.5 8.5 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z", opacity: 0.5 }, { d: "M3 3l18 18" }],
+            // Night light (#252): the sun half under the horizon, its rays
+            // above. Not the moon, which is focus mode's.
+            "sunset": [{ d: "M6 17a6 6 0 0 1 12 0M2.5 20.5h19M12 3.5v3M4.2 8.7l2 1.6M19.8 8.7l-2 1.6" }],
             "clock": [{ d: "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0 -17zM12 7.5V12l3 2" }],
             // The now-playing card: its controls, art placeholder and dismiss.
             "play": [{ d: "M8.5 5.5v13l10-6.5z", fill: true }],
@@ -69,6 +72,9 @@ Canvas {
             "battery-full": [{ d: battery }, { d: "M5.5 9.5h11v5h-11z", fill: true }],
             "battery-limit": [{ d: battery }, { d: "M5.5 9.5h7.5v5h-7.5z", fill: true }, { d: "M15.5 6v12", width: 1.6 }],
             "plug": [{ d: "M9 3.5v4M15 3.5v4M6.5 7.5h11v3a5.5 5.5 0 0 1 -11 0zM12 16v4.5" }],
+            // VPN: a shield, ticked while one is up.
+            "shield": [{ d: "M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.9c-4.3-1.6-7.5-5.3-7.5-9.9V6z" }, { d: "M8.8 12.2l2.2 2.2l4.2-4.4", width: 2 }],
+            "shield-off": [{ d: "M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.9c-4.3-1.6-7.5-5.3-7.5-9.9V6z" }],
             "close": [{ d: "M6 6l12 12M18 6L6 18", width: 3 }]
         };
     }

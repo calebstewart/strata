@@ -22,8 +22,11 @@
 //!   notifications to the comms space, counts for the lock screen.
 //! - `logind`: the session's lock state and logind inhibitors.
 //! - `awake`: keep awake, an idle inhibitor held on request.
+//! - `nightlight`: night light, hyprsunset's tint on a schedule or by hand.
 //! - `power`: the power profile and the battery's charge limit, through
 //!   power-profiles-daemon and UPower.
+//! - `vpn`: NetworkManager's saved VPN and WireGuard connections, brought
+//!   up and down.
 //! - `clipboard`: clipboard history for the palette, in memory, cleared on
 //!   lock.
 //! - `portal`: strata's xdg-desktop-portal backend, and the portal dialogs
@@ -44,6 +47,7 @@ mod config;
 mod fdstore;
 mod hypr;
 mod logind;
+mod nightlight;
 mod notifications;
 mod palette;
 mod polkit;
@@ -57,6 +61,7 @@ mod spawn;
 mod state;
 mod store;
 mod tray;
+mod vpn;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -301,6 +306,8 @@ async fn run(config: Config) -> Result<(), String> {
 
     let power_store = store.clone();
     let polkit_config = config.polkit.clone();
+    let night_store = store.clone();
+    let night_config = config.night_light.clone();
     let projects = project::ProjectService::new(
         config,
         store,
@@ -460,6 +467,30 @@ async fn run(config: Config) -> Result<(), String> {
         }
     };
 
+    // Saved VPNs (#255), through NetworkManager on the system bus.
+    let vpn = match zbus::Connection::system().await {
+        Ok(connection) => {
+            let dbus = Arc::new(vpn::dbus::Dbus::new(connection));
+            let service = vpn::VpnService::new(hub.clone(), Box::new(dbus.clone()));
+            tokio::spawn(vpn::dbus::follow(dbus, service.clone()));
+            service
+        }
+        Err(err) => {
+            tracing::warn!("no system bus ({err}); no VPN");
+            vpn::VpnService::new(hub.clone(), Box::new(vpn::dbus::Unavailable))
+        }
+    };
+    // Night light (#252): hyprsunset's tint, on a schedule or by hand.
+    let night_light = night_config.enable.then(|| {
+        let service = nightlight::NightLight::new(
+            hub.clone(),
+            &night_config,
+            nightlight::Parts::system(night_store),
+        );
+        tokio::spawn(service.clone().run());
+        service
+    });
+
     let mut registry = Registry::new();
     register_core(&mut registry, hub.clone());
     attention::register(&mut registry, hub.clone());
@@ -478,6 +509,10 @@ async fn run(config: Config) -> Result<(), String> {
     let polkit_agent = polkit_agent(&polkit_config, hub.clone());
     let polkit_enable = polkit_config.enable;
     polkit::rpc::register(&mut registry, polkit_agent.clone());
+    vpn::rpc::register(&mut registry, vpn);
+    if let Some(night_light) = night_light {
+        nightlight::rpc::register(&mut registry, night_light);
+    }
     share::register(
         &mut registry,
         shares,

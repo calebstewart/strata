@@ -27,6 +27,8 @@
 #   hm/alacritty.nix  Alacritty's colours from the palette
 #   hm/share.nix     the screen-share picker: xdph's xdph.conf (declares its
 #                    own options)
+#   hm/nightlight.nix  night light: hyprsunset's service (declares its own
+#                    options)
 #   hm/portals.nix   portal routing (xdg.portal, strata-portals.conf,
 #                    XDG_CURRENT_DESKTOP) with strata's own backend among
 #                    the portals (declares its own options)
@@ -65,5 +67,6 @@
     ./hm/share.nix
     ./hm/portals.nix
     ./hm/polkit.nix
+    ./hm/nightlight.nix
   ];
 }

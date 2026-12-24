@@ -392,7 +392,10 @@ Rectangle {
             bt.devices = pairedDevices;
             bt.calls = [];
             block.power = { profiles: null, charge: null };
+            block.nightLight = null;
+            block.nightLightOff = false;
             block.battery = null;
+            block.vpn = null;
             block.tileNames = ["network", "bluetooth", "keep-awake", "spend", "power-mode", "charge-limit"];
             block.sliderNames = ["volume", "mic", "brightness"];
             block.tileLimit = 8;
@@ -1932,6 +1935,161 @@ Rectangle {
             compare(block.openList, "");
         }
 
+        // The VPN tile (#255), opt-in.
+        function vpnTile() {
+            return tiles().find(t => t.eyebrow === "VPN");
+        }
+
+        function vpnConnection(fields) {
+            return Object.assign({ uuid: "w", name: "work", kind: "OpenVPN", state: "off", lastUsed: 200, pending: "", error: "" }, fields);
+        }
+
+        function vpnPart(connections) {
+            return { networkManager: true, connections: connections };
+        }
+
+        // work (used last) and home-wg, both off.
+        function twoVpns(work, home) {
+            return vpnPart([vpnConnection(Object.assign({}, work)), vpnConnection(Object.assign({ uuid: "h", name: "home-wg", kind: "WireGuard", lastUsed: 100 }, home))]);
+        }
+
+        function test_vpn_is_opt_in_and_absent_with_none_saved() {
+            block.vpn = twoVpns({}, {});
+            verify(!vpnTile().visible);
+            block.tileNames = ["network", "vpn"];
+            verify(vpnTile().visible);
+            block.vpn = vpnPart([]);
+            verify(!vpnTile().visible);
+            compare(block.shownTiles, ["network"]);
+        }
+
+        function test_vpn_without_strata_core_or_network_manager_is_disabled() {
+            block.tileNames = ["network", "vpn"];
+            const t = vpnTile();
+            verify(t.visible);
+            compare(t.value, "--");
+            compare(t.detail, "no strata-core");
+            compare(t.iconKind, "disabled");
+            verify(!t.clickable);
+            block.vpn = { networkManager: false, connections: [] };
+            verify(t.visible);
+            compare(t.detail, "no NetworkManager");
+            mouseClick(find(t, TileIcon, [])[0]);
+            compare(daemon.calls, []);
+        }
+
+        function test_vpn_states() {
+            block.tileNames = ["network", "vpn"];
+            const t = vpnTile();
+            block.vpn = twoVpns({}, {});
+            compare(t.value, "Off");
+            compare(t.iconKind, "off");
+            compare(t.glyph, "shield-off");
+            compare(t.detail, "work · 2 saved");
+            verify(!t.connected);
+            verify(t.chevron);
+
+            block.vpn = twoVpns({ pending: "up" }, {});
+            compare(t.value, "Connecting…");
+            compare(t.iconKind, "on");
+            compare(t.detail, "work");
+
+            block.vpn = twoVpns({ state: "activated" }, {});
+            compare(t.value, "work");
+            verify(t.connected);
+            compare(t.glyph, "shield");
+            compare(t.detail, "OpenVPN");
+
+            block.vpn = twoVpns({ state: "activated" }, { state: "activated" });
+            compare(t.detail, "+1 more");
+
+            block.vpn = twoVpns({ state: "deactivating" }, {});
+            compare(t.value, "Disconnecting…");
+
+            block.vpn = twoVpns({}, { error: "needs a password" });
+            compare(t.value, "Off");
+            compare(t.detail, "home-wg: needs a password");
+            compare(t.detailColor, Theme.error);
+
+            block.vpn = vpnPart([vpnConnection({})]);
+            compare(t.detail, "work");
+        }
+
+        function test_the_vpn_button_brings_up_the_last_used_or_takes_all_down() {
+            block.tileNames = ["network", "vpn"];
+            const icon = () => find(vpnTile(), TileIcon, [])[0];
+            block.vpn = twoVpns({ lastUsed: 50 }, {});
+            powerRowShown();
+            mouseClick(icon());
+            compare(daemon.calls, [["vpn.up", { uuid: "h" }]]);
+            daemon.calls = [];
+            block.vpn = twoVpns({ state: "activated" }, { state: "activating" });
+            mouseClick(icon());
+            compare(daemon.calls, [["vpn.down", { uuid: "w" }], ["vpn.down", { uuid: "h" }]]);
+            // A call already under way: nothing.
+            daemon.calls = [];
+            block.vpn = twoVpns({ pending: "up" }, {});
+            mouseClick(icon());
+            compare(daemon.calls, []);
+            compare(block.openList, "");
+        }
+
+        function test_the_vpn_list() {
+            block.tileNames = ["network", "vpn"];
+            block.vpn = twoVpns({}, { state: "activated" });
+            powerRowShown();
+            const t = vpnTile();
+            mouseClick(t, t.width / 2, t.height - 4);
+            compare(block.openList, "vpn");
+            verify(t.open);
+            const list = find(block, ListPanel, [])[0];
+            tryVerify(() => list.visible && list.height > Theme.rowHeight);
+            compare(list.title, "VPN · 2 saved");
+            // Up first, then by last used.
+            compare(rowsOf(list), ["home-wg", "work"]);
+            compare(list.rows.map(r => r.current), [true, false]);
+            compare(list.rows.map(r => r.meta), ["WireGuard · connected", "OpenVPN"]);
+            const row = name => find(list, Text, []).find(x => x.text === name).parent;
+            mouseClick(row("home-wg"));
+            mouseClick(row("work"));
+            compare(daemon.calls, [["vpn.down", { uuid: "h" }], ["vpn.up", { uuid: "w" }]]);
+
+            // Coming up: a click calls it off. Going down, or a call under
+            // way: no click. A failure shows in its row.
+            daemon.calls = [];
+            block.vpn = twoVpns({ state: "deactivating" }, { state: "activating" });
+            compare(rowsOf(list), ["home-wg", "work"]);
+            compare(list.rows.map(r => r.meta), ["connecting…", "disconnecting…"]);
+            compare(list.rows.map(r => r.pending), [false, true]);
+            // The new rows, once laid out side by side.
+            tryVerify(() => row("work").mapToItem(list, 0, 0).x > row("home-wg").mapToItem(list, 0, 0).x);
+            mouseClick(row("home-wg"));
+            mouseClick(row("work"));
+            compare(daemon.calls, [["vpn.down", { uuid: "h" }]]);
+            block.vpn = twoVpns({ error: "login failed" }, {});
+            compare(list.rows.find(r => r.key === "w").error, "login failed");
+
+            // NetworkManager going away closes it.
+            block.vpn = { networkManager: false, connections: [] };
+            compare(block.openList, "");
+        }
+
+        function test_a_shield_draws() {
+            for (const name of ["shield", "shield-off"]) {
+                glyph.name = name;
+                verify(glyph.icons[name].length > 0, name);
+                tryVerify(() => {
+                    const img = grabImage(canvasHost);
+                    for (let x = 0; x < img.width; x++)
+                        for (let y = 0; y < img.height; y++)
+                            if (img.red(x, y) > 128)
+                                return true;
+                    return false;
+                });
+            }
+            glyph.name = "wifi";
+        }
+
         // Chosen tiles and sliders (#249).
         function test_rows_of_four_never_one_alone() {
             compare([0, 1, 2, 3, 4, 5, 6, 7, 8].map(n => block.rowSizes(n)), [[], [1], [2], [3], [4], [3, 2], [4, 2], [4, 3], [4, 4]]);
@@ -1961,10 +2119,94 @@ Rectangle {
         }
 
         function test_unknown_and_repeated_names_are_left_out() {
-            block.tileNames = ["network", "night-light", "network", "spend"];
+            block.tileNames = ["network", "night-mode", "network", "spend"];
             compare(block.shownTiles, ["network", "spend"]);
             block.sliderNames = ["volume", "volume", "balance"];
             compare(block.shownSliders, ["volume"]);
+        }
+
+        // Night light (#252): hyprsunset's tint, with no list.
+        function nightTile() {
+            return tiles().find(t => t.eyebrow === "Night light");
+        }
+
+        function nightPart(fields) {
+            return Object.assign({ available: true, on: false, temperature: 4000, schedule: null, scheduled: false, held: false, next: null, nextIfToggled: null, error: null }, fields);
+        }
+
+        function test_night_light_is_a_tile_when_listed() {
+            block.tileNames = ["network", "keep-awake", "spend", "night-light"];
+            block.nightLight = nightPart({});
+            const t = nightTile();
+            verify(t.visible);
+            compare(block.tileRows, [4]);
+            compare(t.glyph, "sunset");
+            verify(!t.clickable);
+            verify(!t.chevron);
+            block.tileNames = ["network", "keep-awake", "spend"];
+            verify(!nightTile().visible);
+            // Listed, but strata-core has it turned off: the next takes
+            // its place.
+            block.tileNames = ["network", "keep-awake", "night-light", "spend"];
+            block.nightLightOff = true;
+            compare(block.shownTiles, ["network", "keep-awake", "spend"]);
+            verify(!nightTile().visible);
+        }
+
+        function test_night_light_says_what_happens_next() {
+            block.tileNames = ["network", "night-light"];
+            const now = block.now;
+            const sunrise = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 6, 48).getTime();
+            block.nightLight = nightPart({ on: true, scheduled: true, schedule: { from: "sunset", to: "sunrise" }, next: sunrise });
+            const t = nightTile();
+            compare(t.value, "On");
+            compare(t.iconKind, "on");
+            verify(t.connected);
+            compare(t.detail, "off tomorrow at " + Qt.formatTime(new Date(sunrise), Theme.clockFormat));
+
+            const sunset = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 16, 31).getTime();
+            block.nightLight = nightPart({ on: false, scheduled: true, schedule: { from: "sunset", to: "sunrise" }, next: sunset });
+            compare(t.value, "Off");
+            compare(t.iconKind, "off");
+            verify(!t.connected);
+            compare(t.valueColor, Theme.text3);
+            compare(t.detail, "on at " + Qt.formatTime(new Date(sunset), Theme.clockFormat));
+
+            // No schedule: the warmth while on, nothing while off.
+            block.nightLight = nightPart({ on: true });
+            compare(t.detail, "4000 K");
+            block.nightLight = nightPart({ on: false });
+            compare(t.detail, "");
+            // A sun schedule with nowhere to reckon it for.
+            block.nightLight = nightPart({ schedule: { from: "sunset", to: "sunrise" }, error: "no location" });
+            compare(t.detail, "no location for the schedule");
+        }
+
+        function test_night_light_button_toggles_it() {
+            block.tileNames = ["network", "night-light"];
+            daemon.calls = [];
+            block.nightLight = nightPart({ on: false });
+            const icon = find(nightTile(), TileIcon, [])[0];
+            mouseClick(icon);
+            compare(daemon.calls, [["nightLight.set", { on: true }]]);
+            block.nightLight = nightPart({ on: true });
+            mouseClick(icon);
+            compare(daemon.calls[1], ["nightLight.set", { on: false }]);
+        }
+
+        function test_night_light_down() {
+            block.tileNames = ["network", "night-light"];
+            daemon.calls = [];
+            block.nightLight = null;
+            const t = nightTile();
+            compare(t.value, "--");
+            compare(t.detail, "no strata-core");
+            compare(t.iconKind, "disabled");
+            block.nightLight = nightPart({ available: false, on: true });
+            compare(t.value, "--");
+            compare(t.detail, "hyprsunset is not running");
+            mouseClick(find(t, TileIcon, [])[0]);
+            compare(daemon.calls, []);
         }
 
         function test_never_more_than_the_limit_and_missing_ones_make_room() {

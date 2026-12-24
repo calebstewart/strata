@@ -311,6 +311,8 @@ in
           "spend"
           "power-mode"
           "charge-limit"
+          "vpn"
+          "night-light"
         ]
       );
       default = [
@@ -320,6 +322,7 @@ in
         "spend"
         "power-mode"
         "charge-limit"
+        "night-light"
       ];
       example = [
         "network"
@@ -331,8 +334,11 @@ in
         The overlay's toggle tiles, in order, filling rows of four (a last
         row never holds one tile alone). A tile whose device is missing (no
         Bluetooth adapter, no power-profiles-daemon, a battery without a
-        charge limit) drops out and the next one in the list takes its
-        place. At most 8 are shown; further names are fallbacks for a
+        charge limit, no saved VPN) drops out and the next one in the list
+        takes its place. `vpn` (saved NetworkManager VPN and WireGuard
+        connections) is not in the default; add it to show it. Night
+        light's tile is left out while
+        {option}`programs.strata.nightLight.enable` is off. At most 8 are shown; further names are fallbacks for a
         machine that lacks some devices. An empty list leaves only the
         sliders. Each name once.
       '';

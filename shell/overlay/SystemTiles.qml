@@ -1,8 +1,9 @@
 // The overlay's control block beside the clock (#196): a row of wide
 // sliders (volume, the mic, brightness) over rows of toggle tiles (Wi-Fi or
 // the network, Bluetooth, keep awake, spend, power mode and the charge limit,
-// #244), and below them, while media plays or is paused, the now-playing
-// card (MediaCard). Which sliders and tiles show, and in what order, is
+// #244, the VPN, #255, and night light, #252), and below them, while media
+// plays or is paused, the now-playing card (MediaCard). Which sliders and
+// tiles show, and in what order, is
 // `sliderNames` and `tileNames` (programs.strata.overlay.sliders and .tiles,
 // #249). A tile whose device is absent (no backlight, no input device, no
 // Bluetooth adapter) drops out and the next takes its place; at most
@@ -19,6 +20,7 @@
 import QtQuick
 import ".."
 import "../capture.js" as Capture
+import "../nightlight.js" as NightLight
 
 Column {
     id: block
@@ -39,6 +41,15 @@ Column {
     // The `power` part (#244): power-profiles-daemon's profiles and the
     // battery's charge limit, or null while strata-core is down.
     property var power: null
+    // The `vpn` part (#255): NetworkManager's saved VPN and WireGuard
+    // connections, or null while strata-core is down.
+    property var vpn: null
+    // The `nightLight` part (#252): hyprsunset's tint and its schedule, or
+    // null while strata-core is down.
+    property var nightLight: null
+    // strata-core is up and has night light turned off (no `nightLight`
+    // part, as without the home-manager module): its tile drops out.
+    property bool nightLightOff: false
     // The battery (Battery.qml, or anything with its present, percent and
     // pluggedIn), for the charge limit's detail; null for none.
     property var battery: null
@@ -66,7 +77,7 @@ Column {
     // overlaySliders and overlayTiles. Unknown names, and a name again, are
     // left out.
     property var sliderNames: ["volume", "mic", "brightness"]
-    property var tileNames: ["network", "bluetooth", "keep-awake", "spend", "power-mode", "charge-limit"]
+    property var tileNames: ["network", "bluetooth", "keep-awake", "spend", "power-mode", "charge-limit", "night-light"]
     // The most tiles shown: two rows of four, so the shade grows no taller
     // than that whatever is listed. Fixed; a property so the test can
     // lower it below the catalogue.
@@ -85,7 +96,9 @@ Column {
             "keep-awake": true,
             "spend": true,
             "power-mode": hasProfileTile,
-            "charge-limit": hasChargeTile
+            "charge-limit": hasChargeTile,
+            "vpn": hasVpnTile,
+            "night-light": !nightLightOff
         })
 
     // The names listed, known, once each and present, in order.
@@ -149,7 +162,8 @@ Column {
             "awake": "keep-awake",
             "spend": "spend",
             "profile": "power-mode",
-            "charge": "charge-limit"
+            "charge": "charge-limit",
+            "vpn": "vpn"
         })
     function ownerShown(list) {
         const owner = listOwner[list];
@@ -165,7 +179,8 @@ Column {
     }
 
     // The list that is open below the rows: "output", "input", "wifi",
-    // "bluetooth", "awake", "spend", "profile", "charge", or "" for none.
+    // "bluetooth", "awake", "spend", "profile", "charge", "vpn", or "" for
+    // none.
     property string openList: ""
 
     // Networks are looked for, and the audio devices tracked, only while
@@ -217,6 +232,8 @@ Column {
             return profileList;
         case "charge":
             return chargeList;
+        case "vpn":
+            return vpnList;
         default:
             return { title: "", rows: [] };
         }
@@ -251,6 +268,11 @@ Column {
         case "charge":
             if (!row.current)
                 setCharge(row.key);
+            break;
+        case "vpn":
+            // Up or on its way: down (a connect that hangs can be called
+            // off).
+            daemon?.call(row.current || row.activating ? "vpn.down" : "vpn.up", { uuid: row.key });
             break;
         }
     }
@@ -687,6 +709,33 @@ Column {
         };
     }
 
+    // Night light (#252): hyprsunset's tint. The round button turns it on
+    // or off, against the schedule until its next change; the detail says
+    // what happens next. No list: there is nothing to choose.
+    readonly property var nightState: {
+        const n = nightLight;
+        if (!n)
+            return { iconKind: "disabled", value: "--", valueColor: Theme.text3, detail: "no strata-core" };
+        if (!n.available)
+            return { iconKind: "disabled", value: "--", valueColor: Theme.text3, detail: "hyprsunset is not running" };
+        let detail = NightLight.next(n, now.getTime(), Theme);
+        if (detail === "" && n.schedule && !n.scheduled)
+            detail = "no location for the schedule";
+        else if (detail === "" && n.on)
+            detail = n.temperature + " K";
+        return {
+            iconKind: n.on ? "on" : "off",
+            value: n.on ? "On" : "Off",
+            valueColor: n.on ? Theme.foreground : Theme.text3,
+            connected: n.on,
+            detail: detail
+        };
+    }
+
+    function setNightLight(on) {
+        daemon?.call("nightLight.set", { on: on });
+    }
+
     // Charge limit (#244): UPower's charge threshold, for a battery that
     // has one. The round button charges to 100% once (until the next
     // unplug), or cancels that; with the limit off, it turns it on.
@@ -735,6 +784,94 @@ Column {
                 }))
         };
     }
+
+    // VPN (#255): NetworkManager's saved VPN and WireGuard connections,
+    // through strata-core. The tile is there with one saved, and as "--"
+    // while strata-core or NetworkManager is down; with none saved it is
+    // absent. The round button takes down every connection that is up or on
+    // its way, or else brings up the one used last.
+    readonly property var vpnConnections: vpn?.connections ?? []
+    readonly property bool hasVpnTile: vpn === null || !vpn.networkManager || vpnConnections.length > 0
+    readonly property bool hasVpnList: vpn !== null && vpn.networkManager === true && vpnConnections.length > 0
+
+    onHasVpnListChanged: {
+        if (!hasVpnList && openList === "vpn")
+            closeList();
+    }
+
+    function vpnUp(c) {
+        return c.state === "activated" || c.state === "activating";
+    }
+
+    function vpnConnecting(c) {
+        return c.pending === "up" || c.state === "activating";
+    }
+
+    function vpnDisconnecting(c) {
+        return c.pending === "down" || c.state === "deactivating";
+    }
+
+    // Up first, then the one used last, then by name.
+    readonly property var vpnSorted: vpnConnections.slice().sort((a, b) => (vpnUp(b) - vpnUp(a)) || (b.lastUsed - a.lastUsed) || a.name.localeCompare(b.name))
+
+    // What the round button does now.
+    function vpnSwitch() {
+        if (!hasVpnList || vpnSorted.some(c => c.pending !== ""))
+            return;
+        const up = vpnSorted.filter(c => vpnUp(c));
+        if (up.length > 0) {
+            for (const c of up)
+                daemon?.call("vpn.down", { uuid: c.uuid });
+        } else {
+            daemon?.call("vpn.up", { uuid: vpnSorted[0].uuid });
+        }
+    }
+
+    readonly property var vpnState: {
+        if (vpn === null)
+            return { glyph: "shield-off", iconKind: "disabled", value: "--", valueColor: Theme.text3, detail: "no strata-core" };
+        if (!vpn.networkManager)
+            return { glyph: "shield-off", iconKind: "disabled", value: "--", valueColor: Theme.text3, detail: "no NetworkManager" };
+        const all = vpnSorted;
+        const up = all.filter(c => c.state === "activated" && c.pending === "");
+        if (up.length > 0) {
+            const more = up.length - 1;
+            return { glyph: "shield", iconKind: "on", value: up[0].name, connected: true, detail: more === 0 ? up[0].kind : "+" + more + " more" };
+        }
+        const connecting = all.find(c => vpnConnecting(c));
+        if (connecting)
+            return { glyph: "shield", iconKind: "on", value: "Connecting…", valueColor: Theme.text2, detail: connecting.name };
+        const leaving = all.find(c => vpnDisconnecting(c));
+        if (leaving)
+            return { glyph: "shield-off", iconKind: "off", value: "Disconnecting…", valueColor: Theme.text2, detail: leaving.name };
+        const failed = all.find(c => (c.error ?? "") !== "");
+        if (failed)
+            return { glyph: "shield-off", iconKind: "off", value: "Off", valueColor: Theme.text3, detail: failed.name + ": " + failed.error, detailColor: Theme.error };
+        const first = all[0];
+        return { glyph: "shield-off", iconKind: "off", value: "Off", valueColor: Theme.text3, detail: !first ? "" : all.length === 1 ? first.name : first.name + " · " + all.length + " saved" };
+    }
+
+    // Each saved connection: a click on one up (checked) or coming up takes
+    // it down; on any other, brings it up.
+    readonly property var vpnList: ({
+            title: "VPN · " + vpnConnections.length + " saved",
+            rows: vpnSorted.map(c => {
+                const on = c.state === "activated";
+                const connecting = vpnConnecting(c);
+                const leaving = vpnDisconnecting(c);
+                return {
+                    key: c.uuid,
+                    glyph: on && !leaving ? "check" : "shield-off",
+                    name: c.name,
+                    meta: connecting ? "connecting…" : leaving ? "disconnecting…" : on ? c.kind + " · connected" : c.kind,
+                    hoverMeta: connecting ? "cancel" : on ? "disconnect" : "connect",
+                    current: on && !leaving,
+                    activating: connecting,
+                    pending: c.pending !== "" || leaving,
+                    error: on || connecting || leaving ? "" : c.error ?? ""
+                };
+            })
+        })
 
     // The network tile, from the most to the least connected state. A
     // switch of the radio in flight shows until NetworkManager reports it.
@@ -1167,6 +1304,56 @@ Column {
             host: block.host
             onClicked: block.toggleList("charge")
             onIconClicked: block.setCharge(block.chargeMode === "on" ? "once" : "on")
+        }
+
+        // VPN (#255): opt-in (not in the default tiles).
+        Tile {
+            id: vpnTile
+
+            readonly property var slot: block.tileSlot("vpn")
+
+            visible: slot !== null
+            x: slot?.x ?? 0
+            y: slot?.y ?? 0
+            width: slot?.width ?? 0
+            glyph: block.vpnState.glyph
+            iconKind: block.vpnState.iconKind
+            eyebrow: "VPN"
+            value: block.vpnState.value
+            valueColor: block.vpnState.valueColor ?? Theme.foreground
+            detail: block.vpnState.detail
+            detailColor: block.vpnState.detailColor ?? Theme.text3
+            connected: block.vpnState.connected ?? false
+            chevron: block.hasVpnList
+            clickable: block.hasVpnList
+            open: block.openList === "vpn"
+            host: block.host
+            onClicked: block.toggleList("vpn")
+            onIconClicked: block.vpnSwitch()
+        }
+
+        Tile {
+            id: nightTile
+
+            readonly property var slot: block.tileSlot("night-light")
+
+            objectName: "nightTile"
+            visible: slot !== null
+            x: slot?.x ?? 0
+            y: slot?.y ?? 0
+            width: slot?.width ?? 0
+            glyph: "sunset"
+            iconKind: block.nightState.iconKind
+            eyebrow: "Night light"
+            value: block.nightState.value
+            valueColor: block.nightState.valueColor ?? Theme.foreground
+            detail: block.nightState.detail
+            connected: block.nightState.connected ?? false
+            host: block.host
+            onIconClicked: {
+                if (block.nightLight?.available)
+                    block.setNightLight(!block.nightLight.on);
+            }
         }
     }
 
