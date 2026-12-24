@@ -102,7 +102,10 @@ pub fn split_strata(text: &str) -> (&str, Option<&'static str>) {
 /// them: each prompt's lines after `> `, each reply as it is, separated by
 /// blank lines; strata's own prompts left out, and its notes on intake's
 /// cards each a line of its own after the prompt that carried them
-/// (`GitHub: Filed #352 "…" (url)`, [`receipts`]). And its title: the first
+/// (`GitHub: Filed #352 "…" (url)`, [`receipts`]). [`transcript::turns`]
+/// has split them off already, as turns of their own; a prompt's raw text
+/// (a conversation's first prompt, when there is no transcript) is split
+/// here. And its title: the first
 /// prompt's first line, cleaned as titles are.
 pub fn archive_text(turns: &[(bool, String)]) -> (Option<String>, String) {
     let mut title = None;

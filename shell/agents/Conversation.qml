@@ -66,6 +66,9 @@ Item {
     property int prompts: 0
     // The first prompt's key, when the history starts at the beginning.
     property string firstPrompt: ""
+    // The newest prompt's key: only its receipts start a session in one
+    // click (ReceiptLine.qml's `fresh`).
+    property string lastPrompt: ""
     // The uuids its prompts were sent with: a queued reply (`live.queued`)
     // listed here has reached the conversation. Read with `rev`.
     property var delivered: ({})
@@ -129,6 +132,7 @@ Item {
         spentUsd = -1;
         prompts = 0;
         firstPrompt = "";
+        lastPrompt = "";
         delivered = {};
         rev++;
     }
@@ -209,6 +213,7 @@ Item {
         if (item.kind === "prompt") {
             if (prompts === 0 && omitted === 0)
                 firstPrompt = key;
+            lastPrompt = key;
             prompts++;
             if (typeof item.uuid === "string") {
                 delivered[item.uuid] = true;
@@ -664,6 +669,7 @@ Item {
                                 anchors.right: parent.right
                                 width: Math.min(implicitWidth, below.width)
                                 receipt: modelData
+                                fresh: row.key === root.lastPrompt
                                 sessionAgent: issue > 0 ? root.issueSession(issue) : ""
                                 startingSession: issue > 0 && root.issueStarting(issue)
                                 onStartSession: (n, repo) => root.receiptStartSession(n, repo)

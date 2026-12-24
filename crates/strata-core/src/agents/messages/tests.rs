@@ -643,6 +643,34 @@ fn intake_receipts_show_apart_from_the_prompt() {
     assert!(prompt("r5", "plain").get("receipts").is_none());
 }
 
+#[test]
+fn turns_keep_receipts_as_lines_of_their_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.jsonl");
+    let text = "next\n\n<strata-github-write status=\"filed\" ok=\"true\" created=\"true\" repo=\"o/r\" number=\"3\" url=\"https://github.com/o/r/issues/3\" text=\"Filed #3 \\\"R\\\"\">\nThe user approved your GitHub write.\n</strata-github-write>";
+    let line = json!({"type": "user", "uuid": "u1", "message": {"role": "user", "content": text}});
+    std::fs::write(&path, format!("{line}\n")).unwrap();
+    let turns = transcript::turns(&path).unwrap();
+    assert_eq!(
+        turns,
+        [
+            (true, "next".to_owned()),
+            (
+                false,
+                "GitHub: Filed #3 \"R\" (https://github.com/o/r/issues/3)".to_owned()
+            )
+        ]
+    );
+    let (title, archived) = crate::agents::archive::archive_text(&turns);
+    assert_eq!(title.as_deref(), Some("next"));
+    assert_eq!(
+        archived,
+        "> next\n\nGitHub: Filed #3 \"R\" (https://github.com/o/r/issues/3)"
+    );
+    let (from, _) = transcript::turns_from(&path, 0).unwrap();
+    assert_eq!(from, turns);
+}
+
 /// The items of several transcript lines, read in order with one `Calls`,
 /// as a stream reads them.
 fn conversation(entries: &[Value]) -> Vec<Value> {

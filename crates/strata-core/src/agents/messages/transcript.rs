@@ -866,14 +866,26 @@ pub fn turns(path: &Path) -> std::io::Result<Vec<(bool, String)>> {
     for (n, line) in BufReader::new(file).split(b'\n').enumerate() {
         let line = String::from_utf8_lossy(&line?).into_owned();
         for item in parse(&line, &format!("line-{n}"), 0, &mut calls) {
-            match item.body {
-                Body::Prompt { text, .. } => out.push((true, text)),
-                Body::Reply { text, .. } => out.push((false, text)),
-                _ => {}
-            }
+            push_turn(&mut out, item.body);
         }
     }
     Ok(out)
+}
+
+/// A prompt's or a reply's turn, as [`turns`] lists them. strata's notes
+/// on intake's cards that a prompt carried ([`super::super::receipts`])
+/// follow it as turns of their own, not the user's: their archive lines
+/// (`GitHub: Filed #352 "…" (url)`), so the archive and history search
+/// keep them.
+fn push_turn(out: &mut Vec<(bool, String)>, body: Body) {
+    match body {
+        Body::Prompt { text, receipts, .. } => {
+            out.push((true, text));
+            out.extend(receipts.iter().map(|r| (false, r.archive_line())));
+        }
+        Body::Reply { text, .. } => out.push((false, text)),
+        _ => {}
+    }
 }
 
 /// [`turns`] of the complete lines from byte `offset` on, and the offset
@@ -885,11 +897,7 @@ pub fn turns_from(path: &Path, offset: u64) -> std::io::Result<(Vec<(bool, Strin
     let mut out = Vec::new();
     for (at, line) in lines {
         for item in parse(&line, &format!("line-{at}"), 0, &mut calls) {
-            match item.body {
-                Body::Prompt { text, .. } => out.push((true, text)),
-                Body::Reply { text, .. } => out.push((false, text)),
-                _ => {}
-            }
+            push_turn(&mut out, item.body);
         }
     }
     Ok((out, end))

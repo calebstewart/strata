@@ -12,8 +12,11 @@
 // have taken, grey for a decline or a closed proposal. A filed issue's line
 // offers a session for it, as the folded write card does (#383): Start
 // session (startSession), edit first… (editSession), or go to session
-// while one is open for it (`sessionAgent`). Plain text only: the
-// orchestrator and GitHub wrote it.
+// while one is open for it (`sessionAgent`). Only the newest prompt's line
+// (`fresh`) starts one in a click: an older one's issue may be closed or
+// done since, so it offers start session…, which shows the issue's card
+// first (editSession). Plain text only: the orchestrator and GitHub wrote
+// it.
 import QtQuick
 import ".."
 
@@ -23,6 +26,8 @@ Item {
     property var receipt: null
     property string sessionAgent: ""
     property bool startingSession: false
+    // On the conversation's newest prompt.
+    property bool fresh: true
 
     signal startSession(int issue, string repo)
     signal editSession(int issue, string repo)
@@ -81,7 +86,7 @@ Item {
 
         ChatButton {
             objectName: "receiptStart"
-            visible: line.offersSession && line.sessionAgent === ""
+            visible: line.offersSession && line.fresh && line.sessionAgent === ""
             label: line.startingSession ? "Starting…" : "Start session"
             primary: true
             tone: Theme.accent
@@ -95,7 +100,7 @@ Item {
         Link {
             objectName: "receiptEdit"
             visible: line.offersSession && line.sessionAgent === "" && !line.startingSession
-            text: "edit first…"
+            text: line.fresh ? "edit first…" : "start session…"
             onClicked: line.editSession(line.receipt.number, line.receipt.repo ?? "")
         }
 
