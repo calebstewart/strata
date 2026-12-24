@@ -16,6 +16,10 @@
 //!   whose closest project or worktree is `root`, then at most
 //!   [`MAX_CHANGED`] untracked or modified in its git status within
 //!   [`CHANGED_WITHIN_MS`], newest first.
+//! - `portal.files.stat {dialog, paths}`: whether each path exists, and is
+//!   a folder: what a save asks before it may replace a file. The listing
+//!   cannot tell: it leaves out what the filter, `hidden` and its cap leave
+//!   out. At most [`MAX_STAT`] paths.
 //!
 //! Each refuses a dialog that is not a waiting file chooser, so these are
 //! no general way to list the disk. Names that are not UTF-8, or would not
@@ -57,6 +61,8 @@ pub const MAX_CHANGED: usize = 3;
 pub const CHANGED_WITHIN_MS: i64 = 24 * 3_600_000;
 /// How long `git status` may take.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
+/// The most paths one `portal.files.stat` looks at.
+pub const MAX_STAT: usize = 100;
 /// The frecency kind chosen files are kept under.
 pub const FRECENCY_KIND: &str = "file";
 
@@ -211,6 +217,36 @@ impl Files {
             "entries": entries.into_iter().map(|(_, _, e)| e).collect::<Vec<_>>(),
             "truncated": truncated,
         }))
+    }
+
+    // --- portal.files.stat -----------------------------------------------
+
+    fn stat(&self, p: StatParams) -> Result<Json, RpcError> {
+        self.request(p.dialog)?;
+        if p.paths.len() > MAX_STAT {
+            return Err(RpcError::invalid_params(format!(
+                "at most {MAX_STAT} paths"
+            )));
+        }
+        let home = self.home();
+        let stats = p
+            .paths
+            .iter()
+            .map(|text| {
+                let path = absolute(text, &home)?;
+                // Followed, as a save would follow it; a broken link is
+                // something there all the same.
+                let meta = std::fs::metadata(&path);
+                let exists = meta.is_ok() || std::fs::symlink_metadata(&path).is_ok();
+                Ok(json!({
+                    "path": text,
+                    "exists": exists,
+                    "dir": meta.as_ref().is_ok_and(|m| m.is_dir()),
+                    "size": meta.as_ref().ok().filter(|m| m.is_file()).map(|m| m.len()),
+                }))
+            })
+            .collect::<Result<Vec<_>, RpcError>>()?;
+        Ok(json!({ "stats": stats }))
     }
 
     // --- portal.files.search ---------------------------------------------
@@ -434,19 +470,50 @@ fn absolute(text: &str, home: &str) -> Result<PathBuf, RpcError> {
 /// Untracked folders are left out (git lists them whole), and so is
 /// everything when it takes longer than [`STATUS_TIMEOUT`] or `root` is no
 /// repository.
+/// Porcelain paths are relative to the repository's top level, whatever
+/// the directory git runs in, and `root` may be a folder inside it (a
+/// project in a monorepo, the app's folder): `-- .` keeps those under
+/// `root`, and its prefix in the repository (`--show-prefix`) comes off
+/// each before it is joined to `root`. Not joined to `--show-toplevel`,
+/// which git resolves through symlinks while `root` may not be.
 async fn changed_files(git: &str, root: &Path) -> Vec<PathBuf> {
-    let mut cmd = tokio::process::Command::from(crate::agents::worktree::command(git, root));
-    cmd.args(["status", "--porcelain=v1", "-z", "--untracked-files=normal"])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let out = match tokio::time::timeout(STATUS_TIMEOUT, cmd.output()).await {
-        Ok(Ok(out)) if out.status.success() => out.stdout,
-        _ => return Vec::new(),
+    let run = |args: &'static [&'static str]| {
+        let mut cmd = tokio::process::Command::from(crate::agents::worktree::command(git, root));
+        cmd.args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        async move {
+            match tokio::time::timeout(STATUS_TIMEOUT, cmd.output()).await {
+                Ok(Ok(out)) if out.status.success() => Some(out.stdout),
+                _ => None,
+            }
+        }
+    };
+    let Some(prefix) = run(&["rev-parse", "--show-prefix"]).await else {
+        return Vec::new();
+    };
+    let Some(prefix) = std::str::from_utf8(&prefix)
+        .ok()
+        .map(|t| t.trim_end_matches('\n').to_owned())
+    else {
+        return Vec::new();
+    };
+    let Some(out) = run(&[
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=normal",
+        "--",
+        ".",
+    ])
+    .await
+    else {
+        return Vec::new();
     };
     status_paths(&out)
         .into_iter()
-        .map(|rel| root.join(rel))
+        .filter_map(|rel| rel.strip_prefix(prefix.as_str()).map(|r| root.join(r)))
         .collect()
 }
 
@@ -474,6 +541,13 @@ pub fn status_paths(out: &[u8]) -> Vec<String> {
         }
     }
     paths
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatParams {
+    dialog: u64,
+    paths: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -523,8 +597,17 @@ pub fn register(registry: &mut Registry, files: Arc<Files>) {
         let f = f.clone();
         async move { f.search(p).await }
     });
+    let f = files.clone();
     registry.register("portal.files.recent", move |p: RecentParams| {
-        let f = files.clone();
+        let f = f.clone();
         async move { f.recent(p).await }
+    });
+    registry.register("portal.files.stat", move |p: StatParams| {
+        let f = files.clone();
+        async move {
+            tokio::task::spawn_blocking(move || f.stat(p))
+                .await
+                .map_err(|e| RpcError::internal(format!("stat failed: {e}")))?
+        }
     });
 }

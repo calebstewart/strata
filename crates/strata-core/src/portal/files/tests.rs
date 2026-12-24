@@ -804,6 +804,97 @@ async fn at_most_five_chosen_and_three_changed() {
     );
 }
 
+#[tokio::test]
+async fn stat_sees_what_the_listing_hides() {
+    let f = fixture();
+    let root = project(&f);
+    f.files.begin(6, opening(true, false));
+    // .env is hidden and README.txt is not an image: the listing with the
+    // Images filter shows neither, the stat sees both.
+    let listed = f
+        .call(
+            "portal.files.list",
+            json!({"dialog": 6, "folder": root, "filter": 0}),
+        )
+        .await
+        .unwrap();
+    assert!(!names(&listed).contains(&".env".to_owned()));
+    let env = root.join(".env").to_string_lossy().into_owned();
+    let readme = root.join("README.txt").to_string_lossy().into_owned();
+    let docs = root.join("docs").to_string_lossy().into_owned();
+    let gone = root.join("gone.pdf").to_string_lossy().into_owned();
+    let stats = f
+        .call(
+            "portal.files.stat",
+            json!({"dialog": 6, "paths": [env, readme, docs, gone, "~/x/../y"]}),
+        )
+        .await
+        .unwrap();
+    let s = stats["stats"].as_array().unwrap();
+    assert_eq!(
+        s[0],
+        json!({"path": env, "exists": true, "dir": false, "size": 8})
+    );
+    assert_eq!(s[1]["exists"], true);
+    assert_eq!(
+        s[2],
+        json!({"path": docs, "exists": true, "dir": true, "size": null})
+    );
+    assert_eq!(
+        s[3],
+        json!({"path": gone, "exists": false, "dir": false, "size": null})
+    );
+    assert_eq!(s[4]["path"], "~/x/../y");
+    // A broken link is something there.
+    let link = root.join("dangling");
+    std::os::unix::fs::symlink(root.join("nowhere"), &link).unwrap();
+    let st = f
+        .call("portal.files.stat", json!({"dialog": 6, "paths": [link]}))
+        .await
+        .unwrap();
+    assert_eq!(st["stats"][0]["exists"], true);
+    // Bounded, absolute, and only while the dialog waits.
+    let many: Vec<String> = (0..=rpc::MAX_STAT).map(|i| format!("/tmp/{i}")).collect();
+    assert!(f
+        .call("portal.files.stat", json!({"dialog": 6, "paths": many}))
+        .await
+        .is_err());
+    assert!(f
+        .call(
+            "portal.files.stat",
+            json!({"dialog": 6, "paths": ["relative"]})
+        )
+        .await
+        .is_err());
+    assert!(f
+        .call("portal.files.stat", json!({"dialog": 60, "paths": []}))
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn changed_files_in_a_folder_inside_a_repository() {
+    let f = fixture();
+    let root = project(&f);
+    // The place is docs/, not the repository's top: git status names
+    // `docs/new-shot.png` from the top, and main.rs is outside the place.
+    let docs = root.join("docs");
+    f.files.begin(9, opening(false, false));
+    let recent = f
+        .call("portal.files.recent", json!({"dialog": 9, "root": docs}))
+        .await
+        .unwrap();
+    let changed: Vec<&str> = recent["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["path"].as_str().unwrap())
+        .collect();
+    let shot = docs.join("new-shot.png");
+    assert_eq!(changed, vec![shot.to_str().unwrap()]);
+    assert_eq!(recent["changed"][0]["folder"], "");
+}
+
 // --- over a private bus ----------------------------------------------------
 
 type Reply = (u32, HashMap<String, OwnedValue>);

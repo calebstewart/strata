@@ -291,12 +291,32 @@ function header(key, label, swatch) {
     return { entry: { header: true, key: "header:" + key, label: label, swatch: swatch ?? null }, positions: [] };
 }
 
+// Whether `name` can be saved as: not empty, no `/`, not `.` or `..`.
+function validName(name) {
+    return (name ?? "").trim() !== "" && name !== "." && name !== ".." && name.indexOf("/") < 0;
+}
+
+// The paths a save must look at (portal.files.stat) before it may go
+// ahead: the file it would write, or each of SaveFiles' names in the
+// folder. Not the listing: it leaves out what the filter, hidden files
+// and its cap leave out, so a file it does not show may still be there.
+function saveTargets(body, query, folder) {
+    const sp = split(query ?? "", folder, body?.home || "/");
+    if (method(body) === "save")
+        return validName(sp.search) ? [join(sp.folder, sp.search)] : [];
+    if (method(body) === "saveFiles")
+        return (body.files ?? []).map(n => join(sp.folder, n));
+    return [];
+}
+
 // The rows. `s` is the mode's state:
 //   body, folder (listed), place, start (the start folder), query (typed),
 //   listing [{name, dir, size, modified, image}] or null (loading),
 //   ranked (palette.rank of `listing` for the search, or null),
 //   recent {chosen, changed} or null, hits [search hits], ticked {path:
-//   true}, now, clock (formats a time), inPlaces, placeList, placeRanked.
+//   true}, now, clock (formats a time), inPlaces, placeList, placeRanked,
+//   stats {path: {exists, dir, size}} (portal.files.stat of saveTargets;
+//   `unknown` when it failed, taken as there).
 function rows(s) {
     const body = s.body ?? {};
     const m = method(body);
@@ -306,6 +326,9 @@ function rows(s) {
     const crumbText = crumb(folder, s.place, home);
     const out = [];
     const ticked = s.ticked ?? {};
+    const stats = s.stats ?? {};
+    // Ticking folders: a folder chooser that takes several.
+    const tickDirs = !!body.directory && !!body.multiple;
     if (s.inPlaces) {
         const list = s.placeList ?? [];
         const order = s.placeRanked ? s.placeRanked.map(r => ({ p: list[r.index], positions: r.positions ?? [] })).filter(r => r.p) : list.map(p => ({ p: p, positions: [] }));
@@ -336,23 +359,31 @@ function rows(s) {
     if (m === "save") {
         const name = sp.search;
         const target = join(folder, name || "_");
-        const existing = name ? listed[target] : null;
+        const valid = validName(name);
+        const st = valid ? stats[target] ?? null : null;
         const isCurrent = !!body.currentFile && normalize(body.currentFile) === target;
-        const valid = name.trim() !== "" && name !== "." && name !== ".." && name.indexOf("/") < 0;
-        out.push({
-            entry: {
-                kind: existing ? "replace" : "save",
-                key: "save:" + target,
-                label: valid ? (existing ? "Replace " + name : "Save as " + name) : "Type a name to save as",
-                hint: valid ? (existing ? "exists · " + existing.hint : "in " + crumbText) : "",
-                glyph: "↓",
-                saveTo: valid ? target : "",
-                // Over a file the app did not name: a second Enter.
-                confirm: !!existing && !existing.dir && !isCurrent,
-                confirmHint: existing ? "Enter again to replace it" : ""
-            },
-            positions: []
-        });
+        if (st && st.dir) {
+            // A folder by that name: Enter goes into it.
+            out.push({ entry: { kind: "folder", key: "save:" + target, label: "Go into " + name + "/", hint: "a folder, not a name to save as", glyph: "▸", goTo: target, clearName: true }, positions: [] });
+        } else {
+            const existing = !!st && (st.exists || st.unknown);
+            out.push({
+                entry: {
+                    kind: existing ? "replace" : "save",
+                    key: "save:" + target,
+                    label: valid ? (existing ? "Replace " + name : "Save as " + name) : "Type a name to save as",
+                    hint: valid ? (st ? (existing ? (st.unknown ? "may exist" : ["exists", sizeText(st.size)].filter(x => x).join(" · ")) : "in " + crumbText) : "checking…") : "",
+                    glyph: "↓",
+                    saveTo: valid && st ? target : "",
+                    // Not looked at yet: nothing to save until it is.
+                    checking: valid && !st,
+                    // Over a file the app did not name: a second Enter.
+                    confirm: existing && !isCurrent,
+                    confirmHint: existing ? "Enter again to replace it" : ""
+                },
+                positions: []
+            });
+        }
         if (folders.length || files.length)
             out.push(header("folder", crumbText));
         for (const e of folders)
@@ -364,15 +395,23 @@ function rows(s) {
 
     if (m === "saveFiles") {
         const names = body.files ?? [];
-        const clashes = names.filter(n => listed[join(folder, n)]);
+        const statOf = n => stats[join(folder, n)] ?? null;
+        const checking = names.some(n => !statOf(n));
+        const folderNamed = names.filter(n => statOf(n)?.dir);
+        const clashes = names.filter(n => {
+            const st = statOf(n);
+            return !!st && !st.dir && (st.exists || st.unknown);
+        });
+        const label = "Save " + (names.length === 1 ? names[0] : names.length + " files") + " in " + crumbText;
         out.push({
             entry: {
                 kind: "save",
                 key: "saveFiles:" + folder,
-                label: "Save " + (names.length === 1 ? names[0] : names.length + " files") + " in " + crumbText,
-                hint: clashes.length ? clashes.length + (clashes.length === 1 ? " exists" : " exist") : "",
+                label: folderNamed.length ? "Cannot save here: " + folderNamed[0] + " is a folder" : label,
+                hint: checking ? "checking…" : clashes.length ? clashes.length + (clashes.length === 1 ? " exists" : " exist") : "",
                 glyph: "↓",
-                saveFolder: folder,
+                saveFolder: checking || folderNamed.length ? "" : folder,
+                checking: checking,
                 confirm: clashes.length > 0,
                 confirmHint: clashes.length ? "Enter again to replace " + (clashes.length === 1 ? clashes[0] : clashes.length + " files") : ""
             },
@@ -380,8 +419,9 @@ function rows(s) {
         });
         out.push(header("files", "the files"));
         for (const n of names) {
-            const there = listed[join(folder, n)];
-            out.push({ entry: { kind: kindOf(n, false), key: "name:" + n, label: n, hint: there ? "replaces " + sizeText(there.size) : "new", glyph: glyphFor(n, false), inert: true }, positions: [] });
+            const st = statOf(n);
+            const hint = !st ? "" : st.dir ? "a folder there" : st.unknown ? "may exist" : st.exists ? ["replaces", sizeText(st.size)].filter(x => x).join(" ") : "new";
+            out.push({ entry: { kind: kindOf(n, false), key: "name:" + n, label: n, hint: hint, glyph: glyphFor(n, false), inert: true }, positions: [] });
         }
         // Ranked with the files (the palette ranks the whole listing),
         // then only the folders kept.
@@ -395,7 +435,7 @@ function rows(s) {
 
     // Opening.
     if (body.directory)
-        out.push({ entry: { kind: "this", key: "this:" + folder, label: "Open " + crumbText, hint: "this folder", glyph: "✓", choose: folder }, positions: [] });
+        out.push({ entry: Object.assign({ kind: "this", key: "this:" + folder, label: "Open " + crumbText, hint: "this folder", glyph: "✓", choose: folder }, tickDirs ? { tick: folder, ticked: !!ticked[folder] } : {}), positions: [] });
     const recentShown = {};
     if (!body.directory && search === "" && !sp.typedPath && s.recent && (folder === normalize(s.start ?? "") || (s.place && folder === s.place.path))) {
         const chosen = (s.recent.chosen ?? []).slice(0, MAX_CHOSEN);
@@ -417,7 +457,7 @@ function rows(s) {
     for (const r of listedRows) {
         const e = r.entry;
         out.push({
-            entry: Object.assign({}, e, e.dir ? { goTo: e.path, choose: body.directory ? e.path : undefined } : openFields(e, ticked)),
+            entry: Object.assign({}, e, e.dir ? dirFields(e, body, ticked) : openFields(e, ticked)),
             positions: r.positions
         });
     }
@@ -436,7 +476,7 @@ function rows(s) {
                 dir: !!h.dir,
                 image: !!h.image
             };
-            out.push({ entry: Object.assign(e, h.dir ? { goTo: h.path, choose: body.directory ? h.path : undefined } : openFields(e, ticked)), positions: h.positions ?? [] });
+            out.push({ entry: Object.assign(e, h.dir ? dirFields(e, body, ticked) : openFields(e, ticked)), positions: h.positions ?? [] });
         }
     }
     return out;
@@ -460,8 +500,21 @@ function recentEntry(r, ticked, hint) {
 
 // A file that can be opened: Enter opens it, Tab ticks it (`multiple`).
 function openFields(e, ticked) {
-    const on = !!ticked[e.path];
-    return { open: e.path, ticked: on };
+    return { open: e.path, tick: e.path, ticked: !!ticked[e.path] };
+}
+
+// A folder: Enter goes in; for a folder chooser, Shift+Enter chooses it,
+// and Tab ticks it when the app takes several.
+function dirFields(e, body, ticked) {
+    const f = { goTo: e.path };
+    if (body.directory) {
+        f.choose = e.path;
+        if (body.multiple) {
+            f.tick = e.path;
+            f.ticked = !!ticked[e.path];
+        }
+    }
+    return f;
 }
 
 // `entries` in the ranking's order for `search`, or as listed with none.
@@ -587,9 +640,11 @@ function footer(s) {
     const sel = s.selected;
     const m = method(body);
     if (m === "save" || m === "saveFiles") {
-        keys.push(sel && sel.goTo ? "Enter go in" : "Enter " + word);
+        keys.push(sel && sel.goTo && !sel.clearName ? "Enter go in  -  Shift+Enter " + word + " in it" : sel && sel.goTo ? "Enter go in" : "Enter " + word);
     } else if (body.directory) {
-        keys.push(sel && sel.goTo ? "Enter go in  -  Shift+Enter " + word + " it" : "Enter " + word);
+        if (body.multiple)
+            keys.push("Tab tick");
+        keys.push(sel && sel.goTo ? "Enter go in  -  Shift+Enter " + word + (s.ticked > 0 ? " " + s.ticked : " it") : "Enter " + word + (s.ticked > 0 ? " " + s.ticked : ""));
     } else {
         if (body.multiple)
             keys.push("Tab tick");

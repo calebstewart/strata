@@ -300,6 +300,10 @@ PanelWindow {
     property var fileChoices: ({})
     property var fileTicked: ({})
     property bool filePlaces: false
+    // What a save would write over (portal.files.stat): {path: {exists,
+    // dir, size}}. A save row waits for it: the listing leaves out what
+    // the filter and hidden files hide.
+    property var fileStats: ({})
     property int fileListSeq: 0
     property int fileHitSeq: 0
     readonly property var filePlaceList: filing ? Files.places(StrataState.projects, StrataState.parts.agents ?? [], filing.body, i => Theme.projectColor(i)) : []
@@ -2647,16 +2651,19 @@ PanelWindow {
         fileRecent = null;
         fileHits = [];
         fileHitsFor = "";
+        fileStats = {};
         show();
         const screen = Quickshell.screens.find(s => s.name === d.monitor);
         if (screen)
             targetScreen = screen;
-        // Saving: the app's name, its stem selected, so typing replaces it
-        // and keeps the extension.
-        if (Files.method(body) === "save" && body.currentName) {
-            input.text = body.currentName;
-            const dot = body.currentName.lastIndexOf(".");
-            input.select(0, dot > 0 ? dot : body.currentName.length);
+        // Saving: the app's name (else the name of the file it saves
+        // over), its stem selected, so typing replaces it and keeps the
+        // extension.
+        const name = body.currentName || (body.currentFile ? Files.baseName(body.currentFile) : "");
+        if (Files.method(body) === "save" && name) {
+            input.text = name;
+            const dot = name.lastIndexOf(".");
+            input.select(0, dot > 0 ? dot : name.length);
         }
         loadRecent();
     }
@@ -2678,6 +2685,8 @@ PanelWindow {
         fileListed = folder;
         fileListing = null;
         fileError = "";
+        // Looked at again in the new folder (or with hidden files now).
+        fileStats = {};
         StrataState.call("portal.files.list", {
             dialog: filing.id,
             folder: folder,
@@ -2752,6 +2761,16 @@ PanelWindow {
         }
         const seq = ++rankSeq;
         resetOnRank = resetOnRank || resetSelection;
+        // Saving: what the save would write over is looked at first, and
+        // the rows (and an Enter meanwhile) wait for it.
+        if (!filePlaces && Files.saving(body)) {
+            const unseen = Files.saveTargets(body, query, fileFolder).filter(t => !fileStats[t]);
+            if (unseen.length > 0) {
+                rankPending = true;
+                statFiles(unseen, seq);
+                return;
+            }
+        }
         const selected = results[current] ? results[current].entry.key : null;
         const search = filePlaces ? q : sp.search.trim();
         const finish = (ranked, placeRanked) => {
@@ -2776,7 +2795,8 @@ PanelWindow {
                 clock: ms => clockText(ms),
                 inPlaces: filePlaces,
                 placeList: filePlaceList,
-                placeRanked: placeRanked
+                placeRanked: placeRanked,
+                stats: fileStats
             });
             results = rows;
             const kept = reset || !selected ? -1 : rows.findIndex(r => !r.entry.header && r.entry.key === selected);
@@ -2808,10 +2828,33 @@ PanelWindow {
         StrataState.call("palette.rank", { query: search, items: Files.rankItems(entries), limit: 200 }, (err, ranked) => finish(err ? null : ranked, null));
     }
 
-    // Into `folder`, keeping a name being typed for a save.
-    function goIntoFolder(folder) {
+    function statFiles(paths, seq) {
+        const dialog = filing.id;
+        StrataState.call("portal.files.stat", { dialog: dialog, paths: paths }, (err, result) => {
+            if (!filing || filing.id !== dialog)
+                return;
+            const next = Object.assign({}, fileStats);
+            if (err) {
+                // Not known: taken as there, so replacing still asks.
+                for (const p of paths)
+                    next[p] = { exists: true, dir: false, unknown: true };
+                status = "Cannot check the name: " + err.message;
+            } else {
+                for (const st of result.stats ?? [])
+                    next[st.path] = st;
+            }
+            fileStats = next;
+            if (seq === rankSeq)
+                refresh(false);
+        });
+    }
+
+    // Into `folder`, keeping a name being typed for a save (`clearName`:
+    // the name was the folder's, so the app's own comes back).
+    function goIntoFolder(folder, clearName) {
         const body = filing.body;
-        const name = Files.saving(body) ? Files.split(query, fileFolder, body.home).search : "";
+        const typed = Files.saving(body) ? Files.split(query, fileFolder, body.home).search : "";
+        const name = clearName ? (body.currentName || "") : typed;
         fileFolder = Files.normalize(folder);
         const place = Files.placeFor(fileFolder, filePlaceList);
         const moved = !filePlace || place.path !== filePlace.path;
@@ -2871,12 +2914,28 @@ PanelWindow {
         const filter = (body.filters ?? []).length > 0 ? fileFilter : null;
         if (entry.place) {
             goPlace(entry.place);
+        } else if (entry.checking) {
+            // Still being looked at: the Enter waits for it.
+            activateWhenRanked = true;
+            bringWhenRanked = false;
+            refresh(false);
         } else if (shift && body.directory && entry.choose) {
-            answerFiles(Files.answerOpen(id, [entry.choose], fileChoices, filter));
+            const ticked = Files.tickedPaths(fileTicked);
+            answerFiles(Files.answerOpen(id, body.multiple && ticked.length > 0 ? ticked : [entry.choose], fileChoices, filter));
+        } else if (shift && Files.saving(body) && entry.goTo && !entry.clearName) {
+            // Save in the selected folder: in, then Enter on its save row
+            // once what it would replace is known.
+            goIntoFolder(entry.goTo, false);
+            bringWhenRanked = false;
+            if (rankPending)
+                activateWhenRanked = true;
+            else
+                activate(current);
         } else if (entry.goTo) {
-            goIntoFolder(entry.goTo);
+            goIntoFolder(entry.goTo, !!entry.clearName);
         } else if (entry.choose) {
-            answerFiles(Files.answerOpen(id, [entry.choose], fileChoices, filter));
+            const ticked = Files.tickedPaths(fileTicked);
+            answerFiles(Files.answerOpen(id, body.multiple && ticked.length > 0 ? ticked : [entry.choose], fileChoices, filter));
         } else if (entry.open) {
             const ticked = Files.tickedPaths(fileTicked);
             answerFiles(Files.answerOpen(id, body.multiple && ticked.length > 0 ? ticked : [entry.open], fileChoices, filter));
@@ -2940,19 +2999,19 @@ PanelWindow {
         }
         if (body.multiple && !filePlaces && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
             const entry = results[current]?.entry;
-            if (entry?.open) {
+            if (entry?.tick) {
                 const next = Object.assign({}, fileTicked);
-                if (next[entry.open])
-                    delete next[entry.open];
+                if (next[entry.tick])
+                    delete next[entry.tick];
                 else
-                    next[entry.open] = true;
+                    next[entry.tick] = true;
                 fileTicked = next;
                 refresh(false);
             }
             return true;
         }
         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-            if (shift && !filePlaces && body.directory) {
+            if (shift && !filePlaces && (body.directory || Files.saving(body))) {
                 if (rankPending) {
                     activateWhenRanked = true;
                     bringWhenRanked = true;

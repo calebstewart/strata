@@ -164,40 +164,101 @@ TestCase {
 
     function test_saving_one_file() {
         const b = body({ method: "save", title: "Save file" });
-        const rows = Files.rows({ body: b, folder: "/home/me/Downloads", place: null, query: "invoice.pdf", listing: listing });
+        const fresh = { "/home/me/Downloads/invoice.pdf": { exists: false, dir: false } };
+        const rows = Files.rows({ body: b, folder: "/home/me/Downloads", place: null, query: "invoice.pdf", listing: listing, stats: fresh });
         compare(rows[0].entry.label, "Save as invoice.pdf");
         compare(rows[0].entry.saveTo, "/home/me/Downloads/invoice.pdf");
         verify(!rows[0].entry.confirm);
         compare(rows[2].entry.goTo, "/home/me/Downloads/proposals");
         compare(rows[3].entry.nameFrom, "design.md");
+        // Not looked at yet: nothing to save until it is.
+        const unseen = Files.rows({ body: b, folder: "/home/me/Downloads", place: null, query: "invoice.pdf", listing: listing });
+        verify(unseen[0].entry.checking);
+        compare(unseen[0].entry.saveTo, "");
         // A name that exists: a second Enter, unless it is the app's file.
-        const over = Files.rows({ body: b, folder: "/home/me/Downloads", place: null, query: "design.md", listing: listing });
+        const there = { "/home/me/Downloads/design.md": { exists: true, dir: false, size: 98304 } };
+        const over = Files.rows({ body: b, folder: "/home/me/Downloads", place: null, query: "design.md", listing: listing, stats: there });
         compare(over[0].entry.label, "Replace design.md");
+        compare(over[0].entry.hint, "exists · 96 KB");
         verify(over[0].entry.confirm);
-        const same = Files.rows({ body: Object.assign({}, b, { currentFile: "/home/me/Downloads/design.md" }), folder: "/home/me/Downloads", place: null, query: "design.md", listing: listing });
+        const same = Files.rows({ body: Object.assign({}, b, { currentFile: "/home/me/Downloads/design.md" }), folder: "/home/me/Downloads", place: null, query: "design.md", listing: listing, stats: there });
         verify(!same[0].entry.confirm);
+        // A file the listing does not show (the filter, a dot file) still
+        // asks: the stat, not the listing, says it is there.
+        const hidden = Files.rows({ body: b, folder: "/home/me/Downloads", place: null, query: ".env", listing: listing, stats: { "/home/me/Downloads/.env": { exists: true, dir: false } } });
+        verify(hidden[0].entry.confirm);
+        // Unknown (the stat failed): taken as there.
+        const unknown = Files.rows({ body: b, folder: "/home/me/Downloads", place: null, query: "x.pdf", listing: listing, stats: { "/home/me/Downloads/x.pdf": { exists: true, dir: false, unknown: true } } });
+        verify(unknown[0].entry.confirm);
+        compare(unknown[0].entry.hint, "may exist");
+        // A folder by that name: Enter goes into it, never a save of it.
+        const dir = Files.rows({ body: b, folder: "/home/me/Downloads", place: null, query: "proposals", listing: listing, stats: { "/home/me/Downloads/proposals": { exists: true, dir: true } } });
+        compare(dir[0].entry.label, "Go into proposals/");
+        compare(dir[0].entry.goTo, "/home/me/Downloads/proposals");
+        verify(dir[0].entry.clearName);
+        verify(dir[0].entry.saveTo === undefined);
         // A typed folder, then the name; no name at all.
-        const sub = Files.rows({ body: b, folder: "/home/me", place: null, query: "Downloads/x.pdf", listing: listing });
+        const sub = Files.rows({ body: b, folder: "/home/me", place: null, query: "Downloads/x.pdf", listing: listing, stats: { "/home/me/Downloads/x.pdf": { exists: false, dir: false } } });
         compare(sub[0].entry.saveTo, "/home/me/Downloads/x.pdf");
         const none = Files.rows({ body: b, folder: "/home/me", place: null, query: "", listing: listing });
         compare(none[0].entry.saveTo, "");
+        verify(!none[0].entry.checking);
         compare(Files.answerSave(2, "/home/me/x.pdf", {}, 0), { id: 2, response: 0, results: { path: "/home/me/x.pdf", filter: 0 } });
         compare(Files.chip(b, false), "SAVE");
         compare(Files.acceptWord(b), "save");
+        verify(Files.footer({ body: b, selected: rows[2].entry }).indexOf("Shift+Enter save in it") >= 0);
+    }
+
+    function test_what_a_save_looks_at() {
+        const b = body({ method: "save" });
+        compare(Files.saveTargets(b, "a.pdf", "/d"), ["/d/a.pdf"]);
+        compare(Files.saveTargets(b, "sub/a.pdf", "/d"), ["/d/sub/a.pdf"]);
+        compare(Files.saveTargets(b, "", "/d"), []);
+        compare(Files.saveTargets(b, "sub/", "/d"), []);
+        compare(Files.saveTargets(body({ method: "saveFiles", files: ["x", "y"] }), "", "/d"), ["/d/x", "/d/y"]);
+        compare(Files.saveTargets(body(), "a", "/d"), []);
     }
 
     function test_saving_several_files() {
-        const b = body({ method: "saveFiles", files: ["design.md", "new.pdf"] });
-        const rows = Files.rows({ body: b, folder: "/home/me/Downloads", place: null, query: "", listing: listing });
-        compare(keys(rows), ["Save 2 files in ~ / Downloads /", "# the files", "design.md", "new.pdf", "# ~ / Downloads /", "proposals"]);
+        const b = body({ method: "saveFiles", files: ["design.md", ".hidden", "new.pdf"] });
+        const stats = {
+            "/home/me/Downloads/design.md": { exists: true, dir: false, size: 98304 },
+            "/home/me/Downloads/.hidden": { exists: true, dir: false, size: 10 },
+            "/home/me/Downloads/new.pdf": { exists: false, dir: false }
+        };
+        const rows = Files.rows({ body: b, folder: "/home/me/Downloads", place: null, query: "", listing: listing, stats: stats });
+        compare(keys(rows), ["Save 3 files in ~ / Downloads /", "# the files", "design.md", ".hidden", "new.pdf", "# ~ / Downloads /", "proposals"]);
         compare(rows[0].entry.saveFolder, "/home/me/Downloads");
         verify(rows[0].entry.confirm);
-        compare(rows[0].entry.hint, "1 exists");
+        // The dot file the listing hides counts too.
+        compare(rows[0].entry.hint, "2 exist");
         compare(rows[2].entry.hint, "replaces 96 KB");
+        compare(rows[3].entry.hint, "replaces 10 B");
         verify(rows[2].entry.inert);
-        compare(rows[3].entry.hint, "new");
+        compare(rows[4].entry.hint, "new");
         compare(Files.preselected(rows), 0);
+        // Not looked at yet; a folder in the way.
+        const unseen = Files.rows({ body: b, folder: "/home/me/Downloads", place: null, query: "", listing: listing });
+        verify(unseen[0].entry.checking);
+        compare(unseen[0].entry.saveFolder, "");
+        const blocked = Files.rows({ body: b, folder: "/home/me/Downloads", place: null, query: "", listing: listing, stats: Object.assign({}, stats, { "/home/me/Downloads/new.pdf": { exists: true, dir: true } }) });
+        compare(blocked[0].entry.label, "Cannot save here: new.pdf is a folder");
+        compare(blocked[0].entry.saveFolder, "");
         compare(Files.answerSaveFiles(3, "/home/me/Downloads", {}), { id: 3, response: 0, results: { folder: "/home/me/Downloads" } });
+    }
+
+    function test_a_folder_chooser_that_takes_several() {
+        const folders = [listing[0], { name: "src", dir: true, size: null, modified: 0, image: false }];
+        const ticked = { "/home/me/git/src": true };
+        const rows = Files.rows({ body: body({ directory: true, multiple: true }), folder: "/home/me/git", place: null, query: "", listing: folders, ticked: ticked });
+        compare(rows[0].entry.tick, "/home/me/git");
+        compare(rows[2].entry.tick, "/home/me/git/proposals");
+        verify(!rows[2].entry.ticked);
+        verify(rows[3].entry.ticked);
+        compare(Files.footer({ body: body({ directory: true, multiple: true }), ticked: 1, selected: rows[2].entry }), "Tab tick  -  Enter go in  -  Shift+Enter choose 1  -  Backspace up  -  Ctrl+G places  -  Ctrl+H hidden  -  Esc cancel");
+        // One folder only: nothing to tick.
+        const one = Files.rows({ body: body({ directory: true }), folder: "/home/me/git", place: null, query: "", listing: folders });
+        verify(one[2].entry.tick === undefined);
     }
 
     function test_places_rows() {
