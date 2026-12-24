@@ -5,7 +5,8 @@
 // the work below it stays visible. It is as tall as its content, at most 60%
 // of the screen; past that, the boxes show what fits and say how many more
 // there are. Its top is the status line grown into tabs (TabStrip), lying
-// exactly over the line. Below: the clock and date, the system tiles, the
+// exactly over the line. Below: the clock and date, with the day's events
+// under them once a calendar is set up (Agenda, #261), the system tiles, the
 // Agents and Notifications boxes, and below them, while an app runs in the
 // background (#297), the "In the background" box across the shade.
 //
@@ -31,6 +32,9 @@ PanelWindow {
     readonly property bool here: host.screen === modelData
     readonly property bool open: host.shown && here
     readonly property real maxShadeHeight: Math.round(modelData.height * 0.6)
+    // The `calendar` part, while strata-core is there.
+    readonly property var calendar: StrataState.connected ? (StrataState.parts.calendar ?? null) : null
+    readonly property bool hasAgenda: !!calendar && calendar.configured === true
     readonly property real topHeight: strip.height + Theme.spaceXl + Math.max(clock.height, tiles.height) + Theme.spaceL
     readonly property bool hasBackground: backgroundBox.rows.length > 0
     readonly property real backgroundHeight: hasBackground ? backgroundBox.implicitHeight + Theme.spaceM : 0
@@ -120,6 +124,13 @@ PanelWindow {
             tiles.reset();
     }
 
+    // The shade opening reads the calendars again if they are a few
+    // minutes old (strata-core decides).
+    onOpenChanged: {
+        if (open && hasAgenda)
+            StrataState.call("calendar.refresh", {});
+    }
+
     onPinnedChanged: {
         keys.focusSeen = pinned && keys.windowActive;
         if (pinned)
@@ -155,10 +166,12 @@ PanelWindow {
                     bottomMargin: Theme.spaceXl
                 }
 
-                // Clock and date.
+                // Clock and date. A fixed width while the agenda is under
+                // it, so a long title cannot push the tiles aside.
                 Column {
                     id: clock
 
+                    width: root.hasAgenda ? Math.max(Theme.agendaWidth, implicitWidth) : implicitWidth
                     spacing: Theme.spaceXs
 
                     Text {
@@ -171,6 +184,21 @@ PanelWindow {
                         font: Theme.withFont(Theme.title, { weight: Font.Normal })
                         text: Qt.formatDate(root.host.now, Theme.dateFormat)
                     }
+                }
+
+                // The day's events, in the room the tiles leave under the
+                // clock: never more, so the shade is as tall as without.
+                Agenda {
+                    visible: root.hasAgenda
+                    anchors {
+                        top: clock.bottom
+                        topMargin: Theme.spaceL
+                        left: clock.left
+                    }
+                    width: clock.width
+                    height: Math.max(0, tiles.height - clock.height - Theme.spaceL)
+                    part: root.calendar
+                    now: root.host.now
                 }
 
                 // The control block beside the clock: the sliders over the

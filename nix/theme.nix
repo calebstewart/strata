@@ -228,6 +228,8 @@ rec {
       tileIcon = 28;
       icon = 16;
       track = 3;
+      # The overlay's clock column while it lists the agenda (#261).
+      agenda = 260;
     };
 
     # Glass: the surface colour at `opacity`, a border of `subtle` at
@@ -452,6 +454,8 @@ rec {
           readonly property real tileIconSize: ${num t.size.tileIcon} * scale
           readonly property real iconSize: ${num t.size.icon} * scale
           readonly property real trackHeight: ${num t.size.track} * scale
+          // The overlay's clock column while it lists the day's events.
+          readonly property real agendaWidth: ${num t.size.agenda} * scale
 
           // Surfaces. Solid is `surface`. Glass is `surface` at
           // `glassOpacity` with a `glassBorder` hairline and a drop shadow;

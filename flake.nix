@@ -230,6 +230,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The agenda under the overlay's clock (#261): which rows fit,
+          # past events dropped, "+N more" and the status line, offscreen.
+          agenda = import ./nix/tests/agenda.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The palette's power actions asking apps first (#290): which
           # ask, who holds off suspend, what the confirm row says, offscreen.
           palette-ending = import ./nix/tests/palette-ending.nix {
