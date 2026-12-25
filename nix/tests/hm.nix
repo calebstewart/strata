@@ -373,6 +373,12 @@ let
   lockCommand = hm.config.programs.strata.lock.command;
   focusCommand = "${pkgs.lib.getExe' hm.config.programs.strata.package "strata"} notifications focus";
   isLua = configType == "lua";
+  # What the config format cannot change is checked in hm-lua alone: each
+  # variant home is a whole home-manager evaluation (about a second), and
+  # hm-hyprlang would evaluate it again to the same answer. hm-hyprlang keeps
+  # the variants whose Hyprland file it reads: altFiles, noLockFiles and
+  # noPortalsHm.
+  luaOnly = pkgs.lib.optionalString isLua;
   hyprFile = if isLua then "hyprland.lua" else "hyprland.conf";
   hyprland = hm.config.wayland.windowManager.hyprland.package;
   # Hyprland 0.57 removed the hyprlang config format and reads only Lua.
@@ -578,8 +584,10 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   # XDG autostart entries run only when asked for (#338).
   ! grep -q 'xdg-desktop-autostart.target' "$units/strata.target" \
     || { echo "strata.target starts XDG autostart entries by default"; exit 1; }
-  grep -qx 'Wants=xdg-desktop-autostart.target' ${xdgAutostartFiles}/.config/systemd/user/strata.target \
-    || { echo "systemd.xdgAutostart does not start xdg-desktop-autostart.target"; exit 1; }
+  ${luaOnly ''
+    grep -qx 'Wants=xdg-desktop-autostart.target' ${xdgAutostartFiles}/.config/systemd/user/strata.target \
+      || { echo "systemd.xdgAutostart does not start xdg-desktop-autostart.target"; exit 1; }
+  ''}
   for unit in strata-core.service strata-shell.service strata-sidecar.service strata-lock.service strata-lockd.service; do
     grep -qx 'PartOf=strata.target' "$units/$unit" \
       || { echo "$unit is not PartOf strata.target"; exit 1; }
@@ -641,22 +649,24 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .weather == {"enable": false, "units": "metric"}
     and .tiles == {"approved": []}
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
-  # The sound theme package reaches strata-core before the fallback, and
-  # its theme reaches GTK 3 and dconf; the default theme reaches dconf too.
-  soundCore=$(grep -o -- '--config /nix/store/[^ ]*' ${soundHm.home-files}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
-  ${pkgs.lib.getExe pkgs.jq} -e '.notifications.sound.theme == "ocean"
-    and .notifications.sound.themeDirs == ["${soundTheme}/share/sounds"]' "$soundCore" >/dev/null \
-    || { echo "the sound theme package does not reach strata-core"; cat "$soundCore"; exit 1; }
-  grep -qx 'gtk-sound-theme-name=ocean' ${soundHm.home-files}/.config/gtk-3.0/settings.ini \
-    || { echo "gtk-sound-theme-name is not the sound theme"; cat ${soundHm.home-files}/.config/gtk-3.0/settings.ini; exit 1; }
-  test ${builtins.toJSON soundDconf} = ocean \
-    || { echo "dconf's sound theme-name is not the sound theme"; exit 1; }
-  test ${pkgs.lib.boolToString soundInstalled} = true \
-    || { echo "the sound theme package is not installed"; exit 1; }
-  test ${
-    builtins.toJSON (hm.config.dconf.settings."org/gnome/desktop/sound".theme-name or null)
-  } = freedesktop \
-    || { echo "dconf's sound theme-name is not the default theme"; exit 1; }
+  ${luaOnly ''
+    # The sound theme package reaches strata-core before the fallback, and
+    # its theme reaches GTK 3 and dconf; the default theme reaches dconf too.
+    soundCore=$(grep -o -- '--config /nix/store/[^ ]*' ${soundHm.home-files}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
+    ${pkgs.lib.getExe pkgs.jq} -e '.notifications.sound.theme == "ocean"
+      and .notifications.sound.themeDirs == ["${soundTheme}/share/sounds"]' "$soundCore" >/dev/null \
+      || { echo "the sound theme package does not reach strata-core"; cat "$soundCore"; exit 1; }
+    grep -qx 'gtk-sound-theme-name=ocean' ${soundHm.home-files}/.config/gtk-3.0/settings.ini \
+      || { echo "gtk-sound-theme-name is not the sound theme"; cat ${soundHm.home-files}/.config/gtk-3.0/settings.ini; exit 1; }
+    test ${builtins.toJSON soundDconf} = ocean \
+      || { echo "dconf's sound theme-name is not the sound theme"; exit 1; }
+    test ${pkgs.lib.boolToString soundInstalled} = true \
+      || { echo "the sound theme package is not installed"; exit 1; }
+    test ${
+      builtins.toJSON (hm.config.dconf.settings."org/gnome/desktop/sound".theme-name or null)
+    } = freedesktop \
+      || { echo "dconf's sound theme-name is not the default theme"; exit 1; }
+  ''}
   # External tiles named in Nix are approved in strata-core's config (#367).
   altCore=$(grep -o -- '--config /nix/store/[^ ]*' ${altFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
   ${pkgs.lib.getExe pkgs.jq} -e '.tiles == {"approved": ["org.syncthing.Syncthing/sync"]}' "$altCore" >/dev/null \
@@ -677,50 +687,54 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   grep -qx 'PartOf=strata.target' "$units/strata-hyprsunset.service" \
     && test -e "$units/strata.target.wants/strata-hyprsunset.service" \
     || { echo "strata-hyprsunset.service is not part of strata.target"; exit 1; }
-  nightCore=$(grep -o -- '--config /nix/store/[^ ]*' ${nightFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
-  ${pkgs.lib.getExe pkgs.jq} -e '
-    .nightLight == {"enable": true, "temperature": 3400, "schedule": {"from": "sunset", "to": "7:30"}}
-    and .location == {"latitude": 51.5, "longitude": -0.1}
-  ' "$nightCore" >/dev/null || { echo "the night light schedule does not reach strata-core:"; cat "$nightCore"; exit 1; }
-  ${
-    if oldLocationRefused then
-      ""
-    else
-      ''echo "nightLight.location does not fail with a pointer to programs.strata.location"; exit 1''
-  }
-  ${
-    if weatherNoPlaceWarns then
-      ""
-    else
-      ''echo "no warning that weather.enable needs a location"; exit 1''
-  }
-  weatherCore=$(grep -o -- '--config /nix/store/[^ ]*' ${weatherFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
-  ${pkgs.lib.getExe pkgs.jq} -e '
-    .location == {"latitude": 48.85, "longitude": 2.35} and .weather == {"enable": true, "units": "imperial"}
-  ' "$weatherCore" >/dev/null || { echo "the location and units do not reach strata-core:"; cat "$weatherCore"; exit 1; }
-  test ! -e ${noNightFiles}/.config/systemd/user/strata-hyprsunset.service \
-    || { echo "strata-hyprsunset.service with night light off"; exit 1; }
-  noNightCore=$(grep -o -- '--config /nix/store/[^ ]*' ${noNightFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
-  ${pkgs.lib.getExe pkgs.jq} -e '.nightLight.enable == false' "$noNightCore" >/dev/null \
-    || { echo "strata-core is not told night light is off"; cat "$noNightCore"; exit 1; }
-  noNightShell=$(grep -o '/nix/store/[^ ]*/share/strata/shell' ${noNightFiles}/.config/systemd/user/strata-shell.service | head -n1)
-  grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","spend","power-mode","charge-limit","external"]' "$noNightShell/ShellConfig.qml" \
-    || { echo "night light's tile stays with night light off"; cat "$noNightShell/ShellConfig.qml"; exit 1; }
+  ${luaOnly ''
+    nightCore=$(grep -o -- '--config /nix/store/[^ ]*' ${nightFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
+    ${pkgs.lib.getExe pkgs.jq} -e '
+      .nightLight == {"enable": true, "temperature": 3400, "schedule": {"from": "sunset", "to": "7:30"}}
+      and .location == {"latitude": 51.5, "longitude": -0.1}
+    ' "$nightCore" >/dev/null || { echo "the night light schedule does not reach strata-core:"; cat "$nightCore"; exit 1; }
+    ${
+      if oldLocationRefused then
+        ""
+      else
+        ''echo "nightLight.location does not fail with a pointer to programs.strata.location"; exit 1''
+    }
+    ${
+      if weatherNoPlaceWarns then
+        ""
+      else
+        ''echo "no warning that weather.enable needs a location"; exit 1''
+    }
+    weatherCore=$(grep -o -- '--config /nix/store/[^ ]*' ${weatherFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
+    ${pkgs.lib.getExe pkgs.jq} -e '
+      .location == {"latitude": 48.85, "longitude": 2.35} and .weather == {"enable": true, "units": "imperial"}
+    ' "$weatherCore" >/dev/null || { echo "the location and units do not reach strata-core:"; cat "$weatherCore"; exit 1; }
+    test ! -e ${noNightFiles}/.config/systemd/user/strata-hyprsunset.service \
+      || { echo "strata-hyprsunset.service with night light off"; exit 1; }
+    noNightCore=$(grep -o -- '--config /nix/store/[^ ]*' ${noNightFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
+    ${pkgs.lib.getExe pkgs.jq} -e '.nightLight.enable == false' "$noNightCore" >/dev/null \
+      || { echo "strata-core is not told night light is off"; cat "$noNightCore"; exit 1; }
+    noNightShell=$(grep -o '/nix/store/[^ ]*/share/strata/shell' ${noNightFiles}/.config/systemd/user/strata-shell.service | head -n1)
+    grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","spend","power-mode","charge-limit","external"]' "$noNightShell/ShellConfig.qml" \
+      || { echo "night light's tile stays with night light off"; cat "$noNightShell/ShellConfig.qml"; exit 1; }
+  ''}
 
   # Remote access: off by default (no unit, nothing in the config above);
   # on, the bridge runs under strata.target and strata-core offers setup.
   # Nothing about Discord is in Nix.
   test ! -e "$units/strata-remote.service" || { echo "strata-remote.service without remote access"; exit 1; }
-  remoteUnits=${remoteFiles}/.config/systemd/user
-  grep -q '^ExecStart=/nix/store/[^ ]*/bin/strata-remote$' "$remoteUnits/strata-remote.service" \
-    || { echo "strata-remote.service does not run strata-remote"; cat "$remoteUnits/strata-remote.service"; exit 1; }
-  grep -qx 'PartOf=strata.target' "$remoteUnits/strata-remote.service" \
-    || { echo "strata-remote.service is not PartOf strata.target"; exit 1; }
-  test -e "$remoteUnits/strata.target.wants/strata-remote.service" \
-    || { echo "strata-remote.service is not wanted by strata.target"; exit 1; }
-  remoteCore=$(grep -o -- '--config /nix/store/[^ ]*' "$remoteUnits/strata-core.service" | cut -d' ' -f2)
-  ${pkgs.lib.getExe pkgs.jq} -e '.remote == {"enable": true}' "$remoteCore" >/dev/null \
-    || { echo "strata-core is not told remote access is installed:"; cat "$remoteCore"; exit 1; }
+  ${luaOnly ''
+    remoteUnits=${remoteFiles}/.config/systemd/user
+    grep -q '^ExecStart=/nix/store/[^ ]*/bin/strata-remote$' "$remoteUnits/strata-remote.service" \
+      || { echo "strata-remote.service does not run strata-remote"; cat "$remoteUnits/strata-remote.service"; exit 1; }
+    grep -qx 'PartOf=strata.target' "$remoteUnits/strata-remote.service" \
+      || { echo "strata-remote.service is not PartOf strata.target"; exit 1; }
+    test -e "$remoteUnits/strata.target.wants/strata-remote.service" \
+      || { echo "strata-remote.service is not wanted by strata.target"; exit 1; }
+    remoteCore=$(grep -o -- '--config /nix/store/[^ ]*' "$remoteUnits/strata-core.service" | cut -d' ' -f2)
+    ${pkgs.lib.getExe pkgs.jq} -e '.remote == {"enable": true}' "$remoteCore" >/dev/null \
+      || { echo "strata-core is not told remote access is installed:"; cat "$remoteCore"; exit 1; }
+  ''}
 
   # The design viewer strata-core starts: the patched Quickshell (and only
   # it: the shell keeps the cached build) on its own config, with this
@@ -774,22 +788,24 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   build=$(${pkgs.lib.getExe pkgs.jq} -r .agentHost.build "$core")
   grep -qx "ExecStart=$build/bin/strata-sidecar" "$sidecar" \
     || { echo "strata-core expects $build, not the sidecar the unit runs:"; cat "$sidecar"; exit 1; }
-  ${
-    let
-      sidecarWithClaude =
-        (hm.extendModules {
-          modules = [ { programs.strata.agents.host.claude = "/opt/claude code/claude"; } ];
-        }).config.home-files;
-    in
-    ''
-      grep -qF -- "--claude '/opt/claude code/claude'" ${sidecarWithClaude}/.config/systemd/user/strata-sidecar.service \
-        || { echo "strata-sidecar.service does not run agents.host.claude"; exit 1; }
-      # A hand-off resumes the session in a terminal with the same Claude Code.
-      claude_core=$(grep -o -- '--config /nix/store/[^ ]*' ${sidecarWithClaude}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
-      ${pkgs.lib.getExe pkgs.jq} -e '.claude == "/opt/claude code/claude"' "$claude_core" >/dev/null \
-        || { echo "strata-core does not hand off to agents.host.claude:"; cat "$claude_core"; exit 1; }
-    ''
-  }
+  ${luaOnly ''
+    ${
+      let
+        sidecarWithClaude =
+          (hm.extendModules {
+            modules = [ { programs.strata.agents.host.claude = "/opt/claude code/claude"; } ];
+          }).config.home-files;
+      in
+      ''
+        grep -qF -- "--claude '/opt/claude code/claude'" ${sidecarWithClaude}/.config/systemd/user/strata-sidecar.service \
+          || { echo "strata-sidecar.service does not run agents.host.claude"; exit 1; }
+        # A hand-off resumes the session in a terminal with the same Claude Code.
+        claude_core=$(grep -o -- '--config /nix/store/[^ ]*' ${sidecarWithClaude}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
+        ${pkgs.lib.getExe pkgs.jq} -e '.claude == "/opt/claude code/claude"' "$claude_core" >/dev/null \
+          || { echo "strata-core does not hand off to agents.host.claude:"; cat "$claude_core"; exit 1; }
+      ''
+    }
+  ''}
 
   # With the lock on, the apps wait for the first unlock (strata-lockd starts
   # strata-unlocked.target), so the login keyring is open when they start.
@@ -840,8 +856,10 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "rememberByDefault does not reach xdph.conf"; cat ${altFiles}/.config/hypr/xdph.conf; exit 1; }
   grep -qx '  max_fps = 30' ${altFiles}/.config/hypr/xdph.conf \
     || { echo "extraConfig does not reach xdph.conf"; cat ${altFiles}/.config/hypr/xdph.conf; exit 1; }
-  test ! -e ${noShareFiles}/.config/hypr/xdph.conf \
-    || { echo "sharePicker.enable = false still writes xdph.conf"; exit 1; }
+  ${luaOnly ''
+    test ! -e ${noShareFiles}/.config/hypr/xdph.conf \
+      || { echo "sharePicker.enable = false still writes xdph.conf"; exit 1; }
+  ''}
 
   # Portals (#286): strata's routing, read because the session's desktop is
   # strata:Hyprland, and strata's backend in the profile, activated through
@@ -902,13 +920,15 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   if test -e $profile/bin/gnome-keyring-daemon; then
     echo "the whole gnome-keyring package is in the profile"; exit 1
   fi
-  grep -qx 'org.freedesktop.impl.portal.Secret=gnome-keyring' ${osKeyringHm.config.home-files}/.config/xdg-desktop-portal/strata-portals.conf \
-    && test -e ${osKeyringHm.config.home.path}/share/xdg-desktop-portal/portals/gnome-keyring.portal \
-    || { echo "the system's gnome-keyring does not route Secret to it"; exit 1; }
-  if grep -q 'Secret=gnome-keyring' ${noKeyringHm.config.home-files}/.config/xdg-desktop-portal/strata-portals.conf \
-    || test -e ${noKeyringHm.config.home.path}/share/xdg-desktop-portal/portals/gnome-keyring.portal; then
-    echo "Secret goes to gnome-keyring with no sign of gnome-keyring"; exit 1
-  fi
+  ${luaOnly ''
+    grep -qx 'org.freedesktop.impl.portal.Secret=gnome-keyring' ${osKeyringHm.config.home-files}/.config/xdg-desktop-portal/strata-portals.conf \
+      && test -e ${osKeyringHm.config.home.path}/share/xdg-desktop-portal/portals/gnome-keyring.portal \
+      || { echo "the system's gnome-keyring does not route Secret to it"; exit 1; }
+    if grep -q 'Secret=gnome-keyring' ${noKeyringHm.config.home-files}/.config/xdg-desktop-portal/strata-portals.conf \
+      || test -e ${noKeyringHm.config.home.path}/share/xdg-desktop-portal/portals/gnome-keyring.portal; then
+      echo "Secret goes to gnome-keyring with no sign of gnome-keyring"; exit 1
+    fi
+  ''}
   if test -e $profile/share/xdg-desktop-portal/portals/wlr.portal; then
     echo "the wlr portal is installed"; exit 1
   fi
@@ -969,16 +989,18 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     .appearance == { colorScheme: "dark", accent: "#89b4fa", contrast: "normal", reducedMotion: false }
   ' ${files}/.config/strata/theme.json >/dev/null \
     || { echo "theme.json's appearance is wrong for Mocha"; cat ${files}/.config/strata/theme.json; exit 1; }
-  ${pkgs.lib.getExe pkgs.jq} -e '
-    .appearance == { colorScheme: "light", accent: "#1e66f5", contrast: "normal", reducedMotion: true }
-  ' ${lightFiles}/.config/strata/theme.json >/dev/null \
-    || { echo "theme.json's appearance is wrong for Latte"; cat ${lightFiles}/.config/strata/theme.json; exit 1; }
-  # strata-core reads the theme from ~/.config, not the store: apart from
-  # design mode's viewer, which carries the palette itself, a palette
-  # change leaves its config alone.
-  lightCore=$(grep -o -- '--config /nix/store/[^ ]*' ${lightFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
-  test "$(${pkgs.lib.getExe pkgs.jq} -S 'del(.design)' "$lightCore")" = "$(${pkgs.lib.getExe pkgs.jq} -S 'del(.design)' "$core")" \
-    || { echo "a palette change changes strata-core's config"; exit 1; }
+  ${luaOnly ''
+    ${pkgs.lib.getExe pkgs.jq} -e '
+      .appearance == { colorScheme: "light", accent: "#1e66f5", contrast: "normal", reducedMotion: true }
+    ' ${lightFiles}/.config/strata/theme.json >/dev/null \
+      || { echo "theme.json's appearance is wrong for Latte"; cat ${lightFiles}/.config/strata/theme.json; exit 1; }
+    # strata-core reads the theme from ~/.config, not the store: apart from
+    # design mode's viewer, which carries the palette itself, a palette
+    # change leaves its config alone.
+    lightCore=$(grep -o -- '--config /nix/store/[^ ]*' ${lightFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
+    test "$(${pkgs.lib.getExe pkgs.jq} -S 'del(.design)' "$lightCore")" = "$(${pkgs.lib.getExe pkgs.jq} -S 'del(.design)' "$core")" \
+      || { echo "a palette change changes strata-core's config"; exit 1; }
+  ''}
   # The switch asks a running strata-core to read theme.json again.
   grep -qF 'call theme.reload' ${pkgs.writeText "activation" hm.config.home.activation.strataThemeReload.data} \
     || { echo "the switch does not reload the theme"; exit 1; }
@@ -1052,23 +1074,25 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "overlay.key = ALT does not bind Alt_L"; cat ${altFiles}/.config/hypr/${hyprFile}; exit 1; }
   ! grep -qF 'Super_L' ${altFiles}/.config/hypr/${hyprFile} \
     || { echo "overlay.key = ALT still binds Super_L"; exit 1; }
-  ${
-    if bothAgents then
-      "echo 'strata polkit and hyprpolkitagent together do not fail evaluation'; exit 1"
-    else
-      ""
-  }
-  ${
-    if hyprAgentAlone then
-      ""
-    else
-      "echo 'hyprpolkitagent with strata polkit off does not evaluate'; exit 1"
-  }
-  ${if repeatedTile then "echo 'a repeated overlay tile does not fail evaluation'; exit 1" else ""}
-  ${if oddTile then "echo 'a malformed external tile name does not fail evaluation'; exit 1" else ""}
-  ${
-    if repeatedSlider then "echo 'a repeated overlay slider does not fail evaluation'; exit 1" else ""
-  }
+  ${luaOnly ''
+    ${
+      if bothAgents then
+        "echo 'strata polkit and hyprpolkitagent together do not fail evaluation'; exit 1"
+      else
+        ""
+    }
+    ${
+      if hyprAgentAlone then
+        ""
+      else
+        "echo 'hyprpolkitagent with strata polkit off does not evaluate'; exit 1"
+    }
+    ${if repeatedTile then "echo 'a repeated overlay tile does not fail evaluation'; exit 1" else ""}
+    ${if oddTile then "echo 'a malformed external tile name does not fail evaluation'; exit 1" else ""}
+    ${
+      if repeatedSlider then "echo 'a repeated overlay slider does not fail evaluation'; exit 1" else ""
+    }
+  ''}
   test ! -e "$shell/lock" \
     || { echo "the main shell config carries the lock screen"; exit 1; }
   test ! -e "$shell/design" || { echo "the main shell config carries the design viewer"; exit 1; }
@@ -1137,17 +1161,19 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   grep -q 'property real scale: 1.25' "$lock/Theme.qml" \
     || { echo "the lock screen's Theme.qml lacks the scale"; exit 1; }
 
-  # ui.reducedMotion reaches the shell's and the lock screen's Theme.qml.
-  lightShell=$(grep -o '/nix/store/[^ ]*/share/strata/shell' ${lightFiles}/.config/systemd/user/strata-shell.service | head -n1)
-  lightLock=$(grep -o -- '--config /nix/store/[^ ]*/share/strata/lock' ${lightFiles}/.config/systemd/user/strata-lockd.service | cut -d' ' -f2)
-  for theme in "$shell/Theme.qml" "$lock/Theme.qml"; do
-    grep -qF 'readonly property bool reducedMotion: false' "$theme" \
-      || { echo "$theme reduces motion by default"; exit 1; }
-  done
-  for theme in "$lightShell/Theme.qml" "$lightLock/Theme.qml"; do
-    grep -qF 'readonly property bool reducedMotion: true' "$theme" \
-      || { echo "ui.reducedMotion does not reach $theme"; exit 1; }
-  done
+  ${luaOnly ''
+    # ui.reducedMotion reaches the shell's and the lock screen's Theme.qml.
+    lightShell=$(grep -o '/nix/store/[^ ]*/share/strata/shell' ${lightFiles}/.config/systemd/user/strata-shell.service | head -n1)
+    lightLock=$(grep -o -- '--config /nix/store/[^ ]*/share/strata/lock' ${lightFiles}/.config/systemd/user/strata-lockd.service | cut -d' ' -f2)
+    for theme in "$shell/Theme.qml" "$lock/Theme.qml"; do
+      grep -qF 'readonly property bool reducedMotion: false' "$theme" \
+        || { echo "$theme reduces motion by default"; exit 1; }
+    done
+    for theme in "$lightShell/Theme.qml" "$lightLock/Theme.qml"; do
+      grep -qF 'readonly property bool reducedMotion: true' "$theme" \
+        || { echo "ui.reducedMotion does not reach $theme"; exit 1; }
+    done
+  ''}
 
   # Both instances get the same design tokens, with this home's fonts and
   # the derived text tones.
@@ -1263,12 +1289,14 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
         ${if hasEscapeWarning then "" else ''echo "no warning that Esc needs the Lua config"; exit 1''}
       ''
   }
-  ${
-    if researchFollowsChromium then
-      ""
-    else
-      ''echo "the research browser is not the build programs.chromium configures"; exit 1''
-  }
+  ${luaOnly ''
+    ${
+      if researchFollowsChromium then
+        ""
+      else
+        ''echo "the research browser is not the build programs.chromium configures"; exit 1''
+    }
+  ''}
   ${
     if researchDefaultsToChromium then
       ""
@@ -1276,12 +1304,14 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
       ''echo "without programs.chromium the research browser is not pkgs.chromium"; exit 1''
   }
 
-  # With spaces.escape off nothing binds Escape.
-  test -e ${wrappedFiles}/.config/hypr/${hyprFile}
+  ${luaOnly ''
+    # With spaces.escape off nothing binds Escape.
+    test -e ${wrappedFiles}/.config/hypr/${hyprFile}
 
-  if grep -qi escape ${noEscapeFiles}/.config/hypr/${hyprFile}; then
-    echo "spaces.escape = false still binds Escape"; exit 1
-  fi
+    if grep -qi escape ${noEscapeFiles}/.config/hypr/${hyprFile}; then
+      echo "spaces.escape = false still binds Escape"; exit 1
+    fi
+  ''}
 
   if grep -q disabled-bind "$hypr"; then
     echo "a bind with enable = false was rendered"; exit 1

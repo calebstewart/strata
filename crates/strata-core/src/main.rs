@@ -70,6 +70,8 @@ mod spawn;
 mod state;
 mod store;
 mod sysmon;
+#[cfg(test)]
+mod test_support;
 mod tiles;
 mod tray;
 mod vpn;

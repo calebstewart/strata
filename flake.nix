@@ -72,6 +72,22 @@
         _file = "${self}/nix/nixos-module.nix";
         imports = [ ./nix/nixos-module.nix ];
       };
+
+      # `nix run .#affected` (nix/affected.py): the targeted tests for what
+      # changed since origin/main, and `--run` to run them. For iterating;
+      # CLAUDE.md's full gate still runs before a PR.
+      affectedApp =
+        pkgs:
+        pkgs.writeShellApplication {
+          name = "strata-affected";
+          runtimeInputs = [
+            pkgs.git
+            pkgs.python3
+          ];
+          text = ''
+            exec python3 -I ${./nix/affected.py} --system ${pkgs.stdenv.hostPlatform.system} "$@"
+          '';
+        };
     in
     {
       packages = forAllSystems (
@@ -101,6 +117,14 @@
 
       formatter = forAllSystems formatter;
 
+      apps = forAllSystems (pkgs: {
+        affected = {
+          type = "app";
+          program = lib.getExe (affectedApp pkgs);
+          meta.description = "List or run the targeted tests for what changed since origin/main";
+        };
+      });
+
       checks = forAllSystems (
         pkgs:
         mkPackages pkgs
@@ -108,6 +132,11 @@
           # The docs site builds: every docs link and anchor resolves, each
           # figure's heading exists, and nothing links outside /strata.
           docs-site = docsSite pkgs;
+
+          # Every Rust test (cargo-nextest over the workspace). Its own
+          # derivation, in a cheaper profile, so it builds beside the
+          # package, which runs none.
+          strata-tests = pkgs.callPackage ./nix/package.nix { testsOnly = true; };
 
           # A full home configuration with strata enabled, in each of
           # home-manager's Hyprland config formats.
@@ -426,6 +455,61 @@
             esac
           '';
 
+          # nix/affected.py maps changed files to the tests it names: fixed
+          # cases, read from this tree's flake.nix and nix/tests, so a renamed
+          # check or a reformatted checks block shows up here.
+          affected =
+            pkgs.runCommand "strata-affected-test"
+              {
+                nativeBuildInputs = [ (affectedApp pkgs) ];
+                src = lib.fileset.toSource {
+                  root = ./.;
+                  fileset = lib.fileset.unions [
+                    ./flake.nix
+                    ./nix/tests
+                    ./sidecar/tests
+                  ];
+                };
+              }
+              ''
+                run() { strata-affected --root "$src" --files "$@"; }
+                expect() {
+                  local want=$1 out
+                  shift
+                  out=$(run "$@")
+                  grep -qF -- "$want" <<<"$out" \
+                    || { echo "strata-affected $*: no \"$want\" in"; echo "$out"; exit 1; }
+                }
+                refuse() {
+                  local unwanted=$1 out
+                  shift
+                  out=$(run "$@")
+                  if grep -qF -- "$unwanted" <<<"$out"; then
+                    echo "strata-affected $*: \"$unwanted\" in"; echo "$out"; exit 1
+                  fi
+                }
+                sys=${pkgs.stdenv.hostPlatform.system}
+                expect ".#checks.$sys.composer" shell/agents/Composer.qml
+                expect ".#checks.$sys.qml-tokens" shell/agents/Composer.qml
+                refuse "hm-lua" shell/lock/Auth.qml
+                expect "no offscreen test copies shell/lock/Auth.qml" shell/lock/Auth.qml
+                expect ".#checks.$sys.lock-osd" shell/osd/OsdPill.qml
+                expect ".#checks.$sys.conversation" nix/tests/conversation.qml
+                expect ".#checks.$sys.design-page" nix/tests/design-page/app.js
+                expect ".#checks.$sys.design-page" sidecar/strata_sidecar/design.py
+                expect "python -m unittest tests.test_design" sidecar/strata_sidecar/design.py
+                expect "package(strata-core) & (test(/^agents::/) | test(/^notifications::/))" \
+                  crates/strata-core/src/agents/worktree.rs crates/strata-core/src/notifications/sound.rs
+                expect "cargo nextest run --workspace" crates/strata-ipc/src/lib.rs
+                expect ".#checks.$sys.hm-lua" nix/hm/portals.nix
+                refuse "hm-hyprlang" nix/hm/portals.nix
+                expect ".#checks.$sys.hm-hyprlang" nix/hm/hyprland.nix
+                expect ".#checks.$sys.docs-site" docs/agents.md
+                expect "run the full gate" flake.nix
+                expect "Only the full gate covers" .github/workflows/pages.yml
+                touch $out
+              '';
+
           # treefmt --ci fails on any file its formatters would change. The
           # tree root is explicit: there is no git checkout in the sandbox.
           formatting =
@@ -460,6 +544,8 @@
               clippy
               rustfmt
               rust-analyzer
+              # The tests, each in its own process: `cargo nextest run`.
+              cargo-nextest
               quickshell
               # The sidecar's tests: `python -m unittest` in sidecar/.
               (python3.withPackages (ps: [ ps.claude-agent-sdk ]))

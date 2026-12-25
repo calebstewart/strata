@@ -333,21 +333,37 @@ fn hostile_input_is_quick() {
     // open on every line); unoptimised builds are ten times slower.
     // Quadratic input at these sizes costs far more than either.
     let limit = Duration::from_secs(if cfg!(debug_assertions) { 40 } else { 5 });
-    for lang in [
-        "rust", "sh", "python", "js", "ts", "json", "toml", "yaml", "nix", "diff", "sql", "c",
-        "cpp", "lua", "css", "make",
-    ] {
-        for text in &texts {
-            let start = thread_cpu_time();
-            let _ = spans(lang, text);
-            let took = thread_cpu_time() - start;
-            assert!(
-                took < limit,
-                "{lang} took {took:?} of CPU on {:?}...",
-                &text[..20.min(text.len())]
-            );
+    // A thread per language, so the languages take as long as the slowest
+    // rather than all of them in turn. Each measures its own thread's CPU
+    // time, as before, so the limit means the same.
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = [
+            "rust", "sh", "python", "js", "ts", "json", "toml", "yaml", "nix", "diff", "sql", "c",
+            "cpp", "lua", "css", "make",
+        ]
+        .into_iter()
+        .map(|lang| {
+            let texts = &texts;
+            scope.spawn(move || {
+                for text in texts {
+                    let start = thread_cpu_time();
+                    let _ = spans(lang, text);
+                    let took = thread_cpu_time() - start;
+                    assert!(
+                        took < limit,
+                        "{lang} took {took:?} of CPU on {:?}...",
+                        &text[..20.min(text.len())]
+                    );
+                }
+            })
+        })
+        .collect();
+        for thread in threads {
+            if let Err(panic) = thread.join() {
+                std::panic::resume_unwind(panic);
+            }
         }
-    }
+    });
 }
 
 #[test]

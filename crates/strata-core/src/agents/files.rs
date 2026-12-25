@@ -283,7 +283,6 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn paths_are_clean_sorted_and_once() {
@@ -295,8 +294,7 @@ mod tests {
     /// (`-C dir ls-files -z ...`).
     fn fake_git(dir: &Path, script: &str) -> String {
         let path = dir.join("git");
-        std::fs::write(&path, format!("#!/bin/sh\n{script}")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_support::write_executable(&path, format!("#!/bin/sh\n{script}"));
         path.to_str().unwrap().to_owned()
     }
 

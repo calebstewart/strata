@@ -3527,18 +3527,15 @@ async fn opening_the_agent_window_is_announced_for_the_shell() {
 /// signing, hooks or aliases of theirs), with an identity for merge
 /// commits.
 fn isolated_git(dir: &Path) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let path = dir.join("isolated-git");
-    std::fs::write(
+    crate::test_support::write_executable(
         &path,
         "#!/bin/sh\n\
          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
          GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com \
          GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com\n\
          exec git \"$@\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     path.to_str().unwrap().to_owned()
 }
 
@@ -3830,10 +3827,9 @@ async fn merging_or_rebasing_waits_for_the_agent_to_finish() {
 /// directory holds, and opens pull request 7, recording what it was asked
 /// in `gh.log` and the body it was given in `body.txt`.
 fn pr_gh(dir: &Path) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let gh = dir.join("gh");
     let d = dir.display();
-    std::fs::write(
+    crate::test_support::write_executable(
         &gh,
         format!(
             "#!/bin/sh\n\
@@ -3847,9 +3843,7 @@ fn pr_gh(dir: &Path) -> String {
              *) exit 2 ;;\n\
              esac\n"
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     gh.to_string_lossy().into_owned()
 }
 
@@ -4300,7 +4294,6 @@ async fn files_are_listed_from_the_agents_worktree() {
 
 #[tokio::test]
 async fn a_directory_is_listed_once_at_a_time() {
-    use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
     let service = f.service();
     let scratch = f.db.path().canonicalize().unwrap();
@@ -4308,7 +4301,7 @@ async fn a_directory_is_listed_once_at_a_time() {
     let inner = isolated_git(&scratch);
     let gated = scratch.join("listing-git");
     let at = scratch.to_str().unwrap();
-    std::fs::write(
+    crate::test_support::write_executable(
         &gated,
         format!(
             "#!/bin/sh\n\
@@ -4318,9 +4311,7 @@ async fn a_directory_is_listed_once_at_a_time() {
              fi\n\
              exec '{inner}' \"$@\"\n"
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&gated, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     service.use_git(gated.to_str().unwrap().to_owned());
     let mut registry = Registry::new();
     rpc::register(&mut registry, service.clone());
@@ -7650,11 +7641,10 @@ async fn a_session_whose_worktree_was_removed_by_hand_keeps_its_project() {
 /// git through `isolated_git`, except that `git -C <dir> diff` waits while `hold`
 /// exists in `dir`, after creating `entered` there.
 fn gated_git(dir: &Path) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let inner = isolated_git(dir);
     let path = dir.join("gated-git");
     let dir = dir.to_str().unwrap();
-    std::fs::write(
+    crate::test_support::write_executable(
         &path,
         format!(
             "#!/bin/sh\n\
@@ -7664,9 +7654,7 @@ fn gated_git(dir: &Path) -> String {
              fi\n\
              exec '{inner}' \"$@\"\n"
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     path.to_str().unwrap().to_owned()
 }
 
@@ -10165,10 +10153,8 @@ async fn pulls_and_counts_are_read_for_the_desktop_and_cached() {
 
 /// A `gh` that prints a token.
 fn fake_gh(f: &Fixture) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let gh = f.db.path().join("gh");
-    std::fs::write(&gh, "#!/bin/sh\necho gho_test\n").unwrap();
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_support::write_executable(&gh, "#!/bin/sh\necho gho_test\n");
     gh.to_string_lossy().into_owned()
 }
 
@@ -10929,6 +10915,17 @@ async fn history_hits(registry: &Registry, params: Value, want: usize) -> Vec<Va
     hits
 }
 
+/// One `agent.history.search`, for what must not be found. Indexing a turn
+/// is one write of the session's row, so once a search has found what that
+/// write put there, a second search sees all of it: waiting longer would
+/// find nothing more.
+async fn history_now(registry: &Registry, params: Value) -> Vec<Value> {
+    registry.call("agent.history.search", params).await.unwrap()["hits"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
 #[tokio::test]
 async fn a_phrase_from_a_sessions_conversation_finds_it_open_closed_and_after_a_restart() {
     let f = Fixture::new();
@@ -11010,20 +11007,20 @@ async fn a_phrase_from_a_sessions_conversation_finds_it_open_closed_and_after_a_
         .collect();
     assert_eq!(marked, "zebracorn");
     for word in ["toolinput", "tooloutput"] {
-        assert!(history_hits(&registry, json!({"query": word}), 1)
+        assert!(history_now(&registry, json!({"query": word}))
             .await
             .is_empty());
     }
     // Found by its brief and its conversation: one hit.
     assert_eq!(
-        history_hits(&registry, json!({"query": "login"}), 2)
+        history_now(&registry, json!({"query": "login"}))
             .await
             .len(),
         1
     );
     // Another project's search does not find it.
     assert!(
-        history_hits(&registry, json!({"query": "zebracorn", "project": 99}), 1)
+        history_now(&registry, json!({"query": "zebracorn", "project": 99}))
             .await
             .is_empty()
     );
@@ -11052,7 +11049,7 @@ async fn a_phrase_from_a_sessions_conversation_finds_it_open_closed_and_after_a_
         .conn()
         .execute("DELETE FROM session_transcripts", [])
         .unwrap();
-    assert!(history_hits(&registry, json!({"query": "zebracorn"}), 1)
+    assert!(history_now(&registry, json!({"query": "zebracorn"}))
         .await
         .is_empty());
     service.backfill().await;
@@ -11346,14 +11343,11 @@ fn a_fetch_that_hangs_is_given_up() {
     let repo = Path::new(&repo);
     run_git(repo, &["remote", "add", "origin", "/nowhere"]);
     // A git whose fetch never ends.
-    use std::os::unix::fs::PermissionsExt;
     let slow = dir.path().join("slow-git");
-    std::fs::write(
+    crate::test_support::write_executable(
         &slow,
         "#!/bin/sh\nfor a; do [ \"$a\" = fetch ] && exec sleep 30; done\nexec git \"$@\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let started = std::time::Instant::now();
     let err = worktree::fetch_origin(slow.to_str().unwrap(), repo, Duration::from_millis(300))
         .unwrap_err();

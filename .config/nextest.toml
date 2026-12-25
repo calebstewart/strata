@@ -1,0 +1,8 @@
+# cargo-nextest (`cargo nextest run`): each test in its own process. The
+# same tests in libtest's one process spend most of their time in the
+# kernel: 1289 strata-core tests take about 21 s there, 211 s of it system
+# time, and about 5 s under nextest.
+
+[profile.default]
+# Every failure, not only the first: a full run should say all that broke.
+fail-fast = false

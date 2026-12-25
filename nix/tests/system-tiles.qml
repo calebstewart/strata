@@ -2777,7 +2777,10 @@ Rectangle {
             verify(card().visible);
             compare(part("title").text, "Midnight City");
             tryCompare(card(), "visible", false);
-            compare(block.height, baseHeight);
+            // The card hides as the height reaches its end, not after: under
+            // load the last frame of the height can land a moment later
+            // (152.0008 for 152).
+            tryCompare(block, "height", baseHeight);
         }
 
         function test_paused() {
