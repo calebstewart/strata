@@ -11847,6 +11847,7 @@ async fn a_plan_is_shown_as_a_design_and_answered_only_on_its_card() {
     let service = f.service();
     let (host, _, _) = attach(&service, vec![]);
     let (id, session, tree, _dir) = agent_with_design(&f, &service).await;
+    // A page the agent never opened is not offered: the plan gets a page.
     service.window_focus(&id, true, 1);
     host.calls();
     let plan =
@@ -12064,6 +12065,195 @@ async fn a_plan_in_design_mode_is_the_shown_design_itself() {
     );
     assert_eq!(requests_part(&f)[0]["ownDesign"], true);
     assert!(!tree.join(plan::PLAN_PATH).exists());
+}
+
+/// Sets `path`'s modification time to `ms` since the epoch.
+fn touch_at(path: &Path, ms: i64) {
+    let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms as u64);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(t)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_design_changed_before_its_plan_opens_again_keeping_its_notes() {
+    let f = Fixture::new();
+    let service = f.service();
+    attach(&service, vec![]);
+    let (id, session, tree, _dir) = agent_with_design(&f, &service).await;
+    let file = tree.join(".strata/design/settings.html");
+    service.window_focus(&id, true, 1);
+    service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    // Out of focus: a revision of its own open design opens unasked.
+    service.window_focus(&id, false, 1);
+    let plan = |tool_use_id: &str| request(tool_use_id, "ExitPlanMode", json!({"plan": "# Ship"}));
+
+    // Unchanged since it was opened: nothing opens again.
+    let rid = service
+        .host_request(&session, &plan("toolu_p1"), 5)
+        .unwrap()
+        .id
+        .unwrap();
+    service.show_plan(rid).await;
+    assert_eq!(designs_part(&f)[&id]["rev"], 1);
+    service
+        .answer_request(answer(rid, json!({"decision": "deny"})))
+        .await
+        .unwrap();
+    service
+        .add_note(&id, element_note("Keep me"), None)
+        .unwrap();
+
+    // Edited after it was opened, and not opened again: the plan opens it.
+    let opened = designs_part(&f)[&id]["lastOpenedAt"].as_i64().unwrap();
+    std::fs::write(&file, "<title>Settings</title><p>new</p>").unwrap();
+    touch_at(&file, opened + 1_000);
+    let rid = service
+        .host_request(&session, &plan("toolu_p2"), 6)
+        .unwrap()
+        .id
+        .unwrap();
+    service.show_plan(rid).await;
+    let shown = designs_part(&f);
+    assert_eq!(shown[&id]["path"], ".strata/design/settings.html");
+    assert_eq!(shown[&id]["rev"], 2);
+    assert_eq!(shown[&id]["designTitle"], "Settings");
+    assert_eq!(shown[&id]["notes"].as_array().unwrap().len(), 1);
+    // No page of the plan, no design request: the card is for the design.
+    assert!(!tree.join(plan::PLAN_PATH).exists());
+    let part = requests_part(&f);
+    assert_eq!(part.len(), 1);
+    assert_eq!(part[0]["target"], ".strata/design/settings.html");
+}
+
+#[tokio::test]
+async fn with_no_design_open_only_its_own_changed_design_opens_for_the_plan() {
+    let f = Fixture::new();
+    let service = f.service();
+    attach(&service, vec![]);
+    let (id, session, tree, _dir) = agent_with_design(&f, &service).await;
+    let dir = tree.join(".strata/design");
+    let plan = |tool_use_id: &str| request(tool_use_id, "ExitPlanMode", json!({"plan": "# Ship"}));
+    let ask = |tool_use_id: &'static str| {
+        let service = &service;
+        let session = &session;
+        async move {
+            let rid = service
+                .host_request(session, &plan(tool_use_id), 5)
+                .unwrap()
+                .id
+                .unwrap();
+            service.show_plan(rid).await;
+            rid
+        }
+    };
+    let deny = |rid: i64| {
+        let service = &service;
+        async move {
+            service
+                .answer_request(answer(rid, json!({"decision": "deny"})))
+                .await
+                .unwrap();
+        }
+    };
+    let design_requests = |f: &Fixture| -> Vec<Value> {
+        requests_part(f)
+            .into_iter()
+            .filter(|r| r["kind"] == "design")
+            .collect()
+    };
+    let last_opened = |path: &'static str| {
+        let service = &service;
+        let id = &id;
+        async move {
+            service
+                .list_designs(Some(id))
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|d| d.path == path)
+                .unwrap()
+                .last_opened_at
+        }
+    };
+
+    // The agent's own design, opened and then closed by the user.
+    std::fs::write(dir.join("pane.html"), "<title>Pane</title>").unwrap();
+    service.window_focus(&id, true, 1);
+    service
+        .open_design(&id, ".strata/design/pane.html")
+        .await
+        .unwrap();
+    service.close_design(&id).unwrap();
+    let opened = last_opened(".strata/design/pane.html").await;
+    touch_at(&dir.join("pane.html"), opened);
+
+    // Unchanged since: it stays closed, and the plan gets its page. A
+    // newer page the agent never opened (another session's, maybe) is
+    // never offered.
+    std::fs::write(dir.join("other.html"), "<p>").unwrap();
+    touch_at(&dir.join("other.html"), opened + 60_000);
+    let rid = ask("toolu_p1").await;
+    assert_eq!(designs_part(&f)[&id]["path"], plan::PLAN_PATH);
+    assert!(design_requests(&f).is_empty());
+    deny(rid).await;
+    service.close_design(&id).unwrap();
+
+    // Changed since, out of focus: the user is asked to open it; the plan
+    // still gets its page on the card.
+    service.window_focus(&id, false, 1);
+    touch_at(&dir.join("pane.html"), opened + 1);
+    let rid = ask("toolu_p2").await;
+    assert_eq!(designs_part(&f), json!({}));
+    let asked = design_requests(&f);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["input"]["path"], ".strata/design/pane.html");
+    let card = requests_part(&f)
+        .into_iter()
+        .find(|r| r["id"] == rid)
+        .unwrap();
+    assert_eq!(card["target"], plan::PLAN_PATH);
+    deny(rid).await;
+
+    // Dismissed: the next plan does not ask about it again.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    deny(asked[0]["id"].as_i64().unwrap()).await;
+    let rid = ask("toolu_p3").await;
+    assert!(design_requests(&f).is_empty());
+    deny(rid).await;
+
+    // A design request the agent made itself is not replaced by a guess,
+    // even once the page changes again.
+    let dismissed =
+        service.lock().design_dismissed[&(id.clone(), ".strata/design/pane.html".to_owned())];
+    touch_at(&dir.join("pane.html"), dismissed + 1_000);
+    let pending = service
+        .host_design(&session, "open", Some(".strata/design/settings.html"))
+        .await
+        .unwrap();
+    assert_eq!(pending["pending"], true);
+    let rid = ask("toolu_p4").await;
+    let asked = design_requests(&f);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["input"]["path"], ".strata/design/settings.html");
+    deny(rid).await;
+    deny(asked[0]["id"].as_i64().unwrap()).await;
+
+    // Changed since it was dismissed, in focus: it opens, and the plan
+    // needs no page.
+    service.window_focus(&id, true, 1);
+    std::fs::remove_file(tree.join(plan::PLAN_PATH)).unwrap();
+    ask("toolu_p5").await;
+    assert_eq!(designs_part(&f)[&id]["path"], ".strata/design/pane.html");
+    assert_eq!(designs_part(&f)[&id]["designTitle"], "Pane");
+    assert!(!tree.join(plan::PLAN_PATH).exists());
+    assert!(design_requests(&f).is_empty());
 }
 
 /// #388: a queued reply is held to be edited, and sent again in its place.

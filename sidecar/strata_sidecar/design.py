@@ -11,7 +11,8 @@ worktree, not `.html`, missing).
 
 Both tools are allowed outright (`TOOLS` in `allowed_tools`): they only
 show the user a file in the agent's own worktree, so they never ask a
-permission. strata-core may still hold a design back: unless the user has
+permission. Plan mode sends MCP tools to the permission callback all the
+same, which allows these two there (`claude.can_use_tool`). strata-core may still hold a design back: unless the user has
 this session in focus and no other design is open (or it is a revision of
 this session's open design), it asks the user to open it and answers at once
 with `{"pending": true, ...}`. The tool says so, and does not wait.
@@ -74,12 +75,15 @@ nothing to decide.
 Design mode runs in plan mode. A session strata started in plan mode is \
 there to design first. Otherwise call EnterPlanMode before you write a \
 design: `{OPEN}` refuses outside plan mode. In plan mode, writing the \
-design under `.strata/design/` is part of planning, and strata allows it \
-without asking; anything else waits until the plan is approved, as plan \
-mode says.
+design under `.strata/design/` and opening or closing it are part of \
+planning, and strata allows them without asking; anything else waits \
+until the plan is approved, as plan mode says.
 
 End each round by calling ExitPlanMode with a short summary that names the \
-design: the user approves the design there, not in a prompt. Keeping on \
+design: the user approves the design there, not in a prompt. If you \
+changed the design since you last opened it, strata opens it again then, \
+so the user sees what they approve; still open it whenever a revision is \
+worth a look before that. Keeping on \
 designing comes back as a denial with their reply and notes: revise the \
 design, open it again, and call ExitPlanMode again. An approval comes back \
 as the plan they edited, with any last notes to make as you implement and \

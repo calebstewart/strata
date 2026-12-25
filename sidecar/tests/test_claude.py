@@ -441,6 +441,21 @@ class DesignModeTest(unittest.IsolatedAsyncioTestCase):
         await default("Write", {"file_path": ".strata/design/x.html"}, self.context)
         self.assertEqual(len(ask.calls), 8)
 
+    async def test_the_design_tools_ask_nobody_in_plan_mode(self) -> None:
+        # Plan mode sends even allowed MCP tools to the callback.
+        ask = Asked({"decision": "deny"})
+        allow = self.callback(ask)
+        for tool, input in [(design.OPEN, {"path": ".strata/design/x.html"}), (design.CLOSE, {})]:
+            self.assertIsInstance(await allow(tool, input, self.context), PermissionResultAllow, tool)
+        self.assertEqual(ask.calls, [])
+        # Another MCP tool still asks; and with design mode off, or out of
+        # plan mode, the design tools ask as any other would.
+        await allow("mcp__strata__other", {}, self.context)
+        await self.callback(ask, designs=False)(design.OPEN, {"path": "x.html"}, self.context)
+        await self.callback(ask, mode="default")(design.CLOSE, {}, self.context)
+        await self.callback(ask, mode=None)(design.OPEN, {"path": "x.html"}, self.context)
+        self.assertEqual(len(ask.calls), 4)
+
     async def test_a_symlinked_design_directory_is_not_a_design(self) -> None:
         ask = Asked({"decision": "deny"})
         outside = Path(self.dir.name) / "outside"

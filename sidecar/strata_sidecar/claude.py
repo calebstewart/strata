@@ -243,9 +243,11 @@ def can_use_tool(
     waits for the user's answer. Nothing is allowed here without one; what
     the user's own settings allow never reaches this. Two exceptions, with
     `designs` (design mode): while the session is in plan mode (`MODES`),
-    writing a design under the worktree's `.strata/design/` is allowed
-    without asking, as plan mode would otherwise ask for each revision; and an `ExitPlanMode` call without its
-    plan gets the session's plan file (`plan_file`)."""
+    writing a design under the worktree's `.strata/design/`, and the
+    `strata` server's `design_open` and `design_close`, are allowed without
+    asking, as plan mode would otherwise ask for each revision (its
+    `allowed_tools` do not reach MCP tools there); and an `ExitPlanMode`
+    call without its plan gets the session's plan file (`plan_file`)."""
 
     async def callback(
         tool: str, input: dict[str, Any], ctx: ToolPermissionContext
@@ -255,7 +257,7 @@ def can_use_tool(
             and cwd is not None
             and session is not None
             and MODES.get(session) == PLAN_MODE
-            and writes_a_design(tool, input, cwd)
+            and (tool in design.TOOLS or writes_a_design(tool, input, cwd))
         ):
             return PermissionResultAllow()
         if tool == PLAN_TOOL and session and cwd and not input.get("plan"):
