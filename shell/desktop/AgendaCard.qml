@@ -13,14 +13,22 @@ DesktopCard {
     property var part: null
     property date now: new Date()
     property int maxRows: 10
+    // The desktop is hidden: nothing is asked for.
+    property bool paused: false
 
     readonly property int rowCount: AgendaRows.rows(part, now.getTime(), maxRows, ms => Qt.formatTime(new Date(ms), Theme.clockFormat)).length
 
     contentHeight: agenda.rowHeight * rowCount
 
-    // The calendars are read again if they are a few minutes old
-    // (strata-core decides), as when the overlay opens.
-    Component.onCompleted: StrataState.call("calendar.refresh", {})
+    // Each time the desktop shows, the calendars are read again if they are
+    // a few minutes old (strata-core decides), as when the overlay opens.
+    function refresh() {
+        if (!paused)
+            StrataState.call("calendar.refresh", {});
+    }
+
+    onPausedChanged: refresh()
+    Component.onCompleted: refresh()
 
     Agenda {
         id: agenda

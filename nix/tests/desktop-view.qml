@@ -90,6 +90,7 @@ Item {
                 projectTime: { day: "2026-12-25", seconds: { "1": 4320 } },
                 weather: view.weatherPart(0)
             };
+            widgets.paused = false;
             widgets.names = ["clock", "weather", "agenda", "agents", "projects", "system", "media"];
             widgets.project = null;
             wait(0);
@@ -343,6 +344,51 @@ Item {
             StrataState.held[0](null, { watch: 9 });
             verify(StrataState.calls.some(c => c.method === "sysmon.unwatch" && c.params.watch === 9), "the late watch is unwatched");
             compare(sysmon.watch, -1);
+        }
+
+        // Hidden, the cards stay but nothing of theirs asks strata-core
+        // for anything; shown again, they ask at once.
+        function test_paused_home() {
+            settle();
+            tryCompare(sysmon, "watch", 7);
+            const clock = slots().clock.item;
+            const system = slots().system.item;
+            StrataState.calls = [];
+            widgets.paused = true;
+            compare(sysmon.users, 0);
+            verify(StrataState.calls.some(c => c.method === "sysmon.unwatch" && c.params.watch === 7), "the watch goes");
+            compare(system.cpu, null, "no old samples");
+            // A card coming while hidden asks nothing either; the layout
+            // still follows, so it is in place on show.
+            StrataState.calls = [];
+            widgets.names = ["clock", "agenda", "agents", "projects", "system"];
+            wait(2 * Theme.motionGrace);
+            compare(StrataState.calls.map(c => c.method), []);
+            tryVerify(() => problems() === "", 1000, problems());
+            widgets.now = new Date(2000, 0, 1);
+            widgets.paused = false;
+            verify(widgets.now.getFullYear() > 2000, "the clock is set to now");
+            verify(slots().clock.item === clock, "the cards stay");
+            verify(slots().system.item === system);
+            compare(sysmon.users, 1);
+            verify(StrataState.calls.some(c => c.method === "sysmon.watch"));
+            verify(StrataState.calls.some(c => c.method === "calendar.refresh"));
+            tryVerify(() => StrataState.calls.some(c => c.method === "projects.githubCounts"));
+        }
+
+        function test_paused_project() {
+            widgets.names = ["clock", "agents", "issues"];
+            settle();
+            StrataState.calls = [];
+            widgets.paused = true;
+            // A switch to a project's workspace while hidden reads nothing.
+            widgets.project = { id: 1, name: "strata" };
+            wait(50);
+            verify(!StrataState.calls.some(c => c.method === "project.issues" || c.method === "project.pulls"));
+            widgets.paused = false;
+            verify(StrataState.calls.some(c => c.method === "project.issues"));
+            verify(StrataState.calls.some(c => c.method === "project.pulls"));
+            tryVerify(() => slots().issues !== undefined && slots().issues.visible);
         }
 
         function test_calendar_refresh() {

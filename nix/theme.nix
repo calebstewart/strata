@@ -263,9 +263,10 @@ rec {
       pulse = 700;
       dwell = 150;
       # How long an emptied workspace waits before its desktop widgets fade
-      # in (#403), so closing one window and opening the next never flashes
-      # them.
-      grace = 400;
+      # in (#403), so an app closing one window and opening the next never
+      # flashes them. Was 400 ms; most of the second the widgets once took
+      # to show was this and Hyprland's own fade of the new layer.
+      grace = 250;
     };
 
     # Qt date/time formats: `23:04`, `Friday, 18 December`, and `Fri` (a

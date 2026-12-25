@@ -456,6 +456,9 @@ let
         ''["blur"] = true,''
         ''["ignore_alpha"] = 0.6,''
         ''["namespace"] = "^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|desktop)$"''
+        # The desktop widgets fade themselves in; Hyprland does not too.
+        ''["no_anim"] = true''
+        ''["namespace"] = "^strata-desktop$"''
         ''["active_border"] = "rgba(89b4faff)"''
         ''["allow_session_lock_restore"] = true''
         ''["focus_on_activate"] = true''
@@ -502,6 +505,7 @@ let
         "size=14"
         "layerrule=blur on, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|desktop)$"
         "layerrule=ignore_alpha 0.6, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|desktop)$"
+        "layerrule=no_anim on, match:namespace ^strata-desktop$"
         "col.active_border=rgba(89b4faff)"
         "allow_session_lock_restore=true"
         "focus_on_activate=true"

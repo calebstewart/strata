@@ -7,9 +7,17 @@
 // columns so the taller is as short as it can be, and drops widgets from
 // the end of the list when they do not fit.
 //
-// It exists only while the desktop shows (DesktopWindow's Loader), so its
-// timer, the issues card's GitHub reads and the system card's sampling
-// stop whenever it is covered.
+// It is built once and kept while the desktop is hidden, so it can show at
+// once, but nothing of theirs works while hidden (`paused`): the clock's
+// timer stops, the system card lets its watch go, the agenda, the issues
+// card (GithubFeed) and Projects' counts ask nothing of strata-core, and the
+// media card snaps instead of animating. The weather is fetched only while
+// DesktopWindow shows (its `weatherShown` is `showing` and this one's), so
+// not while hidden either. On show the clock is set to now,
+// and the others ask again (strata-core answers from its caches while they
+// are fresh) and the system card watches again. What stays live is
+// bindings to StrataState (agents, projects) and the layout, so a card that
+// grew while hidden is in place when the desktop shows. A card added here takes `paused` too.
 import QtQuick
 import ".."
 import "../agents"
@@ -25,6 +33,8 @@ Item {
     property var project: null
     // The system card's samples (SysmonWatch), or null.
     property var sysmon: null
+    // The desktop is hidden: no card does any work.
+    property bool paused: false
 
     readonly property var calendar: StrataState.connected ? (StrataState.parts.calendar ?? null) : null
     // Null without programs.strata.location.
@@ -56,14 +66,21 @@ Item {
     Timer {
         id: tick
 
-        running: true
+        running: !root.paused
         interval: Desktop.untilNextMinute(Date.now())
-        onTriggered: {
-            root.now = new Date();
-            interval = Desktop.untilNextMinute(Date.now());
-            restart();
-        }
+        onTriggered: root.tickNow()
     }
+
+    function tickNow() {
+        now = new Date();
+        tick.interval = Desktop.untilNextMinute(Date.now());
+        if (!paused)
+            tick.restart();
+    }
+
+    // Shown again: not a stale minute.
+    onPausedChanged: if (!paused)
+        tickNow()
 
     function relayout() {
         const heights = [];
@@ -111,6 +128,7 @@ Item {
         AgendaCard {
             part: root.calendar
             now: root.now
+            paused: root.paused
         }
     }
 
@@ -134,6 +152,7 @@ Item {
         sourceComponent: GithubFeed {
             projectId: root.project?.id ?? null
             placed: root.places[root.shownNames.indexOf("issues")] !== undefined
+            paused: root.paused
         }
     }
 
@@ -151,6 +170,7 @@ Item {
 
         ProjectsCard {
             maxHeight: root.maxListHeight
+            paused: root.paused
         }
     }
 
@@ -159,6 +179,7 @@ Item {
 
         SystemCard {
             source: root.sysmon
+            paused: root.paused
         }
     }
 
@@ -167,6 +188,7 @@ Item {
 
         MediaWidget {
             media: root.media
+            paused: root.paused
         }
     }
 

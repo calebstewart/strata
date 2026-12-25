@@ -89,6 +89,10 @@ let
   # deliberately not matched.
   glassNamespaces = "^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|desktop)$";
   glassIgnoreAlpha = "0.6";
+  # The desktop widgets fade themselves in (shell/desktop/DesktopWindow.qml).
+  # Hyprland's own layer animation (fadeLayersIn, from `fade`: 700 ms here)
+  # would run over that, as the surface maps, and made them take a second.
+  desktopNamespace = "^strata-desktop$";
   luaLayerRules = [
     {
       name = "strata-glass";
@@ -96,10 +100,16 @@ let
       blur = true;
       ignore_alpha = builtins.fromJSON glassIgnoreAlpha;
     }
+    {
+      name = "strata-desktop";
+      match.namespace = desktopNamespace;
+      no_anim = true;
+    }
   ];
   hyprlangLayerRules = [
     "blur on, match:namespace ${glassNamespaces}"
     "ignore_alpha ${glassIgnoreAlpha}, match:namespace ${glassNamespaces}"
+    "no_anim on, match:namespace ${desktopNamespace}"
   ];
 
   # Sorted by name so the rendered config is stable.
