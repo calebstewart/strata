@@ -181,8 +181,8 @@ in
       # notification sounds with a name of their own.
       events = {
         screenshot = eventSound "screen-capture" "The screenshot toast's shutter (feedback; plays in focus mode too).";
-        powerPlug = eventSound "power-plug" "Power plugged in (feedback). Not on the first reading after starting, nor for a change in the seconds around sleep.";
-        powerUnplug = eventSound "power-unplug" "Power unplugged (feedback). Not on the first reading after starting, nor for a change in the seconds around sleep.";
+        powerPlug = eventSound "power-plug" "Power plugged in (feedback). Not on the first reading after starting, nor for the first change after waking (a cable changed while asleep).";
+        powerUnplug = eventSound "power-unplug" "Power unplugged (feedback). Not on the first reading after starting, nor for the first change after waking (a cable changed while asleep).";
         batteryLow = eventSound "battery-low" "The low battery warning (a notification sound; falls back to `normal`'s). Off: no sound at all.";
         batteryCritical = eventSound "battery-caution" "The critical battery warning (a notification sound; falls back to `critical`'s). Off: no sound at all.";
       };
