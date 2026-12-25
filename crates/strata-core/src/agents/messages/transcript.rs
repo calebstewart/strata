@@ -172,6 +172,7 @@ fn prompt(text: &str) -> Option<Body> {
             review_notes: None,
             strata,
             receipts,
+            via: None,
             uuid: None,
             attachments: Vec::new(),
         });
@@ -196,6 +197,7 @@ fn prompt(text: &str) -> Option<Body> {
             review_notes: None,
             strata,
             receipts,
+            via: None,
             uuid: None,
             attachments: Vec::new(),
         });
@@ -220,6 +222,7 @@ fn prompt(text: &str) -> Option<Body> {
         Some((rest, notes)) => (rest, Some(notes)),
         None => (text, None),
     };
+    let (text, phone) = crate::agents::phone::split(&text);
     let (text, truncated) = cut_text(&text, TEXT_MAX);
     Some(Body::Prompt {
         text,
@@ -229,6 +232,7 @@ fn prompt(text: &str) -> Option<Body> {
         review_notes,
         strata,
         receipts,
+        via: phone.then_some(crate::agents::phone::Via::Phone),
         uuid: None,
         attachments: Vec::new(),
     })
@@ -302,6 +306,7 @@ fn attach_to_prompt(items: &mut Vec<Item>, found: Vec<Sent>, id: String, at: i64
             review_notes: None,
             strata: None,
             receipts: Vec::new(),
+            via: None,
             uuid: None,
             attachments: found,
         },
@@ -767,6 +772,7 @@ fn queued_command(entry: &Value, calls: &Calls) -> Option<Body> {
                     review_notes: None,
                     strata: None,
                     receipts: Vec::new(),
+                    via: None,
                     uuid: None,
                     attachments: Vec::new(),
                 },

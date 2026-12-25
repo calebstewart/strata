@@ -75,6 +75,7 @@ pub mod live;
 pub mod machine;
 pub mod messages;
 pub mod model;
+pub mod phone;
 pub mod plan;
 pub mod pull_request;
 pub mod receipts;
@@ -201,6 +202,9 @@ pub struct AgentInfo {
     /// A hosted agent's permission requests and questions also go to the
     /// phone ([`remote`]). Always `false` for agents in terminals.
     pub remote: bool,
+    /// Its conversation also goes to the phone: prompts and each turn's
+    /// final reply (the Conversation level). Only with `remote`.
+    pub relay: bool,
     /// The usage limit that ended its last turn, while it is failed on it
     /// ([`limits`]): `{type, resetsAt}`, either `null` if unknown.
     pub limit: Option<LimitInfo>,
@@ -1264,6 +1268,7 @@ impl AgentService {
             }),
             resume_at: agent.resume_at,
             remote: agent.remote && agent.hosted,
+            relay: agent.relay && agent.remote && agent.hosted,
         }
     }
 

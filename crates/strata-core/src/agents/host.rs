@@ -1279,6 +1279,8 @@ impl AgentService {
                     tracing::warn!("cannot save {id}'s brief: {err}");
                 }
                 drop(inner);
+                // At the level new sessions start at (`newLevel`).
+                self.start_remote(&id, None);
                 Ok(Spawned {
                     agent: id,
                     session,
@@ -1489,9 +1491,22 @@ impl AgentService {
         text: String,
         attachments: &[String],
     ) -> Result<(), RpcError> {
-        self.prompt_around(id, text, attachments, None)
+        self.prompt_around(id, text, attachments, None, false)
             .await
             .map(|_| ())
+    }
+
+    /// [`prompt_with`](Self::prompt_with), from the phone when `phone`:
+    /// marked so ([`super::phone`]), and without the desk's unsent notes,
+    /// which the phone never showed. Returns the prompt's uuid.
+    pub async fn prompt_from(
+        &self,
+        id: &str,
+        text: String,
+        attachments: &[String],
+        phone: bool,
+    ) -> Result<String, RpcError> {
+        self.prompt_around(id, text, attachments, None, phone).await
     }
 
     /// [`prompt_with`](Self::prompt_with), with what strata says for the
@@ -1505,16 +1520,30 @@ impl AgentService {
         text: String,
         attachments: &[String],
         around: Option<Around<'_>>,
+        phone: bool,
     ) -> Result<String, RpcError> {
         let attached = self.resolve_attachments(attachments)?;
         let staged = &attached.staged;
+        if phone && (around.is_some() || !staged.is_empty() || text.trim().is_empty()) {
+            return Err(RpcError::invalid_params(
+                "a prompt from the phone is text alone",
+            ));
+        }
         // Claude Code reports what becomes of the prompt under this id
         // (`command_lifecycle`) and keeps it in the transcript.
         let uuid = new_session_id()?;
-        let notes = self.design_notes_block(id);
+        let notes = if phone {
+            None
+        } else {
+            self.design_notes_block(id)
+        };
         // Review notes are on their way from here: they come back if the
         // prompt does not reach the host.
-        let reviewed = self.take_review_notes_block(id, &uuid).await;
+        let reviewed = if phone {
+            None
+        } else {
+            self.take_review_notes_block(id, &uuid).await
+        };
         let mut on_the_way = OnTheWay {
             service: self,
             id,
@@ -1558,6 +1587,14 @@ impl AgentService {
         };
         if sent.is_empty() && reviewed_sent.is_empty() {
             prompt = text.clone();
+        }
+        if phone {
+            // The phone's marker after the text: it reads back as `via`.
+            check_prompt(&text)?;
+            if let Some(why) = super::phone::refused(&text) {
+                return Err(RpcError::invalid_params(why));
+            }
+            prompt = super::phone::mark(&text);
         }
         if let Some(a) = &around {
             let mut whole = a.before.to_owned();

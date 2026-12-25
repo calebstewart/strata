@@ -1037,6 +1037,24 @@ PanelWindow {
                     confirm: true,
                     remote: "forget"
                 });
+            // A project's intake on the phone, or off it: its own channel,
+            // whichever conversation is current. Only while relaying
+            // conversations is on.
+            if (remote.configured && remote.settings && remote.settings.relay === true) {
+                const on = remote.intakes ?? [];
+                for (const p of StrataState.projects) {
+                    const isOn = on.indexOf(p.id) >= 0;
+                    out.push({
+                        kind: "action",
+                        key: "remote-intake-" + p.id,
+                        glyph: "◍",
+                        label: (isOn ? "Intake off the phone: " : "Intake on the phone: ") + p.name,
+                        extra: "remote phone discord intake channel",
+                        hint: isOn ? "close its Discord channel" : "a Discord channel for its intake",
+                        remoteIntake: { project: p.id, on: !isOn }
+                    });
+                }
+            }
         }
         // Calendars under the overlay's clock (#261): add or remove them,
         // and forget them all.
@@ -1339,6 +1357,8 @@ PanelWindow {
             CalendarAccess.setup();
         } else if (entry.calendar === "forget") {
             StrataState.call("calendar.forget", {}, err => err ? fail(err.message) : done(entry));
+        } else if (entry.remoteIntake) {
+            StrataState.call("project.intake.remote", entry.remoteIntake, err => err ? fail(err.message) : done(entry));
         } else if (entry.remote === "forget") {
             StrataState.call("agent.remote.forget", {}, err => err ? fail(err.message) : done(entry));
         } else if (entry.handOff) {

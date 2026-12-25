@@ -457,6 +457,7 @@ mod tests {
             }),
             resume_at: None,
             remote: false,
+            relay: false,
         }
     }
 

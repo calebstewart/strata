@@ -4,6 +4,8 @@ This started as research. It is now being built on the `issue-260-phone-approval
 
 **Status:** decided 2026-12-22 to use a Discord bot built with Components V2 (on twilight 0.18), with one channel per session. Setup happens in strata, not in Nix: the token goes in the login keyring. Settings for free text and for allowing oversized input are off by default. The design mock is `.strata/design/phone-approvals.html` (not committed). It has not yet run against a real Discord bot.
 
+**Expanded** 2026-12-24 with the conversation relay, an intake channel and plain messages as prompts (see [Conversation relay](#conversation-relay)); the design mock is `.strata/design/remote-relay.html` (not committed).
+
 ## Summary (for #260)
 
 > **Decision: a private Discord bot, `strata-remote`.** It is a separate process that talks to strata-core over its socket. It is off by default and is switched on per session.
@@ -69,7 +71,7 @@ Only hosted agents can be answered. Terminal agents are watched through hooks an
 
 - If the app sets no Interactions Endpoint URL, every interaction arrives over the gateway as `INTERACTION_CREATE`. That covers button clicks, selects, modal submits and slash commands ([receiving and responding](https://docs.discord.com/developers/interactions/receiving-and-responding)).
 - The gateway is an outbound WSS connection, and replies are outbound HTTPS. **No inbound port is needed (confirmed).**
-- **Intents.** Interactions need no gateway intent. The bot never reads user messages, so it needs no privileged intent either (MESSAGE_CONTENT included).
+- **Intents.** Interactions need no gateway intent. With typing from the phone off, the bot never reads user messages, so it needs no privileged intent either. With it on, it asks for GUILD_MESSAGES and the privileged MESSAGE_CONTENT, so a message typed in a channel can be a prompt ([Typing](#typing-to-an-agent)); the server holds only the owner and the bot, so what it receives is what the owner types.
 - **Timing.** The first reply to an interaction is due within 3 s, and the interaction's token lasts 15 minutes.
 - **Replies.** A click is answered with `UPDATE_MESSAGE` (7), which edits the card in place. A refusal gets an ephemeral reply instead (flag 64).
 
@@ -246,3 +248,48 @@ No IDs to copy: the owner and the server come from the token. strata creates the
 ## Later
 
 - **Edit and Write from the phone:** offer Allow when the whole change fits on the card as a diff, under the same limits (about 2,500 characters and 40 lines, decided 2026-12-22). This comes after v1.
+
+## Conversation relay
+
+Decided 2026-12-24 (design `.strata/design/remote-relay.html`, approved with the recommended options).
+
+**Levels.** A session's Remote is **Off**, **Requests** (the cards above) or **Conversation** (also its prompts and final replies): `agent.remote` `{"level"}`. Conversation needs the global **Relay conversations** setting (`relay`, off by default); turning it off brings every session down to Requests and takes every intake off the phone. **New sessions** start at `newLevel`.
+
+**What is relayed.** The bridge follows each relayed agent's stream (`agent.messages.subscribe`).
+
+- **Prompts**, silent, as "You · at the desk" or "You · from phone" (`/prompt`); a prompt typed in the channel is there already and is not posted again.
+- **Each turn's final reply**: the replies after the turn's last tool call, in one message when `result` or `interrupted` arrives, which notifies. Text between tool calls stays at the desk. A failed or interrupted turn says so.
+- **Tool calls** by name only: a silent working line, edited at most every 15 s and deleted with the reply, and counts in the reply's footer ("Read ×9 · Bash ×4 · 6 min · $0.38 so far").
+- **Never**: tool inputs and outputs, notices, peer messages, command output. Design notes and attachments on a prompt are counted, not shown.
+
+**Rendering.** From the reply's `blocks` (strata-core's safe parse), not its raw text: inline markup to Discord markdown with every piece of text escaped, bare links in angle brackets (no masked links), headings as `###`, code fenced with ` ``` ` runs broken, tables as monospace code blocks. No allowed mentions on any post or edit. A reply over about 3,400 characters is cut at a whole block, with the whole reply attached as `reply-<time>.md`.
+
+**Only while away** (`relayAway`, on by default): the conversation is posted only while the session is locked. Locking catches up with the last reply, and one line counts the turns that happened at the desk. A turn begun by a prompt from the phone is relayed regardless.
+
+**Catching up.** Nothing about Discord is stored. Each reply's **Open at desk** button carries its last item's id (`od:<item id>`; item ids are `<transcript uuid>:<block>`, stable across restarts). After a restart the bridge reads the channel's newest such button and posts the final replies after it, at most three, with a line for the rest; without a marker, only the last reply. Reply cards are not deleted as stale when a channel is adopted.
+
+## Intake channel
+
+A private **`strata intake`** category above `strata`, with one channel per project whose intake is on the phone (`project.intake.remote`, stored by project), named after the project. Its topic is `intake:<project id>`, by which it is adopted, since the intake's agent is replaced whenever a conversation ends (Start, Park, close). It carries the current conversation's requests, its relay, and:
+
+- **A divider** when the conversation changes ("started a session: …" when a session of the proposal's title appeared).
+- **The proposal card.** **Start session** is offered as Allow is: when the brief fits the card whole (2,500 characters, 40 lines) and title, branch and brief have no characters that don't show. Longer: the first lines, and with `allow-oversized` the brief as a file and **Start (see file)**; otherwise **Open at desk**. The card is fingerprinted and click-checked as request cards are. Start sends `project.intake.start` with the proposal unedited, `via: "phone"` and `proposedAt`; strata-core refuses it unless that is still the current card. The session it starts goes to the phone at the Conversation level, so it is not running where nobody sees it.
+- **A GitHub notice**: writes are approved at the desk only.
+
+A prompt in an intake channel with no conversation open opens one (`project.intake.open`).
+
+## Typing to an agent
+
+With `free-text` on, a message the owner types in a session's or intake's channel is a prompt for its agent (`agent.prompt` with `via: "phone"`), as `/prompt` is.
+
+- **Who:** the owner, in the configured server, in one of the bridge's channels; not bots, webhooks, threads or DMs.
+- **Not sent:** a message starting with `//`, an empty one, attachments (noted in a reply). With `free-text` off, a reply says so, at most hourly per channel.
+- **Joined:** messages within 2 s of each other are one prompt.
+- **Feedback:** 📨 once `agent.prompt` returns its uuid, ✅ when the prompt item with that uuid arrives (so it is not posted again), ❌ with a reply when refused, ⚠️ on an edit (edits don't reach the agent).
+- **Marked:** strata-core puts `<strata-via-phone>…</strata-via-phone>` after the text, which tells the agent the user is away and reads back as the item's `via: "phone"` ("from phone" in the agent window). A phone prompt never carries the desk's unsent notes.
+- **Intents:** GUILD_MESSAGES and MESSAGE_CONTENT, only while `free-text` is on. Without Message Content Intent in the Developer Portal, Discord closes with 4014; the bridge reports it and goes on without typing. The install link adds **Add Reactions**; setup notices a bot without it and offers the link.
+
+**What changes in the threat model.** With Conversation on, prompts and final replies go to Discord in plain text, including whatever the agent quotes, and stay in its backups 30–45 days after deletion; mitigated by the global gate, per-session choice, final replies only, no tool output, and only while away by default. A compromised Discord account could already prompt with `/prompt`; plain messages make that easier, not wider. New: it could Start a proposed session whose brief the card shows whole, and read relayed history.
+
+**Not in this version:** a menu on the Remote chip (it steps through the levels on click), Start on a filed issue's receipt from the phone, and attachments from the phone.
+

@@ -1618,6 +1618,7 @@ async fn worktrees_outlive_their_agents_and_are_reported() {
 
 // ---- Permission requests and questions (#61) ----
 
+use super::remote::Level;
 use super::requests::{AnswerParams, Delivery, HostRequest};
 
 /// Attaches a fake host; returns it and the answers it is owed.
@@ -1742,12 +1743,12 @@ async fn remote_control_is_per_hosted_agent_and_off_until_set_up() {
     // bridge is refused.
     let err = service.configure_remote(Some("abc.def"), settings).await;
     assert_eq!(err.unwrap_err().code, codes::INVALID_PARAMS);
-    let err = service.set_remote(&a.agent, true).unwrap_err();
+    let err = service.set_remote(&a.agent, Level::Requests).unwrap_err();
     assert_eq!(err.code, codes::INVALID_PARAMS);
     let err = service.remote_status(remote::Status::Connected, None, None);
     assert_eq!(err.unwrap_err().code, codes::INVALID_PARAMS);
     // Off always works.
-    assert!(!service.set_remote(&a.agent, false).unwrap().remote);
+    assert!(!service.set_remote(&a.agent, Level::Off).unwrap().remote);
 
     // Installed, not configured.
     let tokens = Arc::new(FakeTokens::default());
@@ -1756,7 +1757,7 @@ async fn remote_control_is_per_hosted_agent_and_off_until_set_up() {
     assert_eq!(part()["configured"], false);
     assert_eq!(part()["status"], "off");
     assert_eq!(part()["settings"]["deskDelaySecs"], 30);
-    assert!(service.set_remote(&a.agent, true).is_err());
+    assert!(service.set_remote(&a.agent, Level::Requests).is_err());
     // The first configure needs a token, and a plausible one.
     for bad in [None, Some(""), Some("not a token"), Some("x\ny")] {
         assert!(
@@ -1800,9 +1801,16 @@ async fn remote_control_is_per_hosted_agent_and_off_until_set_up() {
     );
     assert_eq!(part()["generation"], 2);
 
-    assert!(service.set_remote(&a.agent, true).unwrap().remote);
+    assert!(
+        service
+            .set_remote(&a.agent, Level::Requests)
+            .unwrap()
+            .remote
+    );
     assert_eq!(remote(&a.agent), true);
-    let err = service.set_remote("claude-code:nope", true).unwrap_err();
+    let err = service
+        .set_remote("claude-code:nope", Level::Requests)
+        .unwrap_err();
     assert_eq!(err.code, codes::NOT_FOUND);
 
     // The bridge's word, one line of it, and only Discord links.
@@ -1840,7 +1848,149 @@ async fn remote_control_is_per_hosted_agent_and_off_until_set_up() {
     assert_eq!(*tokens.token.lock().unwrap(), None);
     assert_eq!(part()["configured"], false);
     assert_eq!(remote(&a.agent), false);
-    assert!(service.set_remote(&a.agent, true).is_err());
+    assert!(service.set_remote(&a.agent, Level::Requests).is_err());
+}
+
+#[tokio::test]
+async fn the_conversation_level_needs_the_relay_setting_and_goes_down_with_it() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (_host, _, _) = attach(&service, vec![]);
+    let a = spawn_in(&service, &dirs[0]).await;
+    let agent = |id: &str| {
+        f.hub.snapshot().parts["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    service.use_remote(Arc::new(FakeTokens::default()));
+    let settings = remote::Settings::default();
+    service
+        .configure_remote(Some("abc.def"), settings)
+        .await
+        .unwrap();
+    let part = || f.hub.snapshot().parts["agentRemote"].clone();
+    assert_eq!(part()["settings"]["relay"], false);
+    assert_eq!(part()["settings"]["relayAway"], true);
+    assert_eq!(part()["settings"]["newLevel"], "off");
+
+    // Relaying is off: Conversation is refused, Requests is fine.
+    let err = service
+        .set_remote(&a.agent, Level::Conversation)
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    let set = registry
+        .call("agent.remote", json!({"id": a.agent, "on": true}))
+        .await
+        .unwrap();
+    assert_eq!(set, json!({"remote": true, "level": "requests"}));
+    assert_eq!(agent(&a.agent)["relay"], false);
+
+    let relay = remote::Settings {
+        relay: true,
+        ..settings
+    };
+    service.configure_remote(None, relay).await.unwrap();
+    let set = registry
+        .call(
+            "agent.remote",
+            json!({"id": a.agent, "level": "conversation"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(set["level"], "conversation");
+    assert_eq!(agent(&a.agent)["remote"], true);
+    assert_eq!(agent(&a.agent)["relay"], true);
+    assert!(registry
+        .call("agent.remote", json!({"id": a.agent}))
+        .await
+        .is_err());
+
+    // A project's intake goes on the phone by project, and only with relay.
+    service.set_intake_remote(1, true).unwrap();
+    assert_eq!(part()["intakes"], json!([1]));
+    assert_eq!(
+        service.set_intake_remote(9, true).unwrap_err().code,
+        codes::NOT_FOUND
+    );
+
+    // Relaying turned off: every conversation comes down to requests,
+    // and intakes leave the phone.
+    service.configure_remote(None, settings).await.unwrap();
+    assert_eq!(agent(&a.agent)["remote"], true);
+    assert_eq!(agent(&a.agent)["relay"], false);
+    assert_eq!(part()["intakes"], json!([]));
+    assert!(service.set_intake_remote(1, true).is_err());
+
+    // New sessions start at `newLevel`, as far as the settings allow.
+    let new = remote::Settings {
+        new_level: Level::Conversation,
+        ..settings
+    };
+    service.configure_remote(None, new).await.unwrap();
+    let b = spawn_in(&service, &dirs[0]).await;
+    assert_eq!(agent(&b.agent)["remote"], true);
+    assert_eq!(agent(&b.agent)["relay"], false, "relay is off");
+    let new = remote::Settings { relay: true, ..new };
+    service.configure_remote(None, new).await.unwrap();
+    let c = spawn_in(&service, &dirs[0]).await;
+    assert_eq!(agent(&c.agent)["relay"], true);
+}
+
+#[tokio::test]
+async fn a_prompt_from_the_phone_is_marked_and_returns_its_uuid() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let (_dir, cwd) = scratch_repo();
+    let (host, _, _) = attach(&service, vec![]);
+    let spawned = service.spawn(cwd.clone(), None, None).await.unwrap();
+    let id = spawned.agent.clone();
+    host.calls();
+    let sent = registry
+        .call(
+            "agent.prompt",
+            json!({"id": id, "prompt": "Do the reader fix first.", "via": "phone"}),
+        )
+        .await
+        .unwrap();
+    let uuid = sent["uuid"].as_str().unwrap();
+    assert_eq!(uuid.len(), 36);
+    let calls = host
+        .calls()
+        .into_iter()
+        .map(|(_, p)| p.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(calls.contains("Do the reader fix first."), "{calls}");
+    assert!(calls.contains("strata-via-phone"), "{calls}");
+    assert!(calls.contains(uuid), "{calls}");
+    // A desk prompt carries no marker; an unknown via, or an empty phone
+    // prompt, is refused.
+    registry
+        .call("agent.prompt", json!({"id": id, "prompt": "and clippy"}))
+        .await
+        .unwrap();
+    assert!(!host
+        .calls()
+        .iter()
+        .any(|(_, p)| p.to_string().contains("strata-via-phone")));
+    for bad in [
+        json!({"id": id, "prompt": "x", "via": "fax"}),
+        json!({"id": id, "prompt": " ", "via": "phone"}),
+    ] {
+        assert!(
+            registry.call("agent.prompt", bad.clone()).await.is_err(),
+            "{bad}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1876,6 +2026,9 @@ async fn remote_settings_survive_a_restart() {
         allow_oversized: true,
         free_text: false,
         desk_delay_secs: 5,
+        relay: true,
+        relay_away: false,
+        new_level: Level::Conversation,
     };
     service.configure_remote(Some("abc.def"), s).await.unwrap();
     let again = f.service();
@@ -1953,7 +2106,9 @@ async fn remote_control_refuses_terminal_agents() {
     service
         .ingest("claude-code", &hook("UserPromptSubmit", json!({})), None, 1)
         .unwrap();
-    let err = service.set_remote("claude-code:s1", true).unwrap_err();
+    let err = service
+        .set_remote("claude-code:s1", Level::Requests)
+        .unwrap_err();
     assert_eq!(err.code, codes::INVALID_PARAMS);
 }
 
@@ -5994,7 +6149,7 @@ async fn approving_a_design_sends_the_message_once_per_revision() {
         line: "Approved the design",
     };
     let err = service
-        .prompt_around(&id, String::new(), &[], Some(around))
+        .prompt_around(&id, String::new(), &[], Some(around), false)
         .await
         .unwrap_err();
     assert!(err.message.contains("pinned meanwhile"), "{}", err.message);
@@ -12013,4 +12168,72 @@ async fn a_held_reply_survives_the_races_around_it() {
         .map(|p| p["text"].as_str().unwrap())
         .collect();
     assert_eq!(texts, ["two", "three"]);
+}
+
+#[tokio::test]
+async fn start_from_the_phone_takes_the_current_card_unedited_and_goes_to_the_phone() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let _dirs = project(&f, &service, &[(1, "strata")]);
+    let (_host, _, _) = attach(&service, vec![]);
+    service.use_remote(Arc::new(FakeTokens::default()));
+    let relay = remote::Settings {
+        relay: true,
+        ..remote::Settings::default()
+    };
+    service
+        .configure_remote(Some("abc.def"), relay)
+        .await
+        .unwrap();
+    let opened = service.open_intake(1).await.unwrap();
+    service
+        .prompt(&opened.agent, "the lock screen should show the date".into())
+        .await
+        .unwrap();
+    let card = json!({"title": "Lock: date", "branch": "lock-date", "brief": "Goal: the date"});
+    tool(
+        &registry,
+        &intake_session(&opened.agent),
+        "propose_session",
+        card.clone(),
+    )
+    .await
+    .unwrap();
+    let at = intake_part(&f)[0]["proposal"]["proposedAt"]
+        .as_i64()
+        .unwrap();
+    let phone = |edits: Value, at: i64| {
+        let mut p = json!({"project": 1, "via": "phone", "proposedAt": at});
+        for (k, v) in card
+            .as_object()
+            .unwrap()
+            .iter()
+            .chain(edits.as_object().unwrap())
+        {
+            p[k] = v.clone();
+        }
+        p
+    };
+    // Edited, or a card that is no longer current: refused.
+    for bad in [
+        phone(json!({"brief": "Goal: something else"}), at),
+        phone(json!({}), at - 1),
+        phone(json!({"via": "fax"}), at),
+    ] {
+        let err = registry
+            .call("project.intake.start", bad.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS, "{bad}");
+    }
+    let started = registry
+        .call("project.intake.start", phone(json!({}), at))
+        .await
+        .unwrap();
+    // Started away from the desk, it goes to the phone, conversation and all.
+    let entry = agent_entry(&f, started["agent"].as_str().unwrap());
+    assert_eq!(entry["remote"], true);
+    assert_eq!(entry["relay"], true);
 }

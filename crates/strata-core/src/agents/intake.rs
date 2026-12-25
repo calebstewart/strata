@@ -232,6 +232,8 @@ pub struct IntakeInfo {
     pub github_receipt: Option<Receipt>,
     /// Prompts sent to it since strata-core started ([`Intake::prompts`]).
     pub prompts: u64,
+    /// The project's intake is on the phone (`project.intake.remote`).
+    pub remote: bool,
 }
 
 impl Intake {
@@ -252,6 +254,7 @@ impl Intake {
             github_write: self.github.write.clone(),
             github_receipt: self.github.receipt.clone(),
             prompts: self.prompts,
+            remote: false,
         }
     }
 }
@@ -709,7 +712,11 @@ impl AgentService {
     /// The project's current conversation, as the part shows it.
     pub(super) fn intake_info(&self, project: i64) -> Option<IntakeInfo> {
         let inner = self.lock();
-        inner.intakes.get(&project).map(|i| i.info(&inner.ideas))
+        inner.intakes.get(&project).map(|i| {
+            let mut info = i.info(&inner.ideas);
+            info.remote = inner.remote.intakes.contains(&project);
+            info
+        })
     }
 
     /// The main checkout of `project`'s repository, and the project's name.
@@ -1602,7 +1609,11 @@ impl AgentService {
         let list: Vec<IntakeInfo> = inner
             .intakes
             .values()
-            .map(|i| i.info(&inner.ideas))
+            .map(|i| {
+                let mut info = i.info(&inner.ideas);
+                info.remote = inner.remote.intakes.contains(&i.project);
+                info
+            })
             .collect();
         self.hub
             .set("intake", serde_json::to_value(list).unwrap_or_default());
@@ -1703,7 +1714,7 @@ pub struct HostIntakeParams {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct StartParams {
     project: i64,
     title: String,
@@ -1711,6 +1722,19 @@ struct StartParams {
     brief: String,
     #[serde(default)]
     model: Option<String>,
+    /// `phone`: Start on the phone's proposal card (strata-remote). Then
+    /// the card must be the current proposal, unedited (`proposedAt`).
+    #[serde(default)]
+    via: Option<String>,
+    #[serde(default)]
+    proposed_at: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IntakeRemoteParams {
+    project: i64,
+    on: bool,
 }
 
 pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
@@ -1730,6 +1754,14 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     registry.register_peer("project.intake.start", move |p: StartParams, peer| {
         let s = s.clone();
         async move { s.start_intake_from(&peer, p).await }
+    });
+    let s = service.clone();
+    registry.register("project.intake.remote", move |p: IntakeRemoteParams| {
+        let s = s.clone();
+        async move {
+            s.set_intake_remote(p.project, p.on)
+                .map(|on| json!({ "remote": on }))
+        }
     });
     let s = service.clone();
     registry.register_peer("project.intake.dismiss", move |p: DismissParams, peer| {
@@ -1759,7 +1791,42 @@ impl AgentService {
             ));
         }
         let card = Proposal::checked(&p.title, &p.branch, &p.brief, p.model.as_deref(), now_ms())?;
-        self.start_intake(p.project, card).await
+        let phone = match p.via.as_deref() {
+            None => false,
+            Some("phone") => true,
+            Some(other) => return Err(RpcError::invalid_params(format!("unknown via {other:?}"))),
+        };
+        if phone {
+            // The phone starts only what it showed: the current card, as
+            // the orchestrator proposed it.
+            let inner = self.lock();
+            let current = inner
+                .intakes
+                .get(&p.project)
+                .and_then(|i| i.proposal.as_ref());
+            let same = current.is_some_and(|c| {
+                Some(c.proposed_at) == p.proposed_at
+                    && c.title == card.title
+                    && c.branch == card.branch
+                    && c.brief == card.brief
+                    && c.model == card.model
+            });
+            if !same {
+                return Err(RpcError::invalid_params(
+                    "that proposal is no longer the current one",
+                ));
+            }
+        }
+        let started = self.start_intake(p.project, card).await?;
+        if phone {
+            // Started away from the desk: it goes to the phone too, or it
+            // would run where nobody sees it.
+            self.start_remote(
+                &started.spawned.agent,
+                Some(super::remote::Level::Conversation),
+            );
+        }
+        Ok(started)
     }
 }
 

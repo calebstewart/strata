@@ -550,7 +550,8 @@ Item {
             // names and sizes, never an image. What strata added to it
             // (`strata`: a resumed idea's snapshot, a request to park;
             // `receipts`: its notes on intake's cards) is quiet lines
-            // under it, or all there is when strata sent it alone.
+            // under it, or all there is when strata sent it alone. One
+            // typed on the phone says so under it.
             Component {
                 id: promptRow
 
@@ -559,7 +560,9 @@ Item {
                     readonly property var attached: row.item.attachments ?? []
                     readonly property string strata: root.strataLine(row.item.strata)
                     readonly property var receipts: row.item.receipts ?? []
-                    readonly property bool hasBelow: strata !== "" || receipts.length > 0
+                    // Typed on the phone (strata-remote, via: "phone").
+                    readonly property bool fromPhone: row.item.via === "phone"
+                    readonly property bool hasBelow: strata !== "" || receipts.length > 0 || fromPhone
                     readonly property real chipsHeight: attached.length > 0 ? sentChips.implicitHeight + (bubble.visible ? Theme.spaceXs : 0) : 0
                     // The chips and bubble, above strata's lines.
                     readonly property real above: brief ? briefBubble.height : chipsHeight + (bubble.visible ? bubble.height : 0)
@@ -671,6 +674,16 @@ Item {
                         anchors.bottom: parent.bottom
                         width: row.inner * 0.8
                         spacing: Theme.spaceXs
+
+                        Text {
+                            objectName: "fromPhoneLine"
+                            visible: below.parent.fromPhone
+                            anchors.right: parent.right
+                            textFormat: Text.PlainText
+                            text: "from phone"
+                            color: Theme.warn
+                            font: Theme.hint
+                        }
 
                         Text {
                             id: strataLine

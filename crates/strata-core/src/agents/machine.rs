@@ -175,6 +175,9 @@ pub struct Agent {
     pub intake: Option<i64>,
     /// A hosted agent's requests also go to the phone ([`super::remote`]).
     pub remote: bool,
+    /// A remote agent's conversation also goes to the phone (the
+    /// Conversation level, [`super::remote`]). Only with `remote`.
+    pub relay: bool,
     /// For a hosted agent: its session is open in the host right now. Not
     /// stored; the host says which sessions it has when it attaches.
     pub loaded: bool,
@@ -219,6 +222,7 @@ impl Agent {
             start_mode: None,
             intake: None,
             remote: false,
+            relay: false,
             loaded: false,
             limit: None,
             resume_at: None,

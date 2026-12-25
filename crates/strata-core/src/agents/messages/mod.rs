@@ -137,6 +137,9 @@ pub enum Body {
         /// ([`super::receipts`]), shown as lines under the prompt.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         receipts: Vec<SentReceipt>,
+        /// `phone`: typed on the phone ([`crate::agents::phone`]).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        via: Option<crate::agents::phone::Via>,
         uuid: Option<String>,
         /// What was attached to it ([`super::attachment`]): name, kind and
         /// size only. An image's data never leaves the transcript.

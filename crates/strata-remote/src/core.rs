@@ -1,6 +1,7 @@
 //! The connection to strata-core: JSON-RPC over its socket, one JSON
 //! message a line (docs/protocol.md). Calls are answered in any order;
-//! the subscribed state parts arrive as updates.
+//! the subscribed state parts arrive as updates, and so do the messages of
+//! the conversations subscribed to (`agent.messages.subscribe`).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -14,7 +15,13 @@ use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot};
 
 /// The parts the bridge follows.
-pub const PARTS: [&str; 3] = ["agents", "agentRequests", "agentRemote"];
+pub const PARTS: [&str; 5] = [
+    "agents",
+    "agentRequests",
+    "agentRemote",
+    "intake",
+    "projects",
+];
 
 /// The id of the `state.subscribe` call, whose result the reader turns into
 /// the first [`Update::All`].
@@ -37,12 +44,19 @@ pub enum Update {
     All(Map<String, Value>),
     /// One part's new value.
     Part(String, Value),
+    /// A subscribed conversation so far (`agent.messages.history`): replace
+    /// what was known of it.
+    History(String, Vec<Value>),
+    /// One new item of a subscribed conversation.
+    Message(String, Value),
+    /// The agent was forgotten: its subscription is over.
+    Ended(String),
 }
 
 impl Core {
     /// Connects and subscribes to [`PARTS`]. The receiver gets the whole
     /// state first, then each change; it closes when strata-core goes away.
-    pub async fn connect(path: &Path) -> Result<(Self, mpsc::Receiver<Update>), String> {
+    pub async fn connect(path: &Path) -> Result<(Self, mpsc::UnboundedReceiver<Update>), String> {
         let stream = UnixStream::connect(path)
             .await
             .map_err(|e| format!("cannot connect to {}: {e}", path.display()))?;
@@ -52,7 +66,10 @@ impl Core {
             pending: Pending::default(),
             next: Arc::new(AtomicU64::new(SUBSCRIBE + 1)),
         };
-        let (updates, rx) = mpsc::channel(256);
+        // Unbounded: the reader also delivers call replies, so it must never
+        // wait for the bridge to drain updates while the bridge waits on a
+        // reply.
+        let (updates, rx) = mpsc::unbounded_channel();
         let pending = core.pending.clone();
         let mut lines = BufReader::new(read).lines();
         tokio::spawn(async move {
@@ -67,7 +84,7 @@ impl Core {
                         Some(result) => Update::All(parts_of(result)),
                         None => break,
                     };
-                    if updates.send(update).await.is_err() {
+                    if updates.send(update).is_err() {
                         break;
                     }
                     continue;
@@ -89,9 +106,20 @@ impl Core {
                         None => continue,
                     },
                     Some("state.snapshot") => Update::All(parts_of(params)),
+                    Some("agent.messages.history") => Update::History(
+                        params["agent"].as_str().unwrap_or("").to_owned(),
+                        params["items"].as_array().cloned().unwrap_or_default(),
+                    ),
+                    Some("agent.message") => Update::Message(
+                        params["agent"].as_str().unwrap_or("").to_owned(),
+                        params["item"].clone(),
+                    ),
+                    Some("agent.messages.ended") => {
+                        Update::Ended(params["agent"].as_str().unwrap_or("").to_owned())
+                    }
                     _ => continue,
                 };
-                if updates.send(update).await.is_err() {
+                if updates.send(update).is_err() {
                     break;
                 }
             }

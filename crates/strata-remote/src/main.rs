@@ -10,6 +10,8 @@
 //! - `discord`: twilight: the server, channels, cards and clicks.
 //! - `card`, `policy`, `click`: what a card shows, when it offers Allow,
 //!   and when a click is applied.
+//! - `relay`, `render`, `posts`: what of a conversation is posted, as
+//!   Discord markdown, and the messages and intake cards it makes.
 
 mod bridge;
 mod card;
@@ -17,6 +19,9 @@ mod click;
 mod core;
 mod discord;
 mod policy;
+mod posts;
+mod relay;
+mod render;
 mod request;
 mod secret;
 
