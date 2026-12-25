@@ -18,11 +18,13 @@ TestCase {
         compare(Desktop.empty(["abc"], { shown: false }), false);
     }
 
-    function test_covered() {
-        compare(Desktop.covered(true, "special:comms"), true);
-        compare(Desktop.covered(false, "special:comms"), false);
-        compare(Desktop.covered(true, "strata"), false);
-        compare(Desktop.covered(true, undefined), false);
+    function test_special() {
+        // This monitor's event opens or closes its special workspace.
+        compare(Desktop.special(["special:comms", "eDP-1"], "eDP-1", ""), "special:comms");
+        compare(Desktop.special(["", "eDP-1"], "eDP-1", "special:comms"), "");
+        // Another monitor's leaves this one's as it was.
+        compare(Desktop.special(["special:research", "DP-2"], "eDP-1", "special:comms"), "special:comms");
+        compare(Desktop.special(null, "eDP-1", "special:comms"), "special:comms");
     }
 
     function test_shown() {

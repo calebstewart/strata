@@ -1,6 +1,7 @@
 # The desktop widgets' rules (#403; shell/desktop/desktop.js) under
 # qmltestrunner, offscreen: no window opens, and no Quickshell runs. It
-# checks when a workspace counts as empty, which widgets show, how they
+# checks when a workspace counts as empty, which monitor a special
+# workspace covers, which widgets show, how they
 # split into the two columns and drop out when they do not fit, the
 # clock's tick, and the Projects rows.
 {

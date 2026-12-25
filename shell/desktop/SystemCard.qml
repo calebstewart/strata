@@ -1,7 +1,8 @@
 // The desktop's system card (#403): the CPU over the last minute and the
 // memory in use, from strata-core's sampler (`sysmon.watch`, as the system
-// monitor reads it). It watches only while it exists: the desktop unloads
-// it whenever a window, a special workspace or the lock screen covers it.
+// monitor reads it, through DesktopWindow's SysmonWatch). It is sampled only
+// while it exists: the desktop unloads it whenever a window, a special
+// workspace or the lock screen covers it.
 import QtQuick
 import ".."
 import "../sysmon"
@@ -10,63 +11,22 @@ import "../sysmon/sysmon.js" as Sysmon
 DesktopCard {
     id: card
 
-    // This card's watch, -1 while none answered.
-    property int watch: -1
-    property bool stopped: false
-    property var hist: ({
-            total: [],
-            net: {}
+    // DesktopWindow's SysmonWatch, or null.
+    property var source: null
+
+    readonly property var hist: source?.hist ?? ({
+            total: []
         })
-    property var cpu: null
-    property var memory: null
+    readonly property var cpu: source?.cpu ?? null
+    readonly property var memory: source?.memory ?? null
 
     contentHeight: column.implicitHeight
 
-    function start() {
-        if (!StrataState.connected)
-            return;
-        StrataState.call("sysmon.watch", {}, (err, result) => {
-            if (err || !result)
-                return;
-            if (card.stopped)
-                StrataState.call("sysmon.unwatch", {
-                    watch: result.watch
-                });
-            else
-                card.watch = result.watch;
-        });
-    }
-
-    Component.onCompleted: start()
-    Component.onDestruction: {
-        stopped = true;
-        if (watch >= 0)
-            StrataState.call("sysmon.unwatch", {
-                watch: watch
-            });
-    }
-
-    Connections {
-        target: StrataState
-
-        // A new connection has no watches: start again.
-        function onConnectedChanged() {
-            card.watch = -1;
-            if (StrataState.connected)
-                card.start();
-        }
-
-        // Samples for the system monitor's own watch come on the same
-        // connection; only this card's count. One sent before the answer
-        // to sysmon.watch is dropped: the next comes a moment later.
-        function onEvent(method, params) {
-            if (method !== "sysmon.sample" || card.watch < 0 || params?.watch !== card.watch)
-                return;
-            card.hist = Sysmon.history(card.hist, params);
-            card.cpu = params.cpu ?? null;
-            card.memory = params.memory ?? null;
-        }
-    }
+    // Counted in and out, so the watch runs only while a card shows it.
+    Component.onCompleted: if (source)
+        source.users += 1
+    Component.onDestruction: if (source)
+        source.users -= 1
 
     Column {
         id: column

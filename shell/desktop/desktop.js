@@ -22,11 +22,14 @@ function empty(addresses, scratch) {
     return (addresses ?? []).every(a => skip !== null && bareAddress(a) === skip);
 }
 
-// Whether a special workspace (comms, research) is shown over this screen:
-// `activeWorkspace` is the hyprland part's, which names the focused
-// monitor's. The scratch terminal's own special workspace never shows.
-function covered(focused, activeWorkspace) {
-    return focused && String(activeWorkspace ?? "").startsWith("special:");
+// The special workspace shown on monitor `name` after Hyprland's
+// `activespecial` event, whose arguments are [workspace, monitor]: its
+// name, or "" once it closes; `current` for another monitor's event.
+// (The scratch terminal's special workspace never shows.)
+function special(args, name, current) {
+    if (!args || args.length < 2 || args[1] !== name)
+        return current;
+    return String(args[0] ?? "");
 }
 
 // The widgets to show, in order: `names` (the option) less unknown names,

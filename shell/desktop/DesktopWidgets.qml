@@ -21,6 +21,8 @@ Item {
     property var media: null
     // The project on this workspace, or null for Home.
     property var project: null
+    // The system card's samples (SysmonWatch), or null.
+    property var sysmon: null
 
     readonly property var calendar: StrataState.connected ? (StrataState.parts.calendar ?? null) : null
     readonly property var shownNames: Desktop.shown(names, {
@@ -112,7 +114,9 @@ Item {
     Component {
         id: systemCard
 
-        SystemCard {}
+        SystemCard {
+            source: root.sysmon
+        }
     }
 
     Component {

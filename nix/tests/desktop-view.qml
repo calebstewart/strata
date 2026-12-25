@@ -24,8 +24,14 @@ Item {
         function dismiss(name) {}
     }
 
+    SysmonWatch {
+        id: sysmon
+    }
+
     DesktopWidgets {
         id: widgets
+
+        sysmon: sysmon
 
         anchors.fill: parent
         names: ["clock", "agenda", "agents", "projects", "system", "media"]
@@ -39,6 +45,8 @@ Item {
 
         function init() {
             StrataState.calls = [];
+            StrataState.holding = [];
+            StrataState.held = [];
             StrataState.replies = { "sysmon.watch": { watch: 7 } };
             StrataState.parts = {
                 calendar: {
@@ -168,12 +176,15 @@ Item {
         function test_system_watch() {
             widgets.names = ["clock"];
             settle();
+            tryCompare(sysmon, "users", 0);
+            StrataState.calls = [];
             widgets.names = ["clock", "system"];
             tryVerify(() => slots().system !== undefined);
+            compare(sysmon.users, 1);
             verify(StrataState.calls.some(c => c.method === "sysmon.watch"));
+            compare(sysmon.watch, 7);
             const card = slots().system.item;
-            compare(card.watch, 7);
-            // Another watch's sample is not this card's.
+            // Another watch's sample is not this one's.
             StrataState.event("sysmon.sample", { watch: 3, cpu: { total: 0.9 }, memory: { total: 4, used: 4 } });
             compare(card.cpu, null);
             StrataState.event("sysmon.sample", { watch: 7, cpu: { total: 0.25 }, memory: { total: 32 * 1073741824, used: 8 * 1073741824 } });
@@ -182,6 +193,23 @@ Item {
             // Leaving the list unwatches.
             widgets.names = ["clock"];
             tryVerify(() => StrataState.calls.some(c => c.method === "sysmon.unwatch" && c.params.watch === 7));
+            compare(sysmon.watch, -1);
+        }
+
+        function test_watch_answered_after_the_card_went() {
+            widgets.names = ["clock"];
+            settle();
+            tryCompare(sysmon, "users", 0);
+            StrataState.calls = [];
+            StrataState.holding = ["sysmon.watch"];
+            widgets.names = ["clock", "system"];
+            tryVerify(() => StrataState.held.length === 1);
+            // The card goes before strata-core answers.
+            widgets.names = ["clock"];
+            tryCompare(sysmon, "users", 0);
+            StrataState.held[0](null, { watch: 9 });
+            verify(StrataState.calls.some(c => c.method === "sysmon.unwatch" && c.params.watch === 9), "the late watch is unwatched");
+            compare(sysmon.watch, -1);
         }
 
         function test_calendar_refresh() {

@@ -3,7 +3,7 @@
 // background of its own and never takes the keyboard. It shows while the
 // workspace this screen shows has no windows (the scratch terminal does
 // not count), Home or a project; not while a special workspace (comms,
-// research) or the lock screen covers it. The widgets are in a Loader, so
+// research) is open over it or the lock screen covers it. The widgets are in a Loader, so
 // nothing of theirs runs while it is hidden.
 //
 // A window opening maps over the widgets, so they go at once. When the
@@ -33,7 +33,11 @@ PanelWindow {
     readonly property var addresses: (workspace?.toplevels?.values ?? []).map(t => t.address)
     readonly property bool emptied: workspace !== null && Desktop.empty(addresses, StrataState.parts.scratch ?? null)
     readonly property bool locked: StrataState.parts.notifications?.locked === true
-    readonly property bool covered: Desktop.covered(monitor?.focused ?? false, StrataState.hyprland?.activeWorkspace)
+    // The special workspace (comms, research) shown over this monitor, or
+    // "": from Hyprland's activespecial events, which name the monitor, so a
+    // special workspace left open on a monitor without focus still counts.
+    property string special: String(monitor?.lastIpcObject?.specialWorkspace?.name ?? "")
+    readonly property bool covered: special !== ""
     readonly property bool wanted: names.length > 0 && emptied && !locked && !covered
 
     // The project this screen shows (from the hyprland part), or null for
@@ -48,18 +52,40 @@ PanelWindow {
     // When this screen last changed workspace, to skip the grace then.
     property double switchedAt: 0
 
-    onWorkspaceNameChanged: switchedAt = Date.now()
-    onWantedChanged: {
+    // Decided once the event loop is back, after every change one event
+    // caused: a switch to an empty workspace changes both `workspace` and
+    // `wanted`, in no fixed order, and must not wait the grace.
+    function decide() {
         if (!wanted) {
             grace.stop();
             showing = false;
+        } else if (showing) {
+            grace.stop();
         } else if (Date.now() - switchedAt <= Theme.motionFast) {
             showing = true;
         } else {
             grace.restart();
         }
     }
+
+    onWorkspaceNameChanged: switchedAt = Date.now()
+    onWantedChanged: Qt.callLater(decide)
     Component.onCompleted: showing = wanted
+
+    Connections {
+        target: Hyprland
+
+        function onRawEvent(event) {
+            if (event.name === "activespecial")
+                root.special = Desktop.special(event.parse(2), root.modelData.name, root.special);
+        }
+    }
+
+    // The system card's samples, held here so a watch outlives the card
+    // that asked for it.
+    SysmonWatch {
+        id: sysmon
+    }
 
     Timer {
         id: grace
@@ -105,6 +131,7 @@ PanelWindow {
             names: root.names
             media: root.media
             project: root.project
+            sysmon: sysmon
         }
     }
 }
