@@ -84,6 +84,9 @@ Item {
     }
 
     onProjectIdChanged: {
+        // Drops the last project's reads still on their way, also when
+        // read() asks nothing now (paused).
+        ++request;
         issues = null;
         pulls = null;
         error = null;

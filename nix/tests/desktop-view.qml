@@ -391,6 +391,27 @@ Item {
             tryVerify(() => slots().issues !== undefined && slots().issues.visible);
         }
 
+        function test_paused_drops_the_last_projects_reads() {
+            widgets.names = ["clock", "issues"];
+            StrataState.holding = ["project.issues", "project.pulls"];
+            widgets.project = { id: 1, name: "strata" };
+            tryVerify(() => StrataState.held.length >= 2);
+            // Left for a project's workspace with windows before GitHub
+            // answered: the late answer is not project 2's.
+            widgets.paused = true;
+            widgets.project = { id: 2, name: "notes" };
+            // Each read's callbacks, issues then pulls.
+            StrataState.held.forEach((callback, i) => callback(null, StrataState.replies[i % 2 === 0 ? "project.issues" : "project.pulls"]));
+            const feed = widgets.children.find(c => c.item?.projectId !== undefined).item;
+            compare(feed.answered, false);
+            compare(feed.issues, null);
+            compare(feed.pulls, null);
+            StrataState.holding = [];
+            StrataState.calls = [];
+            widgets.paused = false;
+            verify(StrataState.calls.some(c => c.method === "project.issues" && c.params.project === 2), "shown, it reads project 2");
+        }
+
         function test_calendar_refresh() {
             // The agenda asks for fresh calendars as it comes up.
             widgets.names = ["clock"];
