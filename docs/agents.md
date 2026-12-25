@@ -347,7 +347,7 @@ Answer hosted agents' permission requests and questions from your phone, through
 
 The dialog then shows what the bridge found: the bot, your server, and who it answers. The bot answers only the app's owner, and only in that one server. It refuses a server that has anyone else in it.
 
-**Using it.** Click a session's **Remote** chip to turn it on or off. A session that is on gets its own channel in a private `strata` category. Its requests are posted there:
+**Using it.** Click a session's **Remote** chip to step it through **Remote off**, **Remote: requests** and, while **Relay conversations** is on, **Remote: conversation**. `strata agent remote <id> off|requests|conversation` does the same. A session that is on gets its own channel in a private `strata` category. Its requests are posted there:
 
 - **At once** while your session is locked.
 - **After the desk delay** (30 s by default) while it is unlocked. A request you answer at the desk within the delay never leaves the machine.
@@ -362,7 +362,22 @@ A card shows the request and offers:
 
 `/status` in a session's channel shows what the agent is doing, from strata's own state. Nothing is sent to the agent.
 
-**Typing to agents** is off by default. With **Type to agents from the phone** on, you can also deny with a reason, answer a question in your own words (**Other…**), and send a prompt with `/prompt`. That text reaches the agent as yours.
+**The conversation on the phone.** With **Relay conversations** on, a session at **Remote: conversation** also posts its prompts and each turn's final reply in its channel: not its tool calls, and not the text it writes between them. While a turn runs, one quiet line says what it's doing ("⏳ Working · Read ×6 · now: Bash", tool names only), and the reply's footer counts the tools it used. A reply longer than about 3,400 characters is cut at a paragraph, with the whole of it attached as a `.md` file. Discord can read all of it, so it is off by default, and so is each session.
+
+- **Only while away** (on by default): the conversation is posted only while your session is locked. When you lock it, the last reply follows, and a line says how many turns happened at the desk.
+- **New sessions start on the phone** sets the level new sessions start at.
+- After a restart of the bridge, it posts the replies it missed, up to three, from where its last one stopped.
+
+**The intake on the phone.** With **Relay conversations** on, the intake tab's **Phone** chip, `strata intake remote <project> on|off`, or **Intake on the phone** in the palette gives a project's intake its own channel, named after the project, in a private `strata intake` category above the sessions. It carries the intake's requests, prompts and replies, and its proposal card, whichever conversation is current; a new conversation gets a divider line.
+
+- **Start session** on the proposal card starts it from the phone when the card shows the whole brief (up to 2,500 characters and 40 lines, with no characters that don't show), as Allow does for a command. A longer brief comes as a file, with **Start (see file)** only when **Allow requests too long for the card** is on. The card is started as proposed; edit it at the desk. A session started from the phone goes to the phone too, at **Remote: conversation**.
+- GitHub writes are approved at the desk only: the channel says one is waiting.
+
+**Typing to agents** is off by default. With **Type to agents from the phone** on, what you type in a session's or intake's channel is a prompt for its agent, and so is `/prompt`. You can also deny with a reason and answer a question in your own words (**Other…**). That text reaches the agent as yours, marked "from phone" in the agent window; it carries none of the desk's unsent design or review notes.
+
+- Start a message with `//` to keep it from the agent. Messages sent within two seconds of each other are one prompt, so a long paste Discord splits arrives whole. Attachments are not sent.
+- Your message gets 📨 once strata has it and ✅ once the session takes it; ❌ and a reply say why it wasn't sent. An edit doesn't reach the agent (⚠️).
+- It needs **Message Content Intent** on, on the Developer Portal's Bot tab: without it the bridge says so, and cards and replies work without typing. A bot added before this asks for **Add Reactions** too: the dialog offers the link to add it again.
 
 **Changing or removing it.** **Remote access: reconfigure** in the palette opens the same dialog; leave the token empty to keep the stored one. **Remote access: forget** removes the token from the keyring, turns every session off and deletes the bot's channels. The Discord app stays, for you to delete in the Developer Portal. If the token leaks, reset it on the Bot tab and paste the new one.
 

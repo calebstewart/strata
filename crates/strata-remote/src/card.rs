@@ -93,7 +93,7 @@ fn code(text: &str) -> String {
 }
 
 /// The first lines of `text`, for a card that does not show it whole.
-fn preview(text: &str) -> String {
+pub(crate) fn preview(text: &str) -> String {
     let mut out: String = text
         .lines()
         .take(PREVIEW_LINES)
@@ -108,14 +108,14 @@ fn preview(text: &str) -> String {
     out
 }
 
-fn text(content: impl Into<String>) -> Component {
+pub(crate) fn text(content: impl Into<String>) -> Component {
     Component::TextDisplay(TextDisplay {
         content: content.into(),
         id: None,
     })
 }
 
-fn button(custom_id: String, label: &str, style: ButtonStyle) -> Component {
+pub(crate) fn button(custom_id: String, label: &str, style: ButtonStyle) -> Component {
     Component::Button(Button {
         custom_id: Some(custom_id),
         disabled: false,
@@ -128,14 +128,14 @@ fn button(custom_id: String, label: &str, style: ButtonStyle) -> Component {
     })
 }
 
-fn row(buttons: Vec<Component>) -> Component {
+pub(crate) fn row(buttons: Vec<Component>) -> Component {
     Component::ActionRow(ActionRow {
         components: buttons,
         id: None,
     })
 }
 
-fn separator() -> Component {
+pub(crate) fn separator() -> Component {
     Component::Separator(Separator {
         divider: Some(true),
         id: None,
@@ -143,7 +143,7 @@ fn separator() -> Component {
     })
 }
 
-fn container(accent: u32, components: Vec<Component>) -> Component {
+pub(crate) fn container(accent: u32, components: Vec<Component>) -> Component {
     Component::Container(Container {
         accent_color: Some(Some(accent)),
         components,

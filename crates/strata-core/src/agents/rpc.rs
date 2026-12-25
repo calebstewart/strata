@@ -96,7 +96,11 @@ struct SpawnParams {
 #[serde(deny_unknown_fields)]
 struct RemoteParams {
     id: String,
-    on: bool,
+    /// The old form: `true` is `requests`, `false` is `off`.
+    #[serde(default)]
+    on: Option<bool>,
+    #[serde(default)]
+    level: Option<super::remote::Level>,
 }
 
 #[derive(Deserialize)]
@@ -147,6 +151,9 @@ struct PromptParams {
     prompt: String,
     #[serde(default)]
     attachments: Vec<String>,
+    /// `phone`: typed on the phone (strata-remote).
+    #[serde(default)]
+    via: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -355,7 +362,16 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     let s = service.clone();
     registry.register("agent.remote", move |p: RemoteParams| {
         let s = s.clone();
-        async move { s.set_remote(&p.id, p.on) }
+        async move {
+            use super::remote::Level;
+            let level = match (p.level, p.on) {
+                (Some(level), _) => level,
+                (None, Some(true)) => Level::Requests,
+                (None, Some(false)) => Level::Off,
+                (None, None) => return Err(RpcError::invalid_params("give a level")),
+            };
+            s.set_remote(&p.id, level)
+        }
     });
     let s = service.clone();
     // The connection that reports is the bridge's: when it closes, the
@@ -413,7 +429,19 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     let s = service.clone();
     registry.register("agent.prompt", move |p: PromptParams| {
         let s = s.clone();
-        async move { s.prompt_with(&p.id, p.prompt, &p.attachments).await }
+        async move {
+            let phone = match p.via.as_deref() {
+                None => false,
+                Some("phone") => true,
+                Some(other) => {
+                    return Err(RpcError::invalid_params(format!("unknown via {other:?}")))
+                }
+            };
+            let uuid = s
+                .prompt_from(&p.id, p.prompt, &p.attachments, phone)
+                .await?;
+            Ok::<_, RpcError>(json!({ "uuid": uuid }))
+        }
     });
     // Attachments (`agents::attachment`): files read in a blocking task.
     let s = service.clone();

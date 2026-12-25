@@ -860,3 +860,16 @@ fn a_prompt_lists_at_most_32_attachments() {
     assert_eq!(items[0]["text"], "many");
     assert_eq!(items[0]["attachments"].as_array().map(Vec::len), Some(32));
 }
+
+#[test]
+fn a_prompt_from_the_phone_reads_back_marked() {
+    let text = crate::agents::phone::mark("Do the reader fix first.");
+    let items =
+        item(json!({"type": "user", "uuid": "f1", "message": {"role": "user", "content": text}}));
+    assert_eq!(items[0]["kind"], "prompt");
+    assert_eq!(items[0]["text"], "Do the reader fix first.");
+    assert_eq!(items[0]["via"], "phone");
+    let desk =
+        item(json!({"type": "user", "uuid": "f2", "message": {"role": "user", "content": "hi"}}));
+    assert!(desk[0].get("via").is_none());
+}

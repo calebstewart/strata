@@ -220,6 +220,7 @@ mod tests {
             limit: None,
             resume_at: None,
             remote: false,
+            relay: false,
         }
     }
 

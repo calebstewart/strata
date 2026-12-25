@@ -28,6 +28,9 @@ PanelWindow {
     // The settings as edited.
     property bool allowOversized: false
     property bool freeText: false
+    property bool relay: false
+    property bool relayAway: true
+    property bool newOn: false
 
     readonly property var remote: StrataState.parts.agentRemote ?? null
     readonly property bool configured: !!remote && remote.configured === true
@@ -60,6 +63,9 @@ PanelWindow {
         agentId = agent;
         allowOversized = !!s && s.allowOversized === true;
         freeText = !!s && s.freeText === true;
+        relay = !!s && s.relay === true;
+        relayAway = !s || s.relayAway !== false;
+        newOn = !!s && !!s.newLevel && s.newLevel !== "off";
         delay.text = String(s ? s.deskDelaySecs : 30);
         token.text = "";
         error = "";
@@ -86,7 +92,10 @@ PanelWindow {
             settings: {
                 allowOversized: allowOversized,
                 freeText: freeText,
-                deskDelaySecs: secs
+                deskDelaySecs: secs,
+                relay: relay,
+                relayAway: relayAway,
+                newLevel: !newOn ? "off" : relay ? "conversation" : "requests"
             }
         };
         if (token.text.trim() !== "")
@@ -226,9 +235,31 @@ PanelWindow {
 
             Toggle {
                 label: "Type to agents from the phone"
-                hint: "\"Other…\" answers, Deny with a reason, /prompt. The text reaches the agent as yours."
+                hint: "Messages you type in a channel, /prompt, \"Other…\" answers, Deny with a reason. The text reaches the agent as yours, marked \"from phone\"; start a message with // to keep it back. Needs Message Content Intent on, on the Developer Portal's Bot tab."
                 on: root.freeText
                 onToggled: root.freeText = !root.freeText
+            }
+
+            Toggle {
+                label: "Relay conversations"
+                hint: "Prompts and each turn's final reply go to Discord, for sessions set to Remote: conversation and intakes on the phone. Discord can read them."
+                on: root.relay
+                onToggled: root.relay = !root.relay
+            }
+
+            Toggle {
+                visible: root.relay
+                label: "Relay only while away"
+                hint: "Only while the session is locked; the last reply follows when you leave."
+                on: root.relayAway
+                onToggled: root.relayAway = !root.relayAway
+            }
+
+            Toggle {
+                label: "New sessions start on the phone"
+                hint: root.relay ? "At Remote: conversation." : "At Remote: requests."
+                on: root.newOn
+                onToggled: root.newOn = !root.newOn
             }
 
             Row {

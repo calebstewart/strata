@@ -13,9 +13,15 @@
 //!   file, a part or the database; the settings that are not secret go
 //!   into the database. `agent.remote.forget` removes the token and turns
 //!   every agent off.
-//! - **Which agents are on** (`agent.remote`), stored with the agent and off
-//!   until the user turns it on for that agent. An agent handed off to a
+//! - **Which agents are on, and at what level** (`agent.remote`), stored
+//!   with the agent and off until the user turns it on for that agent (or
+//!   the `newLevel` setting does, for a new session). `requests` sends its
+//!   requests; `conversation` also relays its prompts and final replies,
+//!   and only while the `relay` setting is on. An agent handed off to a
 //!   terminal stops being remote: only hosted agents can be answered.
+//! - **Which projects' intakes are on the phone**
+//!   (`project.intake.remote`), stored by project so it outlasts each
+//!   conversation; also only while `relay` is on.
 //! - **What the bridge last said** (`agent.remote.status`), and whether the
 //!   session is locked (the bridge posts at once then).
 //!
@@ -67,6 +73,8 @@ pub struct RemoteSlot {
     /// How the last requests ended, newest last: the phone bridge says so on
     /// a card whose request is gone.
     pub closed: std::collections::VecDeque<Closed>,
+    /// The projects whose intake is on the phone, in order.
+    pub intakes: std::collections::BTreeSet<i64>,
     /// Which bridge connection reported last, bumped for each new one: a
     /// connection that closes turns the status off only if it is still
     /// the one that reported.
@@ -104,6 +112,37 @@ impl RemoteSlot {
     }
 }
 
+/// How much of an agent goes to the phone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Level {
+    /// Nothing: no channel.
+    #[default]
+    Off,
+    /// Its permission requests and questions.
+    Requests,
+    /// Those, and its prompts and each turn's final reply.
+    Conversation,
+}
+
+impl Level {
+    fn as_str(self) -> &'static str {
+        match self {
+            Level::Off => "off",
+            Level::Requests => "requests",
+            Level::Conversation => "conversation",
+        }
+    }
+
+    fn parse(s: &str) -> Self {
+        match s {
+            "requests" => Level::Requests,
+            "conversation" => Level::Conversation,
+            _ => Level::Off,
+        }
+    }
+}
+
 /// What remote control does, besides the token. Not secret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -116,6 +155,21 @@ pub struct Settings {
     /// While the session is unlocked, how long a request waits before it
     /// is posted, in seconds.
     pub desk_delay_secs: u32,
+    /// Conversations may be relayed: agents at the Conversation level and
+    /// intakes on the phone. Off turns them all down.
+    #[serde(default)]
+    pub relay: bool,
+    /// Relay only while nobody is at the desk (the session is locked); the
+    /// bridge catches up on the last reply when the desk is left.
+    #[serde(default = "yes")]
+    pub relay_away: bool,
+    /// The level a new hosted session starts at (not an intake's).
+    #[serde(default)]
+    pub new_level: Level,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -124,6 +178,9 @@ impl Default for Settings {
             allow_oversized: false,
             free_text: false,
             desk_delay_secs: 30,
+            relay: false,
+            relay_away: true,
+            new_level: Level::Off,
         }
     }
 }
@@ -142,6 +199,7 @@ pub enum Status {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RemoteSet {
     pub remote: bool,
+    pub level: Level,
 }
 
 /// Where the bot's token is kept: the login keyring, or a fake in tests.
@@ -221,7 +279,8 @@ async fn default_collection() -> Result<oo7::dbus::Collection, String> {
 
 fn load_settings(conn: &Connection) -> rusqlite::Result<Option<(bool, Settings, i64)>> {
     conn.query_row(
-        "SELECT configured, allow_oversized, free_text, desk_delay_secs, generation
+        "SELECT configured, allow_oversized, free_text, desk_delay_secs, generation,
+                relay, relay_away, new_level
          FROM remote_settings WHERE id = 1",
         [],
         |row| {
@@ -231,6 +290,9 @@ fn load_settings(conn: &Connection) -> rusqlite::Result<Option<(bool, Settings, 
                     allow_oversized: row.get(1)?,
                     free_text: row.get(2)?,
                     desk_delay_secs: row.get(3)?,
+                    relay: row.get(5)?,
+                    relay_away: row.get(6)?,
+                    new_level: Level::parse(&row.get::<_, String>(7)?),
                 },
                 row.get(4)?,
             ))
@@ -247,16 +309,38 @@ fn save_settings(
 ) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO remote_settings
-         (id, configured, allow_oversized, free_text, desk_delay_secs, generation)
-         VALUES (1, ?1, ?2, ?3, ?4, ?5)",
+         (id, configured, allow_oversized, free_text, desk_delay_secs, generation,
+          relay, relay_away, new_level)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             configured,
             s.allow_oversized,
             s.free_text,
             s.desk_delay_secs,
-            generation
+            generation,
+            s.relay,
+            s.relay_away,
+            s.new_level.as_str()
         ],
     )?;
+    Ok(())
+}
+
+fn load_intakes(conn: &Connection) -> rusqlite::Result<std::collections::BTreeSet<i64>> {
+    let mut stmt = conn.prepare("SELECT project FROM intake_remote")?;
+    let rows = stmt.query_map([], |r| r.get(0))?;
+    rows.collect()
+}
+
+fn save_intake(conn: &Connection, project: i64, on: bool) -> rusqlite::Result<()> {
+    if on {
+        conn.execute(
+            "INSERT OR IGNORE INTO intake_remote (project) VALUES (?1)",
+            [project],
+        )?;
+    } else {
+        conn.execute("DELETE FROM intake_remote WHERE project = ?1", [project])?;
+    }
     Ok(())
 }
 
@@ -269,8 +353,13 @@ impl AgentService {
             tracing::warn!("cannot load the remote settings: {err}");
             None
         });
+        let intakes = load_intakes(&self.store.conn()).unwrap_or_else(|err| {
+            tracing::warn!("cannot load which intakes are on the phone: {err}");
+            Default::default()
+        });
         let mut inner = self.lock();
         inner.remote.enabled = true;
+        inner.remote.intakes = intakes;
         if let Some((configured, settings, generation)) = stored {
             inner.remote.configured = configured;
             inner.remote.settings = settings;
@@ -320,6 +409,9 @@ impl AgentService {
         let generation = inner.remote.generation + 1;
         save_settings(&self.store.conn(), true, settings, generation)
             .map_err(|e| RpcError::internal(format!("cannot save the remote settings: {e}")))?;
+        if !settings.relay {
+            self.turn_relay_down(&mut inner);
+        }
         let slot = &mut inner.remote;
         slot.configured = true;
         slot.settings = settings;
@@ -356,9 +448,11 @@ impl AgentService {
             .collect();
         for mut agent in on {
             agent.remote = false;
+            agent.relay = false;
             self.save(&agent);
             inner.agents.insert(agent.id.clone(), agent);
         }
+        self.turn_relay_down(&mut inner);
         let slot = &mut inner.remote;
         slot.configured = false;
         slot.generation = generation;
@@ -379,22 +473,111 @@ impl AgentService {
         }
     }
 
-    /// `agent.remote`: switches remote control on or off for a hosted agent.
-    pub fn set_remote(&self, id: &str, on: bool) -> Result<RemoteSet, RpcError> {
+    /// The `relay` setting went off (or remote access was forgotten): every
+    /// agent at the Conversation level goes down to Requests, and every
+    /// intake leaves the phone.
+    fn turn_relay_down(&self, inner: &mut super::Inner) {
+        let relayed: Vec<_> = inner.agents.values().filter(|a| a.relay).cloned().collect();
+        for mut agent in relayed {
+            agent.relay = false;
+            self.save(&agent);
+            inner.agents.insert(agent.id.clone(), agent);
+        }
+        for project in std::mem::take(&mut inner.remote.intakes) {
+            if let Err(err) = save_intake(&self.store.conn(), project, false) {
+                tracing::warn!("cannot take project {project}'s intake off the phone: {err}");
+            }
+        }
+    }
+
+    /// `agent.remote`: sets how much of a hosted agent goes to the phone.
+    pub fn set_remote(&self, id: &str, level: Level) -> Result<RemoteSet, RpcError> {
         let mut inner = self.lock();
-        if on && !inner.remote.configured {
+        Self::check_level(&inner.remote, level)?;
+        let agent = Self::hosted(&mut inner, id)?;
+        if agent.intake.is_some() && level != Level::Off {
             return Err(RpcError::invalid_params(
-                "remote access is not set up: configure it first (agent.remote.configure)",
+                "an intake goes to the phone by its project: project.intake.remote",
             ));
         }
-        let agent = Self::hosted(&mut inner, id)?;
-        if agent.remote != on {
-            agent.remote = on;
+        let (remote, relay) = (level != Level::Off, level == Level::Conversation);
+        if (agent.remote, agent.relay) != (remote, relay) {
+            agent.remote = remote;
+            agent.relay = relay;
             let agent = agent.clone();
             self.save(&agent);
             self.publish(&mut inner);
         }
-        Ok(RemoteSet { remote: on })
+        Ok(RemoteSet { remote, level })
+    }
+
+    fn check_level(slot: &RemoteSlot, level: Level) -> Result<(), RpcError> {
+        if level != Level::Off && !slot.configured {
+            return Err(RpcError::invalid_params(
+                "remote access is not set up: configure it first (agent.remote.configure)",
+            ));
+        }
+        if level == Level::Conversation && !slot.settings.relay {
+            return Err(RpcError::invalid_params(
+                "relaying conversations is off in the remote access settings",
+            ));
+        }
+        Ok(())
+    }
+
+    /// A hosted session was just made: it starts at `level`, or at the
+    /// `newLevel` setting's without one (as far as the settings allow:
+    /// Conversation comes down to Requests while relaying is off).
+    pub(super) fn start_remote(&self, id: &str, level: Option<Level>) {
+        let mut inner = self.lock();
+        let slot = &inner.remote;
+        if !slot.configured {
+            return;
+        }
+        let mut level = level.unwrap_or(slot.settings.new_level);
+        if level == Level::Conversation && !slot.settings.relay {
+            level = Level::Requests;
+        }
+        if level == Level::Off {
+            return;
+        }
+        let Some(agent) = inner
+            .agents
+            .get_mut(id)
+            .filter(|a| a.hosted && a.intake.is_none())
+        else {
+            return;
+        };
+        agent.remote = true;
+        agent.relay = level == Level::Conversation;
+        let agent = agent.clone();
+        self.save(&agent);
+        self.publish(&mut inner);
+    }
+
+    /// `project.intake.remote`: puts a project's intake on the phone, or
+    /// takes it off. It stays with the project, whichever conversation is
+    /// current.
+    pub fn set_intake_remote(&self, project: i64, on: bool) -> Result<bool, RpcError> {
+        let mut inner = self.lock();
+        if on {
+            Self::check_level(&inner.remote, Level::Conversation)?;
+        }
+        if !inner.projects.iter().any(|p| p.id == project) {
+            return Err(RpcError::not_found(format!("no project {project}")));
+        }
+        if inner.remote.intakes.contains(&project) != on {
+            save_intake(&self.store.conn(), project, on).map_err(|e| {
+                RpcError::internal(format!("cannot save the intake's remote setting: {e}"))
+            })?;
+            if on {
+                inner.remote.intakes.insert(project);
+            } else {
+                inner.remote.intakes.remove(&project);
+            }
+            self.publish(&mut inner);
+        }
+        Ok(on)
     }
 
     /// A new connection reports the bridge's status: its token, for

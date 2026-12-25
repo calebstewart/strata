@@ -330,12 +330,14 @@ enum AgentCommand {
         #[arg(long)]
         yes: bool,
     },
-    /// Turn remote control on or off for a hosted agent: its permission
-    /// requests and questions also go to your phone, once remote control
-    /// is set up (docs/proposals/phone-approvals.md). Off by default.
+    /// Set how much of a hosted agent goes to your phone, once remote
+    /// control is set up (docs/proposals/phone-approvals.md): `requests`
+    /// (or `on`) sends its permission requests and questions;
+    /// `conversation` also its prompts and final replies (with relaying
+    /// conversations on); `off`, nothing. Off by default.
     Remote {
         id: String,
-        #[arg(value_parser = ["on", "off"])]
+        #[arg(value_parser = ["on", "off", "requests", "conversation"])]
         state: String,
     },
     /// List the worktrees strata made for hosted agents, and which belong
@@ -516,6 +518,15 @@ enum IntakeCommand {
     Start {
         /// A project's name, id or path (see `strata project list`).
         project: String,
+    },
+    /// Put the project's intake on your phone, or take it off: its own
+    /// Discord channel, whichever conversation is current. Needs remote
+    /// control set up with relaying conversations on
+    /// (docs/proposals/phone-approvals.md).
+    Remote {
+        /// A project's name, id or path (see `strata project list`).
+        project: String,
+        state: OnOff,
     },
 }
 
@@ -1268,14 +1279,14 @@ fn run(cli: Cli) -> Result<(), String> {
             let reply = call(
                 &mut client,
                 "agent.remote",
-                json!({ "id": id, "on": state == "on" }),
+                json!({ "id": id, "level": if state == "on" { "requests" } else { state.as_str() } }),
             )?;
-            print_or(json_out, &reply, || {
-                if reply["remote"] == true {
-                    format!("{id}'s requests also go to your phone")
-                } else {
-                    format!("remote control is off for {id}")
+            print_or(json_out, &reply, || match reply["level"].as_str() {
+                Some("conversation") => {
+                    format!("{id}'s requests and conversation also go to your phone")
                 }
+                Some("requests") => format!("{id}'s requests also go to your phone"),
+                _ => format!("remote control is off for {id}"),
             });
         }
         Command::Agent(AgentCommand::Closed { project }) => {
@@ -1525,6 +1536,23 @@ fn run(cli: Cli) -> Result<(), String> {
                     reply["branch"].as_str().unwrap_or("?"),
                     reply["worktree"].as_str().unwrap_or("?")
                 ))
+            });
+        }
+        Command::Intake(IntakeCommand::Remote { project, state }) => {
+            let projects = call(&mut client, "project.list", Value::Null)?;
+            let id = project_id(&projects, &project)?;
+            let on = matches!(state, OnOff::On);
+            let reply = call(
+                &mut client,
+                "project.intake.remote",
+                json!({ "project": id, "on": on }),
+            )?;
+            print_or(json_out, &reply, || {
+                if on {
+                    format!("{project}'s intake also goes to your phone")
+                } else {
+                    format!("{project}'s intake is off the phone")
+                }
             });
         }
         Command::Agent(AgentCommand::HandOff { id }) => {

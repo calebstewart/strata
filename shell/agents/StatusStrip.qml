@@ -27,8 +27,11 @@
 // a click on it focuses the design window (#130).
 //
 // Once the remote access bridge is installed (the agentRemote part's
-// `enabled`), a Remote chip switches it for this session (agent.remote):
-// its permission requests and questions then also go to the phone (#260).
+// `enabled`), a Remote chip sets how much of this session goes to the
+// phone (agent.remote, #260): its permission requests and questions
+// ("Remote: requests"), and also its prompts and final replies ("Remote:
+// conversation", while relaying conversations is on). An intake's chip
+// reads "Phone" and puts the project's intake on the phone.
 // While remote access is not configured, the chip opens its setup instead
 // (RemoteSetup.qml). It shows the bridge's trouble when there is any.
 //
@@ -389,16 +392,28 @@ Column {
                 }
             }
 
-            // Remote: on or off for this session, and how the bridge is.
+            // Remote: how much of this session goes to the phone, and how
+            // the bridge is. A click steps Off → Requests → Conversation
+            // (only while relaying conversations is on) → Off. An intake's
+            // chip puts its project's intake on the phone instead
+            // (project.intake.remote), whichever conversation is current.
             Rectangle {
                 id: remoteChip
 
                 readonly property var bridge: StrataState.parts.agentRemote ?? null
-                readonly property bool on: !!strip.agent && strip.agent.remote === true
+                readonly property bool relayAllowed: !!bridge && !!bridge.settings && bridge.settings.relay === true
+                readonly property var intake: {
+                    if (!strip.agent || strip.agent.intake !== true)
+                        return null;
+                    const list = StrataState.parts.intake ?? [];
+                    return list.find(i => i.agent === strip.agent.id) ?? null;
+                }
+                readonly property bool on: intake ? intake.remote === true : !!strip.agent && strip.agent.remote === true
+                readonly property bool conversation: !intake && on && strip.agent.relay === true
                 readonly property bool trouble: on && !!bridge && bridge.status !== "connected"
                 property bool switching: false
 
-                visible: !!bridge && bridge.enabled === true && !!strip.agent && strip.agent.hosted === true && !strip.handedOff
+                visible: !!bridge && bridge.enabled === true && !!strip.agent && strip.agent.hosted === true && !strip.handedOff && (strip.agent.intake !== true || (!!intake && (relayAllowed || on)))
                 anchors.verticalCenter: parent.verticalCenter
                 width: remoteLabel.implicitWidth + 2 * Theme.spaceS
                 height: remoteLabel.implicitHeight + Theme.spaceXs
@@ -410,9 +425,11 @@ Column {
                 Text {
                     id: remoteLabel
 
+                    readonly property string name: remoteChip.intake ? "Phone" : "Remote"
+
                     anchors.centerIn: parent
                     textFormat: Text.PlainText
-                    text: !remoteChip.on ? "Remote off" : !remoteChip.trouble ? "Remote" : remoteChip.bridge.status === "error" ? "Remote · error" : "Remote · " + (remoteChip.bridge.status === "connecting" ? "connecting" : "bridge off")
+                    text: !remoteChip.on ? name + " off" : remoteChip.trouble ? name + " · " + (remoteChip.bridge.status === "error" ? "error" : remoteChip.bridge.status === "connecting" ? "connecting" : "bridge off") : remoteChip.intake ? "Phone: on" : remoteChip.conversation ? "Remote: conversation" : "Remote: requests"
                     color: !remoteChip.on ? Theme.text3 : remoteChip.trouble ? Theme.warn : Theme.accent
                     font: Theme.hint
                 }
@@ -430,14 +447,23 @@ Column {
                             return;
                         }
                         remoteChip.switching = true;
-                        StrataState.call("agent.remote", {
-                            id: strip.agent.id,
-                            on: !remoteChip.on
-                        }, err => {
+                        const done = (err, what) => {
                             remoteChip.switching = false;
                             if (err)
-                                console.warn("agent.remote:", err.message ?? err);
-                        });
+                                console.warn(what + ":", err.message ?? err);
+                        };
+                        if (remoteChip.intake) {
+                            StrataState.call("project.intake.remote", {
+                                project: remoteChip.intake.project,
+                                on: !remoteChip.on
+                            }, err => done(err, "project.intake.remote"));
+                            return;
+                        }
+                        const next = !remoteChip.on ? "requests" : !remoteChip.conversation && remoteChip.relayAllowed ? "conversation" : "off";
+                        StrataState.call("agent.remote", {
+                            id: strip.agent.id,
+                            level: next
+                        }, err => done(err, "agent.remote"));
                     }
                 }
             }

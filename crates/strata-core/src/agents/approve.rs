@@ -320,7 +320,7 @@ impl AgentService {
             line: "Approved the design",
         };
         let uuid = self
-            .prompt_around(id, text, attachments, Some(around))
+            .prompt_around(id, text, attachments, Some(around), false)
             .await?;
         let mut inner = self.lock();
         if let Some(design) = inner
