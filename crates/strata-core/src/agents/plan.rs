@@ -20,9 +20,9 @@
 //! the plan did not move. The page takes strata's theme from the
 //! `--strata-*` variables the viewer sets.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use super::design::write_tree_file;
+use super::design::{record_by_path, write_tree_file};
 use super::messages::markdown::{render_plain, Block, Kind};
 use super::{now_ms, AgentService};
 use crate::notifications::markup::escape;
@@ -185,6 +185,12 @@ impl AgentService {
     /// offers to show it. Anything that goes wrong is logged: the card
     /// still answers the plan, and shows it as text.
     pub async fn show_plan(&self, request: i64) {
+        // Design mode: the agent's design is the plan. One it changed since
+        // it was last opened opens again first, so the user never approves
+        // a design they have not seen.
+        if self.reopen_design(request).await {
+            return;
+        }
         let found = {
             let mut inner = self.lock();
             let Some(r) = inner.requests.get(&request).filter(|r| r.waits()).cloned() else {
@@ -264,6 +270,146 @@ impl AgentService {
             Err(err) => tracing::warn!("{agent}: cannot show the plan: {}", err.message),
         }
     }
+}
+
+impl AgentService {
+    /// Before the plan request `request` is shown: opens its agent's design
+    /// again as a new revision if the agent changed the file since it was
+    /// last opened, as `design_open` would (its unsent notes stay). The
+    /// design is the agent's open one; with none open, the newest page in
+    /// its worktree's `.strata/design/` other than the plan's, written since
+    /// the session started (never opened, or changed since it was closed).
+    /// Nothing is guessed in place of an open design: none is hidden, and an
+    /// open plan page is left to [`Self::show_plan`]. Under the usual
+    /// ask-first rules ([`AgentService::opens_unasked`]): otherwise the user
+    /// is asked to open it (a design request). True when the design is now
+    /// open, so the plan needs no page of its own.
+    async fn reopen_design(&self, request: i64) -> bool {
+        let found = {
+            let mut inner = self.lock();
+            let Some(r) = inner
+                .requests
+                .get(&request)
+                .filter(|r| r.waits() && r.is_plan())
+                .cloned()
+            else {
+                return false;
+            };
+            let Ok(tree) = Self::design_worktree(&mut inner, &r.agent) else {
+                return false;
+            };
+            let open = inner
+                .designs
+                .get(&r.agent)
+                .map(|d| (d.path.clone(), d.last_opened_at));
+            if open.as_ref().is_some_and(|(path, _)| path == PLAN_PATH) {
+                return false;
+            }
+            let since = inner.agents.get(&r.agent).map_or(0, |a| a.started_at);
+            (r.agent, r.session, tree, open, since)
+        };
+        let (agent, session, tree, open, since) = found;
+        let candidate = {
+            let open = open.clone();
+            tokio::task::spawn_blocking(move || match open {
+                Some((path, opened)) => {
+                    modified_ms(&tree.join(&path)).map(|m| (path, m, Some(opened)))
+                }
+                None => newest_page(&tree)
+                    .filter(|(_, m)| *m >= since)
+                    .map(|(path, m)| (path, m, None)),
+            })
+            .await
+            .ok()
+            .flatten()
+        };
+        let Some((path, modified, opened)) = candidate else {
+            return false;
+        };
+        // When it was last opened: the open design's, else its record's.
+        let opened = match opened {
+            Some(opened) => Some(opened),
+            None => match record_by_path(&self.store.conn(), &agent, &path) {
+                Ok(record) => record.map(|r| r.last_opened_at),
+                Err(err) => {
+                    tracing::warn!("{agent}: cannot read the design {path}: {err}");
+                    return false;
+                }
+            },
+        };
+        if opened.is_some_and(|opened| modified <= opened) {
+            return false;
+        }
+        let resolved = match self.resolve_design(&agent, &path).await {
+            Ok(resolved) => resolved,
+            Err(err) => {
+                tracing::info!("{agent}: the design is not reopened: {}", err.message);
+                return false;
+            }
+        };
+        let mut inner = self.lock();
+        // Answered meanwhile, or the design opened, closed or changed: what
+        // was judged no longer holds.
+        let now_open = inner
+            .designs
+            .get(&agent)
+            .map(|d| (d.path.clone(), d.last_opened_at));
+        if !inner.requests.get(&request).is_some_and(|r| r.waits()) || now_open != open {
+            return false;
+        }
+        if let Err(err) = self.check_owner(&inner, &agent, &resolved.rel) {
+            tracing::info!("{agent}: the design is not reopened: {}", err.message);
+            return false;
+        }
+        let now = now_ms();
+        if Self::opens_unasked(&inner, &agent, &resolved.rel) {
+            tracing::info!("{agent}: the design changed before its plan; it opens again");
+            return match self.open_resolved_locked(&mut inner, &agent, resolved, now) {
+                Ok(_) => {
+                    drop(inner);
+                    self.ensure_viewer(now);
+                    true
+                }
+                Err(err) => {
+                    tracing::warn!("{agent}: cannot reopen the design: {}", err.message);
+                    false
+                }
+            };
+        }
+        if let Err(err) = self.ask_design_locked(&mut inner, &agent, &session, &resolved.rel, now) {
+            tracing::warn!("{agent}: cannot ask to open the design: {}", err.message);
+        }
+        false
+    }
+}
+
+/// A file's modification time, in ms since the epoch.
+fn modified_ms(path: &Path) -> Option<i64> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_millis()).ok()
+}
+
+/// The newest regular `.html` file directly in the worktree's design
+/// directory other than the plan's page: its path relative to the worktree,
+/// and when it was modified. Symlinks are not followed.
+fn newest_page(tree: &Path) -> Option<(String, i64)> {
+    std::fs::read_dir(tree.join(PLAN_DIR))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            if name == PLAN_FILE || !name.ends_with(".html") {
+                return None;
+            }
+            // `DirEntry::file_type` does not follow a symlink.
+            if !entry.file_type().ok()?.is_file() {
+                return None;
+            }
+            let path = format!("{PLAN_DIR}/{name}");
+            modified_ms(&tree.join(&path)).map(|m| (path, m))
+        })
+        .max_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)))
 }
 
 fn write_plan(tree: PathBuf, plan: &str, truncated: bool) -> std::io::Result<()> {

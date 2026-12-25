@@ -164,8 +164,13 @@ class GuidanceTest(unittest.TestCase):
             "implement only once ExitPlanMode is approved",
             "`<design-approved>` marker",
             "takes the session out of plan mode",
+            # Opening needs no permission there, and ExitPlanMode reopens a
+            # changed design; opening earlier still has its place.
+            "opening or closing it are part of planning",
+            "strata opens it again then",
+            "still open it whenever a revision is worth a look",
         ]:
-            self.assertIn(needed, guidance)
+            self.assertIn(needed, " ".join(guidance.split()))
 
     def test_a_design_belongs_to_this_session(self) -> None:
         # Designs are records owned by their session (tracked designs):

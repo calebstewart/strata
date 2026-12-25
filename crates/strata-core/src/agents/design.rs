@@ -1319,7 +1319,11 @@ fn record_by_id(conn: &Connection, id: i64) -> rusqlite::Result<Option<Record>> 
 }
 
 /// `agent`'s record for the file `path`.
-fn record_by_path(conn: &Connection, agent: &str, path: &str) -> rusqlite::Result<Option<Record>> {
+pub(super) fn record_by_path(
+    conn: &Connection,
+    agent: &str,
+    path: &str,
+) -> rusqlite::Result<Option<Record>> {
     let sql = format!("SELECT {RECORD_COLUMNS} FROM designs WHERE agent = ?1 AND path = ?2");
     let mut stmt = conn.prepare(&sql)?;
     let mut rows = stmt.query_map([agent, path], record)?;
