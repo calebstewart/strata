@@ -80,7 +80,8 @@ enum Command {
     #[command(subcommand)]
     Tray(TrayCommand),
     /// The desktop's weather: what strata-core last read from Open-Meteo
-    /// for programs.strata.location. Reading it sends nothing.
+    /// for programs.strata.location, with programs.strata.weather.enable on.
+    /// Reading it sends nothing.
     Weather {
         /// Fetch it again now, whatever its age.
         #[arg(long)]
@@ -1736,7 +1737,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 reply["state"]["weather"].clone()
             };
             if part.is_null() {
-                return Err("no location set: set programs.strata.location".into());
+                return Err("weather is off: set programs.strata.weather.enable and programs.strata.location".into());
             }
             print_or(json_out, &part, || describe_weather(&part, now_ms()));
         }

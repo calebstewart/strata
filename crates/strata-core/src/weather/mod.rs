@@ -1,8 +1,9 @@
 //! The desktop's weather card (#406): the forecast from Open-Meteo, in the
 //! `weather` part (docs/protocol.md).
 //!
-//! Opt-in: with no `location` (programs.strata.location) the part is null
-//! and nothing is ever fetched. With one, a request carries only the
+//! Opt-in: unless `weather.enable` is on and a `location` is set
+//! (programs.strata.weather.enable, programs.strata.location) the part is
+//! null and nothing is ever fetched; main.rs passes no location then. With one, a request carries only the
 //! coordinates rounded to 0.1° and the unit ([`forecast::url`]), no key and
 //! no account. There is no time-zone fallback, unlike night light's: a
 //! forecast for a city 400 km away is worse than none.
@@ -268,7 +269,9 @@ impl Weather {
 }
 
 fn no_location() -> RpcError {
-    RpcError::invalid_params("no location set: set programs.strata.location")
+    RpcError::invalid_params(
+        "weather is off: set programs.strata.weather.enable and programs.strata.location",
+    )
 }
 
 fn load(store: &Store) -> Option<Reading> {

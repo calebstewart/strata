@@ -153,7 +153,7 @@ programs.strata.desktop.widgets = [ "clock" "agenda" "agents" ];
 | Widget | | Drops out when |
 |---|---|---|
 | `clock` | The time and date | never |
-| `weather` | Now, today's high and low, the next hours, and when rain is coming | no [`location`](#weather) is set |
+| `weather` | Now, today's high and low, the next hours, and when rain is coming | [`weather.enable`](#weather) is off or no `location` is set |
 | `agenda` | Today's and tomorrow's events | no [calendar](usage.md#calendar) is set up |
 | `agents` | Agents, waiting ones first; on a project's workspace, that project's | never |
 | `issues` | A project's open pull requests, with their checks, and open issues, read from GitHub while it shows | on Home, and for a project whose `origin` is not on github.com or with no GitHub token |
@@ -165,19 +165,21 @@ The list is split into a left and a right column, each a run of the list, as eve
 
 ### Weather
 
-The `weather` widget is off until you say where you are. The same location gives [night light](#night-light) its sunset and sunrise.
+The `weather` widget is off until you turn it on and say where you are. The same location gives [night light](#night-light) its sunset and sunrise, which sends nothing anywhere.
 
 ```nix
 programs.strata.location = { latitude = 51.5; longitude = -0.1; };
+programs.strata.weather.enable = true;
 programs.strata.weather.units = "imperial";  # °F; the default is "metric", °C
 ```
 
 | Option | Default | |
 |---|---|---|
-| `location` | `null` | `{ latitude; longitude; }` in degrees (south and west negative). `null`: no weather, and night light uses the main city of the system's time zone. Moved from `nightLight.location`, which still works for now, with a warning |
+| `location` | `null` | `{ latitude; longitude; }` in degrees (south and west negative). `null`: no weather, and night light uses the main city of the system's time zone. Replaces `nightLight.location`, which now fails the build |
+| `weather.enable` | `false` | The weather widget, and its requests to Open-Meteo. Needs `location`: on without one, the build warns and nothing is fetched |
 | `weather.units` | `"metric"` | `"metric"` (°C) or `"imperial"` (°F) |
 
-**What is sent, and to whom.** strata-core asks [Open-Meteo](https://open-meteo.com) (`api.open-meteo.com`) for the forecast. Nothing is sent until `location` is set. Then the request is one HTTPS GET, and this is all of it:
+**What is sent, and to whom.** strata-core asks [Open-Meteo](https://open-meteo.com) (`api.open-meteo.com`) for the forecast. Nothing is sent unless `weather.enable` is on and `location` is set. Then the request is one HTTPS GET, and this is all of it:
 
 ```
 https://api.open-meteo.com/v1/forecast?latitude=51.5&longitude=-0.1
@@ -297,7 +299,8 @@ programs.strata.nightLight = {
   temperature = 3400;
   schedule = { from = "sunset"; to = "sunrise"; };
 };
-# Optional: without it, the time zone's main city. Shared with the weather.
+# Optional: without it, the time zone's main city. Shared with the weather,
+# which fetches nothing unless programs.strata.weather.enable is on.
 programs.strata.location = { latitude = 51.5; longitude = -0.1; };
 ```
 
@@ -307,7 +310,7 @@ programs.strata.location = { latitude = 51.5; longitude = -0.1; };
 | `nightLight.package` | `pkgs.hyprsunset` | hyprsunset 0.2 or later (its socket) |
 | `nightLight.temperature` | `4000` | The tint, in kelvin, 1000 to 20000. Lower is warmer; 6500 is about neutral |
 | `nightLight.schedule` | `null` | `{ from; to; }`: when it comes on and goes off by itself. Each end is `"HH:MM"` (local time), `"sunset"` or `"sunrise"`, so `{ from = "sunset"; to = "06:30"; }` works too. `null` makes it a plain switch |
-| `location` | `null` | `{ latitude; longitude; }` in degrees (south and west negative), for sunset and sunrise; the [weather](#weather) uses it too. `null`: the main city of the system's time zone, from tzdata's `zone1970.tab`, which in a wide zone can put them up to about an hour out. With neither (a zone such as `UTC`), a sun schedule is not used and the tile says so. Was `nightLight.location`, which still works for now, with a warning |
+| `location` | `null` | `{ latitude; longitude; }` in degrees (south and west negative), for sunset and sunrise; the [weather](#weather) uses it too, when turned on. `null`: the main city of the system's time zone, from tzdata's `zone1970.tab`, which in a wide zone can put them up to about an hour out. With neither (a zone such as `UTC`), a sun schedule is not used and the tile says so. Replaces `nightLight.location`, which now fails the build |
 
 hyprsunset is started untinted and with an empty config, so profiles in `~/.config/hypr/hyprsunset.conf` are ignored: the schedule is strata's.
 

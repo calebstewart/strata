@@ -27,12 +27,13 @@ let
 in
 {
   # programs.strata.location (options.nix) is shared with the weather card
-  # since #406; the old path stays readable, with a warning, for a release.
+  # since #406; setting the old path fails evaluation and says where to go.
   imports = [
-    (lib.mkRenamedOptionModule
-      [ "programs" "strata" "nightLight" "location" ]
-      [ "programs" "strata" "location" ]
-    )
+    (lib.mkRemovedOptionModule [ "programs" "strata" "nightLight" "location" ] ''
+      Set programs.strata.location instead: night light and the desktop's
+      weather widget share it. The weather is only fetched with
+      programs.strata.weather.enable as well.
+    '')
   ];
 
   options.programs.strata.nightLight = {

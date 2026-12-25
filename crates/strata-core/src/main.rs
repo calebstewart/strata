@@ -341,7 +341,9 @@ async fn run(config: Config) -> Result<(), String> {
     let night_store = store.clone();
     let calendar_store = store.clone();
     let weather_store = store.clone();
-    let (location, weather_units) = (config.location, config.weather.units);
+    // Weather is opt-in twice over: enabled, and a location set.
+    let weather_location = config.location.filter(|_| config.weather.enable);
+    let weather_units = config.weather.units;
     let night_config = config.night_light.clone();
     let tiles_config = config.tiles.clone();
     let projects = project::ProjectService::new(
@@ -531,10 +533,11 @@ async fn run(config: Config) -> Result<(), String> {
     let calendar = calendar::Calendar::new(hub.clone(), calendar::Parts::system(calendar_store));
     tokio::spawn(calendar.clone().run());
 
-    // The desktop's weather card (#406), fetched only with a location.
+    // The desktop's weather card (#406), fetched only when enabled and with
+    // a location.
     let weather = weather::Weather::new(
         hub.clone(),
-        location,
+        weather_location,
         weather_units,
         weather::Parts::system(weather_store),
     );

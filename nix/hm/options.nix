@@ -355,8 +355,8 @@ in
     };
 
     # Where you are (#406): night light's sunset and sunrise
-    # (nightlight.nix) and the desktop's weather card. Moved from
-    # nightLight.location, which still works, with a warning.
+    # (nightlight.nix) and the desktop's weather card. Replaces
+    # nightLight.location, which now fails evaluation.
     location = lib.mkOption {
       type = lib.types.nullOr (
         lib.types.submodule {
@@ -380,12 +380,21 @@ in
         longitude = -0.1;
       };
       description = ''
-        Where you are, for night light's sunset and sunrise and the
-        desktop's `weather` widget. The weather is fetched from Open-Meteo
-        only once this is set, with the coordinates rounded to 0.1° (about
-        11 km); docs/configuration.md says exactly what is sent. `null`: no
-        weather, and night light reckons the sun for the main city of the
-        system's time zone.
+        Where you are, for night light's sunset and sunrise and, with
+        {option}`weather.enable`, the desktop's `weather` widget. Nothing
+        is sent anywhere for night light. `null`: no weather, and night
+        light reckons the sun for the main city of the system's time zone.
+      '';
+    };
+
+    weather.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        The desktop's `weather` widget: the forecast for {option}`location`
+        from Open-Meteo, fetched while the widget shows, with the
+        coordinates rounded to 0.1° (about 11 km). Needs
+        {option}`location`. docs/configuration.md says exactly what is sent.
       '';
     };
 
@@ -442,7 +451,8 @@ in
       description = ''
         The empty desktop's widgets, in order, filling a column at each edge
         of the screen. `clock` is the time and date; `weather` the
-        forecast for {option}`location` (left out without one); `agenda` the overlay's
+        forecast for {option}`location` (left out unless
+        {option}`weather.enable` is on and a location is set); `agenda` the overlay's
         agenda (left out with no calendar); `agents` the agents, waiting
         ones first (on a project's workspace, that project's); `issues` the
         project's open pull requests, with their checks, and open issues,

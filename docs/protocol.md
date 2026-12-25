@@ -365,10 +365,10 @@ strata-core tells hyprsunset over its socket (`$XDG_RUNTIME_DIR/hypr/$HYPRLAND_I
 
 ### Weather
 
-The desktop's weather card (#406), in the [`weather` part](#parts), from Open-Meteo. Nothing is fetched without `location` in the config ([configuration.md](configuration.md#weather) says exactly what a request carries).
+The desktop's weather card (#406), in the [`weather` part](#parts), from Open-Meteo. Nothing is fetched without `weather.enable` and a `location` in the config ([configuration.md](configuration.md#weather) says exactly what a request carries).
 
 - **`desktop.shown`**: params `{"monitors": [string]}`. The monitors (by name, at most 16) on which this connection shows the desktop's weather card now (the widgets show, `weather` is listed and there was room for it); `[]` for none. The shell sends the whole list each time it changes, and again after reconnecting. strata-core forgets a connection's list when it closes. While any connection names a monitor, a forecast 30 minutes old or more is fetched again (checked each minute by the wall clock), and a failed fetch is tried again 5 minutes after it started. Returns `null`.
-- **`weather.refresh`**: no params. Fetches now, whatever the forecast's age and whether a desktop shows, and returns the part once it is done (with `error` set if it failed). -32602 without a location. `strata weather --refresh` calls it.
+- **`weather.refresh`**: no params. Fetches now, whatever the forecast's age and whether a desktop shows, and returns the part once it is done (with `error` set if it failed). -32602 without both. `strata weather --refresh` calls it.
 - **`weather.get`**: no params. Returns the part.
 
 ### Clipboard history
@@ -871,7 +871,7 @@ With more than one monitor, each shows its own project (#240). A project remembe
 
 `available`: hyprsunset answered the last request. `on` is whether it is tinted (or would be, while hyprsunset is down). `schedule` is the configured one as written, or `null`; `scheduled` whether it is in use (a sun end with no location is not). `held`: turned against the schedule. `next` is when it next turns on or off by itself (unix ms), and `nextIfToggled` when it would after a `nightLight.set` the other way; both `null` without a schedule, or when that is more than a few days out (a polar night). `error` is why hyprsunset could not be told, or why the schedule is not used; else `null`.
 
-**`weather`**: the desktop's weather (#406; [Weather](#weather)). `null` without a location; otherwise always there.
+**`weather`**: the desktop's weather (#406; [Weather](#weather)). `null` unless `weather.enable` is on and a location is set; otherwise always there.
 
 ```json
 {"at": 1797067800000, "units": "metric", "offset": 0,
