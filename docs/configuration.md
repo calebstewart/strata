@@ -137,6 +137,30 @@ Tiles fill rows of four in list order. The last row never holds a tile alone: fi
 
 Taking a tile out of the shade leaves its palette actions ("Turn Bluetooth off").
 
+## Desktop
+
+The widgets on an [empty desktop](usage.md#the-empty-desktop), and their order:
+
+```nix
+programs.strata.desktop.widgets = [ "clock" "agenda" "agents" ];
+```
+
+| Option | Default | |
+|---|---|---|
+| `desktop.enable` | `true` | Widgets on a workspace with no windows. strata draws no background: your wallpaper stays |
+| `desktop.widgets` | `[ "clock" "agenda" "agents" "projects" "system" "media" ]` | The widgets, in order, filling a column at each edge of the screen |
+
+| Widget | | Drops out when |
+|---|---|---|
+| `clock` | The time and date | never |
+| `agenda` | Today's and tomorrow's events | no [calendar](usage.md#calendar) is set up |
+| `agents` | Agents, waiting ones first; on a project's workspace, that project's | never |
+| `projects` | Every project, to open with a click | on a project's workspace (it is Home's) |
+| `system` | CPU and memory | never |
+| `media` | Now playing | no player plays or is paused |
+
+The list is split into a left and a right column, each a run of the list, as evenly as the widgets' heights allow. Widgets that do not fit drop out from the end. Each name can appear once.
+
 ## Tray
 
 ```nix

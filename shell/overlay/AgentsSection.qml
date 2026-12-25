@@ -2,7 +2,8 @@
 // (docs/protocol.md), those waiting for you first. A line is a state dot and
 // `title · detail`, cut short so it never runs past the box. Clicking a line
 // opens the agent's project and, for a hosted agent, its session in the
-// project's agent window.
+// project's agent window. With `projectId` set (an empty project's desktop,
+// #403), only that project's agents.
 import QtQuick
 import ".."
 import "../agents"
@@ -30,12 +31,15 @@ Box {
         }
     }
 
+    // A project's id, or null for every project's agents.
+    property var projectId: null
+
     title: "Agents"
     emptyText: "No agents"
     // Waiting first, then the daemon's order (oldest first). Projects'
     // intake conversations are not listed (docs/agents.md, "Project intake").
     rows: {
-        const agents = (StrataState.parts.agents ?? []).filter(a => a.intake !== true);
+        const agents = (StrataState.parts.agents ?? []).filter(a => a.intake !== true && (root.projectId === null || a.projectId === root.projectId));
         return agents.filter(a => waiting(a)).concat(agents.filter(a => !waiting(a)));
     }
 

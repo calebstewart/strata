@@ -1,0 +1,33 @@
+// The desktop's agenda (#403): the overlay's (Agenda, agenda.js), as tall
+// as its rows, up to `maxRows`. Past those, its last row says how many more.
+// Not clickable, as in the overlay (#376).
+import QtQuick
+import ".."
+import "../overlay"
+import "../overlay/agenda.js" as AgendaRows
+
+DesktopCard {
+    id: card
+
+    // The `calendar` part.
+    property var part: null
+    property date now: new Date()
+    property int maxRows: 10
+
+    readonly property int rowCount: AgendaRows.rows(part, now.getTime(), maxRows, ms => Qt.formatTime(new Date(ms), Theme.clockFormat)).length
+
+    contentHeight: agenda.rowHeight * rowCount
+
+    // The calendars are read again if they are a few minutes old
+    // (strata-core decides), as when the overlay opens.
+    Component.onCompleted: StrataState.call("calendar.refresh", {})
+
+    Agenda {
+        id: agenda
+
+        width: parent.width
+        height: card.contentHeight
+        part: card.part
+        now: card.now
+    }
+}

@@ -8,6 +8,7 @@ strata groups everything into **projects**: a git repo with its own workspace, t
 
 - **Projects**: one workspace per repo, with terminals restored after a reboot
 - **Overlay**: hold `Mod` for the clock, volume, brightness, Wi-Fi, Bluetooth and agent status
+- **Desktop**: an empty workspace shows the time, agenda, agents, projects, system and now playing on your wallpaper
 - **Palette**: one search over projects, windows, apps and power actions
 - **Notifications**: glass toasts, a notification centre, per-project focus mode (on a timer if you like) and per-app mute rules
 - **Agents**: run Claude Code sessions, answer them, review their diffs and merge, all from the desktop

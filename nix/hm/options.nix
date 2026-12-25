@@ -354,6 +354,55 @@ in
       '';
     };
 
+    # The desktop widgets (#403): shell/desktop/desktop.js knows the same
+    # names.
+    desktop.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Widgets on an empty desktop: while the workspace a monitor shows has
+        no windows (Home or a project), {option}`desktop.widgets` sit on the
+        wallpaper, under every window. strata draws no background of its
+        own.
+      '';
+    };
+
+    desktop.widgets = lib.mkOption {
+      type = lib.types.listOf (
+        lib.types.enum [
+          "clock"
+          "agenda"
+          "agents"
+          "projects"
+          "system"
+          "media"
+        ]
+      );
+      default = [
+        "clock"
+        "agenda"
+        "agents"
+        "projects"
+        "system"
+        "media"
+      ];
+      example = [
+        "clock"
+        "agenda"
+        "agents"
+      ];
+      description = ''
+        The empty desktop's widgets, in order, filling a column at each edge
+        of the screen. `clock` is the time and date; `agenda` the overlay's
+        agenda (left out with no calendar); `agents` the agents, waiting
+        ones first (on a project's workspace, that project's); `projects`
+        every project, to open with a click (Home only); `system` the CPU
+        and memory, sampled while it shows; `media` now playing, while a
+        player plays or is paused. Widgets that do not fit drop out from the
+        end of the list. Each name once.
+      '';
+    };
+
     # The overlay's catalogues (#249): shell/overlay/SystemTiles.qml knows
     # the same names. `external:<app-id>/<tile-id>` and `external` are the
     # tiles apps ask for over D-Bus (#367, docs/external-tiles.md).
