@@ -600,4 +600,83 @@ Rectangle {
             pill.kind = "volume";
         }
     }
+
+    PowerSaverState {
+        id: saver
+    }
+
+    SignalSpy {
+        id: saverChanged
+
+        target: saver
+        signalName: "changed"
+    }
+
+    // The power saver pill (#412): when it shows and what it says.
+    TestCase {
+        name: "PowerSaverState"
+
+        function part(event) {
+            return { profiles: null, charge: null, autoSaver: event ?? null };
+        }
+
+        function init() {
+            saver.part = null;
+            saverChanged.clear();
+        }
+
+        function test_the_first_part_shows_nothing() {
+            saver.part = part({ seq: 3, event: "on", profile: "power-saver", reason: "low", percent: 20 });
+            compare(saverChanged.count, 0);
+            // Nor does strata-core coming back.
+            saver.part = null;
+            saver.part = part({ seq: 1, event: "on", profile: "power-saver", reason: "low", percent: 20 });
+            compare(saverChanged.count, 0);
+        }
+
+        function test_on_and_back() {
+            saver.part = part(null);
+            saver.part = part({ seq: 1, event: "on", profile: "power-saver", reason: "low", percent: 20 });
+            compare(saverChanged.count, 1);
+            compare(saver.word, "Power saver on");
+            compare(saver.detail, "battery at 20%");
+            compare(saver.glyph, "leaf");
+            // The same event again (another part change) shows nothing.
+            saver.part = Object.assign(part({ seq: 1, event: "on", profile: "power-saver", reason: "low", percent: 20 }), { charge: { enabled: true, end: 80, once: false } });
+            compare(saverChanged.count, 1);
+
+            saver.part = part({ seq: 2, event: "restored", profile: "balanced", reason: "plugged", percent: 18 });
+            compare(saverChanged.count, 2);
+            compare(saver.word, "Balanced");
+            compare(saver.detail, "plugged in");
+            compare(saver.glyph, "gauge");
+
+            saver.part = part({ seq: 3, event: "restored", profile: "performance", reason: "recovered", percent: 25 });
+            compare(saver.word, "Performance");
+            compare(saver.detail, "battery at 25%");
+            compare(saver.glyph, "bolt");
+        }
+    }
+
+    TestCase {
+        name: "OsdSaverPill"
+        when: windowShown
+
+        function test_a_leaf_a_word_and_the_detail() {
+            pill.kind = "saver";
+            pill.saverWord = "Power saver on";
+            pill.saverDetail = "battery at 20%";
+            pill.saverGlyph = "leaf";
+            const glyph = findChild(pill, "glyph");
+            const value = findChild(pill, "value");
+            const amount = findChild(pill, "amount");
+            compare(glyph.name, "leaf");
+            compare(value.text, "Power saver on");
+            compare(value.color, Theme.foreground);
+            verify(amount.visible);
+            compare(amount.text, "battery at 20%");
+            verify(!findChild(pill, "track").visible);
+            pill.kind = "volume";
+        }
+    }
 }

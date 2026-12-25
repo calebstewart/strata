@@ -18,9 +18,14 @@
 //! tile). While strata-core is down nothing turns it back on: the first
 //! reading on battery after a plug-in does, once it is back.
 //!
+//! Power saver at low battery (#412) is [`auto`]'s rule; the battery's
+//! readings come from the warnings' UPower follower ([`feed`]), which sees
+//! any battery, not only one with a charge limit.
+//!
 //! Publishes the `power` part; `power.setProfile` and
 //! `power.setChargeLimit` change it (docs/protocol.md).
 
+pub mod auto;
 pub mod dbus;
 pub mod rpc;
 
@@ -35,9 +40,10 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use strata_ipc::RpcError;
-use tokio::sync::Mutex;
+use tokio::sync::{mpsc, Mutex};
 
-use crate::attention::battery::Power as Source;
+use self::auto::{Act, AutoSaver, Why};
+use crate::attention::battery::{Power as Source, Reading};
 use crate::state::StateHub;
 use crate::store::Store;
 
@@ -120,7 +126,19 @@ struct Once {
     plugged: bool,
 }
 
-#[derive(Default)]
+/// The last thing power saver at low battery did, for the shell's pill.
+#[derive(Debug, Clone, PartialEq)]
+struct AutoEvent {
+    /// Counts up from 1 for each event since strata-core started.
+    seq: u64,
+    /// Switched to power saver (else restored `profile`).
+    on: bool,
+    profile: String,
+    why: Option<Why>,
+    /// The charge then, rounded.
+    percent: u8,
+}
+
 struct Inner {
     /// None without power-profiles-daemon.
     profiles: Option<Profiles>,
@@ -130,9 +148,25 @@ struct Inner {
     /// None without a battery that supports a limit (or without UPower).
     charge: Option<Charge>,
     once: Option<Once>,
+    auto: AutoSaver,
+    /// The rule's state as last kept in the store.
+    auto_saved: (Option<String>, bool),
+    auto_event: Option<AutoEvent>,
+    /// The last battery reading, for the event's percentage.
+    percent: f64,
 }
 
 impl Inner {
+    fn active(&self) -> Option<&str> {
+        self.profiles.as_ref().map(|p| p.active.as_str())
+    }
+
+    fn offers(&self, profile: &str) -> bool {
+        self.profiles
+            .as_ref()
+            .is_some_and(|p| p.available.iter().any(|a| a == profile))
+    }
+
     fn to_json(&self) -> Value {
         json!({
             "profiles": self.profiles.as_ref().map(|p| json!({
@@ -145,11 +179,23 @@ impl Inner {
                     "reason": h.reason,
                 })).collect::<Vec<_>>(),
                 "previous": self.previous,
+                "auto": self.auto.restore,
             })),
             "charge": self.charge.map(|c| json!({
                 "enabled": c.enabled,
                 "end": c.end,
                 "once": self.once.is_some(),
+            })),
+            "autoSaver": self.auto_event.as_ref().map(|e| json!({
+                "seq": e.seq,
+                "event": if e.on { "on" } else { "restored" },
+                "profile": e.profile,
+                "reason": match e.why {
+                    None => "low",
+                    Some(Why::Plugged) => "plugged",
+                    Some(Why::Recovered) => "recovered",
+                },
+                "percent": e.percent,
             })),
         })
     }
@@ -163,13 +209,30 @@ pub struct PowerService {
     /// Bumped after each change strata asks UPower for, so a reading taken
     /// before it (and applied after, behind the lock) is known for stale.
     generation: AtomicU64,
+    /// The same for the profile, which strata sets for the battery while a
+    /// reading of the daemon may be on its way.
+    profile_generation: AtomicU64,
 }
 
 impl PowerService {
-    pub fn new(hub: Arc<StateHub>, store: Store, backend: Box<dyn Backend>) -> Arc<Self> {
+    /// `power_saver` is the threshold for power saver at low battery (0:
+    /// off).
+    pub fn new(
+        hub: Arc<StateHub>,
+        store: Store,
+        backend: Box<dyn Backend>,
+        power_saver: u8,
+    ) -> Arc<Self> {
+        let (restore, armed) = load_auto(&store);
         let inner = Inner {
+            profiles: None,
+            previous: None,
+            charge: None,
             once: load_once(&store),
-            ..Inner::default()
+            auto: AutoSaver::new(power_saver, restore.clone(), armed),
+            auto_saved: (restore, armed),
+            auto_event: None,
+            percent: 0.0,
         };
         hub.set(PART, inner.to_json());
         Arc::new(Self {
@@ -178,6 +241,7 @@ impl PowerService {
             backend,
             inner: Mutex::new(inner),
             generation: AtomicU64::new(0),
+            profile_generation: AtomicU64::new(0),
         })
     }
 
@@ -185,9 +249,36 @@ impl PowerService {
         self.inner.lock().await.to_json()
     }
 
-    /// power-profiles-daemon's state changed (None: it went away).
+    /// power-profiles-daemon's state changed (None: it went away), as read
+    /// just now.
+    #[cfg(test)]
     pub async fn set_profiles(&self, profiles: Option<Profiles>) {
+        self.set_profiles_read(profiles, self.profile_generation())
+            .await;
+    }
+
+    /// Where the profile changes strata asked for are: a reader takes it
+    /// before reading the daemon and hands it to
+    /// [`Self::set_profiles_read`].
+    pub fn profile_generation(&self) -> u64 {
+        self.profile_generation.load(Ordering::SeqCst)
+    }
+
+    /// The daemon as read when [`Self::profile_generation`] was `read_at`.
+    /// A reading from before a change strata asked for may still show the
+    /// profile before it: its `active` is not believed (the daemon's
+    /// notice of the change brings a fresh one), so it is not taken for
+    /// the user's pick.
+    pub async fn set_profiles_read(&self, profiles: Option<Profiles>, read_at: u64) {
         let mut inner = self.inner.lock().await;
+        let stale = read_at != self.profile_generation();
+        let profiles = match (profiles, &inner.profiles) {
+            (Some(p), Some(w)) if stale => Some(Profiles {
+                active: w.active.clone(),
+                ..p
+            }),
+            (p, _) => p,
+        };
         if let Some(p) = &profiles {
             if p.active != POWER_SAVER && !p.active.is_empty() {
                 inner.previous = Some(p.active.clone());
@@ -196,8 +287,80 @@ impl PowerService {
         if inner.profiles == profiles {
             return;
         }
+        let returned = inner.profiles.is_none();
+        let was = inner.active().map(str::to_owned);
         inner.profiles = profiles;
+        if let Some(active) = inner.active().map(str::to_owned) {
+            if returned || was.as_deref() != Some(&active) {
+                let saver = inner.offers(POWER_SAVER);
+                let act = inner.auto.profile(&active, returned, saver);
+                self.act(&mut inner, act).await;
+            }
+        }
         self.publish(&inner);
+    }
+
+    /// A battery reading from UPower, for power saver at low battery.
+    pub async fn set_battery(&self, reading: Reading) {
+        let mut inner = self.inner.lock().await;
+        if reading.power != Source::Unknown {
+            inner.percent = reading.percent;
+        }
+        let saver = inner.offers(POWER_SAVER);
+        let active = inner.active().map(str::to_owned);
+        let act = inner.auto.reading(reading, active.as_deref(), saver);
+        self.act(&mut inner, act).await;
+        self.publish(&inner);
+    }
+
+    /// Does what the low-battery rule asks, and keeps its state.
+    async fn act(&self, inner: &mut Inner, act: Option<Act>) {
+        let (profile, why) = match act {
+            None => (None, None),
+            Some(Act::Switch) => (Some(POWER_SAVER.to_owned()), None),
+            Some(Act::Restore(back, why)) if inner.offers(&back) => (Some(back), Some(why)),
+            Some(Act::Restore(back, _)) => {
+                tracing::info!("power profile {back} no longer offered: nothing restored");
+                (None, None)
+            }
+        };
+        if let Some(profile) = profile {
+            match self.backend.set_profile(&profile).await {
+                Ok(()) => {
+                    self.profile_generation.fetch_add(1, Ordering::SeqCst);
+                    let percent = inner.percent.round().clamp(0.0, 100.0) as u8;
+                    match why {
+                        None => tracing::info!("battery at {percent}%: power saver"),
+                        Some(why) => tracing::info!("power profile {profile} back ({why:?})"),
+                    }
+                    if let Some(p) = &mut inner.profiles {
+                        p.active = profile.clone();
+                    }
+                    let seq = inner.auto_event.as_ref().map_or(1, |e| e.seq + 1);
+                    inner.auto_event = Some(AutoEvent {
+                        seq,
+                        on: why.is_none(),
+                        profile,
+                        why,
+                        percent,
+                    });
+                }
+                Err(err) => {
+                    tracing::warn!("cannot set the power profile {profile} for the battery: {err}");
+                    if why.is_none() {
+                        // Not switched: nothing to restore, and the next
+                        // reading tries again.
+                        inner.auto.restore = None;
+                        inner.auto.armed = true;
+                    }
+                }
+            }
+        }
+        let now = (inner.auto.restore.clone(), inner.auto.armed);
+        if now != inner.auto_saved {
+            self.save_auto(&now);
+            inner.auto_saved = now;
+        }
     }
 
     /// Where the changes strata asked UPower for are: a reader takes it
@@ -284,6 +447,7 @@ impl PowerService {
             .await
             .map_err(|e| RpcError::internal(format!("power-profiles-daemon refused: {e}")))?;
         tracing::info!("power profile: {profile}");
+        self.profile_generation.fetch_add(1, Ordering::SeqCst);
         // The daemon's change notice follows; until then, show what was
         // asked for.
         if profile != POWER_SAVER {
@@ -292,6 +456,9 @@ impl PowerService {
         if let Some(p) = &mut inner.profiles {
             p.active = profile.to_owned();
         }
+        // Picked by hand: it wins over power saver for the battery.
+        let act = inner.auto.profile(profile, false, true);
+        self.act(&mut inner, act).await;
         self.publish(&inner);
         Ok(inner.to_json())
     }
@@ -343,6 +510,16 @@ impl PowerService {
         }
     }
 
+    fn save_auto(&self, (restore, armed): &(Option<String>, bool)) {
+        let saved = self.store.conn().execute(
+            "INSERT OR REPLACE INTO power_auto_saver (id, restore, armed) VALUES (1, ?1, ?2)",
+            rusqlite::params![restore, armed],
+        );
+        if let Err(err) = saved {
+            tracing::warn!("cannot save power saver for the battery: {err}");
+        }
+    }
+
     fn publish(&self, inner: &Inner) {
         self.hub.set(PART, inner.to_json());
     }
@@ -358,4 +535,32 @@ fn load_once(store: &Store) -> Option<Once> {
         )
         .ok()
         .map(|plugged| Once { plugged })
+}
+
+/// What power saver at low battery kept: the profile to restore, and
+/// whether it may switch. Armed when nothing was kept.
+fn load_auto(store: &Store) -> (Option<String>, bool) {
+    store
+        .conn()
+        .query_row(
+            "SELECT restore, armed FROM power_auto_saver WHERE id = 1",
+            [],
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .unwrap_or((None, true))
+}
+
+/// Passes the battery's readings on to the warnings (`warnings`) and to
+/// power saver at low battery, until they end.
+pub async fn feed(
+    mut readings: mpsc::Receiver<Reading>,
+    warnings: mpsc::Sender<Reading>,
+    power: Arc<PowerService>,
+) {
+    while let Some(reading) = readings.recv().await {
+        power.set_battery(reading).await;
+        if warnings.send(reading).await.is_err() {
+            return;
+        }
+    }
 }

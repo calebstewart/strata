@@ -787,6 +787,18 @@ in
           resume device set up on the host.
         '';
       };
+
+      powerSaver = lib.mkOption {
+        type = lib.types.ints.between 0 100;
+        default = 20;
+        description = ''
+          Battery percentage at which strata-core switches the power profile
+          to Power saver while on battery, and back to the profile before it
+          on plugging in or once the charge is 5 points above this again. A
+          profile picked by hand in between is kept. Needs
+          power-profiles-daemon. 0 turns it off.
+        '';
+      };
     };
 
     screenshots.dir = lib.mkOption {

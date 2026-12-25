@@ -262,6 +262,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "weather",
         sql: include_str!("migrations/0048_weather.sql"),
     },
+    Migration {
+        version: 49,
+        name: "power_auto_saver",
+        sql: include_str!("migrations/0049_power_auto_saver.sql"),
+    },
 ];
 
 /// A shared handle to the database. The daemon's queries are few and tiny,

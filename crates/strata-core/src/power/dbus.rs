@@ -263,6 +263,9 @@ async fn profiles_loop(dbus: &Dbus, service: &super::PowerService) -> zbus::Resu
     }
     let mut events = select_all(streams);
     loop {
+        // Before reading: a profile strata sets meanwhile makes this
+        // reading stale (PowerService::set_profiles_read).
+        let read_at = service.profile_generation();
         let mut found = None;
         for (i, (name, path)) in PROFILES.iter().enumerate() {
             if let Ok(props) = get_all(&dbus.connection, name, path, name).await {
@@ -273,7 +276,9 @@ async fn profiles_loop(dbus: &Dbus, service: &super::PowerService) -> zbus::Resu
         if let Some((i, _)) = &found {
             *dbus.profiles.lock().unwrap_or_else(|e| e.into_inner()) = *i;
         }
-        service.set_profiles(found.map(|(_, p)| p)).await;
+        service
+            .set_profiles_read(found.map(|(_, p)| p), read_at)
+            .await;
         if events.next().await.is_none() {
             return Ok(());
         }

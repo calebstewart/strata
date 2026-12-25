@@ -34,16 +34,22 @@ GlassPanel {
     property string nightWord: ""
     property string nightDetail: ""
     property bool nightOn: false
+    // The power saver pill (#412): "Power saver on" and "battery at 20%",
+    // or the profile back and why.
+    property string saverWord: ""
+    property string saverDetail: ""
+    property string saverGlyph: "leaf"
 
     readonly property bool hasLevel: percent >= 0
     readonly property bool isPower: kind === "power"
     readonly property bool isFocus: kind === "focus"
     readonly property bool isNight: kind === "night"
+    readonly property bool isSaver: kind === "saver"
     // A word and a detail, the focus and night light pills.
-    readonly property bool isWorded: isFocus || isNight
-    readonly property string word: isNight ? nightWord : focusWord
-    readonly property string wordDetail: isNight ? nightDetail : focusDetail
-    readonly property bool wordOn: isNight ? nightOn : focusOn
+    readonly property bool isWorded: isFocus || isNight || isSaver
+    readonly property string word: isSaver ? saverWord : isNight ? nightWord : focusWord
+    readonly property string wordDetail: isSaver ? saverDetail : isNight ? nightDetail : focusDetail
+    readonly property bool wordOn: isSaver || (isNight ? nightOn : focusOn)
     // The mic-mute key has no level to show, only on or muted; the charging
     // pill has its word and figure; the focus and night light pills their
     // word and detail.
@@ -74,7 +80,7 @@ GlassPanel {
             anchors.verticalCenter: parent.verticalCenter
             width: Theme.iconSize * 1.25
             height: width
-            name: pill.isNight ? "sunset" : pill.isFocus ? (pill.focusOn ? "moon" : "moon-off") : pill.isPower ? (pill.plugged ? "plug" : "battery") : pill.kind === "brightness" ? "sun" : pill.kind === "mic" ? (pill.muted ? "mic-off" : "mic") : pill.muted ? "mute" : "volume"
+            name: pill.isSaver ? pill.saverGlyph : pill.isNight ? "sunset" : pill.isFocus ? (pill.focusOn ? "moon" : "moon-off") : pill.isPower ? (pill.plugged ? "plug" : "battery") : pill.kind === "brightness" ? "sun" : pill.kind === "mic" ? (pill.muted ? "mic-off" : "mic") : pill.muted ? "mute" : "volume"
             color: pill.dimmed ? Theme.text3 : Theme.foreground
         }
 
