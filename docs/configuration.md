@@ -148,11 +148,12 @@ programs.strata.desktop.widgets = [ "clock" "agenda" "agents" ];
 | Option | Default | |
 |---|---|---|
 | `desktop.enable` | `true` | Widgets on a workspace with no windows. strata draws no background: your wallpaper stays |
-| `desktop.widgets` | `[ "clock" "agenda" "agents" "issues" "projects" "system" "media" ]` | The widgets, in order, filling a column at each edge of the screen |
+| `desktop.widgets` | `[ "clock" "weather" "agenda" "agents" "issues" "projects" "system" "media" ]` | The widgets, in order, filling a column at each edge of the screen |
 
 | Widget | | Drops out when |
 |---|---|---|
 | `clock` | The time and date | never |
+| `weather` | Now, today's high and low, the next hours, and when rain is coming | [`weather.enable`](#weather) is off or no `location` is set |
 | `agenda` | Today's and tomorrow's events | no [calendar](usage.md#calendar) is set up |
 | `agents` | Agents, waiting ones first; on a project's workspace, that project's | never |
 | `issues` | A project's open pull requests, with their checks, and open issues, read from GitHub while it shows | on Home, and for a project whose `origin` is not on github.com or with no GitHub token |
@@ -161,6 +162,42 @@ programs.strata.desktop.widgets = [ "clock" "agenda" "agents" ];
 | `media` | Now playing | no player plays or is paused |
 
 The list is split into a left and a right column, each a run of the list, as evenly as the widgets' heights allow. Widgets that do not fit drop out from the end. Each name can appear once.
+
+### Weather
+
+The `weather` widget is off until you turn it on and say where you are. The same location gives [night light](#night-light) its sunset and sunrise, which sends nothing anywhere.
+
+```nix
+programs.strata.location = { latitude = 51.5; longitude = -0.1; };
+programs.strata.weather.enable = true;
+programs.strata.weather.units = "imperial";  # °F; the default is "metric", °C
+```
+
+| Option | Default | |
+|---|---|---|
+| `location` | `null` | `{ latitude; longitude; }` in degrees (south and west negative). `null`: no weather, and night light uses the main city of the system's time zone. Replaces `nightLight.location`, which now fails the build |
+| `weather.enable` | `false` | The weather widget, and its requests to Open-Meteo. Needs `location`: on without one, the build warns and nothing is fetched |
+| `weather.units` | `"metric"` | `"metric"` (°C) or `"imperial"` (°F) |
+
+**What is sent, and to whom.** strata-core asks [Open-Meteo](https://open-meteo.com) (`api.open-meteo.com`) for the forecast. Nothing is sent unless `weather.enable` is on and `location` is set. Then the request is one HTTPS GET, and this is all of it:
+
+```
+https://api.open-meteo.com/v1/forecast?latitude=51.5&longitude=-0.1
+  &current=temperature_2m,weather_code,is_day
+  &hourly=temperature_2m,weather_code,precipitation_probability,is_day
+  &daily=temperature_2m_max,temperature_2m_min
+  &forecast_days=2&timezone=auto&timeformat=unixtime
+  [&temperature_unit=fahrenheit, with "imperial"]
+```
+
+- **Your coordinates, rounded to 0.1°** (about 11 km) by strata-core, however precisely you set them.
+- **The fields wanted and the unit.** `timezone=auto` has Open-Meteo pick the time zone from the coordinates, so your system's zone is not sent.
+- **No key, account, cookie or identifier.** The `User-Agent` is `strata`.
+- **What any server sees:** your IP address and the time of the request. strata can't hide those; a VPN can.
+
+It is sent only while the weather card shows (on a workspace with no windows, on any monitor, with `weather` in `desktop.widgets`): when it appears and the last forecast is over 30 minutes old, then every 30 minutes while it stays. A failed request is tried again after 5 minutes, while the card shows. Nothing is sent while windows, comms, research or the lock screen cover the desktop. `strata weather` reads the last forecast without sending anything; `strata weather --refresh` asks again at once.
+
+The last forecast is kept in strata-core's database, with the rounded coordinates it was for, so the card has something to show straight after login. It is deleted when `location` is unset or changed. After 2 hours without a new one, the card shows its age ("as of 07:10 · offline"). Open-Meteo's free API is for non-commercial use; see its terms.
 
 ## Tray
 
@@ -261,9 +298,10 @@ The [Night light tile](usage.md#status-line-and-overlay) and its palette entry t
 programs.strata.nightLight = {
   temperature = 3400;
   schedule = { from = "sunset"; to = "sunrise"; };
-  # Optional: without it, the time zone's main city.
-  location = { latitude = 51.5; longitude = -0.1; };
 };
+# Optional: without it, the time zone's main city. Shared with the weather,
+# which fetches nothing unless programs.strata.weather.enable is on.
+programs.strata.location = { latitude = 51.5; longitude = -0.1; };
 ```
 
 | Option | Default | |
@@ -272,7 +310,7 @@ programs.strata.nightLight = {
 | `nightLight.package` | `pkgs.hyprsunset` | hyprsunset 0.2 or later (its socket) |
 | `nightLight.temperature` | `4000` | The tint, in kelvin, 1000 to 20000. Lower is warmer; 6500 is about neutral |
 | `nightLight.schedule` | `null` | `{ from; to; }`: when it comes on and goes off by itself. Each end is `"HH:MM"` (local time), `"sunset"` or `"sunrise"`, so `{ from = "sunset"; to = "06:30"; }` works too. `null` makes it a plain switch |
-| `nightLight.location` | `null` | `{ latitude; longitude; }` in degrees (south and west negative), for sunset and sunrise. `null`: the main city of the system's time zone, from tzdata's `zone1970.tab`, which in a wide zone can put them up to about an hour out. With neither (a zone such as `UTC`), a sun schedule is not used and the tile says so |
+| `location` | `null` | `{ latitude; longitude; }` in degrees (south and west negative), for sunset and sunrise; the [weather](#weather) uses it too, when turned on. `null`: the main city of the system's time zone, from tzdata's `zone1970.tab`, which in a wide zone can put them up to about an hour out. With neither (a zone such as `UTC`), a sun schedule is not used and the tile says so. Replaces `nightLight.location`, which now fails the build |
 
 hyprsunset is started untinted and with an empty config, so profiles in `~/.config/hypr/hyprsunset.conf` are ignored: the schedule is strata's.
 

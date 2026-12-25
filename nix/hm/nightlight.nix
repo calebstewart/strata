@@ -26,6 +26,16 @@ let
   emptyConfigHome = pkgs.writeTextDir "hypr/hyprsunset.conf" "";
 in
 {
+  # programs.strata.location (options.nix) is shared with the weather card
+  # since #406; setting the old path fails evaluation and says where to go.
+  imports = [
+    (lib.mkRemovedOptionModule [ "programs" "strata" "nightLight" "location" ] ''
+      Set programs.strata.location instead: night light and the desktop's
+      weather widget share it. The weather is only fetched with
+      programs.strata.weather.enable as well.
+    '')
+  ];
+
   options.programs.strata.nightLight = {
     enable = lib.mkOption {
       type = lib.types.bool;
@@ -76,36 +86,9 @@ in
         When night light comes on and goes off by itself. `null` makes it a
         plain switch. Turning it on or off against the schedule lasts until
         the schedule's next change. Sunset and sunrise are worked out for
-        {option}`location`.
-      '';
-    };
-
-    location = lib.mkOption {
-      type = lib.types.nullOr (
-        lib.types.submodule {
-          options = {
-            latitude = lib.mkOption {
-              type = lib.types.numbers.between (-90) 90;
-              example = 51.5;
-              description = "Degrees north (south is negative).";
-            };
-            longitude = lib.mkOption {
-              type = lib.types.numbers.between (-180) 180;
-              example = -0.1;
-              description = "Degrees east (west is negative).";
-            };
-          };
-        }
-      );
-      default = null;
-      example = {
-        latitude = 51.5;
-        longitude = -0.1;
-      };
-      description = ''
-        Where sunset and sunrise are worked out for. `null`: the main city
-        of the system's time zone (tzdata's zone1970.tab), which in a wide
-        zone can put them up to about an hour out.
+        {option}`programs.strata.location`, or without one, for the main
+        city of the system's time zone (tzdata's zone1970.tab), which in a
+        wide zone can put them up to about an hour out.
       '';
     };
   };

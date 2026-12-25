@@ -5,7 +5,7 @@
 .pragma library
 
 // The widget names programs.strata.desktop.widgets takes.
-var catalogue = ["clock", "agenda", "agents", "issues", "projects", "system", "media"];
+var catalogue = ["clock", "weather", "agenda", "agents", "issues", "projects", "system", "media"];
 
 // The address Hyprland's IPC gives a window, without its "0x": Quickshell
 // and strata-core do not agree on the prefix.
@@ -34,7 +34,7 @@ function special(args, name, current) {
 
 // The widgets to show, in order: `names` (the option) less unknown names,
 // repeats, and those with nothing to show. `has` says which can show here:
-// {agenda, issues, projects, media}, each a bool; the others always can.
+// {weather, agenda, issues, projects, media}, each a bool; the others always can.
 function shown(names, has) {
     const out = [];
     for (const name of names ?? []) {

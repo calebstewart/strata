@@ -25,6 +25,8 @@
 //! - `calendar`: the agenda under the overlay's clock, from calendar feeds
 //!   read by their secret iCal address (kept in the login keyring).
 //! - `nightlight`: night light, hyprsunset's tint on a schedule or by hand.
+//! - `weather`: the desktop's weather card, from Open-Meteo, fetched only
+//!   with a location set and while a desktop shows.
 //! - `power`: the power profile and the battery's charge limit, through
 //!   power-profiles-daemon and UPower.
 //! - `tiles`: external overlay tiles, asked for over D-Bus by apps and
@@ -70,6 +72,7 @@ mod sysmon;
 mod tiles;
 mod tray;
 mod vpn;
+mod weather;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -337,6 +340,10 @@ async fn run(config: Config) -> Result<(), String> {
     let polkit_config = config.polkit.clone();
     let night_store = store.clone();
     let calendar_store = store.clone();
+    let weather_store = store.clone();
+    // Weather is opt-in twice over: enabled, and a location set.
+    let weather_location = config.location.filter(|_| config.weather.enable);
+    let weather_units = config.weather.units;
     let night_config = config.night_light.clone();
     let tiles_config = config.tiles.clone();
     let projects = project::ProjectService::new(
@@ -526,6 +533,16 @@ async fn run(config: Config) -> Result<(), String> {
     let calendar = calendar::Calendar::new(hub.clone(), calendar::Parts::system(calendar_store));
     tokio::spawn(calendar.clone().run());
 
+    // The desktop's weather card (#406), fetched only when enabled and with
+    // a location.
+    let weather = weather::Weather::new(
+        hub.clone(),
+        weather_location,
+        weather_units,
+        weather::Parts::system(weather_store),
+    );
+    tokio::spawn(weather.clone().run());
+
     let mut registry = Registry::new();
     register_core(&mut registry, hub.clone());
     attention::register(&mut registry, hub.clone());
@@ -549,6 +566,7 @@ async fn run(config: Config) -> Result<(), String> {
         nightlight::rpc::register(&mut registry, night_light);
     }
     calendar::rpc::register(&mut registry, calendar.clone());
+    weather::rpc::register(&mut registry, weather);
     // The system monitor popup (#397): samples only while it watches.
     sysmon::register(&mut registry, sysmon::Sysmon::new());
     share::register(

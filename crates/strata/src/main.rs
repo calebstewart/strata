@@ -79,6 +79,14 @@ enum Command {
     /// nm-applet…).
     #[command(subcommand)]
     Tray(TrayCommand),
+    /// The desktop's weather: what strata-core last read from Open-Meteo
+    /// for programs.strata.location, with programs.strata.weather.enable on.
+    /// Reading it sends nothing.
+    Weather {
+        /// Fetch it again now, whatever its age.
+        #[arg(long)]
+        refresh: bool,
+    },
     /// Offer an overlay tile from a script (docs/external-tiles.md): owns
     /// the bus name APP, registers the tile, prints one line per event
     /// (`approval approved`, `action toggle true`) and takes one update per
@@ -1721,6 +1729,18 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             }
         }
+        Command::Weather { refresh } => {
+            let part = if refresh {
+                call(&mut client, "weather.refresh", Value::Null)?
+            } else {
+                let reply = call(&mut client, "state.get", json!({ "parts": ["weather"] }))?;
+                reply["state"]["weather"].clone()
+            };
+            if part.is_null() {
+                return Err("weather is off: set programs.strata.weather.enable and programs.strata.location".into());
+            }
+            print_or(json_out, &part, || describe_weather(&part, now_ms()));
+        }
         Command::Shortcuts(ShortcutsCommand::List) => {
             let reply = call(&mut client, "shortcuts.list", Value::Null)?;
             print_or(json_out, &reply, || describe_shortcuts(&reply));
@@ -1883,6 +1903,96 @@ fn parse_minutes(text: &str) -> Result<u64, String> {
 
 /// The `awake` part as a line.
 /// `tray list`: one line per item, under a header.
+/// A WMO weather code in words, as shell/desktop/weather.js says it.
+fn condition(code: u64) -> &'static str {
+    match code {
+        0 => "clear",
+        1 => "mainly clear",
+        2 => "partly cloudy",
+        3 => "overcast",
+        45 | 48 => "fog",
+        51 | 53 | 55 => "drizzle",
+        56 | 57 => "freezing drizzle",
+        61 => "light rain",
+        63 => "rain",
+        65 => "heavy rain",
+        66 | 67 => "freezing rain",
+        71 => "light snow",
+        73 => "snow",
+        75 => "heavy snow",
+        77 => "snow grains",
+        80..=82 => "showers",
+        85 | 86 => "snow showers",
+        95 => "thunderstorm",
+        96 | 99 => "thunderstorm with hail",
+        _ => "unknown",
+    }
+}
+
+/// A reading over this old, in ms, is out of date: the card says so too.
+const WEATHER_STALE: i64 = 2 * 60 * 60 * 1000;
+
+/// The `weather` part (with a location set) as lines: now, today, rain,
+/// then the next 12 hours, in the place's time.
+fn describe_weather(part: &Value, now: i64) -> String {
+    let error = part["error"].as_str().map(clean);
+    let Some(at) = part["at"].as_i64() else {
+        return match error {
+            Some(e) => format!("no reading yet: {e}"),
+            None => "no reading yet".into(),
+        };
+    };
+    let offset = part["offset"].as_i64().unwrap_or(0) * 1000;
+    let hhmm = |ms: i64| {
+        let minutes = (ms + offset).div_euclid(60_000).rem_euclid(24 * 60);
+        format!("{:02}:{:02}", minutes / 60, minutes % 60)
+    };
+    let unit = if part["units"] == "imperial" {
+        "°F"
+    } else {
+        "°C"
+    };
+    let deg = |v: &Value| v.as_f64().map_or("--".into(), |t| format!("{t:.1}°"));
+    let mut lines = Vec::new();
+    let mut first = format!(
+        "{}{unit}  {}  (as of {}",
+        part["now"]["temp"]
+            .as_f64()
+            .map_or("--".into(), |t| format!("{t:.1}")),
+        condition(part["now"]["code"].as_u64().unwrap_or(1000)),
+        hhmm(at)
+    );
+    if now - at > WEATHER_STALE {
+        first.push_str(" · offline");
+    }
+    first.push(')');
+    lines.push(first);
+    if let Some(e) = &error {
+        lines.push(format!("last try: {e}"));
+    }
+    if part["today"].is_object() {
+        lines.push(format!(
+            "today  high {}  low {}",
+            deg(&part["today"]["high"]),
+            deg(&part["today"]["low"])
+        ));
+    }
+    lines.push(match part["rainFrom"].as_i64() {
+        Some(t) if t <= now => "raining now".into(),
+        Some(t) => format!("rain from {}", hhmm(t)),
+        None => "no rain in the next 12 hours".into(),
+    });
+    for hour in part["hours"].as_array().into_iter().flatten().take(12) {
+        lines.push(format!(
+            "{}  {:>6}  {}",
+            hhmm(hour["at"].as_i64().unwrap_or(0)),
+            deg(&hour["temp"]),
+            condition(hour["code"].as_u64().unwrap_or(1000))
+        ));
+    }
+    lines.join("\n")
+}
+
 fn describe_tray(tray: &Value) -> String {
     let server = tray["server"].as_str().unwrap_or("unavailable");
     let rows: Vec<&Value> = tray["items"].as_array().into_iter().flatten().collect();
@@ -2630,6 +2740,44 @@ mod tests {
                 now
             ),
             "focus mode off for project 2"
+        );
+    }
+
+    #[test]
+    fn weather_lines() {
+        let at = 1_798_191_000_000; // 2026-12-25 09:30 UTC
+        let part = json!({
+            "at": at, "units": "metric", "offset": 3600,
+            "now": {"temp": 4.1, "code": 2, "isDay": true},
+            "today": {"date": "2026-12-25", "high": 7.0, "low": 1.2},
+            "rainFrom": at + 4 * 3_600_000 + 1_800_000,
+            "hours": [{"at": at - 1_800_000, "temp": 4.4, "code": 3, "isDay": true, "rain": false}],
+            "error": null
+        });
+        assert_eq!(
+            describe_weather(&part, at + 60_000),
+            "4.1°C  partly cloudy  (as of 10:30)\n\
+             today  high 7.0°  low 1.2°\n\
+             rain from 15:00\n\
+             10:00    4.4°  overcast"
+        );
+        let mut stale = part.clone();
+        stale["error"] = json!("cannot reach Open-Meteo (offline?)");
+        stale["rainFrom"] = json!(at);
+        stale["today"] = Value::Null;
+        stale["hours"] = json!([]);
+        assert_eq!(
+            describe_weather(&stale, at + 3 * 3_600_000),
+            "4.1°C  partly cloudy  (as of 10:30 · offline)\n\
+             last try: cannot reach Open-Meteo (offline?)\n\
+             raining now"
+        );
+        assert_eq!(
+            describe_weather(
+                &json!({"at": null, "error": "cannot reach Open-Meteo (offline?)"}),
+                0
+            ),
+            "no reading yet: cannot reach Open-Meteo (offline?)"
         );
     }
 

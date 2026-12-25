@@ -11,12 +11,17 @@ Canvas {
     // headphones, mouse, sun, coin, chevron, check, lock, cup, moon,
     // moon-off, clock,
     // play, pause, prev, next, note, close, bolt, leaf, gauge, battery,
-    // battery-full, battery-limit, plug, shield, shield-off, sunset.
+    // battery-full, battery-limit, plug, shield, shield-off, sunset,
+    // and the weather's (#406): cloud, partly, partly-night, fog, rain,
+    // snow, storm, drop, cloud-off.
     // Anything else draws `path` instead, if set: SVG path data on the same
     // grid, stroked as the others are (an external tile's own icon, #367).
     property string name
     property string path
     property color color: Theme.text2
+    // Scales every line's width: under 1 for a glyph drawn large (the
+    // weather card's), so its lines are not heavy.
+    property real weight: 1
 
     // Each icon is a list of strokes: SVG path data, whether it is also
     // filled, and its opacity. Lines are 2.2 units wide, with round ends.
@@ -30,6 +35,11 @@ Canvas {
         // A rounded 4x7 cup at x, from y 14 (the headphones).
         // A battery on its side, its terminal on the right.
         const battery = "M5 7.5h12a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1 -1.5 1.5h-12a1.5 1.5 0 0 1 -1.5 -1.5v-6a1.5 1.5 0 0 1 1.5 -1.5zM21 10.5v3";
+        // Weather (#406): a cloud, and a smaller one low on the right for
+        // under a sun or moon; one higher up, with room below for rain.
+        const cloud = "M7 19h10a4.5 4.5 0 0 0 .6 -9a6 6 0 0 0 -11.5 1.6A3.8 3.8 0 0 0 7 19z";
+        const lowCloud = "M9 20h8.5a3.8 3.8 0 0 0 .5 -7.6a5 5 0 0 0 -9.6 1.4A3.1 3.1 0 0 0 9 20z";
+        const highCloud = "M7 15h10a4 4 0 0 0 .5 -8a5.5 5.5 0 0 0 -10.5 1.5A3.3 3.3 0 0 0 7 15z";
         const earcup = x => "M" + (x + 1.5) + " 14h1a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1 -1.5 1.5h-1a1.5 1.5 0 0 1 -1.5 -1.5v-4a1.5 1.5 0 0 1 1.5 -1.5z";
         return {
             "wifi": [{ d: wifiArcs }, { d: dot, fill: true }],
@@ -77,7 +87,17 @@ Canvas {
             // VPN: a shield, ticked while one is up.
             "shield": [{ d: "M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.9c-4.3-1.6-7.5-5.3-7.5-9.9V6z" }, { d: "M8.8 12.2l2.2 2.2l4.2-4.4", width: 2 }],
             "shield-off": [{ d: "M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.9c-4.3-1.6-7.5-5.3-7.5-9.9V6z" }],
-            "close": [{ d: "M6 6l12 12M18 6L6 18", width: 3 }]
+            "close": [{ d: "M6 6l12 12M18 6L6 18", width: 3 }],
+            // Weather (#406), by WMO code (shell/desktop/weather.js).
+            "cloud": [{ d: cloud }],
+            "partly": [{ d: "M9 3.5v1.3M3.5 9h1.3M5.1 5.1l.9.9M12.9 5.1l-.9.9M5.6 11.6A3.8 3.8 0 0 1 12.4 7.6" }, { d: lowCloud }],
+            "partly-night": [{ d: "M11.5 9.5A4.5 4.5 0 0 1 5 5a4.5 4.5 0 1 0 6.5 4.5z" }, { d: lowCloud }],
+            "fog": [{ d: "M4 9h16M6 13h12M4 17h16" }],
+            "rain": [{ d: highCloud }, { d: "M8.5 18l-1 2.5M12.5 18l-1 2.5M16.5 18l-1 2.5" }],
+            "snow": [{ d: highCloud }, { d: "M8 19h.01M12 18.5h.01M16 19h.01M10 21.5h.01M14 21.5h.01", width: 2.8 }],
+            "storm": [{ d: highCloud }, { d: "M12.5 15l-2 3.5h3l-2 3.5" }],
+            "drop": [{ d: "M12 3.5s-5.5 6-5.5 10a5.5 5.5 0 0 0 11 0c0-4-5.5-10-5.5-10z" }],
+            "cloud-off": [{ d: cloud, opacity: 0.5 }, { d: "M3 3l18 18" }]
         };
     }
 
@@ -95,7 +115,7 @@ Canvas {
         ctx.fillStyle = color;
         for (const s of strokes) {
             ctx.globalAlpha = s.opacity ?? 1;
-            ctx.lineWidth = s.width ?? 2.2;
+            ctx.lineWidth = (s.width ?? 2.2) * weight;
             ctx.path = s.d;
             if (s.fill)
                 ctx.fill();
@@ -108,6 +128,7 @@ Canvas {
 
     onNameChanged: requestPaint()
     onPathChanged: requestPaint()
+    onWeightChanged: requestPaint()
     onColorChanged: requestPaint()
     onWidthChanged: requestPaint()
     onHeightChanged: requestPaint()

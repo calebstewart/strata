@@ -41,6 +41,11 @@ pub struct Config {
     pub spend: SpendConfig,
     pub battery: BatteryConfig,
     pub night_light: NightLightConfig,
+    /// `programs.strata.location`, in degrees (north and east positive):
+    /// where night light reckons the sun and weather is forecast for.
+    /// Nothing is fetched for weather without it and `weather.enable`.
+    pub location: Option<LocationConfig>,
+    pub weather: WeatherConfig,
     pub notifications: NotificationsConfig,
     pub scratch: ScratchConfig,
     pub screenshots: ScreenshotsConfig,
@@ -80,6 +85,8 @@ impl Default for Config {
             spend: SpendConfig::default(),
             battery: BatteryConfig::default(),
             night_light: NightLightConfig::default(),
+            location: None,
+            weather: WeatherConfig::default(),
             notifications: NotificationsConfig::default(),
             scratch: ScratchConfig::default(),
             screenshots: ScreenshotsConfig::default(),
@@ -257,6 +264,8 @@ pub struct NightLightConfig {
     pub schedule: Option<ScheduleConfig>,
     /// Where the sun is reckoned for, in degrees (north and east positive).
     /// None: the time zone's main city, from tzdata's zone1970.tab.
+    /// Replaced by the top-level `location` (#406), which
+    /// [`Config::load`] copies here.
     pub location: Option<LocationConfig>,
 }
 
@@ -284,6 +293,35 @@ pub struct ScheduleConfig {
 pub struct LocationConfig {
     pub latitude: f64,
     pub longitude: f64,
+}
+
+/// The desktop's weather card (crate::weather, #406).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct WeatherConfig {
+    /// Off (the default): no `weather` part, and nothing is ever fetched,
+    /// even with a location.
+    pub enable: bool,
+    pub units: Units,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Units {
+    /// °C.
+    #[default]
+    Metric,
+    /// °F.
+    Imperial,
+}
+
+impl Units {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Units::Metric => "metric",
+            Units::Imperial => "imperial",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -597,7 +635,23 @@ impl Config {
             );
         }
         config.projects.first_open = kept;
+        config.share_location(path);
         Ok(config)
+    }
+
+    /// One location for night light and weather (#406): the top-level
+    /// `location`. The home-manager module refuses the old
+    /// `nightLight.location`; a hand-written file that still has it gives
+    /// night light alone that place, never the weather.
+    fn share_location(&mut self, path: &Path) {
+        if self.night_light.location.is_some() {
+            tracing::warn!(
+                "{}: nightLight.location is no longer used for the weather: set the \
+                 top-level location (programs.strata.location)",
+                path.display()
+            );
+        }
+        self.night_light.location = self.location.or(self.night_light.location);
     }
 }
 
@@ -725,6 +779,50 @@ mod tests {
             Some("/nix/store/abc-strata-sidecar-0.1.0")
         );
         assert_eq!(config.agent_host.restart[0], "systemctl");
+    }
+
+    #[test]
+    fn location_is_shared() {
+        let path = Path::new("core.json");
+        let mut config: Config = serde_json::from_str(
+            r#"{"location": {"latitude": 51.5, "longitude": -0.1}, "weather": {"enable": true, "units": "imperial"}}"#,
+        )
+        .unwrap();
+        config.share_location(path);
+        let here = Some(LocationConfig {
+            latitude: 51.5,
+            longitude: -0.1,
+        });
+        assert_eq!(config.location, here);
+        assert_eq!(config.night_light.location, here);
+        assert_eq!(config.weather.units, Units::Imperial);
+
+        // A hand-written file's nightLight.location is night light's only.
+        let mut old: Config = serde_json::from_str(
+            r#"{"nightLight": {"location": {"latitude": 51.5, "longitude": -0.1}}}"#,
+        )
+        .unwrap();
+        old.share_location(path);
+        assert_eq!(old.location, None);
+        assert_eq!(old.night_light.location, here);
+
+        // The top-level one wins over the old one.
+        let mut both: Config = serde_json::from_str(
+            r#"{"location": {"latitude": 1, "longitude": 2},
+                "nightLight": {"location": {"latitude": 51.5, "longitude": -0.1}}}"#,
+        )
+        .unwrap();
+        both.share_location(path);
+        assert_eq!(both.night_light.location.unwrap().latitude, 1.0);
+
+        let mut none: Config = serde_json::from_str("{}").unwrap();
+        none.share_location(path);
+        assert_eq!(none.location, None);
+        assert_eq!(none.weather.units, Units::Metric);
+        assert!(!none.weather.enable);
+        let on: Config = serde_json::from_str(r#"{"weather": {"enable": true}}"#).unwrap();
+        assert!(on.weather.enable);
+        assert!(serde_json::from_str::<Config>(r#"{"weather": {"units": "kelvin"}}"#).is_err());
     }
 
     #[test]

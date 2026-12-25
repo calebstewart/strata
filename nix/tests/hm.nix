@@ -187,8 +187,8 @@ let
   remoteFiles =
     (hm.extendModules { modules = [ { programs.strata.agents.remote.enable = true; } ]; })
     .config.home-files;
-  # Night light (#252) on a sun schedule, warmer, with a location; and
-  # turned off, with its tile listed.
+  # Night light (#252) on a sun schedule, warmer, with the shared location
+  # (#406); and turned off, with its tile listed.
   nightFiles =
     (hm.extendModules {
       modules = [
@@ -199,14 +199,51 @@ let
               from = "sunset";
               to = "7:30";
             };
+          };
+          programs.strata.location = {
+            latitude = 51.5;
+            longitude = -0.1;
+          };
+        }
+      ];
+    }).config.home-files;
+  # The old nightLight.location (removed in #406) fails evaluation with a
+  # pointer to programs.strata.location.
+  oldLocationHm = hm.extendModules {
+    modules = [
+      {
+        programs.strata.nightLight.location = {
+          latitude = 51.5;
+          longitude = -0.1;
+        };
+      }
+    ];
+  };
+  # home-manager throws on a failed assertion, which tryEval catches (the
+  # message, "Set programs.strata.location instead…", is not reachable).
+  oldLocationRefused = !(builtins.tryEval oldLocationHm.activationPackage.drvPath).success;
+  # The weather widget turned on, with a location and units (#406); and on
+  # without a location, which warns.
+  weatherFiles =
+    (hm.extendModules {
+      modules = [
+        {
+          programs.strata = {
             location = {
-              latitude = 51.5;
-              longitude = -0.1;
+              latitude = 48.85;
+              longitude = 2.35;
+            };
+            weather = {
+              enable = true;
+              units = "imperial";
             };
           };
         }
       ];
     }).config.home-files;
+  weatherNoPlaceWarns = pkgs.lib.any (pkgs.lib.hasInfix "programs.strata.location is\nnot set") (
+    (hm.extendModules { modules = [ { programs.strata.weather.enable = true; } ]; }).config.warnings
+  );
   noNightFiles =
     (hm.extendModules { modules = [ { programs.strata.nightLight.enable = false; } ]; })
     .config.home-files;
@@ -569,7 +606,9 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .polkit == {"enable": true, "maxFailures": 3}
     and .projects == {"firstOpen": ["agents", {"app": "obsidian"}, {"command": ["true"]}]}
     and (has("remote") | not)
-    and .nightLight == {"enable": true, "temperature": 4000, "schedule": null, "location": null}
+    and .nightLight == {"enable": true, "temperature": 4000, "schedule": null}
+    and .location == null
+    and .weather == {"enable": false, "units": "metric"}
     and .tiles == {"approved": []}
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
   # External tiles named in Nix are approved in strata-core's config (#367).
@@ -594,8 +633,25 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "strata-hyprsunset.service is not part of strata.target"; exit 1; }
   nightCore=$(grep -o -- '--config /nix/store/[^ ]*' ${nightFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
   ${pkgs.lib.getExe pkgs.jq} -e '
-    .nightLight == {"enable": true, "temperature": 3400, "schedule": {"from": "sunset", "to": "7:30"}, "location": {"latitude": 51.5, "longitude": -0.1}}
+    .nightLight == {"enable": true, "temperature": 3400, "schedule": {"from": "sunset", "to": "7:30"}}
+    and .location == {"latitude": 51.5, "longitude": -0.1}
   ' "$nightCore" >/dev/null || { echo "the night light schedule does not reach strata-core:"; cat "$nightCore"; exit 1; }
+  ${
+    if oldLocationRefused then
+      ""
+    else
+      ''echo "nightLight.location does not fail with a pointer to programs.strata.location"; exit 1''
+  }
+  ${
+    if weatherNoPlaceWarns then
+      ""
+    else
+      ''echo "no warning that weather.enable needs a location"; exit 1''
+  }
+  weatherCore=$(grep -o -- '--config /nix/store/[^ ]*' ${weatherFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
+  ${pkgs.lib.getExe pkgs.jq} -e '
+    .location == {"latitude": 48.85, "longitude": 2.35} and .weather == {"enable": true, "units": "imperial"}
+  ' "$weatherCore" >/dev/null || { echo "the location and units do not reach strata-core:"; cat "$weatherCore"; exit 1; }
   test ! -e ${noNightFiles}/.config/systemd/user/strata-hyprsunset.service \
     || { echo "strata-hyprsunset.service with night light off"; exit 1; }
   noNightCore=$(grep -o -- '--config /nix/store/[^ ]*' ${noNightFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)

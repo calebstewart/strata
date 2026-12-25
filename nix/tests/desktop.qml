@@ -3,6 +3,7 @@
 import QtQuick
 import QtTest
 import "../desktop/desktop.js" as Desktop
+import "../desktop/weather.js" as Weather
 
 TestCase {
     name: "Desktop"
@@ -28,12 +29,14 @@ TestCase {
     }
 
     function test_shown() {
-        const all = { agenda: true, projects: true, media: true };
-        compare(Desktop.shown(["clock", "agenda", "agents", "projects", "system", "media"], all), ["clock", "agenda", "agents", "projects", "system", "media"]);
+        const all = { weather: true, agenda: true, projects: true, media: true };
+        compare(Desktop.shown(["clock", "weather", "agenda", "agents", "projects", "system", "media"], all), ["clock", "weather", "agenda", "agents", "projects", "system", "media"]);
+        // No location, no weather.
+        compare(Desktop.shown(["clock", "weather"], { weather: false }), ["clock"]);
         // Nothing to show drops out; the rest keep their order.
         compare(Desktop.shown(["media", "clock", "agenda", "projects"], { agenda: false, projects: false, media: true }), ["media", "clock"]);
         // Unknown names and repeats are skipped.
-        compare(Desktop.shown(["weather", "clock", "clock"], all), ["clock"]);
+        compare(Desktop.shown(["rain", "clock", "clock"], all), ["clock"]);
         compare(Desktop.shown(null, all), []);
         // Issues drop out where they have nothing (Home, no GitHub).
         compare(Desktop.shown(["clock", "issues"], { issues: false }), ["clock"]);
@@ -107,5 +110,54 @@ TestCase {
         compare(Desktop.freshness(null, 0), "");
         // Past strata-core's 5-minute cache, so every ask reads GitHub.
         verify(Desktop.refreshMs > 5 * 60 * 1000);
+    }
+
+    // ---- The weather card's rules (shell/desktop/weather.js, #406) ----
+
+    readonly property double hour: 3600000
+
+    function test_weather_glyphs() {
+        compare(Weather.glyph(0, true), "sun");
+        compare(Weather.glyph(1, false), "moon");
+        compare(Weather.glyph(2, true), "partly");
+        compare(Weather.glyph(2, false), "partly-night");
+        compare(Weather.glyph(3, true), "cloud");
+        compare(Weather.glyph(48, true), "fog");
+        compare(Weather.glyph(53, true), "rain");
+        compare(Weather.glyph(81, true), "rain");
+        compare(Weather.glyph(73, true), "snow");
+        compare(Weather.glyph(86, true), "snow");
+        compare(Weather.glyph(95, true), "storm");
+        compare(Weather.glyph(undefined, true), "cloud");
+        compare(Weather.condition(2), "Partly cloudy");
+        compare(Weather.condition(42), "");
+    }
+
+    function test_weather_stale() {
+        compare(Weather.stale({ at: 0 }, 2 * hour), false);
+        compare(Weather.stale({ at: 0 }, 2 * hour + 1), true);
+        compare(Weather.stale({ at: null }, 10 * hour), false);
+        compare(Weather.stale(null, 10 * hour), false);
+    }
+
+    function test_weather_hours() {
+        const part = { hours: [0, 1, 2, 3, 4, 5, 6, 7].map(i => ({ at: i * hour, temp: i, code: 3 })) };
+        // From the hour now is in.
+        compare(Weather.hours(part, 1.5 * hour, 6).map(h => h.temp), [1, 2, 3, 4, 5, 6]);
+        compare(Weather.hours(part, 6 * hour, 6).map(h => h.temp), [6, 7]);
+        compare(Weather.hours(null, 0, 6), []);
+    }
+
+    function test_weather_rain_line() {
+        const time = ms => "T" + ms / hour;
+        const sameDay = (a, b) => Math.floor(a / (24 * hour)) === Math.floor(b / (24 * hour));
+        const part = { rainFrom: 14 * hour, hours: [{ at: 14 * hour, code: 61 }] };
+        compare(Weather.rainLine(part, 9 * hour, time, sameDay), "Rain from T14");
+        compare(Weather.rainLine(part, 14.5 * hour, time, sameDay), "Raining now");
+        compare(Weather.rainLine({ rainFrom: 27 * hour, hours: [{ at: 27 * hour, code: 73 }] }, 20 * hour, time, sameDay), "Snow from T27 tomorrow");
+        compare(Weather.rainLine({ rainFrom: null, hours: [] }, 0, time, sameDay), "");
+        compare(Weather.degrees(4.6), "5°");
+        compare(Weather.degrees(-0.4), "0°");
+        compare(Weather.degrees(null), "--");
     }
 }

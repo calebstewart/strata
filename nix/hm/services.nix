@@ -105,8 +105,14 @@ let
             enable
             temperature
             schedule
-            location
             ;
+        };
+        # Night light's sun and the weather card's forecast (#406;
+        # crates/strata-core/src/weather): nothing is fetched without both
+        # a location and weather.enable.
+        inherit (cfg) location;
+        weather = {
+          inherit (cfg.weather) enable units;
         };
         # Per-app notification rules
         # (crates/strata-core/src/notifications/mod.rs).
@@ -241,6 +247,11 @@ in
   config = lib.mkMerge [
     { _module.args.strataShellConfig = shellConfig; }
     (lib.mkIf cfg.enable {
+      # The weather widget needs somewhere to forecast for (#406).
+      warnings = lib.optional (cfg.weather.enable && cfg.location == null) ''
+        programs.strata.weather.enable is on but programs.strata.location is
+        not set, so the weather widget stays hidden and nothing is fetched.
+      '';
       assertions = [
         {
           assertion = pkgs.stdenv.hostPlatform.isLinux;

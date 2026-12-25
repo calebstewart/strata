@@ -34,9 +34,32 @@ Item {
         sysmon: sysmon
 
         anchors.fill: parent
-        names: ["clock", "agenda", "agents", "projects", "system", "media"]
+        names: ["clock", "weather", "agenda", "agents", "projects", "system", "media"]
         media: media
         project: null
+    }
+
+    DesktopShown {
+        id: shown
+    }
+
+    // A `weather` part fetched `ago` ms before now, raining from two hours
+    // ahead.
+    function weatherPart(ago) {
+        const now = Date.now();
+        const hour = 3600000;
+        const start = now - now % hour;
+        const hours = [];
+        for (let i = 0; i < 12; i++)
+            hours.push({ at: start + i * hour, temp: 4 + i / 3, code: i === 2 ? 61 : 3, isDay: true, rain: i === 2 });
+        return {
+            at: now - ago, units: "metric", offset: 0,
+            now: { temp: 4.1, code: 2, isDay: true },
+            today: { date: "2026-12-25", high: 7, low: 1.2 },
+            rainFrom: start + 2 * hour,
+            hours: hours,
+            error: null
+        };
     }
 
     TestCase {
@@ -64,9 +87,10 @@ Item {
                 },
                 agents: [{ id: "a1", project: "1", projectId: 1, projectName: "strata", state: "needs_permission", title: "Fix the test", detail: "Bash: cargo test", hosted: true }, { id: "a2", project: "3", projectId: 3, projectName: "stewos", state: "running", title: "Docs", detail: "", hosted: false }],
                 projects: [{ id: 0, name: "Home", home: true, open: true, color: null }, { id: 1, name: "strata", open: true, color: 0, lastOpenedAt: 5 }, { id: 3, name: "stewos", open: true, color: 1, lastOpenedAt: 4 }],
-                projectTime: { day: "2026-12-25", seconds: { "1": 4320 } }
+                projectTime: { day: "2026-12-25", seconds: { "1": 4320 } },
+                weather: view.weatherPart(0)
             };
-            widgets.names = ["clock", "agenda", "agents", "projects", "system", "media"];
+            widgets.names = ["clock", "weather", "agenda", "agents", "projects", "system", "media"];
             widgets.project = null;
             wait(0);
             view.height = 960;
@@ -118,7 +142,7 @@ Item {
 
         function test_columns() {
             settle();
-            compare(Object.keys(slots()).sort(), ["agenda", "agents", "clock", "media", "projects", "system"]);
+            compare(Object.keys(slots()).sort(), ["agenda", "agents", "clock", "media", "projects", "system", "weather"]);
             tryVerify(() => problems() === "", 1000, problems());
             verify(widgets.columnWidth <= widgets.width / 3);
             // Both columns are used.
@@ -328,6 +352,83 @@ Item {
             StrataState.calls = [];
             widgets.names = ["clock", "agenda"];
             tryVerify(() => StrataState.calls.some(c => c.method === "calendar.refresh"));
+        }
+    
+        function test_weather() {
+            settle();
+            const card = slots().weather.item;
+            verify(card.hasReading);
+            verify(!card.stale);
+            compare(card.hours.length, 6);
+            verify(card.rain.startsWith("Rain from "), card.rain);
+            verify(!findChild(card, "status").visible, "no status while fresh");
+            tryVerify(() => card.implicitHeight > slots().clock.item.implicitHeight, 1000, "taller than the clock: " + card.implicitHeight + " vs " + slots().clock.item.implicitHeight);
+        }
+
+        function test_weather_stale() {
+            StrataState.parts = Object.assign({}, StrataState.parts, { weather: view.weatherPart(3 * 3600000) });
+            settle();
+            const card = slots().weather.item;
+            tryVerify(() => card.stale);
+            const status = findChild(card, "status");
+            verify(status.visible);
+            verify(status.text.startsWith("· as of ") && status.text.endsWith(" · offline"), status.text);
+        }
+
+        function test_weather_no_reading() {
+            StrataState.parts = Object.assign({}, StrataState.parts, {
+                weather: { at: null, units: "metric", offset: null, now: null, today: null, rainFrom: null, hours: [], error: "cannot reach Open-Meteo (offline?)" }
+            });
+            settle();
+            const card = slots().weather.item;
+            tryVerify(() => !card.hasReading);
+            compare(findChild(card, "status").text, "· cannot reach Open-Meteo (offline?)");
+            tryVerify(() => card.implicitHeight < slots().clock.item.implicitHeight, 1000, "one line: " + card.implicitHeight + " vs the clock's " + slots().clock.item.implicitHeight);
+        }
+
+        function test_weather_without_a_location() {
+            StrataState.parts = Object.assign({}, StrataState.parts, { weather: null });
+            settle();
+            verify(!("weather" in slots()));
+            verify(!widgets.weatherShown, "no card, no fetching");
+        }
+
+        function test_weather_shown_only_when_placed() {
+            settle();
+            tryVerify(() => widgets.weatherShown);
+            // Not listed: nothing to fetch for.
+            widgets.names = ["clock", "agenda"];
+            settle();
+            tryVerify(() => !widgets.weatherShown);
+            // Listed, but dropped for room.
+            widgets.names = ["clock", "agenda", "agents", "projects", "system", "media", "weather"];
+            view.height = 300;
+            settle();
+            tryVerify(() => !widgets.weatherShown);
+        }
+
+        function test_desktop_shown() {
+            StrataState.calls = [];
+            const sent = () => StrataState.calls.filter(c => c.method === "desktop.shown").map(c => JSON.stringify(c.params.monitors));
+            shown.set("DP-1", true);
+            tryVerify(() => sent().length === 1);
+            compare(sent(), ['["DP-1"]']);
+            // Nothing new, nothing sent.
+            shown.set("DP-1", true);
+            wait(0);
+            compare(sent().length, 1);
+            shown.set("eDP-1", true);
+            tryVerify(() => sent().length === 2);
+            compare(sent()[1], '["DP-1","eDP-1"]');
+            shown.set("DP-1", false);
+            shown.set("eDP-1", false);
+            tryVerify(() => sent().length === 3);
+            compare(sent()[2], "[]");
+            // A new connection is told again.
+            StrataState.connected = false;
+            StrataState.connected = true;
+            tryVerify(() => sent().length === 4);
+            compare(sent()[3], "[]");
         }
     }
 }
