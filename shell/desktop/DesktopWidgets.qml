@@ -1,13 +1,15 @@
 // The widgets on one empty desktop (#403), in two columns at the screen's
 // edges, leaving its middle to the wallpaper. The names come from
 // programs.strata.desktop.widgets, in order; one with nothing to show (no
-// calendars, Projects on a project's workspace, no player) drops out, and
+// calendars, Projects on a project's workspace, issues on Home or for a
+// project without GitHub, no player) drops out, and
 // the next moves up. desktop.js splits them into the left and right
 // columns so the taller is as short as it can be, and drops widgets from
 // the end of the list when they do not fit.
 //
 // It exists only while the desktop shows (DesktopWindow's Loader), so its
-// timer and the system card's sampling stop whenever it is covered.
+// timer, the issues card's GitHub reads and the system card's sampling
+// stop whenever it is covered.
 import QtQuick
 import ".."
 import "../agents"
@@ -27,6 +29,7 @@ Item {
     readonly property var calendar: StrataState.connected ? (StrataState.parts.calendar ?? null) : null
     readonly property var shownNames: Desktop.shown(names, {
         agenda: !!calendar && calendar.configured === true,
+        issues: githubFeed.item?.showable === true,
         projects: project === null,
         media: (media?.players?.length ?? 0) > 0
     })
@@ -103,6 +106,28 @@ Item {
         }
     }
 
+    // The issues card's reads, on a project's workspace when the list has
+    // it: made before the card, so the card comes only once GitHub has
+    // answered (and not for a project without GitHub).
+    Loader {
+        id: githubFeed
+
+        active: root.project !== null && (root.names ?? []).includes("issues")
+        sourceComponent: GithubFeed {
+            projectId: root.project?.id ?? null
+            placed: root.places[root.shownNames.indexOf("issues")] !== undefined
+        }
+    }
+
+    Component {
+        id: issuesCard
+
+        IssuesCard {
+            feed: githubFeed.item
+            maxHeight: root.maxListHeight
+        }
+    }
+
     Component {
         id: projectsCard
 
@@ -159,6 +184,7 @@ Item {
                     clock: clockCard,
                     agenda: agendaCard,
                     agents: agentsCard,
+                    issues: issuesCard,
                     projects: projectsCard,
                     system: systemCard,
                     media: mediaCard

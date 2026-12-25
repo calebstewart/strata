@@ -5,7 +5,7 @@
 .pragma library
 
 // The widget names programs.strata.desktop.widgets takes.
-var catalogue = ["clock", "agenda", "agents", "projects", "system", "media"];
+var catalogue = ["clock", "agenda", "agents", "issues", "projects", "system", "media"];
 
 // The address Hyprland's IPC gives a window, without its "0x": Quickshell
 // and strata-core do not agree on the prefix.
@@ -34,7 +34,7 @@ function special(args, name, current) {
 
 // The widgets to show, in order: `names` (the option) less unknown names,
 // repeats, and those with nothing to show. `has` says which can show here:
-// {agenda, projects, media}, each a bool; the others always can.
+// {agenda, issues, projects, media}, each a bool; the others always can.
 function shown(names, has) {
     const out = [];
     for (const name of names ?? []) {
@@ -89,8 +89,9 @@ function untilNextMinute(ms) {
 }
 
 // The Projects rows: every project but Home, open ones first, then the most
-// recently opened, at most `limit`. `seconds` is projectTime's, by id.
-function projectRows(projects, agents, seconds, limit) {
+// recently opened, at most `limit`. `seconds` is projectTime's, by id;
+// `counts` projects.githubCounts' answer ({id: {issues, pulls}}), or null.
+function projectRows(projects, agents, seconds, limit, counts) {
     const rows = (projects ?? []).filter(p => p.home !== true).slice();
     rows.sort((a, b) => {
         if (a.open !== b.open)
@@ -107,6 +108,7 @@ function projectRows(projects, agents, seconds, limit) {
             parts.push(duration(s));
         else if (!p.open)
             parts.push("closed");
+        parts.push(...countParts(counts?.[String(p.id)]));
         return { id: p.id, name: p.name, color: p.open ? p.color : null, detail: parts.join(" · ") };
     });
 }
@@ -117,4 +119,75 @@ function duration(seconds) {
     if (m < 60)
         return m + "m";
     return Math.floor(m / 60) + "h " + (m % 60) + "m";
+}
+
+// `3 issues`, `1 PR`: a repository's open counts for a Projects row, each
+// left out at zero.
+function countParts(c) {
+    const out = [];
+    const issues = c?.issues ?? 0;
+    const pulls = c?.pulls ?? 0;
+    if (issues > 0)
+        out.push(issues === 1 ? "1 issue" : issues + " issues");
+    if (pulls > 0)
+        out.push(pulls === 1 ? "1 PR" : pulls + " PRs");
+    return out;
+}
+
+// How often the issues card and Home's counts ask again while they show:
+// strata-core's 5 minutes (FRESH_MS) and a little more, since its cache is
+// stamped when GitHub answered, a moment after the ask. At exactly 5
+// minutes every other ask would be the cache's.
+var refreshMs = 5 * 60 * 1000 + 15 * 1000;
+
+// The ids of the projects the Projects card lists, in order, as
+// projects.githubCounts is asked for them.
+function countedIds(rows) {
+    return (rows ?? []).map(r => r.id);
+}
+
+// The issues card's GitHub errors (#407): those that mean the project has
+// no GitHub to show (no github.com origin, or GitHub never set up on this
+// machine), so the card drops out rather than saying so on every desktop.
+function githubAbsent(reason) {
+    return ["no_origin", "not_github", "no_token", "old_core"].includes(reason);
+}
+
+// A pull request's check state (project.pulls' `checks`) as its row says
+// it, and the colour role of its dot ("" for none).
+function checkWord(state) {
+    return ({ passing: "checks passing", failing: "checks failing", running: "checks running" })[state] ?? "no checks";
+}
+
+function checkRole(state) {
+    return ({ passing: "ok", failing: "error", running: "warn" })[state] ?? "";
+}
+
+// Why the issues card has nothing to list, in a line. `clock` formats a
+// time in Unix milliseconds.
+function githubError(error, clock) {
+    switch (error?.reason) {
+    case "refused":
+        return "GitHub refused strata's token.";
+    case "no_access":
+        return "GitHub doesn't show this repository.";
+    case "rate_limited":
+        return "GitHub's rate limit is used up" + (typeof error.until === "number" ? " until " + clock(error.until) : "") + ".";
+    case "unreachable":
+        return "Can't reach GitHub.";
+    default:
+        return "GitHub could not be read.";
+    }
+}
+
+// The issues card's heading note on a list: its repository, or how old it
+// is when GitHub could not be read just now. `now` and `fetchedAt` in Unix
+// milliseconds.
+function freshness(list, now) {
+    if (!list)
+        return "";
+    if (!list.stale)
+        return list.repo ?? "";
+    const m = Math.max(0, Math.floor((now - (list.fetchedAt ?? now)) / 60000));
+    return "from " + (m < 60 ? m + "m" : duration(m * 60)) + " ago";
 }

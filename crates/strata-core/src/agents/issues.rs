@@ -431,7 +431,7 @@ pub fn card(repo: &Repo, issue: &Issue, branch: String) -> Card {
 // ---- The service ----
 
 /// `origin` names another repository than the one the list came from.
-fn moved(now: &Repo) -> RpcError {
+pub(super) fn moved(now: &Repo) -> RpcError {
     RpcError::invalid_params(format!(
         "this project's origin is {now} now, not the repository the issues were listed \
          from: refresh the list"
@@ -440,7 +440,7 @@ fn moved(now: &Repo) -> RpcError {
 
 /// Whether `err` says the project has no GitHub origin: then no list, not
 /// even a cached one, is the project's.
-fn no_github(err: &RpcError) -> bool {
+pub(super) fn no_github(err: &RpcError) -> bool {
     let reason = err.data.as_ref().and_then(|d| d["reason"].as_str());
     matches!(reason, Some("no_origin" | "not_github"))
 }
@@ -746,6 +746,24 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
         let s = s.clone();
         async move { s.start_issue_from(&peer, p).await }
     });
+}
+
+/// How many open issues `repo` had when `project`'s default list
+/// (most recently updated, no label) was read, if that was under
+/// [`FRESH_MS`] ago: `projects.githubCounts` takes it instead of asking.
+pub(super) fn fresh_total(
+    service: &AgentService,
+    project: i64,
+    repo: &str,
+    now: i64,
+) -> Option<u64> {
+    let key: CacheKey = (project, repo.to_owned(), Order::Updated, None);
+    service
+        .lock()
+        .issue_cache
+        .get(&key)
+        .filter(|c| now - c.fetched_at < FRESH_MS)
+        .map(|c| c.page.total)
 }
 
 /// For tests elsewhere: a cache entry.

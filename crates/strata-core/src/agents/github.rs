@@ -711,17 +711,51 @@ impl Client {
         if page.total == 0 {
             // Search finds nothing, rather than failing, in a repository
             // the token cannot see: make sure this one is there.
-            self.visible()?;
+            self.visible(true)?;
         }
         Ok(page)
     }
 
-    /// The repository, if the token can see it and it has issues:
-    /// [`Reason::NoAccess`] if not.
-    fn visible(&self) -> Result<(), RpcError> {
+    /// The repository's open pull requests, at most `first` (up to 100),
+    /// most recently updated first, each with its checks: one GraphQL
+    /// query.
+    pub fn pulls(&self, first: usize) -> Result<PullPage, RpcError> {
+        let search = Search::checked(None, Some("open"), Some("pr"), None, None)?;
+        let q = format!("{} sort:updated-desc", search.query(&self.repo));
+        let data = self.graphql(
+            PULLS_QUERY,
+            json!({"q": q, "n": first.clamp(1, 100)}),
+            "the open pull requests",
+        )?;
+        let page = PullPage::of(&self.repo, &data["search"]);
+        if page.total == 0 {
+            // As for issues: nothing found may be a repository the token
+            // cannot see. Pull requests do not need issues turned on.
+            self.visible(false)?;
+        }
+        Ok(page)
+    }
+
+    /// How many issues and pull requests the repository has open.
+    pub fn counts(&self) -> Result<Counts, RpcError> {
+        let data = self.graphql(
+            COUNTS_QUERY,
+            json!({"owner": self.repo.owner, "name": self.repo.name}),
+            "the open issue and pull request counts",
+        )?;
+        let repo = &data["repository"];
+        Ok(Counts {
+            issues: repo["issues"]["totalCount"].as_u64().unwrap_or(0),
+            pulls: repo["pullRequests"]["totalCount"].as_u64().unwrap_or(0),
+        })
+    }
+
+    /// The repository, if the token can see it (and, with `issues`, it has
+    /// issues): [`Reason::NoAccess`] if not.
+    fn visible(&self, issues: bool) -> Result<(), RpcError> {
         let path = format!("/repos/{}/{}", self.repo.owner, self.repo.name);
         match self.get(&path, &[], "the repository") {
-            Ok(repo) if repo["has_issues"] == false => Err(unavailable(
+            Ok(repo) if issues && repo["has_issues"] == false => Err(unavailable(
                 Reason::NoAccess,
                 format!("{} has issues turned off on GitHub", self.repo),
             )),
@@ -865,8 +899,32 @@ const ISSUES_QUERY: &str = "query($q: String!, $n: Int!) {
   }
 }";
 
+/// The open pull requests, each with its head commit's checks summed up
+/// by GitHub (`statusCheckRollup`), for the desktop's issues card.
+const PULLS_QUERY: &str = "query($q: String!, $n: Int!) {
+  search(query: $q, type: ISSUE, first: $n) {
+    issueCount
+    nodes {
+      ... on PullRequest {
+        number
+        title
+        updatedAt
+        commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      }
+    }
+  }
+}";
+
+/// How many issues and pull requests are open, for Home's Projects rows.
+const COUNTS_QUERY: &str = "query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    issues(states: OPEN) { totalCount }
+    pullRequests(states: OPEN) { totalCount }
+  }
+}";
+
 /// Every GraphQL document [`Client::graphql`] may send: all queries.
-const QUERIES: &[&str] = &[ISSUES_QUERY];
+const QUERIES: &[&str] = &[ISSUES_QUERY, PULLS_QUERY, COUNTS_QUERY];
 
 /// How the issue list is ordered, as GitHub's search sorts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -929,6 +987,84 @@ pub struct IssueRow {
 pub struct IssuePage {
     pub issues: Vec<IssueRow>,
     pub total: u64,
+}
+
+/// A pull request's checks, as GitHub sums up its head commit's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckState {
+    Passing,
+    Failing,
+    Running,
+    /// No checks, or none reported yet.
+    None,
+}
+
+impl CheckState {
+    /// From a `statusCheckRollup.state` (`null` when there are none).
+    fn of(rollup: &Value) -> CheckState {
+        match rollup.as_str() {
+            Some("SUCCESS") => CheckState::Passing,
+            Some("FAILURE" | "ERROR") => CheckState::Failing,
+            Some("PENDING" | "EXPECTED") => CheckState::Running,
+            _ => CheckState::None,
+        }
+    }
+}
+
+/// One open pull request in the desktop's list. Text is cleaned and the
+/// URL built here, as an [`IssueRow`]'s.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRow {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    /// Unix milliseconds.
+    pub updated_at: Option<i64>,
+    pub checks: CheckState,
+}
+
+/// One page of open pull requests, and how many are open in all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullPage {
+    pub pulls: Vec<PullRow>,
+    pub total: u64,
+}
+
+impl PullPage {
+    fn of(repo: &Repo, search: &Value) -> PullPage {
+        let pulls = search["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|n| {
+                let number = n["number"].as_u64().filter(|&n| n > 0)?;
+                let rollup = &n["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"];
+                Some(PullRow {
+                    number,
+                    title: n["title"]
+                        .as_str()
+                        .and_then(|t| title::clean_line(t, LINE_CHARS))
+                        .unwrap_or_default(),
+                    url: url(repo, "pull", number),
+                    updated_at: millis(&n["updatedAt"]),
+                    checks: CheckState::of(rollup),
+                })
+            })
+            .collect();
+        PullPage {
+            pulls,
+            total: search["issueCount"].as_u64().unwrap_or(0),
+        }
+    }
+}
+
+/// How many issues and pull requests a repository has open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct Counts {
+    pub issues: u64,
+    pub pulls: u64,
 }
 
 /// The URL of issue or pull request `number` in `repo`.

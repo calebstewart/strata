@@ -47,7 +47,13 @@ Item {
             StrataState.calls = [];
             StrataState.holding = [];
             StrataState.held = [];
-            StrataState.replies = { "sysmon.watch": { watch: 7 } };
+            StrataState.errors = {};
+            StrataState.replies = {
+                "sysmon.watch": { watch: 7 },
+                "project.issues": { repo: "o/r", total: 24, fetchedAt: view.noon, stale: null, issues: [{ number: 407, title: "Desktop widgets: issues and pull requests", url: "https://github.com/o/r/issues/407", labels: [], pulls: [{ number: 410, url: "https://github.com/o/r/pull/410" }] }, { number: 402, title: "System monitor: scroll", url: "https://github.com/o/r/issues/402", labels: [], pulls: [] }] },
+                "project.pulls": { repo: "o/r", total: 2, fetchedAt: view.noon, stale: null, pulls: [{ number: 410, title: "Desktop: issues card", url: "https://github.com/o/r/pull/410", checks: "running" }, { number: 408, title: "Intake: relay", url: "https://github.com/o/r/pull/408", checks: "passing" }] },
+                "projects.githubCounts": { "1": { issues: 24, pulls: 3 } }
+            };
             StrataState.parts = {
                 calendar: {
                     configured: true,
@@ -62,6 +68,7 @@ Item {
             };
             widgets.names = ["clock", "agenda", "agents", "projects", "system", "media"];
             widgets.project = null;
+            wait(0);
             view.height = 960;
         }
 
@@ -160,6 +167,108 @@ Item {
             verify(!("agenda" in s));
             verify(!("media" in s));
             media.players = players;
+        }
+
+        function test_issues_on_a_project() {
+            widgets.names = ["clock", "agents", "issues", "projects"];
+            settle();
+            // Home: no card and no reads.
+            verify(!("issues" in slots()));
+            verify(!StrataState.calls.some(c => c.method === "project.issues" || c.method === "project.pulls"));
+            widgets.project = { id: 1, name: "strata" };
+            tryVerify(() => "issues" in slots());
+            settle();
+            verify(StrataState.calls.some(c => c.method === "project.issues" && c.params.project === 1));
+            verify(StrataState.calls.some(c => c.method === "project.pulls" && c.params.project === 1));
+            const card = slots().issues.item;
+            compare(card.pullRows.length, 2);
+            compare(card.issueRows.length, 2);
+            verify(card.pullsHeight > 0);
+            tryVerify(() => problems() === "", 1000, problems());
+        }
+
+        function test_issues_without_github() {
+            widgets.names = ["clock", "issues"];
+            StrataState.errors = {
+                "project.issues": { code: -32006, message: "no origin", data: { reason: "no_origin" } },
+                "project.pulls": { code: -32006, message: "no origin", data: { reason: "no_origin" } }
+            };
+            widgets.project = { id: 2, name: "notes" };
+            tryVerify(() => StrataState.calls.some(c => c.method === "project.issues"));
+            settle();
+            verify(!("issues" in slots()), "no GitHub origin: the card drops out");
+        }
+
+        function test_issues_error_line() {
+            widgets.names = ["clock", "issues"];
+            StrataState.errors = {
+                "project.issues": { code: -32006, message: "down", data: { reason: "unreachable" } },
+                "project.pulls": { code: -32006, message: "down", data: { reason: "unreachable" } }
+            };
+            widgets.project = { id: 1, name: "strata" };
+            tryVerify(() => "issues" in slots());
+            const card = slots().issues.item;
+            compare(card.issueRows.length, 0);
+            verify(!card.hasPulls);
+            compare(card.feed.error.reason, "unreachable");
+        }
+
+        function test_pulls_error_line() {
+            widgets.names = ["clock", "issues"];
+            StrataState.errors = {
+                "project.pulls": { code: -32006, message: "limit", data: { reason: "rate_limited" } }
+            };
+            widgets.project = { id: 1, name: "strata" };
+            tryVerify(() => "issues" in slots());
+            const card = slots().issues.item;
+            tryVerify(() => card.pullsFailed, 1000, "a failed pull request read says so");
+            verify(card.hasPulls);
+            verify(card.pullsHeight > 0);
+            compare(card.issueRows.length, 2);
+        }
+
+        function test_issues_turned_off() {
+            widgets.names = ["clock", "issues"];
+            StrataState.errors = {
+                "project.issues": { code: -32006, message: "issues off", data: { reason: "no_access" } }
+            };
+            widgets.project = { id: 1, name: "strata" };
+            tryVerify(() => "issues" in slots());
+            const card = slots().issues.item;
+            tryVerify(() => card.feed.issuesOff);
+            verify(!card.hasIssues);
+            compare(card.issuesHeight, 0);
+            compare(card.pullRows.length, 2);
+        }
+
+        function test_dropped_for_room_reads_nothing() {
+            widgets.names = ["clock"];
+            wait(0);
+            view.height = 300;
+            StrataState.calls = [];
+            widgets.names = ["clock", "agenda", "agents", "system", "projects"];
+            settle();
+            wait(50);
+            verify(!slots().projects.visible, "projects drops from the end");
+            verify(!StrataState.calls.some(c => c.method === "projects.githubCounts"), "no counts for a card not shown");
+            // Room again: it is placed, and asks.
+            view.height = 960;
+            tryVerify(() => StrataState.calls.some(c => c.method === "projects.githubCounts"));
+        }
+
+        function test_home_counts() {
+            // A Projects card made now, as when the desktop shows.
+            widgets.names = ["clock"];
+            wait(0);
+            StrataState.calls = [];
+            widgets.names = ["clock", "agents", "projects"];
+            settle();
+            const projects = slots().projects.item;
+            tryVerify(() => StrataState.calls.some(c => c.method === "projects.githubCounts"));
+            const asked = StrataState.calls.find(c => c.method === "projects.githubCounts");
+            compare(asked.params.projects, [1, 3]);
+            tryVerify(() => projects.rows[0].detail === "1 agent · 1h 12m · 24 issues · 3 PRs", 1000, projects.rows[0].detail);
+            compare(projects.rows[1].detail, "1 agent");
         }
 
         function test_cards_stay() {

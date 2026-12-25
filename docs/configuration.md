@@ -148,14 +148,15 @@ programs.strata.desktop.widgets = [ "clock" "agenda" "agents" ];
 | Option | Default | |
 |---|---|---|
 | `desktop.enable` | `true` | Widgets on a workspace with no windows. strata draws no background: your wallpaper stays |
-| `desktop.widgets` | `[ "clock" "agenda" "agents" "projects" "system" "media" ]` | The widgets, in order, filling a column at each edge of the screen |
+| `desktop.widgets` | `[ "clock" "agenda" "agents" "issues" "projects" "system" "media" ]` | The widgets, in order, filling a column at each edge of the screen |
 
 | Widget | | Drops out when |
 |---|---|---|
 | `clock` | The time and date | never |
 | `agenda` | Today's and tomorrow's events | no [calendar](usage.md#calendar) is set up |
 | `agents` | Agents, waiting ones first; on a project's workspace, that project's | never |
-| `projects` | Every project, to open with a click | on a project's workspace (it is Home's) |
+| `issues` | A project's open pull requests, with their checks, and open issues, read from GitHub while it shows | on Home, and for a project whose `origin` is not on github.com or with no GitHub token |
+| `projects` | Every project, to open with a click, with its open issue and pull request counts | on a project's workspace (it is Home's) |
 | `system` | CPU and memory | never |
 | `media` | Now playing | no player plays or is paused |
 
