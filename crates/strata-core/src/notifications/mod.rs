@@ -876,6 +876,24 @@ impl Notifications {
         self.lock().sound = settings;
     }
 
+    /// The sound settings in use.
+    pub fn sound(&self) -> sound::Settings {
+        self.lock().sound.clone()
+    }
+
+    /// Plays the feedback sound for something the user just did (#420),
+    /// if the sound settings allow it now: the lock and a screencast count
+    /// as for notification sounds, focus mode does not ([`sound::feedback`]).
+    pub fn feedback(&self, event: sound::Event) {
+        let request = {
+            let inner = self.lock();
+            sound::feedback(event, &inner.sound, inner.locked, inner.screencasts > 0)
+        };
+        if let (Some(request), Some(player)) = (request, self.chime.get()) {
+            player.chime(request);
+        }
+    }
+
     /// Installs the sound player. Only the first call counts.
     pub fn set_chime(&self, chime: Arc<dyn sound::Chime>) {
         if self.chime.set(chime).is_err() {

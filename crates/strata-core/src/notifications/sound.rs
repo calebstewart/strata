@@ -1,5 +1,6 @@
-//! Notification sounds (#387): which sound a notification gets, if any, and
-//! playing it without holding up the router.
+//! Notification sounds (#387) and strata's own event sounds (#420): which
+//! sound a notification gets, if any, and playing it without holding up the
+//! router.
 //!
 //! **When.** The router asks for a sound only when a notification would
 //! newly toast ([`super::Notifications::notify`]): the toast rules decide,
@@ -21,13 +22,22 @@
 //! 6. Urgency and source: `critical`, `agent` (`normal` if unset), else
 //!    `normal`. None for a transient notification (an OSD) unless critical.
 //!
+//! **Feedback** ([`feedback`]): a sound for something the user just did
+//! (a screenshot, plugging in), not for a notification. It follows
+//! `enable`, `whileLocked`, `whileSharing` and the lid as notification
+//! sounds do, and its event's switch, but not focus mode or app rules.
+//!
 //! **Playing** ([`Player`]): `pw-play` reads the sound on its stdin, from a
 //! file strata-core opened and checked itself, so the player never opens a
-//! path a sender chose. One plays at a time; a critical sound cuts the one
-//! playing short (but not another critical one within [`GAP`]), any other
-//! is dropped while one plays or within [`GAP`] of the last ([`Limiter`]).
+//! path a sender chose. One plays at a time ([`Limiter`]): a critical sound
+//! cuts any other short (but not another critical one within [`GAP`]); a
+//! normal one cuts feedback short, and is dropped while a notification
+//! sound plays or within [`GAP`] of the last; feedback never cuts a
+//! notification sound, is dropped while one plays, and only keeps
+//! [`FEEDBACK_GAP`] from the last feedback (it does not start [`GAP`]).
 //! One sound of each kind waits for the player, so a burst cannot crowd
-//! out a critical one. Lookups run on the blocking pool, given
+//! out a critical one; a feedback sound is taken last, and never waits for
+//! one playing to end. Lookups run on the blocking pool, given
 //! [`RESOLVE_MAX`]: a hung mount never holds up the runtime. A player still
 //! running after [`PLAY_MAX`] is killed. With the lid shut and nothing
 //! docked, nothing plays (`away`, from logind).
@@ -58,6 +68,9 @@ use super::{store, Incoming, Rule, Source, Urgency};
 pub const FILE_MAX: u64 = 1024 * 1024;
 /// The least time between the starts of two sounds that are not critical.
 pub const GAP: Duration = Duration::from_millis(1500);
+/// The least time between the starts of two feedback sounds: two
+/// screenshots in a row both sound, a held key does not stutter.
+pub const FEEDBACK_GAP: Duration = Duration::from_millis(150);
 /// How long a player may run before it is killed.
 pub const PLAY_MAX: Duration = Duration::from_secs(10);
 /// The longest a sound's lookup may take before it is skipped.
@@ -126,6 +139,8 @@ pub struct Settings {
     pub agent: Option<String>,
     /// Apps that play their own sounds, as rule keys.
     pub self_sounding: BTreeSet<String>,
+    /// strata's own events (#420).
+    pub events: crate::config::SoundEvents,
 }
 
 impl Default for Settings {
@@ -138,6 +153,7 @@ impl Default for Settings {
             critical: "dialog-warning".into(),
             agent: None,
             self_sounding: BTreeSet::new(),
+            events: crate::config::SoundEvents::default(),
         }
     }
 }
@@ -158,7 +174,31 @@ impl Settings {
                 .filter(|a| !a.is_empty())
                 .map(store::rule_key)
                 .collect(),
+            events: c.events.clone(),
         }
+    }
+
+    /// An event's setting.
+    pub fn event(&self, event: Event) -> &crate::config::EventSound {
+        let e = &self.events;
+        match event {
+            Event::Screenshot => &e.screenshot,
+            Event::PowerPlug => &e.power_plug,
+            Event::PowerUnplug => &e.power_unplug,
+            Event::BatteryLow => &e.battery_low,
+            Event::BatteryCritical => &e.battery_critical,
+        }
+    }
+
+    /// The sound hint for a notification strata posts about `event` itself
+    /// (the battery warnings): its name, falling back to the level's sound
+    /// as any named sound does; silence when the event is switched off.
+    pub fn named(&self, event: Event) -> Hint {
+        let e = self.event(event);
+        if !e.enable {
+            return Hint::Silent;
+        }
+        Hint::fdo(false, None, Some(e.name.clone()))
     }
 
     fn plays_its_own(&self, n: &Incoming) -> bool {
@@ -168,6 +208,30 @@ impl Settings {
     }
 }
 
+/// strata's own events that have a sound (#420).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    /// The "Screenshot taken" toast (feedback).
+    Screenshot,
+    /// Power plugged in or unplugged (feedback).
+    PowerPlug,
+    PowerUnplug,
+    /// The battery warnings: notification sounds, named ([`Settings::named`]).
+    BatteryLow,
+    BatteryCritical,
+}
+
+/// What a sound is for, for the burst rules ([`Limiter`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Kind {
+    /// Something the user just did ([`feedback`]).
+    Feedback,
+    #[default]
+    Normal,
+    /// Cuts any other sound short.
+    Critical,
+}
+
 /// A sound to play: the first of `fd`, `file`, then `names` (in the theme)
 /// that can be.
 #[derive(Debug, Clone, Default)]
@@ -175,8 +239,24 @@ pub struct Request {
     pub fd: Option<Arc<OwnedFd>>,
     pub file: Option<String>,
     pub names: Vec<String>,
-    /// Cuts a sound playing short, and is never rate-limited.
-    pub critical: bool,
+    pub kind: Kind,
+}
+
+/// The feedback sound for `event`, if any, given whether the screen is
+/// locked and whether a screencast runs. Focus mode does not matter: the
+/// user caused it. The lid is the player's to check.
+pub fn feedback(event: Event, s: &Settings, locked: bool, sharing: bool) -> Option<Request> {
+    let e = s.event(event);
+    let heard = s.enable
+        && e.enable
+        && valid_name(&e.name)
+        && (!locked || s.while_locked)
+        && (!sharing || s.while_sharing);
+    heard.then(|| Request {
+        names: vec![e.name.clone()],
+        kind: Kind::Feedback,
+        ..Request::default()
+    })
 }
 
 /// The sound for a notification that would newly toast (see the module
@@ -203,7 +283,11 @@ pub fn choose(n: &Incoming, rule: Option<Rule>, s: &Settings) -> Option<Request>
         .into_iter()
         .collect();
     let mut request = Request {
-        critical: n.urgency == Urgency::Critical,
+        kind: if n.urgency == Urgency::Critical {
+            Kind::Critical
+        } else {
+            Kind::Normal
+        },
         ..Request::default()
     };
     match &n.sound {
@@ -478,29 +562,49 @@ pub enum Admit {
 /// The burst rules (see the module docs).
 #[derive(Debug, Default)]
 pub struct Limiter {
+    /// The last notification sound's start (normal or critical).
     last: Option<Instant>,
     last_critical: Option<Instant>,
+    last_feedback: Option<Instant>,
 }
 
 impl Limiter {
-    /// A critical sound cuts in, but not on another critical one within
-    /// [`GAP`]; any other waits for silence and [`GAP`] since the last.
-    pub fn admit(&self, now: Instant, critical: bool, playing: bool) -> Admit {
-        let recent = |t: Option<Instant>| t.is_some_and(|l| now.duration_since(l) < GAP);
-        match (critical, playing) {
-            (true, _) if recent(self.last_critical) => Admit::Drop,
-            (true, true) => Admit::Preempt,
-            (true, false) => Admit::Play,
-            (false, true) => Admit::Drop,
-            (false, false) if recent(self.last) => Admit::Drop,
-            (false, false) => Admit::Play,
+    /// Whether a sound of `kind` plays, given what is `playing` (`None`:
+    /// nothing). A critical sound cuts in, but not on another critical one
+    /// within [`GAP`]. A normal one cuts feedback short, and otherwise
+    /// waits for silence and [`GAP`] since the last notification sound.
+    /// Feedback never cuts a notification sound, and keeps [`FEEDBACK_GAP`]
+    /// from the last feedback, which it may cut short.
+    pub fn admit(&self, now: Instant, kind: Kind, playing: Option<Kind>) -> Admit {
+        let within = |t: Option<Instant>, gap| t.is_some_and(|l| now.duration_since(l) < gap);
+        let start = |playing: Option<Kind>| match playing {
+            Some(_) => Admit::Preempt,
+            None => Admit::Play,
+        };
+        match kind {
+            Kind::Critical if within(self.last_critical, GAP) => Admit::Drop,
+            Kind::Critical => start(playing),
+            Kind::Normal => match playing {
+                Some(Kind::Normal | Kind::Critical) => Admit::Drop,
+                _ if within(self.last, GAP) => Admit::Drop,
+                p => start(p),
+            },
+            Kind::Feedback => match playing {
+                Some(Kind::Normal | Kind::Critical) => Admit::Drop,
+                _ if within(self.last_feedback, FEEDBACK_GAP) => Admit::Drop,
+                p => start(p),
+            },
         }
     }
 
-    pub fn started(&mut self, now: Instant, critical: bool) {
-        self.last = Some(now);
-        if critical {
-            self.last_critical = Some(now);
+    pub fn started(&mut self, now: Instant, kind: Kind) {
+        match kind {
+            Kind::Critical => {
+                self.last = Some(now);
+                self.last_critical = Some(now);
+            }
+            Kind::Normal => self.last = Some(now),
+            Kind::Feedback => self.last_feedback = Some(now),
         }
     }
 }
@@ -512,10 +616,13 @@ pub struct Player {
 
 /// What waits for the player task: one sound of each kind, the first
 /// (a burst sounds once anyway), so a critical one is never crowded out.
+/// Feedback is the newest, taken last; it is judged as soon as it is taken,
+/// so it never waits for a sound to end.
 #[derive(Default)]
 struct Slots {
     critical: Option<Request>,
     normal: Option<Request>,
+    feedback: Option<Request>,
     closed: bool,
 }
 
@@ -535,7 +642,11 @@ impl Shared {
         loop {
             {
                 let mut slots = self.slots();
-                if let Some(r) = slots.critical.take().or_else(|| slots.normal.take()) {
+                let next = slots.critical.take();
+                if let Some(r) = next
+                    .or_else(|| slots.normal.take())
+                    .or_else(|| slots.feedback.take())
+                {
                     return Some(r);
                 }
                 if slots.closed {
@@ -552,12 +663,15 @@ impl Chime for Player {
     fn chime(&self, request: Request) {
         {
             let mut slots = self.shared.slots();
-            let slot = if request.critical {
-                &mut slots.critical
-            } else {
-                &mut slots.normal
-            };
-            slot.get_or_insert(request);
+            match request.kind {
+                Kind::Critical => {
+                    slots.critical.get_or_insert(request);
+                }
+                Kind::Normal => {
+                    slots.normal.get_or_insert(request);
+                }
+                Kind::Feedback => slots.feedback = Some(request),
+            }
         }
         self.shared.wake.notify_one();
     }
@@ -582,6 +696,7 @@ impl Player {
 struct Playing {
     done: tokio::task::JoinHandle<()>,
     kill: Option<oneshot::Sender<()>>,
+    kind: Kind,
 }
 
 impl Playing {
@@ -636,8 +751,8 @@ async fn run(shared: Arc<Shared>, config: Arc<PlayerConfig>, away: Away) {
     // until it returns, so at most one thread is ever stuck.
     let mut stuck: Option<tokio::task::JoinHandle<(Option<File>, Option<String>)>> = None;
     while let Some(request) = shared.next().await {
-        let running = playing.as_ref().is_some_and(Playing::running);
-        let admit = limiter.admit(Instant::now(), request.critical, running);
+        let running = playing.as_ref().filter(|p| p.running()).map(|p| p.kind);
+        let admit = limiter.admit(Instant::now(), request.kind, running);
         if admit == Admit::Drop || away().await {
             continue;
         }
@@ -712,13 +827,13 @@ async fn run(shared: Arc<Shared>, config: Arc<PlayerConfig>, away: Away) {
                 continue;
             }
         };
-        limiter.started(Instant::now(), request.critical);
-        playing = Some(supervise(child, config.program.clone()));
+        limiter.started(Instant::now(), request.kind);
+        playing = Some(supervise(child, config.program.clone(), request.kind));
     }
 }
 
 /// Waits for a player, killing it after [`PLAY_MAX`] or when told.
-fn supervise(mut child: tokio::process::Child, program: String) -> Playing {
+fn supervise(mut child: tokio::process::Child, program: String, kind: Kind) -> Playing {
     let (kill, killed) = oneshot::channel::<()>();
     let done = tokio::spawn(async move {
         tokio::select! {
@@ -739,6 +854,7 @@ fn supervise(mut child: tokio::process::Child, program: String) -> Playing {
     Playing {
         done,
         kill: Some(kill),
+        kind,
     }
 }
 
@@ -783,7 +899,7 @@ mod tests {
         };
         let r = choose(&critical, None, &s).unwrap();
         assert_eq!(r.names, ["dialog-warning"]);
-        assert!(r.critical);
+        assert_eq!(r.kind, Kind::Critical);
         let agent = Incoming {
             source: Source::Agent,
             ..n("strata agents")
@@ -1133,20 +1249,128 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn bursts() {
+        use Kind::{Critical, Normal};
         let mut l = Limiter::default();
         let t = Instant::now();
-        assert_eq!(l.admit(t, false, false), Admit::Play);
-        l.started(t, false);
-        assert_eq!(l.admit(t, false, true), Admit::Drop);
-        assert_eq!(l.admit(t + GAP / 2, false, false), Admit::Drop);
-        assert_eq!(l.admit(t + GAP, false, false), Admit::Play);
-        assert_eq!(l.admit(t, true, true), Admit::Preempt);
-        assert_eq!(l.admit(t, true, false), Admit::Play);
+        assert_eq!(l.admit(t, Normal, None), Admit::Play);
+        l.started(t, Normal);
+        assert_eq!(l.admit(t, Normal, Some(Normal)), Admit::Drop);
+        assert_eq!(l.admit(t + GAP / 2, Normal, None), Admit::Drop);
+        assert_eq!(l.admit(t + GAP, Normal, None), Admit::Play);
+        assert_eq!(l.admit(t, Critical, Some(Normal)), Admit::Preempt);
+        assert_eq!(l.admit(t, Critical, None), Admit::Play);
         // A critical burst sounds once per GAP too.
-        l.started(t, true);
-        assert_eq!(l.admit(t + GAP / 2, true, true), Admit::Drop);
-        assert_eq!(l.admit(t + GAP / 2, true, false), Admit::Drop);
-        assert_eq!(l.admit(t + GAP, true, true), Admit::Preempt);
+        l.started(t, Critical);
+        assert_eq!(l.admit(t + GAP / 2, Critical, Some(Critical)), Admit::Drop);
+        assert_eq!(l.admit(t + GAP / 2, Critical, None), Admit::Drop);
+        assert_eq!(l.admit(t + GAP, Critical, Some(Critical)), Admit::Preempt);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn feedback_bursts() {
+        use Kind::{Critical, Feedback, Normal};
+        let mut l = Limiter::default();
+        let t = Instant::now();
+        // Feedback is not held off by a notification sound's GAP...
+        l.started(t, Normal);
+        assert_eq!(l.admit(t + GAP / 10, Feedback, None), Admit::Play);
+        // ...but never cuts one, critical or normal.
+        assert_eq!(l.admit(t, Feedback, Some(Normal)), Admit::Drop);
+        assert_eq!(l.admit(t, Feedback, Some(Critical)), Admit::Drop);
+        // Its own short gap, and it may cut a feedback sound after it.
+        let f = t + GAP * 2;
+        l.started(f, Feedback);
+        assert_eq!(
+            l.admit(f + FEEDBACK_GAP / 2, Feedback, Some(Feedback)),
+            Admit::Drop
+        );
+        assert_eq!(
+            l.admit(f + FEEDBACK_GAP, Feedback, Some(Feedback)),
+            Admit::Preempt
+        );
+        assert_eq!(l.admit(f + FEEDBACK_GAP, Feedback, None), Admit::Play);
+        // Feedback starts no notification GAP: a ping right after sounds,
+        // cutting the feedback short, as a critical one does.
+        assert_eq!(l.admit(f, Normal, Some(Feedback)), Admit::Preempt);
+        assert_eq!(l.admit(f, Normal, None), Admit::Play);
+        assert_eq!(l.admit(f, Critical, Some(Feedback)), Admit::Preempt);
+    }
+
+    #[test]
+    fn feedback_follows_the_checks_but_not_focus() {
+        use crate::config::EventSound;
+        let s = Settings::default();
+        let r = feedback(Event::Screenshot, &s, false, false).unwrap();
+        assert_eq!(r.names, ["screen-capture"]);
+        assert_eq!(r.kind, Kind::Feedback);
+        assert_eq!(
+            names(feedback(Event::PowerPlug, &s, false, false)),
+            Some(vec!["power-plug".into()])
+        );
+        assert_eq!(
+            names(feedback(Event::PowerUnplug, &s, false, false)),
+            Some(vec!["power-unplug".into()])
+        );
+        // whileLocked on by default, whileSharing off.
+        assert!(feedback(Event::Screenshot, &s, true, false).is_some());
+        assert!(feedback(Event::Screenshot, &s, false, true).is_none());
+        let strict = Settings {
+            while_locked: false,
+            while_sharing: true,
+            ..Settings::default()
+        };
+        assert!(feedback(Event::Screenshot, &strict, true, false).is_none());
+        assert!(feedback(Event::Screenshot, &strict, false, true).is_some());
+        // Off, the event off, or a name that could leave the theme.
+        let off = Settings {
+            enable: false,
+            ..Settings::default()
+        };
+        assert!(feedback(Event::Screenshot, &off, false, false).is_none());
+        let mut events = crate::config::SoundEvents::default();
+        events.power_plug.enable = false;
+        events.screenshot = EventSound {
+            enable: true,
+            name: "../x".into(),
+        };
+        let s = Settings {
+            events,
+            ..Settings::default()
+        };
+        assert!(feedback(Event::PowerPlug, &s, false, false).is_none());
+        assert!(feedback(Event::Screenshot, &s, false, false).is_none());
+        assert!(feedback(Event::PowerUnplug, &s, false, false).is_some());
+    }
+
+    #[test]
+    fn battery_warnings_are_named() {
+        let s = Settings::default();
+        assert!(matches!(
+            s.named(Event::BatteryLow),
+            Hint::Named { name: Some(n), file: None } if n == "battery-low"
+        ));
+        assert!(matches!(
+            s.named(Event::BatteryCritical),
+            Hint::Named { name: Some(n), .. } if n == "battery-caution"
+        ));
+        // A named sound falls back to the level's.
+        let low = Incoming {
+            sound: s.named(Event::BatteryLow),
+            source: Source::System,
+            ..n("Battery")
+        };
+        assert_eq!(
+            names(choose(&low, None, &s)),
+            Some(vec!["battery-low".into(), "message-new-instant".into()])
+        );
+        // Switched off: silent, not the plain sound.
+        let mut events = crate::config::SoundEvents::default();
+        events.battery_low.enable = false;
+        let off = Settings {
+            events,
+            ..Settings::default()
+        };
+        assert!(matches!(off.named(Event::BatteryLow), Hint::Silent));
     }
 
     /// A player that writes what it was given to `log`, then sleeps.
@@ -1193,7 +1417,19 @@ mod tests {
     fn request(name: &str, critical: bool) -> Request {
         Request {
             names: vec![name.into()],
-            critical,
+            kind: if critical {
+                Kind::Critical
+            } else {
+                Kind::Normal
+            },
+            ..Request::default()
+        }
+    }
+
+    fn feedback_request(name: &str) -> Request {
+        Request {
+            names: vec![name.into()],
+            kind: Kind::Feedback,
             ..Request::default()
         }
     }
@@ -1216,6 +1452,34 @@ mod tests {
         assert_eq!(played(&log, 2).await, ["normal", "critical"]);
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(played(&log, 3).await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn feedback_never_cuts_a_critical_sound_and_is_not_queued() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("log");
+        let config = script(tmp.path(), &log, "30");
+        write(
+            &tmp.path()
+                .join("sounds/freedesktop/stereo/screen-capture.oga"),
+            "shot",
+        );
+        let player = Player::start(config, here());
+        player.chime(request("dialog-warning", true));
+        assert_eq!(played(&log, 1).await, ["critical"]);
+        player.chime(feedback_request("screen-capture"));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Dropped, not waiting for the critical one to end.
+        assert_eq!(played(&log, 2).await, ["critical"]);
+        drop(player);
+
+        // Feedback first, then a normal sound cuts it short.
+        let log = tmp.path().join("log2");
+        let player = Player::start(script(tmp.path(), &log, "30"), here());
+        player.chime(feedback_request("screen-capture"));
+        assert_eq!(played(&log, 1).await, ["shot"]);
+        player.chime(request("message-new-instant", false));
+        assert_eq!(played(&log, 2).await, ["shot", "normal"]);
     }
 
     #[tokio::test]
@@ -1250,7 +1514,7 @@ mod tests {
         player.chime(Request {
             file: Some("/dev/zero".into()),
             names: vec!["dialog-warning".into()],
-            critical: true,
+            kind: Kind::Critical,
             ..Request::default()
         });
         assert_eq!(played(&log, 1).await, ["critical"]);
@@ -1264,7 +1528,7 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = child.id().unwrap() as i32;
-        let playing = supervise(child, "sleep".into());
+        let playing = supervise(child, "sleep".into(), Kind::Normal);
         assert!(playing.running());
         // The paused clock jumps to the deadline once the runtime idles.
         playing.done.await.unwrap();

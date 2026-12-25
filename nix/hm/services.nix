@@ -141,6 +141,7 @@ let
               agent
               volume
               selfSounding
+              events
               ;
             player = lib.getExe' pkgs.pipewire "pw-play";
             themeDirs = lib.optional (

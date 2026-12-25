@@ -79,6 +79,7 @@ let
           notifications.noToasts = [ "Slack" ];
           notifications.silent = [ "Steam" ];
           notifications.sound.whileSharing = true;
+          notifications.sound.events.powerUnplug.enable = false;
           binds.test = {
             key = "T";
             lua = ''hl.dsp.exec_cmd("true")'';
@@ -609,6 +610,9 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .notifications.sound.whileSharing
     and .notifications.sound.normal == "message-new-instant"
     and .notifications.sound.agent == null
+    and .notifications.sound.events.screenshot == {"enable": true, "name": "screen-capture"}
+    and .notifications.sound.events.powerUnplug == {"enable": false, "name": "power-unplug"}
+    and .notifications.sound.events.batteryCritical.name == "battery-caution"
     and (.notifications.sound.selfSounding | any(. == "vesktop"))
     and (.notifications.sound.player | test("^/nix/store/[^/]*-pipewire-[^/]*/bin/pw-play$"))
     and .notifications.sound.themeDirs == []

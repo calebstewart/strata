@@ -209,6 +209,52 @@ pub struct SoundConfig {
     /// A sound theme directory searched last (sound-theme-freedesktop's
     /// `share/sounds`).
     pub fallback: Option<String>,
+    /// The sounds of strata's own events (#420).
+    pub events: SoundEvents,
+}
+
+/// One of strata's own event sounds: whether it plays, and the theme's
+/// name for it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventSound {
+    pub enable: bool,
+    pub name: String,
+}
+
+impl EventSound {
+    fn on(name: &str) -> Self {
+        Self {
+            enable: true,
+            name: name.into(),
+        }
+    }
+}
+
+/// The sounds of strata's own events (#420), from
+/// `programs.strata.notifications.sound.events`. The screenshot and the
+/// plug are feedback (the user caused them); the battery warnings are
+/// notification sounds with a name of their own.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct SoundEvents {
+    pub screenshot: EventSound,
+    pub power_plug: EventSound,
+    pub power_unplug: EventSound,
+    pub battery_low: EventSound,
+    pub battery_critical: EventSound,
+}
+
+impl Default for SoundEvents {
+    fn default() -> Self {
+        Self {
+            screenshot: EventSound::on("screen-capture"),
+            power_plug: EventSound::on("power-plug"),
+            power_unplug: EventSound::on("power-unplug"),
+            battery_low: EventSound::on("battery-low"),
+            battery_critical: EventSound::on("battery-caution"),
+        }
+    }
 }
 
 impl Default for SoundConfig {
@@ -226,6 +272,7 @@ impl Default for SoundConfig {
             player: "pw-play".into(),
             theme_dirs: Vec::new(),
             fallback: None,
+            events: SoundEvents::default(),
         }
     }
 }
@@ -706,7 +753,8 @@ mod tests {
                     "theme": "ocean", "normal": "message", "critical": "bell",
                     "agent": null, "volume": 0.5, "selfSounding": ["discord"],
                     "player": "/bin/pw-play", "themeDirs": ["/nix/store/y/share/sounds"],
-                    "fallback": "/nix/store/x/share/sounds"
+                    "fallback": "/nix/store/x/share/sounds",
+                    "events": {"screenshot": {"enable": false, "name": "camera-shutter"}}
                 }
             }}"#,
         )
@@ -723,6 +771,18 @@ mod tests {
             n.sound.fallback.as_deref(),
             Some("/nix/store/x/share/sounds")
         );
+        let e = &n.sound.events;
+        assert_eq!(
+            e.screenshot,
+            EventSound {
+                enable: false,
+                name: "camera-shutter".into()
+            }
+        );
+        // The rest keep their defaults.
+        assert_eq!(e.power_plug.name, "power-plug");
+        assert_eq!(e.battery_critical.name, "battery-caution");
+        assert!(e.power_unplug.enable);
         assert!(
             serde_json::from_str::<Config>(r#"{"notifications": {"sound": {"loud": 1}}}"#).is_err()
         );

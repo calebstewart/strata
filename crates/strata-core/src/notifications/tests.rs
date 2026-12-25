@@ -1848,6 +1848,30 @@ async fn sounds_follow_the_toasts() {
 }
 
 #[tokio::test]
+async fn feedback_sounds_through_focus_mode_but_not_a_share() {
+    let f = Fixture::new();
+    let heard = heard(&f);
+    f.router.feedback(sound::Event::Screenshot);
+    assert_eq!(heard.take(), ["screen-capture"]);
+
+    // Focus mode does not silence it: the user caused it.
+    f.focus_project(Some(1));
+    f.router.set_focus(None, Some(true), None).unwrap();
+    f.router.feedback(sound::Event::PowerPlug);
+    assert_eq!(heard.take(), ["power-plug"]);
+    f.router.set_focus(None, Some(false), None).unwrap();
+
+    // Locked: heard (whileLocked); sharing: not (whileSharing off).
+    f.router.set_locked(true);
+    f.router.feedback(sound::Event::PowerUnplug);
+    assert_eq!(heard.take(), ["power-unplug"]);
+    f.router.set_locked(false);
+    assert!(f.router.screencast(Screencast::Started));
+    f.router.feedback(sound::Event::Screenshot);
+    assert!(heard.take().is_empty());
+}
+
+#[tokio::test]
 async fn sounds_behind_the_lock_and_during_a_share() {
     let f = Fixture::new();
     let heard = heard(&f);
