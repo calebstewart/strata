@@ -57,14 +57,14 @@ Item {
             monitor: monitor
             index: 0
             width: 900
-            modelData: ({ pid: 1482, start: 1, name: "Hyprland", args: "--flag", user: "caleb", uid: 1000, own: true, guard: "compositor", cpu: 0.021, rss: 286 * 1048576 })
+            process: ({ pid: 1482, start: 1, name: "Hyprland", args: "--flag", user: "caleb", uid: 1000, own: true, guard: "compositor", cpu: 0.021, rss: 286 * 1048576 })
         }
         ProcessRow {
             id: theirs
             monitor: monitor
             index: 1
             width: 900
-            modelData: ({ pid: 612, start: 1, name: "systemd-journald", args: "", user: "root", uid: 0, own: false, guard: null, cpu: null, rss: 64 * 1048576 })
+            process: ({ pid: 612, start: 1, name: "systemd-journald", args: "", user: "root", uid: 0, own: false, guard: null, cpu: null, rss: 64 * 1048576 })
         }
         KillBar {
             id: bar
@@ -119,7 +119,7 @@ Item {
         }
 
         function test_kill_bar() {
-            const hypr = mine.modelData;
+            const hypr = mine.process;
             monitor.confirm = Object.assign({ key: Sysmon.key(hypr), process: hypr, force: true }, Sysmon.confirmation(hypr, true));
             let t = view.texts(bar);
             verify(t.indexOf("Force kill Hyprland 1482? This ends your session.") >= 0, t);

@@ -31,6 +31,7 @@ import Quickshell.Wayland
 import QtQuick
 import ".."
 import "../inbox"
+import "../agents"
 import "sysmon.js" as Sysmon
 
 PanelWindow {
@@ -67,6 +68,22 @@ PanelWindow {
     // filtered out keeps its place for when it comes back.
     readonly property var allRows: Sysmon.rows(sample?.processes, sortBy, "", order)
     readonly property var rows: query === "" ? allRows : allRows.filter(p => Sysmon.matches(p, query))
+    // The rows by key, for the list's delegates.
+    readonly property var byKey: {
+        const out = {};
+        for (const p of rows)
+            out[Sysmon.key(p)] = p;
+        return out;
+    }
+
+    // The list's model: the rows' keys, moved in place as the order
+    // changes rather than replaced, so the list keeps its scroll (and a
+    // flick in progress) through every sample.
+    KeyedModel {
+        id: listed
+
+        keys: root.rows.map(p => Sysmon.key(p))
+    }
     readonly property int current: rows.findIndex(p => Sysmon.key(p) === selectedKey)
     readonly property var selected: current >= 0 ? rows[current] : null
 
@@ -219,14 +236,11 @@ PanelWindow {
 
     function take(s) {
         hist = Sysmon.history(hist, s);
-        // A new list resets the view to the top: put it back after.
-        const y = list.contentY;
         order = {
             cpu: Sysmon.smoothed(order.cpu, s.processes),
             rank: Sysmon.ranks(allRows)
         };
         sample = s;
-        Qt.callLater(keepInView, y);
         // Keep a selection: the first row until one is chosen, and the row
         // in its place when the selected process goes.
         if (current < 0 && rows.length > 0)
@@ -237,12 +251,9 @@ PanelWindow {
 
     property int lastIndex: 0
 
-    // The list scrolled back to `y` (where it was before it was
-    // replaced; none on a sort or filter change), then the selected row
-    // in view.
-    function keepInView(y) {
-        if (typeof y === "number")
-            list.contentY = Math.max(0, Math.min(y, list.contentHeight - list.height));
+    // A new sort or filter: the selected row in view. A sample leaves the
+    // scroll alone, so the list can be scrolled away from the selection.
+    function keepInView() {
         if (current >= 0)
             list.positionViewAtIndex(current, ListView.Contain);
     }
@@ -660,10 +671,13 @@ PanelWindow {
                     height: Math.min(12 * (Theme.rowHeight - Theme.spaceS), root.height * 0.36)
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
-                    model: root.rows
+                    model: listed
 
                     delegate: ProcessRow {
+                        required property string key
+
                         monitor: root
+                        process: root.byKey[key] ?? null
                         width: list.width
                     }
 

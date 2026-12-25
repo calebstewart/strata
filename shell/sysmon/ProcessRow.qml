@@ -9,12 +9,24 @@ Rectangle {
     id: row
 
     required property var monitor
-    required property var modelData
     required property int index
+    // The process this row shows; for a moment none, when the row goes
+    // after its process did.
+    property var process: null
+    readonly property var p: process ?? ({
+            pid: "",
+            name: "",
+            args: "",
+            user: "",
+            own: false,
+            guard: null,
+            cpu: null,
+            rss: null
+        })
 
     readonly property bool selected: monitor.current === index
-    readonly property color ink: modelData.own ? Theme.foreground : Theme.text3
-    readonly property string tag: Sysmon.tag(modelData.guard)
+    readonly property color ink: p.own ? Theme.foreground : Theme.text3
+    readonly property string tag: Sysmon.tag(p.guard)
 
     // The column widths, as ProcessHeader has them.
     readonly property real pidWidth: 3 * Theme.spaceXl
@@ -52,7 +64,7 @@ Rectangle {
 
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: row.modelData.name
+            text: row.p.name
             color: row.ink
             font: Theme.label
         }
@@ -83,7 +95,7 @@ Rectangle {
             width: Math.max(0, parent.width - name.width - (row.tag !== "" ? tagText.implicitWidth + 3 * Theme.spaceS : Theme.spaceS))
             elide: Text.ElideRight
             textFormat: Text.PlainText
-            text: row.modelData.args
+            text: row.p.args
             color: Theme.text3
             font: Theme.hint
         }
@@ -95,8 +107,8 @@ Rectangle {
         anchors.verticalCenter: parent.verticalCenter
         horizontalAlignment: Text.AlignRight
         textFormat: Text.PlainText
-        text: row.modelData.pid
-        color: row.modelData.own ? Theme.text2 : Theme.text3
+        text: row.p.pid
+        color: row.p.own ? Theme.text2 : Theme.text3
         font: Theme.hint
     }
 
@@ -106,7 +118,7 @@ Rectangle {
         anchors.verticalCenter: parent.verticalCenter
         elide: Text.ElideRight
         textFormat: Text.PlainText
-        text: row.modelData.user
+        text: row.p.user
         color: row.ink
         font: Theme.label
     }
@@ -120,7 +132,7 @@ Rectangle {
 
         Text {
             textFormat: Text.PlainText
-            text: Sysmon.percent(row.modelData.cpu)
+            text: Sysmon.percent(row.p.cpu)
             color: row.ink
             font: Theme.hint
         }
@@ -136,7 +148,7 @@ Rectangle {
                 // A process's share of the whole machine is small beside
                 // the total; the bar reads against one core's worth, cut
                 // at full.
-                width: parent.width * Math.min(1, (row.modelData.cpu ?? 0) * (row.monitor.sample?.cpu?.cores?.length ?? 1))
+                width: parent.width * Math.min(1, (row.p.cpu ?? 0) * (row.monitor.sample?.cpu?.cores?.length ?? 1))
                 height: parent.height
                 radius: Theme.trackHeight / 2
                 color: Theme.accent
@@ -150,7 +162,7 @@ Rectangle {
         anchors.verticalCenter: parent.verticalCenter
         horizontalAlignment: Text.AlignRight
         textFormat: Text.PlainText
-        text: Sysmon.bytes(row.modelData.rss)
+        text: Sysmon.bytes(row.p.rss)
         color: row.ink
         font: Theme.hint
     }
