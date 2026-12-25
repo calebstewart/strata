@@ -20,7 +20,7 @@ in
 {
   config = lib.mkIf cfg.enable {
     programs.strata.binds.inbox = {
-      # Alt+A with the author's modifier; Super+A by default.
+      # Mod+A: Alt+A by default.
       key = lib.mkDefault "A";
       lua = lib.mkDefault ''hl.dsp.exec_cmd("${toggle}")'';
       hyprlang = lib.mkDefault "exec, ${toggle}";

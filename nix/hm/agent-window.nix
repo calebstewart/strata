@@ -21,7 +21,7 @@ in
 {
   config = lib.mkIf cfg.enable {
     programs.strata.binds.agent-window = {
-      # Alt+Shift+A with the author's modifier; Super+Shift+A by default.
+      # Mod+Shift+A: Alt+Shift+A by default.
       key = lib.mkDefault "A";
       mods = lib.mkDefault [
         cfg.modifier

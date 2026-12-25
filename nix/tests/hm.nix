@@ -60,7 +60,6 @@ let
           # A family of the user's own, which must reach both Theme.qml files;
           # its package stays the default and is still installed.
           fonts.mono.family = "Test Mono";
-          modifier = "ALT";
           spaces.comms.apps.signal = "/bin/true";
           # A desktop id with a dash, which its unit name escapes.
           spaces.comms.apps.chat = {
@@ -114,8 +113,9 @@ let
   # command, no lock on idle, the lock screen's footer status off and its
   # desktop fade on, the keyring left unlocked over sleep, the share picker
   # remembering by default with an xdph
-  # setting of the user's own, and the overlay with two tiles, reordered, and
-  # no sliders.
+  # setting of the user's own, the overlay with two tiles, reordered, and
+  # no sliders, and the overlay's key and delay as before they were options
+  # (Alt, which is also the default `modifier`, after 300 ms).
   quotedSuspend = "systemctl suspend && echo \"it's done\" \\ \${HOME}\n";
   altFiles =
     (hm.extendModules {
@@ -132,6 +132,8 @@ let
             "network"
           ];
           programs.strata.overlay.sliders = [ ];
+          programs.strata.overlay.key = "ALT";
+          programs.strata.overlay.holdDelay = 300;
           programs.strata.sharePicker.rememberByDefault = true;
           programs.strata.agents.design.approve = {
             pullRequest = false;
@@ -484,7 +486,8 @@ let
         ''hl.bind("ALT + C", (hl.dsp.workspace.toggle_special("comms")), ({ description = "strata:''
         ''hl.dispatch(hl.dsp.exec_cmd("/nix/store/''
         ''hl.bind("ALT + T", (hl.dsp.exec_cmd("false")), ({ release = true, description = "strata:''
-        ''hl.bind("Alt_L", (hl.dsp.global("strata:overlay")), ({ ignore_mods = true, non_consuming = true, description = "strata:''
+        # The overlay on its own key, Super by default, not on `modifier`.
+        ''hl.bind("Super_L", (hl.dsp.global("strata:overlay")), ({ ignore_mods = true, non_consuming = true, description = "strata:''
         ''hl.bind("ALT + F", (hl.dsp.exec_cmd("${focusCommand}")), ({ description = "strata:''
         ''["workspace"] = "special:comms silent"''
         ''["workspace"] = "special:research silent"''
@@ -532,7 +535,7 @@ let
         "bind=ALT, R, exec, /nix/store/"
         "bind=ALT, R, togglespecialworkspace, research"
         "bindr=ALT, T, exec, false"
-        "bindin=, Alt_L, global, strata:overlay"
+        "bindin=, Super_L, global, strata:overlay"
         "bind=ALT, F, exec, ${focusCommand}"
         "windowrule=workspace special:comms silent, match:class (?i)^(signal|vesktop|equibop|legcord|discord)$"
         "windowrule=workspace special:research silent, match:class ^strata-research$"
@@ -1029,6 +1032,22 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "ShellConfig.qml lacks the chosen overlay tiles"; cat "$qshell/ShellConfig.qml"; exit 1; }
   grep -qF 'overlaySliders: []' "$qshell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks the empty overlay sliders"; cat "$qshell/ShellConfig.qml"; exit 1; }
+  # The overlay's hold delay: none by default, the home's own otherwise.
+  grep -qF 'overlayHoldDelay: 0' "$shell/ShellConfig.qml" \
+    || { echo "ShellConfig.qml lacks the default overlay hold delay"; cat "$shell/ShellConfig.qml"; exit 1; }
+  grep -qF 'overlayHoldDelay: 300' "$qshell/ShellConfig.qml" \
+    || { echo "ShellConfig.qml lacks the chosen overlay hold delay"; cat "$qshell/ShellConfig.qml"; exit 1; }
+  # overlay.key = "ALT", the same key as `modifier`, binds Alt_L (and no
+  # longer Super_L) without failing.
+  grep -qE '${
+    if isLua then
+      ''hl\.bind\("Alt_L", \(hl\.dsp\.global\("strata:overlay"\)\)''
+    else
+      "^bindin=, Alt_L, global, strata:overlay$"
+  }' ${altFiles}/.config/hypr/${hyprFile} \
+    || { echo "overlay.key = ALT does not bind Alt_L"; cat ${altFiles}/.config/hypr/${hyprFile}; exit 1; }
+  ! grep -qF 'Super_L' ${altFiles}/.config/hypr/${hyprFile} \
+    || { echo "overlay.key = ALT still binds Super_L"; exit 1; }
   ${
     if bothAgents then
       "echo 'strata polkit and hyprpolkitagent together do not fail evaluation'; exit 1"

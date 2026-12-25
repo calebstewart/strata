@@ -25,7 +25,7 @@ in
 {
   config = lib.mkIf cfg.enable {
     programs.strata.binds.palette = {
-      # Alt+Space with the author's modifier; Super+Space by default.
+      # Mod+Space: Alt+Space by default.
       key = lib.mkDefault "Space";
       lua = lib.mkDefault ''hl.dsp.exec_cmd("${toggle}")'';
       hyprlang = lib.mkDefault "exec, ${toggle}";

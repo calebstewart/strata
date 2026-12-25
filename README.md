@@ -4,10 +4,10 @@
 
 A calm, gapless Hyprland desktop for terminals, a browser and coding agents.
 
-strata groups everything into **projects**: a git repo with its own workspace, terminals and Claude Code agents. There is no bar, only a 3px colour line along the top. Hold `Mod` for the details, and press `Mod+Space` to search everything. Agents work in their own git worktrees and ask for your attention only when they need it.
+strata groups everything into **projects**: a git repo with its own workspace, terminals and Claude Code agents. There is no bar, only a 3px colour line along the top. Hold `Super` for the details, and press `Mod+Space` to search everything. Agents work in their own git worktrees and ask for your attention only when they need it.
 
 - **Projects**: one workspace per repo, with terminals restored after a reboot
-- **Overlay**: hold `Mod` for the clock, volume, brightness, Wi-Fi, Bluetooth and agent status
+- **Overlay**: hold `Super` for the clock, volume, brightness, Wi-Fi, Bluetooth and agent status
 - **Desktop**: an empty workspace shows the time, weather, agenda, agents, a project's issues and pull requests, projects, system and now playing on your wallpaper
 - **Palette**: one search over projects, windows, apps and power actions
 - **Notifications**: glass toasts, a notification centre, per-project focus mode (on a timer if you like) and per-app mute rules
@@ -45,7 +45,7 @@ Switch, then log in to Hyprland: strata starts with the graphical session. To tr
 
 | Key | Does |
 |---|---|
-| hold `Mod` | Overlay |
+| hold `Super` | Overlay |
 | `Mod+Space` | Palette |
 | `Mod+V` | Clipboard history |
 | `Mod+N` | Notification centre |
@@ -53,7 +53,7 @@ Switch, then log in to Hyprland: strata starts with the graphical session. To tr
 | `Mod+Enter` | Terminal in the current project |
 | `Mod+Tab` | Previous project |
 
-`Mod` is Super by default (`programs.strata.modifier`). See the [full key map](docs/usage.md#keys).
+`Mod` is Alt by default (`programs.strata.modifier`). The overlay has its own key, Super (`programs.strata.overlay.key`). See the [full key map](docs/usage.md#keys).
 
 ## Documentation
 

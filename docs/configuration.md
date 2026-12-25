@@ -6,7 +6,7 @@ Every option lives under `programs.strata` in home-manager, but for the [charge 
 programs.strata = {
   enable = true;
   palette = config.colorScheme.palette;  # any base16 palette
-  modifier = "ALT";
+  modifier = "SUPER";
   layout = "scrolling";
   ui.scale = 1.25;
   lock.fingerprint.enable = true;
@@ -20,7 +20,7 @@ programs.strata = {
 | Option | Default | |
 |---|---|---|
 | `enable` | `false` | The daemon, CLI and UI |
-| `modifier` | `"SUPER"` | `SUPER`, `ALT`, `CTRL` or `SHIFT`; the `Mod` of every strata key |
+| `modifier` | `"ALT"` | `SUPER`, `ALT`, `CTRL` or `SHIFT`; the `Mod` of every strata key. Alt leaves Super to the [overlay](#overlay) |
 | `layout` | `"scrolling"` | `scrolling` (full-height columns, for laptops) or `zones` (for a large monitor; Hyprland's master layout until strata places windows into zones itself) |
 | `ui.scale` | `1.0` | Scale of strata's own UI, on top of the monitor scale |
 | `ui.reducedMotion` | `false` | Nothing in strata moves (no slides, scaling or growth; the agent pulse and spinner stand still), though it still fades. Apps are told too, through the Settings portal's `reduced-motion` |
@@ -100,10 +100,12 @@ programs.strata.projects.firstOpen = [ "agents" { command = [ "firefox" "--new-w
 
 ## Overlay
 
-Which sliders and tiles the [overlay](usage.md#status-line-and-overlay) shows, and in what order:
+The key that shows the [overlay](usage.md#status-line-and-overlay), how long it is held first, and which sliders and tiles the shade shows, in what order:
 
 ```nix
 programs.strata.overlay = {
+  key = "SUPER";
+  holdDelay = 0;
   sliders = [ "volume" "brightness" ];
   tiles = [ "network" "keep-awake" "power-mode" "spend" "bluetooth" ];
 };
@@ -111,8 +113,21 @@ programs.strata.overlay = {
 
 | Option | Default | |
 |---|---|---|
+| `overlay.key` | `"SUPER"` | `SUPER`, `ALT`, `CTRL` or `SHIFT`: the key held for the shade (the left one, bound as `binds.overlay`). Apart from `modifier`: by default shortcuts are on Alt and the overlay on Super |
+| `overlay.holdDelay` | `0` | Milliseconds the key is held before the shade shows; 0 shows it at once |
 | `overlay.sliders` | `[ "volume" "mic" "brightness" "external" ]` | The sliders, in order, in one row of at most 4. `[ ]` leaves out the row |
 | `overlay.tiles` | `[ "network" "bluetooth" "keep-awake" "spend" "power-mode" "charge-limit" "night-light" "external" ]` | The toggle tiles, in order. `[ ]` leaves only the sliders |
+
+The key still reaches apps and binds while it is held, so with no delay any chord on it (a Hyprland bind, a launcher) shows the shade for as long as the key is down. A delay of about 300 ms keeps quick chords from showing it. Set one when `overlay.key` is the same key as `modifier` (`modifier = "SUPER"` with the default key), or every strata shortcut shows the shade, and a screenshot taken with `Mod+Shift+P` or `Mod+Shift+W` can catch it.
+
+**Changed:** `modifier` used to default to Super, and the overlay was held on `modifier` after 300 ms. Now `modifier` defaults to Alt, and the overlay has its own key, Super, and shows at once. A home that left `modifier` at its default has its shortcuts move from Super to Alt; set `modifier = "SUPER"` to keep them (and `overlay.holdDelay = 300`, since the overlay is then on the same key). A home with `modifier = "ALT"` keeps its shortcuts and gets the overlay on Super; for the old overlay too:
+
+```nix
+programs.strata.overlay = {
+  key = "ALT";
+  holdDelay = 300;
+};
+```
 
 Each name can appear once. Apps can add tiles of their own over D-Bus ([External tiles](external-tiles.md)). `external:<app-id>/<tile-id>` places that tile (in `sliders` for a slider tile) and approves it without asking. `external` stands for every other tile you approved, in name order. Without it, only the external tiles you name show.
 

@@ -1,5 +1,5 @@
 // strata's Quickshell entry point: the 3px status line on every screen,
-// the hold-Alt overlay, the palette, notification toasts and the
+// the held-key overlay, the palette, notification toasts and the
 // notification centre, the volume and brightness pill, the agent windows,
 // the agent inbox, the system monitor, the scratch terminal's click-outside layer,
 // and the widgets on an empty desktop.

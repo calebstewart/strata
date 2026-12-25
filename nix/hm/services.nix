@@ -31,21 +31,23 @@ let
       overlayTiles =
         if cfg.nightLight.enable then cfg.overlay.tiles else lib.remove "night-light" cfg.overlay.tiles;
       overlaySliders = cfg.overlay.sliders;
+      overlayHoldDelay = cfg.overlay.holdDelay;
       trayHidden = cfg.tray.hidden;
       desktopWidgets = if cfg.desktop.enable then cfg.desktop.widgets else [ ];
     }
   }/share/strata/shell";
 
-  # The hold-modifier overlay (shell/overlay/Overlay.qml). Hyprland has no
-  # "while held" binding, so the modifier key itself is bound to the
-  # `strata:overlay` global shortcut, which the shell registers in-process
-  # (Quickshell's GlobalShortcut). Hyprland delivers a `global` bind's press on
-  # key-down and its release on key-up to that one shortcut, in order and
-  # without spawning anything per keypress. `ignoreMods` makes the bind match
-  # the modifier key whatever else is held, and `nonConsuming` keeps the key
-  # event flowing to applications, so Alt+key chords behave exactly as without
-  # the overlay. The overlay waits a moment before appearing and never takes
-  # keyboard focus.
+  # The hold-key overlay (shell/overlay/Overlay.qml). Hyprland has no
+  # "while held" binding, so the overlay's key (`overlay.key`, Super by
+  # default, apart from `modifier`) is itself bound to the `strata:overlay`
+  # global shortcut, which the shell registers in-process (Quickshell's
+  # GlobalShortcut). Hyprland delivers a `global` bind's press on key-down and
+  # its release on key-up to that one shortcut, in order and without spawning
+  # anything per keypress. `ignoreMods` makes the bind match the key whatever
+  # else is held, and `nonConsuming` keeps the key event flowing to
+  # applications and other binds, so chords on it behave exactly as without
+  # the overlay. The overlay shows after `overlay.holdDelay` (at once by
+  # default) and never takes keyboard focus.
   holdKey =
     {
       ALT = "Alt_L";
@@ -53,7 +55,7 @@ let
       CTRL = "Control_L";
       SHIFT = "Shift_L";
     }
-    .${cfg.modifier} or cfg.modifier;
+    .${cfg.overlay.key};
 
   # strata-core's settings (crates/strata-core/src/config.rs), passed with
   # --config. A store file rather than one under ~/.config: a change is a new

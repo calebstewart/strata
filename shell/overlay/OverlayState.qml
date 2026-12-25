@@ -4,8 +4,8 @@
 // pointer. It is plain QtQuick so the tests can drive it offscreen
 // (nix/tests/overlay-state.qml).
 //
-// Unpinned (the hold-Alt glance): the shade shows once the key has been held
-// for `holdDelay` and hides on release. Releasing the key while a pointer
+// Unpinned (the held-key glance): the shade shows once the key has been held
+// for `holdDelay` (on the press itself at 0) and hides on release. Releasing the key while a pointer
 // button is down on the shade (a tile reports it with `pointerPressed`) keeps
 // it up until the button is released, then hides it, unless the key was held
 // again meanwhile. Any use of a tile (`interact`) restarts the `maxVisible`
@@ -29,9 +29,10 @@ QtObject {
     // The key was released while `pointerDown`: hide once it comes up.
     property bool releasePending: false
 
-    // Long enough that a chord does not flash the overlay, short enough to
-    // feel immediate when you mean it.
-    property int holdDelay: 300
+    // ms the key is held before the shade shows (programs.strata.overlay.
+    // holdDelay). 0 shows it on the press, with no timer tick in between; a
+    // delay keeps a quick chord on the key from flashing it.
+    property int holdDelay: 0
     // A release that never arrives (for instance a missed key-up during a
     // lock) must not leave the overlay stuck on screen.
     property int maxVisible: 20000
@@ -43,8 +44,12 @@ QtObject {
     // The held key went down (the global shortcut or the `press` IPC call).
     function press() {
         releasePending = false;
-        if (!shown)
+        if (shown)
+            return;
+        if (holdDelay > 0)
             holdTimer.restart();
+        else
+            show();
     }
 
     // The held key came up.

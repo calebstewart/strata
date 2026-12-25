@@ -1,6 +1,6 @@
 # System overlay
 
-Hold `Mod` and a shade pulls down from the status line on the focused monitor. Let go and it's gone. Everything a bar would show is here, but only while you ask for it.
+Hold `Super` and a shade pulls down from the status line on the focused monitor, at once. Let go and it's gone. Everything a bar would show is here, but only while you ask for it.
 
 ## What's on it
 
@@ -22,11 +22,13 @@ Hold `Mod` and a shade pulls down from the status line on the focused monitor. L
 
 Apps can add tiles of their own over D-Bus, a toggle, menu, button, text or slider in strata's look, once you allow them ([External tiles](../../docs/external-tiles.md)).
 
+Super is the overlay's own key, apart from the `Mod` of strata's shortcuts, which is Alt. Any key you hold with Super shows the shade too, for as long as Super is down; a short hold delay, an option, stops that.
+
 Which sliders and tiles the shade shows, and in what order, is an option. By default it shows all of them, and a tile that's left out keeps its actions in the [palette](palette.md).
 
 ## Lists keep it open
 
-The shade normally goes when `Mod` is released. Opening a list, such as the Wi-Fi networks, *pins* it: the shade stays and takes the keyboard until you press `Esc`, click outside it, or change workspace. A slider you are still dragging also keeps the shade until you let go of the mouse button.
+The shade normally goes when the key is released. Opening a list, such as the Wi-Fi networks, *pins* it: the shade stays and takes the keyboard until you press `Esc`, click outside it, or change workspace. A slider you are still dragging also keeps the shade until you let go of the mouse button.
 
 ## The keys show the level
 
@@ -39,7 +41,7 @@ The overlay only shows saved networks and paired devices. It never scans, pairs 
 ## In the documentation
 
 - [Status line and overlay](../../docs/usage.md#status-line-and-overlay): every tile and when the shade pins.
-- [Configuration: Overlay](../../docs/configuration.md#overlay): choosing the sliders and tiles.
+- [Configuration: Overlay](../../docs/configuration.md#overlay): the key, its hold delay, and choosing the sliders and tiles.
 - [Configuration: Night light](../../docs/configuration.md#night-light): the warmth and the schedule.
 - [Spend](../../docs/agents.md#spend): how agent costs are estimated.
 - [Design: Overlay](../../docs/design.md#overlay): the layout and the choices behind it.

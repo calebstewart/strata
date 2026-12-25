@@ -176,8 +176,7 @@ in
       hyprlang = "exec, ${toggleFocus}";
     };
 
-    # Opens and closes the notification centre: Mod+N (Alt+N with the
-    # author's modifier; Super+N by default).
+    # Opens and closes the notification centre: Mod+N (Alt+N by default).
     programs.strata.binds.notifications = {
       key = lib.mkDefault "N";
       lua = lib.mkDefault ''hl.dsp.exec_cmd("${toggleCentre}")'';
