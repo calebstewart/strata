@@ -315,6 +315,10 @@ If an app you use doubles up (Discord in a browser tab, say), set it to silent w
 
 Bursts play once: one sound at a time, at most one every 1.5 seconds. A critical sound cuts in, but critical ones too play at most once every 1.5 seconds. Sounds play through PipeWire as a notification stream, so the volume mixer shows them, and they need PipeWire running.
 
+The battery warnings have sounds of their own, `battery-low` and `battery-caution`. A theme without them plays the normal or critical sound instead.
+
+**Feedback** sounds answer something you just did: `screen-capture` when a screenshot is taken, and `power-plug` and `power-unplug` when you plug in or unplug (but not when strata starts, or for a cable changed while the machine slept). Focus mode doesn't silence them, since you caused them. The lock, sharing your screen, the lid and the [options](configuration.md#sounds) do, as for notifications. Feedback never interrupts a notification's sound; it's dropped instead of waiting. It keeps a gap of its own, so two screenshots in a row both sound, and it doesn't hold off a notification's sound that follows. Each one can be switched off or given another theme sound under `sound.events`.
+
 ## Clipboard history
 
 `Mod+V` opens the palette on what you have copied since the screen was last unlocked, newest first: text, images and copied files. Type to search them (the first 4 KiB of a text is searched). Under the list, a preview of the selected clip: up to eight lines of text, fading out with "▾ 23 more lines" when there is more, the image itself, or the files with their folders. Copying something that is already there moves it to the top.

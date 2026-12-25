@@ -34,6 +34,11 @@
 //! of each shot is kept here, by notification id: an action names only its
 //! key, and the picker only the id, never a path, so nothing a client sends
 //! can point these actions at another file.
+//!
+//! A fresh shot plays the `screenshot` feedback sound (#420,
+//! `Notifications::feedback`) and its toast is silent; so is the toast
+//! after Save, which answers a click. The toasts offered again (a send or
+//! copy that failed, the picker cancelled) keep the notification sound.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -51,7 +56,7 @@ use serde_json::{json, Value};
 use strata_ipc::RpcError;
 use tokio::sync::mpsc;
 
-use crate::notifications::{image, Action, Incoming, Notifications, Outcome, Sink, Source};
+use crate::notifications::{image, sound, Action, Incoming, Notifications, Outcome, Sink, Source};
 use crate::rpc::Registry;
 use crate::state::StateHub;
 
@@ -259,7 +264,10 @@ impl Screenshots {
         match self.tools.capture(target, &path).await {
             Ok(Captured::Taken) if is_capture(&path) => {
                 tracing::info!("screenshot {}", path.display());
-                self.offer(path, project, "Screenshot taken", TAKEN_BODY, true);
+                // The shutter is feedback (#420), apart from the toast: it
+                // sounds in focus mode too, and the toast itself is silent.
+                self.router.feedback(sound::Event::Screenshot);
+                self.offer_silent(path, project, "Screenshot taken", TAKEN_BODY, true);
             }
             Ok(Captured::Taken) => {
                 let _ = std::fs::remove_file(&path);
@@ -285,6 +293,30 @@ impl Screenshots {
         body: &str,
         agent: bool,
     ) {
+        self.offer_with(path, project, summary, body, agent, sound::Hint::Unset);
+    }
+
+    /// [`Self::offer`] without a sound: the shutter played already.
+    fn offer_silent(
+        &self,
+        path: PathBuf,
+        project: Option<String>,
+        summary: &str,
+        body: &str,
+        agent: bool,
+    ) {
+        self.offer_with(path, project, summary, body, agent, sound::Hint::Silent);
+    }
+
+    fn offer_with(
+        &self,
+        path: PathBuf,
+        project: Option<String>,
+        summary: &str,
+        body: &str,
+        agent: bool,
+        sound: sound::Hint,
+    ) {
         let mut actions = Vec::new();
         if agent && project.is_some() {
             actions.push(action("agent", "Send to agent"));
@@ -301,6 +333,7 @@ impl Screenshots {
             actions,
             image: image::file_url(&path),
             app_icon: Some("camera-photo".into()),
+            sound,
             ..Incoming::default()
         };
         self.post(n, Shot::Taken { path, project });
@@ -510,6 +543,7 @@ impl Screenshots {
     }
 
     /// The toast after Save: where it went, with Open and Show in folder.
+    /// Silent: it answers the click, and the shutter played already.
     fn saved(&self, path: PathBuf) {
         let n = Incoming {
             app: APP.into(),
@@ -520,6 +554,7 @@ impl Screenshots {
             actions: vec![action("open", "Open"), action("folder", "Show in folder")],
             image: image::file_url(&path),
             app_icon: Some("camera-photo".into()),
+            sound: sound::Hint::Silent,
             ..Incoming::default()
         };
         self.post(n, Shot::Saved { path });

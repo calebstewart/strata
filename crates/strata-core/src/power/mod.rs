@@ -20,13 +20,15 @@
 //!
 //! Power saver at low battery (#412) is [`auto`]'s rule; the battery's
 //! readings come from the warnings' UPower follower ([`feed`]), which sees
-//! any battery, not only one with a charge limit.
+//! any battery, not only one with a charge limit. So do the plug and
+//! unplug sounds (#420), [`plug`]'s rule.
 //!
 //! Publishes the `power` part; `power.setProfile` and
 //! `power.setChargeLimit` change it (docs/protocol.md).
 
 pub mod auto;
 pub mod dbus;
+pub mod plug;
 pub mod rpc;
 
 #[cfg(test)]
@@ -561,11 +563,15 @@ fn load_auto(store: &Store) -> (Option<String>, bool) {
 }
 
 /// Passes the battery's readings on to the warnings (`warnings`) and to
-/// power saver at low battery, until they end.
+/// power saver at low battery, and plays the plug and unplug sounds
+/// (`plug`'s rule, through `feedback`), until they end. `plug` is shared
+/// with the sleep watch, which calls [`plug::Plug::sleeping`].
 pub async fn feed(
     mut readings: mpsc::Receiver<Reading>,
     warnings: mpsc::Sender<Reading>,
     power: Arc<PowerService>,
+    plug: Arc<std::sync::Mutex<plug::Plug>>,
+    feedback: impl Fn(crate::notifications::sound::Event) + Send,
 ) {
     // The power service takes its readings in a task of its own, in order:
     // a slow profile change (the daemon hung, the service's lock held) must
@@ -577,6 +583,13 @@ pub async fn feed(
         }
     });
     while let Some(reading) = readings.recv().await {
+        let event = plug
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reading(reading.power, tokio::time::Instant::now());
+        if let Some(event) = event {
+            feedback(event);
+        }
         let _ = tx.send(reading);
         if warnings.send(reading).await.is_err() {
             return;

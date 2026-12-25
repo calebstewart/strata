@@ -499,7 +499,24 @@ async fn run(config: Config) -> Result<(), String> {
         let (tx, rx) = mpsc::channel(16);
         tokio::spawn(attention::battery::follow_upower(tx));
         let (warn_tx, warn_rx) = mpsc::channel(16);
-        tokio::spawn(power::feed(rx, warn_tx, power.clone()));
+        // Plug and unplug sounds (#420), from the same readings; silent
+        // for the first reading and around sleep.
+        let plug = Arc::new(std::sync::Mutex::new(power::plug::Plug::default()));
+        let asleep = plug.clone();
+        tokio::spawn(logind::watch_sleep(move || {
+            asleep
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .sleeping(tokio::time::Instant::now());
+        }));
+        let router = notifications.clone();
+        tokio::spawn(power::feed(
+            rx,
+            warn_tx,
+            power.clone(),
+            plug,
+            move |event| router.feedback(event),
+        ));
         let sleeper_inhibits = inhibits.clone();
         tokio::spawn(attention::battery::run(
             battery,

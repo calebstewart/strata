@@ -36,10 +36,17 @@ Focus can also run for a while and end on its own: `strata notifications focus -
 
 Press `m` on an app's notification in the drawer to stop its toasts (they still count as unread), and again to mute it: its notifications then go only to the history, already read. A third press puts it back. `strata notifications rule` does the same from a shell, and `programs.strata.notifications.mute` and `.noToasts` set rules in Nix.
 
+## Sounds
+
+A notification that toasts plays a sound from your sound theme, through PipeWire. One that doesn't toast plays none: focus mode, a muted app or a shared screen are silent. Behind the lock screen it still sounds, and with the lid shut nothing plays. Chat apps that play their own sounds are left to them. The battery warnings have sounds of their own.
+
+Some sounds answer what you just did instead: a shutter when you take a screenshot, and a sound when you plug in or unplug. Focus mode doesn't silence these, and they never cut off a notification's sound. Each can be switched off or swapped for another sound in the theme.
+
 ## In the documentation
 
 - [Notifications](../../docs/usage.md#notifications): toasts, the centre's keys, focus mode, app rules and the CLI.
 - [Configuration: Notifications](../../docs/configuration.md#notifications): app rules in Nix.
+- [Sounds](../../docs/usage.md#sounds) and [their options](../../docs/configuration.md#sounds): which sound plays when, and feedback sounds.
 - [Agent toasts](../../docs/agents.md#toasts): when a toast offers Allow.
 - [Design: Notifications and attention](../../docs/design.md#notifications-and-attention): the router, and what is kept.
 - [Protocol: Notifications](../../docs/protocol.md#notifications): the methods behind it.

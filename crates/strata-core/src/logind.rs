@@ -5,7 +5,8 @@
 //! notification router hides toasts while locked, and keep awake (`awake`)
 //! lets the screens go off. Keep awake takes its idle inhibitor here, and
 //! the portal's Inhibit (`inhibit`) its apps' idle, sleep and shutdown ones.
-//! Notification sounds ask about the lid ([`Lid`]).
+//! Notification sounds ask about the lid ([`Lid`]), and the plug sounds
+//! hear when the machine sleeps and wakes ([`watch_sleep`]).
 
 use std::future::Future;
 use std::os::fd::{AsFd, BorrowedFd};
@@ -29,6 +30,9 @@ trait Manager {
     fn suspend(&self, interactive: bool) -> zbus::Result<()>;
 
     fn hibernate(&self, interactive: bool) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    fn prepare_for_sleep(&self, start: bool) -> zbus::Result<()>;
 }
 
 #[zbus::proxy(
@@ -156,6 +160,31 @@ impl crate::portal::inhibit::Logind for Inhibitors {
 /// session is locked, and waits a little while you are at the desk.
 pub fn remote(agents: Arc<crate::agents::AgentService>) -> LockSink {
     Box::new(move |locked| agents.set_desk_locked(locked))
+}
+
+/// Calls `sink` each time logind says the machine is about to sleep and
+/// each time it woke (`PrepareForSleep`, both ways), for the daemon's
+/// lifetime. Without logind it is never called.
+pub async fn watch_sleep(sink: impl Fn() + Send) {
+    let result = async {
+        let connection = zbus::Connection::system().await?;
+        let manager = ManagerProxy::new(&connection).await?;
+        let mut sleeps = manager.receive_prepare_for_sleep().await?;
+        while let Some(signal) = sleeps.next().await {
+            match signal.args() {
+                Ok(args) => {
+                    tracing::debug!("logind: PrepareForSleep({})", args.start);
+                    sink();
+                }
+                Err(err) => tracing::warn!("unreadable PrepareForSleep: {err}"),
+            }
+        }
+        Ok::<_, zbus::Error>(())
+    }
+    .await;
+    if let Err(err) = result {
+        tracing::warn!("cannot follow sleep ({err}); plugging in while asleep may sound on waking");
+    }
 }
 
 /// The notification router as a lock sink.

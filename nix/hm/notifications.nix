@@ -22,6 +22,28 @@ let
   # like the inbox's. strata-shell.service's own config path (services.nix):
   # `quickshell ipc` finds the running instance by it.
   toggleCentre = "${lib.getExe' cfg.quickshellPackage "quickshell"} ipc -p ${strataShellConfig} call notifications toggle";
+
+  # One of strata's own event sounds (#420): a switch and the theme's name.
+  eventSound =
+    name: what:
+    lib.mkOption {
+      type = lib.types.submodule {
+        options = {
+          enable = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+            description = "Play this sound.";
+          };
+          name = lib.mkOption {
+            type = lib.types.str;
+            default = name;
+            description = "The sound theme name to play, falling back by dropping `-parts` as usual.";
+          };
+        };
+      };
+      default = { };
+      description = what;
+    };
 in
 {
   options.programs.strata.notifications = {
@@ -152,6 +174,17 @@ in
           the list; to add to it, use
           `options.programs.strata.notifications.sound.selfSounding.default ++ [ … ]`.
         '';
+      };
+      # strata's own events (#420). The screenshot and the plug are
+      # feedback: a short gap of their own, never over a notification
+      # sound, and not silenced by focus mode. The battery warnings are
+      # notification sounds with a name of their own.
+      events = {
+        screenshot = eventSound "screen-capture" "The screenshot toast's shutter (feedback; plays in focus mode too).";
+        powerPlug = eventSound "power-plug" "Power plugged in (feedback). Not on the first reading after starting, nor for the first change after waking (a cable changed while asleep).";
+        powerUnplug = eventSound "power-unplug" "Power unplugged (feedback). Not on the first reading after starting, nor for the first change after waking (a cable changed while asleep).";
+        batteryLow = eventSound "battery-low" "The low battery warning (a notification sound; falls back to `normal`'s). Off: no sound at all.";
+        batteryCritical = eventSound "battery-caution" "The critical battery warning (a notification sound; falls back to `critical`'s). Off: no sound at all.";
       };
     };
   };

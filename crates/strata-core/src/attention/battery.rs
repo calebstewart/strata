@@ -34,7 +34,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::config::{BatteryConfig, CriticalAction};
-use crate::notifications::{Incoming, Notifications, Source, Urgency};
+use crate::notifications::{sound, Incoming, Notifications, Source, Urgency};
 
 /// How long after the critical warning the critical action runs, so there
 /// is time to plug in.
@@ -185,7 +185,15 @@ impl Watch {
 pub type Sleeper =
     Arc<dyn Fn(CriticalAction) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
-fn warning(level: Level, percent: u8, action: CriticalAction) -> Incoming {
+/// A warning, with the sound named for its level (#420): `battery-low` or
+/// `battery-caution` by default, falling back to the notification sound;
+/// none when that event's sound is off.
+fn warning(
+    level: Level,
+    percent: u8,
+    action: CriticalAction,
+    sounds: &sound::Settings,
+) -> Incoming {
     let (summary, urgency, icon, body) = match level {
         Level::Low => (
             "Battery low",
@@ -208,6 +216,10 @@ fn warning(level: Level, percent: u8, action: CriticalAction) -> Incoming {
             },
         ),
     };
+    let event = match level {
+        Level::Low => sound::Event::BatteryLow,
+        Level::Critical => sound::Event::BatteryCritical,
+    };
     Incoming {
         app: "Battery".into(),
         summary: summary.into(),
@@ -215,6 +227,7 @@ fn warning(level: Level, percent: u8, action: CriticalAction) -> Incoming {
         urgency,
         source: Source::System,
         app_icon: Some(icon.into()),
+        sound: sounds.named(event),
         ..Incoming::default()
     }
 }
@@ -245,7 +258,7 @@ pub async fn run(
                 for step in watch.update(reading) {
                     match step {
                         Step::Warn(level, percent) => {
-                            let mut n = warning(level, percent, action);
+                            let mut n = warning(level, percent, action, &router.sound());
                             n.replaces = shown;
                             match router.notify(n, None) {
                                 Ok(id) => shown = Some(id),
@@ -515,6 +528,22 @@ mod tests {
             vec![Step::Warn(Level::Critical, 5)]
         );
         assert_eq!(w.due(), None);
+    }
+
+    #[test]
+    fn warnings_name_their_sounds() {
+        use crate::notifications::sound::Hint;
+        let s = sound::Settings::default();
+        let low = warning(Level::Low, 9, CriticalAction::None, &s);
+        assert!(matches!(low.sound, Hint::Named { name: Some(n), .. } if n == "battery-low"));
+        let critical = warning(Level::Critical, 4, CriticalAction::None, &s);
+        assert!(
+            matches!(critical.sound, Hint::Named { name: Some(n), .. } if n == "battery-caution")
+        );
+        let mut off = sound::Settings::default();
+        off.events.battery_critical.enable = false;
+        let critical = warning(Level::Critical, 4, CriticalAction::None, &off);
+        assert!(matches!(critical.sound, Hint::Silent));
     }
 
     #[test]
