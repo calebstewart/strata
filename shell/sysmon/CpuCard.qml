@@ -1,6 +1,6 @@
 // The system monitor's CPU card: the total with its minute of history,
 // load, frequency and temperature (when the machine reports them), and a
-// cell per core with its short history as bars.
+// cell per core, filled from the bottom like a gauge as far as it is busy.
 import QtQuick
 import ".."
 import "sysmon.js" as Sysmon
@@ -75,46 +75,53 @@ Card {
         Repeater {
             model: grid.count
 
+            // A core: a block filled from the bottom as far as it is busy,
+            // with its number and share over it.
             delegate: Rectangle {
+                id: cell
+
                 required property int index
+                readonly property var share: card.cpu?.cores?.[index]
 
                 width: (grid.width - (grid.columns - 1) * grid.spacing) / grid.columns
-                height: label.height + bars.height + Theme.spaceS
+                height: Theme.controlHeight
                 radius: Theme.radiusChip
+                clip: true
                 color: Qt.alpha(Theme.background, 0.6)
 
-                Text {
-                    id: label
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: Math.max(0, Math.min(1, cell.share ?? 0)) * parent.height
+                    color: Qt.alpha(Theme.accent, 0.3 + 0.45 * Math.min(1, cell.share ?? 0))
 
+                    Behavior on height {
+                        NumberAnimation {
+                            duration: Theme.motionMove(Theme.motionNormal)
+                            easing.type: Theme.motionEasing
+                        }
+                    }
+                }
+
+                Text {
                     x: Theme.spaceXs
                     y: Theme.spaceXs / 2
                     textFormat: Text.PlainText
-                    text: parent.index
-                    color: Theme.text3
+                    text: cell.index
+                    color: Theme.text2
                     font: Theme.hint
                 }
 
                 Text {
                     anchors.right: parent.right
                     anchors.rightMargin: Theme.spaceXs
-                    y: Theme.spaceXs / 2
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: Theme.spaceXs / 2
                     textFormat: Text.PlainText
-                    text: Sysmon.percent(card.cpu?.cores?.[parent.index])
-                    color: Theme.text3
-                    font: label.font
-                }
-
-                Spark {
-                    id: bars
-
-                    x: Theme.spaceXs
-                    y: label.height + Theme.spaceXs
-                    width: parent.width - 2 * Theme.spaceXs
-                    height: Theme.spaceXl
-                    bars: true
-                    slots: Sysmon.CORE_HISTORY
-                    values: card.monitor.hist.cores[parent.index] ?? []
-                    color: Theme.accent
+                    text: Sysmon.percent(cell.share)
+                    color: Theme.foreground
+                    font: Theme.hint
                 }
             }
         }

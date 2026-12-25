@@ -372,10 +372,10 @@ When an app asks for a file to open or a place to save one (an upload or a downl
 
 `Mod+M` opens a popup on the focused monitor showing how the machine is doing; `Esc` or `Mod+M` again closes it.
 
-- **CPU**: the total with its last minute, the load average, the frequency and package temperature when the machine reports them, and a cell per core with its last 30 seconds.
+- **CPU**: the total with its last minute, the load average, the frequency and package temperature when the machine reports them, and a cell per core, filled from the bottom as far as it is busy.
 - **Memory**: used, cached and free, and swap.
 - **Network**: each interface that is up (not `lo`), busiest first, with its download and upload rates and their last minute.
-- **Processes**: name and arguments, PID, user, CPU and memory (resident). CPU is a share of the whole machine, so the list adds up to the total. Other users' processes are listed, dimmed. strata's own processes are tagged "strata", and Hyprland and your `systemd --user` "session".
+- **Processes**: name and arguments, PID, user, CPU and memory (resident). CPU is a share of the whole machine, so the list adds up to the total. The order holds still: the sort goes by CPU smoothed over a few seconds, in steps of 1 % (memory in steps of 10 %), and processes in the same step keep their places, so at idle nothing moves. Other users' processes are listed, dimmed. strata's own processes are tagged "strata", and Hyprland and your `systemd --user` "session".
 
 | Key | Does |
 |---|---|

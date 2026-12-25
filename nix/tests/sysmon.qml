@@ -19,17 +19,14 @@ TestCase {
     function test_history() {
         let h = Sysmon.history(null, sample(null, [null, null], [{ name: "eth0", rx: null, tx: null }]));
         compare(h.total, []);
-        compare(h.cores, [[], []]);
         compare(h.net.eth0, { rx: [], tx: [] });
         h = Sysmon.history(h, sample(0.5, [0.25, 0.75], [{ name: "eth0", rx: 100, tx: 10 }]));
         compare(h.total, [0.5]);
-        compare(h.cores, [[0.25], [0.75]]);
         compare(h.net.eth0, { rx: [100], tx: [10] });
         for (let i = 0; i < 100; i++)
             h = Sysmon.history(h, sample(i / 100, [0, 0], []));
         compare(h.total.length, Sysmon.HISTORY);
         compare(h.total[h.total.length - 1], 0.99);
-        compare(h.cores[0].length, Sysmon.CORE_HISTORY);
         // An interface that went away is dropped.
         compare(h.net.eth0, undefined);
     }
@@ -41,6 +38,8 @@ TestCase {
             proc(20, "new", null, 5000),
             proc(40, "journald", 0.05, 64, { user: "root", own: false })
         ];
+        // 10 % first; 5 % twice, by memory with no order before; unknown
+        // last.
         compare(Sysmon.rows(ps, "cpu", "").map(p => p.pid), [30, 10, 40, 20]);
         compare(Sysmon.rows(ps, "memory", "").map(p => p.pid), [20, 10, 30, 40]);
         compare(Sysmon.rows(ps, "cpu", "release").map(p => p.pid), [30]);
@@ -50,6 +49,41 @@ TestCase {
         compare(Sysmon.rows(ps, "cpu", "cargo chromium"), []);
         compare(Sysmon.rows(null, "cpu", ""), []);
         compare(Sysmon.key(ps[0]), "30:300");
+    }
+
+    // At idle every share is in the lowest step: the order does not move
+    // however they flicker, and a new process goes after the rest.
+    function test_idle_order_stays() {
+        let order = { cpu: {}, rank: {} };
+        let list = [];
+        const shares = [[0.001, 0.002, 0.0005], [0.002, 0.0005, 0.001], [0.0005, 0.001, 0.002]];
+        for (const s of shares) {
+            const ps = [proc(1, "a", s[0], 100), proc(2, "b", s[1], 300), proc(3, "c", s[2], 200)];
+            order = { cpu: Sysmon.smoothed(order.cpu, ps), rank: Sysmon.ranks(list) };
+            list = Sysmon.rows(ps, "cpu", "", order);
+            // By memory the first time, then as it was.
+            compare(list.map(p => p.pid), [2, 3, 1]);
+        }
+        const more = [proc(1, "a", 0, 100), proc(2, "b", 0, 300), proc(3, "c", 0, 200), proc(4, "d", 0, 9000)];
+        order = { cpu: Sysmon.smoothed(order.cpu, more), rank: Sysmon.ranks(list) };
+        compare(Sysmon.rows(more, "cpu", "", order).map(p => p.pid), [2, 3, 1, 4]);
+    }
+
+    // A real difference still moves a row, smoothed: one busy sample is
+    // not enough to jump far, a busy process stays busy.
+    function test_busy_rises() {
+        const idle = [proc(1, "a", 0, 100), proc(2, "b", 0, 300)];
+        let order = { cpu: Sysmon.smoothed({}, idle), rank: {} };
+        let list = Sysmon.rows(idle, "cpu", "", order);
+        compare(list.map(p => p.pid), [2, 1]);
+        const busy = [proc(1, "a", 0.5, 100), proc(2, "b", 0, 300)];
+        order = { cpu: Sysmon.smoothed(order.cpu, busy), rank: Sysmon.ranks(list) };
+        compare(order.cpu["1:10"], 0.2);
+        compare(Sysmon.rows(busy, "cpu", "", order).map(p => p.pid), [1, 2]);
+        // Memory within 10 % ties too, keeping its place.
+        const mem = [proc(1, "a", 0, 1000), proc(2, "b", 0, 1050)];
+        compare(Sysmon.rows(mem, "memory", "", { cpu: {}, rank: { "1:10": 0, "2:20": 1 } }).map(p => p.pid), [1, 2]);
+        compare(Sysmon.rows(mem, "memory", "", null).map(p => p.pid), [2, 1]);
     }
 
     function test_numbers() {

@@ -5,8 +5,12 @@
 
 // Samples of history kept per series: a minute at one a second.
 var HISTORY = 60;
-// Per core: the short history the core's bars show.
-var CORE_HISTORY = 30;
+// How much of a process's previous smoothed CPU share its next one keeps.
+var SMOOTHING = 0.6;
+// CPU shares closer than this (of the whole machine) sort as equal.
+var CPU_STEP = 0.01;
+// Memory sorts as equal within this ratio.
+var MEMORY_STEP = 1.1;
 
 // `list` with `value` appended, at most `max` long. A new array, so a
 // binding on it sees the change.
@@ -15,23 +19,17 @@ function pushed(list, value, max) {
     return out.length > max ? out.slice(out.length - max) : out;
 }
 
-// The histories after `sample`: { total: [..], cores: [[..]], net: { name:
-// { rx: [..], tx: [..] } } }. A share or rate still unknown (the baseline)
-// adds nothing.
+// The histories after `sample`: { total: [..], net: { name: { rx: [..],
+// tx: [..] } } }. A share or rate still unknown (the baseline) adds
+// nothing.
 function history(prev, sample) {
     const cpu = sample?.cpu ?? {};
     const h = {
         total: prev?.total ?? [],
-        cores: [],
         net: {}
     };
     if (typeof cpu.total === "number")
         h.total = pushed(h.total, cpu.total, HISTORY);
-    const cores = cpu.cores ?? [];
-    for (let i = 0; i < cores.length; i++) {
-        const before = prev?.cores?.[i] ?? [];
-        h.cores.push(typeof cores[i] === "number" ? pushed(before, cores[i], CORE_HISTORY) : before);
-    }
     // Interfaces that went away are dropped.
     for (const n of sample?.net ?? []) {
         const before = prev?.net?.[n.name] ?? { rx: [], tx: [] };
@@ -58,14 +56,51 @@ function matches(p, query) {
     return words.every(w => hay.indexOf(w) >= 0);
 }
 
+// Each process's CPU share smoothed over the samples, by key, after the
+// sample's `processes`: what the list sorts by, so a share that flickers
+// between samples does not move its row. Processes gone are dropped.
+function smoothed(prev, processes) {
+    const out = {};
+    for (const p of processes ?? []) {
+        const k = key(p);
+        const before = prev?.[k];
+        if (typeof p.cpu !== "number")
+            out[k] = before;
+        else
+            out[k] = typeof before === "number" ? SMOOTHING * before + (1 - SMOOTHING) * p.cpu : p.cpu;
+    }
+    return out;
+}
+
+// Each row's place in `list`, by key: what ties keep.
+function ranks(list) {
+    const out = {};
+    (list ?? []).forEach((p, i) => out[key(p)] = i);
+    return out;
+}
+
 // The list shown: filtered, then by CPU (unknown last) or memory, biggest
-// first; by PID among equals so rows do not swap at random.
-function rows(processes, sortBy, query) {
-    const cpu = p => typeof p.cpu === "number" ? p.cpu : -1;
+// first. Steadily: CPU by its smoothed share (`order.cpu`, else the
+// sample's), in steps of CPU_STEP, memory in steps of MEMORY_STEP, and
+// processes in one step keep the order they had (`order.rank`); at idle
+// almost every process is in the lowest step and nothing moves. New ones
+// go after them, by memory then PID.
+function rows(processes, sortBy, query, order) {
+    const cpu = p => {
+        const s = order?.cpu?.[key(p)] ?? p.cpu;
+        return typeof s === "number" ? Math.floor(s / CPU_STEP) : -1;
+    };
+    const mem = p => p.rss > 0 ? Math.floor(Math.log(p.rss) / Math.log(MEMORY_STEP)) : -1;
+    const rank = p => order?.rank?.[key(p)] ?? Infinity;
     const out = (processes ?? []).filter(p => matches(p, query));
     out.sort((a, b) => {
-        const d = sortBy === "memory" ? b.rss - a.rss || cpu(b) - cpu(a) : cpu(b) - cpu(a) || b.rss - a.rss;
-        return d || a.pid - b.pid;
+        const d = sortBy === "memory" ? mem(b) - mem(a) : cpu(b) - cpu(a);
+        if (d)
+            return d;
+        const ra = rank(a), rb = rank(b);
+        if (ra !== rb)
+            return ra === Infinity ? 1 : rb === Infinity ? -1 : ra - rb;
+        return b.rss - a.rss || a.pid - b.pid;
     });
     return out;
 }

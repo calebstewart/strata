@@ -59,7 +59,14 @@ PanelWindow {
     property bool filtering: false
 
     property string selectedKey: ""
-    readonly property var rows: Sysmon.rows(sample?.processes, sortBy, query)
+    // What the sort goes by besides the sample: smoothed CPU shares and
+    // each process's place before, so rows do not jump about
+    // (sysmon.js, rows).
+    property var order: ({ cpu: {}, rank: {} })
+    // Every process, sorted; the filter picks from these, so a process
+    // filtered out keeps its place for when it comes back.
+    readonly property var allRows: Sysmon.rows(sample?.processes, sortBy, "", order)
+    readonly property var rows: query === "" ? allRows : allRows.filter(p => Sysmon.matches(p, query))
     readonly property int current: rows.findIndex(p => Sysmon.key(p) === selectedKey)
     readonly property var selected: current >= 0 ? rows[current] : null
 
@@ -125,6 +132,7 @@ PanelWindow {
         sample = null;
         hist = Sysmon.history(null, null);
         sortBy = "cpu";
+        order = { cpu: {}, rank: {} };
         query = "";
         filter.text = "";
         filtering = false;
@@ -213,6 +221,10 @@ PanelWindow {
         hist = Sysmon.history(hist, s);
         // A new list resets the view to the top: put it back after.
         const y = list.contentY;
+        order = {
+            cpu: Sysmon.smoothed(order.cpu, s.processes),
+            rank: Sysmon.ranks(allRows)
+        };
         sample = s;
         Qt.callLater(keepInView, y);
         // Keep a selection: the first row until one is chosen, and the row
@@ -397,7 +409,7 @@ PanelWindow {
             readonly property real inner: box.width - 2 * border.width
             readonly property real pad: Theme.spaceL
 
-            width: Math.min(parent.width * 0.8, Theme.paletteWidth * 1.26)
+            width: Math.min(parent.width * 0.9, Theme.paletteWidth * 1.55)
             height: column.implicitHeight + 2 * border.width
             x: (parent.width - width) / 2
             y: parent.height * 0.07
