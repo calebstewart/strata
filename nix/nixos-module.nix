@@ -1,6 +1,11 @@
 # strata's NixOS module: the system half of what the home-manager module
-# cannot do as the user: the battery's charge limit (#244), and polkit for
-# strata's authentication agent (#359).
+# cannot do as the user: the battery's charge limit (#244), polkit for
+# strata's authentication agent (#359), and dconf (#418).
+#
+# dconf is on, not as a default: the home-manager module writes dconf keys
+# (the sound theme, for libcanberra apps), and home-manager's activation
+# fails without the dconf service. As GNOME's and Plasma's modules do, the
+# desktop brings it; turning it off takes a mkForce.
 #
 # The agent itself is the user's (home-manager's programs.strata.polkit);
 # what it needs of the system is polkit, which this turns on. With polkit
@@ -51,6 +56,9 @@ in
   };
 
   config = lib.mkMerge [
+    {
+      programs.dconf.enable = true;
+    }
     (lib.mkIf cfg.polkit.enable {
       security.polkit.enable = lib.mkDefault true;
     })
