@@ -1694,7 +1694,7 @@ impl Bridge {
         tokio::spawn(async move {
             let params = json!({
                 "project": project, "title": p.title, "branch": p.branch, "brief": p.brief,
-                "model": p.model, "via": "phone", "proposedAt": p.proposed_at,
+                "model": p.model, "mode": p.mode, "via": "phone", "proposedAt": p.proposed_at,
             });
             let words = match core.call("project.intake.start", params).await {
                 Ok(_) => format!(

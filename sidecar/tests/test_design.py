@@ -150,6 +150,23 @@ class GuidanceTest(unittest.TestCase):
         # The viewer loads no file beside the design (docs/agents.md).
         self.assertNotIn("relative path", guidance)
 
+    def test_design_mode_runs_in_plan_mode(self) -> None:
+        # The design is approved on ExitPlanMode, not by a prompt: notes are
+        # never approval.
+        guidance = design.GUIDANCE
+        for needed in [
+            "Design mode runs in plan mode.",
+            "call EnterPlanMode before you write a design",
+            "refuses outside plan mode",
+            "calling ExitPlanMode",
+            "the user approves the design there, not in a prompt",
+            "Notes are never approval",
+            "implement only once ExitPlanMode is approved",
+            "`<design-approved>` marker",
+            "takes the session out of plan mode",
+        ]:
+            self.assertIn(needed, guidance)
+
     def test_a_design_belongs_to_this_session(self) -> None:
         # Designs are records owned by their session (tracked designs):
         # another session's is not the agent's to find or edit, and opening

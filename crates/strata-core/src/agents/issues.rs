@@ -627,7 +627,7 @@ impl AgentService {
             });
             (cwd, from)
         };
-        let start = Start::new(card.model.as_deref(), None, false)?;
+        let start = Start::new(card.model.as_deref(), card.mode.as_deref(), false)?;
         let spawned = self
             .spawn_from(
                 cwd,
@@ -677,7 +677,14 @@ impl AgentService {
         if p.issue == 0 {
             return Err(RpcError::invalid_params("issue must be 1 or more"));
         }
-        let card = Proposal::checked(&p.title, &p.branch, &p.brief, p.model.as_deref(), now_ms())?;
+        let card = Proposal::checked(
+            &p.title,
+            &p.branch,
+            &p.brief,
+            p.model.as_deref(),
+            p.mode.as_deref(),
+            now_ms(),
+        )?;
         self.start_issue(p.project, p.issue, card, p.intake).await
     }
 }
@@ -716,6 +723,9 @@ struct StartParams {
     brief: String,
     #[serde(default)]
     model: Option<String>,
+    /// `plan`, or absent for the project's default (`Proposal::mode`).
+    #[serde(default)]
+    mode: Option<String>,
     /// The intake conversation whose receipt filed the issue (its agent).
     #[serde(default)]
     intake: Option<String>,

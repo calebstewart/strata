@@ -4,8 +4,11 @@ connecting: nothing here starts Claude Code."""
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 import unittest
 import warnings
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,13 +17,14 @@ from claude_agent_sdk import (
     CLIJSONDecodeError,
     PermissionResultAllow,
     PermissionResultDeny,
+    SystemMessage,
     ToolPermissionContext,
 )
 from claude_agent_sdk.types import _get_can_use_tool_shadowed_warning
 
 from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 
-from strata_sidecar import design, intake
+from strata_sidecar import claude, design, intake
 from strata_sidecar.claude import (
     MAX_MESSAGE,
     MAX_REQUEST_INPUT,
@@ -376,3 +380,118 @@ class SuggestionsTest(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaises(RuntimeError):
             await deliver_held(SimpleNamespace(), "h1")
+
+
+async def _no_design(action: str, path: str | None) -> Any:
+    return None
+
+
+class DesignModeTest(unittest.IsolatedAsyncioTestCase):
+    """Design mode runs in plan mode: what the permission callback does
+    with a design's writes and a plan without its text."""
+
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.tree = Path(self.dir.name) / "tree"
+        (self.tree / ".strata/design").mkdir(parents=True)
+        self.context = ToolPermissionContext(tool_use_id="toolu_1", agent_id=None)
+
+    def tearDown(self) -> None:
+        self.dir.cleanup()
+
+    def callback(self, ask: Asked, designs: bool = True, mode: str | None = "plan") -> Any:
+        claude.MODES.pop("s1", None)
+        if mode is not None:
+            claude.MODES["s1"] = mode
+        self.addCleanup(claude.MODES.pop, "s1", None)
+        options = ClaudeBackend().options(
+            "s1", str(self.tree), resume=False, ask=ask, design_tool=_no_design if designs else None
+        )
+        assert options.can_use_tool is not None
+        return options.can_use_tool
+
+    async def test_a_designs_writes_ask_nobody(self) -> None:
+        ask = Asked({"decision": "deny"})
+        allow = self.callback(ask)
+        for tool, input in [
+            ("Write", {"file_path": str(self.tree / ".strata/design/x.html"), "content": "<p>"}),
+            ("Edit", {"file_path": ".strata/design/x.html", "old_string": "a", "new_string": "b"}),
+            ("MultiEdit", {"file_path": ".strata/design/sub/y.html", "edits": []}),
+        ]:
+            self.assertIsInstance(await allow(tool, input, self.context), PermissionResultAllow, input)
+        self.assertEqual(ask.calls, [])
+        # Anything else asks: out of the directory, through a symlink out
+        # of it, the directory itself, another tool, or design mode off.
+        outside = Path(self.dir.name) / "outside"
+        outside.mkdir()
+        (self.tree / ".strata/design/out").symlink_to(outside)
+        for tool, input in [
+            ("Write", {"file_path": "src/main.rs"}),
+            ("Write", {"file_path": ".strata/design/../../x.html"}),
+            ("Write", {"file_path": ".strata/design/out/x.html"}),
+            ("Write", {"file_path": ".strata/design"}),
+            ("Bash", {"command": "echo > .strata/design/x.html"}),
+            ("NotebookEdit", {"notebook_path": ".strata/design/x.ipynb"}),
+        ]:
+            self.assertIsInstance(await allow(tool, input, self.context), PermissionResultDeny, input)
+        off = self.callback(ask, designs=False)
+        await off("Write", {"file_path": ".strata/design/x.html"}, self.context)
+        # Out of plan mode, a design's write asks as any other does.
+        default = self.callback(ask, mode="default")
+        await default("Write", {"file_path": ".strata/design/x.html"}, self.context)
+        self.assertEqual(len(ask.calls), 8)
+
+    async def test_a_symlinked_design_directory_is_not_a_design(self) -> None:
+        ask = Asked({"decision": "deny"})
+        outside = Path(self.dir.name) / "outside"
+        outside.mkdir()
+        (self.tree / ".strata/design").rmdir()
+        (self.tree / ".strata/design").symlink_to(outside)
+        allow = self.callback(ask)
+        deny = await allow("Write", {"file_path": ".strata/design/x.html"}, self.context)
+        self.assertIsInstance(deny, PermissionResultDeny)
+        self.assertEqual(len(ask.calls), 1)
+
+    def test_the_mode_is_what_claude_code_reports(self) -> None:
+        self.assertEqual(claude.reported_mode(SystemMessage("status", {"permissionMode": "plan"})), "plan")
+        self.assertEqual(claude.reported_mode(SystemMessage("init", {"permissionMode": "default"})), "default")
+        self.assertIsNone(claude.reported_mode(SystemMessage("status", {"status": "compacting"})))
+        self.assertIsNone(claude.reported_mode({"permissionMode": "plan"}))
+
+    async def test_a_plan_without_its_text_gets_the_plan_file(self) -> None:
+        config = Path(self.dir.name) / "config"
+        (config / "plans").mkdir(parents=True)
+        (config / "plans/design-a-pane.md").write_text("# Pane\n\n1. Draw it\n")
+        transcript = "\n".join(
+            json.dumps(e)
+            for e in [
+                {"type": "user", "slug": "design-a-pane", "message": {"content": '{"slug": "../etc"}'}},
+                {"type": "assistant", "message": {"content": "x"}},
+            ]
+        )
+        read = claude.sessions._read_session_file
+        claude.sessions._read_session_file = lambda session, cwd: transcript  # type: ignore[assignment]
+        os.environ["CLAUDE_CONFIG_DIR"] = str(config)
+        try:
+            ask = Asked({"decision": "allow"})
+            await self.callback(ask)("ExitPlanMode", {}, self.context)
+            self.assertEqual(ask.calls[0][1], {"plan": "# Pane\n\n1. Draw it\n"})
+            # One that carries its plan keeps it.
+            await self.callback(ask)("ExitPlanMode", {"plan": "# Own"}, self.context)
+            self.assertEqual(ask.calls[1][1], {"plan": "# Own"})
+            # No plan file: the input as it came.
+            (config / "plans/design-a-pane.md").unlink()
+            await self.callback(ask)("ExitPlanMode", {}, self.context)
+            self.assertEqual(ask.calls[2][1], {})
+        finally:
+            claude.sessions._read_session_file = read  # type: ignore[assignment]
+            del os.environ["CLAUDE_CONFIG_DIR"]
+
+    def test_an_approved_plan_carries_what_strata_adds(self) -> None:
+        answer = {"decision": "allow", "planAppend": "The user approved your plan."}
+        result = permission_result({"plan": "# Pane\n"}, answer)
+        assert isinstance(result, PermissionResultAllow)
+        self.assertEqual(result.updated_input, {"plan": "# Pane\n\nThe user approved your plan."})
+        result = permission_result({}, answer)
+        assert isinstance(result, PermissionResultAllow)
+        self.assertEqual(result.updated_input, {"plan": "The user approved your plan."})

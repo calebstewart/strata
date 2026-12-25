@@ -640,7 +640,31 @@ Rectangle {
             // Start sends no mode of its own: the session takes the default.
             find(card, "start").clicked();
             compare(starts.signalArguments[0].length, 4);
+            compare(card.mode, "");
             card.defaultMode = "";
+        }
+
+        function test_a_proposal_to_design_first_starts_in_plan_mode() {
+            modeClicks.clear();
+            card.proposal = proposal({ proposedAt: 9, mode: "plan" });
+            const chip = find(card, "mode");
+            compare(card.mode, "plan");
+            compare(chip.label, "Plan · proposed");
+            compare(find(card, "modeAbout").text, "designs first; builds once you approve · click for the project's default");
+            compare(find(card, "designFirst"), null);
+            // A click goes back to the project's default for this session,
+            // without the project menu; "design first" picks plan again.
+            chip.clicked();
+            compare(card.mode, "");
+            compare(modeClicks.count, 0);
+            verify(card.edited);
+            verify(find(card, "designFirst").visible);
+            find(card, "designFirst").clicked();
+            compare(card.mode, "plan");
+            verify(!card.edited);
+            // A new proposal without it is back on the default.
+            card.proposal = proposal({ proposedAt: 10 });
+            compare(card.mode, "");
         }
 
         function test_the_same_proposal_again_keeps_the_edits() {

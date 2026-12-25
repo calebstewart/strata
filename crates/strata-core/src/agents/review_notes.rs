@@ -183,7 +183,7 @@ impl ReviewNote {
         }
     }
 
-    fn unsent(&self) -> bool {
+    pub(super) fn unsent(&self) -> bool {
         self.sending.is_none()
     }
 }

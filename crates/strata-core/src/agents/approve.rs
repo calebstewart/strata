@@ -1,66 +1,75 @@
-//! Approving a design (#386): what the agent window's approve bar sends.
+//! Approving a design: what goes with an approved plan (#386, #378).
 //!
-//! When a hosted session has a design shown, no unsent notes (design or
-//! review), nothing waiting on the user and its turn is over, the agent
-//! window offers Approve above the reply box. Approving sends the agent
-//! one prompt (`agent.design.approve`) in place of the instruction the
-//! user would otherwise type: that the design is approved, and to close it
-//! and implement it if there are no more questions, then the follow-ups.
+//! Design mode runs in plan mode. The agent ends each round by asking to
+//! leave it (`ExitPlanMode`), and the user answers on the plan's request
+//! card: Keep designing, with their notes, or **Approve** (`approvePlan`,
+//! [`super::requests`]). Claude Code leaves plan mode only once a plan is
+//! approved, so the approval is a tool call's answer, not a prompt the
+//! agent may read as it likes.
 //!
-//! The follow-ups are a pull request and code review. Each is on or off,
-//! by the first of: the bar's chip for this one approve, the project's own
-//! setting (`project.approve`), the daemon's default (`design.approve` in
-//! its config), and else whether the project's checkout has its `origin`
-//! on github.com (no pull request, or review of one, without GitHub). The
-//! config's `message` replaces the whole text, follow-ups and all.
+//! The approval allows `ExitPlanMode` with an addition to the plan, which
+//! the agent reads in the tool's result as the plan the user edited
+//! ([`AgentService::plan_approval_locked`]): the approval's message, the
+//! user's own words, the design's unsent notes (a `<design-notes>` block,
+//! to make while implementing) and a `<design-approved>` marker naming the
+//! design and revision ([`marker`]), which the conversation reads back
+//! ([`split_marker`]). The notes go only as the user saw them: the card
+//! sends their ids, and a note pinned or removed meanwhile refuses the
+//! answer.
+//!
+//! The message asks for the follow-ups: a pull request and code review.
+//! Each is on or off, by the first of: the card's chip for this one
+//! approve, the project's own setting (`project.approve`), the daemon's
+//! default (`design.approve` in its config), and else whether the
+//! project's checkout has its `origin` on github.com (no pull request, or
+//! review of one, without GitHub). The config's `message` replaces the
+//! whole text, follow-ups and all. `agent.design.approval` gives the card
+//! what its chips start from.
 //!
 //! strata does not close the design itself: the message asks the agent to
-//! (`design_close`) once it has no more questions, so the design is still
-//! up if it does. Once the session takes the prompt, the approval is
-//! recorded on the design (`approved_at`), so the bar is not offered again
-//! until the agent opens it anew, which clears it. Until then it is on its
-//! way (the bar waits); a prompt the session never takes (it ended first)
-//! leaves the design unapproved, and gives back only the user's own words.
-//!
-//! After the message, the prompt carries a `<design-approved>` marker
-//! naming the design and revision approved ([`marker`]); the conversation
-//! reads it back ([`split_marker`]) to show the prompt as an approval, and
-//! the agent reads which design it was.
-//!
-//! An `ExitPlanMode` plan (#378) is approved by answering its request, not
-//! by a prompt: while any request waits, the bar is not offered, and this
-//! call refuses. Nor is the plan's own page ([`super::plan::PLAN_PATH`]),
-//! which stays shown once the plan is approved: it was approved on its
-//! card.
+//! (`design_close`). Approving records it on the design (`approved_at`),
+//! until the agent opens it anew.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
 use strata_ipc::RpcError;
 
 use super::design::{display_title, page_title_text, quote, split_tagged, unquote};
 use super::github::Repo;
-use super::host::Around;
-use super::machine::AgentState;
-use super::AgentService;
+use super::{AgentService, Inner};
 use crate::config::ApproveConfig;
 use crate::rpc::Registry;
 
-/// The approval's own words, before the follow-ups.
-const APPROVED: &str = "The design is approved. If there are no more questions, close the design \
-                        (design_close) and begin implementation";
-
-/// The message Approve sends, without a custom one: the approval, then
-/// a pull request and code review if asked for.
-pub fn message(pull_request: bool, code_review: bool) -> String {
-    let mut out = APPROVED.to_owned();
+/// The message an approved plan carries, without a custom one: the
+/// approval (of `design` when one is shown), then a pull request and code
+/// review if asked for, then, with `notes`, what to do with them.
+pub fn message(
+    pull_request: bool,
+    code_review: bool,
+    design: Option<&Approved>,
+    notes: bool,
+) -> String {
+    let mut out = match design {
+        Some(d) => format!(
+            "The user approved the design ({}, rev {}) with your plan. Close the design \
+             (design_close) and begin implementation",
+            d.file, d.rev
+        ),
+        None => "The user approved your plan. Begin implementation".to_owned(),
+    };
     if pull_request {
         out.push_str(", then open a PR");
     }
     out.push('.');
     if code_review {
         out.push_str(" When you're done, start code review.");
+    }
+    if notes {
+        out.push_str(
+            " The user's last notes on the design are below: make them as you implement; \
+             there is no need to revise the design first.",
+        );
     }
     out
 }
@@ -152,6 +161,16 @@ pub struct Approval {
     pub messages: Vec<String>,
 }
 
+/// What approving a plan sends and settles (`plan_approval_locked`).
+pub(super) struct PlanApproval {
+    /// What goes after the plan in the tool's result.
+    pub append: String,
+    /// The design notes it carries, marked sent once the host has it.
+    pub notes: Option<Vec<i64>>,
+    /// The shown design's id and revision, recorded approved then.
+    pub design: Option<(i64, i64)>,
+}
+
 impl AgentService {
     /// Approves with `config` instead of the defaults (`design.approve` in
     /// the daemon's config). Only the first call counts.
@@ -163,11 +182,17 @@ impl AgentService {
         self.approve.get().cloned().unwrap_or_default()
     }
 
-    /// The message Approve sends with these follow-ups.
-    fn approve_message(&self, pull_request: bool, code_review: bool) -> String {
+    /// The message an approved plan carries with these follow-ups.
+    fn approve_message(
+        &self,
+        pull_request: bool,
+        code_review: bool,
+        design: Option<&Approved>,
+        notes: bool,
+    ) -> String {
         match self.approve_config().message {
             Some(m) if !m.trim().is_empty() => m.trim().to_owned(),
-            _ => message(pull_request, code_review),
+            _ => message(pull_request, code_review, design, notes),
         }
     }
 
@@ -191,7 +216,7 @@ impl AgentService {
     }
 
     /// The follow-ups on by default for hosted agent `id`.
-    async fn default_follow_ups(&self, id: &str) -> Result<(bool, bool), RpcError> {
+    pub(super) async fn default_follow_ups(&self, id: &str) -> Result<(bool, bool), RpcError> {
         let (project, repo) = self.approve_context(id)?;
         let config = self.approve_config();
         // Only asked when neither the project nor the config settles both.
@@ -209,17 +234,21 @@ impl AgentService {
         Ok(follow_ups(project, &config, github))
     }
 
-    /// `agent.design.approval`: what the approve bar of hosted agent `id`
-    /// starts from.
+    /// `agent.design.approval`: what the plan card of hosted agent `id`
+    /// starts its chips from.
     pub async fn approval(&self, id: &str) -> Result<Approval, RpcError> {
         let (pull_request, code_review) = self.default_follow_ups(id).await?;
         let custom = self
             .approve_config()
             .message
             .is_some_and(|m| !m.trim().is_empty());
+        let shown = {
+            let inner = self.lock();
+            shown_design(&inner, id)
+        };
         let messages = [(false, false), (false, true), (true, false), (true, true)]
             .into_iter()
-            .map(|(p, r)| self.approve_message(p, r))
+            .map(|(p, r)| self.approve_message(p, r, shown.as_ref(), false))
             .collect();
         Ok(Approval {
             pull_request,
@@ -229,156 +258,112 @@ impl AgentService {
         })
     }
 
-    /// Why hosted agent `id`'s design cannot be approved now, if it
-    /// cannot; else which design it is, and when it was last opened.
-    fn approvable(&self, id: &str) -> Result<(Approved, i64), RpcError> {
-        let mut inner = self.lock();
-        let agent = Self::hosted(&mut inner, id)?;
-        if !matches!(agent.state, AgentState::Idle | AgentState::Done) {
-            return Err(RpcError::invalid_params(format!(
-                "{id} is still working: approve its design once its turn is over"
-            )));
-        }
+    /// What approving `agent`'s plan adds to it (`approvePlan`), and the
+    /// ids of the design notes that go with it: the message, the user's
+    /// `text`, the notes the user saw (`seen`) and the marker. Refused if
+    /// the notes are not those (pinned or removed meanwhile, or unsent
+    /// without `seen`) or review notes are unsent. Records the approval on
+    /// the shown design.
+    pub(super) fn plan_approval_locked(
+        &self,
+        inner: &mut Inner,
+        agent: &str,
+        text: Option<&str>,
+        seen: Option<&[i64]>,
+        follow_ups: (bool, bool),
+    ) -> Result<PlanApproval, RpcError> {
         if inner
-            .requests
-            .values()
-            .any(|r| r.agent == id && r.answer.is_none())
+            .review_notes
+            .get(agent)
+            .is_some_and(|n| n.iter().any(|n| n.unsent()))
         {
-            return Err(RpcError::invalid_params(format!(
-                "{id} is waiting on a request: answer it first"
-            )));
-        }
-        let Some(design) = inner.designs.get(id) else {
-            return Err(RpcError::invalid_params(format!("{id} has no design open")));
-        };
-        if design.path == super::plan::PLAN_PATH {
-            return Err(RpcError::invalid_params(
-                "a plan is approved on its request card, not with the approve bar",
-            ));
-        }
-        if design.unsent().next().is_some() {
-            return Err(RpcError::invalid_params(
-                "the design has unsent notes: send them, or clear them, before approving",
-            ));
-        }
-        if inner.review_notes.get(id).is_some_and(|n| !n.is_empty()) {
             return Err(RpcError::invalid_params(
                 "there are unsent review notes: send them, or clear them, before approving",
             ));
         }
-        if design.approved() {
-            return Err(RpcError::invalid_params(
-                "this revision of the design is approved already",
-            ));
+        let mut unsent: Vec<i64> = inner
+            .designs
+            .get(agent)
+            .map(|d| d.unsent().map(|n| n.id).collect())
+            .unwrap_or_default();
+        unsent.sort_unstable();
+        match seen {
+            Some(seen) => {
+                let mut seen = seen.to_vec();
+                seen.sort_unstable();
+                seen.dedup();
+                if seen != unsent {
+                    return Err(RpcError::invalid_params(
+                        "the design's notes changed meanwhile: look at them again before approving",
+                    ));
+                }
+            }
+            None if !unsent.is_empty() => {
+                return Err(RpcError::invalid_params(
+                    "the design has unsent notes: approve with them, or clear them first",
+                ));
+            }
+            None => {}
         }
-        let approved = Approved {
-            design: design.id,
-            title: display_title(&design.title, &design.path),
-            file: design.path.clone(),
-            rev: design.rev,
-        };
-        Ok((approved, design.last_opened_at))
+        let notes = self.design_notes_block_locked(inner, agent);
+        let shown = shown_design(inner, agent);
+        let (pull_request, code_review) = follow_ups;
+        let mut out =
+            self.approve_message(pull_request, code_review, shown.as_ref(), notes.is_some());
+        if let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) {
+            out.push_str("\n\n");
+            out.push_str(text);
+        }
+        if let Some((block, _)) = &notes {
+            out.push_str("\n\n");
+            out.push_str(block);
+        }
+        if let Some(approved) = &shown {
+            out.push_str("\n\n");
+            out.push_str(&marker(approved));
+        }
+        Ok(PlanApproval {
+            append: out,
+            notes: notes.map(|(_, ids)| ids),
+            design: inner.designs.get(agent).map(|d| (d.id, d.rev)),
+        })
     }
 
-    /// `agent.design.approve`: approves hosted agent `id`'s shown design.
-    /// Sends the approval message (with `text`, the user's own words, after
-    /// it, and staged `attachments`, as `agent.prompt` takes them) and the
-    /// marker, and records the approval. `follow_ups` are the bar's chips
-    /// (pull request, code review); absent, the defaults apply.
-    pub async fn approve_design(
-        &self,
-        id: &str,
-        text: Option<&str>,
-        follow_ups: (Option<bool>, Option<bool>),
-        attachments: &[String],
-    ) -> Result<Approved, RpcError> {
-        let (pull_request, code_review) = follow_ups;
-        let (approved, opened_at) = self.approvable(id)?;
-        let (pr, review) = match (pull_request, code_review) {
-            (Some(p), Some(r)) => (p, r),
-            (p, r) => {
-                let (dp, dr) = self.default_follow_ups(id).await?;
-                (p.unwrap_or(dp), r.unwrap_or(dr))
-            }
-        };
-        let message = self.approve_message(pr, review);
-        let marked = marker(&approved);
-        // The user's own words, all that comes back if the session never
-        // takes the prompt: the message and the marker are strata's.
-        let text = text.map(str::trim).unwrap_or_default().to_owned();
-        // Checked again: a note pinned meanwhile would go with the prompt
-        // unseen, as an approval.
-        let again = self.approvable(id)?;
-        if again != (approved.clone(), opened_at) {
-            return Err(RpcError::invalid_params(
-                "the design changed meanwhile: look at it again before approving",
-            ));
-        }
-        let around = Around {
-            before: &message,
-            after: &marked,
-            line: "Approved the design",
-        };
-        let uuid = self
-            .prompt_around(id, text, attachments, Some(around), false)
-            .await?;
+    /// Records `agent`'s design approved, once the host has the approval:
+    /// only if it is still revision `rev` of design `design` (not opened
+    /// again meanwhile).
+    pub(super) fn record_approval(&self, agent: &str, design: i64, rev: i64) {
         let mut inner = self.lock();
-        if let Some(design) = inner
+        let Some(shown) = inner
             .designs
-            .get_mut(id)
-            // Not a revision the agent opened meanwhile.
-            .filter(|d| d.id == approved.design && d.last_opened_at == opened_at)
-        {
-            // Recorded once the session takes it ([`Self::settle_approvals`]).
-            design.approving = Some(uuid);
+            .get_mut(agent)
+            .filter(|d| d.id == design && d.rev == rev)
+        else {
+            return;
+        };
+        let now = super::now_ms();
+        shown.approved_at = Some(now);
+        let path = shown.path.clone();
+        if let Err(err) = super::design::set_approved(&self.store.conn(), design, now) {
+            tracing::warn!("cannot record the approval of {agent}'s design: {err}");
         }
-        tracing::info!(
-            "{id}'s design {} (rev {}) approved",
-            approved.file,
-            approved.rev
-        );
+        tracing::info!("{agent}'s design {path} (rev {rev}) approved");
         self.publish(&mut inner);
-        Ok(approved)
     }
 }
 
-impl AgentService {
-    /// Settles the approvals on their way against what the session did
-    /// with their prompt (`live`): taken, the approval is recorded; left
-    /// untaken (the session ended first), it is dropped, so the bar offers
-    /// it again. Called as the `designs` part is published.
-    pub(super) fn settle_approvals(&self, inner: &mut super::Inner) {
-        let ids: Vec<String> = inner
-            .designs
-            .iter()
-            .filter(|(_, d)| d.approving.is_some())
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in ids {
-            let Some(uuid) = inner.designs[&id].approving.clone() else {
-                continue;
-            };
-            let mut live = inner.live.get_mut(&id);
-            let untaken = live.as_mut().is_some_and(|l| l.was_untaken(&uuid));
-            let taken = !untaken && live.as_ref().is_none_or(|l| l.taken(&uuid));
-            if !untaken && !taken {
-                continue;
-            }
-            let Some(design) = inner.designs.get_mut(&id) else {
-                continue;
-            };
-            design.approving = None;
-            if untaken {
-                tracing::info!("{id} did not take the approval of its design: it is dropped");
-                continue;
-            }
-            let now = super::now_ms();
-            design.approved_at = Some(now);
-            if let Err(err) = super::design::set_approved(&self.store.conn(), design.id, now) {
-                tracing::warn!("cannot record the approval of {id}'s design: {err}");
-            }
-        }
-    }
+/// `agent`'s shown design, as an approval names it. A plan's own page is not one: approving it is the plan's alone.
+fn shown_design(inner: &Inner, agent: &str) -> Option<Approved> {
+    let design = inner
+        .designs
+        .get(agent)
+        .filter(|d| d.path != super::plan::PLAN_PATH);
+    design.map(|d| Approved {
+        design: d.id,
+        title: display_title(&d.title, &d.path),
+        file: d.path.clone(),
+        rev: d.rev,
+    })
 }
 
 #[derive(Deserialize)]
@@ -387,40 +372,11 @@ struct AgentParams {
     agent: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct ApproveParams {
-    agent: String,
-    #[serde(default)]
-    text: Option<String>,
-    #[serde(default)]
-    pull_request: Option<bool>,
-    #[serde(default)]
-    code_review: Option<bool>,
-    #[serde(default)]
-    attachments: Vec<String>,
-}
-
 pub fn register(registry: &mut Registry, service: std::sync::Arc<AgentService>) {
-    let s = service.clone();
+    let s = service;
     registry.register("agent.design.approval", move |p: AgentParams| {
         let s = s.clone();
         async move { s.approval(&p.agent).await }
-    });
-    let s = service;
-    registry.register("agent.design.approve", move |p: ApproveParams| {
-        let s = s.clone();
-        async move {
-            let approved = s
-                .approve_design(
-                    &p.agent,
-                    p.text.as_deref(),
-                    (p.pull_request, p.code_review),
-                    &p.attachments,
-                )
-                .await?;
-            Ok::<Value, RpcError>(json!({ "approved": approved }))
-        }
     });
 }
 
@@ -429,28 +385,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_message_names_the_follow_ups_asked_for() {
+    fn the_message_names_the_design_the_follow_ups_and_the_notes() {
+        let d = Approved {
+            design: 4,
+            title: "Settings".into(),
+            file: ".strata/design/settings.html".into(),
+            rev: 3,
+        };
         assert_eq!(
-            message(true, true),
-            "The design is approved. If there are no more questions, close the design \
-             (design_close) and begin implementation, then open a PR. When you're done, \
-             start code review."
+            message(true, true, Some(&d), false),
+            "The user approved the design (.strata/design/settings.html, rev 3) with your plan. \
+             Close the design (design_close) and begin implementation, then open a PR. When \
+             you're done, start code review."
         );
         assert_eq!(
-            message(true, false),
-            "The design is approved. If there are no more questions, close the design \
-             (design_close) and begin implementation, then open a PR."
+            message(false, false, None, false),
+            "The user approved your plan. Begin implementation."
         );
         assert_eq!(
-            message(false, true),
-            "The design is approved. If there are no more questions, close the design \
-             (design_close) and begin implementation. When you're done, start code review."
+            message(true, false, None, false),
+            "The user approved your plan. Begin implementation, then open a PR."
         );
-        assert_eq!(
-            message(false, false),
-            "The design is approved. If there are no more questions, close the design \
-             (design_close) and begin implementation."
-        );
+        assert!(message(false, true, Some(&d), true).ends_with(
+            "begin implementation. When you're done, start code review. The user's last notes \
+             on the design are below: make them as you implement; there is no need to revise \
+             the design first."
+        ));
     }
 
     #[test]
@@ -486,10 +446,11 @@ mod tests {
             "<design-approved design=\"36\" title=\"Settings \\\"v2\\\"\" \
              file=\".strata/design/settings.html\" rev=\"3\">\n</design-approved>"
         );
-        let text = format!("{}\n\nUse the Toggle.\n\n{m}", message(true, false));
+        let said = message(true, false, Some(&a), false);
+        let text = format!("{said}\n\nUse the Toggle.\n\n{m}");
         let (rest, back) = split_marker(&text).unwrap();
         assert_eq!(back, a);
-        assert_eq!(rest, format!("{}\n\nUse the Toggle.", message(true, false)));
+        assert_eq!(rest, format!("{said}\n\nUse the Toggle."));
     }
 
     #[test]

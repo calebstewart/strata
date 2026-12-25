@@ -127,6 +127,12 @@ pub struct Proposal {
     /// `None`: not picked, so the project's default model, else Claude
     /// Code's. `default`: Claude Code's, picked over the project's.
     pub model: Option<String>,
+    /// `plan`: the session starts in plan mode, to design before it builds
+    /// (the orchestrator's `plan: true`, or the user's pick on the card).
+    /// `None`: the project's default mode, else Claude Code's settings. No
+    /// other mode: those stay the user's to choose for the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
     /// Unix milliseconds.
     pub proposed_at: i64,
 }
@@ -138,6 +144,7 @@ impl Proposal {
         branch: &str,
         brief: &str,
         model: Option<&str>,
+        mode: Option<&str>,
         now: i64,
     ) -> Result<Self, RpcError> {
         let title =
@@ -155,11 +162,21 @@ impl Proposal {
             Some(m) => check_model(m)?,
             None => None,
         };
+        let mode = match mode.map(str::trim) {
+            None | Some("") | Some("default") => None,
+            Some("plan") => Some("plan".to_owned()),
+            Some(other) => {
+                return Err(RpcError::invalid_params(format!(
+                    "a session's mode on a card is plan or the project's default, not {other:?}"
+                )))
+            }
+        };
         Ok(Self {
             title,
             branch: branch.to_owned(),
             brief,
             model,
+            mode,
             proposed_at: now,
         })
     }
@@ -1309,6 +1326,7 @@ impl AgentService {
                     &field(&p.branch, "branch")?,
                     &field(&p.brief, "brief")?,
                     p.model.as_deref(),
+                    p.plan.unwrap_or(false).then_some("plan"),
                     now_ms(),
                 )?;
                 self.propose(project, &id, proposal).await
@@ -1534,7 +1552,7 @@ impl AgentService {
             service: self,
             project,
         };
-        let start = Start::new(card.model.as_deref(), None, false)?;
+        let start = Start::new(card.model.as_deref(), card.mode.as_deref(), false)?;
         let spawned = self
             .spawn_from(
                 cwd,
@@ -1678,6 +1696,10 @@ pub struct HostIntakeParams {
     pub brief: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// `propose_session`'s: start the session in plan mode, to design
+    /// before it builds.
+    #[serde(default)]
+    pub plan: Option<bool>,
     /// `search_history`'s: the words, the user's local dates
     /// (`YYYY-MM-DD`, inclusive) and the kind of record.
     #[serde(default)]
@@ -1722,6 +1744,9 @@ struct StartParams {
     brief: String,
     #[serde(default)]
     model: Option<String>,
+    /// `plan`, or absent for the project's default ([`Proposal::mode`]).
+    #[serde(default)]
+    mode: Option<String>,
     /// `phone`: Start on the phone's proposal card (strata-remote). Then
     /// the card must be the current proposal, unedited (`proposedAt`).
     #[serde(default)]
@@ -1790,7 +1815,14 @@ impl AgentService {
                 "project.intake.start is the user's: the agent host cannot call it",
             ));
         }
-        let card = Proposal::checked(&p.title, &p.branch, &p.brief, p.model.as_deref(), now_ms())?;
+        let card = Proposal::checked(
+            &p.title,
+            &p.branch,
+            &p.brief,
+            p.model.as_deref(),
+            p.mode.as_deref(),
+            now_ms(),
+        )?;
         let phone = match p.via.as_deref() {
             None => false,
             Some("phone") => true,
@@ -1810,6 +1842,7 @@ impl AgentService {
                     && c.branch == card.branch
                     && c.brief == card.brief
                     && c.model == card.model
+                    && c.mode == card.mode
             });
             if !same {
                 return Err(RpcError::invalid_params(

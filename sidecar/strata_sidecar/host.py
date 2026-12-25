@@ -632,7 +632,8 @@ class Host:
 
     async def answer(self, params: dict[str, Any]) -> dict[str, Any]:
         """strata-core's answer to a request: `{"session", "toolUseId",
-        "decision": "allow" | "deny", "message"?, "answers"?, "interrupt"?}`.
+        "decision": "allow" | "deny", "message"?, "answers"?, "planAppend"?,
+        "interrupt"?}`.
         -32001 if the session no longer waits on it."""
         hosted = self._get(_str(params, "session"))
         tool_use_id = _str(params, "toolUseId")
@@ -650,11 +651,15 @@ class Host:
             not isinstance(answers, list) or not all(isinstance(a, str) for a in answers)
         ):
             raise RpcError(INVALID_PARAMS, "answers must be a list of strings")
+        plan_append = params.get("planAppend")
+        if plan_append is not None and not isinstance(plan_append, str):
+            raise RpcError(INVALID_PARAMS, "planAppend must be a string")
         waiting.answer.set_result(
             {
                 "decision": decision,
                 "message": message,
                 "answers": answers,
+                "planAppend": plan_append,
                 "interrupt": params.get("interrupt") is True,
             }
         )

@@ -111,6 +111,11 @@ pub const MAX_SHOT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SHOT_SIDE: u32 = 8192;
 /// Where screenshots go, relative to the worktree.
 pub const SHOT_DIR: &str = ".strata/design/shots";
+
+/// Why an agent's `design_open` is refused outside plan mode.
+pub const PLAN_MODE_FIRST: &str =
+    "design mode runs in plan mode: call EnterPlanMode first, then open \
+     the design. When the user should judge it, call ExitPlanMode: they approve the design there";
 /// A box coordinate's largest magnitude, in page pixels.
 const MAX_COORD: f64 = 1e7;
 /// How long a viewer that was started (or may still be running, after a
@@ -218,15 +223,10 @@ pub struct Design {
     pub created_at: i64,
     pub last_opened_at: i64,
     pub remote: bool,
-    /// When the session took the user's approval of it
-    /// (`agent.design.approve`), if it has since it was last opened:
-    /// opening it again clears this.
+    /// When the user approved it, approving the agent's plan
+    /// (`approvePlan` on its `ExitPlanMode` request), if they have since
+    /// it was last opened: opening it again clears this.
     pub approved_at: Option<i64>,
-    /// The approval's prompt, until the session takes it (its uuid; not
-    /// stored): taken, it is recorded in `approved_at`; left untaken, or
-    /// lost with a restart of strata-core, it is as if never sent
-    /// ([`AgentService::settle_approvals`]).
-    pub approving: Option<String>,
     /// Sent and unsent, oldest first.
     pub notes: Vec<Note>,
     /// The revisions it was opened at, newest first.
@@ -238,10 +238,9 @@ impl Design {
         self.notes.iter().filter(|n| n.sent_at.is_none())
     }
 
-    /// Approved since it was last opened (its current revision is), or the
-    /// approval is on its way.
+    /// Approved since it was last opened (its current revision is).
     pub(super) fn approved(&self) -> bool {
-        self.approved_at.is_some() || self.approving.is_some()
+        self.approved_at.is_some()
     }
 }
 
@@ -272,9 +271,8 @@ pub struct DesignInfo {
     pub opened_at: i64,
     pub last_opened_at: i64,
     pub remote: bool,
-    /// The user approved it (`agent.design.approve`, #386) since it was
-    /// last opened: the approve bar is not offered again until the agent
-    /// opens a new revision.
+    /// The user approved it (`approvePlan`, with the agent's plan) since
+    /// it was last opened.
     pub approved: bool,
     /// Its unsent notes, oldest first.
     pub notes: Vec<Note>,
@@ -1277,7 +1275,6 @@ impl Record {
             last_opened_at: self.last_opened_at,
             remote: self.remote,
             approved_at: self.approved_at,
-            approving: None,
             notes,
             revisions,
         }
@@ -1954,7 +1951,6 @@ impl AgentService {
                 same.title = title;
                 same.last_opened_at = now;
                 same.approved_at = None;
-                same.approving = None;
                 save(&tx, &same).map_err(db_err)?;
                 same
             }
@@ -1971,7 +1967,6 @@ impl AgentService {
                         d.title = title;
                         d.last_opened_at = now;
                         d.approved_at = None;
-                        d.approving = None;
                         save(&tx, &d).map_err(db_err)?;
                         d
                     }
@@ -1986,7 +1981,6 @@ impl AgentService {
                             last_opened_at: now,
                             remote: false,
                             approved_at: None,
-                            approving: None,
                             notes: Vec::new(),
                             revisions: Vec::new(),
                         };
@@ -2197,6 +2191,17 @@ impl AgentService {
         }
         match (action, path) {
             ("open", Some(path)) => {
+                // Design mode runs in plan mode: the design is approved
+                // where the plan is, on the ExitPlanMode request, and
+                // Claude Code leaves plan mode only once it is.
+                let mode = self
+                    .lock()
+                    .agents
+                    .get(&id)
+                    .and_then(|a| a.permission_mode.clone());
+                if mode.as_deref() != Some("plan") {
+                    return Err(invalid(PLAN_MODE_FIRST));
+                }
                 let resolved = self.resolve_design(&id, path).await?;
                 let mut inner = self.lock();
                 Self::design_worktree(&mut inner, &id)?;
@@ -2493,7 +2498,6 @@ impl AgentService {
 
     /// Publishes the `designs` part: agent id → its open design.
     pub(super) fn publish_designs(&self, inner: &mut Inner) {
-        self.settle_approvals(inner);
         let ids: Vec<String> = inner.designs.keys().cloned().collect();
         let designs: BTreeMap<String, DesignInfo> = ids
             .into_iter()
@@ -3162,7 +3166,6 @@ mod tests {
             last_opened_at: 5,
             remote: true,
             approved_at: None,
-            approving: None,
             notes: Vec::new(),
             revisions: Vec::new(),
         };

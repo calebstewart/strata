@@ -464,6 +464,7 @@ mod tests {
             tool_use_id: format!("toolu_{id}"),
             kind: "permission",
             summary: target.clone().unwrap_or_else(|| tool.into()),
+            own_design: false,
             tool: tool.into(),
             input,
             truncated: false,
