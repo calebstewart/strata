@@ -543,3 +543,20 @@ async fn a_choice_after_the_switch_survives_a_restart() {
     service.set_battery(on_battery(14.0)).await;
     assert!(fake.take().is_empty());
 }
+
+#[tokio::test]
+async fn a_refused_restore_is_tried_again() {
+    let store = Store::open_in_memory().unwrap();
+    let (service, fake, hub) = setup(&store);
+    service.set_profiles(profiles("balanced")).await;
+    service.set_battery(on_battery(20.0)).await;
+    assert_eq!(fake.take(), ["profile power-saver"]);
+    fake.refuse.store(true, Ordering::SeqCst);
+    service.set_battery(plugged(20.0)).await;
+    assert_eq!(fake.take(), ["profile balanced"]);
+    assert_eq!(part(&hub)["profiles"]["auto"], "balanced");
+    fake.refuse.store(false, Ordering::SeqCst);
+    service.set_battery(plugged(21.0)).await;
+    assert_eq!(fake.take(), ["profile balanced"]);
+    assert_eq!(part(&hub)["profiles"]["auto"], Value::Null);
+}

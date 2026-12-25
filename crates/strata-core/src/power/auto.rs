@@ -32,6 +32,10 @@ pub const HYSTERESIS: f64 = 5.0;
 pub enum Act {
     /// Set power saver (the profile in use is kept in `restore`).
     Switch,
+    /// Set power saver again, `restore` already kept: a daemon back on
+    /// another profile, or a restart, while still low. A failure keeps
+    /// `restore` and tries again at the next reading.
+    Again,
     /// Set this profile back, because of `Why`.
     Restore(String, Why),
 }
@@ -54,6 +58,9 @@ pub struct AutoSaver {
     pub armed: bool,
     /// The last reading with a known power source.
     last: Option<Reading>,
+    /// Look again at the next reading whether power saver should be set
+    /// for a kept `restore` (after a start, or a failed [`Act::Again`]).
+    recheck: bool,
 }
 
 impl AutoSaver {
@@ -63,6 +70,7 @@ impl AutoSaver {
             restore,
             armed,
             last: None,
+            recheck: true,
         }
     }
 
@@ -75,6 +83,23 @@ impl AutoSaver {
         self.threshold > 0 && r.power == Power::Battery && r.percent <= f64::from(self.threshold)
     }
 
+    /// Why the last reading asks for the profile back, if it does.
+    fn back(&self) -> Option<Why> {
+        let r = self.last?;
+        if r.power == Power::Plugged {
+            Some(Why::Plugged)
+        } else if r.percent >= f64::from(self.threshold) + HYSTERESIS {
+            Some(Why::Recovered)
+        } else {
+            None
+        }
+    }
+
+    /// A failed [`Act::Again`]: try at the next reading.
+    pub fn again_failed(&mut self) {
+        self.recheck = true;
+    }
+
     /// A reading from UPower, with the profile in use (None without
     /// power-profiles-daemon) and whether it offers power saver.
     pub fn reading(&mut self, r: Reading, active: Option<&str>, saver: bool) -> Option<Act> {
@@ -85,20 +110,35 @@ impl AutoSaver {
         if was.is_some_and(|w| w.power != r.power) {
             self.armed = true;
         }
-        let recovered = r.percent >= f64::from(self.threshold) + HYSTERESIS;
-        if recovered {
-            self.armed = true;
-        }
-        if r.power == Power::Plugged || recovered {
-            let back = self.restore.take()?;
-            let why = if r.power == Power::Plugged {
-                Why::Plugged
-            } else {
-                Why::Recovered
+        if let Some(why) = self.back() {
+            if why == Why::Recovered {
+                self.armed = true;
+            }
+            let back = self.restore.clone()?;
+            // `restore` is cleared once the profile is set (the service's
+            // part), so a failure, or the daemon away, tries again.
+            return match active {
+                Some(POWER_SAVER) => Some(Act::Restore(back, why)),
+                Some(other) if !other.is_empty() => {
+                    // Moved meanwhile (a notice missed): nothing over it.
+                    self.restore = None;
+                    None
+                }
+                _ => None,
             };
-            return (active == Some(POWER_SAVER)).then_some(Act::Restore(back, why));
+        }
+        if std::mem::take(&mut self.recheck) {
+            let held = active.filter(|a| !a.is_empty() && *a != POWER_SAVER);
+            if self.restore.is_some() && held.is_some() && saver && self.low() {
+                return Some(Act::Again);
+            }
         }
         self.low_now(active, saver)
+    }
+
+    /// The profile was set back: nothing is held any more.
+    pub fn restored(&mut self) {
+        self.restore = None;
     }
 
     /// Switches if low, armed and nothing is held already.
@@ -125,12 +165,25 @@ impl AutoSaver {
     /// that was away: its profile is no one's choice, and power saver is
     /// set again if still low. Otherwise anything but power saver while
     /// the switch holds is the user's choice, and wins.
+    ///
+    /// A daemon found before the first battery reading (strata-core just
+    /// started) is decided at that reading instead.
     pub fn profile(&mut self, active: &str, returned: bool, saver: bool) -> Option<Act> {
-        if active.is_empty() || active == POWER_SAVER || self.restore.is_none() {
-            return None;
+        let back = self.restore.clone().filter(|_| !active.is_empty())?;
+        if returned {
+            if self.last.is_none() {
+                self.recheck = true;
+                return None;
+            }
+            if active == POWER_SAVER {
+                return self.back().map(|why| Act::Restore(back, why));
+            }
+            if self.low() && saver {
+                return Some(Act::Again);
+            }
         }
-        if returned && self.low() && saver {
-            return Some(Act::Switch);
+        if active == POWER_SAVER {
+            return None;
         }
         tracing::info!("power profile {active} picked while on power saver for the battery: kept");
         self.restore = None;
@@ -185,8 +238,9 @@ mod tests {
             a.reading(plugged(12.0), SAVER, true),
             Some(Act::Restore("balanced".into(), Why::Plugged))
         );
-        assert_eq!(a.restore, None);
         assert!(a.armed);
+        a.restored();
+        assert_eq!(a.restore, None);
     }
 
     #[test]
@@ -205,6 +259,7 @@ mod tests {
             a.reading(battery(25.0), SAVER, true),
             Some(Act::Restore("performance".into(), Why::Recovered))
         );
+        a.restored();
         assert_eq!(
             a.reading(battery(20.0), Some("performance"), true),
             Some(Act::Switch)
@@ -317,7 +372,7 @@ mod tests {
     fn a_daemon_back_on_another_profile_while_low_is_switched_again() {
         let mut a = fresh();
         a.reading(battery(20.0), BAL, true);
-        assert_eq!(a.profile("balanced", true, true), Some(Act::Switch));
+        assert_eq!(a.profile("balanced", true, true), Some(Act::Again));
         assert_eq!(a.restore.as_deref(), Some("balanced"));
         // Not low any more (plugged): nothing to set, and not a user pick
         // either; the plug-in restores.
@@ -334,6 +389,48 @@ mod tests {
         let mut a = fresh();
         a.reading(battery(20.0), BAL, true);
         assert_eq!(a.reading(plugged(20.0), Some("performance"), true), None);
+        assert_eq!(a.restore, None);
+    }
+
+    #[test]
+    fn a_restore_waits_for_the_daemon_and_a_failure_keeps_it() {
+        let mut a = fresh();
+        a.reading(battery(20.0), BAL, true);
+        // Plugged in while the daemon is away: kept.
+        assert_eq!(a.reading(plugged(20.0), None, false), None);
+        assert_eq!(a.restore.as_deref(), Some("balanced"));
+        // Back on power saver: restored at once.
+        assert_eq!(
+            a.profile(POWER_SAVER, true, true),
+            Some(Act::Restore("balanced".into(), Why::Plugged))
+        );
+        // The call failed (restored() not called): the next reading asks
+        // again.
+        assert_eq!(
+            a.reading(plugged(21.0), SAVER, true),
+            Some(Act::Restore("balanced".into(), Why::Plugged))
+        );
+    }
+
+    #[test]
+    fn a_daemon_found_before_the_first_reading_is_decided_at_it() {
+        // Restarted while holding power saver; the daemon now says
+        // balanced and reports before UPower.
+        let mut a = AutoSaver::new(20, Some("performance".into()), false);
+        assert_eq!(a.profile("balanced", true, true), None);
+        assert_eq!(a.restore.as_deref(), Some("performance"));
+        assert_eq!(a.reading(battery(14.0), BAL, true), Some(Act::Again));
+        assert_eq!(a.restore.as_deref(), Some("performance"));
+        // Only once: a later pick is the user's.
+        assert_eq!(a.profile("balanced", false, true), None);
+        assert_eq!(a.restore, None);
+
+        // Not low at that reading (and not back yet): kept, and the
+        // plug-in finds it moved, so nothing is set over it.
+        let mut a = AutoSaver::new(20, Some("performance".into()), false);
+        a.profile("balanced", true, true);
+        assert_eq!(a.reading(battery(22.0), BAL, true), None);
+        assert_eq!(a.reading(plugged(22.0), BAL, true), None);
         assert_eq!(a.restore, None);
     }
 }

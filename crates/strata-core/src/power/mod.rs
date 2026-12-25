@@ -315,12 +315,14 @@ impl PowerService {
 
     /// Does what the low-battery rule asks, and keeps its state.
     async fn act(&self, inner: &mut Inner, act: Option<Act>) {
+        let again = act == Some(Act::Again);
         let (profile, why) = match act {
             None => (None, None),
-            Some(Act::Switch) => (Some(POWER_SAVER.to_owned()), None),
+            Some(Act::Switch | Act::Again) => (Some(POWER_SAVER.to_owned()), None),
             Some(Act::Restore(back, why)) if inner.offers(&back) => (Some(back), Some(why)),
             Some(Act::Restore(back, _)) => {
                 tracing::info!("power profile {back} no longer offered: nothing restored");
+                inner.auto.restored();
                 (None, None)
             }
         };
@@ -336,6 +338,9 @@ impl PowerService {
                     if let Some(p) = &mut inner.profiles {
                         p.active = profile.clone();
                     }
+                    if why.is_some() {
+                        inner.auto.restored();
+                    }
                     let seq = inner.auto_event.as_ref().map_or(1, |e| e.seq + 1);
                     inner.auto_event = Some(AutoEvent {
                         seq,
@@ -347,12 +352,17 @@ impl PowerService {
                 }
                 Err(err) => {
                     tracing::warn!("cannot set the power profile {profile} for the battery: {err}");
-                    if why.is_none() {
+                    if again {
+                        // Still held: the next reading tries again.
+                        inner.auto.again_failed();
+                    } else if why.is_none() {
                         // Not switched: nothing to restore, and the next
                         // reading tries again.
                         inner.auto.restore = None;
                         inner.auto.armed = true;
                     }
+                    // A failed restore keeps `restore`: the next reading
+                    // tries again.
                 }
             }
         }
@@ -557,8 +567,17 @@ pub async fn feed(
     warnings: mpsc::Sender<Reading>,
     power: Arc<PowerService>,
 ) {
+    // The power service takes its readings in a task of its own, in order:
+    // a slow profile change (the daemon hung, the service's lock held) must
+    // not hold back a critical warning. Readings are few and small.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(reading) = rx.recv().await {
+            power.set_battery(reading).await;
+        }
+    });
     while let Some(reading) = readings.recv().await {
-        power.set_battery(reading).await;
+        let _ = tx.send(reading);
         if warnings.send(reading).await.is_err() {
             return;
         }
