@@ -8,7 +8,9 @@
 //
 // DesktopWidgets holds it, rather than the card, so that the card can
 // stay out of the columns until GitHub has answered and drop out when the
-// project has no GitHub; it exists only while the desktop shows.
+// project has no GitHub. It is kept while the desktop is hidden, but asks
+// nothing then (`paused`): a read it would have made waits for the desktop
+// to show, and showing reads again.
 import QtQuick
 import ".."
 import "desktop.js" as Desktop
@@ -27,6 +29,8 @@ Item {
     property var pullsError: null
     // Whether the card is in the columns now (DesktopWidgets).
     property bool placed: false
+    // The desktop is hidden.
+    property bool paused: false
     // Issues turned off on the repository: the issue list is refused
     // (no_access) while pull requests read fine.
     readonly property bool issuesOff: !!error && error.reason === "no_access" && pulls !== null
@@ -50,7 +54,7 @@ Item {
     }
 
     function read() {
-        if (projectId === null)
+        if (projectId === null || paused)
             return;
         const asked = ++request;
         const project = projectId;
@@ -80,6 +84,9 @@ Item {
     }
 
     onProjectIdChanged: {
+        // Drops the last project's reads still on their way, also when
+        // read() asks nothing now (paused).
+        ++request;
         issues = null;
         pulls = null;
         error = null;
@@ -88,6 +95,10 @@ Item {
         read();
     }
     Component.onCompleted: read()
+    // Shown again: the first read for a project changed while hidden, or a
+    // fresh one (from strata-core's cache while that is fresh).
+    onPausedChanged: if (!paused && (placed || !answered))
+        read()
     // Placed again after being dropped for room: what it shows may be old.
     onPlacedChanged: {
         if (placed && answered)
@@ -95,7 +106,7 @@ Item {
     }
 
     Timer {
-        running: root.projectId !== null && root.placed
+        running: root.projectId !== null && root.placed && !root.paused
         repeat: true
         interval: Desktop.refreshMs
         onTriggered: root.read()

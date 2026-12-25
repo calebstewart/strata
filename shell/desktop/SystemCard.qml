@@ -1,8 +1,10 @@
 // The desktop's system card (#403): the CPU over the last minute and the
 // memory in use, from strata-core's sampler (`sysmon.watch`, as the system
 // monitor reads it, through DesktopWindow's SysmonWatch). It is sampled only
-// while it exists: the desktop unloads it whenever a window, a special
-// workspace or the lock screen covers it.
+// while it shows: whenever a window, a special workspace or the lock screen
+// covers the desktop, it is paused and lets the watch go, so the graph starts
+// afresh (strata-core's first sample comes a quarter second after the watch)
+// rather than with an old tail.
 import QtQuick
 import ".."
 import "../sysmon"
@@ -13,6 +15,8 @@ DesktopCard {
 
     // DesktopWindow's SysmonWatch, or null.
     property var source: null
+    // The desktop is hidden.
+    property bool paused: false
 
     readonly property var hist: source?.hist ?? ({
             total: []
@@ -23,10 +27,24 @@ DesktopCard {
     contentHeight: column.implicitHeight
 
     // Counted in and out, so the watch runs only while a card shows it.
-    Component.onCompleted: if (source)
-        source.users += 1
-    Component.onDestruction: if (source)
-        source.users -= 1
+    readonly property bool watching: source !== null && !paused
+    property var counted: null
+
+    function count() {
+        const want = watching ? source : null;
+        if (want === counted)
+            return;
+        if (counted)
+            counted.users -= 1;
+        if (want)
+            want.users += 1;
+        counted = want;
+    }
+
+    onWatchingChanged: count()
+    Component.onCompleted: count()
+    Component.onDestruction: if (counted)
+        counted.users -= 1
 
     Column {
         id: column

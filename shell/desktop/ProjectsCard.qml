@@ -5,8 +5,9 @@
 //
 // The counts are asked for (projects.githubCounts) when the card comes
 // into the columns, when the projects listed change and every 5 minutes
-// while it is there, never while it is dropped for room; strata-core
-// answers from its cache while that is fresh.
+// while it is there, never while it is dropped for room or the desktop is
+// hidden (`paused`; showing asks again); strata-core answers from its
+// cache while that is fresh.
 import QtQuick
 import ".."
 import "../overlay"
@@ -17,6 +18,8 @@ DesktopCard {
 
     property real maxHeight: 0
     property int limit: 8
+    // The desktop is hidden.
+    property bool paused: false
 
     // projects.githubCounts' answer: {id: {issues, pulls}}, or null.
     property var counts: null
@@ -27,7 +30,7 @@ DesktopCard {
 
     function readCounts() {
         const ids = Desktop.countedIds(rows);
-        if (ids.length === 0 || !visible)
+        if (ids.length === 0 || !visible || paused)
             return;
         const asked = countedKey;
         StrataState.call("projects.githubCounts", {
@@ -43,6 +46,8 @@ DesktopCard {
     onCountedKeyChanged: settle.restart()
     // In the columns (its slot is placed), or back in them.
     onVisibleChanged: settle.restart()
+    onPausedChanged: if (!paused)
+        settle.restart()
     Component.onCompleted: settle.restart()
 
     Timer {
@@ -53,7 +58,7 @@ DesktopCard {
     }
 
     Timer {
-        running: card.visible
+        running: card.visible && !card.paused
         repeat: true
         interval: Desktop.refreshMs
         onTriggered: card.readCounts()
