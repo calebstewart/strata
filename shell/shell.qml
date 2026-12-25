@@ -67,8 +67,8 @@ ShellRoot {
     // The widgets on an empty desktop (#403): under every window, on each
     // screen whose workspace has none. Now playing shares the overlay's
     // players, so a dismissal holds in both.
-    // Which monitors show the widgets, for strata-core (the weather is
-    // fetched only while one does).
+    // Which monitors show the weather card, for strata-core (the weather
+    // is fetched only while one does).
     DesktopShown {
         id: desktopShown
     }

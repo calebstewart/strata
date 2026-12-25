@@ -24,7 +24,8 @@ PanelWindow {
     // MediaInfo (the overlay's), or null.
     property var media: null
     property var names: ShellConfig.desktopWidgets
-    // DesktopShown, told whether this monitor shows the widgets; or null.
+    // DesktopShown, told whether this monitor shows the weather card; or
+    // null.
     property var reporter: null
 
     screen: modelData
@@ -73,14 +74,17 @@ PanelWindow {
     // The monitor last reported, kept for when the screen goes and
     // modelData with it.
     property string reportedAs: ""
+    // Whether the weather card is on screen here: the widgets show and
+    // their layout placed it.
+    readonly property bool weatherShown: showing && (content.item?.weatherShown ?? false)
     function report() {
         if (!reporter || !modelData)
             return;
         reportedAs = modelData.name;
-        reporter.set(reportedAs, showing);
+        reporter.set(reportedAs, weatherShown);
     }
 
-    onShowingChanged: report()
+    onWeatherShownChanged: report()
     Component.onDestruction: if (reporter && reportedAs !== "")
         reporter.set(reportedAs, false)
 

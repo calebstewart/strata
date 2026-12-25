@@ -1,6 +1,6 @@
-// Tells strata-core which monitors show the desktop widgets (#406,
-// `desktop.shown`), so the weather is fetched only while one does. Each
-// DesktopWindow sets its monitor here as its widgets come and go; the
+// Tells strata-core which monitors show the weather card on their desktop
+// (#406, `desktop.shown`), so the weather is fetched only while one does.
+// Each DesktopWindow sets its monitor here as the card comes and goes; the
 // whole list is sent when it changes, and again on a new connection
 // (strata-core forgets a connection's list when it closes).
 import QtQuick
@@ -9,7 +9,7 @@ import ".."
 Item {
     id: root
 
-    // Monitor name -> true while it shows the widgets.
+    // Monitor name -> true while it shows the weather card.
     property var showing: ({})
     // The list last sent on this connection, as JSON; "" for none yet.
     property string sent: ""

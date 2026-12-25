@@ -362,7 +362,7 @@ Item {
             compare(card.hours.length, 6);
             verify(card.rain.startsWith("Rain from "), card.rain);
             verify(!findChild(card, "status").visible, "no status while fresh");
-            verify(card.implicitHeight > slots().clock.item.implicitHeight, "taller than the clock");
+            tryVerify(() => card.implicitHeight > slots().clock.item.implicitHeight, 1000, "taller than the clock: " + card.implicitHeight + " vs " + slots().clock.item.implicitHeight);
         }
 
         function test_weather_stale() {
@@ -390,6 +390,21 @@ Item {
             StrataState.parts = Object.assign({}, StrataState.parts, { weather: null });
             settle();
             verify(!("weather" in slots()));
+            verify(!widgets.weatherShown, "no card, no fetching");
+        }
+
+        function test_weather_shown_only_when_placed() {
+            settle();
+            tryVerify(() => widgets.weatherShown);
+            // Not listed: nothing to fetch for.
+            widgets.names = ["clock", "agenda"];
+            settle();
+            tryVerify(() => !widgets.weatherShown);
+            // Listed, but dropped for room.
+            widgets.names = ["clock", "agenda", "agents", "projects", "system", "media", "weather"];
+            view.height = 300;
+            settle();
+            tryVerify(() => !widgets.weatherShown);
         }
 
         function test_desktop_shown() {

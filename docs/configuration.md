@@ -193,9 +193,9 @@ https://api.open-meteo.com/v1/forecast?latitude=51.5&longitude=-0.1
 - **No key, account, cookie or identifier.** The `User-Agent` is `strata`.
 - **What any server sees:** your IP address and the time of the request. strata can't hide those; a VPN can.
 
-It is sent only while a desktop shows (a workspace with no windows, on any monitor): when one appears and the last forecast is over 30 minutes old, then every 30 minutes while one stays. A failed request is tried again after 5 minutes, while a desktop shows. Nothing is sent while windows, comms, research or the lock screen cover the desktop. `strata weather` reads the last forecast without sending anything; `strata weather --refresh` asks again at once.
+It is sent only while the weather card shows (on a workspace with no windows, on any monitor, with `weather` in `desktop.widgets`): when it appears and the last forecast is over 30 minutes old, then every 30 minutes while it stays. A failed request is tried again after 5 minutes, while the card shows. Nothing is sent while windows, comms, research or the lock screen cover the desktop. `strata weather` reads the last forecast without sending anything; `strata weather --refresh` asks again at once.
 
-The last forecast is kept in strata-core's database, with the rounded coordinates it was for, so the card has something to show straight after login. After 2 hours without a new one, the card shows its age ("as of 07:10 · offline"). Open-Meteo's free API is for non-commercial use; see its terms.
+The last forecast is kept in strata-core's database, with the rounded coordinates it was for, so the card has something to show straight after login. It is deleted when `location` is unset or changed. After 2 hours without a new one, the card shows its age ("as of 07:10 · offline"). Open-Meteo's free API is for non-commercial use; see its terms.
 
 ## Tray
 

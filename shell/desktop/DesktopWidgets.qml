@@ -43,6 +43,12 @@ Item {
 
     // Index into shownNames -> {x, y}; absent: dropped for room.
     property var places: ({})
+    // The weather card is on screen: listed, with a location, and placed.
+    // Only then is the weather fetched (DesktopShown).
+    readonly property bool weatherShown: {
+        const i = shownNames.indexOf("weather");
+        return i >= 0 && places[i] !== undefined;
+    }
 
     // The clock ticks as the minute turns.
     property date now: new Date()

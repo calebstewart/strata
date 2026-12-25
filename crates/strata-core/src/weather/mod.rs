@@ -7,13 +7,14 @@
 //! no account. There is no time-zone fallback, unlike night light's: a
 //! forecast for a city 400 km away is worse than none.
 //!
-//! It is fetched only while a desktop shows. The shell says which monitors
-//! show one (`desktop.shown`); a connection that closes counts as showing
+//! It is fetched only while the weather card shows. The shell says which
+//! monitors show it (`desktop.shown`); a connection that closes counts as showing
 //! none. While one shows, a reading [`EVERY`] old is fetched again,
 //! checked each [`TICK`] by the wall clock (a suspend counts), and a
 //! failed fetch is tried again after [`RETRY`]. A failure keeps the last
 //! reading. The last good reading is in the store, so a restart neither
-//! fetches early nor shows nothing while offline.
+//! fetches early nor shows nothing while offline; it is deleted at start
+//! when the location or unit no longer match it.
 //!
 //! The part is rebuilt every [`TICK`] from the reading, so past hours drop
 //! off and a new day's high and low show without the network.
@@ -113,12 +114,15 @@ impl Weather {
             }
             place
         });
-        let reading = match (place, &parts.store) {
-            (Some(place), Some(store)) => {
-                load(store).filter(|r| r.place == place && r.units == units.as_str())
+        // A forecast for no place, another place or another unit is
+        // deleted, so coordinates no longer set don't stay on disk.
+        let reading = parts.store.as_ref().and_then(|store| {
+            let kept = load(store).filter(|r| Some(r.place) == place && r.units == units.as_str());
+            if kept.is_none() {
+                forget(store);
             }
-            _ => None,
-        };
+            kept
+        });
         let service = Arc::new(Self {
             hub,
             parts,
@@ -275,6 +279,12 @@ fn load(store: &Store) -> Option<Reading> {
         })
         .ok()?;
     serde_json::from_str(&body).ok()
+}
+
+fn forget(store: &Store) {
+    if let Err(err) = store.conn().execute("DELETE FROM weather_reading", []) {
+        tracing::warn!("cannot forget the weather: {err}");
+    }
 }
 
 fn save(store: &Store, reading: &Reading) {

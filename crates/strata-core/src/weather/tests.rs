@@ -417,6 +417,23 @@ async fn the_reading_survives_a_restart_for_the_same_place() {
 }
 
 #[tokio::test]
+async fn unsetting_the_location_deletes_the_stored_reading() {
+    let store = Store::open_in_memory().unwrap();
+    let s = setup(Some(LONDON), vec![Ok(answer())], Some(store.clone()));
+    s.weather.refresh().await.unwrap();
+    let count = |store: &Store| -> i64 {
+        store
+            .conn()
+            .query_row("SELECT COUNT(*) FROM weather_reading", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(count(&store), 1);
+    let off = setup(None, vec![], Some(store.clone()));
+    assert_eq!(part(&off), Value::Null);
+    assert_eq!(count(&store), 0);
+}
+
+#[tokio::test]
 async fn refresh_fetches_whatever_the_age() {
     let s = setup(Some(LONDON), vec![Ok(answer()), Ok(answer())], None);
     s.weather.refresh().await.unwrap();
