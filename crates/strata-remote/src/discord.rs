@@ -215,6 +215,12 @@ impl Discord {
 
     /// Only the bot and the owner see what it posts.
     fn private(&self, bot: Id<UserMarker>) -> Vec<PermissionOverwrite> {
+        // Discord refuses an overwrite that allows what the bot itself
+        // lacks: an install from before reactions leaves them out.
+        let mut allow = PERMISSIONS - Permissions::MANAGE_CHANNELS;
+        if self.no_reactions {
+            allow -= Permissions::ADD_REACTIONS;
+        }
         vec![
             PermissionOverwrite {
                 allow: Permissions::empty(),
@@ -223,7 +229,7 @@ impl Discord {
                 kind: PermissionOverwriteType::Role,
             },
             PermissionOverwrite {
-                allow: PERMISSIONS - Permissions::MANAGE_CHANNELS,
+                allow,
                 deny: Permissions::empty(),
                 id: bot.cast(),
                 kind: PermissionOverwriteType::Member,

@@ -552,7 +552,7 @@ const EDITED: &str = "⚠️";
 
 impl Bridge {
     /// Runs until strata-core goes away.
-    pub async fn run(core: Core, mut updates: mpsc::Receiver<Update>) {
+    pub async fn run(core: Core, mut updates: mpsc::UnboundedReceiver<Update>) {
         let (incoming_tx, mut incoming) = mpsc::channel(64);
         let (jobs, mut queue) = mpsc::unbounded_channel::<Job>();
         let poster = tokio::spawn(async move {
@@ -1402,6 +1402,13 @@ impl Bridge {
         if !self.world.remote.settings.free_text {
             return Err("typing to agents from the phone is off".into());
         }
+        // strata-core refuses commands too; checked here first so an
+        // intake isn't opened for one.
+        match text.trim_start().chars().next() {
+            Some('/') => return Err("commands can't be sent from the phone".into()),
+            Some('!') => return Err("shell commands can't be sent from the phone".into()),
+            _ => {}
+        }
         let agent = match (intake_of(key), self.world.agent_of(key)) {
             (_, Some(agent)) => agent,
             (Some(project), None) => {
@@ -1503,9 +1510,15 @@ impl Bridge {
                 return Some(reply("Not yours to use."));
             }
             let key = interaction.channel.as_ref().and_then(|c| self.key_at(c.id));
-            let agent = key.as_deref().and_then(|k| self.world.agent_of(k));
-            let project = key.as_deref().and_then(intake_of);
-            let params = json!({ "agent": agent, "project": project });
+            // An intake channel opens its project's intake; any other
+            // channel its agent. agent.window.open takes exactly one.
+            let params = match key.as_deref() {
+                Some(k) => match intake_of(k) {
+                    Some(project) => json!({ "project": project }),
+                    None => json!({ "agent": self.world.agent_of(k) }),
+                },
+                None => json!({ "agent": null }),
+            };
             return Some(match self.core.call("agent.window.open", params).await {
                 Ok(_) => reply("Opened at your desk."),
                 Err(err) => reply(&format!("Could not open it: {err}")),

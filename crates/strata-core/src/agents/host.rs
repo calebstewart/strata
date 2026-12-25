@@ -1591,6 +1591,9 @@ impl AgentService {
         if phone {
             // The phone's marker after the text: it reads back as `via`.
             check_prompt(&text)?;
+            if let Some(why) = super::phone::refused(&text) {
+                return Err(RpcError::invalid_params(why));
+            }
             prompt = super::phone::mark(&text);
         }
         if let Some(a) = &around {

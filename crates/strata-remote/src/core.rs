@@ -56,7 +56,7 @@ pub enum Update {
 impl Core {
     /// Connects and subscribes to [`PARTS`]. The receiver gets the whole
     /// state first, then each change; it closes when strata-core goes away.
-    pub async fn connect(path: &Path) -> Result<(Self, mpsc::Receiver<Update>), String> {
+    pub async fn connect(path: &Path) -> Result<(Self, mpsc::UnboundedReceiver<Update>), String> {
         let stream = UnixStream::connect(path)
             .await
             .map_err(|e| format!("cannot connect to {}: {e}", path.display()))?;
@@ -66,7 +66,10 @@ impl Core {
             pending: Pending::default(),
             next: Arc::new(AtomicU64::new(SUBSCRIBE + 1)),
         };
-        let (updates, rx) = mpsc::channel(256);
+        // Unbounded: the reader also delivers call replies, so it must never
+        // wait for the bridge to drain updates while the bridge waits on a
+        // reply.
+        let (updates, rx) = mpsc::unbounded_channel();
         let pending = core.pending.clone();
         let mut lines = BufReader::new(read).lines();
         tokio::spawn(async move {
@@ -81,7 +84,7 @@ impl Core {
                         Some(result) => Update::All(parts_of(result)),
                         None => break,
                     };
-                    if updates.send(update).await.is_err() {
+                    if updates.send(update).is_err() {
                         break;
                     }
                     continue;
@@ -116,7 +119,7 @@ impl Core {
                     }
                     _ => continue,
                 };
-                if updates.send(update).await.is_err() {
+                if updates.send(update).is_err() {
                     break;
                 }
             }

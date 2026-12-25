@@ -25,6 +25,17 @@ pub fn mark(text: &str) -> String {
     format!("{}\n\n{MARK}", text.trim_end())
 }
 
+/// Why `text` can't come from the phone, if it can't: a command (`/compact`,
+/// `!ls`) would take the marker as its arguments and read back without it,
+/// so commands stay at the desk.
+pub fn refused(text: &str) -> Option<&'static str> {
+    match text.trim_start().chars().next() {
+        Some('/') => Some("commands can't be sent from the phone"),
+        Some('!') => Some("shell commands can't be sent from the phone"),
+        _ => None,
+    }
+}
+
 /// `text` without a marker at its end, and whether it had one.
 pub fn split(text: &str) -> (String, bool) {
     let trimmed = text.trim_end();
@@ -46,5 +57,13 @@ mod tests {
         // Only at the end: quoted mid-text, it is the user's words.
         let quoted = format!("{MARK}\n\nwhat is this?");
         assert_eq!(split(&quoted), (quoted.clone(), false));
+    }
+
+    #[test]
+    fn commands_stay_at_the_desk() {
+        assert!(refused("/compact").is_some());
+        assert!(refused("  /model opus").is_some());
+        assert!(refused("!ls").is_some());
+        assert!(refused("look at /etc/hosts").is_none());
     }
 }

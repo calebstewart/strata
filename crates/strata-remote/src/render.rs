@@ -69,7 +69,7 @@ pub fn markup(markup: &str) -> String {
                     let href = t["a href=\"".len()..].trim_end_matches('"');
                     // The link's own text is the same address: written once.
                     out.push('<');
-                    out.push_str(&unentity(href));
+                    out.push_str(&link_address(&unentity(href)));
                     out.push('>');
                     in_link = true;
                 }
@@ -101,6 +101,27 @@ fn inline_code(text: &str) -> String {
     } else {
         format!("`{text}`")
     }
+}
+
+/// A link's address, safe between `<` and `>`: whatever could close the
+/// brackets or start markdown is percent-encoded, so no text after it can
+/// become a link of its own.
+fn link_address(href: &str) -> String {
+    let mut out = String::with_capacity(href.len());
+    for c in href.chars() {
+        if c.is_whitespace()
+            || c.is_control()
+            || matches!(c, '<' | '>' | '"' | '`' | '[' | ']' | '(' | ')' | '\\')
+        {
+            let mut buf = [0; 4];
+            for b in c.encode_utf8(&mut buf).bytes() {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn unentity(text: &str) -> String {
@@ -249,6 +270,17 @@ pub fn reply(blocks: &[Block], max: usize) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_address_cannot_close_its_brackets() {
+        let hostile = "x <a href=\"https://a.example/&gt;[Click](https://evil.example)\">x</a>";
+        let out = markup(hostile);
+        assert_eq!(
+            out,
+            "x <https://a.example/%3E%5BClick%5D%28https://evil.example%29>"
+        );
+        assert_eq!(out.matches('>').count(), 1);
+    }
 
     fn para(m: &str) -> Block {
         Block {
