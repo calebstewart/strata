@@ -5,7 +5,9 @@
 // issues on Home or for a project without GitHub, no player) drops out, and
 // the next moves up. desktop.js splits them into the left and right
 // columns so the taller is as short as it can be, and drops widgets from
-// the end of the list when they do not fit.
+// the end of the list when they do not fit. The column the issues card is
+// in is wider than the other (desktopWideColumnWidth), for its titles; each
+// is at most a third of the screen, so they never meet.
 //
 // It is built once and kept while the desktop is hidden, so it can show at
 // once, but nothing of theirs works while hidden (`paused`): the clock's
@@ -47,6 +49,10 @@ Item {
         media: (media?.players?.length ?? 0) > 0
     })
     readonly property real columnWidth: Math.min(Theme.desktopColumnWidth, width / 3)
+    readonly property real wideColumnWidth: Math.min(Theme.desktopWideColumnWidth, width / 3)
+    // The columns' widths as last laid out: wide for the issues card's.
+    property real leftWidth: columnWidth
+    property real rightWidth: columnWidth
     readonly property real gap: Theme.spaceL
     // A list widget is never taller than half the screen.
     readonly property real maxListHeight: Math.floor(height / 2)
@@ -87,17 +93,22 @@ Item {
         for (let i = 0; i < repeater.count; i++)
             heights.push(repeater.itemAt(i)?.item?.implicitHeight ?? 0);
         const [left, right] = Desktop.columns(heights, height, gap);
+        const issues = shownNames.indexOf("issues");
+        const leftW = left.includes(issues) ? wideColumnWidth : columnWidth;
+        const rightW = right.includes(issues) ? wideColumnWidth : columnWidth;
         const out = {};
         let y = 0;
         for (const i of left) {
-            out[i] = { x: 0, y: y };
+            out[i] = { x: 0, y: y, width: leftW };
             y += heights[i] + gap;
         }
         y = 0;
         for (const i of right) {
-            out[i] = { x: width - columnWidth, y: y };
+            out[i] = { x: width - rightW, y: y, width: rightW };
             y += heights[i] + gap;
         }
+        leftWidth = leftW;
+        rightWidth = rightW;
         places = out;
     }
 
@@ -218,7 +229,7 @@ Item {
             visible: place !== null
             x: place?.x ?? 0
             y: place?.y ?? 0
-            width: root.columnWidth
+            width: place?.width ?? root.columnWidth
             height: item?.implicitHeight ?? 0
             sourceComponent: ({
                     clock: clockCard,

@@ -154,9 +154,10 @@ function githubAbsent(reason) {
 }
 
 // A pull request's check state (project.pulls' `checks`) as its row says
-// it, and the colour role of its dot ("" for none).
+// it ("" for none: the row shows no check at all), and the colour role of
+// its dot ("" for none).
 function checkWord(state) {
-    return ({ passing: "checks passing", failing: "checks failing", running: "checks running" })[state] ?? "no checks";
+    return ({ passing: "passing", failing: "failing", running: "running" })[state] ?? "";
 }
 
 function checkRole(state) {

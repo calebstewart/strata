@@ -92,10 +92,10 @@ TestCase {
     }
 
     function test_github() {
-        compare(Desktop.checkWord("passing"), "checks passing");
-        compare(Desktop.checkWord("failing"), "checks failing");
-        compare(Desktop.checkWord("running"), "checks running");
-        compare(Desktop.checkWord("none"), "no checks");
+        compare(Desktop.checkWord("passing"), "passing");
+        compare(Desktop.checkWord("failing"), "failing");
+        compare(Desktop.checkWord("running"), "running");
+        compare(Desktop.checkWord("none"), "");
         compare(Desktop.checkRole("running"), "warn");
         compare(Desktop.checkRole("none"), "");
         // No GitHub here at all: the card drops out; else it says why.
