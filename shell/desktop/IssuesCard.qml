@@ -3,8 +3,10 @@
 // GithubFeed. A row opens it in the browser.
 //
 //   PULL REQUESTS 3                          owner/repo
-//   PR #410  Desktop widgets: issues and…    ● checks running
-//   #407     Desktop widgets: issues and…    PR #410
+//   PR #410  Desktop widgets: issues and pull…    ● running
+//   #407  Desktop widgets: issues and pull…         PR #410
+//
+// A part's numbers take the width of its widest one, so its titles line up.
 //
 // At most `maxHeight` tall: pull requests take up to `maxPulls` rows, the
 // issues the rest, each part's last row saying how many more. Everything
@@ -33,6 +35,25 @@ DesktopCard {
     // The list whose heading carries the repository (or the stale note).
     readonly property var firstList: pullRows.length > 0 ? feed.pulls : feed?.issues ?? null
 
+    // The widest number in `rows`, as `prefix` + it.
+    function widest(prefix, rows) {
+        return prefix + rows.reduce((m, r) => Math.max(m, r.number ?? 0), 0);
+    }
+
+    TextMetrics {
+        id: pullNumbers
+
+        font: Theme.hint
+        text: card.widest("PR #", card.pullRows)
+    }
+
+    TextMetrics {
+        id: issueNumbers
+
+        font: Theme.hint
+        text: card.widest("#", card.issueRows)
+    }
+
     // A part's height with `n` of its rows shown (Box's implicitHeight
     // less the rows left out).
     function partHeight(box, rows, n) {
@@ -54,6 +75,8 @@ DesktopCard {
         property string number
         property string detail
         property string role: ""
+        // The part's number column, its widest number.
+        property real numberWidth: 0
 
         height: Theme.spaceXl + Theme.spaceXs
 
@@ -68,8 +91,9 @@ DesktopCard {
         Text {
             id: num
 
+            objectName: "number"
             anchors.verticalCenter: parent.verticalCenter
-            width: Theme.spaceXxl + Theme.spaceL
+            width: line.numberWidth + Theme.spaceS
             textFormat: Text.PlainText
             color: Theme.text3
             font: Theme.hint
@@ -79,8 +103,8 @@ DesktopCard {
         Text {
             anchors {
                 left: num.right
-                right: right.left
-                rightMargin: Theme.spaceS
+                right: right.visible ? right.left : parent.right
+                rightMargin: right.visible ? Theme.spaceS : 0
                 verticalCenter: parent.verticalCenter
             }
             textFormat: Text.PlainText
@@ -93,6 +117,8 @@ DesktopCard {
         Row {
             id: right
 
+            objectName: "detail"
+            visible: line.detail !== ""
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.spaceXs + Theme.spaceXs / 2
@@ -137,6 +163,7 @@ DesktopCard {
 
         delegate: GithubRow {
             width: pullsBox.listWidth
+            numberWidth: pullNumbers.advanceWidth
             number: "PR #" + modelData.number
             detail: Desktop.checkWord(modelData.checks)
             role: Desktop.checkRole(modelData.checks)
@@ -166,6 +193,7 @@ DesktopCard {
 
         delegate: GithubRow {
             width: issuesBox.listWidth
+            numberWidth: issueNumbers.advanceWidth
             number: "#" + modelData.number
             detail: (modelData.pulls ?? []).length > 0 ? "PR #" + modelData.pulls[0].number : ""
         }

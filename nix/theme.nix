@@ -233,6 +233,9 @@ rec {
       # A column of desktop widgets (#403), at most: on a narrow screen the
       # columns take a third of its width each.
       desktopColumn = 400;
+      # The column holding the issues card, wider for its titles: also at
+      # most a third of the screen.
+      desktopWideColumn = 600;
       # The weather card's glyph for now (#406), beside the display type.
       weatherGlyph = 44;
     };
@@ -468,6 +471,7 @@ rec {
           readonly property real agendaWidth: ${num t.size.agenda} * scale
           // A column of desktop widgets, at most (#403).
           readonly property real desktopColumnWidth: ${num t.size.desktopColumn} * scale
+          readonly property real desktopWideColumnWidth: ${num t.size.desktopWideColumn} * scale
           // The weather card's glyph for now (#406).
           readonly property real weatherGlyphSize: ${num t.size.weatherGlyph} * scale
 

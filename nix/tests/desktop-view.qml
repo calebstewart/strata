@@ -94,6 +94,7 @@ Item {
             widgets.names = ["clock", "weather", "agenda", "agents", "projects", "system", "media"];
             widgets.project = null;
             wait(0);
+            view.width = 1500;
             view.height = 960;
         }
 
@@ -112,10 +113,13 @@ Item {
         }
 
         // What is wrong with the columns, or "": two columns at the edges,
-        // each a run of the list, none overlapping, all inside the screen.
+        // each a run of the list, each card its column's width, the columns
+        // apart, none overlapping, all inside the screen.
         function problems() {
             const s = slots();
-            const right = widgets.width - widgets.columnWidth;
+            const right = widgets.width - widgets.rightWidth;
+            if (widgets.leftWidth > right)
+                return "the columns meet";
             let prev = null;
             let column = 0;
             for (const name of widgets.shownNames) {
@@ -128,6 +132,8 @@ Item {
                     column = 1;
                 if (c.x !== (column === 0 ? 0 : right))
                     return name + " out of its run";
+                if (c.width !== (column === 0 ? widgets.leftWidth : widgets.rightWidth))
+                    return name + " " + c.width + " wide";
                 if (prev && prev.x === c.x) {
                     if (c.y < prev.y + prev.height)
                         return name + " overlaps " + prev.key;
@@ -209,6 +215,82 @@ Item {
             compare(card.pullRows.length, 2);
             compare(card.issueRows.length, 2);
             verify(card.pullsHeight > 0);
+            tryVerify(() => problems() === "", 1000, problems());
+        }
+
+        // The issues card's column is the wide one; the other stays as it
+        // was, and on a narrow screen both are a third of it at most.
+        function test_issues_column_is_wide() {
+            widgets.names = ["clock", "agents", "issues", "projects"];
+            widgets.project = { id: 1, name: "strata" };
+            for (const w of [2880, 1280, 900]) {
+                view.width = w;
+                tryVerify(() => "issues" in slots());
+                settle();
+                tryVerify(() => problems() === "", 1000, w + ": " + problems());
+                const c = slots().issues;
+                const wide = c.x === 0 ? widgets.leftWidth : widgets.rightWidth;
+                const other = c.x === 0 ? widgets.rightWidth : widgets.leftWidth;
+                compare(c.width, widgets.wideColumnWidth);
+                compare(wide, Math.min(Theme.desktopWideColumnWidth, w / 3));
+                compare(other, Math.min(Theme.desktopColumnWidth, w / 3));
+                verify(wide <= w / 3 && other <= w / 3);
+            }
+            view.width = 2880;
+            settle();
+            verify(slots().issues.width > widgets.columnWidth, "wider than the others on a wide screen");
+        }
+
+        // A part's numbers are as wide as its widest; no checks, no detail.
+        function test_issue_numbers_fit() {
+            StrataState.replies = Object.assign({}, StrataState.replies, {
+                "project.pulls": { repo: "o/r", total: 2, fetchedAt: view.noon, stale: null, pulls: [{ number: 10413, title: "A long title that elides on the desktop issues card", url: "https://github.com/o/r/pull/10413", checks: "none" }, { number: 9, title: "Short", url: "https://github.com/o/r/pull/9", checks: "passing" }] }
+            });
+            widgets.names = ["clock", "issues"];
+            widgets.project = { id: 1, name: "strata" };
+            tryVerify(() => "issues" in slots());
+            settle();
+            const card = slots().issues.item;
+            tryVerify(() => card.pullRows.length === 2);
+            const numbers = [];
+            const details = [];
+            const walk = item => {
+                for (const c of item.children) {
+                    if (c.objectName === "number")
+                        numbers.push(c);
+                    if (c.objectName === "detail")
+                        details.push(c);
+                    walk(c);
+                }
+            };
+            walk(card);
+            const pr = numbers.find(n => n.text === "PR #10413");
+            verify(pr, "the five-digit pull request is listed");
+            verify(pr.width >= pr.contentWidth, "PR #10413 fits its column: " + pr.width + " < " + pr.contentWidth);
+            const short = numbers.find(n => n.text === "PR #9");
+            compare(short.width, pr.width, "a part's titles line up");
+            const issue = numbers.find(n => n.text === "#407");
+            verify(issue.width < pr.width, "the issue part's numbers are narrower");
+            verify(issue.width >= issue.contentWidth);
+            // The first pull request has no checks: no dot, no word.
+            verify(details.some(d => !d.visible), "no checks shows nothing");
+            verify(details.some(d => d.visible), "passing still shows");
+        }
+
+        function test_agenda_heading() {
+            widgets.names = ["clock", "agenda"];
+            settle();
+            const card = slots().agenda.item;
+            const heading = findChild(card, "heading");
+            verify(heading.visible);
+            compare(heading.text, "Agenda");
+            const height = () => heading.implicitHeight + Theme.spaceS + Math.round(Theme.bodySize * 1.9) * card.rowCount + 2 * card.padding;
+            compare(card.implicitHeight, height());
+            // An empty day ("Nothing today" alone) still says what it is.
+            StrataState.parts = Object.assign({}, StrataState.parts, { calendar: Object.assign({}, StrataState.parts.calendar, { days: [{ date: "2026-12-25", events: [] }, { date: "2026-12-26", events: [] }], calendars: [{ id: "c1", name: "Work", color: 0, fetched: Date.now(), error: null }] }) });
+            tryCompare(card, "rowCount", 1);
+            verify(heading.visible, "the heading stays when the day is empty");
+            compare(card.implicitHeight, height());
             tryVerify(() => problems() === "", 1000, problems());
         }
 
