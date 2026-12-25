@@ -2,7 +2,7 @@
 
 How to use strata day to day. Agents have their own guide in [agents.md](agents.md), and every option is listed in [configuration.md](configuration.md).
 
-`Mod` below is `programs.strata.modifier`, Super by default.
+`Mod` below is `programs.strata.modifier`, Alt by default. The overlay is held on a key of its own, `programs.strata.overlay.key`, Super by default, so shortcuts are on Alt and the overlay on Super.
 
 ## First run
 
@@ -13,7 +13,7 @@ strata ping                 # is strata-core up?
 strata project open ~/src/app   # create the project and switch to it
 ```
 
-Press `Mod+Enter` for a terminal in the project, and hold `Mod` to see the overlay.
+Press `Mod+Enter` for a terminal in the project, and hold `Super` to see the overlay.
 
 If something is missing, look in the logs. `journalctl --user -u strata-core` covers the daemon and `-u strata-shell` covers the UI. On Hyprland 0.57 or newer, set `wayland.windowManager.hyprland.configType = "lua"`. Without it the module warns that Hyprland ignores the config it writes.
 
@@ -27,7 +27,7 @@ strata ships a full keymap, so a host needs no Hyprland binds of its own. Each k
 
 | Key | Bind | Does |
 |---|---|---|
-| hold `Mod` | `overlay` | [Overlay](#status-line-and-overlay) |
+| hold `Super` | `overlay` | [Overlay](#status-line-and-overlay) ([`overlay.key`](configuration.md#overlay)) |
 | `Mod+Space` | `palette` | [Palette](#palette) |
 | `Mod+V` | `clipboard` | [Clipboard history](#clipboard-history) |
 | `Mod+N` | `notifications` | [Notification centre](#notifications) |
@@ -129,7 +129,7 @@ The status line is the 3px line along the top of each monitor:
 
 **Hover** the line for a moment and a strip of labels slides down: project names, the battery, with the power profile when it is not Balanced and "held at limit" while the charge limit stops charging, what the unread and agent segments mean, and what is in use by whom ("Microphone: Discord"). Click a project's slot or label to switch to it.
 
-**Hold `Mod`** and a shade pulls down on the focused monitor. It has the following. Which sliders and tiles it shows, and their order, can be [chosen](configuration.md#overlay); by default it shows all of them but VPN.
+**Hold `Super`** (the [overlay key](configuration.md#overlay)) and a shade pulls down on the focused monitor, at once. Super still reaches apps and other binds while held, so a Super chord shows the shade for as long as Super is down; [`overlay.holdDelay`](configuration.md#overlay) makes it wait instead. It has the following. Which sliders and tiles it shows, and their order, can be [chosen](configuration.md#overlay); by default it shows all of them but VPN.
 
 - **The clock and date**, with today's and tomorrow's events under them once you [add a calendar](#calendar).
 - **Volume.** Drag or scroll the slider (5% a step) and click the icon to mute. Moving a muted slider unmutes it. With two or more outputs, a chevron at the right end opens a list for choosing the output.
@@ -151,12 +151,12 @@ The status line is the 3px line along the top of each monitor:
 
 A tile reads `--` when its service is down. strata never scans for new networks or devices or pairs them; use a settings app for that.
 
-Letting go of `Mod` hides the shade, except in two cases:
+Letting go of the overlay key hides the shade, except in two cases:
 
 - **During a drag.** The shade stays until you release the mouse button.
-- **With a list open.** The shade *pins*: it stays after `Mod` is released and takes the keyboard. It closes on `Esc`, a click outside it, or a change of workspace or window. While it is pinned, an app's own `Mod`+key chords go to the shade instead.
+- **With a list open.** The shade *pins*: it stays after the key is released and takes the keyboard. It closes on `Esc`, a click outside it, or a change of workspace or window. While it is pinned, an app's own key chords go to the shade instead.
 
-If your own Hyprland config binds `Mod` with a mouse button (`bindm = SUPER, mouse:272, movewindow`), Hyprland takes those clicks before the shade sees them.
+If your own Hyprland config binds the overlay key with a mouse button (`bindm = SUPER, mouse:272, movewindow`), Hyprland takes those clicks before the shade sees them.
 
 ### Calendar
 

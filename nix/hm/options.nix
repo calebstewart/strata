@@ -551,6 +551,47 @@ in
       '';
     };
 
+    # The overlay's own hold key, apart from `modifier` so the shortcut
+    # prefix and the glance can be different keys.
+    overlay.key = lib.mkOption {
+      type = lib.types.enum [
+        "SUPER"
+        "ALT"
+        "CTRL"
+        "SHIFT"
+      ];
+      default = "SUPER";
+      example = "ALT";
+      description = ''
+        The key held to show the overlay: the left one of that modifier
+        (`Super_L`, `Alt_L`, `Control_L`, `Shift_L`), bound as
+        {option}`programs.strata.binds.overlay`. It is separate from
+        {option}`programs.strata.modifier`: by default strata's shortcuts
+        are on Alt and the overlay is on Super.
+
+        The key still reaches applications and other binds while held.
+        With {option}`overlay.holdDelay` at 0, every chord on this key
+        (a compositor bind, a launcher) shows the shade for as long as the
+        key is down. When this is the same key as
+        {option}`programs.strata.modifier`, that is every strata shortcut:
+        set {option}`overlay.holdDelay` to about 300 then, as before this
+        option existed.
+      '';
+    };
+
+    overlay.holdDelay = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 0;
+      example = 300;
+      description = ''
+        Milliseconds {option}`overlay.key` has to be held before the shade
+        shows. 0 shows it on the key-down. A delay keeps a quick chord on
+        the key from showing the shade; 300 is long enough for most.
+        `overlay.key = "ALT"` with `overlay.holdDelay = 300` is the
+        behaviour before these options.
+      '';
+    };
+
     fonts = {
       sans = fontOption {
         what = "sans-serif face, for nearly all of strata's UI text";
@@ -606,9 +647,13 @@ in
         "CTRL"
         "SHIFT"
       ];
-      default = "SUPER";
-      example = "ALT";
-      description = "Modifier strata's own key bindings use unless a binding says otherwise.";
+      default = "ALT";
+      example = "SUPER";
+      description = ''
+        Modifier strata's own key bindings use unless a binding says
+        otherwise. Alt, so that Super is free for the overlay
+        ({option}`programs.strata.overlay.key`).
+      '';
     };
 
     lock = {

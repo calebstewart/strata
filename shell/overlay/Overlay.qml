@@ -1,14 +1,14 @@
-// The hold-Alt overlay: state, IPC, and a pull-down shade on the focused
+// The held-key overlay: state, IPC, and a pull-down shade on the focused
 // screen (OverlayWindow).
 //
-// Held-modifier behaviour (see the `overlay` bind in nix/hm/services.nix):
-// the modifier key is bound to the `strata:overlay` global shortcut, so
-// Hyprland reports its key-down and key-up here, in order and in-process.
-// The `press`/`release` IPC calls do the same for scripts and other
-// compositor setups. The overlay appears only once the
-// key has been held for `holdDelay`, so a quick Alt+key chord never flashes
-// it, and it hides again if the focused window or workspace changes
-// (something was triggered with the held key). `open`, `close` and `toggle`
+// Held-key behaviour (see the `overlay` bind in nix/hm/services.nix): the
+// overlay's key (programs.strata.overlay.key, Super by default) is bound to
+// the `strata:overlay` global shortcut, so Hyprland reports its key-down and
+// key-up here, in order and in-process. The `press`/`release` IPC calls do
+// the same for scripts and other compositor setups. The overlay appears once
+// the key has been held for `holdDelay` (ShellConfig.overlayHoldDelay, 0 by
+// default: on the press), and it hides again if the focused window or
+// workspace changes (something was triggered with the held key). `open`, `close` and `toggle`
 // exist for manual use and as a fallback bind.
 //
 // The tiles work with the pointer while the key is held. Releasing it in the
@@ -83,6 +83,8 @@ Scope {
     OverlayState {
         id: machine
 
+        holdDelay: ShellConfig.overlayHoldDelay
+
         onShowing: {
             root.now = new Date();
             root.screen = FocusedScreen.screen;
@@ -109,7 +111,7 @@ Scope {
         }
     }
 
-    // Bound to the held modifier by `programs.strata.binds.overlay`.
+    // Bound to programs.strata.overlay.key by `programs.strata.binds.overlay`.
     GlobalShortcut {
         appid: "strata"
         name: "overlay"

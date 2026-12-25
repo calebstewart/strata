@@ -19,7 +19,7 @@ in
 {
   config = lib.mkIf cfg.enable {
     programs.strata.binds.system-monitor = {
-      # Alt+M with the author's modifier; Super+M by default.
+      # Mod+M: Alt+M by default.
       key = lib.mkDefault "M";
       lua = lib.mkDefault ''hl.dsp.exec_cmd("${toggle}")'';
       hyprlang = lib.mkDefault "exec, ${toggle}";

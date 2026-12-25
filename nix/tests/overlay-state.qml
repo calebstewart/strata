@@ -1,6 +1,7 @@
 // The overlay's show, hide and pinned rules (shell/overlay/OverlayState.qml);
-// run by nix/tests/overlay-state.nix. Short delays stand in for the real
-// ones; `press`/`release` are the held key, `pointer*`/`interact`/`pin` what
+// run by nix/tests/overlay-state.nix. `overlay` has a short hold delay in
+// place of one a home sets; `instant` keeps the default, 0, which shows on
+// the press itself; `press`/`release` are the held key, `pointer*`/`interact`/`pin` what
 // a tile reports, and `close` Escape, focus loss or the `close` IPC call.
 import QtQuick
 import QtTest
@@ -16,11 +17,18 @@ Item {
         maxVisible: 300
     }
 
+    OverlayState {
+        id: instant
+
+        maxVisible: 300
+    }
+
     TestCase {
         name: "OverlayState"
 
         function init() {
             overlay.close();
+            instant.close();
         }
 
         function held() {
@@ -170,6 +178,82 @@ Item {
             overlay.show();
             overlay.showing.disconnect(f);
             compare(seen, false);
+        }
+    
+        // No delay is the default, and the press shows the shade before it
+        // returns: no timer tick in between.
+        function test_noDelayShowsOnPress() {
+            compare(instant.holdDelay, 0);
+            instant.press();
+            compare(instant.shown, true);
+            instant.release();
+            compare(instant.shown, false);
+        }
+
+        function test_noDelayShowingBeforeShown() {
+            let seen = null;
+            const f = () => seen = instant.shown;
+            instant.showing.connect(f);
+            instant.press();
+            instant.showing.disconnect(f);
+            compare(seen, false);
+            compare(instant.shown, true);
+        }
+
+        function test_noDelayPressWhileShownKeepsIt() {
+            let showings = 0;
+            const f = () => showings++;
+            instant.showing.connect(f);
+            instant.press();
+            instant.press();
+            instant.showing.disconnect(f);
+            compare(showings, 1);
+            compare(instant.shown, true);
+        }
+
+        function test_noDelayReleaseMidDragWaitsForButton() {
+            instant.press();
+            instant.pointerPressed();
+            instant.release();
+            compare(instant.shown, true);
+            instant.pointerReleased();
+            tryCompare(instant, "shown", false);
+        }
+
+        function test_noDelayHeldAgainDuringDragStays() {
+            instant.press();
+            instant.pointerPressed();
+            instant.release();
+            instant.press();
+            instant.pointerReleased();
+            wait(0);
+            compare(instant.shown, true);
+            instant.release();
+            compare(instant.shown, false);
+        }
+
+        function test_noDelayPinnedIgnoresKey() {
+            instant.press();
+            instant.pin();
+            instant.release();
+            instant.press();
+            instant.release();
+            compare(instant.shown, true);
+            compare(instant.pinned, true);
+            instant.close();
+            compare(instant.shown, false);
+        }
+
+        // A close while the key is still down (a chord moved focus) stays
+        // closed until the next press.
+        function test_noDelayCloseWhileHeld() {
+            instant.press();
+            instant.close();
+            wait(50);
+            compare(instant.shown, false);
+            instant.release();
+            instant.press();
+            compare(instant.shown, true);
         }
     }
 }

@@ -19,7 +19,7 @@ With two monitors, each shows its own project, and a project remembers its monit
 
 strata has no bar. Along the top of each monitor is a 3px line of colour, and its left part is a slot for each open project, in that project's colour. The current project's slot is wider and bright, and the others are dim. The right end has the signals: cyan for unread notifications, a pulsing mauve when an agent needs you, grey for the battery, and red while an app [uses your camera, microphone or screen](apps.md#you-see-what-they-use).
 
-**Hover** the line for a moment and a strip of labels slides down under it with every project's name, so you can see which slot is which. Click a slot or a label to switch to that project. **Hold `Mod`** and the same strip is the top of the [system overlay](overlay.md).
+**Hover** the line for a moment and a strip of labels slides down under it with every project's name, so you can see which slot is which. Click a slot or a label to switch to that project. **Hold `Super`** and the same strip is the top of the [system overlay](overlay.md).
 
 ## Closing hides, opening is instant
 

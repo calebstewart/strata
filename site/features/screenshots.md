@@ -4,7 +4,7 @@ A screenshot in strata is something to hand on, usually to an agent: it waits on
 
 ## Three keys, one toast
 
-`Mod+Shift+R` picks an area with the pointer, and the screen holds still while you pick. Click a window to take just that window, or press `Esc` to cancel. `Mod+Shift+P` takes the focused monitor and `Mod+Shift+W` the focused window.
+`Mod+Shift+R` picks an area with the pointer, and the screen holds still while you pick. Click a window to take just that window, or press `Esc` to cancel. `Mod+Shift+P` takes the focused monitor and `Mod+Shift+W` the focused window. If you set `Mod` to the [overlay](overlay.md)'s key (Super for both), the shade is up while you hold it, and these two can catch it; a short [hold delay](../../docs/configuration.md#overlay) keeps it out.
 
 The shot isn't saved anywhere yet. It's kept in a temporary file until you log out, and a toast offers what to do with it:
 

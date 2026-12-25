@@ -1,11 +1,11 @@
 # The Quickshell configuration: the QML under shell/ plus a generated
 # Theme.qml and ShellConfig.qml (the settings the shell reads: the suspend
-# command, the idle chain's timeouts, the overlay's tiles and sliders, the
-# tray items kept out of the overlay, and the desktop's widgets).
+# command, the idle chain's timeouts, the overlay's tiles, sliders and hold
+# delay, the tray items kept out of the overlay, and the desktop's widgets).
 #
 # The palette, scale and font families are override arguments
 # (`themePalette`, `uiScale`, `uiFonts`, `uiReducedMotion`, `suspendCommand`, `idle`,
-# `overlayTiles`, `overlaySliders`, `trayHidden`, `desktopWidgets`; not `palette`, which callPackage
+# `overlayTiles`, `overlaySliders`, `overlayHoldDelay`, `trayHidden`, `desktopWidgets`; not `palette`, which callPackage
 # would fill with the nixpkgs package of that name), so the home-manager
 # module recolours the shell with `.override { themePalette = ...; }` and
 # only this runCommand is rebuilt. `uiFonts` holds family names only
@@ -46,6 +46,9 @@
     "brightness"
     "external"
   ],
+  # programs.strata.overlay.holdDelay: ms the overlay's key is held before
+  # the shade shows.
+  overlayHoldDelay ? 0,
   # programs.strata.tray.hidden (#343): tray items the overlay leaves out.
   trayHidden ? [ ],
   # programs.strata.desktop.widgets (#403): the widgets on an empty
@@ -111,6 +114,9 @@ runCommand "strata-shell-0.1.0"
           // toggle tiles and sliders, in order.
           readonly property var overlayTiles: ${builtins.toJSON overlayTiles}
           readonly property var overlaySliders: ${builtins.toJSON overlaySliders}
+          // programs.strata.overlay.holdDelay: ms the key is held before
+          // the shade shows; 0 at once.
+          readonly property int overlayHoldDelay: ${toString overlayHoldDelay}
           // programs.strata.tray.hidden: tray items (by app id or the
           // item's Id) the overlay leaves out; the palette still lists them.
           readonly property var trayHidden: ${builtins.toJSON trayHidden}
@@ -134,6 +140,7 @@ runCommand "strata-shell-0.1.0"
         idle
         overlayTiles
         overlaySliders
+        overlayHoldDelay
         trayHidden
         desktopWidgets
         ;
