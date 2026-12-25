@@ -333,6 +333,10 @@ struct Inner {
     /// Design requests whose Open is being carried out: a second answer
     /// meanwhile changes nothing.
     design_opening: HashSet<i64>,
+    /// When the user last dismissed a design request, by agent and path:
+    /// a plan does not ask about that page again until it changes
+    /// ([`plan`]). Not stored.
+    design_dismissed: HashMap<(String, String), i64>,
     /// Each project's current intake conversation, by project ([`intake`]).
     intakes: BTreeMap<i64, intake::Intake>,
     /// Projects whose intake is starting a session (`project.intake.start`),

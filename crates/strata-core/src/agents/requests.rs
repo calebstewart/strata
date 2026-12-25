@@ -1188,7 +1188,7 @@ impl AgentService {
     // ---- Design requests ----
 
     /// The design request of `agent`, if it has one.
-    fn design_request(inner: &Inner, agent: &str) -> Option<i64> {
+    pub(super) fn design_request(inner: &Inner, agent: &str) -> Option<i64> {
         inner
             .requests
             .values()
@@ -1331,6 +1331,11 @@ impl AgentService {
                     || inner.design_opening.contains(&request.id)
                 {
                     return Ok(Answered { answered: false });
+                }
+                if let Some(path) = request.design_path() {
+                    inner
+                        .design_dismissed
+                        .insert((request.agent.clone(), path.to_owned()), now_ms());
                 }
                 self.drop_design_request_locked(&mut inner, &request.agent, "dismissed");
                 tracing::info!("{}: the design request was dismissed", request.agent);
