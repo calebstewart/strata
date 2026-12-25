@@ -4,7 +4,9 @@
 // (#244, PowerState), watched from UPower rather than asked for, and when
 // focus mode starts or ends (#248, FocusState), watched from strata-core's
 // `notifications` part, and when night light turns on or off (#252,
-// NightLightState), watched from its `nightLight` part.
+// NightLightState), watched from its `nightLight` part, and when strata
+// switches to power saver at low battery and back (#412, PowerSaverState),
+// watched from its `power` part.
 //
 // The key binds ask for it (nix/hm/keymap.nix): each runs its wpctl or
 // brightnessctl command, then `quickshell ipc call osd volume` (or `mic`), or
@@ -94,6 +96,15 @@ Scope {
         onChanged: state.show("night")
     }
 
+    // The power saver pill (#412): power saver at low battery, and the
+    // profile back.
+    PowerSaverState {
+        id: saverState
+
+        part: StrataState.connected ? (StrataState.parts.power ?? null) : null
+        onChanged: state.show("saver")
+    }
+
     OsdState {
         id: state
 
@@ -170,6 +181,9 @@ Scope {
             nightWord: nightState.word
             nightDetail: nightState.detail
             nightOn: nightState.on
+            saverWord: saverState.word
+            saverDetail: saverState.detail
+            saverGlyph: saverState.glyph
 
             x: pill.shadowRoom
             width: implicitWidth

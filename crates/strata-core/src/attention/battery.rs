@@ -370,6 +370,7 @@ mod tests {
             low: 20,
             critical: 10,
             critical_action: action,
+            power_saver: 20,
         }
     }
 
@@ -431,6 +432,7 @@ mod tests {
             low: 0,
             critical: 0,
             critical_action: CriticalAction::Hibernate,
+            power_saver: 0,
         });
         // UPower's "empty" state at 0% is on battery.
         assert_eq!(w.update(on_battery(0.0)), vec![]);
@@ -440,6 +442,7 @@ mod tests {
             low: 20,
             critical: 0,
             critical_action: CriticalAction::Suspend,
+            power_saver: 0,
         });
         assert_eq!(w.update(on_battery(0.0)), vec![Step::Warn(Level::Low, 0)]);
         assert_eq!(w.due(), None);

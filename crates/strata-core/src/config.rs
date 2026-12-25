@@ -226,7 +226,8 @@ impl Default for SoundConfig {
     }
 }
 
-/// Battery warnings (attention::battery).
+/// Battery warnings (attention::battery), and power saver at low battery
+/// (power::auto).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct BatteryConfig {
@@ -238,6 +239,9 @@ pub struct BatteryConfig {
     pub critical: u8,
     /// What to do a minute after the critical warning if still on battery.
     pub critical_action: CriticalAction,
+    /// Switch to power saver when the charge falls to this percentage on
+    /// battery, and back on plugging in (#412). 0: never.
+    pub power_saver: u8,
 }
 
 impl Default for BatteryConfig {
@@ -246,6 +250,7 @@ impl Default for BatteryConfig {
             low: 20,
             critical: 10,
             critical_action: CriticalAction::None,
+            power_saver: 20,
         }
     }
 }
@@ -728,7 +733,7 @@ mod tests {
                 "agentHost": {"build": "/nix/store/abc-strata-sidecar-0.1.0"},
                 "design": {"viewer": ["/bin/strata-design"], "approve": {"pullRequest": false, "codeReview": true, "message": "Go."}},
                 "spend": {"weeklyAlertUsd": 50},
-                "battery": {"low": 25, "critical": 7, "criticalAction": "hibernate"},
+                "battery": {"low": 25, "critical": 7, "criticalAction": "hibernate", "powerSaver": 15},
                 "screenshots": {"dir": "/home/u/Shots", "grimblast": "/bin/grimblast", "copy": "/bin/wl-copy", "open": "/bin/xdg-open"},
                 "share": {"slurp": "/bin/slurp"},
                 "capture": {"pwDump": "/bin/pw-dump"},
@@ -759,6 +764,7 @@ mod tests {
                 low: 25,
                 critical: 7,
                 critical_action: CriticalAction::Hibernate,
+                power_saver: 15,
             }
         );
         assert!(config.remote.enable);

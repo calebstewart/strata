@@ -94,9 +94,15 @@ let
         # on its window (crates/strata-core/src/attention/comms.rs).
         comms.classes = lib.optionals cfg.spaces.comms.enable cfg.spaces.comms.classes;
         # Battery warnings and the critical action
-        # (crates/strata-core/src/attention/battery.rs).
+        # (crates/strata-core/src/attention/battery.rs), and power saver at
+        # low battery (crates/strata-core/src/power/auto.rs).
         battery = {
-          inherit (cfg.battery) low critical criticalAction;
+          inherit (cfg.battery)
+            low
+            critical
+            criticalAction
+            powerSaver
+            ;
         };
         # Night light (crates/strata-core/src/nightlight, nightlight.nix):
         # hyprsunset's tint on a schedule or by hand.

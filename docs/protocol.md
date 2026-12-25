@@ -823,16 +823,21 @@ With more than one monitor, each shows its own project (#240). A project remembe
 
 `holders`: the apps holding logind inhibitors through the portal's Inhibit, oldest first. `what` is what each stops (`idle`, `sleep`, `shutdown`), `since` when it asked (unix ms), `app` its desktop entry's name (its id without one; "An app" with no id) and `held` whether its inhibitors are held now: an idle-only holder lets go while locked. `app`, `appId` and `reason` come from the app: show them as plain text.
 
-**`power`**: the power profile and the battery's charge limit (#244; `power.*`).
+**`power`**: the power profile, the battery's charge limit and power saver at low battery (#244, #412; `power.*`).
 
 ```json
 {"profiles": {"active": "balanced", "available": ["power-saver", "balanced", "performance"],
               "degraded": "", "holds": [{"application": "steam", "profile": "performance", "reason": "game"}],
-              "previous": "balanced"},
- "charge": {"enabled": true, "end": 80, "once": false}}
+              "previous": "balanced", "auto": null},
+ "charge": {"enabled": true, "end": 80, "once": false},
+ "autoSaver": {"seq": 2, "event": "restored", "profile": "balanced", "reason": "plugged", "percent": 18}}
 ```
 
 `profiles` is `null` without power-profiles-daemon. `available` is in the daemon's order; `degraded` is why performance runs slower (`lap-detected`, `high-operating-temperature`), or `""`; `holds` are apps holding a profile. `previous` is the last profile in use other than `power-saver`, for turning power saver off again; `null` until one is seen. `charge` is `null` without a battery that supports a limit; `end` is UPower's end threshold in percent, and `once` a pending full charge (the limit off until the next unplug).
+
+`auto` is the profile strata-core goes back to while it holds power saver for a low battery, else `null`. `autoSaver` is the last thing that did since strata-core started, else `null`. `seq` counts from 1, `event` is `on` (switched to `power-saver`) or `restored` (`profile` set back), and `reason` is `low`, `plugged` or `recovered`. `percent` is the charge then, rounded. A profile picked by hand is not an event.
+
+The rule, with the threshold `battery.powerSaver` (default 20, 0 off), follows UPower's display device (any battery, through the battery warnings' follower). On battery at or below the threshold, strata-core sets `power-saver` and keeps the profile it replaced in `auto`. On plugging in, or once the charge is 5 points above the threshold, it sets that profile back if `power-saver` is still in use. It acts on changes, not on every reading: after a switch, nothing switches again until the battery is plugged in or unplugged, or the charge recovers. So a profile picked meanwhile (through strata, or any other profile showing up from the daemon) clears `auto` and is kept. Already on `power-saver` at the threshold, it does nothing and restores nothing. Starting already low switches. `auto` and whether a switch may happen are kept in the store, so a restart in between still restores and does not override a choice. Without power-profiles-daemon, or a battery (UPower's Unknown state), nothing happens. A daemon that comes back on another profile while strata-core holds power saver is set to power saver again. A reading of the daemon taken before a profile strata-core set is not believed about the profile in use.
 
 **`vpn`**: saved NetworkManager VPN and WireGuard connections (#255; `vpn.*`).
 

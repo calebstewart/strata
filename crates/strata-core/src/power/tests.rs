@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use zbus::zvariant::{OwnedValue, Value as ZValue};
 
 use super::dbus::{after_signal, parse_charge, parse_profiles};
-use super::{Backend, Charge, ChargeMode, PowerService, Profiles, Reply, Source, PART};
+use super::{Backend, Charge, ChargeMode, PowerService, Profiles, Reading, Reply, Source, PART};
 use crate::state::StateHub;
 use crate::store::Store;
 
@@ -48,7 +48,7 @@ impl Backend for Fake {
 fn setup(store: &Store) -> (Arc<PowerService>, Fake, Arc<StateHub>) {
     let fake = Fake::default();
     let hub = Arc::new(StateHub::new());
-    let service = PowerService::new(hub.clone(), store.clone(), Box::new(fake.clone()));
+    let service = PowerService::new(hub.clone(), store.clone(), Box::new(fake.clone()), 20);
     (service, fake, hub)
 }
 
@@ -80,7 +80,10 @@ fn profiles(active: &str) -> Option<Profiles> {
 async fn starts_with_neither_daemon() {
     let store = Store::open_in_memory().unwrap();
     let (_, _, hub) = setup(&store);
-    assert_eq!(part(&hub), json!({"profiles": null, "charge": null}));
+    assert_eq!(
+        part(&hub),
+        json!({"profiles": null, "charge": null, "autoSaver": null})
+    );
 }
 
 #[tokio::test]
@@ -375,4 +378,185 @@ fn looks_for_the_battery_again_until_it_has_one() {
         Some(true)
     );
     assert_eq!(after_signal(None, Some(bat)), Some(true));
+}
+
+fn on_battery(percent: f64) -> Reading {
+    Reading {
+        power: Source::Battery,
+        percent,
+    }
+}
+
+fn plugged(percent: f64) -> Reading {
+    Reading {
+        power: Source::Plugged,
+        percent,
+    }
+}
+
+#[tokio::test]
+async fn power_saver_at_low_battery_and_back_on_plugging_in() {
+    let store = Store::open_in_memory().unwrap();
+    let (service, fake, hub) = setup(&store);
+    service.set_profiles(profiles("balanced")).await;
+    service.set_battery(on_battery(30.0)).await;
+    assert!(fake.take().is_empty());
+    assert_eq!(part(&hub)["autoSaver"], Value::Null);
+
+    service.set_battery(on_battery(19.6)).await;
+    assert_eq!(fake.take(), ["profile power-saver"]);
+    let p = part(&hub);
+    assert_eq!(p["profiles"]["active"], "power-saver");
+    assert_eq!(p["profiles"]["auto"], "balanced");
+    assert_eq!(p["profiles"]["previous"], "balanced");
+    assert_eq!(
+        p["autoSaver"],
+        json!({"seq": 1, "event": "on", "profile": "power-saver", "reason": "low", "percent": 20})
+    );
+    // The daemon's notice of it is no pick of the user's.
+    service.set_profiles(profiles("power-saver")).await;
+    service.set_battery(on_battery(18.0)).await;
+    assert!(fake.take().is_empty());
+
+    service.set_battery(plugged(18.0)).await;
+    assert_eq!(fake.take(), ["profile balanced"]);
+    let p = part(&hub);
+    assert_eq!(p["profiles"]["active"], "balanced");
+    assert_eq!(p["profiles"]["auto"], Value::Null);
+    assert_eq!(
+        p["autoSaver"],
+        json!({"seq": 2, "event": "restored", "profile": "balanced", "reason": "plugged", "percent": 18})
+    );
+}
+
+#[tokio::test]
+async fn a_profile_picked_after_the_switch_is_kept() {
+    let store = Store::open_in_memory().unwrap();
+    let (service, fake, hub) = setup(&store);
+    service.set_profiles(profiles("balanced")).await;
+    service.set_battery(on_battery(20.0)).await;
+    assert_eq!(fake.take(), ["profile power-saver"]);
+
+    // From the tile.
+    service.set_profile("performance").await.unwrap();
+    assert_eq!(fake.take(), ["profile performance"]);
+    assert_eq!(part(&hub)["profiles"]["auto"], Value::Null);
+    service.set_battery(on_battery(17.0)).await;
+    service.set_battery(plugged(17.0)).await;
+    assert!(fake.take().is_empty());
+
+    // From elsewhere (GNOME's settings): the daemon's notice.
+    service.set_battery(on_battery(17.0)).await;
+    assert_eq!(fake.take(), ["profile power-saver"]);
+    service.set_profiles(profiles("balanced")).await;
+    assert_eq!(part(&hub)["profiles"]["auto"], Value::Null);
+    service.set_battery(plugged(17.0)).await;
+    assert!(fake.take().is_empty());
+}
+
+#[tokio::test]
+async fn a_reading_from_before_the_switch_is_no_pick() {
+    let store = Store::open_in_memory().unwrap();
+    let (service, fake, hub) = setup(&store);
+    service.set_profiles(profiles("balanced")).await;
+    let read_at = service.profile_generation();
+    service.set_battery(on_battery(20.0)).await;
+    assert_eq!(fake.take(), ["profile power-saver"]);
+    // Read before the switch, applied after.
+    service
+        .set_profiles_read(profiles("balanced"), read_at)
+        .await;
+    assert_eq!(part(&hub)["profiles"]["active"], "power-saver");
+    assert_eq!(part(&hub)["profiles"]["auto"], "balanced");
+}
+
+#[tokio::test]
+async fn already_on_power_saver_or_without_the_daemon_nothing() {
+    let store = Store::open_in_memory().unwrap();
+    let (service, fake, hub) = setup(&store);
+    service.set_battery(on_battery(10.0)).await;
+    assert!(fake.take().is_empty());
+    assert_eq!(part(&hub)["autoSaver"], Value::Null);
+
+    let store = Store::open_in_memory().unwrap();
+    let (service, fake, hub) = setup(&store);
+    service.set_profiles(profiles("power-saver")).await;
+    service.set_battery(on_battery(10.0)).await;
+    service.set_battery(plugged(10.0)).await;
+    assert!(fake.take().is_empty());
+    assert_eq!(part(&hub)["autoSaver"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_refused_switch_is_tried_again() {
+    let store = Store::open_in_memory().unwrap();
+    let (service, fake, hub) = setup(&store);
+    service.set_profiles(profiles("balanced")).await;
+    fake.refuse.store(true, Ordering::SeqCst);
+    service.set_battery(on_battery(20.0)).await;
+    assert_eq!(fake.take(), ["profile power-saver"]);
+    assert_eq!(part(&hub)["profiles"]["active"], "balanced");
+    assert_eq!(part(&hub)["profiles"]["auto"], Value::Null);
+    fake.refuse.store(false, Ordering::SeqCst);
+    service.set_battery(on_battery(19.0)).await;
+    assert_eq!(fake.take(), ["profile power-saver"]);
+    assert_eq!(part(&hub)["profiles"]["auto"], "balanced");
+}
+
+#[tokio::test]
+async fn the_switch_survives_a_restart_and_a_daemon_restart() {
+    let store = Store::open_in_memory().unwrap();
+    {
+        let (service, fake, _) = setup(&store);
+        service.set_profiles(profiles("performance")).await;
+        service.set_battery(on_battery(15.0)).await;
+        assert_eq!(fake.take(), ["profile power-saver"]);
+    }
+    let (service, fake, hub) = setup(&store);
+    service.set_profiles(profiles("power-saver")).await;
+    assert_eq!(part(&hub)["profiles"]["auto"], "performance");
+    service.set_battery(on_battery(14.0)).await;
+    assert!(fake.take().is_empty());
+
+    // The daemon goes and comes back on another profile, still low.
+    service.set_profiles(None).await;
+    service.set_profiles(profiles("balanced")).await;
+    assert_eq!(fake.take(), ["profile power-saver"]);
+    assert_eq!(part(&hub)["profiles"]["auto"], "performance");
+
+    service.set_battery(plugged(14.0)).await;
+    assert_eq!(fake.take(), ["profile performance"]);
+}
+
+#[tokio::test]
+async fn a_choice_after_the_switch_survives_a_restart() {
+    let store = Store::open_in_memory().unwrap();
+    {
+        let (service, fake, _) = setup(&store);
+        service.set_profiles(profiles("balanced")).await;
+        service.set_battery(on_battery(15.0)).await;
+        service.set_profile("balanced").await.unwrap();
+        assert_eq!(fake.take(), ["profile power-saver", "profile balanced"]);
+    }
+    let (service, fake, _) = setup(&store);
+    service.set_profiles(profiles("balanced")).await;
+    service.set_battery(on_battery(14.0)).await;
+    assert!(fake.take().is_empty());
+}
+
+#[tokio::test]
+async fn a_refused_restore_is_tried_again() {
+    let store = Store::open_in_memory().unwrap();
+    let (service, fake, hub) = setup(&store);
+    service.set_profiles(profiles("balanced")).await;
+    service.set_battery(on_battery(20.0)).await;
+    assert_eq!(fake.take(), ["profile power-saver"]);
+    fake.refuse.store(true, Ordering::SeqCst);
+    service.set_battery(plugged(20.0)).await;
+    assert_eq!(fake.take(), ["profile balanced"]);
+    assert_eq!(part(&hub)["profiles"]["auto"], "balanced");
+    fake.refuse.store(false, Ordering::SeqCst);
+    service.set_battery(plugged(21.0)).await;
+    assert_eq!(fake.take(), ["profile balanced"]);
+    assert_eq!(part(&hub)["profiles"]["auto"], Value::Null);
 }

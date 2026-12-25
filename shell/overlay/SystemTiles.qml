@@ -787,6 +787,9 @@ Column {
             detailColor = Theme.warn;
         } else if (holds.length > 0) {
             detail = "held by " + appName(holds[0].application) + (holds.length > 1 ? " +" + (holds.length - 1) : "");
+        } else if (active === "power-saver" && (p.auto ?? "") !== "") {
+            // Switched for the battery (#412): the profile it goes back to.
+            detail = "battery low · was " + profileName(p.auto).toLowerCase();
         } else if (active === "power-saver" && (p.previous ?? "") !== "") {
             detail = "was " + profileName(p.previous).toLowerCase();
         } else {

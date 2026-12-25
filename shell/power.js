@@ -14,6 +14,17 @@ var PROFILE_NAMES = {
     "performance": "performance"
 };
 
+// The profile as a title: "Power saver", "Balanced", "Performance".
+function profileTitle(p) {
+    const name = PROFILE_NAMES[p] || p;
+    return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+// The profile's glyph, as the Power mode tile shows it.
+function profileGlyph(p) {
+    return p === "power-saver" ? "leaf" : p === "performance" ? "bolt" : "gauge";
+}
+
 function duration(secs) {
     const m = Math.round(secs / 60);
     return m < 60 ? m + " min" : Math.floor(m / 60) + "h " + (m % 60) + "m";

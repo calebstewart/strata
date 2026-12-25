@@ -228,6 +228,7 @@ programs.strata.tray.hidden = [ "nm-applet" ];
 | `battery.low` | `20` | Battery percentage for one low-battery notification, on battery only, once per discharge. `0`: off |
 | `battery.critical` | `10` | Battery percentage for a critical notification that stays until dismissed (or the battery charges). `0`: off |
 | `battery.criticalAction` | `"none"` | `"suspend"` or `"hibernate"` a minute after the critical notification, if still on battery. Never while charging |
+| `battery.powerSaver` | `20` | Battery percentage at which strata switches to [Power saver](usage.md#status-line-and-overlay) on battery, and back to the profile before it on plugging in or 5 points above. A profile you pick in between is kept. Needs power-profiles-daemon. `0`: off |
 
 ## Notifications
 
@@ -289,6 +290,8 @@ programs.strata.chargeLimit = 85;
 | `chargeLimit` | `null` | The percentage the battery stops charging at while the limit is on, 20 to 100. `null` leaves UPower's own (80%). Written to UPower's hwdb (`CHARGE_LIMIT`), with a start threshold 10 below for batteries that have one; applies after a reboot, or `udevadm trigger -s power_supply` and a restart of `upower.service` |
 
 Turning the limit on or off is not an option: the tile and the palette do it, and UPower remembers it across reboots.
+
+Switching to Power saver at low battery is on by default at 20%: see `battery.powerSaver` under [Lock and idle](#lock-and-idle).
 
 ## Night light
 

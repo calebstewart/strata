@@ -27,7 +27,8 @@
 //! - `nightlight`: night light, hyprsunset's tint on a schedule or by hand.
 //! - `weather`: the desktop's weather card, from Open-Meteo, fetched only
 //!   with a location set and while a desktop shows.
-//! - `power`: the power profile and the battery's charge limit, through
+//! - `power`: the power profile, the battery's charge limit and power saver
+//!   at low battery, through
 //!   power-profiles-daemon and UPower.
 //! - `tiles`: external overlay tiles, asked for over D-Bus by apps and
 //!   shown once the user approves them.
@@ -466,17 +467,44 @@ async fn run(config: Config) -> Result<(), String> {
         inhibits.carry_over(saved, ours.into_iter().collect());
     }
 
-    // Low and critical battery warnings, from UPower. Apps' sleep
-    // inhibitors would make logind refuse the critical action, so they go
-    // first.
+    // The power profile and the charge limit, on the system bus.
+    let power = match zbus::Connection::system().await {
+        Ok(connection) => {
+            let dbus = Arc::new(power::dbus::Dbus::new(connection));
+            let service = power::PowerService::new(
+                hub.clone(),
+                power_store,
+                Box::new(dbus.clone()),
+                battery.power_saver,
+            );
+            tokio::spawn(power::dbus::follow_profiles(dbus.clone(), service.clone()));
+            tokio::spawn(power::dbus::follow_charge(dbus, service.clone()));
+            service
+        }
+        Err(err) => {
+            tracing::warn!("no system bus ({err}); no power profiles or charge limit");
+            power::PowerService::new(
+                hub.clone(),
+                power_store,
+                Box::new(power::dbus::Unavailable),
+                battery.power_saver,
+            )
+        }
+    };
+
+    // Low and critical battery warnings, from UPower, and power saver at
+    // low battery (#412) from the same readings. Apps' sleep inhibitors
+    // would make logind refuse the critical action, so they go first.
     {
         let (tx, rx) = mpsc::channel(16);
         tokio::spawn(attention::battery::follow_upower(tx));
+        let (warn_tx, warn_rx) = mpsc::channel(16);
+        tokio::spawn(power::feed(rx, warn_tx, power.clone()));
         let sleeper_inhibits = inhibits.clone();
         tokio::spawn(attention::battery::run(
             battery,
             notifications.clone(),
-            rx,
+            warn_rx,
             Arc::new(move |action| {
                 let inhibits = sleeper_inhibits.clone();
                 Box::pin(async move {
@@ -488,22 +516,6 @@ async fn run(config: Config) -> Result<(), String> {
             }),
         ));
     }
-
-    // The power profile and the charge limit, on the system bus.
-    let power = match zbus::Connection::system().await {
-        Ok(connection) => {
-            let dbus = Arc::new(power::dbus::Dbus::new(connection));
-            let service =
-                power::PowerService::new(hub.clone(), power_store, Box::new(dbus.clone()));
-            tokio::spawn(power::dbus::follow_profiles(dbus.clone(), service.clone()));
-            tokio::spawn(power::dbus::follow_charge(dbus, service.clone()));
-            service
-        }
-        Err(err) => {
-            tracing::warn!("no system bus ({err}); no power profiles or charge limit");
-            power::PowerService::new(hub.clone(), power_store, Box::new(power::dbus::Unavailable))
-        }
-    };
 
     // Saved VPNs (#255), through NetworkManager on the system bus.
     let vpn = match zbus::Connection::system().await {
