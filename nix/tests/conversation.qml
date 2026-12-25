@@ -311,6 +311,24 @@ Item {
             verify(alone.parent.height > 0);
         }
 
+        // A session's proposal the user started: a green line that goes to
+        // the new session while it is open in the window.
+        function test_aStartedProposalGoesToItsSession() {
+            const started = { status: "proposal_started", ok: true, text: "Started \"Volume\" on \"sound-volume\"", agent: "claude-code:child", created: false };
+            const visible = name => find(list.contentItem, c => c.objectName === name && c.visible);
+            push({ id: "ps1", at: 0, kind: "prompt", text: "now #423", truncated: false, receipts: [started] });
+            tryVerify(() => visible("receiptLine").some(l => l.text === "✓ Started \"Volume\" on \"sound-volume\""));
+            compare(visible("receiptGoTo").length, 0);
+            compare(visible("receiptStart").length, 0);
+            const opened = [];
+            conv.receiptOpenSession.connect(agent => opened.push(agent));
+            conv.liveSession = id => id === "claude-code:child" ? id : "";
+            tryVerify(() => visible("receiptGoTo").length === 1);
+            visible("receiptGoTo")[0].clicked();
+            compare(opened, ["claude-code:child"]);
+            conv.liveSession = id => "";
+        }
+
         // An approval (#386) shows a green line over its text, the
         // marker never.
         function test_anApprovalIsMarked() {

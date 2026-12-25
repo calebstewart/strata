@@ -12761,3 +12761,362 @@ async fn start_from_the_phone_takes_the_current_card_unedited_and_goes_to_the_ph
     assert_eq!(entry["remote"], true);
     assert_eq!(entry["relay"], true);
 }
+
+// ---- Session proposals: a regular session's card ----
+
+async fn session_tool(
+    registry: &Registry,
+    id: &str,
+    action: &str,
+    args: Value,
+) -> Result<Value, RpcError> {
+    let mut params = args;
+    params["session"] = json!(intake_session(id));
+    params["action"] = json!(action);
+    registry.call("agent.host.session", params).await
+}
+
+#[tokio::test]
+async fn each_session_has_its_own_card_and_proposing_never_spawns() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (host, _, _) = attach(&service, vec![]);
+    let a = spawn_in(&service, &dirs[0]).await;
+    let b = spawn_in(&service, &dirs[0]).await;
+    run_git(Path::new(&dirs[0]), &["branch", "old-work"]);
+    host.calls();
+
+    let card = session_tool(
+        &registry,
+        &a.agent,
+        "propose_session",
+        json!({"title": "Sounds: volume", "branch": "sound-volume",
+               "brief": "Goal: per-app volume", "plan": true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(card["branch"], "sound-volume");
+    assert_eq!(card["mode"], "plan");
+    session_tool(
+        &registry,
+        &b.agent,
+        "propose_session",
+        json!({"title": "Lock: date", "branch": "lock-date", "brief": "Goal: the date"}),
+    )
+    .await
+    .unwrap();
+
+    // Each card is its own agent's; nothing was spawned or sent.
+    assert_eq!(
+        agent_entry(&f, &a.agent)["proposal"]["title"],
+        "Sounds: volume"
+    );
+    assert_eq!(agent_entry(&f, &b.agent)["proposal"]["title"], "Lock: date");
+    assert!(host.calls().is_empty());
+    assert_eq!(service.list().len(), 2);
+
+    // A second proposal replaces the first; a taken branch is refused and
+    // leaves the card as it was.
+    session_tool(
+        &registry,
+        &a.agent,
+        "propose_session",
+        json!({"title": "Sounds: mute", "branch": "sound-mute", "brief": "Goal: mute"}),
+    )
+    .await
+    .unwrap();
+    let err = session_tool(
+        &registry,
+        &a.agent,
+        "propose_session",
+        json!({"title": "Old", "branch": "old-work", "brief": "Goal: x"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.message.contains("taken"), "{}", err.message);
+    assert_eq!(
+        agent_entry(&f, &a.agent)["proposal"]["title"],
+        "Sounds: mute"
+    );
+    assert_eq!(agent_entry(&f, &b.agent)["proposal"]["title"], "Lock: date");
+}
+
+#[tokio::test]
+async fn the_session_tools_and_the_intake_tools_are_not_each_others() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let _host = attach(&service, vec![]);
+    let regular = spawn_in(&service, &dirs[0]).await;
+    let opened = service.open_intake(1).await.unwrap();
+    let propose = json!({"title": "T", "branch": "t-branch", "brief": "Goal: x"});
+
+    let err = session_tool(&registry, &opened.agent, "propose_session", propose.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    assert!(err.message.contains("intake"), "{}", err.message);
+    let err = tool(
+        &registry,
+        &intake_session(&regular.agent),
+        "propose_session",
+        propose.clone(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    // An unknown session, and one outside every project.
+    let err = session_tool(&registry, "claude-code:nobody", "get_snapshot", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
+    let outside = f.db.path().canonicalize().unwrap().join("loose");
+    std::fs::create_dir(&outside).unwrap();
+    run_git(&outside, &["init", "--quiet", "--initial-branch", "main"]);
+    run_git(
+        &outside,
+        &["commit", "--quiet", "--allow-empty", "--message", "init"],
+    );
+    let loose = spawn_in(&service, outside.to_str().unwrap()).await;
+    let err = session_tool(&registry, &loose.agent, "propose_session", propose)
+        .await
+        .unwrap_err();
+    assert!(
+        err.message.contains("not in a strata project"),
+        "{}",
+        err.message
+    );
+    // The intake's card was never touched.
+    assert!(intake_part(&f)[0]["proposal"].is_null());
+}
+
+#[tokio::test]
+async fn start_spawns_from_the_checkout_and_tells_the_proposer() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (host, _, _) = attach(&service, vec![]);
+    let orchestrator = spawn_in(&service, &dirs[0]).await;
+    session_tool(
+        &registry,
+        &orchestrator.agent,
+        "propose_session",
+        json!({"title": "Sounds: volume", "branch": "sound-volume", "brief": "Goal: volume"}),
+    )
+    .await
+    .unwrap();
+    host.calls();
+
+    // As the user edited it.
+    let started = registry
+        .call(
+            "agent.proposal.start",
+            json!({"agent": orchestrator.agent, "title": "Sounds: per-app volume",
+                   "branch": "sound-app-volume", "brief": "Goal: per-app volume",
+                   "model": "opus", "mode": "plan"}),
+        )
+        .await
+        .unwrap();
+    let child = started["agent"].as_str().unwrap().to_owned();
+    assert_eq!(started["branch"], "sound-app-volume");
+    let calls = host.calls();
+    let spawn = calls
+        .iter()
+        .find(|(m, p)| m == "agent.host.spawn" && p["session"] == started["session"])
+        .map(|(_, p)| p.clone())
+        .unwrap();
+    // From the project's main checkout, not the orchestrator's worktree.
+    assert!(spawn["cwd"]
+        .as_str()
+        .unwrap()
+        .starts_with(&format!("{}-wt/", dirs[0])));
+    assert_eq!(spawn["prompt"], "Goal: per-app volume");
+    assert_eq!(spawn["model"], "opus");
+    assert_eq!(spawn["permissionMode"], "plan");
+
+    // The card is spent, the brief knows its proposer, and the orchestrator
+    // is still there.
+    assert!(agent_entry(&f, &orchestrator.agent)["proposal"].is_null());
+    assert_eq!(
+        service.brief(&child).unwrap().proposer.as_deref(),
+        Some(orchestrator.agent.as_str())
+    );
+    let err = registry
+        .call(
+            "agent.proposal.start",
+            json!({"agent": orchestrator.agent, "title": "Again", "branch": "again",
+                   "brief": "Goal: again"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("no proposal card"), "{}", err.message);
+
+    // Its snapshot marks the child, and get_brief names the proposer.
+    let snap = session_tool(&registry, &orchestrator.agent, "get_snapshot", json!({}))
+        .await
+        .unwrap();
+    let text = snap["snapshot"].as_str().unwrap();
+    assert!(text.contains("\"sound-app-volume\""), "{text}");
+    assert!(text.contains("(started from your proposal)"), "{text}");
+    assert!(text.contains("(this session)"), "{text}");
+    let b = session_tool(
+        &registry,
+        &orchestrator.agent,
+        "get_brief",
+        json!({"agent": "sound-app-volume"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(b["proposedBy"], orchestrator.agent.as_str());
+
+    // Its next prompt says so, once.
+    service
+        .prompt(&orchestrator.agent, "now #423".into())
+        .await
+        .unwrap();
+    let sent = host
+        .calls()
+        .into_iter()
+        .find(|(m, _)| m == "agent.host.prompt" || m == "agent.host.spawn")
+        .map(|(_, p)| p)
+        .unwrap();
+    let prompt = sent["prompt"].as_str().unwrap();
+    assert!(
+        prompt.starts_with("now #423\n\n<strata-proposal-started "),
+        "{prompt}"
+    );
+    assert!(prompt.contains(&child), "{prompt}");
+    assert_eq!(sent["text"], "now #423");
+    let (rest, receipts) = receipts::split(prompt);
+    assert_eq!(rest, "now #423");
+    assert_eq!(receipts[0].agent, child);
+    service
+        .prompt(&orchestrator.agent, "and then".into())
+        .await
+        .unwrap();
+    let sent = host
+        .calls()
+        .into_iter()
+        .find(|(m, _)| m == "agent.host.prompt" || m == "agent.host.spawn")
+        .map(|(_, p)| p)
+        .unwrap();
+    assert_eq!(sent["prompt"], "and then");
+}
+
+#[tokio::test]
+async fn only_the_user_starts_or_closes_a_card() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    // A session spawned through a fake host, which then goes; the host
+    // that comes back is a peer of the registry's.
+    let id = {
+        let (_fake, generation, _) = attach(&service, vec![]);
+        let s = spawn_in(&service, &dirs[0]).await;
+        service.host_detach(generation, now_ms());
+        s.agent
+    };
+    let host_peer = Arc::new(crate::rpc::Peer::detached());
+    service
+        .host_attach(
+            Arc::new(host::PeerHost(host_peer.clone())),
+            vec![],
+            None,
+            now_ms(),
+        )
+        .unwrap();
+    let card = session_tool(
+        &registry,
+        &id,
+        "propose_session",
+        json!({"title": "T", "branch": "t-branch", "brief": "Goal: x"}),
+    )
+    .await
+    .unwrap();
+    let at = card["proposedAt"].clone();
+    for (method, params) in [
+        (
+            "agent.proposal.start",
+            json!({"agent": id, "title": "T", "branch": "t-branch", "brief": "Goal: x"}),
+        ),
+        (
+            "agent.proposal.dismiss",
+            json!({"agent": id, "proposedAt": at}),
+        ),
+    ] {
+        let err = registry
+            .call_from(method, params, host_peer.clone())
+            .await
+            .unwrap_err();
+        assert!(
+            err.message.contains("agent host"),
+            "{method}: {}",
+            err.message
+        );
+    }
+    assert_eq!(agent_entry(&f, &id)["proposal"]["title"], "T");
+
+    // The user closes it: not an older card, then this one.
+    let err = registry
+        .call(
+            "agent.proposal.dismiss",
+            json!({"agent": id, "proposedAt": at.as_i64().unwrap() - 1}),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("not the one shown"), "{}", err.message);
+    registry
+        .call(
+            "agent.proposal.dismiss",
+            json!({"agent": id, "proposedAt": at}),
+        )
+        .await
+        .unwrap();
+    assert!(agent_entry(&f, &id)["proposal"].is_null());
+    let notes = service.card_notes(&id);
+    assert_eq!(notes.count, 1);
+    let (_, r) = receipts::split(&notes.append.unwrap());
+    assert_eq!(r[0].status, "proposal_closed");
+}
+
+#[tokio::test]
+async fn a_card_outlives_a_restart_and_goes_with_its_agent() {
+    let f = Fixture::new();
+    let id = {
+        let service = f.service();
+        let mut registry = Registry::new();
+        rpc::register(&mut registry, service.clone());
+        let dirs = project(&f, &service, &[(1, "strata")]);
+        let _host = attach(&service, vec![]);
+        let s = spawn_in(&service, &dirs[0]).await;
+        session_tool(
+            &registry,
+            &s.agent,
+            "propose_session",
+            json!({"title": "Kept", "branch": "kept", "brief": "Goal: kept"}),
+        )
+        .await
+        .unwrap();
+        s.agent
+    };
+    let service = f.service();
+    let _host = attach(&service, vec![]);
+    assert_eq!(agent_entry(&f, &id)["proposal"]["title"], "Kept");
+
+    service.forget_agent(&id).await.unwrap();
+    let rows: i64 = service
+        .store
+        .conn()
+        .query_row("SELECT count(*) FROM session_proposals", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+}

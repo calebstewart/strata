@@ -219,6 +219,7 @@ mod tests {
             intake: false,
             limit: None,
             resume_at: None,
+            proposal: None,
             remote: false,
             relay: false,
         }

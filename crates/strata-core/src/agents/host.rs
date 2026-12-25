@@ -1266,6 +1266,7 @@ impl AgentService {
                     brief: prompt.as_deref().map(brief::clean).unwrap_or_default(),
                     intake,
                     created_at: now,
+                    proposer: None,
                 };
                 if let Err(err) = brief::save(&self.store.conn(), &brief) {
                     tracing::warn!("cannot save {id}'s brief: {err}");
@@ -1595,6 +1596,12 @@ impl AgentService {
         if let Some(append) = intake.as_ref().and_then(|l| l.append.as_deref()) {
             prompt = format!("{}\n\n{append}", prompt.trim_end());
         }
+        // A regular session is told how its proposal cards ended
+        // ([`super::session_proposal`]).
+        let cards = self.card_notes(id);
+        if let Some(append) = cards.append.as_deref() {
+            prompt = format!("{}\n\n{append}", prompt.trim_end());
+        }
         let _claim;
         let (session, cwd, loaded, start) = {
             let mut inner = self.lock();
@@ -1727,6 +1734,7 @@ impl AgentService {
                 if let Some(launch) = &intake {
                     self.note_intake_prompt(id, &text, launch, now_ms());
                 }
+                self.card_notes_sent(id, cards.count);
                 self.note_prompt_model(id, &text);
                 Ok(uuid.clone())
             }
@@ -2203,6 +2211,7 @@ impl AgentService {
                 // with the hosting.
                 self.close_design_locked(&mut inner, id);
                 self.drop_review_notes_locked(&mut inner, id);
+                self.drop_card_locked(&mut inner, id);
                 self.publish(&mut inner);
             }
             let outcome = if undone {
@@ -2221,7 +2230,8 @@ impl AgentService {
         {
             let mut inner = self.lock();
             let design = self.close_design_locked(&mut inner, id);
-            if self.drop_review_notes_locked(&mut inner, id) || design {
+            let card = self.drop_card_locked(&mut inner, id);
+            if self.drop_review_notes_locked(&mut inner, id) || design || card {
                 self.publish(&mut inner);
             }
         }

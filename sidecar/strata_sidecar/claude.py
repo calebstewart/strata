@@ -44,6 +44,7 @@ from claude_agent_sdk import (
     ClaudeAgentOptions,
     CLIJSONDecodeError,
     ClaudeSDKClient,
+    create_sdk_mcp_server,
     PermissionResult,
     PermissionResultAllow,
     PermissionResultDeny,
@@ -60,8 +61,8 @@ from claude_agent_sdk import (
 # session's file (`plan_file`). Internal, so guarded where used.
 from claude_agent_sdk._internal import sessions
 
-from . import __version__, design, intake, pull_requests, titles
-from .backend import BYPASS, Ask, Design, IntakeTool
+from . import __version__, design, intake, proposals, pull_requests, titles
+from .backend import BYPASS, Ask, Design, IntakeTool, SessionTool
 from .commands import described
 from .wire import MAX_STRING, fit, to_wire
 
@@ -90,10 +91,10 @@ MAX_REQUEST_INPUT = 128 * 1024
 # (Messages are cut down to size again before strata-core sees them.)
 MAX_MESSAGE = 64 * 1024 * 1024
 
-# The design and intake tools are allowed outright on purpose
-# (`design.TOOLS`, `intake.TOOLS`), which the SDK warns shadows the
-# permission callback; every other tool still reaches it.
-for _tools in (design.TOOLS, intake.TOOLS):
+# The design, proposal and intake tools are allowed outright on purpose
+# (`design.TOOLS`, `proposals.TOOLS`, `intake.TOOLS`), which the SDK warns
+# shadows the permission callback; every other tool still reaches it.
+for _tools in (design.TOOLS, [*design.TOOLS, *proposals.TOOLS], intake.TOOLS):
     warnings.filterwarnings(
         "ignore",
         message="can_use_tool will not be invoked for: " + ", ".join(_tools) + r"\.",
@@ -253,7 +254,11 @@ def plan_file(session: str, cwd: str) -> str | None:
 
 
 def can_use_tool(
-    ask: Ask, session: str | None = None, cwd: str | None = None, designs: bool = False
+    ask: Ask,
+    session: str | None = None,
+    cwd: str | None = None,
+    designs: bool = False,
+    proposing: bool = False,
 ):
     """The SDK's permission callback: asks strata (through the host) and
     waits for the user's answer. Nothing is allowed here without one; what
@@ -263,7 +268,9 @@ def can_use_tool(
     `strata` server's `design_open` and `design_close`, are allowed without
     asking, as plan mode would otherwise ask for each revision (its
     `allowed_tools` do not reach MCP tools there); and an `ExitPlanMode`
-    call without its plan gets the session's plan file (`plan_file`)."""
+    call without its plan gets the session's plan file (`plan_file`).
+    With `proposing` (session proposals), the `strata` server's proposal
+    tools are allowed in plan mode too: they read, or only show a card."""
 
     async def callback(
         tool: str, input: dict[str, Any], ctx: ToolPermissionContext
@@ -275,6 +282,8 @@ def can_use_tool(
             and MODES.get(session) == PLAN_MODE
             and (tool in design.TOOLS or writes_a_design(tool, input, cwd))
         ):
+            return PermissionResultAllow()
+        if proposing and session is not None and MODES.get(session) == PLAN_MODE and tool in proposals.TOOLS:
             return PermissionResultAllow()
         if tool == PLAN_TOOL and session and cwd and not input.get("plan"):
             plan = await asyncio.to_thread(plan_file, session, cwd)
@@ -458,6 +467,7 @@ class ClaudeBackend:
         design_tool: Design | None = None,
         intake_snapshot: str | None = None,
         intake_tool: IntakeTool | None = None,
+        session_tool: SessionTool | None = None,
     ) -> ClaudeAgentOptions:
         extra: dict[str, str | None] = {
             # After each turn Claude Code predicts the next prompt (a
@@ -492,9 +502,18 @@ class ClaudeBackend:
                 allowed = list(intake.TOOLS)
             prompt["append"] = intake.system_prompt(intake_snapshot)
         elif design_tool is not None:
-            servers[design.SERVER] = design.server(design_tool)
+            # Session proposals: beside the design tools, in the same
+            # server, with their guidance after design mode's. Nothing else
+            # changes: the user's MCP servers and tools stay.
+            sdk_tools = design.tools(design_tool)
             allowed = list(design.TOOLS)
-            prompt["append"] = design.GUIDANCE
+            append = design.GUIDANCE
+            if session_tool is not None:
+                sdk_tools += proposals.tools(session_tool)
+                allowed += proposals.TOOLS
+                append = f"{append}\n{proposals.GUIDANCE}"
+            servers[design.SERVER] = create_sdk_mcp_server(design.SERVER, tools=sdk_tools)
+            prompt["append"] = append
         return ClaudeAgentOptions(
             cwd=cwd,
             # A new session takes the id strata chose; a resumed one keeps
@@ -502,7 +521,13 @@ class ClaudeBackend:
             session_id=None if resume else session,
             resume=session if resume else None,
             cli_path=self._cli_path,
-            can_use_tool=can_use_tool(ask, session, cwd, designs=design_tool is not None),
+            can_use_tool=can_use_tool(
+                ask,
+                session,
+                cwd,
+                designs=design_tool is not None,
+                proposing=design_tool is not None and session_tool is not None and intake_snapshot is None,
+            ),
             # None: what the user's settings say (`model`,
             # `permissions.defaultMode`).
             model=model,
@@ -537,6 +562,7 @@ class ClaudeBackend:
         intake_snapshot: str | None = None,
         intake_tool: IntakeTool | None = None,
         plan_exit: str | None = None,
+        session_tool: SessionTool | None = None,
     ) -> ClaudeSession:
         # Until Claude Code reports its own (a mode from the user's settings).
         # A session for plan mode is in it from the start: nothing runs
@@ -547,7 +573,7 @@ class ClaudeBackend:
         first, then_plan = start_mode(mode, plan_exit)
         s = ClaudeSession(
             self.options(
-                session, cwd, resume, ask, model, first, design_tool, intake_snapshot, intake_tool
+                session, cwd, resume, ask, model, first, design_tool, intake_snapshot, intake_tool, session_tool
             ),
             then_plan=then_plan,
         )

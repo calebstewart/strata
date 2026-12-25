@@ -475,6 +475,8 @@ class Host:
                         intake_snapshot=snapshot,
                         intake_tool=None if snapshot is None else partial(self._intake, session),
                         plan_exit=plan_exit,
+                        # A regular session can propose sessions (`proposals`).
+                        session_tool=None if snapshot is not None else partial(self._session_tool, session),
                     )
                 except Exception as err:
                     log.warning("cannot start session %s: %s", session, err)
@@ -985,6 +987,20 @@ class Host:
                 raise RuntimeError("strata-core is not connected; try again shortly")
             try:
                 return await core.call("agent.host.intake", params)
+            except ConnectionClosed:
+                raise RuntimeError("strata-core went away; try again shortly") from None
+
+    async def _session_tool(self, session: str, action: str, args: dict[str, Any]) -> Any:
+        """A regular session's agent calls one of its proposal tools (the
+        `strata` MCP server's, `proposals`): `agent.host.session`, and
+        strata-core's answer. Raises as `_design` does."""
+        params: dict[str, Any] = {**args, "session": session, "action": action}
+        async with self._report_lock:
+            core = self._core
+            if core is None or core.closed:
+                raise RuntimeError("strata-core is not connected; try again shortly")
+            try:
+                return await core.call("agent.host.session", params)
             except ConnectionClosed:
                 raise RuntimeError("strata-core went away; try again shortly") from None
 

@@ -323,6 +323,10 @@ pub struct SessionLine {
     pub diff: Option<DiffStat>,
     /// When its state last changed, unix milliseconds.
     pub last_activity: i64,
+    /// The session whose proposal card started it
+    /// ([`super::session_proposal`]), if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposer: Option<String>,
 }
 
 /// A parked idea ([`super::idea`]), as the snapshot and the `intake` part
@@ -383,6 +387,13 @@ impl Snapshot {
     /// (and `<` as `\u003c`), so none can close the block or pass for a
     /// line of it.
     pub fn render(&self) -> String {
+        self.render_for(None)
+    }
+
+    /// As [`render`](Self::render), for the regular session `viewer`
+    /// ([`super::session_proposal`]): its own line and the sessions its
+    /// cards started are marked.
+    pub fn render_for(&self, viewer: Option<&str>) -> String {
         let t = self.taken_at;
         let mut out = format!("<strata-snapshot project={}>\n", quote(&self.project_name));
         out.push_str(
@@ -423,8 +434,13 @@ impl Snapshot {
                 ),
                 None => "worktree gone".to_owned(),
             };
+            let mark = match viewer {
+                Some(v) if s.agent == v => "  (this session)",
+                Some(v) if s.proposer.as_deref() == Some(v) => "  (started from your proposal)",
+                _ => "",
+            };
             out.push_str(&format!(
-                "{}. {}  {}  branch {}  {}  active {}\n",
+                "{}. {}  {}  branch {}  {}  active {}{mark}\n",
                 i + 1,
                 quote(&s.title),
                 s.state.as_str(),
@@ -969,6 +985,7 @@ impl AgentService {
                         brief: None,
                         diff: None,
                         last_activity: agent.updated_at,
+                        proposer: None,
                     },
                     tree,
                 });
@@ -1006,8 +1023,12 @@ impl AgentService {
                 let brief_of = |agent: &str| brief::get(&conn, agent).ok().flatten();
                 (
                     open.iter()
-                        .map(|o| brief_of(&o.line.agent).and_then(|b| first_line(&b.brief)))
-                        .collect(),
+                        .map(|o| {
+                            brief_of(&o.line.agent)
+                                .map(|b| (first_line(&b.brief), b.proposer))
+                                .unwrap_or_default()
+                        })
+                        .collect::<Vec<_>>(),
                     orphans
                         .iter()
                         .map(|w| {
@@ -1021,8 +1042,9 @@ impl AgentService {
             let sessions = open
                 .into_iter()
                 .zip(briefs)
-                .map(|(o, brief)| SessionLine {
+                .map(|(o, (brief, proposer))| SessionLine {
                     brief,
+                    proposer,
                     diff: worktree::diff_stat(&git, &o.tree).ok(),
                     ..o.line
                 })
@@ -1199,7 +1221,12 @@ impl AgentService {
     /// Takes out of `snapshot`, built for `project` without the lock held,
     /// the sessions forgotten while it was being built: their forget could
     /// not reach a snapshot that was not stored yet.
-    fn settle_snapshot_locked(&self, inner: &Inner, project: i64, snapshot: &mut Snapshot) {
+    pub(super) fn settle_snapshot_locked(
+        &self,
+        inner: &Inner,
+        project: i64,
+        snapshot: &mut Snapshot,
+    ) {
         let gone: Vec<String> = snapshot
             .sessions
             .iter()
@@ -1383,7 +1410,7 @@ impl AgentService {
     /// The brief of one session of `project`, named by its agent id or its
     /// branch (the snapshot shows branches), the newest if several share a
     /// branch. Briefs outlive their agents, so a forgotten one's is found.
-    fn project_brief(&self, project: i64, key: &str) -> Result<brief::Brief, RpcError> {
+    pub(super) fn project_brief(&self, project: i64, key: &str) -> Result<brief::Brief, RpcError> {
         brief::find(&self.store.conn(), project, key)
             .map_err(|e| RpcError::internal(format!("cannot read the brief: {e}")))?
             .ok_or_else(|| {
@@ -1427,34 +1454,13 @@ impl AgentService {
     /// once its branch is free in the project's repository: the
     /// orchestrator is told to pick another rather than have Start fail.
     async fn propose(&self, project: i64, id: &str, proposal: Proposal) -> Result<Value, RpcError> {
-        let (repo, taken) = {
-            let inner = self.lock();
-            let repo = inner
-                .agents
-                .get(id)
-                .and_then(|a| a.cwd.clone())
-                .ok_or_else(|| RpcError::internal(format!("{id} has no directory")))?;
-            let taken: Vec<PathBuf> = inner
-                .worktrees
-                .values()
-                .map(|w| PathBuf::from(&w.path))
-                .collect();
-            (repo, taken)
-        };
-        let git = self.git();
-        let branch = proposal.branch.clone();
-        let free = tokio::task::spawn_blocking(move || {
-            worktree::name_free(&git, Path::new(&repo), &branch, &taken)
-        })
-        .await
-        .map_err(|e| RpcError::internal(format!("propose_session failed: {e}")))?;
-        if !free {
-            return Err(RpcError::invalid_params(format!(
-                "the branch {:?} is taken in this repository (a branch, a worktree or a \
-                 directory); propose another",
-                proposal.branch
-            )));
-        }
+        let repo = self
+            .lock()
+            .agents
+            .get(id)
+            .and_then(|a| a.cwd.clone())
+            .ok_or_else(|| RpcError::internal(format!("{id} has no directory")))?;
+        self.check_branch_free(repo, &proposal.branch).await?;
         let mut inner = self.lock();
         let intake = inner
             .intakes
@@ -1880,6 +1886,7 @@ mod tests {
                 deletions: 3,
             }),
             last_activity: 0,
+            proposer: None,
         }
     }
 
@@ -1948,6 +1955,27 @@ mod tests {
             "Parked ideas (1), most recently touched first:\n1. \"Dark mode\"  touched 3h ago\n"
         ));
         assert!(text.contains("- branch \"old\"  made 3d ago\n"), "{text}");
+    }
+
+    #[test]
+    fn a_session_sees_itself_and_its_children_marked() {
+        let mut s = snapshot();
+        let mut child = line(2, "Child", None);
+        child.proposer = Some("claude-code:1".into());
+        let mut other = line(3, "Other", None);
+        other.proposer = Some("claude-code:9".into());
+        s.sessions = vec![line(1, "Orchestrator", None), child, other];
+        s.sessions_total = 3;
+        let mine = s.render_for(Some("claude-code:1"));
+        assert!(mine.contains("1. \"Orchestrator\"  running  branch \"b1\"  2 files +10 -3  active 3h ago  (this session)\n"), "{mine}");
+        assert!(mine.contains("\"Child\"  running  branch \"b2\"  2 files +10 -3  active 3h ago  (started from your proposal)\n"), "{mine}");
+        assert!(
+            mine.contains("\"Other\"  running  branch \"b3\"  2 files +10 -3  active 3h ago\n"),
+            "{mine}"
+        );
+        // The intake's has no marks.
+        assert!(!s.render().contains("(this session)"));
+        assert!(!s.render().contains("your proposal"));
     }
 
     #[test]

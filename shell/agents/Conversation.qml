@@ -62,6 +62,9 @@ Item {
     // and whether one is being started. The window's, read in bindings.
     property var issueSession: n => ""
     property var issueStarting: n => false
+    // Agent `id`, if it is open in this window, else "": a started
+    // proposal's receipt goes to it.
+    property var liveSession: id => ""
 
     // What the conversation has cost so far (the last turn result's
     // running total, an estimate; -1 before any) and how many prompts it
@@ -711,7 +714,7 @@ Item {
                                 width: Math.min(implicitWidth, below.width)
                                 receipt: modelData
                                 fresh: row.key === root.lastPrompt
-                                sessionAgent: issue > 0 ? root.issueSession(issue) : ""
+                                sessionAgent: issue > 0 ? root.issueSession(issue) : modelData.status === "proposal_started" ? root.liveSession(modelData.agent ?? "") : ""
                                 startingSession: issue > 0 && root.issueStarting(issue)
                                 onStartSession: (n, repo) => root.receiptStartSession(n, repo)
                                 onEditSession: (n, repo) => root.receiptEditSession(n, repo, fresh)

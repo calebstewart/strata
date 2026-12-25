@@ -169,6 +169,13 @@ FloatingWindow {
     // can be started in the background while the first still spawns.
     property bool starting: false
     property var startingIssues: ({})
+    // A session tab's own proposal card (docs/agents.md, "Session
+    // proposals"): the selected regular session's `proposal`; the agent
+    // whose card is being started ("" for none), and the card last closed,
+    // so a second Esc before the part catches up is not an error.
+    readonly property var sessionProposal: !intakeShown && selectedId !== "new" && !!agent && agent.hosted && !agent.intake && !reviewing ? agent.proposal ?? null : null
+    property string sessionStarting: ""
+    property real sessionDismissedAt: 0
     // Counts the Starts begun: a Start that ends after another began shows
     // its session as a background one does, so it does not pull the user
     // off the list they are starting from.
@@ -748,7 +755,60 @@ FloatingWindow {
     // Esc that nothing else took, while the project tab shows a card: as
     // ProposalCard.esc. False if it did nothing.
     function escapeCard() {
+        if (sessionCard.visible)
+            return sessionCard.esc();
         return intakeShown && !!cardProposal && card.esc();
+    }
+
+    // Start on a session tab's card, with the card as edited: the session
+    // starts from the project's main checkout, as the intake card's does,
+    // and the proposing session goes on. Shows it unless `background`.
+    function startSessionProposal(title, branch, brief, model, background, mode) {
+        if (sessionStarting !== "" || !agent)
+            return;
+        const from = agent.id;
+        sessionStarting = from;
+        sessionCard.error = "";
+        const begun = beginStart();
+        const params = {
+            agent: from,
+            title: title,
+            branch: branch,
+            brief: brief
+        };
+        if (model !== "")
+            params.model = model;
+        if (mode === "plan")
+            params.mode = mode;
+        StrataState.call("agent.proposal.start", params, (err, result) => {
+            sessionStarting = "";
+            if (err) {
+                // The card stays, to fix and try again.
+                if (agent && agent.id === from)
+                    sessionCard.error = err.code === -32601 ? "Starting a session's proposal needs a newer strata-core." : err.message;
+                else
+                    status = err.message;
+                return;
+            }
+            started(result.agent, title, background || !agent || agent.id !== from, begun);
+        });
+    }
+
+    // Close on (or Esc from) a session tab's card.
+    function dismissSessionProposal() {
+        const p = sessionProposal;
+        if (!p || p.proposedAt === sessionDismissedAt)
+            return;
+        sessionDismissedAt = p.proposedAt;
+        StrataState.call("agent.proposal.dismiss", {
+            agent: agent.id,
+            proposedAt: p.proposedAt
+        }, err => {
+            if (!err)
+                return;
+            sessionDismissedAt = 0;
+            status = err.message;
+        });
     }
 
     function dropIdea(id) {
@@ -848,7 +908,7 @@ FloatingWindow {
 
     // The card docked above the reply box, if one shows: the proposal's,
     // else the GitHub write's.
-    readonly property Item dock: card.visible ? card : writeCard.visible ? writeCard : null
+    readonly property Item dock: card.visible ? card : sessionCard.visible ? sessionCard : writeCard.visible ? writeCard : null
 
     // ---- Open issues ----
 
@@ -1970,6 +2030,8 @@ FloatingWindow {
             return projectModel || "none";
         if (tab === "proposal")
             return card.model || projectModel;
+        if (tab === "sessionProposal")
+            return sessionCard.model || projectModel;
         const a = agentFor(tab);
         return a ? (a.model ?? "") : "";
     }
@@ -2101,6 +2163,10 @@ FloatingWindow {
         }
         if (tab === "proposal") {
             card.model = value === (projectModel || "default") ? "" : value;
+            return;
+        }
+        if (tab === "sessionProposal") {
+            sessionCard.model = value === (projectModel || "default") ? "" : value;
             return;
         }
         const a = agentFor(tab);
@@ -2744,6 +2810,7 @@ FloatingWindow {
                 fromIntake: win.fromIntake[agentId] === true
                 // A filed issue's receipt line, as the write card's.
                 issueSession: n => win.sessionForIssue(n)
+                liveSession: id => id !== "" && win.sessions.some(a => a.id === id) ? id : ""
                 issueStarting: n => win.issueLoading === n || win.startingIssues[n] === true
                 onReceiptStartSession: (n, repo) => win.startReceiptIssue(n, repo, win.intakeReceipt(agentId, true))
                 onReceiptEditSession: (n, repo, fresh) => win.editReceiptIssue(n, repo, win.intakeReceipt(agentId, fresh))
@@ -2880,6 +2947,36 @@ FloatingWindow {
             onModelClicked: chip => win.openModelMenu(chip, "proposal")
             // Start takes the project's default mode: the card shows it and
             // changes it, through the + new tab's menu.
+            defaultMode: win.projectMode === "" ? "" : chips.modeLabel(win.projectMode)
+            onModeClicked: chip => win.openProjectModeMenu(chip)
+        }
+
+        // A session tab's own proposal (`propose_session` from a regular
+        // session), editable until Start; Close tells the session.
+        ProposalCard {
+            id: sessionCard
+
+            objectName: "sessionProposal"
+            fromSession: true
+            visible: !!win.sessionProposal && !win.handedOff
+            anchors.bottom: reply.top
+            anchors.bottomMargin: Theme.spaceS
+            x: Theme.spaceL + Theme.spaceXs
+            width: parent.width - 2 * x
+            height: visible ? implicitHeight : 0
+            proposal: win.sessionProposal
+            starting: !!win.agent && win.sessionStarting === win.agent.id
+            modelLabel: m => chips.modelLabel(m === "" ? (win.projectModel || "default") : m)
+            onStart: (title, branch, brief, model) => win.startSessionProposal(title, branch, brief, model, false, sessionCard.mode)
+            onStartInBackground: (title, branch, brief, model) => win.startSessionProposal(title, branch, brief, model, true, sessionCard.mode)
+            busy: (win.busy || win.sending) && !win.handedOff
+            onInterrupt: win.interrupt()
+            onKeepTalking: reply.forceActiveFocus()
+            onDiscard: {
+                win.dismissSessionProposal();
+                reply.forceActiveFocus();
+            }
+            onModelClicked: chip => win.openModelMenu(chip, "sessionProposal")
             defaultMode: win.projectMode === "" ? "" : chips.modeLabel(win.projectMode)
             onModeClicked: chip => win.openProjectModeMenu(chip)
         }
@@ -3063,8 +3160,14 @@ FloatingWindow {
                                 key: "↑↓",
                                 label: "closed sessions"
                             }]);
-                if (!win.intakeShown)
+                if (!win.intakeShown) {
+                    if (sessionCard.visible && !win.plan)
+                        out.push({
+                            key: "Ctrl+Enter",
+                            label: "start the proposal"
+                        });
                     return out;
+                }
                 if (win.cardProposal)
                     out.push({
                         key: "Ctrl+Enter",
@@ -3079,10 +3182,12 @@ FloatingWindow {
             // Never the GitHub write card's: Ctrl+Enter here sends what is
             // typed (a "no, don't close it" must not close it). The card's
             // own fields and its button approve.
-            ctrlSubmits: (win.intakeShown && !!win.cardProposal) || (!!win.plan && win.selectedId !== "new")
+            ctrlSubmits: (win.intakeShown && !!win.cardProposal) || (!!win.plan && win.selectedId !== "new") || sessionCard.visible
             onCtrlSubmit: background => {
                 if (win.plan && win.selectedId !== "new")
                     win.approvePlan(win.plan.id);
+                else if (sessionCard.visible)
+                    sessionCard.submit(background);
                 else
                     card.submit(background);
             }
@@ -3116,6 +3221,8 @@ FloatingWindow {
                     return "Answer the question…";
                 if (win.plan)
                     return win.plan.ownDesign ? "What should change in the design?" : "What should change in the plan?";
+                if (win.sessionProposal)
+                    return "Edit the proposal above, or keep talking…";
                 return "Reply…";
             }
             picking: win.selectedId === "new" && win.closedSessions.length > 0

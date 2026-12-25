@@ -24,7 +24,7 @@ from claude_agent_sdk.types import _get_can_use_tool_shadowed_warning
 
 from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 
-from strata_sidecar import claude, design, intake
+from strata_sidecar import claude, design, intake, proposals
 from strata_sidecar.claude import (
     MAX_MESSAGE,
     MAX_REQUEST_INPUT,
@@ -128,6 +128,32 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
                 for action, regex, category, _, _ in warnings.filters
             )
         )
+        # With the proposal tools too: one server, both sets allowed, both
+        # guidances; nothing else about the session changes.
+        async def session_tool(action: str, args: dict[str, Any]) -> Any:
+            return None
+
+        both = ClaudeBackend().options(
+            "s1", "/src/x", False, ask, design_tool=design_tool, session_tool=session_tool
+        )
+        self.assertEqual(list(both.mcp_servers), ["strata"])  # type: ignore[arg-type]
+        self.assertEqual(both.allowed_tools, [*design.TOOLS, *proposals.TOOLS])
+        self.assertEqual(
+            both.system_prompt["append"], f"{design.GUIDANCE}\n{proposals.GUIDANCE}"  # type: ignore[index]
+        )
+        self.assertEqual((both.tools, both.disallowed_tools, both.strict_mcp_config), (None, [], False))
+        self.assertIsNone(both.setting_sources)
+        message = _get_can_use_tool_shadowed_warning(None, both.allowed_tools)
+        assert message is not None
+        self.assertTrue(
+            any(
+                action == "ignore"
+                and category is CanUseToolShadowedWarning
+                and regex is not None
+                and regex.match(message)
+                for action, regex, category, _, _ in warnings.filters
+            )
+        )
         # Without a way to reach strata-core, no tools and no guidance.
         bare = ClaudeBackend().options("s1", "/src/x", False, ask)
         self.assertEqual((bare.mcp_servers, bare.allowed_tools), ({}, []))
@@ -151,6 +177,7 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
             design_tool=design_tool,
             intake_snapshot=snapshot,
             intake_tool=intake_tool,
+            session_tool=intake_tool,
         )
         # Read-only tools are its whole tool set, the write tools denied on
         # top, and none of the user's MCP servers: their settings are still
@@ -468,6 +495,38 @@ class DesignModeTest(unittest.IsolatedAsyncioTestCase):
         await self.callback(ask, mode="default")(design.CLOSE, {}, self.context)
         await self.callback(ask, mode=None)(design.OPEN, {"path": "x.html"}, self.context)
         self.assertEqual(len(ask.calls), 4)
+
+    async def test_the_proposal_tools_ask_nobody_in_plan_mode(self) -> None:
+        ask = Asked({"decision": "deny"})
+
+        async def session_tool(action: str, args: dict[str, Any]) -> Any:
+            return None
+
+        def callback(mode: str | None, proposing: bool = True) -> Any:
+            claude.MODES.pop("s1", None)
+            if mode is not None:
+                claude.MODES["s1"] = mode
+            options = ClaudeBackend().options(
+                "s1",
+                str(self.tree),
+                resume=False,
+                ask=ask,
+                design_tool=_no_design,
+                session_tool=session_tool if proposing else None,
+            )
+            assert options.can_use_tool is not None
+            return options.can_use_tool
+
+        self.addCleanup(claude.MODES.pop, "s1", None)
+        allow = callback("plan")
+        for tool in proposals.TOOLS:
+            self.assertIsInstance(await allow(tool, {}, self.context), PermissionResultAllow, tool)
+        self.assertEqual(ask.calls, [])
+        # Without them, or out of plan mode (where `allowed_tools` covers
+        # them), the callback asks as for any tool.
+        await callback("plan", proposing=False)(proposals.PROPOSE, {}, self.context)
+        await callback("default")(proposals.PROPOSE, {}, self.context)
+        self.assertEqual(len(ask.calls), 2)
 
     async def test_a_symlinked_design_directory_is_not_a_design(self) -> None:
         ask = Asked({"decision": "deny"})
