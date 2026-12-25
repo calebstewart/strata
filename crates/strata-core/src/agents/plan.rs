@@ -193,6 +193,15 @@ impl AgentService {
             let Some(plan) = r.plan_text().map(str::to_owned) else {
                 return;
             };
+            // Design mode: the agent's own design is what it asks to have
+            // approved, and stays shown; no page is made of the plan.
+            if inner
+                .designs
+                .get(&r.agent)
+                .is_some_and(|d| d.path != PLAN_PATH)
+            {
+                return;
+            }
             // Another session's page in the same worktree is not written
             // over: refused before the file is touched, not after.
             let tree = Self::design_worktree(&mut inner, &r.agent)

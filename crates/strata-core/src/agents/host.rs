@@ -216,16 +216,6 @@ pub(super) enum ClaimKind {
 /// Review notes on their way with a prompt that has not reached the host
 /// yet: put back to wait again if it never does (an error, or the call
 /// failing), unless disarmed once the host has it.
-/// What strata says for the user around their text in a prompt
-/// ([`AgentService::prompt_around`]): `before` it, `after` it and any
-/// notes, and the `line` that stands for it in the queue and the agent's
-/// detail line when the user wrote nothing.
-pub(super) struct Around<'a> {
-    pub before: &'a str,
-    pub after: &'a str,
-    pub line: &'a str,
-}
-
 struct OnTheWay<'a> {
     service: &'a AgentService,
     id: &'a str,
@@ -1491,7 +1481,7 @@ impl AgentService {
         text: String,
         attachments: &[String],
     ) -> Result<(), RpcError> {
-        self.prompt_around(id, text, attachments, None, false)
+        self.prompt_from(id, text, attachments, false)
             .await
             .map(|_| ())
     }
@@ -1506,25 +1496,21 @@ impl AgentService {
         attachments: &[String],
         phone: bool,
     ) -> Result<String, RpcError> {
-        self.prompt_around(id, text, attachments, None, phone).await
+        self.send_prompt(id, text, attachments, phone).await
     }
 
-    /// [`prompt_with`](Self::prompt_with), with what strata says for the
-    /// user `around` their text (an approval: [`super::approve`]). `text`
-    /// stays the user's own, all that is given back if the session never
-    /// takes the prompt; with `around`, it may be empty. Returns the
-    /// prompt's uuid.
-    pub(super) async fn prompt_around(
+    /// [`prompt_from`](Self::prompt_from)'s work. Returns the prompt's
+    /// uuid.
+    async fn send_prompt(
         &self,
         id: &str,
         text: String,
         attachments: &[String],
-        around: Option<Around<'_>>,
         phone: bool,
     ) -> Result<String, RpcError> {
         let attached = self.resolve_attachments(attachments)?;
         let staged = &attached.staged;
-        if phone && (around.is_some() || !staged.is_empty() || text.trim().is_empty()) {
+        if phone && (!staged.is_empty() || text.trim().is_empty()) {
             return Err(RpcError::invalid_params(
                 "a prompt from the phone is text alone",
             ));
@@ -1550,17 +1536,7 @@ impl AgentService {
             uuid: &uuid,
             armed: reviewed.is_some(),
         };
-        // An approval goes without notes: one pinned while it was on its
-        // way would reach the agent as part of it. Review notes taken here
-        // come back (`on_the_way`).
-        if around.is_some() && (notes.is_some() || reviewed.is_some()) {
-            return Err(RpcError::invalid_params(
-                "notes were pinned meanwhile: send them, or clear them, before approving",
-            ));
-        }
-        if (notes.is_none() && reviewed.is_none() && staged.is_empty() && around.is_none())
-            || !text.trim().is_empty()
-        {
+        if (notes.is_none() && reviewed.is_none() && staged.is_empty()) || !text.trim().is_empty() {
             check_prompt(&text)?;
         }
         // The user's text, then each block, a blank line between.
@@ -1596,17 +1572,6 @@ impl AgentService {
             }
             prompt = super::phone::mark(&text);
         }
-        if let Some(a) = &around {
-            let mut whole = a.before.to_owned();
-            if !prompt.trim().is_empty() {
-                whole.push_str("\n\n");
-                whole.push_str(prompt.trim());
-            }
-            whole.push_str("\n\n");
-            whole.push_str(a.after);
-            check_prompt(&whole)?;
-            prompt = whole;
-        }
         // What stands for notes sent without text, in the queue and the
         // agent's detail line.
         let notes_line = match (sent.len(), reviewed_sent.len()) {
@@ -1614,8 +1579,7 @@ impl AgentService {
             (d, 0) => Some(format!("Design notes ({d})")),
             (0, r) => Some(format!("Review notes ({r})")),
             (d, r) => Some(format!("Notes ({})", d + r)),
-        }
-        .or_else(|| around.as_ref().map(|a| a.line.to_owned()));
+        };
         // A session reopened as transcript only has nowhere to work.
         if let Some(err) = self.worktree_gone(id) {
             return Err(err);

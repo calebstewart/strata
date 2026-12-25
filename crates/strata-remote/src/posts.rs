@@ -194,6 +194,9 @@ pub struct Proposal {
     pub brief: String,
     #[serde(default)]
     pub model: Option<String>,
+    /// `plan`: the session designs first, in plan mode.
+    #[serde(default)]
+    pub mode: Option<String>,
     pub proposed_at: i64,
 }
 
@@ -254,6 +257,9 @@ pub fn proposal(project: i64, p: &Proposal, start: &Start) -> (Message, bool) {
         "model {}",
         escape(p.model.as_deref().unwrap_or("default"), 40)
     ));
+    if p.mode.as_deref() == Some("plan") {
+        sub.push("plan mode: designs first".to_owned());
+    }
     sub.push(format!("proposed <t:{}:t>", p.proposed_at / 1000));
     let mut parts = vec![text(format!(
         "### Proposed session: {}\n-# {}",
@@ -387,6 +393,7 @@ mod tests {
             branch: "lock-footer-date".into(),
             brief: brief.into(),
             model: None,
+            mode: None,
             proposed_at: 1_797_641_900_000,
         }
     }

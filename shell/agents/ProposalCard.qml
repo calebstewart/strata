@@ -8,15 +8,18 @@
 //   brief   [Goal: …                             ]
 //           [Known: …                            ]
 //   model   [Default]
-//   mode    [Auto]  the project's default for new sessions · not this conversation
+//   mode    [Auto]  the project's default for new sessions · not this conversation  [design first]
+//   mode    [Plan · proposed]  designs first; builds once you approve · click for the project's default
 //   [Start Ctrl+Enter] [In background Ctrl+Shift+Enter] [Keep talking] [Park]
 //   <the spawn's error, if it failed>
 //
-// The mode is not the card's own: a session started from it takes the
-// project's default (#175; project.intake.start has no mode), so the chip
-// shows that default and a click opens the window's project-default menu,
-// which changes it for every new session in the project, as the + new
-// tab's link does.
+// The mode is the project's default (#175) unless the card says plan: the
+// orchestrator proposes plan mode (`plan: true`) for a session that should
+// design first, and "design first" picks it here. In plan mode the session
+// drafts its design and builds only once the user approves it; a click on
+// the chip goes back to the project's default for this session. With the
+// default, a click opens the window's project-default menu, which changes
+// it for every new session in the project, as the + new tab's link does.
 //
 // A card for a GitHub issue (`issue` set: the project tab's open issues,
 // project.issue.card) reads "From issue #N" with a link to it, and has
@@ -38,7 +41,8 @@ import ".."
 Rectangle {
     id: card
 
-    // The intake part's `proposal`: {title, branch, brief, model, proposedAt}.
+    // The intake part's `proposal`: {title, branch, brief, model, mode,
+    // proposedAt}.
     property var proposal: null
     // The model it starts on ("": Claude Code's default), changed through
     // the window's model menu (`modelClicked`), and how to name one.
@@ -47,6 +51,8 @@ Rectangle {
     // The project's default mode, as named ("": none, so Claude Code's
     // settings decide), changed through the window's menu (`modeClicked`).
     property string defaultMode: ""
+    // The session's own mode: "plan", or "" for the project's default.
+    property string mode: ""
     // Start is under way; the error the last Start ended with.
     property bool starting: false
     property string error: ""
@@ -63,7 +69,7 @@ Rectangle {
     // Changed from the proposal: Esc in a field then only leaves the field.
     readonly property bool edited: {
         const p = proposal ?? {};
-        return titleField.text !== (p.title ?? "") || branchField.text !== (p.branch ?? "") || briefField.text !== (p.brief ?? "") || model !== (p.model ?? "");
+        return titleField.text !== (p.title ?? "") || branchField.text !== (p.branch ?? "") || briefField.text !== (p.brief ?? "") || model !== (p.model ?? "") || mode !== (p.mode ?? "");
     }
     readonly property bool ready: title !== "" && branch !== "" && brief !== "" && !starting
     // Too narrow for the buttons with their keys: the labels drop them.
@@ -90,7 +96,7 @@ Rectangle {
 
     function load() {
         const p = proposal ?? {};
-        const key = JSON.stringify([p.proposedAt ?? null, p.title ?? "", p.branch ?? "", p.brief ?? "", p.model ?? null]);
+        const key = JSON.stringify([p.proposedAt ?? null, p.title ?? "", p.branch ?? "", p.brief ?? "", p.model ?? null, p.mode ?? null]);
         if (key === loaded)
             return;
         loaded = key;
@@ -98,6 +104,7 @@ Rectangle {
         branchField.text = p.branch ?? "";
         briefField.text = p.brief ?? "";
         model = p.model ?? "";
+        mode = p.mode === "plan" ? "plan" : "";
         error = "";
     }
 
@@ -407,19 +414,33 @@ Rectangle {
                 id: modeChip
 
                 objectName: "mode"
-                label: card.defaultMode === "" ? "Claude Code's settings" : card.defaultMode
-                onClicked: card.modeClicked(modeChip)
+                label: card.mode === "plan" ? ((card.proposal ?? {}).mode === "plan" ? "Plan · proposed" : "Plan") : card.defaultMode === "" ? "Claude Code's settings" : card.defaultMode
+                onClicked: {
+                    if (card.mode === "plan")
+                        card.mode = "";
+                    else
+                        card.modeClicked(modeChip);
+                }
             }
 
             Text {
                 objectName: "modeAbout"
                 anchors.verticalCenter: parent.verticalCenter
-                width: Math.max(0, parent.width - labels.width - modeChip.width - 2 * parent.spacing)
+                width: Math.max(0, parent.width - labels.width - modeChip.width - (designFirst.visible ? designFirst.width + parent.spacing : 0) - 2 * parent.spacing)
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
-                text: "the project's default for new sessions · not this conversation"
+                text: card.mode === "plan" ? "designs first; builds once you approve · click for the project's default" : "the project's default for new sessions · not this conversation"
                 color: Theme.text3
                 font: Theme.hint
+            }
+
+            ChatButton {
+                id: designFirst
+
+                objectName: "designFirst"
+                visible: card.mode !== "plan"
+                label: "design first"
+                onClicked: card.mode = "plan"
             }
         }
 

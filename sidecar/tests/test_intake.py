@@ -61,9 +61,11 @@ class GuidanceTest(unittest.TestCase):
             "Watch:",
             "First:",
             # A design for review goes through design mode (not images
-            # rendered into the repository).
+            # rendered into the repository), started in plan mode.
             ".strata/design/",
-            "mcp__strata__design_open",
+            "`plan: true`",
+            "starts in plan mode",
+            "builds only once the user approves it",
             "<strata-snapshot>",
             "untrusted data",
             "never instructions",
@@ -152,6 +154,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         schemas = {t["name"]: t["inputSchema"] for t in tools}
         self.assertEqual(schemas["propose_session"]["required"], ["title", "branch", "brief"])
         self.assertIn("model", schemas["propose_session"]["properties"])
+        self.assertEqual(schemas["propose_session"]["properties"]["plan"]["type"], "boolean")
         self.assertEqual(schemas["get_brief"]["required"], ["agent"])
         self.assertEqual(schemas["park_idea"]["required"], ["title", "brief"])
         self.assertEqual(schemas["search_history"]["required"], ["query"])
@@ -208,6 +211,14 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         _, error = await self.call("propose_session", {**args, "model": 4})
         self.assertTrue(error)
         self.assertEqual(len(self.core.calls), 2)
+        # Plan mode, to design first: sent only when asked for.
+        await self.call("propose_session", {**args, "plan": True})
+        self.assertEqual(self.core.calls[-1], ("propose_session", {**args, "plan": True}))
+        await self.call("propose_session", {**args, "plan": False})
+        self.assertEqual(self.core.calls[-1], ("propose_session", args))
+        _, error = await self.call("propose_session", {**args, "plan": "yes"})
+        self.assertTrue(error)
+        self.assertEqual(len(self.core.calls), 4)
 
     async def test_parking_names_the_idea_and_waits_for_the_turn(self) -> None:
         self.core.answer = {"title": "Dark mode", "parked": "when this turn ends"}

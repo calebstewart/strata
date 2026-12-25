@@ -104,15 +104,14 @@
 // session's own designs (`agent.design.list`), newest opened first, to show
 // one again, and takes the path of another file from the worktree.
 //
-// Approving a design (#386): while the session's design is shown, nothing
-// is pinned to it (or to its diff), nothing waits on the user and the
-// agent's turn is over (approve.js), an approve bar takes the notes bar's
-// place. Approve, or Ctrl+Enter, sends the approval (agent.design.approve)
-// with what is typed and attached after it; its chips drop or add "open a
-// PR" and "code review" for this approve, starting from the project's
-// settings (agent.design.approval). The agent closes the design itself.
-// A plan (#378) is approved on its request card instead: the bar waits
-// while any request does.
+// Approving a design: design mode runs in plan mode, and the agent asks
+// for approval by leaving it (ExitPlanMode, #378). Its request card shows
+// the design it is for, and the reply box answers it: Enter keeps
+// designing (the text and the design's unsent notes go with the denial),
+// Ctrl+Enter approves (agent.request.answer `approvePlan`) with the text,
+// the notes the user sees, and the follow-ups the card's chips ask for
+// ("open a PR", "code review", starting from the project's settings:
+// agent.design.approval). The agent closes the design itself.
 //
 // Attachments (#235): Ctrl+V with an image on the clipboard (and no text)
 // attaches it; files dropped on the window are attached too. Each shows as
@@ -127,7 +126,6 @@
 import Quickshell
 import QtQuick
 import ".."
-import "approve.js" as Approve
 
 FloatingWindow {
     id: win
@@ -314,8 +312,9 @@ FloatingWindow {
         return null;
     }
     // A plan waiting for approval (an ExitPlanMode request, #378). The
-    // reply box answers it: Enter keeps planning (the text and the plan's
-    // notes go to the agent with the denial), Ctrl+Enter approves.
+    // reply box answers it: Enter keeps planning (the text and the design's
+    // notes go to the agent with the denial), Ctrl+Enter approves with
+    // them.
     readonly property var plan: {
         for (const id in pending) {
             if (pending[id].kind === "plan")
@@ -323,12 +322,22 @@ FloatingWindow {
         }
         return null;
     }
-    // The plan is the session's shown design, and its unsent notes.
+    // The plan is the session's shown design, and the design's unsent
+    // notes, which go with either answer.
     readonly property bool planShown: !!plan && !!design && !!plan.target && design.path === plan.target
-    readonly property int planNotes: planShown ? notes.length : 0
-    // The plan whose Approve was clicked once with notes unsent: the next
-    // click approves. Disarms after a few seconds (planDisarm).
-    property var planArmed: -1
+    readonly property int planNotes: plan && design ? notes.length : 0
+    // The follow-ups Approve asks for (agent.design.approval), fetched for
+    // each plan; the chips are this window's from those defaults.
+    property var planApproval: null
+    property var planApprovalFor: -1
+    property bool planPullRequest: false
+    property bool planCodeReview: false
+    readonly property var planFollowUps: plan && planApproval !== null && planApprovalFor === plan.id ? {
+        pullRequest: planPullRequest,
+        codeReview: planCodeReview,
+        custom: planApproval.custom === true
+    } : null
+    onPlanChanged: Qt.callLater(loadApproval)
     readonly property bool busy: !!agent && ["running", "needs_permission", "waiting_input"].indexOf(agent.state) >= 0
     // Replies sent that have not reached the conversation yet: the agent's
     // queued prompts (`live.queued`) sent mid-turn and not taken yet (one
@@ -369,38 +378,6 @@ FloatingWindow {
     // The session's unsent review notes (the `reviewNotes` part).
     readonly property var reviewNotes: agent && agent.hosted ? (StrataState.parts.reviewNotes ?? {})[agent.id] ?? [] : []
     readonly property int noteCount: notes.length + reviewNotes.length
-    // The approve bar (#386, ApproveBar.qml): the session's design is ready
-    // to be judged (approve.js). What it starts from (agent.design.approval)
-    // is fetched for each design and revision (`approveKey`); its chips are
-    // this window's, from those defaults, until the next revision.
-    readonly property bool approveShown: Approve.shows({
-        agent: agent,
-        handedOff: handedOff,
-        newTab: selectedId === "new",
-        intake: intakeShown,
-        design: design,
-        notes: notes,
-        reviewNotes: reviewNotes,
-        pending: Object.keys(pending).length
-    })
-    // Kept while notes are pinned, so the chips stay as clicked once they
-    // are cleared: only the design and its revision start them again.
-    readonly property string approveKey: agent && design && !handedOff ? Approve.key(agent.id, design) : ""
-    property var approval: null
-    property string approvalKey: ""
-    property bool approvePullRequest: false
-    property bool approveCodeReview: false
-    onApproveKeyChanged: Qt.callLater(loadApproval)
-    onApproveShownChanged: Qt.callLater(loadApproval)
-    // What the reply box shows of it (Composer's `approve`), or null.
-    readonly property var approveBar: approveShown && approval !== null && approvalKey === approveKey ? {
-        path: design.path,
-        rev: design.rev,
-        pullRequest: approvePullRequest,
-        codeReview: approveCodeReview,
-        custom: approval.custom === true,
-        message: Approve.message(approval, approvePullRequest, approveCodeReview)
-    } : null
     // The session the user has in focus: this window is Hyprland's active
     // one and shows it. strata-core is told (agent.window.focus), since an
     // agent shows a design without asking only while the user is with it
@@ -798,7 +775,7 @@ FloatingWindow {
 
     // Start on the proposal card, with the card as edited; shows the new
     // session unless `background`.
-    function startProposal(title, branch, brief, model, background) {
+    function startProposal(title, branch, brief, model, background, mode) {
         if (starting || !intake)
             return;
         starting = true;
@@ -814,6 +791,9 @@ FloatingWindow {
         // "default" is Claude Code's, picked over the project's default.
         if (model !== "")
             params.model = model;
+        // Plan, to design first; else the project's default.
+        if (mode === "plan")
+            params.mode = mode;
         StrataState.call("project.intake.start", params, (err, result) => {
             starting = false;
             if (err) {
@@ -1169,7 +1149,7 @@ FloatingWindow {
     // With `endIntake`, the intake conversation whose receipt filed it:
     // strata-core ends it once the session starts (if it is still current
     // and unprompted since), and the tab shows the blank one after it.
-    function startIssue(issue, title, branch, brief, model, background, endIntake) {
+    function startIssue(issue, title, branch, brief, model, background, endIntake, mode) {
         if (startingIssues[issue])
             return;
         startingIssues = Object.assign({}, startingIssues, { [issue]: true });
@@ -1188,6 +1168,8 @@ FloatingWindow {
             params.model = model;
         if (endIntake)
             params.intake = endIntake;
+        if (mode === "plan")
+            params.mode = mode;
         StrataState.call("project.issue.start", params, (err, result) => {
             const left = Object.assign({}, startingIssues);
             delete left[issue];
@@ -1430,7 +1412,6 @@ FloatingWindow {
             return;
         const tab = selectedId;
         const text = reply.text.trim();
-        planArmed = -1;
         sending = true;
         StrataState.call("agent.request.answer", text ? {
             id: id,
@@ -1445,39 +1426,30 @@ FloatingWindow {
         });
     }
 
-    // Approve plan `id`. With the plan's notes unsent, the first call arms
-    // it (the card and the hint say what happens to them) and a second,
-    // within a few seconds, approves.
+    // Approve plan `id`, with the reply box's text, the design's unsent
+    // notes as the user sees them (strata-core refuses if they changed),
+    // and the follow-ups the card's chips ask for.
     function approvePlan(id) {
         if (sending || !agent || handedOff)
             return;
-        if (planNotes > 0 && planArmed !== id) {
-            planArmed = id;
-            planDisarm.restart();
-            return;
-        }
-        planArmed = -1;
-        sending = true;
         const tab = selectedId;
-        StrataState.call("agent.request.answer", {
+        const params = {
             id: id,
-            decision: "approvePlan"
-        }, (err, result) => {
-            sending = false;
-            if (err)
-                status = err.message;
-            else if (result && !result.answered)
+            decision: "approvePlan",
+            notes: notes.map(n => n.id)
+        };
+        if (planFollowUps !== null) {
+            params.pullRequest = planPullRequest;
+            params.codeReview = planCodeReview;
+        }
+        const text = reply.text.trim();
+        if (text !== "")
+            params.text = text;
+        sending = true;
+        StrataState.call("agent.request.answer", params, (err, result) => {
+            if (done(tab, err) && result && !result.answered)
                 status = "That plan was already answered.";
-            else if (selectedId === tab)
-                status = "";
         });
-    }
-
-    Timer {
-        id: planDisarm
-
-        interval: 3000
-        onTriggered: win.planArmed = -1
     }
 
     function send() {
@@ -1559,25 +1531,25 @@ FloatingWindow {
         }
     }
 
-    // Fetches what the approve bar starts from, once per design and
-    // revision, when it is to show.
+    // Fetches what the plan card's chips start from, once per plan.
     function loadApproval() {
-        const key = approveKey;
-        if (!approveShown || key === "" || approvalKey === key)
+        const p = plan;
+        if (!p || !agent || planApprovalFor === p.id)
             return;
-        StrataState.call("agent.design.approval", { agent: agent.id }, (err, result) => {
-            if (approveKey !== key)
+        const id = agent.id;
+        StrataState.call("agent.design.approval", { agent: id }, (err, result) => {
+            if (!plan || plan.id !== p.id)
                 return;
             // Tried again in a while (strata-core restarting, say), while
-            // the bar is still wanted.
+            // the plan still waits.
             if (err || !result) {
                 approvalRetry.restart();
                 return;
             }
-            approval = result;
-            approvePullRequest = result.pullRequest === true;
-            approveCodeReview = result.codeReview === true;
-            approvalKey = key;
+            planApproval = result;
+            planPullRequest = result.pullRequest === true;
+            planCodeReview = result.codeReview === true;
+            planApprovalFor = p.id;
         });
     }
 
@@ -1586,37 +1558,6 @@ FloatingWindow {
 
         interval: 3000
         onTriggered: win.loadApproval()
-    }
-
-    // The approve bar's Approve (or Ctrl+Enter): approves the design with
-    // the chips as they stand, sending what is typed and attached after the
-    // message (agent.design.approve).
-    function approveDesign() {
-        if (!approveBar || sending)
-            return;
-        if (oversized.length > 0) {
-            status = oversized[0].fitting ? oversized[0].name + " is being scaled down: approve once it is done." : oversizeStatus(oversized[0]);
-            return;
-        }
-        const tab = selectedId;
-        const ids = attached.map(a => a.id);
-        const id = agent.id;
-        const turn = agent.since;
-        const params = {
-            agent: id,
-            pullRequest: approvePullRequest,
-            codeReview: approveCodeReview
-        };
-        const text = reply.text.trim();
-        if (text !== "")
-            params.text = text;
-        if (ids.length > 0)
-            params.attachments = ids;
-        sending = true;
-        StrataState.call("agent.design.approve", params, err => {
-            if (done(tab, err, ids))
-                spentTurns = Object.assign({}, spentTurns, { [id]: turn });
-        });
     }
 
     // Fetches the selected tab's slash commands: its own, or for + new (or
@@ -2785,8 +2726,14 @@ FloatingWindow {
                 pending: win.pendingFor[agentId] ?? ({})
                 planShown: shown && win.planShown
                 planNotes: shown ? win.planNotes : 0
-                planArmed: shown ? win.planArmed : -1
+                planFollowUps: shown ? win.planFollowUps : null
                 onApprovePlan: id => win.approvePlan(id)
+                onPlanFollowUpToggled: which => {
+                    if (which === "pullRequest")
+                        win.planPullRequest = !win.planPullRequest;
+                    else if (which === "codeReview")
+                        win.planCodeReview = !win.planCodeReview;
+                }
                 onKeepPlanning: id => win.keepPlanning(id)
                 fromIntake: win.fromIntake[agentId] === true
                 // A filed issue's receipt line, as the write card's.
@@ -2904,9 +2851,9 @@ FloatingWindow {
 
             function startCard(title, branch, brief, model, background) {
                 if (card.issue > 0)
-                    win.startIssue(card.issue, title, branch, brief, model, background, win.issueCard && win.issueCard.issue === card.issue ? win.receiptIntake(win.issueCard.intakeFrom) : "");
+                    win.startIssue(card.issue, title, branch, brief, model, background, win.issueCard && win.issueCard.issue === card.issue ? win.receiptIntake(win.issueCard.intakeFrom) : "", card.mode);
                 else
-                    win.startProposal(title, branch, brief, model, background);
+                    win.startProposal(title, branch, brief, model, background, card.mode);
             }
             // A prompt on its way counts: Esc then must not close the card
             // the user is refining.
@@ -3095,7 +3042,7 @@ FloatingWindow {
                 if (win.plan && win.selectedId !== "new" && !win.handedOff)
                     out.push({
                         key: "Ctrl+Enter",
-                        label: win.planArmed === win.plan.id ? "approve, notes unsent" : "approve plan"
+                        label: win.planNotes > 0 ? "approve with notes" : win.plan.ownDesign ? "approve design" : "approve plan"
                     });
                 if (win.oversized.some(a => !a.fitting))
                     out.push({
@@ -3133,7 +3080,7 @@ FloatingWindow {
                 else
                     card.submit(background);
             }
-            sendLabel: win.selectedId === "new" ? (win.closedChosen >= 0 && reply.text.trim() === "" ? "reopen" : "start") : win.question ? "answer" : win.plan ? (win.planNotes > 0 ? "keep planning with " + win.planNotes + (win.planNotes === 1 ? " note" : " notes") : "keep planning") : win.noteCount > 0 ? "send with " + win.noteCount + (win.noteCount === 1 ? " note" : " notes") : "send"
+            sendLabel: win.selectedId === "new" ? (win.closedChosen >= 0 && reply.text.trim() === "" ? "reopen" : "start") : win.question ? "answer" : win.plan ? (win.plan.ownDesign ? "keep designing" : "keep planning") + (win.planNotes > 0 ? " with " + win.planNotes + (win.planNotes === 1 ? " note" : " notes") : "") : win.noteCount > 0 ? "send with " + win.noteCount + (win.noteCount === 1 ? " note" : " notes") : "send"
             notes: win.handedOff ? [] : win.notes
             reviewNotes: win.handedOff ? [] : win.reviewNotes
             reviewBranch: win.agent ? win.agent.branch ?? "" : ""
@@ -3142,14 +3089,6 @@ FloatingWindow {
             queuedSaving: !!win.agent && win.queuedBusy === win.agent.id
             attachments: win.handedOff ? [] : win.attached
             notesPath: win.design ? win.design.path : ""
-            approve: win.approveBar
-            onApproveWanted: win.approveDesign()
-            onApproveToggled: which => {
-                if (which === "pullRequest")
-                    win.approvePullRequest = !win.approvePullRequest;
-                else if (which === "codeReview")
-                    win.approveCodeReview = !win.approveCodeReview;
-            }
             sendsEmpty: (win.notesAlone || win.attachedAlone) && !win.handedOff
             status: win.status !== "" ? win.status : win.sending ? "Sending…" : win.notice
             statusIsError: win.status !== ""
@@ -3170,7 +3109,7 @@ FloatingWindow {
                 if (win.question)
                     return "Answer the question…";
                 if (win.plan)
-                    return "What should change in the plan?";
+                    return win.plan.ownDesign ? "What should change in the design?" : "What should change in the plan?";
                 return "Reply…";
             }
             picking: win.selectedId === "new" && win.closedSessions.length > 0

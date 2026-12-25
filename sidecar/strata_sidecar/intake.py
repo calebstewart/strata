@@ -140,13 +140,15 @@ earlier work).
   Watch: risks, edge cases, what must not break, what is out of scope.
   First: the first concrete step.
 
-- Designs for review. When the session should show the user a design \
-before building it (a UI, a layout, a technical approach with choices), \
-say in the brief to draft it in design mode: one HTML file under \
-`.strata/design/`, shown in strata's design viewer with \
-`mcp__strata__design_open`, where the user pins notes on it. Don't ask for \
-it to be rendered to images or kept in the repository unless the user \
-wants that.
+- Designs for review: decide whether the session should design first. \
+When the user should judge a design before it is built (a UI, a layout, a \
+technical approach with choices to make), propose it with `plan: true`. \
+The session then starts in plan mode, drafts the design in design mode \
+(one HTML file under `.strata/design/`, shown in strata's design viewer, \
+where the user pins notes on it) and builds only once the user approves it. \
+Say in the brief what the design must settle. For a fix or a change with \
+nothing to decide, leave `plan` off. Don't ask for the design to be \
+rendered to images or kept in the repository unless the user wants that.
 
 - The `<strata-snapshot>` below is strata's state for this project when the \
 conversation began: its open sessions with the first line of each brief, \
@@ -573,14 +575,24 @@ def server(intake_tool: IntakeTool) -> McpSdkServerConfig:
                     "Optional: a model for the session (sonnet, opus, ...); Claude Code's "
                     "default without it"
                 ),
+                "plan": {
+                    "type": "boolean",
+                    "description": "Optional: start the session in plan mode, to draft a design "
+                    "for the user to approve before it builds",
+                },
             },
             "required": ["title", "branch", "brief"],
         },
     )
     async def propose_session(args: dict[str, Any]) -> dict[str, Any]:
-        checked = _strings(args, "title", "branch", "brief", optional=("model",))
+        checked: dict[str, Any] | str = _strings(args, "title", "branch", "brief", optional=("model",))
         if isinstance(checked, str):
             return _text(checked, error=True)
+        plan = args.get("plan")
+        if plan is not None and not isinstance(plan, bool):
+            return _text("plan must be true or false", error=True)
+        if plan:
+            checked["plan"] = True
         answer, error = await _call(intake_tool, "propose_session", checked)
         if error is not None:
             return _text(error, error=True)
@@ -588,7 +600,7 @@ def server(intake_tool: IntakeTool) -> McpSdkServerConfig:
         return _text(
             "The proposal card is shown to the user, who can edit it and press Start. "
             "Nothing has started.\n"
-            + json.dumps({k: shown[k] for k in ("title", "branch", "model") if k in shown})
+            + json.dumps({k: shown[k] for k in ("title", "branch", "model", "mode") if k in shown})
         )
 
     @tool(

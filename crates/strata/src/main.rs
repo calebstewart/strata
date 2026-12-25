@@ -395,14 +395,28 @@ enum AgentCommand {
     /// Answer a request: allow, always (allow this tool in this project
     /// from now on), or deny. A question takes --text instead. A plan
     /// (ExitPlanMode) takes --approve-plan, or deny to keep planning (with
-    /// --reason, and the plan's unsent design notes).
+    /// --reason, and the design's unsent notes). Approving a plan approves
+    /// the design the agent shows with it, and asks for a pull request and
+    /// code review as --pr and --review say (the project's setting without
+    /// them; see `strata project approve`); --text goes with it, and
+    /// --with-notes sends the design's unsent notes too (refused while there
+    /// are some without it).
     Answer {
         /// The request's id, from `strata agent requests`.
         id: i64,
         decision: Option<CliDecision>,
         /// Approve a plan: the only way one is allowed.
-        #[arg(long, conflicts_with_all = ["decision", "text", "reason"])]
+        #[arg(long, conflicts_with_all = ["decision", "reason"])]
         approve_plan: bool,
+        /// With --approve-plan: ask for a pull request after implementing.
+        #[arg(long, value_enum, conflicts_with_all = ["decision"])]
+        pr: Option<OnOff>,
+        /// With --approve-plan: ask for code review once done.
+        #[arg(long, value_enum, conflicts_with_all = ["decision"])]
+        review: Option<OnOff>,
+        /// With --approve-plan: the design's unsent notes go with it.
+        #[arg(long, conflicts_with_all = ["decision"])]
+        with_notes: bool,
         /// Why, with deny: the agent reads it.
         #[arg(long, requires = "decision")]
         reason: Option<String>,
@@ -450,22 +464,6 @@ enum AgentCommand {
         close: bool,
         #[arg(long)]
         list: bool,
-    },
-    /// Approve a hosted agent's shown design, as the agent window's
-    /// approve bar does: sends it one prompt saying the design is approved,
-    /// to close it and implement it if there are no more questions, then
-    /// to open a pull request and start code review as --pr and --review
-    /// say (the project's setting without them; see `strata project
-    /// approve`). Any text goes after that. Refused while the design has
-    /// unsent notes, a request waits, or the agent is still working.
-    Approve {
-        id: String,
-        #[arg(long, value_enum)]
-        pr: Option<OnOff>,
-        #[arg(long, value_enum)]
-        review: Option<OnOff>,
-        /// More for the agent, after the approval.
-        text: Vec<String>,
     },
     /// Open an agent's session in its project's agent window (the shell
     /// switches to the project and selects the agent's tab).
@@ -1434,32 +1432,6 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             }
         }
-        Command::Agent(AgentCommand::Approve {
-            id,
-            pr,
-            review,
-            text,
-        }) => {
-            let mut params = json!({ "agent": id });
-            let on = |v: OnOff| matches!(v, OnOff::On);
-            if let Some(pr) = pr {
-                params["pullRequest"] = json!(on(pr));
-            }
-            if let Some(review) = review {
-                params["codeReview"] = json!(on(review));
-            }
-            if !text.is_empty() {
-                params["text"] = json!(text.join(" "));
-            }
-            let reply = call(&mut client, "agent.design.approve", params)?;
-            print_or(json_out, &reply, || {
-                format!(
-                    "approved {} (rev {}) for {id}",
-                    clean(reply["approved"]["file"].as_str().unwrap_or("?")),
-                    reply["approved"]["rev"]
-                )
-            });
-        }
         Command::Agent(AgentCommand::Show { id }) => {
             call(&mut client, "agent.window.open", json!({ "agent": id }))?;
         }
@@ -1641,12 +1613,28 @@ fn run(cli: Cli) -> Result<(), String> {
             id,
             decision,
             approve_plan,
+            pr,
+            review,
+            with_notes,
             reason,
             text,
         }) => {
+            if !approve_plan && (pr.is_some() || review.is_some() || with_notes) {
+                return Err("--pr, --review and --with-notes go with --approve-plan".into());
+            }
             let mut params = json!({ "id": id });
             if approve_plan {
                 params["decision"] = json!("approvePlan");
+                let on = |v: OnOff| matches!(v, OnOff::On);
+                if let Some(pr) = pr {
+                    params["pullRequest"] = json!(on(pr));
+                }
+                if let Some(review) = review {
+                    params["codeReview"] = json!(on(review));
+                }
+                if with_notes {
+                    params["notes"] = json!(unsent_note_ids(&mut client, id)?);
+                }
             }
             if let Some(decision) = decision {
                 params["decision"] = json!(match decision {
@@ -1660,6 +1648,7 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             match text.len() {
                 0 => {}
+                _ if approve_plan => params["text"] = json!(text.join("\n\n")),
                 1 => params["text"] = json!(text[0]),
                 _ => params["answers"] = json!(text),
             }
@@ -1915,6 +1904,26 @@ fn describe_tray(tray: &Value) -> String {
 }
 
 /// The one tray item `key` names: its id, else its app id, `Id` or title.
+/// The ids of the unsent notes on the design of the agent request `id`
+/// waits on, for `--with-notes`: what the user approves with the plan.
+fn unsent_note_ids(client: &mut Client, id: i64) -> Result<Vec<i64>, String> {
+    let reply = call(
+        client,
+        "state.get",
+        json!({ "parts": ["agentRequests", "designs"] }),
+    )?;
+    let state = &reply["state"];
+    let agent = state["agentRequests"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["id"] == json!(id)))
+        .and_then(|r| r["agent"].as_str())
+        .ok_or_else(|| format!("no request {id} is waiting"))?;
+    Ok(state["designs"][agent]["notes"]
+        .as_array()
+        .map(|notes| notes.iter().filter_map(|n| n["id"].as_i64()).collect())
+        .unwrap_or_default())
+}
+
 fn tray_item(tray: &Value, key: &str) -> Result<String, String> {
     let items: Vec<&Value> = tray["items"].as_array().into_iter().flatten().collect();
     if items.iter().any(|i| i["id"].as_str() == Some(key)) {
@@ -2209,6 +2218,9 @@ fn start_params(id: i64, proposal: &Value) -> Option<Value> {
     });
     if let Some(model) = text("model") {
         params["model"] = json!(model);
+    }
+    if let Some(mode) = text("mode") {
+        params["mode"] = json!(mode);
     }
     Some(params)
 }
@@ -2853,23 +2865,33 @@ mod tests {
         let cli = Cli::try_parse_from([
             "strata",
             "agent",
-            "approve",
-            "claude-code:s1",
+            "answer",
+            "7",
+            "--approve-plan",
             "--pr",
             "on",
-            "use",
-            "Toggle",
+            "--with-notes",
+            "--text",
+            "use the Toggle",
         ])
         .unwrap();
         assert!(matches!(
             cli.command,
-            Command::Agent(AgentCommand::Approve {
-                ref id,
+            Command::Agent(AgentCommand::Answer {
+                id: 7,
+                approve_plan: true,
                 pr: Some(OnOff::On),
                 review: None,
+                with_notes: true,
                 ref text,
-            }) if id == "claude-code:s1" && text == &["use", "Toggle"]
+                ..
+            }) if text == &["use the Toggle"]
         ));
+        // The follow-ups and notes go only with an approval.
+        assert!(
+            Cli::try_parse_from(["strata", "agent", "answer", "7", "deny", "--pr", "on"]).is_err()
+        );
+        assert!(Cli::try_parse_from(["strata", "agent", "approve", "claude-code:s1"]).is_err());
         let cli =
             Cli::try_parse_from(["strata", "project", "rename", "strata", "My repo"]).unwrap();
         assert!(matches!(
@@ -2923,15 +2945,6 @@ mod tests {
         assert!(Cli::try_parse_from(["strata", "agent", "answer", "3", "--approve-plan"]).is_ok());
         for bad in [
             &["strata", "agent", "answer", "3", "allow", "--approve-plan"][..],
-            &[
-                "strata",
-                "agent",
-                "answer",
-                "3",
-                "--approve-plan",
-                "--text",
-                "a",
-            ],
             &[
                 "strata",
                 "agent",

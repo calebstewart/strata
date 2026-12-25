@@ -20,6 +20,10 @@ Item {
         pending: ({})
     }
 
+    SignalSpy { id: approvals; target: conv; signalName: "approvePlan" }
+    SignalSpy { id: keeps; target: conv; signalName: "keepPlanning" }
+    SignalSpy { id: followUps; target: conv; signalName: "planFollowUpToggled" }
+
     TestCase {
         name: "Conversation"
         when: windowShown
@@ -360,6 +364,45 @@ Item {
             // One held before the history began is a line of its own.
             push({ id: "held:m2:closed", at: 0, kind: "peerHeldClosed", key: "m2", from: "x", outcome: "expired" });
             tryVerify(() => has("✗ Message from x expired before it was delivered."));
+        }
+
+        // A plan made in design mode is its design's card: Approve says how
+        // many notes go with it, Keep designing, and a chip per follow-up.
+        function test_aDesignsPlanCard() {
+            const request = { id: 7, kind: "plan", tool: "ExitPlanMode", ownDesign: true, target: ".strata/design/pane.html", summary: "Plan", input: {} };
+            conv.pending = { "7": request };
+            conv.planShown = true;
+            conv.planNotes = 2;
+            conv.planFollowUps = { pullRequest: true, codeReview: false, custom: false };
+            push({ id: "q7", at: 0, kind: "request", request: request });
+            const has = text => find(list.contentItem, c => c.text === text && c.visible).length > 0;
+            tryVerify(() => has("Design ready for approval"));
+            verify(has("◧ pane.html · shown in the design window"));
+            verify(has("then:"));
+            const button = label => find(list.contentItem, c => c.label === label && c.visible)[0];
+            verify(button("Keep designing"));
+            verify(!button("Show design"));
+            verify(!button("Plan as text"));
+            const pr = find(list.contentItem, c => c.objectName === "pullRequestChip")[0];
+            const review = find(list.contentItem, c => c.objectName === "codeReviewChip")[0];
+            verify(!find(pr, c => c instanceof Text)[0].font.strikeout);
+            verify(find(review, c => c instanceof Text)[0].font.strikeout);
+            mouseClick(review);
+            compare(followUps.count, 1);
+            compare(followUps.signalArguments[0][0], "codeReview");
+            mouseClick(button("Approve with 2 notes"));
+            compare(approvals.count, 1);
+            compare(approvals.signalArguments[0][0], 7);
+            mouseClick(button("Keep designing"));
+            compare(keeps.count, 1);
+            // Without notes, and with the config's own message (no chips).
+            conv.planNotes = 0;
+            conv.planFollowUps = { pullRequest: false, codeReview: false, custom: true };
+            tryVerify(() => !!button("Approve design"));
+            verify(!has("then:"));
+            conv.pending = ({});
+            conv.planShown = false;
+            conv.planFollowUps = null;
         }
 
         // A compaction's summary is one quiet line, opened to its markdown,

@@ -21,12 +21,16 @@
 // busy elsewhere) offers Open and Dismiss: Open shows the design, which is
 // only a file in the agent's worktree.
 //
-// A plan (an ExitPlanMode request, #378) is shown as a design, its page
-// written by strata-core (`target`). It offers Approve plan and Keep
-// planning, which the window answers (the reply box's text, and the plan's
-// notes, go with Keep planning); Show plan when the page is not the shown
-// design; and Plan as text. With the plan's notes unsent, Approve plan
-// takes a second click (`armed`). Only this card approves a plan.
+// A plan (an ExitPlanMode request, #378) is shown as a design: in design
+// mode the agent's own design (`ownDesign`), else a page strata-core wrote
+// of the plan (`target`). It offers Approve and Keep designing (or Keep
+// planning), which the window answers: the reply box's text and the
+// design's unsent notes go with either, so "Approve with 2 notes" approves
+// and sends them in one. A chip for each follow-up the approval asks for
+// (`followUps`: open a PR, code review; none with the config's own
+// message) flips it for this approve (`followUpToggled`). Show design (or
+// Show plan) when the page is not the shown design, and Plan as text.
+// Only this card approves a plan.
 //
 // Everything the agent wrote is plain text, never markup.
 import QtQuick
@@ -55,16 +59,20 @@ Rectangle {
     property bool reasonOpen: false
     // A question's chosen options: one array of labels per question.
     property var choices: []
-    // A plan: its page is the shown design, the unsent notes on it, Approve
-    // plan was clicked once with notes unsent, and its text is open.
+    // A plan: its page is the shown design, the unsent notes on it, and
+    // its text is open.
     property bool planShown: false
     property int planNotes: 0
-    property bool armed: false
     property bool planText: false
+    // The follow-ups Approve asks for, as the window keeps them:
+    // {pullRequest, codeReview, custom}, or null until known.
+    property var followUps: null
 
     readonly property bool isQuestion: request.kind === "question"
     readonly property bool isDesign: request.kind === "design"
     readonly property bool isPlan: request.kind === "plan"
+    // Design mode: the plan's page is the agent's own design.
+    readonly property bool ownDesign: isPlan && request.ownDesign === true
     // A plan's input but the plan itself, or null without any.
     readonly property var planExtra: {
         if (!isPlan || !request.input || typeof request.input !== "object")
@@ -86,9 +94,16 @@ Rectangle {
 
     // The reason field gave the keyboard back (sent or cancelled).
     signal released
-    // A plan's answers, given by the window.
+    // A plan's answers, given by the window, and a follow-up's chip
+    // clicked ("pullRequest" or "codeReview").
     signal approvePlan
     signal keepPlanning
+    signal followUpToggled(string which)
+
+    function fileName(p) {
+        const parts = (p ?? "").split("/").filter(s => s);
+        return parts.length > 0 ? parts[parts.length - 1] : "";
+    }
 
     width: parent ? parent.width : 0
     implicitHeight: pending ? body.implicitHeight + 2 * Theme.spaceM : line.implicitHeight
@@ -222,7 +237,7 @@ Rectangle {
             width: parent.width
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            text: card.isDesign ? "Wants to show a design" : card.isPlan ? "Plan ready for approval" : (card.isQuestion ? "Question" : "Permission: " + card.request.tool) + (card.request.subagent ? " (from a helper agent)" : "")
+            text: card.isDesign ? "Wants to show a design" : card.ownDesign ? "Design ready for approval" : card.isPlan ? "Plan ready for approval" : (card.isQuestion ? "Question" : "Permission: " + card.request.tool) + (card.request.subagent ? " (from a helper agent)" : "")
             color: Theme.attention
             font: Theme.withFont(Theme.label, { weight: Font.DemiBold })
         }
@@ -230,7 +245,7 @@ Rectangle {
         // What the SDK says about it: "Claude wants to ...", a blocked
         // path, why a hook asked.
         Repeater {
-            model: card.isQuestion ? [] : card.isPlan ? [card.request.summary + (card.planShown ? " · shown in the design window" : "")] : [card.request.title, card.request.description, card.request.blockedPath ? "Outside the allowed directories: " + card.request.blockedPath : null, card.request.decisionReason].filter(s => s)
+            model: card.isQuestion ? [] : card.isPlan ? [(card.ownDesign ? "◧ " + card.fileName(card.request.target) : card.request.summary) + (card.planShown ? " · shown in the design window" : "")] : [card.request.title, card.request.description, card.request.blockedPath ? "Outside the allowed directories: " + card.request.blockedPath : null, card.request.decisionReason].filter(s => s)
 
             Text {
                 required property var modelData
@@ -386,9 +401,39 @@ Rectangle {
             width: parent.width
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            text: card.armed ? card.planNotes + (card.planNotes === 1 ? " note isn't" : " notes aren't") + " sent. Approving leaves them for your next prompt; Keep planning sends them now." : card.planNotes + (card.planNotes === 1 ? " note" : " notes") + " on the plan. Keep planning sends them with your reply."
-            color: card.armed ? Theme.warn : Theme.text3
+            text: card.planNotes + (card.planNotes === 1 ? " note" : " notes") + " on the " + (card.ownDesign ? "design" : "plan") + ". " + (card.ownDesign ? "Keep designing" : "Keep planning") + " sends them with your reply; Approve sends them with the approval."
+            color: Theme.text3
             font: Theme.hint
+        }
+
+        // What Approve asks for after implementing.
+        Row {
+            visible: card.isPlan && card.followUps !== null && card.followUps.custom !== true
+            spacing: Theme.spaceS
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: "then:"
+                color: Theme.text3
+                font: Theme.hint
+            }
+
+            FollowUpChip {
+                objectName: "pullRequestChip"
+                anchors.verticalCenter: parent.verticalCenter
+                label: "open a PR"
+                on: !!card.followUps && card.followUps.pullRequest === true
+                onClicked: card.followUpToggled("pullRequest")
+            }
+
+            FollowUpChip {
+                objectName: "codeReviewChip"
+                anchors.verticalCenter: parent.verticalCenter
+                label: "code review"
+                on: !!card.followUps && card.followUps.codeReview === true
+                onClicked: card.followUpToggled("codeReview")
+            }
         }
 
         Flow {
@@ -398,21 +443,21 @@ Rectangle {
 
             ChatButton {
                 visible: !card.planShown && !!card.request.target
-                label: "Show plan"
+                label: card.ownDesign ? "Show design" : "Show plan"
                 onClicked: card.showPlan()
             }
             ChatButton {
-                tone: card.armed ? Theme.warn : Theme.attention
-                label: card.armed ? "Approve, " + card.planNotes + (card.planNotes === 1 ? " note" : " notes") + " unsent?" : "Approve plan"
+                objectName: "approvePlanButton"
+                label: card.planNotes > 0 ? "Approve with " + card.planNotes + (card.planNotes === 1 ? " note" : " notes") : card.ownDesign ? "Approve design" : "Approve plan"
                 primary: true
                 onClicked: card.approvePlan()
             }
             ChatButton {
-                label: "Keep planning"
+                label: card.ownDesign ? "Keep designing" : "Keep planning"
                 onClicked: card.keepPlanning()
             }
             ChatButton {
-                visible: !!card.request.target
+                visible: !!card.request.target && !!card.request.input?.plan
                 label: card.planText ? "Hide text" : "Plan as text"
                 onClicked: card.planText = !card.planText
             }

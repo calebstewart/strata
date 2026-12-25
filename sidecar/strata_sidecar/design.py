@@ -71,6 +71,23 @@ in the conversation instead when a few lines will do: a short answer, a \
 plan of a few steps, a single question, code review, or a change with \
 nothing to decide.
 
+Design mode runs in plan mode. A session strata started in plan mode is \
+there to design first. Otherwise call EnterPlanMode before you write a \
+design: `{OPEN}` refuses outside plan mode. In plan mode, writing the \
+design under `.strata/design/` is part of planning, and strata allows it \
+without asking; anything else waits until the plan is approved, as plan \
+mode says.
+
+End each round by calling ExitPlanMode with a short summary that names the \
+design: the user approves the design there, not in a prompt. Keeping on \
+designing comes back as a denial with their reply and notes: revise the \
+design, open it again, and call ExitPlanMode again. An approval comes back \
+as the plan they edited, with any last notes to make as you implement and \
+a `<design-approved>` marker. Notes are never approval, even when they \
+settle every open question: implement only once ExitPlanMode is approved. \
+A design that will not be built (one the user only wanted to react to) \
+ends when the user takes the session out of plan mode.
+
 A design is a working document by default, not just a picture of a screen, \
 so the user can pin notes on a decision as well as on pixels:
 

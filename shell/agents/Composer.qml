@@ -38,12 +38,6 @@
 // an empty box (`sendsEmpty`, the window's call); Ctrl+Backspace in an
 // empty box clears them all (`clearNotes`).
 //
-// The approve bar (#386): while the window has a design ready to approve
-// (`approve`) and no notes are unsent, the box joins an ApproveBar in the
-// notes bar's place. Its button, or Ctrl+Enter, approves (`approveWanted`;
-// the window sends what is typed with it); its chips flip a follow-up
-// (`approveToggled`). A note appearing puts the notes bar back at once.
-//
 // Queued replies: what was sent while the agent was mid-turn and has not
 // reached the conversation yet shows above all that (QueuedPrompts), each
 // with × to withdraw it (`cancelQueued`) and Edit (`editQueued`) until the
@@ -97,10 +91,6 @@ FocusScope {
     property var reviewNotes: []
     property string reviewBranch: ""
     readonly property bool hasNotes: notes.length > 0 || reviewNotes.length > 0
-    // The design ready to approve: {path, rev, pullRequest, codeReview,
-    // custom, message} (ApproveBar's), or null for no approve bar.
-    property var approve: null
-    readonly property bool approving: approve !== null && !hasNotes
     // Replies waiting for the agent (QueuedPrompts' `prompts`).
     property var queued: []
     // The queued reply being edited, {uuid, text} (its draft), or null;
@@ -138,10 +128,6 @@ FocusScope {
     signal clearReviewNotes
     // Ctrl+Backspace in an empty box: every note, of both kinds.
     signal clearNotes
-    // The approve bar's Approve (or Ctrl+Enter), and a chip clicked
-    // ("pullRequest" or "codeReview").
-    signal approveWanted
-    signal approveToggled(string which)
     // × on a queued reply: its uuid.
     signal cancelQueued(string uuid)
     // Edit on one; Enter in its editor (the new text); Esc there, or Send
@@ -552,28 +538,8 @@ FocusScope {
         onClearReview: root.clearReviewNotes()
     }
 
-    // Or the approve bar, which the box joins the same way.
-    ApproveBar {
-        id: approveBar
-
-        visible: root.approving
-        x: box.x
-        y: root.belowAbove
-        width: box.width
-        height: visible ? implicitHeight : 0
-        path: root.approve ? root.approve.path ?? "" : ""
-        rev: root.approve ? root.approve.rev ?? 0 : 0
-        pullRequest: !!root.approve && root.approve.pullRequest === true
-        codeReview: !!root.approve && root.approve.codeReview === true
-        custom: !!root.approve && root.approve.custom === true
-        message: root.approve ? root.approve.message ?? "" : ""
-        locked: root.readOnly
-        onApprove: root.approveWanted()
-        onToggled: which => root.approveToggled(which)
-    }
-
     // The bar the box joins, if any.
-    readonly property Item joined: notesBar.visible ? notesBar : approveBar.visible ? approveBar : null
+    readonly property Item joined: notesBar.visible ? notesBar : null
 
     Rectangle {
         id: box
@@ -722,8 +688,6 @@ FocusScope {
                         root.pickDelete();
                     } else if (enter && ctrl && root.ctrlSubmits) {
                         root.ctrlSubmit(!!shift);
-                    } else if (enter && ctrl && !shift && root.approving && !root.readOnly) {
-                        root.approveWanted();
                     } else if (enter && !shift) {
                         root.submit();
                     } else if (ctrl && !shift && event.key === Qt.Key_V && !root.readOnly) {
@@ -868,11 +832,6 @@ FocusScope {
                 out.unshift({
                     key: "Tab",
                     label: "take suggestion"
-                });
-            if (root.approving && !root.ctrlSubmits)
-                out.splice(1, 0, {
-                    key: "Ctrl+Enter",
-                    label: "approve design"
                 });
             if (root.busy)
                 out.push({

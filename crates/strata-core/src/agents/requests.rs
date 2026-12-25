@@ -95,6 +95,13 @@ pub struct HostAnswer {
     /// Deny and also stop the turn.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupt: bool,
+    /// An approved plan's addition (`approvePlan`): the host allows
+    /// `ExitPlanMode` with this after the plan, which the agent reads in
+    /// the tool's result as the plan the user edited ("Approved Plan
+    /// (edited by user)"): the approval's message, the user's words, the
+    /// design's notes and the `<design-approved>` marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_append: Option<String>,
 }
 
 impl HostAnswer {
@@ -104,6 +111,7 @@ impl HostAnswer {
             message: None,
             answers: None,
             interrupt: false,
+            plan_append: None,
         }
     }
 
@@ -113,6 +121,7 @@ impl HostAnswer {
             message: Some(message),
             answers: None,
             interrupt,
+            plan_append: None,
         }
     }
 }
@@ -178,6 +187,17 @@ pub struct AnswerParams {
     /// says so.
     #[serde(default)]
     pub via: Option<Via>,
+    /// `approvePlan`'s follow-ups (the card's chips): a pull request, code
+    /// review. Absent, the defaults (`agent.design.approval`).
+    #[serde(default)]
+    pub pull_request: Option<bool>,
+    #[serde(default)]
+    pub code_review: Option<bool>,
+    /// `approvePlan`: the ids of the design's unsent notes the user saw,
+    /// which go with the approval. Refused unless they are the unsent
+    /// notes still; absent, refused while there are any.
+    #[serde(default)]
+    pub notes: Option<Vec<i64>>,
 }
 
 /// Where an answer came from, when not at the desk.
@@ -358,8 +378,12 @@ pub struct RequestInfo {
     /// One line: `Bash: cargo test`, or the first question.
     pub summary: String,
     /// The command, file path, URL or search the call acts on; a design's
-    /// or a plan's page.
+    /// or a plan's page. A plan made in design mode (`ownDesign`) is the
+    /// agent's shown design.
     pub target: Option<String>,
+    /// A plan whose page is the agent's own shown design (design mode), not
+    /// `.strata/design/plan.html`: approving it approves that design.
+    pub own_design: bool,
     pub title: Option<String>,
     pub description: Option<String>,
     pub blocked_path: Option<String>,
@@ -497,10 +521,27 @@ fn host_answer(request: &Request, p: &AnswerParams) -> Result<HostAnswer, RpcErr
     if p.decision == Some(Decision::ApprovePlan) && !request.is_plan() {
         return Err(RpcError::invalid_params("approvePlan answers only a plan"));
     }
+    if !request.is_plan()
+        && (p.pull_request.is_some() || p.code_review.is_some() || p.notes.is_some())
+    {
+        return Err(RpcError::invalid_params(
+            "pullRequest, codeReview and notes go with approvePlan",
+        ));
+    }
     if request.is_plan() {
-        if p.text.is_some() || p.answers.is_some() {
+        let approving = p.decision == Some(Decision::ApprovePlan);
+        if p.answers.is_some() || (p.text.is_some() && !approving) {
             return Err(RpcError::invalid_params(
-                "a plan is answered with approvePlan or deny (keep planning)",
+                "a plan is answered with approvePlan (and text) or deny (keep planning, with a reason)",
+            ));
+        }
+        if let Some(text) = &p.text {
+            too_long("text", text, MAX_ANSWER_LEN)?;
+        }
+        if !approving && (p.pull_request.is_some() || p.code_review.is_some() || p.notes.is_some())
+        {
+            return Err(RpcError::invalid_params(
+                "pullRequest, codeReview and notes go with approvePlan",
             ));
         }
         return match p.decision {
@@ -607,6 +648,12 @@ impl AgentService {
         let design = r.is_design();
         let plan = r.is_plan();
         let hidden_chars = super::messages::text::hides_text(&r.input);
+        // Design mode: the plan is the design the agent shows.
+        let own = plan
+            .then(|| inner.designs.get(&r.agent))
+            .flatten()
+            .map(|d| d.path.clone())
+            .filter(|path| path != super::plan::PLAN_PATH);
         Some(RequestInfo {
             id: r.id,
             agent: r.agent.clone(),
@@ -624,7 +671,8 @@ impl AgentService {
                 "permission"
             },
             summary: r.summary(),
-            target: r.target(),
+            own_design: own.is_some(),
+            target: own.or_else(|| r.target()),
             tool: r.tool,
             input: r.input,
             title: r.title,
@@ -968,6 +1016,25 @@ impl AgentService {
         if let Some(request) = design {
             return self.answer_design_request(&request, &p).await;
         }
+        // An approved plan's follow-ups: the card's chips, else the
+        // defaults, which may ask git (without the lock).
+        let approving = (p.decision == Some(Decision::ApprovePlan))
+            .then(|| {
+                self.lock()
+                    .requests
+                    .get(&p.id)
+                    .filter(|r| r.waits() && r.is_plan())
+                    .map(|r| r.agent.clone())
+            })
+            .flatten();
+        let follow_ups = match (approving, p.pull_request, p.code_review) {
+            (Some(_), Some(pr), Some(review)) => (pr, review),
+            (Some(agent), pr, review) => {
+                let (dp, dr) = self.default_follow_ups(&agent).await?;
+                (pr.unwrap_or(dp), review.unwrap_or(dr))
+            }
+            (None, ..) => (false, false),
+        };
         let deliveries = {
             let mut inner = self.lock();
             let Some(request) = inner.requests.get(&p.id).filter(|r| r.waits()).cloned() else {
@@ -984,20 +1051,25 @@ impl AgentService {
                 ));
             }
             let mut answer = host_answer(&request, &p)?;
-            // Keep planning: the plan's unsent notes go with the denial.
+            // Keep planning: the design's unsent notes go with the denial.
+            // Approved: they go with the plan, as the user saw them.
             let mut notes = None;
             if request.is_plan() && p.decision == Some(Decision::Deny) {
-                let plan_shown = inner
-                    .designs
-                    .get(&request.agent)
-                    .is_some_and(|d| d.path == super::plan::PLAN_PATH);
-                if let Some((block, ids)) = plan_shown
-                    .then(|| self.design_notes_block_locked(&inner, &request.agent))
-                    .flatten()
-                {
+                if let Some((block, ids)) = self.design_notes_block_locked(&inner, &request.agent) {
                     answer.message = Some(keep_planning(p.reason.as_deref(), Some(&block)));
                     notes = Some((request.agent.clone(), ids));
                 }
+            }
+            if request.is_plan() && p.decision == Some(Decision::ApprovePlan) {
+                let (append, ids) = self.plan_approval_locked(
+                    &mut inner,
+                    &request.agent,
+                    p.text.as_deref(),
+                    p.notes.as_deref(),
+                    follow_ups,
+                )?;
+                answer.plan_append = Some(append);
+                notes = ids.map(|ids| (request.agent.clone(), ids));
             }
             let mut answered = vec![(request.clone(), answer)];
             if p.decision == Some(Decision::AllowAlways) {

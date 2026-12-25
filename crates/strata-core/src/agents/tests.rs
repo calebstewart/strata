@@ -4874,6 +4874,41 @@ async fn a_new_session_starts_in_its_projects_default_mode() {
         "auto"
     );
 
+    // Proposed to design first, it starts in plan mode, over the
+    // project's default; the card offers plan or the default, no other.
+    let opened = service.open_intake(1).await.unwrap();
+    tool(
+        &registry,
+        &intake_session(&opened.agent),
+        "propose_session",
+        json!({"title": "Pane", "branch": "pane", "brief": "Goal: y", "plan": true}),
+    )
+    .await
+    .unwrap();
+    host.calls();
+    let err = registry
+        .call(
+            "project.intake.start",
+            json!({"project": 1, "title": "Pane", "branch": "pane", "brief": "Goal: y",
+                   "mode": "bypassPermissions"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    let started = registry
+        .call(
+            "project.intake.start",
+            json!({"project": 1, "title": "Pane", "branch": "pane", "brief": "Goal: y",
+                   "mode": "plan"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(spawned_mode(&host), "plan");
+    assert_eq!(
+        part_of(&f, started["agent"].as_str().unwrap())["permissionMode"],
+        "plan"
+    );
+
     // Changing the default leaves existing agents as they are, and their
     // resumes too.
     set_project_mode(&service, 1, Some("acceptEdits"));
@@ -5666,8 +5701,17 @@ async fn agent_with_design(
     let tree = PathBuf::from(&spawned.worktree);
     std::fs::create_dir_all(tree.join(".strata/design")).unwrap();
     std::fs::write(tree.join(".strata/design/settings.html"), "<p>hi</p>").unwrap();
+    // Design mode runs in plan mode: the agent opens a design only there.
+    plan_mode(service, &spawned.session, "plan");
     let _ = f;
     (spawned.agent, spawned.session, tree, dir)
+}
+
+/// The hosted `session` reports that it runs in `mode`, as Claude Code
+/// does when EnterPlanMode (or the user) changes it.
+fn plan_mode(service: &AgentService, session: &str, mode: &str) {
+    let status = json!({"type": "system", "subtype": "status", "permissionMode": mode});
+    service.host_message(session, &status, now_ms()).unwrap();
 }
 
 fn designs_part(f: &Fixture) -> Value {
@@ -6097,25 +6141,34 @@ fn registry_of(service: &Arc<AgentService>) -> Registry {
 }
 
 #[tokio::test]
-async fn approving_a_design_sends_the_message_once_per_revision() {
+async fn a_design_opens_in_plan_mode_and_is_approved_with_the_plan() {
     let f = Fixture::new();
     let service = f.service();
     let (host, _, _) = attach(&service, vec![]);
     let (id, session, tree, _dir) = agent_with_design(&f, &service).await;
+    service.window_focus(&id, true, 1);
     host.calls();
     let rpc = registry_of(&service);
 
-    // Nothing to approve without a design.
-    let err = rpc
-        .call("agent.design.approve", json!({"agent": id}))
+    // Outside plan mode the agent cannot open a design.
+    plan_mode(&service, &session, "default");
+    let err = service
+        .host_design(&session, "open", Some(".strata/design/settings.html"))
         .await
         .unwrap_err();
-    assert_eq!(err.code, codes::INVALID_PARAMS, "{}", err.message);
-    let info = service
-        .open_design(&id, ".strata/design/settings.html")
+    assert_eq!(err.message, design::PLAN_MODE_FIRST);
+    plan_mode(&service, &session, "plan");
+    let opened = service
+        .host_design(&session, "open", Some(".strata/design/settings.html"))
         .await
         .unwrap();
-    assert_eq!(designs_part(&f)[&id]["approved"], false);
+    let design_id = opened["design"].as_i64().unwrap();
+    let approved = approve::Approved {
+        design: design_id,
+        title: "settings".into(),
+        file: ".strata/design/settings.html".into(),
+        rev: 1,
+    };
 
     // The scratch repository has no origin on GitHub: no follow-ups by
     // default, and a message for each choice of the chips.
@@ -6126,116 +6179,90 @@ async fn approving_a_design_sends_the_message_once_per_revision() {
     assert_eq!(approval["pullRequest"], false);
     assert_eq!(approval["codeReview"], false);
     assert_eq!(approval["custom"], false);
-    assert_eq!(approval["messages"][0], approve::message(false, false));
-    assert_eq!(approval["messages"][3], approve::message(true, true));
+    assert_eq!(
+        approval["messages"][0],
+        approve::message(false, false, Some(&approved), false)
+    );
+    assert_eq!(
+        approval["messages"][3],
+        approve::message(true, true, Some(&approved), false)
+    );
 
-    // Not with an unsent note.
+    // The agent asks to leave plan mode: its own design is the plan's
+    // page, and no plan.html is made (Claude Code may send no plan text).
+    let ask = |tool_use_id: &str| request(tool_use_id, "ExitPlanMode", json!({}));
+    let rid = service
+        .host_request(&session, &ask("toolu_p1"), 5)
+        .unwrap()
+        .id
+        .unwrap();
+    service.show_plan(rid).await;
+    assert!(!tree.join(plan::PLAN_PATH).exists());
+    let part = requests_part(&f);
+    assert_eq!(part[0]["kind"], "plan");
+    assert_eq!(part[0]["target"], ".strata/design/settings.html");
+    assert_eq!(part[0]["ownDesign"], true);
+    assert_eq!(
+        designs_part(&f)[&id]["path"],
+        ".strata/design/settings.html"
+    );
+
+    // With an unsent note, approving needs the notes the user saw.
     let note = service
         .add_note(&id, element_note("Smaller"), None)
         .unwrap();
-    let err = rpc
-        .call("agent.design.approve", json!({"agent": id}))
-        .await
-        .unwrap_err();
-    assert!(err.message.contains("unsent notes"), "{}", err.message);
-    service.remove_note(&id, note.id).unwrap();
-
-    // A note that reaches the prompt itself (pinned while the approval
-    // was on its way) stops it there, and stays unsent.
-    let note = service.add_note(&id, element_note("Late"), None).unwrap();
-    let around = host::Around {
-        before: "Approved.",
-        after: "<marker>",
-        line: "Approved the design",
-    };
-    let err = service
-        .prompt_around(&id, String::new(), &[], Some(around), false)
-        .await
-        .unwrap_err();
-    assert!(err.message.contains("pinned meanwhile"), "{}", err.message);
+    for (params, says) in [
+        (json!({"decision": "approvePlan"}), "unsent notes"),
+        (
+            json!({"decision": "approvePlan", "notes": [note.id + 1]}),
+            "changed meanwhile",
+        ),
+        (
+            json!({"decision": "allow", "notes": [note.id]}),
+            "approvePlan",
+        ),
+        (
+            json!({"decision": "deny", "pullRequest": true}),
+            "go with approvePlan",
+        ),
+    ] {
+        let err = service
+            .answer_request(answer(rid, params.clone()))
+            .await
+            .unwrap_err();
+        assert!(err.message.contains(says), "{params}: {}", err.message);
+    }
     assert!(host.calls().is_empty());
-    assert_eq!(designs_part(&f)[&id]["notes"][0]["id"], note.id);
-    service.remove_note(&id, note.id).unwrap();
-
-    // The chips choose the follow-ups; the user's text goes after the
-    // message, and the marker names the design.
-    let done: Value = rpc
-        .call(
-            "agent.design.approve",
-            json!({"agent": id, "text": " Use the Toggle. ", "pullRequest": true, "codeReview": false}),
-        )
-        .await
-        .unwrap();
-    assert_eq!(done["approved"]["rev"], 1);
-    let calls = host.calls();
-    let prompt = calls[0].1["prompt"].as_str().unwrap();
-    assert_eq!(
-        prompt,
-        format!(
-            "{}\n\nUse the Toggle.\n\n<design-approved design=\"{}\" title=\"settings\" \
-             file=\".strata/design/settings.html\" rev=\"1\">\n</design-approved>",
-            approve::message(true, false),
-            info.design
-        )
-    );
-    assert_eq!(designs_part(&f)[&id]["approved"], true);
-    assert_eq!(calls[0].1["text"], "Use the Toggle.");
-
-    // Stopped before it took the approval: the approval is undone, and
-    // only the user's own words come back for the reply box.
-    let uuid = calls[0].1["uuid"].as_str().unwrap().to_owned();
-    let queued = json!({"type": "command_lifecycle", "command_uuid": uuid, "state": "queued"});
-    service.host_message(&session, &queued, now_ms()).unwrap();
-    service.stop(&id).await.unwrap();
-    host.calls();
     assert_eq!(designs_part(&f)[&id]["approved"], false);
-    let back = service.take_unsent(&id).unwrap();
-    assert_eq!(back["prompts"][0]["text"], "Use the Toggle.");
 
-    // Lost with a restart of strata-core while on its way: not approved.
-    rpc.call("agent.design.approve", json!({"agent": id}))
+    // Approved with them: the chips' follow-ups, the user's words, the
+    // notes and the marker go after the plan, and the notes are sent.
+    let reply = service
+        .answer_request(answer(
+            rid,
+            json!({"decision": "approvePlan", "notes": [note.id], "text": " Use the Toggle. ",
+                   "pullRequest": true, "codeReview": false}),
+        ))
         .await
         .unwrap();
-    assert_eq!(designs_part(&f)[&id]["approved"], true);
-    let restarted = f.service();
-    assert_eq!(designs_part(&f)[&id]["approved"], false);
-    drop(restarted);
-    let service = f.service();
-    let (host, _, _) = attach(&service, vec![]);
-    let rpc = registry_of(&service);
-    service
-        .host_message(&session, &sdk_turn()[6], now_ms())
-        .unwrap();
-
-    // Approved again, alone: nothing of the user's, and taken this time.
-    rpc.call("agent.design.approve", json!({"agent": id}))
-        .await
-        .unwrap();
+    assert!(reply.answered);
     let calls = host.calls();
-    let prompt = calls.last().unwrap().1["prompt"].as_str().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "agent.host.answer");
+    assert_eq!(calls[0].1["decision"], "allow");
+    let append = calls[0].1["planAppend"].as_str().unwrap();
+    let said = approve::message(true, false, Some(&approved), true);
     assert!(
-        prompt.starts_with(&format!(
-            "{}\n\n<design-approved ",
-            approve::message(false, false)
-        )),
-        "{prompt}"
+        append.starts_with(&format!("{said}\n\nUse the Toggle.\n\n<design-notes ")),
+        "{append}"
     );
+    assert!(append.contains("note: Smaller"), "{append}");
+    assert!(append.ends_with(&approve::marker(&approved)), "{append}");
+    let (rest, back) = approve::split_marker(append).unwrap();
+    assert_eq!(back, approved);
+    assert!(rest.contains("<design-notes "));
+    assert_eq!(designs_part(&f)[&id]["notes"], json!([]));
     assert_eq!(designs_part(&f)[&id]["approved"], true);
-
-    // Not while the agent works, nor twice for one revision.
-    let err = rpc
-        .call("agent.design.approve", json!({"agent": id}))
-        .await
-        .unwrap_err();
-    assert!(err.message.contains("still working"), "{}", err.message);
-    service
-        .host_message(&session, &sdk_turn()[6], now_ms())
-        .unwrap();
-    let err = rpc
-        .call("agent.design.approve", json!({"agent": id}))
-        .await
-        .unwrap_err();
-    assert!(err.message.contains("approved already"), "{}", err.message);
 
     // The approval survives a restart; a new revision clears it.
     let service = f.service();
@@ -6246,20 +6273,23 @@ async fn approving_a_design_sends_the_message_once_per_revision() {
         .await
         .unwrap();
     assert_eq!(designs_part(&f)[&id]["approved"], false);
-    assert!(!f.service().lock().designs[&id].approved());
 
-    // Never a plan's page: a plan is approved on its request card.
-    std::fs::write(tree.join(plan::PLAN_PATH), "<p>plan</p>").unwrap();
-    service.open_design(&id, plan::PLAN_PATH).await.unwrap();
-    let err = registry_of(&service)
-        .call("agent.design.approve", json!({"agent": id}))
+    // Review notes are sent or cleared first; then a plain approval.
+    let rid = service
+        .host_request(&session, &ask("toolu_p2"), 6)
+        .unwrap()
+        .id
+        .unwrap();
+    host.calls();
+    service
+        .add_review_note(&id, line_note("Tidy this"))
+        .unwrap();
+    let err = service
+        .answer_request(answer(rid, json!({"decision": "approvePlan"})))
         .await
         .unwrap_err();
-    assert!(err.message.contains("request card"), "{}", err.message);
-    service
-        .open_design(&id, ".strata/design/settings.html")
-        .await
-        .unwrap();
+    assert!(err.message.contains("review notes"), "{}", err.message);
+    service.clear_review_notes(&id).unwrap();
 
     // The config's message replaces the whole text.
     service.use_approve(crate::config::ApproveConfig {
@@ -6267,23 +6297,22 @@ async fn approving_a_design_sends_the_message_once_per_revision() {
         code_review: None,
         message: Some("  Ship it.  ".into()),
     });
-    let rpc = registry_of(&service);
-    let approval: Value = rpc
+    let approval: Value = registry_of(&service)
         .call("agent.design.approval", json!({"agent": id}))
         .await
         .unwrap();
     assert_eq!(approval["pullRequest"], true);
-    assert_eq!(approval["codeReview"], false);
     assert_eq!(approval["custom"], true);
     assert_eq!(approval["messages"][1], "Ship it.");
-    rpc.call("agent.design.approve", json!({"agent": id}))
+    service
+        .answer_request(answer(rid, json!({"decision": "approvePlan"})))
         .await
         .unwrap();
     let calls = host.calls();
-    let prompt = calls[0].1["prompt"].as_str().unwrap();
+    let append = calls[0].1["planAppend"].as_str().unwrap();
     assert!(
-        prompt.starts_with("Ship it.\n\n<design-approved "),
-        "{prompt}"
+        append.starts_with("Ship it.\n\n<design-approved "),
+        "{append}"
     );
 }
 
@@ -9982,7 +10011,7 @@ async fn a_receipt_start_leaves_a_conversation_prompted_meanwhile() {
     assert_eq!(service.lock().intakes[&1].prompts, 1);
     // The Start reads the conversation before its spawn's first await;
     // the prompt goes while the worktree is made.
-    let card = intake::Proposal::checked("T", "issue-3", "b", None, now_ms()).unwrap();
+    let card = intake::Proposal::checked("T", "issue-3", "b", None, None, now_ms()).unwrap();
     let (started, ()) = tokio::join!(
         service.start_issue(1, 3, card, Some(agent.clone())),
         talk(&service, &agent, "and another thing", now_ms()),
@@ -11731,11 +11760,14 @@ async fn a_plan_is_shown_as_a_design_and_answered_only_on_its_card() {
         .await
         .unwrap();
     assert!(reply.answered);
+    // A plan's own page is not a design to approve: the approval is the
+    // plan's, with no marker.
     assert_eq!(
         host.calls(),
         [(
             "agent.host.answer".to_owned(),
-            json!({"session": session, "toolUseId": "toolu_p2", "decision": "allow"})
+            json!({"session": session, "toolUseId": "toolu_p2", "decision": "allow",
+                   "planAppend": approve::message(false, false, None, false)})
         )]
     );
     // Keep planning with nothing to say still says the plan is not approved.
@@ -11806,11 +11838,11 @@ async fn a_plan_out_of_focus_waits_on_its_card_and_no_rule_approves_one() {
 }
 
 #[tokio::test]
-async fn a_plan_does_not_open_over_a_design_with_unsent_notes() {
+async fn a_plan_in_design_mode_is_the_shown_design_itself() {
     let f = Fixture::new();
     let service = f.service();
     attach(&service, vec![]);
-    let (id, session, _tree, _dir) = agent_with_design(&f, &service).await;
+    let (id, session, tree, _dir) = agent_with_design(&f, &service).await;
     service.window_focus(&id, true, 1);
     service
         .open_design(&id, ".strata/design/settings.html")
@@ -11829,11 +11861,17 @@ async fn a_plan_does_not_open_over_a_design_with_unsent_notes() {
         .id
         .unwrap();
     service.show_plan(rid).await;
-    // The design and its note stay; the card offers the plan.
+    // The design and its note stay, and the card is for that design: no
+    // page is made of the plan.
     let shown = designs_part(&f);
     assert_eq!(shown[&id]["path"], ".strata/design/settings.html");
     assert_eq!(shown[&id]["notes"].as_array().unwrap().len(), 1);
-    assert_eq!(requests_part(&f)[0]["target"], plan::PLAN_PATH);
+    assert_eq!(
+        requests_part(&f)[0]["target"],
+        ".strata/design/settings.html"
+    );
+    assert_eq!(requests_part(&f)[0]["ownDesign"], true);
+    assert!(!tree.join(plan::PLAN_PATH).exists());
 }
 
 /// #388: a queued reply is held to be edited, and sent again in its place.

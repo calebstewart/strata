@@ -29,6 +29,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import re
 import warnings
 from collections.abc import AsyncIterator
 from typing import Any
@@ -48,6 +50,10 @@ from claude_agent_sdk import (
     query,
     rename_session,
 )
+
+# The SDK's own transcript reader: it knows where Claude Code keeps a
+# session's file (`plan_file`). Internal, so guarded where used.
+from claude_agent_sdk._internal import sessions
 
 from . import __version__, design, intake, pull_requests, titles
 from .backend import BYPASS, Ask, Design, IntakeTool
@@ -114,8 +120,17 @@ def context(ctx: ToolPermissionContext) -> dict[str, Any]:
 def permission_result(input: dict[str, Any], answer: dict[str, Any]) -> PermissionResult:
     """The SDK's result for strata's answer. A question (`AskUserQuestion`)
     is allowed with its answers added to its input, keyed by each question's
-    text, as Claude Code reads them."""
+    text, as Claude Code reads them. An approved plan (`ExitPlanMode`) with
+    `planAppend` is allowed with that after its plan: the agent reads it in
+    the tool's result as the plan the user edited."""
     if answer.get("decision") == "allow":
+        append = answer.get("planAppend")
+        if isinstance(append, str) and append.strip():
+            plan = input.get("plan")
+            plan = plan.rstrip() if isinstance(plan, str) else ""
+            return PermissionResultAllow(
+                updated_input={**input, "plan": f"{plan}\n\n{append}" if plan else append}
+            )
         answers = answer.get("answers")
         if not isinstance(answers, list):
             return PermissionResultAllow()
@@ -150,14 +165,77 @@ def fit_request(tool: str, input: dict[str, Any]) -> tuple[Any, bool]:
     return fit(input, MAX_REQUEST_INPUT)
 
 
-def can_use_tool(ask: Ask):
+# The tools that write a file, and the input naming it.
+DESIGN_WRITES = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path"}
+# Where designs go in a worktree (design.GUIDANCE).
+DESIGN_DIR = ".strata/design"
+# A plan file's name, as Claude Code makes them (`<words>-<words>`).
+_SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
+
+
+def writes_a_design(tool: str, input: dict[str, Any], cwd: str) -> bool:
+    """`tool` writes only a file under the worktree's `.strata/design/`
+    (symlinks resolved, so none leads out of it)."""
+    field = DESIGN_WRITES.get(tool)
+    path = input.get(field) if field else None
+    if not isinstance(path, str) or not path:
+        return False
+    root = os.path.realpath(os.path.join(cwd, DESIGN_DIR))
+    target = os.path.realpath(os.path.join(cwd, path))
+    return target != root and os.path.commonpath([root, target]) == root
+
+
+def plan_file(session: str, cwd: str) -> str | None:
+    """The plan a session in plan mode wrote, when its `ExitPlanMode` call
+    does not carry it (Claude Code 2.1.353 sends `{}` and keeps the plan in
+    a file): `plans/<slug>.md` in Claude Code's config directory, the slug
+    the session's transcript records. `None` without one."""
+    try:
+        text = sessions._read_session_file(session, cwd)
+    except Exception as err:
+        log.info("cannot read the transcript of %s: %s", session, err)
+        return None
+    slug = None
+    for line in reversed((text or "").splitlines()):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        value = entry.get("slug") if isinstance(entry, dict) else None
+        if isinstance(value, str) and _SLUG.fullmatch(value):
+            slug = value
+            break
+    if slug is None:
+        return None
+    path = sessions._get_claude_config_home_dir() / "plans" / f"{slug}.md"
+    try:
+        with open(path, encoding="utf-8") as f:
+            plan = f.read(MAX_REQUEST_INPUT)
+    except OSError:
+        return None
+    return plan if plan.strip() else None
+
+
+def can_use_tool(
+    ask: Ask, session: str | None = None, cwd: str | None = None, designs: bool = False
+):
     """The SDK's permission callback: asks strata (through the host) and
     waits for the user's answer. Nothing is allowed here without one; what
-    the user's own settings allow never reaches this."""
+    the user's own settings allow never reaches this. Two exceptions, with
+    `designs` (design mode): writing a design under the worktree's
+    `.strata/design/` is allowed without asking, as plan mode would
+    otherwise ask for each revision; and an `ExitPlanMode` call without its
+    plan gets the session's plan file (`plan_file`)."""
 
     async def callback(
         tool: str, input: dict[str, Any], ctx: ToolPermissionContext
     ) -> PermissionResult:
+        if designs and cwd is not None and writes_a_design(tool, input, cwd):
+            return PermissionResultAllow()
+        if tool == PLAN_TOOL and session and cwd and not input.get("plan"):
+            plan = await asyncio.to_thread(plan_file, session, cwd)
+            if plan is not None:
+                input = {**input, "plan": plan}
         # strata-core is shown the input cut short; the tool runs with the
         # whole of it, so it is told when they differ. A plan goes whole when
         # it fits: strata-core shows it as a page to read and pin notes to.
@@ -380,7 +458,7 @@ class ClaudeBackend:
             session_id=None if resume else session,
             resume=session if resume else None,
             cli_path=self._cli_path,
-            can_use_tool=can_use_tool(ask),
+            can_use_tool=can_use_tool(ask, session, cwd, designs=design_tool is not None),
             # None: what the user's settings say (`model`,
             # `permissions.defaultMode`).
             model=model,

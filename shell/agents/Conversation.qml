@@ -53,10 +53,11 @@ Item {
     // its brief.
     property bool fromIntake: false
     // A waiting plan's state, from the window (RequestCard's): whether it
-    // is the shown design, its unsent notes, and the plan armed to approve.
+    // is the shown design, its unsent notes, and the follow-ups Approve
+    // asks for.
     property bool planShown: false
     property int planNotes: 0
-    property var planArmed: -1
+    property var planFollowUps: null
     // For a receipt's filed issue n: the session open for it ("": none),
     // and whether one is being started. The window's, read in bindings.
     property var issueSession: n => ""
@@ -106,10 +107,11 @@ Item {
     readonly property int maxRows: 1000
 
     signal requestReleased
-    // A plan card's Approve plan and Keep planning: the window answers
-    // them, with the reply box's text.
+    // A plan card's Approve and Keep planning: the window answers them,
+    // with the reply box's text; and a follow-up's chip clicked.
     signal approvePlan(var id)
     signal keepPlanning(var id)
+    signal planFollowUpToggled(string which)
     signal receiptStartSession(int issue, string repo)
     // `fresh`: the line is on the newest prompt.
     signal receiptEditSession(int issue, string repo, bool fresh)
@@ -913,10 +915,11 @@ Item {
                     via: root.rev >= 0 ? root.vias[String(row.item.request?.id)] ?? "" : ""
                     planShown: root.planShown
                     planNotes: root.planNotes
-                    armed: root.planArmed === row.item.request?.id
+                    followUps: root.planFollowUps
                     onReleased: root.requestReleased()
                     onApprovePlan: root.approvePlan(request.id)
                     onKeepPlanning: root.keepPlanning(request.id)
+                    onFollowUpToggled: which => root.planFollowUpToggled(which)
                 }
             }
 
