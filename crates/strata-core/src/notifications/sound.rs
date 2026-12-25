@@ -107,6 +107,12 @@ pub fn valid_name(name: &str) -> bool {
     super::image::icon_name(name).is_some() && name.len() <= NAME_MAX
 }
 
+/// A theme's `Directories` entry: names joined by `/` (`stereo/alert`, as
+/// COSMIC and Pop list), so no `..`, leading `/` or empty part.
+fn valid_dir(dir: &str) -> bool {
+    dir.len() <= NAME_MAX && dir.split('/').all(valid_name)
+}
+
 /// The router's sound settings (`notifications.sound` in the config).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -300,12 +306,12 @@ pub fn theme_dirs(
 }
 
 /// A theme's `index.theme`, from the first directory that has one:
-/// `(Inherits, Directories)`.
-fn index(theme: &str, dirs: &[PathBuf]) -> (Vec<String>, Vec<String>) {
-    let list = |v: &str| -> Vec<String> {
+/// `(Inherits, Directories)`; `None` if none has one.
+fn index(theme: &str, dirs: &[PathBuf]) -> Option<(Vec<String>, Vec<String>)> {
+    let list = |v: &str, valid: fn(&str) -> bool| -> Vec<String> {
         v.split(',')
             .map(str::trim)
-            .filter(|s| valid_name(s))
+            .filter(|s| valid(s))
             .map(str::to_owned)
             .collect()
     };
@@ -320,15 +326,20 @@ fn index(theme: &str, dirs: &[PathBuf]) -> (Vec<String>, Vec<String>) {
                 in_theme = line == "[Sound Theme]";
             } else if let (true, Some((key, value))) = (in_theme, line.split_once('=')) {
                 match key.trim() {
-                    "Inherits" => inherits = list(value),
-                    "Directories" => directories = list(value),
+                    "Inherits" => inherits = list(value, valid_name),
+                    "Directories" => directories = list(value, valid_dir),
                     _ => {}
                 }
             }
         }
-        return (inherits, directories);
+        return Some((inherits, directories));
     }
-    (Vec::new(), Vec::new())
+    None
+}
+
+/// Whether `theme` is installed: some directory has its `index.theme`.
+fn installed(theme: &str, dirs: &[PathBuf]) -> bool {
+    valid_name(theme) && index(theme, dirs).is_some()
 }
 
 /// The themes to look in: `theme`, what it inherits (breadth first, at most
@@ -343,7 +354,7 @@ fn chain(theme: &str, dirs: &[PathBuf]) -> Vec<(String, Vec<String>)> {
             if !valid_name(&t) || out.iter().any(|(seen, _)| *seen == t) {
                 continue;
             }
-            let (inherits, mut directories) = index(&t, dirs);
+            let (inherits, mut directories) = index(&t, dirs).unwrap_or_default();
             if directories.is_empty() {
                 directories.push("stereo".into());
             }
@@ -363,8 +374,8 @@ fn chain(theme: &str, dirs: &[PathBuf]) -> Vec<(String, Vec<String>)> {
 
 /// A themed sound's file: `name`, then with its last `-part` dropped, and
 /// so on (`message-new-instant`, `message-new`, `message`), each through
-/// the theme [`chain`].
-pub fn find(theme: &str, name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+/// the theme [`chain`]: `(the theme it came from, the file)`.
+pub fn find(theme: &str, name: &str, dirs: &[PathBuf]) -> Option<(String, PathBuf)> {
     if !valid_name(name) {
         return None;
     }
@@ -377,7 +388,7 @@ pub fn find(theme: &str, name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
                     for ext in ["oga", "ogg", "wav"] {
                         let path = dir.join(t).join(sub).join(format!("{variant}.{ext}"));
                         if path.is_file() {
-                            return Some(path);
+                            return Some((t.clone(), path));
                         }
                     }
                 }
@@ -575,29 +586,39 @@ impl Playing {
 }
 
 /// The sound's input: the first of the request's sounds that can be had.
-fn resolve(request: &Request, config: &PlayerConfig) -> Option<File> {
+/// With it, the theme a themed sound came from, if not the configured
+/// theme though that is installed (it has none of the names).
+fn resolve(request: &Request, config: &PlayerConfig) -> (Option<File>, Option<String>) {
     if let Some(fd) = &request.fd {
         match fd.try_clone().map(File::from).map(checked) {
-            Ok(Ok(file)) => return Some(file),
+            Ok(Ok(file)) => return (Some(file), None),
             _ => tracing::debug!("notification sound: the portal's file is gone"),
         }
     }
     if let Some(raw) = &request.file {
         match open_file(raw) {
-            Ok(file) => return Some(file),
+            Ok(file) => return (Some(file), None),
             Err(why) => tracing::debug!("notification sound file {raw:?} refused: {why}"),
         }
     }
-    request.names.iter().find_map(|name| {
-        let path = find(&config.theme, name, &config.dirs)?;
+    let found = request.names.iter().find_map(|name| {
+        let (theme, path) = find(&config.theme, name, &config.dirs)?;
         match open_file(&path.to_string_lossy()) {
-            Ok(file) => Some(file),
+            Ok(file) => Some((theme, file)),
             Err(why) => {
                 tracing::debug!("theme sound {} refused: {why}", path.display());
                 None
             }
         }
-    })
+    });
+    match found {
+        Some((theme, file)) => {
+            let other =
+                (theme != config.theme && installed(&config.theme, &config.dirs)).then_some(theme);
+            (Some(file), other)
+        }
+        None => (None, None),
+    }
 }
 
 async fn run(shared: Arc<Shared>, config: Arc<PlayerConfig>, away: Away) {
@@ -605,9 +626,10 @@ async fn run(shared: Arc<Shared>, config: Arc<PlayerConfig>, away: Away) {
     let mut playing: Option<Playing> = None;
     let mut warned = false;
     let mut missing: BTreeSet<String> = BTreeSet::new();
+    let mut elsewhere: BTreeSet<String> = BTreeSet::new();
     // A lookup that ran over [`RESOLVE_MAX`] (a hung mount): none starts
     // until it returns, so at most one thread is ever stuck.
-    let mut stuck: Option<tokio::task::JoinHandle<Option<File>>> = None;
+    let mut stuck: Option<tokio::task::JoinHandle<(Option<File>, Option<String>)>> = None;
     while let Some(request) = shared.next().await {
         let running = playing.as_ref().is_some_and(Playing::running);
         let admit = limiter.admit(Instant::now(), request.critical, running);
@@ -624,7 +646,19 @@ async fn run(shared: Arc<Shared>, config: Arc<PlayerConfig>, away: Away) {
             tokio::task::spawn_blocking(move || resolve(&request, &config))
         };
         let input = match tokio::time::timeout(RESOLVE_MAX, &mut job).await {
-            Ok(Ok(input)) => input,
+            Ok(Ok((input, other))) => {
+                if let Some(other) = other {
+                    if elsewhere.insert(request.names.join(",")) {
+                        tracing::info!(
+                            "notification sound: the {:?} sound theme has none of {:?}; \
+                             played from {other:?}",
+                            config.theme,
+                            request.names
+                        );
+                    }
+                }
+                input
+            }
             Ok(Err(_)) => None,
             Err(_) => {
                 tracing::warn!(
@@ -898,26 +932,98 @@ mod tests {
         let dirs = vec![user.clone(), system.clone(), fallback.clone()];
 
         assert_eq!(
-            find("mine", "bell", &dirs),
+            find("mine", "bell", &dirs).map(|(_, p)| p),
             Some(user.join("mine/stereo/bell.oga"))
         );
         // Inherited, in another listed directory (and a cycle back).
         assert_eq!(
-            find("mine", "complete", &dirs),
+            find("mine", "complete", &dirs).map(|(_, p)| p),
             Some(system.join("parent/5.1/complete.ogg"))
         );
         // freedesktop last, and the dash fallback.
         assert_eq!(
-            find("mine", "message-new-instant", &dirs),
+            find("mine", "message-new-instant", &dirs).map(|(_, p)| p),
             Some(fallback.join("freedesktop/stereo/message.oga"))
         );
         assert_eq!(
-            find("none-such", "dialog-warning", &dirs),
+            find("none-such", "dialog-warning", &dirs).map(|(_, p)| p),
             Some(fallback.join("freedesktop/stereo/dialog-warning.oga"))
         );
-        assert_eq!(find("mine", "camera-shutter", &dirs), None);
-        assert_eq!(find("mine", "../mine/stereo/bell", &dirs), None);
-        assert_eq!(find("../user/mine", "bell", &dirs), None);
+        assert_eq!(find("mine", "camera-shutter", &dirs).map(|(_, p)| p), None);
+        assert_eq!(
+            find("mine", "../mine/stereo/bell", &dirs).map(|(_, p)| p),
+            None
+        );
+        assert_eq!(find("../user/mine", "bell", &dirs).map(|(_, p)| p), None);
+    }
+
+    #[test]
+    fn subfolder_directories() {
+        // Laid out like COSMIC and Pop: sounds only under `stereo/<kind>`.
+        let tmp = tempfile::tempdir().unwrap();
+        let sys = tmp.path().to_path_buf();
+        write(
+            &sys.join("cosmic/index.theme"),
+            "[Sound Theme]\nName=COSMIC\nInherits=freedesktop\n\
+             Directories=stereo/alert, stereo/action,stereo/notification,\
+             /etc,stereo/../../x,stereo//x,stereo/,./x\n",
+        );
+        write(&sys.join("cosmic/stereo/notification/message.oga"), "x");
+        write(&sys.join("cosmic/stereo/alert/dialog-warning.oga"), "x");
+        write(&sys.join("freedesktop/stereo/message.oga"), "x");
+        write(&sys.join("freedesktop/stereo/bell.oga"), "x");
+        let dirs = vec![sys.clone()];
+
+        assert_eq!(
+            index("cosmic", &dirs).unwrap().1,
+            ["stereo/alert", "stereo/action", "stereo/notification"]
+        );
+        assert_eq!(
+            find("cosmic", "message-new-instant", &dirs),
+            Some((
+                "cosmic".into(),
+                sys.join("cosmic/stereo/notification/message.oga")
+            ))
+        );
+        assert_eq!(
+            find("cosmic", "dialog-warning", &dirs),
+            Some((
+                "cosmic".into(),
+                sys.join("cosmic/stereo/alert/dialog-warning.oga")
+            ))
+        );
+        assert_eq!(
+            find("cosmic", "bell", &dirs),
+            Some((
+                "freedesktop".into(),
+                sys.join("freedesktop/stereo/bell.oga")
+            ))
+        );
+
+        // The resolver says when an installed theme had none of the names.
+        let config = |theme: &str| PlayerConfig {
+            program: "true".into(),
+            args: Vec::new(),
+            theme: theme.into(),
+            dirs: dirs.clone(),
+        };
+        let names = |n: &[&str]| Request {
+            names: n.iter().map(|s| s.to_string()).collect(),
+            ..Request::default()
+        };
+        let (file, other) = resolve(&names(&["message"]), &config("cosmic"));
+        assert!(file.is_some());
+        assert_eq!(other, None);
+        let (file, other) = resolve(&names(&["bell"]), &config("cosmic"));
+        assert!(file.is_some());
+        assert_eq!(other.as_deref(), Some("freedesktop"));
+        // Not installed: no theme was found, so nothing to say.
+        let (file, other) = resolve(&names(&["bell"]), &config("none-such"));
+        assert!(file.is_some());
+        assert_eq!(other, None);
+        let (file, other) = resolve(&names(&["camera-shutter"]), &config("cosmic"));
+        assert!(file.is_none());
+        assert_eq!(other, None);
     }
 
     #[test]
