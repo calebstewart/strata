@@ -1,6 +1,8 @@
 // The issues card's reads (#407): a project's open issues (project.issues,
 // whose cache the project tab shares) and pull requests (project.pulls),
-// asked for when it is made and every 5 minutes while it lasts.
+// asked for once when it is made, to learn whether the card has anything
+// to show, then again when the card is placed and every 5 minutes while
+// it stays placed (`placed`: not while it is dropped for room).
 // strata-core answers from its cache while that is fresh, so switching
 // between empty workspaces reads nothing from GitHub.
 //
@@ -19,8 +21,15 @@ Item {
     // project.issues' and project.pulls' answers, or null.
     property var issues: null
     property var pulls: null
-    // Why there is no issue list: {reason, until?}, or null.
+    // Why there is no issue list, and no pull request list: {reason,
+    // until?}, or null.
     property var error: null
+    property var pullsError: null
+    // Whether the card is in the columns now (DesktopWidgets).
+    property bool placed: false
+    // Issues turned off on the repository: the issue list is refused
+    // (no_access) while pull requests read fine.
+    readonly property bool issuesOff: !!error && error.reason === "no_access" && pulls !== null
     // Whether either read has answered for this project.
     property bool answered: false
     // When the lists were last asked for, for the stale note's age.
@@ -65,8 +74,8 @@ Item {
         }, (err, result) => {
             if (asked !== request)
                 return;
-            // The issue list says why GitHub could not be read.
             pulls = err ? null : result;
+            pullsError = err ? errorOf(err) : null;
         });
     }
 
@@ -74,16 +83,21 @@ Item {
         issues = null;
         pulls = null;
         error = null;
+        pullsError = null;
         answered = false;
         read();
     }
     Component.onCompleted: read()
+    // Placed again after being dropped for room: what it shows may be old.
+    onPlacedChanged: {
+        if (placed && answered)
+            read();
+    }
 
     Timer {
-        running: root.projectId !== null
+        running: root.projectId !== null && root.placed
         repeat: true
-        // strata-core's FRESH_MS: a sooner ask would be the cache's.
-        interval: 5 * 60 * 1000
+        interval: Desktop.refreshMs
         onTriggered: root.read()
     }
 }

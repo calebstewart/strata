@@ -115,6 +115,7 @@ Item {
         active: root.project !== null && (root.names ?? []).includes("issues")
         sourceComponent: GithubFeed {
             projectId: root.project?.id ?? null
+            placed: root.places[root.shownNames.indexOf("issues")] !== undefined
         }
     }
 

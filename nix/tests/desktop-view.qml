@@ -213,6 +213,49 @@ Item {
             compare(card.feed.error.reason, "unreachable");
         }
 
+        function test_pulls_error_line() {
+            widgets.names = ["clock", "issues"];
+            StrataState.errors = {
+                "project.pulls": { code: -32006, message: "limit", data: { reason: "rate_limited" } }
+            };
+            widgets.project = { id: 1, name: "strata" };
+            tryVerify(() => "issues" in slots());
+            const card = slots().issues.item;
+            tryVerify(() => card.pullsFailed, 1000, "a failed pull request read says so");
+            verify(card.hasPulls);
+            verify(card.pullsHeight > 0);
+            compare(card.issueRows.length, 2);
+        }
+
+        function test_issues_turned_off() {
+            widgets.names = ["clock", "issues"];
+            StrataState.errors = {
+                "project.issues": { code: -32006, message: "issues off", data: { reason: "no_access" } }
+            };
+            widgets.project = { id: 1, name: "strata" };
+            tryVerify(() => "issues" in slots());
+            const card = slots().issues.item;
+            tryVerify(() => card.feed.issuesOff);
+            verify(!card.hasIssues);
+            compare(card.issuesHeight, 0);
+            compare(card.pullRows.length, 2);
+        }
+
+        function test_dropped_for_room_reads_nothing() {
+            widgets.names = ["clock"];
+            wait(0);
+            view.height = 300;
+            StrataState.calls = [];
+            widgets.names = ["clock", "agenda", "agents", "system", "projects"];
+            settle();
+            wait(50);
+            verify(!slots().projects.visible, "projects drops from the end");
+            verify(!StrataState.calls.some(c => c.method === "projects.githubCounts"), "no counts for a card not shown");
+            // Room again: it is placed, and asks.
+            view.height = 960;
+            tryVerify(() => StrataState.calls.some(c => c.method === "projects.githubCounts"));
+        }
+
         function test_home_counts() {
             // A Projects card made now, as when the desktop shows.
             widgets.names = ["clock"];

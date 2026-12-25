@@ -105,5 +105,7 @@ TestCase {
         compare(Desktop.freshness({ repo: "o/r", stale: null }, 0), "o/r");
         compare(Desktop.freshness({ repo: "o/r", fetchedAt: 0, stale: { reason: "unreachable" } }, 12 * 60000), "from 12m ago");
         compare(Desktop.freshness(null, 0), "");
+        // Past strata-core's 5-minute cache, so every ask reads GitHub.
+        verify(Desktop.refreshMs > 5 * 60 * 1000);
     }
 }

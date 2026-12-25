@@ -134,6 +134,12 @@ function countParts(c) {
     return out;
 }
 
+// How often the issues card and Home's counts ask again while they show:
+// strata-core's 5 minutes (FRESH_MS) and a little more, since its cache is
+// stamped when GitHub answered, a moment after the ask. At exactly 5
+// minutes every other ask would be the cache's.
+var refreshMs = 5 * 60 * 1000 + 15 * 1000;
+
 // The ids of the projects the Projects card lists, in order, as
 // projects.githubCounts is asked for them.
 function countedIds(rows) {

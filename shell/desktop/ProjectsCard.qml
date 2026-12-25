@@ -3,9 +3,10 @@
 // today and its repository's open issues and pull requests (#407). A click
 // opens it.
 //
-// The counts are asked for (projects.githubCounts) when the card is made,
-// when the projects listed change and every 5 minutes while it shows;
-// strata-core answers from its cache while that is fresh.
+// The counts are asked for (projects.githubCounts) when the card comes
+// into the columns, when the projects listed change and every 5 minutes
+// while it is there, never while it is dropped for room; strata-core
+// answers from its cache while that is fresh.
 import QtQuick
 import ".."
 import "../overlay"
@@ -26,7 +27,7 @@ DesktopCard {
 
     function readCounts() {
         const ids = Desktop.countedIds(rows);
-        if (ids.length === 0)
+        if (ids.length === 0 || !visible)
             return;
         const asked = countedKey;
         StrataState.call("projects.githubCounts", {
@@ -37,14 +38,24 @@ DesktopCard {
         });
     }
 
-    onCountedKeyChanged: Qt.callLater(readCounts)
-    Component.onCompleted: Qt.callLater(readCounts)
+    // Asked once the columns have settled: while the cards load, a first
+    // layout may place this one for a moment before it drops for room.
+    onCountedKeyChanged: settle.restart()
+    // In the columns (its slot is placed), or back in them.
+    onVisibleChanged: settle.restart()
+    Component.onCompleted: settle.restart()
 
     Timer {
-        running: true
+        id: settle
+
+        interval: Theme.motionGrace
+        onTriggered: card.readCounts()
+    }
+
+    Timer {
+        running: card.visible
         repeat: true
-        // strata-core's FRESH_MS: a sooner ask would be the cache's.
-        interval: 5 * 60 * 1000
+        interval: Desktop.refreshMs
         onTriggered: card.readCounts()
     }
 

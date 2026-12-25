@@ -24,9 +24,14 @@ DesktopCard {
 
     readonly property var pullRows: feed?.pulls?.pulls ?? []
     readonly property var issueRows: feed?.issues?.issues ?? []
-    readonly property bool hasPulls: pullRows.length > 0
+    // The pull request part: its rows, or why they could not be read
+    // (unless the issue part says it already).
+    readonly property bool pullsFailed: !!feed?.pullsError && !feed?.error && !Desktop.githubAbsent(feed.pullsError.reason)
+    readonly property bool hasPulls: pullRows.length > 0 || pullsFailed
+    // Issues turned off on the repository: no issue part.
+    readonly property bool hasIssues: !(feed?.issuesOff ?? false)
     // The list whose heading carries the repository (or the stale note).
-    readonly property var firstList: hasPulls ? feed.pulls : feed?.issues ?? null
+    readonly property var firstList: pullRows.length > 0 ? feed.pulls : feed?.issues ?? null
 
     // A part's height with `n` of its rows shown (Box's implicitHeight
     // less the rows left out).
@@ -35,8 +40,8 @@ DesktopCard {
     }
 
     readonly property real pullsHeight: hasPulls ? partHeight(pullsBox, pullRows.length, maxPulls) : 0
-    readonly property real gapHeight: hasPulls ? Theme.hairline : 0
-    readonly property real issuesHeight: Math.max(0, Math.min(issuesBox.implicitHeight, maxHeight - pullsHeight - gapHeight))
+    readonly property real gapHeight: hasPulls && hasIssues ? Theme.hairline : 0
+    readonly property real issuesHeight: hasIssues ? Math.max(0, Math.min(issuesBox.implicitHeight, maxHeight - pullsHeight - gapHeight)) : 0
 
     padding: 0
     contentHeight: pullsHeight + gapHeight + issuesHeight
@@ -126,7 +131,8 @@ DesktopCard {
         width: parent.width
         height: card.pullsHeight
         color: "transparent"
-        title: "Pull requests " + (card.feed?.pulls?.total ?? 0)
+        title: card.feed?.pulls ? "Pull requests " + card.feed.pulls.total : "Pull requests"
+        emptyText: card.pullsFailed ? Desktop.githubError(card.feed.pullsError, ms => Qt.formatTime(new Date(ms), Theme.clockFormat)) : ""
         rows: card.pullRows
 
         delegate: GithubRow {
@@ -138,7 +144,7 @@ DesktopCard {
     }
 
     Rectangle {
-        visible: card.hasPulls
+        visible: card.hasPulls && card.hasIssues
         y: card.pullsHeight
         x: Theme.spaceM
         width: parent.width - 2 * Theme.spaceM
@@ -149,6 +155,7 @@ DesktopCard {
     Box {
         id: issuesBox
 
+        visible: card.hasIssues
         y: card.pullsHeight + card.gapHeight
         width: parent.width
         height: card.issuesHeight
