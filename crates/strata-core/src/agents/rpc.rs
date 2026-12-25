@@ -751,6 +751,7 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     super::approve::register(registry, service.clone());
     super::review_notes::register(registry, service.clone());
     super::intake::register(registry, service.clone());
+    super::session_proposal::register(registry, service.clone());
     super::intake_github::register(registry, service.clone());
     super::issues::register(registry, service.clone());
     super::pulls::register(registry, service.clone());

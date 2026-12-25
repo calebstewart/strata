@@ -769,6 +769,7 @@ mod tests {
                     brief: text.into(),
                     intake: None,
                     created_at: d10,
+                    proposer: None,
                 },
             )
             .unwrap();

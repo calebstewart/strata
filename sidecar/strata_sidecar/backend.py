@@ -37,6 +37,10 @@ Design = Callable[[str, str | None], Awaitable[Any]]
 # arguments. Returns strata-core's answer; raises `core.RpcError` when it
 # refuses.
 IntakeTool = Callable[[str, dict[str, Any]], Awaitable[Any]]
+# A regular session's proposal tools reach strata-core (session
+# proposals): `session_tool(action, args)`, `action` one of `get_snapshot`,
+# `get_brief`, `search_history` or `propose_session`, as `IntakeTool`.
+SessionTool = Callable[[str, dict[str, Any]], Awaitable[Any]]
 # The intake actions that read GitHub (the writes only read it, and show
 # the user a card): they take seconds and order nothing, so the host sends
 # them beside its reports rather than between them (`Host._intake`).
@@ -120,6 +124,7 @@ class Backend(Protocol):
         intake_snapshot: str | None = None,
         intake_tool: IntakeTool | None = None,
         plan_exit: str | None = None,
+        session_tool: SessionTool | None = None,
     ) -> Session:
         """Starts Claude Code in `cwd` with the session id `session`: a new
         session, or (`resume`) the existing one with that id, from its
@@ -138,7 +143,11 @@ class Backend(Protocol):
         (`intake`): read-only tools whatever the user's settings allow, and
         the intake guidance and that snapshot after Claude Code's own system
         prompt. Its orchestrator's tools call `intake_tool`; without it, it
-        has none."""
+        has none.
+
+        A regular session's proposal tools (`proposals`) call
+        `session_tool`, beside its design tools; without it, or without
+        `design_tool`, it has none."""
         ...
 
     async def title(self, session: str, cwd: str) -> str | None:

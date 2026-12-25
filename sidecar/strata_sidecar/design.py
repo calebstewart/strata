@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from claude_agent_sdk import create_sdk_mcp_server, tool
+from claude_agent_sdk import SdkMcpTool, create_sdk_mcp_server, tool
 from claude_agent_sdk.types import McpSdkServerConfig
 
 from .backend import Design
@@ -242,7 +242,13 @@ async def _call(design: Design, action: str, path: str | None) -> tuple[Any, str
 
 
 def server(design: Design) -> McpSdkServerConfig:
-    """The `strata` MCP server for one session."""
+    """The `strata` MCP server for one session, with the design tools
+    alone."""
+    return create_sdk_mcp_server(SERVER, tools=tools(design))
+
+
+def tools(design: Design) -> list[SdkMcpTool[Any]]:
+    """The design tools for one session."""
 
     @tool(
         "design_open",
@@ -285,4 +291,4 @@ def server(design: Design) -> McpSdkServerConfig:
             return _text(error, error=True)
         return _text("The design is closed.")
 
-    return create_sdk_mcp_server(SERVER, tools=[design_open, design_close])
+    return [design_open, design_close]

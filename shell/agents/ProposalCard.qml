@@ -33,6 +33,12 @@
 // leaves the project tab shown, so several issues can be started one after
 // another; the status line says it started. On a narrow card its label
 // drops the keys. A new proposal replaces the edits.
+// A session's own card (`fromSession`, docs/agents.md "Session
+// proposals"): a regular session proposed it (its `propose_session`), and it
+// shows above that session's reply box. It reads "Proposed session · from
+// this session" and has Close in place of Park (Esc closes it too); Start
+// creates the session as the intake card's does, and the proposing session
+// goes on.
 // Everything on it was written by the orchestrator: plain text only, never
 // markup.
 import QtQuick
@@ -59,6 +65,8 @@ Rectangle {
     // The issue it was built from, and its page; 0 for the orchestrator's.
     property int issue: 0
     property string issueUrl: ""
+    // Proposed by a regular session, shown in its own tab: Close, not Park.
+    property bool fromSession: false
     // The orchestrator's turn runs, or a prompt is on its way to it: Esc
     // interrupts the turn (if any) and leaves the card.
     property bool busy: false
@@ -183,7 +191,7 @@ Rectangle {
 
                 objectName: "heading"
                 textFormat: Text.PlainText
-                text: card.issue > 0 ? "From issue #" + card.issue : "Proposed session"
+                text: card.issue > 0 ? "From issue #" + card.issue : card.fromSession ? "Proposed session · from this session" : "Proposed session"
                 color: Theme.accent
                 font: Theme.eyebrow
             }
@@ -480,9 +488,9 @@ Rectangle {
 
                 ChatButton {
                     objectName: "park"
-                    label: card.issue > 0 ? "Close" : "Park"
+                    label: card.issue > 0 || card.fromSession ? "Close" : "Park"
                     available: !card.starting
-                    onClicked: card.issue > 0 ? card.dismiss() : card.park()
+                    onClicked: card.issue > 0 ? card.dismiss() : card.fromSession ? card.discard() : card.park()
                 }
             }
 
@@ -515,7 +523,7 @@ Rectangle {
         id: wideButtons
 
         font: Theme.withFont(Theme.label, { weight: Font.DemiBold })
-        text: "Start  Ctrl+Enter" + "In background  Ctrl+Shift+Enter" + (card.issue > 0 ? "Talk it throughClose" : "Keep talkingPark")
+        text: "Start  Ctrl+Enter" + "In background  Ctrl+Shift+Enter" + (card.issue > 0 ? "Talk it throughClose" : card.fromSession ? "Keep talkingClose" : "Keep talkingPark")
     }
 
     // The widest field label, so the fields line up.

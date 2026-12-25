@@ -35,6 +35,10 @@ pub struct Brief {
     pub brief: String,
     /// The intake session it was started from, if any.
     pub intake: Option<String>,
+    /// The regular session whose proposal card started it, if any
+    /// ([`super::session_proposal`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposer: Option<String>,
     /// Unix milliseconds.
     pub created_at: i64,
 }
@@ -60,7 +64,7 @@ pub fn clean(raw: &str) -> String {
     out
 }
 
-const COLUMNS: &str = "agent, project, branch, title, brief, intake, created_at";
+const COLUMNS: &str = "agent, project, branch, title, brief, intake, created_at, proposer";
 
 fn brief(row: &Row) -> rusqlite::Result<Brief> {
     Ok(Brief {
@@ -71,6 +75,7 @@ fn brief(row: &Row) -> rusqlite::Result<Brief> {
         brief: row.get(4)?,
         intake: row.get(5)?,
         created_at: row.get(6)?,
+        proposer: row.get(7)?,
     })
 }
 
@@ -80,7 +85,7 @@ pub fn save(conn: &Connection, b: &Brief) -> rusqlite::Result<()> {
     conn.execute(
         &format!(
             "INSERT OR REPLACE INTO session_briefs ({COLUMNS})
-             VALUES (?1, (SELECT id FROM projects WHERE id = ?2), ?3, ?4, ?5, ?6, ?7)"
+             VALUES (?1, (SELECT id FROM projects WHERE id = ?2), ?3, ?4, ?5, ?6, ?7, ?8)"
         ),
         params![
             b.agent,
@@ -89,7 +94,8 @@ pub fn save(conn: &Connection, b: &Brief) -> rusqlite::Result<()> {
             b.title,
             b.brief,
             b.intake,
-            b.created_at
+            b.created_at,
+            b.proposer
         ],
     )?;
     Ok(())
@@ -118,6 +124,15 @@ pub fn find(conn: &Connection, project: i64, key: &str) -> rusqlite::Result<Opti
         brief,
     )
     .optional()
+}
+
+/// Records that `agent` was started from `proposer`'s proposal card.
+pub fn set_proposer(conn: &Connection, agent: &str, proposer: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE session_briefs SET proposer = ?2 WHERE agent = ?1",
+        params![agent, proposer],
+    )?;
+    Ok(())
 }
 
 /// Keeps the agent's title with its brief (an agent without a brief has
@@ -204,10 +219,13 @@ mod tests {
             brief: "group by project".into(),
             intake: None,
             created_at: 5,
+            proposer: None,
         };
         save(&conn, &b).unwrap();
         set_title(&conn, "claude-code:a", "Drawer: group by project").unwrap();
         b.title = Some("Drawer: group by project".into());
+        set_proposer(&conn, "claude-code:a", "claude-code:orchestrator").unwrap();
+        b.proposer = Some("claude-code:orchestrator".into());
         assert_eq!(get(&conn, "claude-code:a").unwrap(), Some(b.clone()));
 
         // A project the database does not know is no project.

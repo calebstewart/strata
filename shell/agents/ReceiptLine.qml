@@ -15,8 +15,9 @@
 // while one is open for it (`sessionAgent`). Only the newest prompt's line
 // (`fresh`) starts one in a click: an older one's issue may be closed or
 // done since, so it offers start session…, which shows the issue's card
-// first (editSession). Plain text only: the orchestrator and GitHub wrote
-// it.
+// first (editSession). A session's proposal the user started
+// (`proposal_started`) offers go to session while that session is open.
+// Plain text only: the orchestrator and GitHub wrote it.
 import QtQuick
 import ".."
 
@@ -106,7 +107,7 @@ Item {
 
         Link {
             objectName: "receiptGoTo"
-            visible: line.offersSession && line.sessionAgent !== ""
+            visible: (line.offersSession || line.status === "proposal_started") && line.sessionAgent !== ""
             text: "go to session"
             onClicked: line.openSession(line.sessionAgent)
         }

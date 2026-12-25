@@ -315,6 +315,7 @@ Rectangle {
             card.z = 0;
             card.issue = 0;
             card.issueUrl = "";
+            card.fromSession = false;
             card.busy = false;
             card.starting = false;
             card.visible = true;
@@ -1141,6 +1142,25 @@ Rectangle {
             waitForRendering(card);
             mouseClick(find(card, "issueLink"), 2, 2);
             compare(cardIssueLinks.signalArguments[0][0], "https://github.com/o/r/issues/257");
+        }
+
+        function test_a_sessions_card_says_so_and_closes_instead_of_parking() {
+            card.fromSession = true;
+            card.proposal = proposal({ proposedAt: 30, title: "Sounds: per-app volume" });
+            compare(find(card, "heading").text, "Proposed session · from this session");
+            compare(find(card, "keepTalking").label, "Keep talking");
+            compare(find(card, "park").label, "Close");
+            find(card, "park").clicked();
+            compare(cardDiscards.count, 1);
+            compare(parks.count, 0);
+            // Esc closes it too, and Start sends it as edited, in the
+            // background as well.
+            verify(card.esc());
+            compare(cardDiscards.count, 2);
+            find(card, "start").clicked();
+            compare(starts.signalArguments[0][0], "Sounds: per-app volume");
+            find(card, "startInBackground").clicked();
+            compare(backgroundStarts.count, 1);
         }
 
         // ---- The session tabs ----

@@ -87,6 +87,7 @@ pub mod review;
 pub mod review_notes;
 pub mod rpc;
 pub mod sdk;
+pub mod session_proposal;
 pub mod spend;
 mod store;
 pub mod suggestion;
@@ -212,6 +213,9 @@ pub struct AgentInfo {
     /// When strata will prompt it to go on after its limit resets (unix
     /// milliseconds), if asked to (`agent.resumeAtReset`).
     pub resume_at: Option<i64>,
+    /// A regular hosted session's proposal card ([`session_proposal`]):
+    /// the session it proposed, until the user starts or closes it.
+    pub proposal: Option<intake::Proposal>,
 }
 
 /// [`AgentInfo::limit`].
@@ -342,6 +346,12 @@ struct Inner {
     /// Projects whose intake is starting a session (`project.intake.start`),
     /// so a second Start waits for the first.
     intake_starting: HashSet<i64>,
+    /// Regular sessions' proposal cards and the notes their next prompts
+    /// carry, by agent ([`session_proposal`]); one without either has no
+    /// entry.
+    cards: BTreeMap<String, session_proposal::Card>,
+    /// Agents whose card is being started (`agent.proposal.start`).
+    card_starting: HashSet<String>,
     /// Each project's parked ideas, most recently touched first ([`idea`]):
     /// the `intake` part and the snapshot list them.
     ideas: BTreeMap<i64, Vec<idea::IdeaRecord>>,
@@ -562,6 +572,19 @@ impl AgentService {
             }
             keep
         });
+        let mut cards = session_proposal::load(&store.conn()).unwrap_or_else(|err| {
+            tracing::warn!("cannot load session proposals: {err}");
+            BTreeMap::new()
+        });
+        cards.retain(|id, _| {
+            let keep = agents
+                .get(id)
+                .is_some_and(|a| a.hosted && a.intake.is_none());
+            if !keep {
+                let _ = session_proposal::delete(&store.conn(), id);
+            }
+            keep
+        });
         // A viewer from before a restart may still be running: it is given
         // time to attach again before another is started.
         let waiting_since = (!designs.is_empty()).then(now_ms);
@@ -580,6 +603,7 @@ impl AgentService {
                 requests,
                 designs,
                 review_notes,
+                cards,
                 intakes,
                 ideas,
                 ..Inner::default()
@@ -1101,6 +1125,7 @@ impl AgentService {
         // worktree. Dropping the worktree deletes them.
         self.close_design_locked(inner, id);
         self.drop_review_notes_locked(inner, id);
+        self.drop_card_locked(inner, id);
         let info = self.info(inner, &agent);
         let _ = self.transitions.send(Transition {
             agent: info,
@@ -1278,6 +1303,7 @@ impl AgentService {
                 resets_at: l.resets_at,
             }),
             resume_at: agent.resume_at,
+            proposal: Self::card_of(inner, &agent.id),
             remote: agent.remote && agent.hosted,
             relay: agent.relay && agent.remote && agent.hosted,
         }

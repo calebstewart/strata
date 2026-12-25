@@ -23,6 +23,7 @@ class FakeSession:
         intake_snapshot: str | None = None,
         intake_tool: Any = None,
         plan_exit: str | None = None,
+        session_tool: Any = None,
     ):
         self.session = session
         # Where plan mode leads (`planExitMode`).
@@ -44,6 +45,9 @@ class FakeSession:
         # An intake session's tools, as the `strata` MCP server would call
         # them.
         self.intake_tool = intake_tool
+        # A regular session's proposal tools, as the `strata` MCP server
+        # would call them.
+        self.session_tool = session_tool
         self.prompts: list[str] = []
         # The uuid each prompt was sent with (None without one).
         self.uuids: list[str | None] = []
@@ -144,11 +148,12 @@ class FakeBackend:
         intake_snapshot: str | None = None,
         intake_tool: Any = None,
         plan_exit: str | None = None,
+        session_tool: Any = None,
     ) -> FakeSession:
         if self.fail:
             raise RuntimeError(self.fail)
         s = FakeSession(
-            session, cwd, resume, ask, model, mode, design_tool, intake_snapshot, intake_tool, plan_exit
+            session, cwd, resume, ask, model, mode, design_tool, intake_snapshot, intake_tool, plan_exit, session_tool
         )
         s.commands = list(self.commands)
         self.sessions.append(s)

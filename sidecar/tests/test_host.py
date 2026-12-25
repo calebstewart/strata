@@ -867,6 +867,30 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await session.design_tool("open", ".strata/design/a.html")
 
+    async def test_the_proposal_tools_call_strata_core_for_their_session(self) -> None:
+        await self.spawn(session="s2")
+        (session,) = self.backend.sessions
+        proposal = {"title": "Sounds", "branch": "sounds", "brief": "Goal: x"}
+        self.core.results["agent.host.session"] = {**proposal, "proposedAt": 1}
+        self.assertEqual(await session.session_tool("propose_session", proposal), {**proposal, "proposedAt": 1})
+        self.assertEqual(
+            await self.core.next(),
+            ("agent.host.session", {**proposal, "session": "s2", "action": "propose_session"}),
+        )
+        # The session is the host's to say, not the arguments'.
+        await session.session_tool("get_brief", {"agent": "x", "session": "s9"})
+        self.assertEqual(
+            await self.core.next(),
+            ("agent.host.session", {"agent": "x", "session": "s2", "action": "get_brief"}),
+        )
+        self.core.errors_once["agent.host.session"] = {"code": INVALID_PARAMS, "message": "not in a project"}
+        with self.assertRaises(RpcError):
+            await session.session_tool("propose_session", proposal)
+        await self.core.next()
+        self.host.detach()
+        with self.assertRaises(RuntimeError):
+            await session.session_tool("get_snapshot", {})
+
     async def test_an_intake_session_gets_its_snapshot_and_no_design_tool(self) -> None:
         reply = await self.spawn(intake={"snapshot": "<strata-snapshot>...</strata-snapshot>"}, model="sonnet")
         self.assertEqual(reply["result"], {})
@@ -903,12 +927,15 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
             await self.core.next(),
             ("agent.host.intake", {"number": 12, "session": "s1", "action": "github_get"}),
         )
-        # Any other session has its design tool, and no snapshot or intake
-        # tools.
+        # Nor the proposal tools.
+        self.assertIsNone(session.session_tool)
+        # Any other session has its design and proposal tools, and no
+        # snapshot or intake tools.
         await self.spawn(session="s2")
         self.assertIsNone(self.backend.sessions[1].intake_snapshot)
         self.assertIsNone(self.backend.sessions[1].intake_tool)
         self.assertIsNotNone(self.backend.sessions[1].design_tool)
+        self.assertIsNotNone(self.backend.sessions[1].session_tool)
         for bad in ({"snapshot": 3}, "text", {}):
             reply = await self.spawn(session="s3", intake=bad)
             self.assertEqual(reply["error"]["code"], INVALID_PARAMS, bad)
