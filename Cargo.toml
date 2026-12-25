@@ -11,3 +11,24 @@ repository = "https://github.com/calebstewart/strata"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 strata-ipc = { path = "crates/strata-ipc" }
+
+# The tests' heavy work is in dependencies (syntect's highlighting, image
+# scaling), which run many times slower unoptimised: the whole debug suite
+# took about a minute, most of it one highlighting test. Optimised, it runs
+# in about 20 s. strata's own crates stay unoptimised, so a rebuild after an
+# edit is as quick as before, and keep their debug assertions.
+[profile.dev.package."*"]
+opt-level = 3
+
+# The flake's strata-tests check (nix/package.nix, testsOnly). Release
+# semantics, without debug assertions, so tests use their limits for
+# optimised builds. The workspace's crates are unoptimised: strata-core's
+# test binary then compiles in a fraction of release's time and the run
+# takes as long, since the heavy work is in the dependencies, which stay
+# optimised.
+[profile.nix-check]
+inherits = "release"
+opt-level = 0
+
+[profile.nix-check.package."*"]
+opt-level = 3

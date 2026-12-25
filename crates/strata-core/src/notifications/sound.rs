@@ -1373,19 +1373,19 @@ mod tests {
         assert!(matches!(off.named(Event::BatteryLow), Hint::Silent));
     }
 
-    /// A player that writes what it was given to `log`, then sleeps.
+    /// A player that writes what it was given to `log`, then sleeps. The
+    /// line and its newline in one write: written apart, a critical sound
+    /// could cut the player short between them, and the next line ran on
+    /// ("normalcritical").
     fn script(dir: &Path, log: &Path, sleep: &str) -> PlayerConfig {
         let program = dir.join("player.sh");
-        std::fs::write(
+        crate::test_support::write_executable(
             &program,
             format!(
-                "#!/bin/sh\ncat >> '{}'\necho >> '{}'\nexec sleep {sleep}\n",
-                log.display(),
+                "#!/bin/sh\nprintf '%s\\n' \"$(cat)\" >> '{}'\nexec sleep {sleep}\n",
                 log.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         write(&dir.join("sounds/freedesktop/stereo/message.oga"), "normal");
         write(
             &dir.join("sounds/freedesktop/stereo/dialog-warning.oga"),
@@ -1407,6 +1407,15 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// What has played so far, for after a settle: what must not play.
+    fn played_now(log: &Path) -> Vec<String> {
         std::fs::read_to_string(log)
             .unwrap_or_default()
             .lines()
@@ -1451,7 +1460,7 @@ mod tests {
         player.chime(request("dialog-warning", true));
         assert_eq!(played(&log, 2).await, ["normal", "critical"]);
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(played(&log, 3).await.len(), 2);
+        assert_eq!(played_now(&log).len(), 2);
     }
 
     #[tokio::test]
@@ -1470,7 +1479,7 @@ mod tests {
         player.chime(feedback_request("screen-capture"));
         tokio::time::sleep(Duration::from_millis(200)).await;
         // Dropped, not waiting for the critical one to end.
-        assert_eq!(played(&log, 2).await, ["critical"]);
+        assert_eq!(played_now(&log), ["critical"]);
         drop(player);
 
         // Feedback first, then a normal sound cuts it short.
@@ -1494,7 +1503,7 @@ mod tests {
         player.chime(request("dialog-warning", true));
         assert_eq!(played(&log, 1).await, ["critical"]);
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(played(&log, 2).await, ["critical"]);
+        assert_eq!(played_now(&log), ["critical"]);
     }
 
     #[tokio::test]

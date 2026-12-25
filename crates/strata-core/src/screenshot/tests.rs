@@ -675,15 +675,13 @@ async fn a_dropped_capture_stops_grimblasts_children() {
     let dir = tempfile::tempdir().unwrap();
     let pidfile = dir.path().join("child.pid");
     let script = dir.path().join("grimblast");
-    std::fs::write(
+    crate::test_support::write_executable(
         &script,
         format!(
             "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n",
             pidfile.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let programs = Programs {
         grimblast: script.to_string_lossy().into_owned(),
         copy: "true".into(),

@@ -204,7 +204,6 @@ async fn connect_and_follow(
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use tokio::sync::mpsc;
 
@@ -218,8 +217,13 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create test dir");
         let program = dir.join("quickshell");
+        // Staged and then installed, never written in place: while this
+        // process holds the file open for writing, a child another test
+        // thread is forking inherits the descriptor until it execs, and
+        // running the file meanwhile fails with ETXTBSY.
+        let staged = dir.join("quickshell.staged");
         fs::write(
-            &program,
+            &staged,
             r#"#!/bin/sh
 # Invoked as: quickshell ipc --path <dir> <call|listen> lock <name> [arg]
 dir=$3
@@ -242,7 +246,13 @@ esac
 "#,
         )
         .expect("write fake quickshell");
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let installed = std::process::Command::new("install")
+            .arg("-m755")
+            .arg(&staged)
+            .arg(&program)
+            .status()
+            .expect("run install");
+        assert!(installed.success(), "install the fake quickshell");
         (
             Quickshell {
                 program,
