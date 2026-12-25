@@ -119,6 +119,7 @@ class Backend(Protocol):
         design_tool: Design | None = None,
         intake_snapshot: str | None = None,
         intake_tool: IntakeTool | None = None,
+        plan_exit: str | None = None,
     ) -> Session:
         """Starts Claude Code in `cwd` with the session id `session`: a new
         session, or (`resume`) the existing one with that id, from its
@@ -127,7 +128,9 @@ class Backend(Protocol):
         for the user, the session calls `ask` and waits.
 
         `model` and `mode` (one of `MODES`) are what it starts with; `None`
-        leaves them to Claude Code's settings. The session opens and closes
+        leaves them to Claude Code's settings. A session in plan mode
+        leaves it, once its plan is approved, for `plan_exit` (never bypass;
+        `None`: Claude Code's settings). The session opens and closes
         its design with `design_tool` (design mode); without it, it has no
         design tools.
 

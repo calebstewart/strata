@@ -22,8 +22,11 @@ class FakeSession:
         design_tool: Any = None,
         intake_snapshot: str | None = None,
         intake_tool: Any = None,
+        plan_exit: str | None = None,
     ):
         self.session = session
+        # Where plan mode leads (`planExitMode`).
+        self.plan_exit = plan_exit
         self.cwd = cwd
         self.resume = resume
         # What it started with, and the switches it took since.
@@ -140,10 +143,13 @@ class FakeBackend:
         design_tool: Any = None,
         intake_snapshot: str | None = None,
         intake_tool: Any = None,
+        plan_exit: str | None = None,
     ) -> FakeSession:
         if self.fail:
             raise RuntimeError(self.fail)
-        s = FakeSession(session, cwd, resume, ask, model, mode, design_tool, intake_snapshot, intake_tool)
+        s = FakeSession(
+            session, cwd, resume, ask, model, mode, design_tool, intake_snapshot, intake_tool, plan_exit
+        )
         s.commands = list(self.commands)
         self.sessions.append(s)
         return s

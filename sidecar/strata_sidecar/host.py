@@ -448,6 +448,10 @@ class Host:
         content = await asyncio.to_thread(attachments.content, params, self._staging, prompt)
         model = _str(params, "model", optional=True)
         mode = _mode(params, "permissionMode", optional=True)
+        # Where plan mode leads once its plan is approved; never bypass.
+        plan_exit = _mode(params, "planExitMode", optional=True)
+        if plan_exit == BYPASS:
+            raise RpcError(INVALID_PARAMS, "planExitMode cannot be bypassPermissions")
         snapshot = _intake(params)
         assert session is not None and cwd is not None
         lock = self._opening.setdefault(session, asyncio.Lock())
@@ -470,6 +474,7 @@ class Host:
                         design_tool=None if snapshot is not None else partial(self._design, session),
                         intake_snapshot=snapshot,
                         intake_tool=None if snapshot is None else partial(self._intake, session),
+                        plan_exit=plan_exit,
                     )
                 except Exception as err:
                     log.warning("cannot start session %s: %s", session, err)

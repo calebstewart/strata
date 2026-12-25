@@ -4937,6 +4937,116 @@ async fn a_new_session_starts_in_its_projects_default_mode() {
     assert_eq!(spawned_mode(&host), Value::Null);
 }
 
+async fn spawn_plan(registry: &Registry, cwd: &str) -> Value {
+    registry
+        .call(
+            "agent.spawn",
+            json!({"cwd": cwd, "prompt": "go", "permissionMode": "plan"}),
+        )
+        .await
+        .unwrap()
+}
+
+/// The `permissionMode` and `planExitMode` of the host's last spawn.
+fn spawned_plan(host: &FakeHost) -> (Value, Value) {
+    let (method, params) = host.calls().remove(0);
+    assert_eq!(method, "agent.host.spawn");
+    (
+        params["permissionMode"].clone(),
+        params["planExitMode"].clone(),
+    )
+}
+
+#[tokio::test]
+async fn a_session_started_in_plan_mode_leaves_it_for_its_projects_default() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (host, _, _) = attach(&service, vec![]);
+
+    // Without a default, Claude Code's settings say where plan leads.
+    spawn_plan(&registry, &dirs[0]).await;
+    assert_eq!(spawned_plan(&host), (json!("plan"), Value::Null));
+
+    // With one, the host is told it; the session is stored in plan.
+    set_project_mode(&service, 1, Some("auto"));
+    let spawned = spawn_plan(&registry, &dirs[0]).await;
+    let id = spawned["agent"].as_str().unwrap().to_owned();
+    let session = spawned["session"].as_str().unwrap().to_owned();
+    assert_eq!(spawned_plan(&host), (json!("plan"), json!("auto")));
+    assert_eq!(part_of(&f, &id)["permissionMode"], "plan");
+    // A session started in another mode needs none.
+    spawn_in(&service, &dirs[0]).await;
+    assert_eq!(spawned_plan(&host), (json!("auto"), Value::Null));
+
+    // Resumed while still in plan, it is told again, from the default as
+    // it is now.
+    service.stop(&id).await.unwrap();
+    host.calls();
+    set_project_mode(&service, 1, Some("acceptEdits"));
+    service.prompt(&id, "more".into()).await.unwrap();
+    let (method, params) = host.calls().remove(0);
+    assert_eq!(
+        (method.as_str(), &params["resume"]),
+        ("agent.host.spawn", &json!(true))
+    );
+    assert_eq!(
+        (&params["permissionMode"], &params["planExitMode"]),
+        (&json!("plan"), &json!("acceptEdits"))
+    );
+
+    // The plan approved, Claude Code reports the mode it left plan for:
+    // that is the stored mode, and what the next resume starts in.
+    let status =
+        json!({"type": "system", "subtype": "status", "data": {"permissionMode": "acceptEdits"}});
+    service.host_message(&session, &status, 6).unwrap();
+    assert_eq!(part_of(&f, &id)["permissionMode"], "acceptEdits");
+    service.host_message(&session, &sdk_turn()[6], 7).unwrap();
+    service.stop(&id).await.unwrap();
+    host.calls();
+    service.prompt(&id, "again".into()).await.unwrap();
+    let (_, params) = host.calls().remove(0);
+    assert_eq!(
+        (&params["permissionMode"], &params["planExitMode"]),
+        (&json!("acceptEdits"), &Value::Null)
+    );
+
+    // A session its intake starts to design first leaves plan the same way.
+    let opened = service.open_intake(1).await.unwrap();
+    tool(
+        &registry,
+        &intake_session(&opened.agent),
+        "propose_session",
+        json!({"title": "Pane", "branch": "pane", "brief": "Goal: y", "plan": true}),
+    )
+    .await
+    .unwrap();
+    host.calls();
+    registry
+        .call(
+            "project.intake.start",
+            json!({"project": 1, "title": "Pane", "branch": "pane", "brief": "Goal: y",
+                   "mode": "plan"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(spawned_plan(&host), (json!("plan"), json!("acceptEdits")));
+
+    // Never into bypass, even a default written to the store by hand; a
+    // default of plan itself leaves it to Claude Code's settings.
+    for default in [model::BYPASS, "plan"] {
+        set_project_mode(&service, 1, Some(default));
+        spawn_plan(&registry, &dirs[0]).await;
+        assert_eq!(
+            spawned_plan(&host),
+            (json!("plan"), Value::Null),
+            "{default}"
+        );
+    }
+}
+
 /// The mode `id` started in, for the Auto and Bypass toast.
 fn start_mode_of(service: &AgentService, id: &str) -> Option<String> {
     service

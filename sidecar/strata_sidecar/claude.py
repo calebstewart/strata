@@ -12,7 +12,11 @@ the messages.
 
 A session starts with the model and permission mode strata-core gives it,
 or Claude Code's own (from the user's settings) without them, and switches
-either while it runs (`set_model`, `set_permission_mode`). Bypass is the
+either while it runs (`set_model`, `set_permission_mode`). One that starts in
+plan mode starts in the mode it leaves plan for (`plan_exit`, else the
+user's settings) and is switched to plan before its first prompt: Claude
+Code returns to the mode it was in before plan, and a session started in plan
+would return to `default` (`start_mode`). Bypass is the
 exception: Claude Code takes it only from a session started allowing it
 (`--allow-dangerously-skip-permissions`), and strata passes that only to a
 session that starts in it, so a switch into it needs a restart.
@@ -173,6 +177,18 @@ DESIGN_WRITES = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_p
 DESIGN_DIR = ".strata/design"
 # A plan file's name, as Claude Code makes them (`<words>-<words>`).
 _SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
+
+
+def start_mode(mode: str | None, plan_exit: str | None) -> tuple[str | None, bool]:
+    """The mode Claude Code is started in for `mode`, and whether it is
+    switched to plan mode before its first prompt: a session in plan mode
+    starts in `plan_exit` (`None`, or plan itself: the user's settings),
+    never bypass, so that approving its plan leads there."""
+    if mode != PLAN_MODE:
+        return mode, False
+    if plan_exit in (PLAN_MODE, BYPASS):
+        plan_exit = None
+    return plan_exit, True
 
 
 # Each session's permission mode as Claude Code last reported it (its init
@@ -520,15 +536,20 @@ class ClaudeBackend:
         design_tool: Design | None = None,
         intake_snapshot: str | None = None,
         intake_tool: IntakeTool | None = None,
+        plan_exit: str | None = None,
     ) -> ClaudeSession:
         # Until Claude Code reports its own (a mode from the user's settings).
+        # A session for plan mode is in it from the start: nothing runs
+        # before the switch.
         MODES.pop(session, None)
         if mode is not None:
             MODES[session] = mode
+        first, then_plan = start_mode(mode, plan_exit)
         s = ClaudeSession(
             self.options(
-                session, cwd, resume, ask, model, mode, design_tool, intake_snapshot, intake_tool
-            )
+                session, cwd, resume, ask, model, first, design_tool, intake_snapshot, intake_tool
+            ),
+            then_plan=then_plan,
         )
         await s.start()
         return s
@@ -619,8 +640,10 @@ def read_error(err: Exception) -> str:
 
 
 class ClaudeSession:
-    def __init__(self, options: ClaudeAgentOptions):
+    def __init__(self, options: ClaudeAgentOptions, then_plan: bool = False):
         self._options = options
+        # Switched to plan mode once connected (`start_mode`).
+        self._then_plan = then_plan
         # The session's id: the one it was given, or the one it resumes.
         self.session: str = str(options.resume or options.session_id or "")
         self._commands: asyncio.Queue[tuple[str, Any, asyncio.Future[Any] | None]] = (
@@ -705,6 +728,18 @@ class ClaudeSession:
         except BaseException as err:
             self._ready.set_exception(err)
             return
+        if self._then_plan:
+            # Before it is open, so before any prompt: a session that should
+            # plan never runs a turn in another mode.
+            try:
+                await client.set_permission_mode(PLAN_MODE)
+            except BaseException as err:
+                self._ready.set_exception(err)
+                try:
+                    await asyncio.wait_for(client.disconnect(), CLOSE_TIMEOUT)
+                except Exception as close_err:
+                    log.warning("closing a session: %s", close_err)
+                return
         # The slash commands and their descriptions, from the initialize
         # response it already has.
         try:

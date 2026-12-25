@@ -788,6 +788,18 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         reply = await self.spawn("s3", permissionMode="yolo")
         self.assertEqual(reply["error"]["code"], INVALID_PARAMS)
 
+    async def test_a_session_in_plan_mode_is_told_where_it_leads(self) -> None:
+        await self.spawn(permissionMode="plan", planExitMode="auto")
+        (session,) = self.backend.sessions
+        self.assertEqual((session.mode, session.plan_exit), ("plan", "auto"))
+        await self.spawn("s2", permissionMode="plan")
+        self.assertIsNone(self.backend.sessions[1].plan_exit)
+        # Never into bypass, nor an unknown mode: nothing starts.
+        for bad in ["bypassPermissions", "yolo"]:
+            reply = await self.spawn(f"s-{bad}", permissionMode="plan", planExitMode=bad)
+            self.assertEqual(reply["error"]["code"], INVALID_PARAMS, bad)
+        self.assertEqual(len(self.backend.sessions), 2)
+
     async def test_the_model_and_mode_change_while_it_runs(self) -> None:
         await self.spawn()
         (session,) = self.backend.sessions

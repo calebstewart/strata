@@ -80,6 +80,19 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
         bypass = ClaudeBackend().options("s1", "/src/x", False, ask, mode="bypassPermissions")
         self.assertIn("allow-dangerously-skip-permissions", bypass.extra_args)
 
+    def test_plan_mode_starts_where_it_leads(self) -> None:
+        # Started in plan, Claude Code would leave it for `default`: a
+        # session for plan starts in the mode it leads to and switches.
+        self.assertEqual(claude.start_mode("plan", "auto"), ("auto", True))
+        self.assertEqual(claude.start_mode("plan", "acceptEdits"), ("acceptEdits", True))
+        # None, plan itself, or bypass (never): the user's settings.
+        for exit in [None, "plan", "bypassPermissions"]:
+            self.assertEqual(claude.start_mode("plan", exit), (None, True), exit)
+        # Any other mode starts as it is.
+        self.assertEqual(claude.start_mode("default", "auto"), ("default", False))
+        self.assertEqual(claude.start_mode(None, "auto"), (None, False))
+        self.assertEqual(claude.start_mode("bypassPermissions", None), ("bypassPermissions", False))
+
     def test_design_mode(self) -> None:
         async def design_tool(action: str, path: str | None) -> Any:
             return None
