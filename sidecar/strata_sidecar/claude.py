@@ -44,6 +44,7 @@ from claude_agent_sdk import (
     PermissionResultAllow,
     PermissionResultDeny,
     ResultMessage,
+    SystemMessage,
     ToolPermissionContext,
     get_session_info,
     get_session_messages,
@@ -149,6 +150,7 @@ def permission_result(input: dict[str, Any], answer: dict[str, Any]) -> Permissi
 
 # The tool whose input is a plan for the user to read (#378).
 PLAN_TOOL = "ExitPlanMode"
+PLAN_MODE = "plan"
 
 
 def fit_request(tool: str, input: dict[str, Any]) -> tuple[Any, bool]:
@@ -173,14 +175,32 @@ DESIGN_DIR = ".strata/design"
 _SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
 
 
+# Each session's permission mode as Claude Code last reported it (its init
+# and status messages), else the mode it was started in: the permission
+# callback is not told the mode.
+MODES: dict[str, str] = {}
+
+
+def reported_mode(message: Any) -> str | None:
+    """The permission mode a message reports, if it is a system message
+    that has one (`init`, and `status` on a change)."""
+    if not isinstance(message, SystemMessage) or not isinstance(message.data, dict):
+        return None
+    mode = message.data.get("permissionMode")
+    return mode if isinstance(mode, str) else None
+
+
 def writes_a_design(tool: str, input: dict[str, Any], cwd: str) -> bool:
     """`tool` writes only a file under the worktree's `.strata/design/`
-    (symlinks resolved, so none leads out of it)."""
+    (symlinks resolved, so none leads out of it; `.strata` and its
+    `design` must be the worktree's own directories, not symlinks)."""
     field = DESIGN_WRITES.get(tool)
     path = input.get(field) if field else None
     if not isinstance(path, str) or not path:
         return False
     root = os.path.realpath(os.path.join(cwd, DESIGN_DIR))
+    if root != os.path.join(os.path.realpath(cwd), DESIGN_DIR):
+        return False
     target = os.path.realpath(os.path.join(cwd, path))
     return target != root and os.path.commonpath([root, target]) == root
 
@@ -222,15 +242,21 @@ def can_use_tool(
     """The SDK's permission callback: asks strata (through the host) and
     waits for the user's answer. Nothing is allowed here without one; what
     the user's own settings allow never reaches this. Two exceptions, with
-    `designs` (design mode): writing a design under the worktree's
-    `.strata/design/` is allowed without asking, as plan mode would
-    otherwise ask for each revision; and an `ExitPlanMode` call without its
+    `designs` (design mode): while the session is in plan mode (`MODES`),
+    writing a design under the worktree's `.strata/design/` is allowed
+    without asking, as plan mode would otherwise ask for each revision; and an `ExitPlanMode` call without its
     plan gets the session's plan file (`plan_file`)."""
 
     async def callback(
         tool: str, input: dict[str, Any], ctx: ToolPermissionContext
     ) -> PermissionResult:
-        if designs and cwd is not None and writes_a_design(tool, input, cwd):
+        if (
+            designs
+            and cwd is not None
+            and session is not None
+            and MODES.get(session) == PLAN_MODE
+            and writes_a_design(tool, input, cwd)
+        ):
             return PermissionResultAllow()
         if tool == PLAN_TOOL and session and cwd and not input.get("plan"):
             plan = await asyncio.to_thread(plan_file, session, cwd)
@@ -493,6 +519,10 @@ class ClaudeBackend:
         intake_snapshot: str | None = None,
         intake_tool: IntakeTool | None = None,
     ) -> ClaudeSession:
+        # Until Claude Code reports its own (a mode from the user's settings).
+        MODES.pop(session, None)
+        if mode is not None:
+            MODES[session] = mode
         s = ClaudeSession(
             self.options(
                 session, cwd, resume, ask, model, mode, design_tool, intake_snapshot, intake_tool
@@ -712,6 +742,7 @@ class ClaudeSession:
                         await client.set_model(arg)
                     elif name == "mode":
                         await client.set_permission_mode(arg)
+                        MODES[self.session] = arg
                     if done is not None:
                         done.set_result(result)
                 except Exception as err:
@@ -766,6 +797,8 @@ class ClaudeSession:
     async def _read(self, client: ClaudeSDKClient) -> None:
         try:
             async for message in client.receive_messages():
+                if (mode := reported_mode(message)) is not None:
+                    MODES[self.session] = mode
                 wire = to_wire(message)
                 await self._messages.put(wire)
                 # How full the context is now, sent on after this message.

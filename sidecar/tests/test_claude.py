@@ -17,6 +17,7 @@ from claude_agent_sdk import (
     CLIJSONDecodeError,
     PermissionResultAllow,
     PermissionResultDeny,
+    SystemMessage,
     ToolPermissionContext,
 )
 from claude_agent_sdk.types import _get_can_use_tool_shadowed_warning
@@ -398,7 +399,11 @@ class DesignModeTest(unittest.IsolatedAsyncioTestCase):
     def tearDown(self) -> None:
         self.dir.cleanup()
 
-    def callback(self, ask: Asked, designs: bool = True) -> Any:
+    def callback(self, ask: Asked, designs: bool = True, mode: str | None = "plan") -> Any:
+        claude.MODES.pop("s1", None)
+        if mode is not None:
+            claude.MODES["s1"] = mode
+        self.addCleanup(claude.MODES.pop, "s1", None)
         options = ClaudeBackend().options(
             "s1", str(self.tree), resume=False, ask=ask, design_tool=_no_design if designs else None
         )
@@ -431,7 +436,27 @@ class DesignModeTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(await allow(tool, input, self.context), PermissionResultDeny, input)
         off = self.callback(ask, designs=False)
         await off("Write", {"file_path": ".strata/design/x.html"}, self.context)
-        self.assertEqual(len(ask.calls), 7)
+        # Out of plan mode, a design's write asks as any other does.
+        default = self.callback(ask, mode="default")
+        await default("Write", {"file_path": ".strata/design/x.html"}, self.context)
+        self.assertEqual(len(ask.calls), 8)
+
+    async def test_a_symlinked_design_directory_is_not_a_design(self) -> None:
+        ask = Asked({"decision": "deny"})
+        outside = Path(self.dir.name) / "outside"
+        outside.mkdir()
+        (self.tree / ".strata/design").rmdir()
+        (self.tree / ".strata/design").symlink_to(outside)
+        allow = self.callback(ask)
+        deny = await allow("Write", {"file_path": ".strata/design/x.html"}, self.context)
+        self.assertIsInstance(deny, PermissionResultDeny)
+        self.assertEqual(len(ask.calls), 1)
+
+    def test_the_mode_is_what_claude_code_reports(self) -> None:
+        self.assertEqual(claude.reported_mode(SystemMessage("status", {"permissionMode": "plan"})), "plan")
+        self.assertEqual(claude.reported_mode(SystemMessage("init", {"permissionMode": "default"})), "default")
+        self.assertIsNone(claude.reported_mode(SystemMessage("status", {"status": "compacting"})))
+        self.assertIsNone(claude.reported_mode({"permissionMode": "plan"}))
 
     async def test_a_plan_without_its_text_gets_the_plan_file(self) -> None:
         config = Path(self.dir.name) / "config"

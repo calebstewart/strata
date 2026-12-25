@@ -6264,6 +6264,42 @@ async fn a_design_opens_in_plan_mode_and_is_approved_with_the_plan() {
     assert_eq!(designs_part(&f)[&id]["notes"], json!([]));
     assert_eq!(designs_part(&f)[&id]["approved"], true);
 
+    // An approval the host never takes (the session had stopped waiting)
+    // approves nothing.
+    let rid = service
+        .host_request(&session, &ask("toolu_p3"), 6)
+        .unwrap()
+        .id
+        .unwrap();
+    service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    assert_eq!(designs_part(&f)[&id]["approved"], false);
+    *host.fail.lock().unwrap() = Some(RpcError::not_found("not waiting"));
+    let reply = service
+        .answer_request(answer(rid, json!({"decision": "approvePlan"})))
+        .await
+        .unwrap();
+    assert!(reply.answered);
+    assert_eq!(designs_part(&f)[&id]["approved"], false);
+    *host.fail.lock().unwrap() = None;
+    host.calls();
+    service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    let rid = service
+        .host_request(&session, &ask("toolu_p4"), 7)
+        .unwrap()
+        .id
+        .unwrap();
+    service
+        .answer_request(answer(rid, json!({"decision": "approvePlan"})))
+        .await
+        .unwrap();
+    assert_eq!(designs_part(&f)[&id]["approved"], true);
+
     // The approval survives a restart; a new revision clears it.
     let service = f.service();
     let (host, _, _) = attach(&service, vec![]);

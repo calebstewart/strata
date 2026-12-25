@@ -645,7 +645,7 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.core.call("agent.host.answer", answer))["result"], {})
         self.assertEqual(
             await asyncio.wait_for(waiting, 5),
-            {"decision": "deny", "message": "no", "answers": None, "interrupt": False},
+            {"decision": "deny", "message": "no", "answers": None, "planAppend": None, "interrupt": False},
         )
         # Answered once; a second answer finds nothing waiting.
         reply = await self.core.call("agent.host.answer", {**answer, "decision": "allow"})
@@ -656,11 +656,19 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         await self.spawn()
         waiting = await self.ask(self.backend.sessions[0])
         await self.core.next()
-        for bad in [{"decision": "maybe"}, {"decision": "allow", "answers": [1]}, {"decision": "deny", "message": 3}]:
+        for bad in [{"decision": "maybe"}, {"decision": "allow", "answers": [1]}, {"decision": "deny", "message": 3}, {"decision": "allow", "planAppend": 4}]:
             reply = await self.core.call("agent.host.answer", {"session": "s1", "toolUseId": "t1", **bad})
             self.assertEqual(reply["error"]["code"], INVALID_PARAMS, bad)
         self.assertFalse(waiting.done())
         waiting.cancel()
+
+    async def test_an_approved_plan_gets_what_strata_adds(self) -> None:
+        await self.spawn()
+        waiting = await self.ask(self.backend.sessions[0], tool="ExitPlanMode", input={"plan": "p"})
+        await self.core.next()
+        answer = {"session": "s1", "toolUseId": "t1", "decision": "allow", "planAppend": "approved"}
+        self.assertEqual((await self.core.call("agent.host.answer", answer))["result"], {})
+        self.assertEqual((await asyncio.wait_for(waiting, 5))["planAppend"], "approved")
 
     async def test_an_answer_in_the_reply_needs_no_wait(self) -> None:
         # An "always allow" rule answers at once.

@@ -429,6 +429,9 @@ pub struct Delivery {
     /// The design notes the answer carries (a plan kept planning with
     /// them): the agent's, marked sent once the host has the answer.
     notes: Option<(String, Vec<i64>)>,
+    /// The design an approved plan approves: the agent's, its id and
+    /// revision, recorded approved once the host has the answer.
+    approves: Option<(String, i64, i64)>,
 }
 
 /// The last part of a path.
@@ -940,6 +943,7 @@ impl AgentService {
                     tool_use_id: w.tool_use_id.clone(),
                     answer,
                     notes: None,
+                    approves: None,
                 }),
                 Ok(_) => {}
                 Err(err) => {
@@ -954,6 +958,7 @@ impl AgentService {
                             false,
                         ),
                         notes: None,
+                        approves: None,
                     });
                 }
             }
@@ -978,6 +983,9 @@ impl AgentService {
                 Ok(_) => {
                     if let Some((agent, ids)) = &d.notes {
                         self.mark_notes_sent(agent, ids, now_ms());
+                    }
+                    if let Some((agent, design, rev)) = &d.approves {
+                        self.record_approval(agent, *design, *rev);
                     }
                 }
                 Err(err) if err.code == codes::INTERNAL_ERROR => {
@@ -1054,6 +1062,7 @@ impl AgentService {
             // Keep planning: the design's unsent notes go with the denial.
             // Approved: they go with the plan, as the user saw them.
             let mut notes = None;
+            let mut approves = None;
             if request.is_plan() && p.decision == Some(Decision::Deny) {
                 if let Some((block, ids)) = self.design_notes_block_locked(&inner, &request.agent) {
                     answer.message = Some(keep_planning(p.reason.as_deref(), Some(&block)));
@@ -1061,15 +1070,18 @@ impl AgentService {
                 }
             }
             if request.is_plan() && p.decision == Some(Decision::ApprovePlan) {
-                let (append, ids) = self.plan_approval_locked(
+                let approval = self.plan_approval_locked(
                     &mut inner,
                     &request.agent,
                     p.text.as_deref(),
                     p.notes.as_deref(),
                     follow_ups,
                 )?;
-                answer.plan_append = Some(append);
-                notes = ids.map(|ids| (request.agent.clone(), ids));
+                answer.plan_append = Some(approval.append);
+                notes = approval.notes.map(|ids| (request.agent.clone(), ids));
+                approves = approval
+                    .design
+                    .map(|(id, rev)| (request.agent.clone(), id, rev));
             }
             let mut answered = vec![(request.clone(), answer)];
             if p.decision == Some(Decision::AllowAlways) {
@@ -1123,6 +1135,11 @@ impl AgentService {
                     } else {
                         None
                     },
+                    approves: if r.id == request.id {
+                        approves.take()
+                    } else {
+                        None
+                    },
                 });
                 self.settle_locked(&mut inner, &r.agent, Some(r.key()), now);
             }
@@ -1155,6 +1172,7 @@ impl AgentService {
                         tool_use_id: r.tool_use_id.clone(),
                         answer: answer.clone(),
                         notes: None,
+                        approves: None,
                     });
                 }
                 if let Err(err) = store::set_answer(&self.store.conn(), id, &answer) {

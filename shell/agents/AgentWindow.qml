@@ -1420,10 +1420,19 @@ FloatingWindow {
         } : {
             id: id,
             decision: "deny"
-        }, (err, result) => {
-            if (done(tab, err) && result && !result.answered)
-                status = "That plan was already answered.";
-        });
+        }, (err, result) => planAnswered(tab, err, result));
+    }
+
+    // A plan's answer came back. Answered already: the reply was not sent,
+    // so it stays in the box.
+    function planAnswered(tab, err, result) {
+        if (err || !result || result.answered) {
+            done(tab, err);
+            return;
+        }
+        sending = false;
+        Qt.callLater(restoreUnsent);
+        status = "That plan was already answered.";
     }
 
     // Approve plan `id`, with the reply box's text, the design's unsent
@@ -1446,10 +1455,7 @@ FloatingWindow {
         if (text !== "")
             params.text = text;
         sending = true;
-        StrataState.call("agent.request.answer", params, (err, result) => {
-            if (done(tab, err) && result && !result.answered)
-                status = "That plan was already answered.";
-        });
+        StrataState.call("agent.request.answer", params, (err, result) => planAnswered(tab, err, result));
     }
 
     function send() {

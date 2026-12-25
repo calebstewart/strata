@@ -161,6 +161,16 @@ pub struct Approval {
     pub messages: Vec<String>,
 }
 
+/// What approving a plan sends and settles (`plan_approval_locked`).
+pub(super) struct PlanApproval {
+    /// What goes after the plan in the tool's result.
+    pub append: String,
+    /// The design notes it carries, marked sent once the host has it.
+    pub notes: Option<Vec<i64>>,
+    /// The shown design's id and revision, recorded approved then.
+    pub design: Option<(i64, i64)>,
+}
+
 impl AgentService {
     /// Approves with `config` instead of the defaults (`design.approve` in
     /// the daemon's config). Only the first call counts.
@@ -261,7 +271,7 @@ impl AgentService {
         text: Option<&str>,
         seen: Option<&[i64]>,
         follow_ups: (bool, bool),
-    ) -> Result<(String, Option<Vec<i64>>), RpcError> {
+    ) -> Result<PlanApproval, RpcError> {
         if inner
             .review_notes
             .get(agent)
@@ -312,19 +322,33 @@ impl AgentService {
             out.push_str("\n\n");
             out.push_str(&marker(approved));
         }
-        if let Some(design) = inner.designs.get_mut(agent) {
-            let now = super::now_ms();
-            design.approved_at = Some(now);
-            if let Err(err) = super::design::set_approved(&self.store.conn(), design.id, now) {
-                tracing::warn!("cannot record the approval of {agent}'s design: {err}");
-            }
-            tracing::info!(
-                "{agent}'s design {} (rev {}) approved",
-                design.path,
-                design.rev
-            );
+        Ok(PlanApproval {
+            append: out,
+            notes: notes.map(|(_, ids)| ids),
+            design: inner.designs.get(agent).map(|d| (d.id, d.rev)),
+        })
+    }
+
+    /// Records `agent`'s design approved, once the host has the approval:
+    /// only if it is still revision `rev` of design `design` (not opened
+    /// again meanwhile).
+    pub(super) fn record_approval(&self, agent: &str, design: i64, rev: i64) {
+        let mut inner = self.lock();
+        let Some(shown) = inner
+            .designs
+            .get_mut(agent)
+            .filter(|d| d.id == design && d.rev == rev)
+        else {
+            return;
+        };
+        let now = super::now_ms();
+        shown.approved_at = Some(now);
+        let path = shown.path.clone();
+        if let Err(err) = super::design::set_approved(&self.store.conn(), design, now) {
+            tracing::warn!("cannot record the approval of {agent}'s design: {err}");
         }
-        Ok((out, notes.map(|(_, ids)| ids)))
+        tracing::info!("{agent}'s design {path} (rev {rev}) approved");
+        self.publish(&mut inner);
     }
 }
 
