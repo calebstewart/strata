@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::*;
 
@@ -298,6 +298,21 @@ fn utf16_lengths() {
     assert_eq!(role_of("rust", texts[2], "fn"), Role::Keyword);
 }
 
+/// CPU time this thread has used. The hostile-input limits are about the
+/// highlighter's work, so they count it alone: wall time also counts the
+/// time spent waiting for a core, which a loaded build (every test thread
+/// at once, beside other builds) stretches several times over.
+fn thread_cpu_time() -> Duration {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid timespec for the call to fill in.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    assert_eq!(rc, 0, "clock_gettime: {}", std::io::Error::last_os_error());
+    Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+}
+
 #[test]
 fn hostile_input_is_quick() {
     let long_line = "a".repeat(MAX_LINE);
@@ -314,20 +329,21 @@ fn hostile_input_is_quick() {
         many_unterminated,
         backtrack,
     ];
-    // The worst seen optimised is about 1.5 s (make, with a string left
+    // The worst seen optimised is about 1.7 s (make, with a string left
     // open on every line); unoptimised builds are ten times slower.
+    // Quadratic input at these sizes costs far more than either.
     let limit = Duration::from_secs(if cfg!(debug_assertions) { 40 } else { 5 });
     for lang in [
         "rust", "sh", "python", "js", "ts", "json", "toml", "yaml", "nix", "diff", "sql", "c",
         "cpp", "lua", "css", "make",
     ] {
         for text in &texts {
-            let start = Instant::now();
+            let start = thread_cpu_time();
             let _ = spans(lang, text);
+            let took = thread_cpu_time() - start;
             assert!(
-                start.elapsed() < limit,
-                "{lang} took {:?} on {:?}...",
-                start.elapsed(),
+                took < limit,
+                "{lang} took {took:?} of CPU on {:?}...",
                 &text[..20.min(text.len())]
             );
         }
