@@ -56,7 +56,7 @@ use super::limits::{self, MAX_RESUME_RETRIES, RESUME_DELAY_MS, RESUME_PROMPT};
 use super::link;
 use super::live::{HostQueued, RunningTask};
 use super::machine::{Activity, Agent, AgentState, Limit};
-use super::model::Start;
+use super::model::{Start, PLAN};
 use super::requests::{Delivery, HostRequest};
 use super::worktree::{self, Worktree};
 use super::{now_ms, sdk, store, AgentService, EventResult, Inner, Transition, MAX_AGENTS};
@@ -1181,9 +1181,11 @@ impl AgentService {
             // picked: read from the store, so a default set a moment ago
             // counts.
             if let Some(p) = link::project_for(Path::new(&tree.path), &inner.projects) {
+                let default_mode = self.project_default_mode(p);
                 if start.mode.is_none() {
-                    start = start.or_default_mode(self.project_default_mode(p));
+                    start = start.or_default_mode(default_mode.clone());
                 }
+                start = start.with_plan_exit(default_mode);
                 if !start.model_picked && start.model.is_none() {
                     start = start.or_default_model(self.project_default_model(p));
                 }
@@ -1600,12 +1602,22 @@ impl AgentService {
                 .live
                 .get(id)
                 .is_some_and(|live| live.queued.iter().any(|q| q.held));
+            let project = inner
+                .agents
+                .get(id)
+                .and_then(|a| a.cwd.as_deref())
+                .and_then(|cwd| link::project_for(Path::new(cwd), &inner.projects));
             let agent = Self::hosted(&mut inner, id)?;
-            let start = Start {
+            let mut start = Start {
                 model: agent.model.clone(),
                 mode: agent.permission_mode.clone(),
                 model_picked: true,
+                plan_exit: None,
             };
+            // Resumed in plan mode, it leaves plan as a new session would.
+            if start.mode.as_deref() == Some(PLAN) {
+                start = start.with_plan_exit(project.and_then(|p| self.project_default_mode(p)));
+            }
             // Sent while a turn runs, it waits behind it; sent to an idle
             // agent, it is taken at once and never shown as waiting. Sent
             // while replies are held (#388), it waits behind them, and an

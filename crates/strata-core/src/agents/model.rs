@@ -25,6 +25,14 @@
 //!   stored: it is the resolved id (`claude-opus-5-5`), and keeping it would
 //!   pin an agent that follows the default. `/model <name>` typed as a prompt
 //!   is stored as the model chosen.
+//! - **Leaving plan mode** (`planExitMode`): a session that starts in
+//!   plan mode leaves it, when its plan is approved, into the mode it
+//!   would have had without plan: the project's default mode, else Claude
+//!   Code's settings. Claude Code returns to the mode it was in before
+//!   plan, so the host starts the session in that mode and switches it to
+//!   plan before its first prompt (a session started in plan would go back
+//!   to `default`). A session switched to plan while it runs goes back to
+//!   the mode it was switched from, as in a terminal. Never bypass.
 //! - **Bypass** (`bypassPermissions`) runs every tool without asking. It is
 //!   never set by accident: the methods refuse it without `confirm`, and
 //!   Claude Code takes it only in a session started in it, so switching a
@@ -58,6 +66,8 @@ pub const MODES: [&str; 6] = [
     "dontAsk",
     "bypassPermissions",
 ];
+/// Plan mode: the session plans, and asks for the plan's approval.
+pub const PLAN: &str = "plan";
 /// Every tool runs without asking.
 pub const BYPASS: &str = "bypassPermissions";
 /// Longest model name accepted, in bytes.
@@ -130,6 +140,9 @@ pub struct Start {
     /// A model was picked for it, `default` included (so `model` may be
     /// `None`): the project's default model does not apply.
     pub model_picked: bool,
+    /// Starting in plan mode, the mode it leaves plan into
+    /// ([`Start::with_plan_exit`]); `None`: Claude Code's settings.
+    pub plan_exit: Option<String>,
 }
 
 impl Start {
@@ -151,6 +164,7 @@ impl Start {
             model,
             mode,
             model_picked,
+            plan_exit: None,
         })
     }
 
@@ -176,6 +190,21 @@ impl Start {
         self
     }
 
+    /// Starting in plan mode, it leaves plan into the project's default
+    /// mode (`default`, as stored; checked again, so never bypass), unless
+    /// that is plan itself: then, and without one, Claude Code's settings.
+    pub(super) fn with_plan_exit(mut self, default: Option<String>) -> Self {
+        self.plan_exit = None;
+        if self.mode.as_deref() == Some(PLAN) {
+            self.plan_exit = check_default_mode(default.as_deref())
+                .ok()
+                .flatten()
+                .filter(|m| *m != PLAN)
+                .map(str::to_owned);
+        }
+        self
+    }
+
     /// Adds them to `agent.host.spawn`'s params, where set.
     pub(super) fn add_to(&self, params: &mut Value) {
         if let Some(model) = &self.model {
@@ -183,6 +212,9 @@ impl Start {
         }
         if let Some(mode) = &self.mode {
             params["permissionMode"] = json!(mode);
+            if let Some(exit) = self.plan_exit.as_ref().filter(|_| mode == PLAN) {
+                params["planExitMode"] = json!(exit);
+            }
         }
     }
 }
@@ -502,6 +534,44 @@ mod tests {
         assert_eq!(Start::default().or_default_mode(None).mode, None);
         let start = Start::default().or_default_mode(Some(BYPASS.into()));
         assert_eq!(start.mode, None);
+    }
+
+    #[test]
+    fn plan_mode_leaves_for_the_projects_default() {
+        let plan = || Start::new(None, Some(PLAN), false).unwrap();
+        let start = plan().with_plan_exit(Some("auto".into()));
+        assert_eq!(start.plan_exit.as_deref(), Some("auto"));
+        let mut params = json!({});
+        start.add_to(&mut params);
+        assert_eq!(
+            params,
+            json!({"permissionMode": "plan", "planExitMode": "auto"})
+        );
+        // Never bypass; plan itself or none leaves it to Claude Code.
+        for default in [
+            Some(BYPASS.into()),
+            Some(PLAN.into()),
+            Some("none".into()),
+            None,
+        ] {
+            assert_eq!(
+                plan().with_plan_exit(default.clone()).plan_exit,
+                None,
+                "{default:?}"
+            );
+        }
+        // Only a session starting in plan has one.
+        let start = Start::new(None, Some("default"), false)
+            .unwrap()
+            .with_plan_exit(Some("auto".into()));
+        assert_eq!(start.plan_exit, None);
+        let mut params = json!({});
+        Start {
+            plan_exit: Some("auto".into()),
+            ..Start::new(None, Some("acceptEdits"), false).unwrap()
+        }
+        .add_to(&mut params);
+        assert_eq!(params, json!({"permissionMode": "acceptEdits"}));
     }
 
     #[test]

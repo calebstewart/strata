@@ -127,6 +127,43 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(session.close(), 2)
 
 
+    async def test_a_session_for_plan_mode_starts_where_plan_leads(self) -> None:
+        # Claude Code leaves plan for the mode it was in before it, so the
+        # session starts there and is switched to plan before any prompt.
+        self.addCleanup(claude.MODES.pop, "s1", None)
+        backend = claude.ClaudeBackend()
+        session = await backend.open("s1", "/src/x", False, None, mode="plan", plan_exit="auto")  # type: ignore[arg-type]
+        client = FakeClient.instances[0]
+        self.assertEqual((client.options.permission_mode, client.modes), ("auto", ["plan"]))
+        self.assertEqual(claude.MODES["s1"], "plan")
+        await asyncio.wait_for(session.send("hello"), 2)
+        self.assertEqual(client.prompts, ["hello"])
+        await asyncio.wait_for(session.close(), 2)
+        # Without a mode to lead to, the user's settings (no mode given).
+        session = await backend.open("s1", "/src/x", True, None, mode="plan")  # type: ignore[arg-type]
+        client = FakeClient.instances[1]
+        self.assertEqual((client.options.permission_mode, client.modes), (None, ["plan"]))
+        await asyncio.wait_for(session.close(), 2)
+        # In any other mode, no switch.
+        session = await backend.open("s1", "/src/x", True, None, mode="default", plan_exit="auto")  # type: ignore[arg-type]
+        client = FakeClient.instances[2]
+        self.assertEqual((client.options.permission_mode, client.modes), ("default", []))
+        await asyncio.wait_for(session.close(), 2)
+
+    async def test_a_session_that_cannot_enter_plan_mode_does_not_start(self) -> None:
+        class NoPlan(FakeClient):
+            async def set_permission_mode(self, mode: str) -> None:
+                raise RuntimeError("no plan mode")
+
+        with mock.patch.object(claude, "SuggestingClient", NoPlan):
+            options = claude.ClaudeBackend().options("s1", "/src/x", False, None, mode="auto")  # type: ignore[arg-type]
+            session = claude.ClaudeSession(options, then_plan=True)
+            with self.assertRaises(RuntimeError):
+                await asyncio.wait_for(session.start(), 2)
+        # It was closed again.
+        self.assertTrue(FakeClient.instances[0]._closed.is_set())
+
+
 class ContextClient(FakeClient):
     """Sends a turn's result and a compaction's boundary, and answers the
     context asks after them: the first fails, the second answers."""
