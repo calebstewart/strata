@@ -418,7 +418,7 @@ let
         "hl.layer_rule({"
         ''["blur"] = true,''
         ''["ignore_alpha"] = 0.6,''
-        ''["namespace"] = "^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit)$"''
+        ''["namespace"] = "^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|desktop)$"''
         ''["active_border"] = "rgba(89b4faff)"''
         ''["allow_session_lock_restore"] = true''
         ''["focus_on_activate"] = true''
@@ -463,8 +463,8 @@ let
         # Blur behind the glass layer surfaces (not the lock screen), at the
         # theme's strength.
         "size=14"
-        "layerrule=blur on, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit)$"
-        "layerrule=ignore_alpha 0.6, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit)$"
+        "layerrule=blur on, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|desktop)$"
+        "layerrule=ignore_alpha 0.6, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|desktop)$"
         "col.active_border=rgba(89b4faff)"
         "allow_session_lock_restore=true"
         "focus_on_activate=true"

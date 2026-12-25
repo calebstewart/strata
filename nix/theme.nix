@@ -230,6 +230,9 @@ rec {
       track = 3;
       # The overlay's clock column while it lists the agenda (#261).
       agenda = 260;
+      # A column of desktop widgets (#403), at most: on a narrow screen the
+      # columns take a third of its width each.
+      desktopColumn = 400;
     };
 
     # Glass: the surface colour at `opacity`, a border of `subtle` at
@@ -257,6 +260,10 @@ rec {
       slow = 300;
       pulse = 700;
       dwell = 150;
+      # How long an emptied workspace waits before its desktop widgets fade
+      # in (#403), so closing one window and opening the next never flashes
+      # them.
+      grace = 400;
     };
 
     # Qt date/time formats: `23:04`, `Friday, 18 December`, and `Fri` (a
@@ -456,6 +463,8 @@ rec {
           readonly property real trackHeight: ${num t.size.track} * scale
           // The overlay's clock column while it lists the day's events.
           readonly property real agendaWidth: ${num t.size.agenda} * scale
+          // A column of desktop widgets, at most (#403).
+          readonly property real desktopColumnWidth: ${num t.size.desktopColumn} * scale
 
           // Surfaces. Solid is `surface`. Glass is `surface` at
           // `glassOpacity` with a `glassBorder` hairline and a drop shadow;
@@ -477,6 +486,8 @@ rec {
           readonly property int motionPulse: ${num t.motion.pulse}
           // The pointer rests this long on the status line before its labels show.
           readonly property int motionDwell: ${num t.motion.dwell}
+          // An emptied workspace waits this long before its desktop widgets fade in.
+          readonly property int motionGrace: ${num t.motion.grace}
           readonly property int motionEasing: Easing.OutCubic
 
           // Reduced motion (programs.strata.ui.reducedMotion), which the

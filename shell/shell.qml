@@ -1,7 +1,8 @@
 // strata's Quickshell entry point: the 3px status line on every screen,
 // the hold-Alt overlay, the palette, notification toasts and the
 // notification centre, the volume and brightness pill, the agent windows,
-// the agent inbox, the system monitor, and the scratch terminal's click-outside layer.
+// the agent inbox, the system monitor, the scratch terminal's click-outside layer,
+// and the widgets on an empty desktop.
 import Quickshell
 import QtQuick
 import "palette"
@@ -14,6 +15,7 @@ import "scratch"
 import "polkit"
 import "portal"
 import "sysmon"
+import "desktop"
 
 ShellRoot {
     // QML singletons are created on first use. Touch StrataState here so the
@@ -61,6 +63,17 @@ ShellRoot {
     PortalDialogs {}
     // The polkit agent's "Authentication required" card (#359).
     PolkitCard {}
+
+    // The widgets on an empty desktop (#403): under every window, on each
+    // screen whose workspace has none. Now playing shares the overlay's
+    // players, so a dismissal holds in both.
+    Variants {
+        model: Quickshell.screens
+
+        DesktopWindow {
+            media: overlay.system.media
+        }
+    }
 
     Variants {
         model: Quickshell.screens

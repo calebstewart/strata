@@ -1,11 +1,11 @@
 # The Quickshell configuration: the QML under shell/ plus a generated
 # Theme.qml and ShellConfig.qml (the settings the shell reads: the suspend
-# command, the idle chain's timeouts, the overlay's tiles and sliders, and
-# the tray items kept out of the overlay).
+# command, the idle chain's timeouts, the overlay's tiles and sliders, the
+# tray items kept out of the overlay, and the desktop's widgets).
 #
 # The palette, scale and font families are override arguments
 # (`themePalette`, `uiScale`, `uiFonts`, `uiReducedMotion`, `suspendCommand`, `idle`,
-# `overlayTiles`, `overlaySliders`, `trayHidden`; not `palette`, which callPackage
+# `overlayTiles`, `overlaySliders`, `trayHidden`, `desktopWidgets`; not `palette`, which callPackage
 # would fill with the nixpkgs package of that name), so the home-manager
 # module recolours the shell with `.override { themePalette = ...; }` and
 # only this runCommand is rebuilt. `uiFonts` holds family names only
@@ -48,6 +48,16 @@
   ],
   # programs.strata.tray.hidden (#343): tray items the overlay leaves out.
   trayHidden ? [ ],
+  # programs.strata.desktop.widgets (#403): the widgets on an empty
+  # desktop, in order; [] for none.
+  desktopWidgets ? [
+    "clock"
+    "agenda"
+    "agents"
+    "projects"
+    "system"
+    "media"
+  ],
 }:
 let
   theme = import ./theme.nix { inherit lib; };
@@ -102,6 +112,9 @@ runCommand "strata-shell-0.1.0"
           // programs.strata.tray.hidden: tray items (by app id or the
           // item's Id) the overlay leaves out; the palette still lists them.
           readonly property var trayHidden: ${builtins.toJSON trayHidden}
+          // programs.strata.desktop.widgets: the widgets on an empty
+          // desktop, in order; [] when the desktop is off.
+          readonly property var desktopWidgets: ${builtins.toJSON desktopWidgets}
       }
     '';
     passAsFile = [
@@ -120,6 +133,7 @@ runCommand "strata-shell-0.1.0"
         overlayTiles
         overlaySliders
         trayHidden
+        desktopWidgets
         ;
     };
 

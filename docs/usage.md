@@ -190,6 +190,19 @@ strata reads the calendar once before keeping it, so a wrong address is refused 
 
 **Changing or removing them.** **Calendars** in the palette opens the same dialog, with each calendar and when it was last read; **Remove** forgets one and its address. **Calendar: forget all** removes every calendar and every address strata stored.
 
+### The empty desktop
+
+When the workspace a monitor shows has no windows, Home or a project, widgets sit on your wallpaper: a column at each edge of the screen, leaving the middle to the wallpaper. strata draws no background of its own. A window that opens covers them; when you close the last one they fade in after a moment, so closing one window and opening the next does not flash them. Each empty monitor shows its own. Which widgets, and their order, can be [chosen](configuration.md#desktop); by default all of them:
+
+- **The clock and date.**
+- **The agenda**, as in the overlay, with room for more events. Not there until you [add a calendar](#calendar).
+- **Agents**, those waiting for you first. Click one to open it. On a project's workspace, only that project's.
+- **Projects**, on Home: every project, open ones first, in its colour, with its agents and time today. Click one to open it.
+- **System**: the CPU over the last minute and the memory in use.
+- **Now playing**, while a player plays or is paused, with the overlay's controls. Dismissing a player in one dismisses it in the other.
+
+Each widget is a glass card, so it reads on any wallpaper. The scratch terminal does not count as a window. Comms and research, and the lock screen, cover the widgets, and nothing of theirs runs then: the clock ticks once a minute while they show, and the system card samples only while it is on screen. Widgets that do not fit (a short screen with every widget on) drop out from the end of the list. They take the pointer, never the keyboard.
+
 ### Camera, microphone and screen in use
 
 The red segment at the far right of the status line lights within a second of an app starting to read a camera or microphone, or to share the screen, and goes out when it stops. Hover the line to see what and who: `Microphone: Discord`, `Camera, mic: Discord`, `Screen: Firefox · Mic: Discord`. Every app counts, sandboxed or not: strata reads PipeWire's graph, Hyprland's screencast events, and which programs hold `/dev/video*` open, not the portal.

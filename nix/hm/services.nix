@@ -32,6 +32,7 @@ let
         if cfg.nightLight.enable then cfg.overlay.tiles else lib.remove "night-light" cfg.overlay.tiles;
       overlaySliders = cfg.overlay.sliders;
       trayHidden = cfg.tray.hidden;
+      desktopWidgets = if cfg.desktop.enable then cfg.desktop.widgets else [ ];
     }
   }/share/strata/shell";
 
@@ -256,6 +257,10 @@ in
         {
           assertion = lib.allUnique cfg.overlay.sliders;
           message = "programs.strata.overlay.sliders lists a slider more than once.";
+        }
+        {
+          assertion = lib.allUnique cfg.desktop.widgets;
+          message = "programs.strata.desktop.widgets lists a widget more than once.";
         }
         {
           assertion = lib.all (

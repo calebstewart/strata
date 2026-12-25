@@ -237,6 +237,20 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The desktop widgets (#403): when a workspace is empty, which
+          # widgets show and how they split into columns, offscreen.
+          desktop = import ./nix/tests/desktop.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
+          # The desktop's cards for synthetic parts: which load, where the
+          # columns put them, the system card's watch, offscreen.
+          desktop-view = import ./nix/tests/desktop-view.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The palette's power actions asking apps first (#290): which
           # ask, who holds off suspend, what the confirm row says, offscreen.
           palette-ending = import ./nix/tests/palette-ending.nix {
