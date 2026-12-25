@@ -203,6 +203,9 @@ pub struct SoundConfig {
     pub self_sounding: Vec<String>,
     /// The player, given the sound on stdin.
     pub player: String,
+    /// Sound theme directories searched after XDG_DATA_DIRS and before
+    /// `fallback` (`notifications.sound.package`'s `share/sounds`).
+    pub theme_dirs: Vec<String>,
     /// A sound theme directory searched last (sound-theme-freedesktop's
     /// `share/sounds`).
     pub fallback: Option<String>,
@@ -221,6 +224,7 @@ impl Default for SoundConfig {
             volume: 0.8,
             self_sounding: Vec::new(),
             player: "pw-play".into(),
+            theme_dirs: Vec::new(),
             fallback: None,
         }
     }
@@ -701,7 +705,8 @@ mod tests {
                     "enable": true, "whileLocked": false, "whileSharing": true,
                     "theme": "ocean", "normal": "message", "critical": "bell",
                     "agent": null, "volume": 0.5, "selfSounding": ["discord"],
-                    "player": "/bin/pw-play", "fallback": "/nix/store/x/share/sounds"
+                    "player": "/bin/pw-play", "themeDirs": ["/nix/store/y/share/sounds"],
+                    "fallback": "/nix/store/x/share/sounds"
                 }
             }}"#,
         )
@@ -713,6 +718,7 @@ mod tests {
         assert_eq!(n.sound.agent, None);
         assert_eq!(n.sound.volume, 0.5);
         assert_eq!(n.sound.self_sounding, ["discord"]);
+        assert_eq!(n.sound.theme_dirs, ["/nix/store/y/share/sounds"]);
         assert_eq!(
             n.sound.fallback.as_deref(),
             Some("/nix/store/x/share/sounds")

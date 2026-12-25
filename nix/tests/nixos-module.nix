@@ -1,7 +1,8 @@
 # The NixOS module (#244), evaluated in a minimal NixOS configuration: a
 # charge limit becomes UPower's hwdb entry and turns UPower on, and without
 # one the module adds nothing for it. polkit (#359) is on by default, with
-# its agent-helper socket, and stays off with polkit.enable = false.
+# its agent-helper socket, and stays off with polkit.enable = false. dconf
+# (#418) is always on.
 {
   pkgs,
   nixpkgs,
@@ -33,4 +34,5 @@ assert !plain.services.upower.enable;
 assert plain.security.polkit.enable;
 assert plain.systemd.sockets ? "polkit-agent-helper";
 assert !noPolkit.security.polkit.enable;
+assert plain.programs.dconf.enable;
 pkgs.runCommand "strata-nixos-module" { } "touch $out"

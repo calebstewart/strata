@@ -126,7 +126,8 @@ let
           inherit (cfg.notifications) mute noToasts silent;
           # Sounds (crates/strata-core/src/notifications/sound.rs): pw-play
           # from the pipewire already here for pw-dump, and
-          # sound-theme-freedesktop as the theme searched last.
+          # sound-theme-freedesktop as the theme searched last, after the
+          # theme package's.
           sound = {
             inherit (cfg.notifications.sound)
               enable
@@ -140,6 +141,9 @@ let
               selfSounding
               ;
             player = lib.getExe' pkgs.pipewire "pw-play";
+            themeDirs = lib.optional (
+              cfg.notifications.sound.package != null
+            ) "${cfg.notifications.sound.package}/share/sounds";
             fallback = "${pkgs.sound-theme-freedesktop}/share/sounds";
           };
         };

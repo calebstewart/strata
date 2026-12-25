@@ -149,6 +149,24 @@ let
         }
       ];
     }).config.home-files;
+  # A sound theme package (#418): searched by strata-core before the
+  # fallback, installed for other apps, and its theme named to GTK (with
+  # gtk.enable, which writes settings.ini) and dconf.
+  soundTheme = pkgs.kdePackages.ocean-sound-theme;
+  soundHm =
+    (hm.extendModules {
+      modules = [
+        {
+          programs.strata.notifications.sound = {
+            theme = "ocean";
+            package = soundTheme;
+          };
+          gtk.enable = true;
+        }
+      ];
+    }).config;
+  soundDconf = soundHm.dconf.settings."org/gnome/desktop/sound".theme-name or null;
+  soundInstalled = builtins.elem soundTheme soundHm.home.packages;
   # A tile or slider listed twice fails evaluation (an assertion, which
   # homeManagerConfiguration throws; the same home without it evaluates).
   evaluates =
@@ -590,6 +608,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .notifications.sound.agent == null
     and (.notifications.sound.selfSounding | any(. == "vesktop"))
     and (.notifications.sound.player | test("^/nix/store/[^/]*-pipewire-[^/]*/bin/pw-play$"))
+    and .notifications.sound.themeDirs == []
     and (.notifications.sound.fallback | test("^/nix/store/[^/]*-sound-theme-freedesktop-[^/]*/share/sounds$"))
     and (.git | endswith("/bin/git"))
     and .theme == "/home/strata/.config/strata/theme.json"
@@ -615,6 +634,22 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .weather == {"enable": false, "units": "metric"}
     and .tiles == {"approved": []}
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
+  # The sound theme package reaches strata-core before the fallback, and
+  # its theme reaches GTK 3 and dconf; the default theme reaches dconf too.
+  soundCore=$(grep -o -- '--config /nix/store/[^ ]*' ${soundHm.home-files}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
+  ${pkgs.lib.getExe pkgs.jq} -e '.notifications.sound.theme == "ocean"
+    and .notifications.sound.themeDirs == ["${soundTheme}/share/sounds"]' "$soundCore" >/dev/null \
+    || { echo "the sound theme package does not reach strata-core"; cat "$soundCore"; exit 1; }
+  grep -qx 'gtk-sound-theme-name=ocean' ${soundHm.home-files}/.config/gtk-3.0/settings.ini \
+    || { echo "gtk-sound-theme-name is not the sound theme"; cat ${soundHm.home-files}/.config/gtk-3.0/settings.ini; exit 1; }
+  test ${builtins.toJSON soundDconf} = ocean \
+    || { echo "dconf's sound theme-name is not the sound theme"; exit 1; }
+  test ${pkgs.lib.boolToString soundInstalled} = true \
+    || { echo "the sound theme package is not installed"; exit 1; }
+  test ${
+    builtins.toJSON (hm.config.dconf.settings."org/gnome/desktop/sound".theme-name or null)
+  } = freedesktop \
+    || { echo "dconf's sound theme-name is not the default theme"; exit 1; }
   # External tiles named in Nix are approved in strata-core's config (#367).
   altCore=$(grep -o -- '--config /nix/store/[^ ]*' ${altFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
   ${pkgs.lib.getExe pkgs.jq} -e '.tiles == {"approved": ["org.syncthing.Syncthing/sync"]}' "$altCore" >/dev/null \

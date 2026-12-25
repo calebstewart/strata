@@ -84,8 +84,23 @@ in
         type = lib.types.str;
         default = "freedesktop";
         description = ''
-          The freedesktop sound theme, looked up in ~/.local/share/sounds and
-          XDG_DATA_DIRS, then sound-theme-freedesktop.
+          The freedesktop sound theme, looked up in ~/.local/share/sounds,
+          XDG_DATA_DIRS and `package`, then sound-theme-freedesktop. Also
+          set as GTK 3's `gtk-sound-theme-name` (written only with
+          `gtk.enable`) and dconf's `org/gnome/desktop/sound/theme-name`, so
+          apps that play sounds with libcanberra (GTK 3, Xfce and MATE apps,
+          KNotifications) use the same theme.
+        '';
+      };
+      package = lib.mkOption {
+        type = lib.types.nullOr lib.types.package;
+        default = null;
+        example = lib.literalExpression "pkgs.kdePackages.ocean-sound-theme";
+        description = ''
+          A package with the sound theme in `share/sounds`. strata searches it
+          before sound-theme-freedesktop, so the theme is found even when the
+          systemd user manager's XDG_DATA_DIRS lacks the home profile. It is
+          also installed, for other apps to find through XDG_DATA_DIRS.
         '';
       };
       normal = lib.mkOption {
@@ -142,6 +157,16 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # The theme for other apps' sounds (libcanberra): installed, so the
+    # profile's share/sounds has it, and named where GTK and dconf readers
+    # look. GTK 3 on Wayland reads the dconf key; settings.ini covers X11
+    # and is only written by home-manager with gtk.enable.
+    home.packages = lib.optional (
+      cfg.notifications.sound.package != null
+    ) cfg.notifications.sound.package;
+    gtk.gtk3.extraConfig.gtk-sound-theme-name = lib.mkDefault cfg.notifications.sound.theme;
+    dconf.settings."org/gnome/desktop/sound".theme-name = lib.mkDefault cfg.notifications.sound.theme;
+
     # Toggles focus mode for the focused project: normal notifications go
     # straight to the history, critical ones and the project's own agents
     # still interrupt.

@@ -33,8 +33,9 @@
 //! docked, nothing plays (`away`, from logind).
 //!
 //! **Theme** ([`find`]): the freedesktop sound theme spec's lookup, in
-//! `$XDG_DATA_HOME/sounds`, `$XDG_DATA_DIRS/*/sounds`, then the bundled
-//! fallback (sound-theme-freedesktop, from the home-manager module).
+//! `$XDG_DATA_HOME/sounds`, `$XDG_DATA_DIRS/*/sounds`, the theme package's
+//! directory, then the bundled fallback (sound-theme-freedesktop), both from
+//! the home-manager module.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -255,6 +256,7 @@ impl PlayerConfig {
                 std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
                 std::env::var_os("HOME").map(PathBuf::from),
                 std::env::var_os("XDG_DATA_DIRS"),
+                &c.theme_dirs,
                 c.fallback.as_deref().map(Path::new),
             ),
         }
@@ -279,11 +281,13 @@ pub fn pw_play_args(volume: f64) -> Vec<String> {
 
 /// The sound theme directories: `$XDG_DATA_HOME/sounds` (or
 /// `~/.local/share/sounds`), each of `$XDG_DATA_DIRS` (or `/usr/local/share`
-/// and `/usr/share`) with `/sounds`, then `fallback`.
+/// and `/usr/share`) with `/sounds`, then the absolute ones of `extra`, then
+/// `fallback`.
 pub fn theme_dirs(
     data_home: Option<PathBuf>,
     home: Option<PathBuf>,
     data_dirs: Option<std::ffi::OsString>,
+    extra: &[String],
     fallback: Option<&Path>,
 ) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
@@ -299,6 +303,7 @@ pub fn theme_dirs(
             .filter(|p| p.is_absolute())
             .map(|p| p.join("sounds")),
     );
+    dirs.extend(extra.iter().map(PathBuf::from).filter(|p| p.is_absolute()));
     dirs.extend(fallback.map(Path::to_path_buf));
     let mut seen = BTreeSet::new();
     dirs.retain(|d| seen.insert(d.clone()));
@@ -1032,6 +1037,11 @@ mod tests {
             Some("/home/u/.data".into()),
             Some("/home/u".into()),
             Some("/a/share:relative:/b/share:/a/share".into()),
+            &[
+                "/nix/store/p/share/sounds".into(),
+                "relative".into(),
+                "/a/share/sounds".into(),
+            ],
             Some(Path::new("/nix/store/x/share/sounds")),
         );
         assert_eq!(
@@ -1040,11 +1050,12 @@ mod tests {
                 "/home/u/.data/sounds",
                 "/a/share/sounds",
                 "/b/share/sounds",
+                "/nix/store/p/share/sounds",
                 "/nix/store/x/share/sounds"
             ]
             .map(PathBuf::from)
         );
-        let dirs = theme_dirs(None, Some("/home/u".into()), None, None);
+        let dirs = theme_dirs(None, Some("/home/u".into()), None, &[], None);
         assert_eq!(
             dirs,
             [

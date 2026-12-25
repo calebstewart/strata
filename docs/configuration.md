@@ -255,7 +255,8 @@ programs.strata.notifications = {
 | `notifications.sound.enable` | `true` | Play a [notification sound](usage.md#sounds) when a notification toasts |
 | `notifications.sound.whileLocked` | `true` | Also behind the lock screen, where nothing toasts. Says only that something arrived |
 | `notifications.sound.whileSharing` | `false` | Also while a screencast runs. Off because a share often carries audio |
-| `notifications.sound.theme` | `"freedesktop"` | The freedesktop sound theme, looked up in `~/.local/share/sounds` and `XDG_DATA_DIRS`, then in sound-theme-freedesktop, which the module brings along |
+| `notifications.sound.theme` | `"freedesktop"` | The freedesktop sound theme, looked up in `~/.local/share/sounds`, `XDG_DATA_DIRS` and `package`, then in sound-theme-freedesktop, which the module brings along. Also set as GTK 3's `gtk-sound-theme-name` and dconf's `org/gnome/desktop/sound/theme-name`, so apps that play sounds with libcanberra (GTK 3, Xfce and MATE apps, KNotifications) use the same theme. home-manager writes GTK's `settings.ini` only with `gtk.enable`; GTK 3 on Wayland reads the dconf key. Writing dconf needs the dconf service: strata's NixOS module turns on `programs.dconf.enable`; without it, turn that on yourself, or home-manager's activation fails |
+| `notifications.sound.package` | `null` | A package with the theme in `share/sounds`, such as `pkgs.kdePackages.ocean-sound-theme`. strata searches it before sound-theme-freedesktop, so the theme is found even when the systemd user manager's `XDG_DATA_DIRS` lacks your profile. It is also installed, for other apps to find |
 | `notifications.sound.normal` | `"message-new-instant"` | The theme's sound for normal notifications; `""` for none |
 | `notifications.sound.critical` | `"dialog-warning"` | For critical ones; `""` for none |
 | `notifications.sound.agent` | `null` | For an agent that needs you; `null` uses `normal`'s |
@@ -265,6 +266,7 @@ programs.strata.notifications = {
 ```nix
 programs.strata.notifications.sound = {
   theme = "ocean";
+  package = pkgs.kdePackages.ocean-sound-theme;
   agent = "complete";
   # Keep strata's list, and add one.
   selfSounding = options.programs.strata.notifications.sound.selfSounding.default ++ [ "zoom" ];
