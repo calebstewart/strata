@@ -373,6 +373,7 @@ in
           "clock"
           "agenda"
           "agents"
+          "issues"
           "projects"
           "system"
           "media"
@@ -382,6 +383,7 @@ in
         "clock"
         "agenda"
         "agents"
+        "issues"
         "projects"
         "system"
         "media"
@@ -395,8 +397,12 @@ in
         The empty desktop's widgets, in order, filling a column at each edge
         of the screen. `clock` is the time and date; `agenda` the overlay's
         agenda (left out with no calendar); `agents` the agents, waiting
-        ones first (on a project's workspace, that project's); `projects`
-        every project, to open with a click (Home only); `system` the CPU
+        ones first (on a project's workspace, that project's); `issues` the
+        project's open pull requests, with their checks, and open issues,
+        read from GitHub (cached) while it shows, each opening in the
+        browser (a project's workspace with a GitHub `origin` only);
+        `projects` every project, to open with a click, with its open issue
+        and pull request counts (Home only); `system` the CPU
         and memory, sampled while it shows; `media` now playing, while a
         player plays or is paused. Widgets that do not fit drop out from the
         end of the list. Each name once.

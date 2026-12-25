@@ -78,6 +78,7 @@ pub mod model;
 pub mod phone;
 pub mod plan;
 pub mod pull_request;
+pub mod pulls;
 pub mod receipts;
 pub mod remote;
 pub mod reopen;
@@ -343,6 +344,12 @@ struct Inner {
     /// Each project's open GitHub issues as last fetched, by project,
     /// order and label ([`issues`]). Not stored.
     issue_cache: HashMap<issues::CacheKey, issues::Cached>,
+    /// Each project's open pull requests as last fetched, by project and
+    /// repository ([`pulls`]). Not stored.
+    pull_cache: HashMap<(i64, String), pulls::Cached>,
+    /// Each repository's open issue and pull request counts as last
+    /// fetched, by `owner/name` ([`pulls`]). Not stored.
+    count_cache: HashMap<String, pulls::CachedCounts>,
     /// Projects whose intake conversation is being parked.
     parking: HashSet<i64>,
     /// A park waiting on the orchestrator's turn, by project: the turn's

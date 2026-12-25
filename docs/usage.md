@@ -197,7 +197,8 @@ When the workspace a monitor shows has no windows, Home or a project, widgets si
 - **The clock and date.**
 - **The agenda**, as in the overlay, with room for more events. Not there until you [add a calendar](#calendar).
 - **Agents**, those waiting for you first. Click one to open it. On a project's workspace, only that project's.
-- **Projects**, on Home: every project, open ones first, in its colour, with its agents and time today. Click one to open it.
+- **Issues and pull requests**, on a project's workspace: the open pull requests of the GitHub repository its `origin` points to, each with its checks (passing, failing, running), then its open issues. Click one to open it in the browser. Not there for a project whose `origin` is not on GitHub, or when strata has no GitHub token. GitHub is read when the card shows and every 5 minutes while it stays, sharing the project tab's 5-minute cache.
+- **Projects**, on Home: every project, open ones first, in its colour, with its agents, time today and its repository's open issue and pull request counts ("24 issues · 3 PRs"). Click one to open it.
 - **System**: the CPU over the last minute and the memory in use.
 - **Now playing**, while a player plays or is paused, with the overlay's controls. Dismissing a player in one dismisses it in the other.
 

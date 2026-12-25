@@ -1,7 +1,8 @@
 # The desktop widgets (#403; shell/desktop/DesktopWidgets.qml and its
 # cards) under qmltestrunner, offscreen, without DesktopWindow (whose
 # PanelWindow needs Quickshell): which cards load for synthetic parts,
-# where the two columns put them, what drops out, and the system card's
+# where the two columns put them, what drops out, the issues card's
+# GitHub reads and Home's counts (#407), and the system card's
 # watch (also when it is answered after its card went), and that cards
 # stay across part updates. Theme.qml is a Quickshell Singleton, so the test gets the same
 # file as a plain QtObject; StrataState and AgentWindows are stand-ins.
@@ -53,6 +54,8 @@ pkgs.runCommand "strata-desktop-view-test"
         signal event(string method, var params)
         property var calls: []
         property var replies: ({})
+        // Methods that fail: their errors ({code, message, data}).
+        property var errors: ({})
         // Methods whose answer waits for the test: their callbacks.
         property var holding: []
         property var held: []
@@ -60,6 +63,8 @@ pkgs.runCommand "strata-desktop-view-test"
             calls = calls.concat([{ method: method, params: params }]);
             if (callback && holding.includes(method))
                 held = held.concat([callback]);
+            else if (callback && errors[method])
+                callback(errors[method], null);
             else if (callback)
                 callback(null, replies[method] ?? null);
         }

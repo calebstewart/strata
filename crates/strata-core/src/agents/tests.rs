@@ -9832,6 +9832,162 @@ async fn issues_are_listed_cached_and_started_by_the_user() {
     assert_eq!(err.data.unwrap()["reason"], "no_origin");
 }
 
+// ---- The desktop's issues card: pull requests and counts (#407) ----
+
+/// Whether the fake GitHub below answers that it cannot be reached.
+static PULLS_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn pulls_route(target: &str) -> (u16, &'static str, String) {
+    if PULLS_DOWN.load(std::sync::atomic::Ordering::SeqCst) {
+        return (502, "", r#"{"message":"Bad gateway"}"#.into());
+    }
+    let pull = |n: u64, title: &str, state: Value| {
+        json!({"number": n, "title": title, "updatedAt": "2026-12-21T00:00:00Z",
+               "commits": {"nodes": [{"commit": {"statusCheckRollup":
+                   if state.is_null() { Value::Null } else { json!({"state": state}) }}}]}})
+    };
+    if target.contains("pullRequests(states: OPEN)") {
+        let n = if target.contains(r#""name":"t""#) {
+            7
+        } else {
+            24
+        };
+        return (
+            200,
+            "",
+            json!({"data": {"repository": {"issues": {"totalCount": n},
+                                           "pullRequests": {"totalCount": 3}}}})
+            .to_string(),
+        );
+    }
+    if target.contains("is:pr") {
+        return (
+            200,
+            "",
+            json!({"data": {"search": {"issueCount": 4, "nodes": [
+                pull(410, "Desktop: issues card", json!("PENDING")),
+                pull(408, "Intake: relay", json!("SUCCESS")),
+                pull(406, "Desktop: weather", json!("FAILURE")),
+                pull(405, "Docs: typo", Value::Null),
+            ]}}})
+            .to_string(),
+        );
+    }
+    issues_route(target)
+}
+
+#[tokio::test]
+async fn pulls_and_counts_are_read_for_the_desktop_and_cached() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let dirs = project(
+        &f,
+        &service,
+        &[(1, "strata"), (2, "notes"), (3, "other"), (4, "strata-too")],
+    );
+    for (dir, url) in [
+        (&dirs[0], "git@github.com:o/r.git"),
+        (&dirs[2], "https://github.com/o/t.git"),
+        (&dirs[3], "https://github.com/o/r"),
+    ] {
+        run_git(Path::new(dir), &["remote", "add", "origin", url]);
+    }
+    let (api, seen) = github::fake::fake_github(pulls_route);
+    service.use_github(github::Github {
+        gh: fake_gh(&f),
+        api,
+    });
+    let sent = || seen.lock().unwrap().len();
+
+    // No GitHub origin: the card drops out on that reason.
+    let err = registry
+        .call("project.pulls", json!({"project": 2}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.data.unwrap()["reason"], "no_origin");
+
+    let list = registry
+        .call("project.pulls", json!({"project": 1}))
+        .await
+        .unwrap();
+    assert_eq!(list["repo"], "o/r");
+    assert_eq!(list["total"], 4);
+    assert!(list["stale"].is_null());
+    let pulls = list["pulls"].as_array().unwrap();
+    assert_eq!(pulls[0]["number"], 410);
+    assert_eq!(pulls[0]["url"], "https://github.com/o/r/pull/410");
+    let checks: Vec<&str> = pulls
+        .iter()
+        .map(|p| p["checks"].as_str().unwrap())
+        .collect();
+    assert_eq!(checks, ["running", "passing", "failing", "none"]);
+    // The search asked for open pull requests, newest update first.
+    assert!(seen.lock().unwrap()[0]
+        .1
+        .contains("repo:o/r is:pr state:open sort:updated-desc"));
+    // Fresh: the cache answers.
+    registry
+        .call("project.pulls", json!({"project": 1}))
+        .await
+        .unwrap();
+    assert_eq!(sent(), 1);
+
+    // Counts: one query per repository, even with two projects on it;
+    // none for a project without a GitHub origin.
+    let counts = registry
+        .call("projects.githubCounts", json!({"projects": [1, 2, 4]}))
+        .await
+        .unwrap();
+    assert_eq!(
+        counts,
+        json!({"1": {"issues": 24, "pulls": 3}, "4": {"issues": 24, "pulls": 3}})
+    );
+    assert_eq!(sent(), 2);
+    // Fresh: from the cache.
+    registry
+        .call("projects.githubCounts", json!({"projects": [1]}))
+        .await
+        .unwrap();
+    assert_eq!(sent(), 2);
+
+    // A project whose issue and pull request lists are fresh: their
+    // totals, without a counts query.
+    registry
+        .call("project.issues", json!({"project": 3}))
+        .await
+        .unwrap();
+    registry
+        .call("project.pulls", json!({"project": 3}))
+        .await
+        .unwrap();
+    assert_eq!(sent(), 4);
+    let counts = registry
+        .call("projects.githubCounts", json!({"projects": [3]}))
+        .await
+        .unwrap();
+    assert_eq!(counts, json!({"3": {"issues": 2, "pulls": 4}}));
+    assert_eq!(sent(), 4);
+
+    // GitHub down: the list from before, saying why.
+    PULLS_DOWN.store(true, std::sync::atomic::Ordering::SeqCst);
+    let list = registry
+        .call("project.pulls", json!({"project": 1, "refresh": true}))
+        .await
+        .unwrap();
+    assert_eq!(list["pulls"].as_array().unwrap().len(), 4);
+    assert!(list["stale"]["reason"].is_string());
+    PULLS_DOWN.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    let too_many: Vec<i64> = (1..=21).collect();
+    let err = registry
+        .call("projects.githubCounts", json!({"projects": too_many}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+}
+
 /// A `gh` that prints a token.
 fn fake_gh(f: &Fixture) -> String {
     use std::os::unix::fs::PermissionsExt;

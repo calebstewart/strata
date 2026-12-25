@@ -1,6 +1,11 @@
 // The desktop's projects (#403), on Home: every project, open ones first,
-// then the most recently opened, each in its colour with its agents and
-// time today. A click opens it.
+// then the most recently opened, each in its colour with its agents, time
+// today and its repository's open issues and pull requests (#407). A click
+// opens it.
+//
+// The counts are asked for (projects.githubCounts) when the card is made,
+// when the projects listed change and every 5 minutes while it shows;
+// strata-core answers from its cache while that is fresh.
 import QtQuick
 import ".."
 import "../overlay"
@@ -12,6 +17,37 @@ DesktopCard {
     property real maxHeight: 0
     property int limit: 8
 
+    // projects.githubCounts' answer: {id: {issues, pulls}}, or null.
+    property var counts: null
+    readonly property var rows: Desktop.projectRows(StrataState.projects, StrataState.parts.agents, StrataState.parts.projectTime?.seconds, card.limit, card.counts)
+    // The ids listed, as a string so that a new projects array with the
+    // same rows asks nothing.
+    readonly property string countedKey: Desktop.countedIds(rows).join(",")
+
+    function readCounts() {
+        const ids = Desktop.countedIds(rows);
+        if (ids.length === 0)
+            return;
+        const asked = countedKey;
+        StrataState.call("projects.githubCounts", {
+            projects: ids
+        }, (err, result) => {
+            if (!err && asked === countedKey)
+                counts = result;
+        });
+    }
+
+    onCountedKeyChanged: Qt.callLater(readCounts)
+    Component.onCompleted: Qt.callLater(readCounts)
+
+    Timer {
+        running: true
+        repeat: true
+        // strata-core's FRESH_MS: a sooner ask would be the cache's.
+        interval: 5 * 60 * 1000
+        onTriggered: card.readCounts()
+    }
+
     padding: 0
     contentHeight: Math.min(box.implicitHeight, maxHeight)
 
@@ -22,7 +58,7 @@ DesktopCard {
         color: "transparent"
         title: "Projects"
         emptyText: "No projects yet"
-        rows: Desktop.projectRows(StrataState.projects, StrataState.parts.agents, StrataState.parts.projectTime?.seconds, card.limit)
+        rows: card.rows
 
         delegate: Item {
             id: line

@@ -54,6 +54,7 @@
     "clock"
     "agenda"
     "agents"
+    "issues"
     "projects"
     "system"
     "media"

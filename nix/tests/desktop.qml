@@ -35,6 +35,9 @@ TestCase {
         // Unknown names and repeats are skipped.
         compare(Desktop.shown(["weather", "clock", "clock"], all), ["clock"]);
         compare(Desktop.shown(null, all), []);
+        // Issues drop out where they have nothing (Home, no GitHub).
+        compare(Desktop.shown(["clock", "issues"], { issues: false }), ["clock"]);
+        compare(Desktop.shown(["clock", "issues"], { issues: true }), ["clock", "issues"]);
     }
 
     // compare() flattens nested lists, so columns are compared as JSON.
@@ -79,5 +82,28 @@ TestCase {
         compare(rows.map(r => r.detail), ["25m", "2 agents · 1h 12m", "closed"]);
         // A closed project shows no colour.
         compare(rows.map(r => r.color), [1, 0, null]);
+        // GitHub's counts follow, each left out at zero.
+        const counted = Desktop.projectRows(projects, agents, { "1": 4320 }, 3, { "1": { issues: 24, pulls: 1 }, "3": { issues: 0, pulls: 2 }, "2": { issues: 1, pulls: 0 } });
+        compare(counted.map(r => r.detail), ["2 PRs", "2 agents · 1h 12m · 24 issues · 1 PR", "closed · 1 issue"]);
+        compare(Desktop.countedIds(counted), [3, 1, 2]);
+    }
+
+    function test_github() {
+        compare(Desktop.checkWord("passing"), "checks passing");
+        compare(Desktop.checkWord("failing"), "checks failing");
+        compare(Desktop.checkWord("running"), "checks running");
+        compare(Desktop.checkWord("none"), "no checks");
+        compare(Desktop.checkRole("running"), "warn");
+        compare(Desktop.checkRole("none"), "");
+        // No GitHub here at all: the card drops out; else it says why.
+        verify(Desktop.githubAbsent("no_origin"));
+        verify(Desktop.githubAbsent("no_token"));
+        verify(!Desktop.githubAbsent("unreachable"));
+        compare(Desktop.githubError({ reason: "rate_limited", until: 0 }, ms => "15:04"), "GitHub's rate limit is used up until 15:04.");
+        compare(Desktop.githubError({ reason: "unreachable" }, ms => ""), "Can't reach GitHub.");
+        // The heading's note: the repository, or the list's age.
+        compare(Desktop.freshness({ repo: "o/r", stale: null }, 0), "o/r");
+        compare(Desktop.freshness({ repo: "o/r", fetchedAt: 0, stale: { reason: "unreachable" } }, 12 * 60000), "from 12m ago");
+        compare(Desktop.freshness(null, 0), "");
     }
 }
