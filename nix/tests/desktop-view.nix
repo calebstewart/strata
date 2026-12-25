@@ -3,8 +3,9 @@
 # PanelWindow needs Quickshell): which cards load for synthetic parts,
 # where the two columns put them, what drops out, the issues card's
 # GitHub reads and Home's counts (#407), and the system card's
-# watch (also when it is answered after its card went), and that cards
-# stay across part updates. Theme.qml is a Quickshell Singleton, so the test gets the same
+# watch (also when it is answered after its card went), that cards
+# stay across part updates, the weather card's states, and what
+# DesktopShown tells strata-core (#406). Theme.qml is a Quickshell Singleton, so the test gets the same
 # file as a plain QtObject; StrataState and AgentWindows are stand-ins.
 {
   pkgs,
@@ -35,7 +36,7 @@ pkgs.runCommand "strata-desktop-view-test"
     sed -e 's/^import Quickshell$//' -e 's/^Singleton {/QtObject {/' \
       $s/Theme.qml > t/Theme.qml
     cp $s/GlassPanel.qml t/
-    cp $s/desktop/desktop.js t/desktop/
+    cp $s/desktop/{desktop,weather}.js t/desktop/
     for f in $s/desktop/*.qml; do
       [ "$(basename "$f")" = DesktopWindow.qml ] || cp "$f" t/desktop/
     done

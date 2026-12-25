@@ -363,6 +363,14 @@ Times are read in their `TZID`'s zone: an IANA name (also at the end of a path s
 
 strata-core tells hyprsunset over its socket (`$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.hyprsunset.sock`, or `$XDG_RUNTIME_DIR/hypr/.hyprsunset.sock`): `temperature <K>` to tint, `identity` to stop. It asks `identity get` at least every 10 s and on every change, and puts hyprsunset right when it differs, so a restarted hyprsunset is tinted again. The schedule goes by the wall clock and the system time zone, read again each time, so a suspend, a clock change or a new time zone is caught within 10 s.
 
+### Weather
+
+The desktop's weather card (#406), in the [`weather` part](#parts), from Open-Meteo. Nothing is fetched without `location` in the config ([configuration.md](configuration.md#weather) says exactly what a request carries).
+
+- **`desktop.shown`**: params `{"monitors": [string]}`. The monitors (by name, at most 16) on which this connection shows the desktop widgets now; `[]` for none. The shell sends the whole list each time it changes, and again after reconnecting. strata-core forgets a connection's list when it closes. While any connection names a monitor, a forecast 30 minutes old or more is fetched again (checked each minute by the wall clock), and a failed fetch is tried again 5 minutes after it started. Returns `null`.
+- **`weather.refresh`**: no params. Fetches now, whatever the forecast's age and whether a desktop shows, and returns the part once it is done (with `error` set if it failed). -32602 without a location. `strata weather --refresh` calls it.
+- **`weather.get`**: no params. Returns the part.
+
 ### Clipboard history
 
 strata-core keeps what is copied, in memory only, while the session is unlocked (crates/strata-core/src/clipboard; [design](design.md#clipboard-history)). No clip is in the state stream.
@@ -862,6 +870,19 @@ With more than one monitor, each shows its own project (#240). A project remembe
 ```
 
 `available`: hyprsunset answered the last request. `on` is whether it is tinted (or would be, while hyprsunset is down). `schedule` is the configured one as written, or `null`; `scheduled` whether it is in use (a sun end with no location is not). `held`: turned against the schedule. `next` is when it next turns on or off by itself (unix ms), and `nextIfToggled` when it would after a `nightLight.set` the other way; both `null` without a schedule, or when that is more than a few days out (a polar night). `error` is why hyprsunset could not be told, or why the schedule is not used; else `null`.
+
+**`weather`**: the desktop's weather (#406; [Weather](#weather)). `null` without a location; otherwise always there.
+
+```json
+{"at": 1797067800000, "units": "metric", "offset": 0,
+ "now": {"temp": 4.1, "code": 2, "isDay": true},
+ "today": {"date": "2026-12-25", "high": 7.0, "low": 1.2},
+ "rainFrom": 1797084000000,
+ "hours": [{"at": 1797066000000, "temp": 4.4, "code": 2, "isDay": true, "rain": false}],
+ "error": null}
+```
+
+`at` is when the forecast was fetched (unix ms), `null` before any has been; `now`, `today` and `offset` are `null` then too, and `error` says why. `units` is `metric` (°C) or `imperial` (°F). `offset` is the place's UTC offset in seconds, from Open-Meteo. `now.code` and each hour's `code` are WMO weather codes (0 clear, 1 to 3 cloud, 45 and 48 fog, 51 to 57 drizzle, 61 to 67 rain, 71 to 77 snow, 80 to 86 showers, 95 to 99 thunderstorms); temperatures are to a tenth of a degree. `today` is the day `now` falls in at the place, from the forecast; `null` once the forecast has no such day. `hours` start at the hour now is in and run to the forecast's end (up to two days); the part is rebuilt every minute, so past hours drop off without the network. An hour's `rain` is a 50 % chance of precipitation or more, or a rain, snow, shower or storm code (drizzle alone is not). `rainFrom` is the first rainy hour in the next 12 (at or before now: it is raining), else `null`. `error` is why the last fetch failed, kept with the previous forecast until one succeeds; `null` after a success. A forecast is kept across restarts for the same rounded coordinates and units.
 
 **`notifications`**: notification history, unread count, focus mode and app rules.
 

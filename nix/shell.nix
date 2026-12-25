@@ -52,6 +52,7 @@
   # desktop, in order; [] for none.
   desktopWidgets ? [
     "clock"
+    "weather"
     "agenda"
     "agents"
     "issues"

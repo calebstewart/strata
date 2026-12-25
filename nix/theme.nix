@@ -233,6 +233,8 @@ rec {
       # A column of desktop widgets (#403), at most: on a narrow screen the
       # columns take a third of its width each.
       desktopColumn = 400;
+      # The weather card's glyph for now (#406), beside the display type.
+      weatherGlyph = 44;
     };
 
     # Glass: the surface colour at `opacity`, a border of `subtle` at
@@ -465,6 +467,8 @@ rec {
           readonly property real agendaWidth: ${num t.size.agenda} * scale
           // A column of desktop widgets, at most (#403).
           readonly property real desktopColumnWidth: ${num t.size.desktopColumn} * scale
+          // The weather card's glyph for now (#406).
+          readonly property real weatherGlyphSize: ${num t.size.weatherGlyph} * scale
 
           // Surfaces. Solid is `surface`. Glass is `surface` at
           // `glassOpacity` with a `glassBorder` hairline and a drop shadow;

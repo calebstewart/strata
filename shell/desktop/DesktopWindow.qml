@@ -24,6 +24,8 @@ PanelWindow {
     // MediaInfo (the overlay's), or null.
     property var media: null
     property var names: ShellConfig.desktopWidgets
+    // DesktopShown, told whether this monitor shows the widgets; or null.
+    property var reporter: null
 
     screen: modelData
 
@@ -68,9 +70,26 @@ PanelWindow {
         }
     }
 
+    // The monitor last reported, kept for when the screen goes and
+    // modelData with it.
+    property string reportedAs: ""
+    function report() {
+        if (!reporter || !modelData)
+            return;
+        reportedAs = modelData.name;
+        reporter.set(reportedAs, showing);
+    }
+
+    onShowingChanged: report()
+    Component.onDestruction: if (reporter && reportedAs !== "")
+        reporter.set(reportedAs, false)
+
     onWorkspaceNameChanged: switchedAt = Date.now()
     onWantedChanged: Qt.callLater(decide)
-    Component.onCompleted: showing = wanted
+    Component.onCompleted: {
+        showing = wanted;
+        report();
+    }
 
     Connections {
         target: Hyprland

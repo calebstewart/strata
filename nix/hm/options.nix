@@ -354,6 +354,50 @@ in
       '';
     };
 
+    # Where you are (#406): night light's sunset and sunrise
+    # (nightlight.nix) and the desktop's weather card. Moved from
+    # nightLight.location, which still works, with a warning.
+    location = lib.mkOption {
+      type = lib.types.nullOr (
+        lib.types.submodule {
+          options = {
+            latitude = lib.mkOption {
+              type = lib.types.numbers.between (-90) 90;
+              example = 51.5;
+              description = "Degrees north (south is negative).";
+            };
+            longitude = lib.mkOption {
+              type = lib.types.numbers.between (-180) 180;
+              example = -0.1;
+              description = "Degrees east (west is negative).";
+            };
+          };
+        }
+      );
+      default = null;
+      example = {
+        latitude = 51.5;
+        longitude = -0.1;
+      };
+      description = ''
+        Where you are, for night light's sunset and sunrise and the
+        desktop's `weather` widget. The weather is fetched from Open-Meteo
+        only once this is set, with the coordinates rounded to 0.1° (about
+        11 km); docs/configuration.md says exactly what is sent. `null`: no
+        weather, and night light reckons the sun for the main city of the
+        system's time zone.
+      '';
+    };
+
+    weather.units = lib.mkOption {
+      type = lib.types.enum [
+        "metric"
+        "imperial"
+      ];
+      default = "metric";
+      description = "The weather widget's temperatures: °C (`metric`) or °F (`imperial`).";
+    };
+
     # The desktop widgets (#403): shell/desktop/desktop.js knows the same
     # names.
     desktop.enable = lib.mkOption {
@@ -371,6 +415,7 @@ in
       type = lib.types.listOf (
         lib.types.enum [
           "clock"
+          "weather"
           "agenda"
           "agents"
           "issues"
@@ -381,6 +426,7 @@ in
       );
       default = [
         "clock"
+        "weather"
         "agenda"
         "agents"
         "issues"
@@ -395,7 +441,8 @@ in
       ];
       description = ''
         The empty desktop's widgets, in order, filling a column at each edge
-        of the screen. `clock` is the time and date; `agenda` the overlay's
+        of the screen. `clock` is the time and date; `weather` the
+        forecast for {option}`location` (left out without one); `agenda` the overlay's
         agenda (left out with no calendar); `agents` the agents, waiting
         ones first (on a project's workspace, that project's); `issues` the
         project's open pull requests, with their checks, and open issues,

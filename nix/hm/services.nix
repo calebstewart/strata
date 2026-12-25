@@ -105,8 +105,13 @@ let
             enable
             temperature
             schedule
-            location
             ;
+        };
+        # Night light's sun and the weather card's forecast (#406;
+        # crates/strata-core/src/weather): nothing is fetched without it.
+        inherit (cfg) location;
+        weather = {
+          inherit (cfg.weather) units;
         };
         # Per-app notification rules
         # (crates/strata-core/src/notifications/mod.rs).

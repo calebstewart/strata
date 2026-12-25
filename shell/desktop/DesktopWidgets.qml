@@ -1,8 +1,8 @@
 // The widgets on one empty desktop (#403), in two columns at the screen's
 // edges, leaving its middle to the wallpaper. The names come from
 // programs.strata.desktop.widgets, in order; one with nothing to show (no
-// calendars, Projects on a project's workspace, issues on Home or for a
-// project without GitHub, no player) drops out, and
+// location for weather, no calendars, Projects on a project's workspace,
+// issues on Home or for a project without GitHub, no player) drops out, and
 // the next moves up. desktop.js splits them into the left and right
 // columns so the taller is as short as it can be, and drops widgets from
 // the end of the list when they do not fit.
@@ -27,7 +27,10 @@ Item {
     property var sysmon: null
 
     readonly property var calendar: StrataState.connected ? (StrataState.parts.calendar ?? null) : null
+    // Null without programs.strata.location.
+    readonly property var weather: StrataState.connected ? (StrataState.parts.weather ?? null) : null
     readonly property var shownNames: Desktop.shown(names, {
+        weather: !!weather,
         agenda: !!calendar && calendar.configured === true,
         issues: githubFeed.item?.showable === true,
         projects: project === null,
@@ -83,6 +86,15 @@ Item {
         id: clockCard
 
         ClockCard {
+            now: root.now
+        }
+    }
+
+    Component {
+        id: weatherCard
+
+        WeatherCard {
+            part: root.weather
             now: root.now
         }
     }
@@ -182,6 +194,7 @@ Item {
             height: item?.implicitHeight ?? 0
             sourceComponent: ({
                     clock: clockCard,
+                    weather: weatherCard,
                     agenda: agendaCard,
                     agents: agentsCard,
                     issues: issuesCard,
