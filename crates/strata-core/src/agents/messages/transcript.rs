@@ -167,6 +167,7 @@ fn prompt(text: &str) -> Option<Body> {
         return Some(Body::Prompt {
             text,
             truncated,
+            blocks: Vec::new(),
             design_notes: None,
             design_approved: None,
             review_notes: None,
@@ -193,6 +194,7 @@ fn prompt(text: &str) -> Option<Body> {
         return Some(Body::Prompt {
             text,
             truncated,
+            blocks: Vec::new(),
             design_notes: None,
             design_approved: None,
             review_notes: None,
@@ -227,9 +229,11 @@ fn prompt(text: &str) -> Option<Body> {
     };
     let (text, phone) = crate::agents::phone::split(&text);
     let (text, truncated) = cut_text(&text, TEXT_MAX);
+    let blocks = markdown::render_prompt(&text);
     Some(Body::Prompt {
         text,
         truncated,
+        blocks,
         design_notes,
         design_approved,
         review_notes,
@@ -305,6 +309,7 @@ fn attach_to_prompt(items: &mut Vec<Item>, found: Vec<Sent>, id: String, at: i64
         body: Body::Prompt {
             text: String::new(),
             truncated: false,
+            blocks: Vec::new(),
             design_notes: None,
             design_approved: None,
             review_notes: None,
@@ -772,6 +777,7 @@ fn queued_command(entry: &Value, calls: &Calls) -> Option<Body> {
                 None if !found.is_empty() => Body::Prompt {
                     text: String::new(),
                     truncated: false,
+                    blocks: Vec::new(),
                     design_notes: None,
                     design_approved: None,
                     review_notes: None,

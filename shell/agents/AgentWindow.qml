@@ -3209,6 +3209,10 @@ FloatingWindow {
             readOnly: win.handedOff || win.sending
             busy: win.busy && !win.handedOff
             asking: !!win.question || !!win.plan
+            // Fenced code's colours, from strata-core's highlighter.
+            highlighter: (blocks, done) => StrataState.call("code.highlight", {
+                    blocks: blocks
+                }, done)
             moreKeys: {
                 const out = [];
                 if (win.plan && win.selectedId !== "new" && !win.handedOff)

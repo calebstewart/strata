@@ -6,7 +6,9 @@
 // above it.
 //
 // Markdown is highlighted as it is typed: markers dimmed, bold bold, code
-// tinted, a leading /command in its own colour. The editor itself is plain
+// tinted, a leading /command in its own colour, and a fenced block's code
+// (```rust) coloured by its language as a sent one is (`highlighter`, see
+// "Fenced code's colours"). The editor itself is plain
 // text (what is sent is exactly what was typed); its glyphs are transparent
 // and a read-only copy under it shows them coloured. Both are TextEdits with
 // the same font, width and wrapping, and the copy only changes colours,
@@ -66,6 +68,7 @@
 // (`scaleWanted`).
 import QtQuick
 import ".."
+import "syntax.js" as Syntax
 
 FocusScope {
     id: root
@@ -202,7 +205,9 @@ FocusScope {
     }
 
     // `text` as runs of [text, style]: plain, dim (markers), command, code,
-    // codeMark (a code span's backticks), bold.
+    // codeMark (a code span's backticks), bold, sessionRef and sessionBad,
+    // and a fenced block's code as fence (no role) or fence:<role>. The
+    // fenced blocks themselves go to `hl.fences`.
     function runs(text) {
         const out = [];
         const push = (s, style) => {
@@ -262,20 +267,54 @@ FocusScope {
         // the agent: no reference in them is one (agents/session_refs.rs).
         const commandLike = /^\s*[\/!]/.test(text);
         const lines = text.split("\n");
-        let fenced = false;
+        // The open fence: its language and its lines so far.
+        let fence = null;
+        const fences = [];
+        // A fenced block's code, coloured by its spans when it has them
+        // (`fenceSpans`), else plain code.
+        const flush = () => {
+            if (fence === null)
+                return;
+            const code = fence.lines.join("\n");
+            const spans = fenceSpans(fences.length, fence.lang, code);
+            fences.push({
+                lang: fence.lang,
+                text: code
+            });
+            if (fence.lines.length === 0)
+                return;
+            push("\n", "plain");
+            let at = 0;
+            for (const [len, role] of spans ?? [[code.length, ""]]) {
+                const style = role === "" ? "fence" : "fence:" + role;
+                code.slice(at, at + len).split("\n").forEach((piece, k) => {
+                    if (k > 0)
+                        push("\n", "plain");
+                    push(piece, style);
+                });
+                at += len;
+            }
+        };
         for (let i = 0; i < lines.length; i++) {
             let line = lines[i];
+            if (/^\s*```/.test(line)) {
+                // A closing fence ends the block: its code first.
+                flush();
+                if (i > 0)
+                    push("\n", "plain");
+                push(line, "dim");
+                fence = fence === null ? {
+                    lang: /^\s*`+\s*([^\s`]*)/.exec(line)[1],
+                    lines: []
+                } : null;
+                continue;
+            }
+            if (fence !== null) {
+                fence.lines.push(line);
+                continue;
+            }
             if (i > 0)
                 push("\n", "plain");
-            if (/^\s*```/.test(line)) {
-                push(line, "dim");
-                fenced = !fenced;
-                continue;
-            }
-            if (fenced) {
-                push(line, "code");
-                continue;
-            }
             let base = "plain";
             let m;
             if (i === 0 && (m = /^\/\S*/.exec(line))) {
@@ -291,8 +330,174 @@ FocusScope {
             }
             scan(line, base);
         }
+        // A fence left open runs to the end, as it is being typed.
+        flush();
+        hl.fences = fences;
         return out;
     }
+
+    // ---- Fenced code's colours ----
+    //
+    // A fenced block's code is coloured by its language with strata-core's
+    // highlighter (`highlighter`, the window's code.highlight call), the
+    // roles a sent prompt's code block will have, in syntax.js's colours. It
+    // is asked a moment after typing stops, one call at a time, so a key
+    // never waits for it. Until it answers, a block keeps the colours it had
+    // where its code did not change (its common start and end with the code
+    // last coloured), and the rest is plain code. Only colours change, never
+    // the font or a style (no italic comments here): the editor's glyphs
+    // must stay where the copy draws them.
+
+    // (blocks, callback(err, {spans})): asks strata-core; null for none.
+    property var highlighter: null
+    // Bumped when spans arrive, to colour again.
+    property int hlRev: 0
+    // Not notifying: the fenced blocks of the text (`runs`), the spans by
+    // language and code (null: none to be had), the order they came in (to
+    // keep a few), the last spans each block had, and a call in flight.
+    readonly property var hl: ({
+            fences: [],
+            cache: ({}),
+            order: [],
+            last: [],
+            busy: false
+        })
+    readonly property int hlCacheMax: 16
+    // Past the highlighter's own bounds (highlight::MAX_BYTES and
+    // markdown::MAX_HIGHLIGHT, in bytes): never asked, plain code.
+    readonly property int hlBlockMax: 16 * 1024
+    readonly property int hlTotalMax: 32 * 1024
+
+    function hlKey(lang, code) {
+        return lang + "\n" + code;
+    }
+
+    // Spans covering [from, to) of `spans`' text.
+    function sliceSpans(spans, from, to) {
+        const out = [];
+        let at = 0;
+        for (const [len, role] of spans) {
+            const a = Math.max(at, from);
+            const b = Math.min(at + len, to);
+            if (b > a)
+                out.push([b - a, role]);
+            at += len;
+        }
+        return out;
+    }
+
+    // The spans for block `index`'s `code`: the highlighter's, else the
+    // block's last ones where its start and end did not change; null to
+    // draw it plain.
+    function fenceSpans(index, lang, code) {
+        if (lang === "" || code === "")
+            return null;
+        const key = hlKey(lang, code);
+        if (Object.prototype.hasOwnProperty.call(hl.cache, key)) {
+            const spans = hl.cache[key];
+            if (spans !== null)
+                hl.last[index] = {
+                    lang: lang,
+                    code: code,
+                    spans: spans
+                };
+            return spans;
+        }
+        const last = hl.last[index];
+        if (!last || last.lang !== lang)
+            return null;
+        const old = last.code;
+        let p = 0;
+        const most = Math.min(old.length, code.length);
+        while (p < most && old[p] === code[p])
+            p++;
+        let q = 0;
+        while (q < most - p && old[old.length - 1 - q] === code[code.length - 1 - q])
+            q++;
+        const out = sliceSpans(last.spans, 0, p);
+        if (code.length - p - q > 0)
+            out.push([code.length - p - q, ""]);
+        return out.concat(sliceSpans(last.spans, old.length - q, old.length));
+    }
+
+    // `spans` are runs [[len, role], ...] covering `code` exactly.
+    function fits(spans, code) {
+        if (!Array.isArray(spans))
+            return false;
+        let total = 0;
+        for (const span of spans) {
+            if (!Array.isArray(span) || span.length !== 2 || !Number.isInteger(span[0]) || span[0] < 0 || typeof span[1] !== "string")
+                return false;
+            total += span[0];
+        }
+        return total === code.length;
+    }
+
+    // Blocks with a language whose spans are not known yet, within bounds.
+    function hlMissing() {
+        const out = [];
+        let total = 0;
+        for (const f of hl.fences) {
+            if (f.lang === "" || f.text === "" || f.lang.length > 24)
+                continue;
+            if (Object.prototype.hasOwnProperty.call(hl.cache, hlKey(f.lang, f.text)))
+                continue;
+            // UTF-8 can be three bytes a UTF-16 unit.
+            const bytes = f.text.length * 3;
+            if (bytes > hlBlockMax || total + bytes > hlTotalMax || out.length === 16)
+                continue;
+            total += bytes;
+            out.push({
+                lang: f.lang,
+                text: f.text
+            });
+        }
+        return out;
+    }
+
+    function hlAsk() {
+        if (!highlighter || hl.busy)
+            return;
+        const want = hlMissing();
+        if (want.length === 0)
+            return;
+        hl.busy = true;
+        highlighter(want, (err, result) => {
+            hl.busy = false;
+            // Not connected, or refused: asked again on the next change.
+            if (err)
+                return;
+            const spans = result && Array.isArray(result.spans) ? result.spans : null;
+            want.forEach((w, i) => {
+                const key = hlKey(w.lang, w.text);
+                if (!Object.prototype.hasOwnProperty.call(hl.cache, key))
+                    hl.order.push(key);
+                // None for it (an unknown language), or spans that do not
+                // fit the code: plain, and not asked again for this code.
+                hl.cache[key] = spans && fits(spans[i], w.text) ? spans[i] : null;
+            });
+            while (hl.order.length > hlCacheMax)
+                delete hl.cache[hl.order.shift()];
+            hlRev++;
+            // Typed on meanwhile.
+            if (hlMissing().length > 0)
+                hlTimer.restart();
+        });
+    }
+
+    Timer {
+        id: hlTimer
+
+        interval: 120
+        onTriggered: root.hlAsk()
+    }
+
+    onHighlightedChanged: {
+        if (highlighter && hlMissing().length > 0)
+            hlTimer.restart();
+    }
+
+    readonly property var roleColours: Syntax.colours(Theme)
 
     readonly property var colours: ({
             plain: String(Theme.foreground),
@@ -301,6 +506,8 @@ FocusScope {
             command: String(Theme.attention),
             code: String(Theme.notify),
             codeMark: String(Theme.text3),
+            // Fenced code without a role, as a sent code block draws it.
+            fence: String(Theme.text2),
             sessionRef: String(Theme.accent),
             sessionBad: String(Theme.foreground)
         })
@@ -316,8 +523,10 @@ FocusScope {
     function html(list, bold) {
         let out = "<span style=\"white-space:pre-wrap\">";
         for (const [s, style] of list) {
-            const code = style === "code" || style === "codeMark" || style === "sessionRef";
-            const colour = bold ? (style === "bold" ? colours.bold : "transparent") : colours[style];
+            const fenced = style.startsWith("fence");
+            const code = fenced || style === "code" || style === "codeMark" || style === "sessionRef";
+            const role = style.startsWith("fence:") ? roleColours[style.slice(6)] : null;
+            const colour = bold ? (style === "bold" ? colours.bold : "transparent") : role ? String(role) : colours[style] ?? colours.fence;
             const background = !bold && code ? ";background-color:" + String(Theme.surfaceHigh) : "";
             // Underlined in place: it takes no room, so nothing moves.
             const wavy = !bold && style === "sessionBad" ? ";text-decoration:underline;text-underline-style:wave;text-decoration-color:" + String(Theme.warn) : "";
@@ -341,7 +550,7 @@ FocusScope {
         }
     })
 
-    readonly property var highlighted: runs(edit.text)
+    readonly property var highlighted: hlRev >= 0 ? runs(edit.text) : []
     readonly property bool hasBold: highlighted.some(r => r[1] === "bold")
     // The copy is shown unless an input method is composing.
     readonly property bool shaded: !edit.inputMethodComposing

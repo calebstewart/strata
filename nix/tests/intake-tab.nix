@@ -45,7 +45,7 @@ pkgs.runCommand "strata-intake-tab-test"
       echo 'singleton Theme 1.0 Theme.qml'
       echo 'singleton Modifiers 1.0 Modifiers.qml'
     } > t/qmldir
-    cp ${shell}/share/strata/shell/agents/{Tab,Spinner,KeyedModel,IntakeSnapshot,IssueList,ChatButton,ProposalCard,GithubWriteCard,BriefBubble,SelectableText,SessionMenu}.qml \
+    cp ${shell}/share/strata/shell/agents/{Tab,Spinner,KeyedModel,IntakeSnapshot,IssueList,ChatButton,ProposalCard,GithubWriteCard,BriefBubble,Markdown,CopyButton,SelectableText,SessionMenu}.qml \
       ${shell}/share/strata/shell/agents/{syntax,links}.js t/agents/
     cp ${./intake-tab.qml} t/tests/tst_intake_tab.qml
     qmltestrunner -input t/tests

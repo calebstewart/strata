@@ -32,6 +32,7 @@
 //! tool call whole from the transcript.
 
 pub mod code;
+pub mod compose;
 pub mod highlight;
 pub mod markdown;
 pub mod peer;
@@ -119,10 +120,15 @@ pub enum Body {
     /// `strata`: what strata added to it, no longer in `text`
     /// ([`archive::split_strata`](super::archive::split_strata)), when it
     /// added anything: `resumed`, `parked` or `idle`. A prompt strata sent
-    /// on its own has empty `text`.
+    /// on its own has empty `text`. `blocks`: the text as markdown made
+    /// safe to draw, as a reply's ([`markdown::render_prompt`], which keeps
+    /// its line breaks); none for a slash command or a `!` shell command,
+    /// which are shown as typed.
     Prompt {
         text: String,
         truncated: bool,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        blocks: Vec<markdown::Block>,
         #[serde(skip_serializing_if = "Option::is_none")]
         design_notes: Option<SentNotes>,
         /// The design it approved (`agent.design.approve`, #386), read
@@ -936,6 +942,7 @@ impl AgentService {
 }
 
 pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
+    compose::register(registry);
     let s = service.clone();
     registry.register_peer(
         "agent.messages.subscribe",

@@ -45,7 +45,7 @@ fn a_transcript_reads_as_a_conversation() {
     );
     assert_eq!(
         items[0],
-        json!({"id": "p1:0", "at": 1_797_238_801_000i64, "kind": "prompt", "text": "Run the tests and fix what fails.", "truncated": false, "uuid": "p1"})
+        json!({"id": "p1:0", "at": 1_797_238_801_000i64, "kind": "prompt", "text": "Run the tests and fix what fails.", "blocks": [{"type": "paragraph", "markup": "Run the tests and fix what fails."}],"truncated": false, "uuid": "p1"})
     );
     assert_eq!(
         items[2],
@@ -379,7 +379,7 @@ fn a_prompt_taken_mid_turn_is_a_prompt_with_the_uuid_it_was_sent_with() {
     assert_eq!(
         taken,
         [
-            json!({"id": "at1:0", "at": 1_797_788_713_747i64, "kind": "prompt", "text": "Say the word BANANA.",
+            json!({"id": "at1:0", "at": 1_797_788_713_747i64, "kind": "prompt", "text": "Say the word BANANA.", "blocks": [{"type": "paragraph", "markup": "Say the word BANANA."}],
             "truncated": false, "uuid": "bbbbbbbb-0000-4000-8000-00000000000b"})
         ]
     );
@@ -800,6 +800,7 @@ fn a_prompt_shows_its_attachments_as_chips_never_their_data() {
         [
             json!({"id": "u1:0", "at": 1_797_788_713_747i64, "kind": "prompt",
             "text": "Why is the header cut off?", "truncated": false, "uuid": "u1",
+            "blocks": [{"type": "paragraph", "markup": "Why is the header cut off?"}],
             "attachments": [
                 {"name": "Shot <1>.png", "kind": "image", "bytes": 1_843_211},
                 {"name": "build.log", "kind": "text", "bytes": 20},
@@ -872,4 +873,56 @@ fn a_prompt_from_the_phone_reads_back_marked() {
     let desk =
         item(json!({"type": "user", "uuid": "f2", "message": {"role": "user", "content": "hi"}}));
     assert!(desk[0].get("via").is_none());
+}
+
+#[test]
+fn a_prompt_is_markdown_made_safe_its_code_coloured() {
+    let text = "Why?\n`parse` returns a\nResult:\n\n```rust\nfn x() {}\n```\n\n<b>hi</b>";
+    let p =
+        item(json!({"type": "user", "uuid": "m1", "message": {"role": "user", "content": text}}));
+    assert_eq!(p[0]["kind"], "prompt");
+    // The text stays as typed, for copy.
+    assert_eq!(p[0]["text"], text);
+    let blocks = &p[0]["blocks"];
+    assert_eq!(
+        blocks[0],
+        json!({"type": "paragraph", "markup": "Why?<br><code>parse</code> returns a<br>Result:"})
+    );
+    assert_eq!(blocks[1]["type"], "code");
+    assert_eq!(blocks[1]["lang"], "rust");
+    assert_eq!(blocks[1]["spans"][0], json!([2, "keyword"]));
+    // HTML is text.
+    assert_eq!(
+        blocks[2],
+        json!({"type": "paragraph", "markup": "&lt;b&gt;hi&lt;/b&gt;"})
+    );
+
+    // Commands are shown as typed: no blocks.
+    let slash = item(
+        json!({"type": "user", "uuid": "m2", "message": {"role": "user",
+        "content": "<command-name>/compact</command-name><command-args>keep *all* tests</command-args>"}}),
+    );
+    assert_eq!(slash[0]["text"], "/compact keep *all* tests");
+    assert!(slash[0].get("blocks").is_none());
+    let shell = item(
+        json!({"type": "user", "uuid": "m3", "message": {"role": "user",
+        "content": "<bash-input>ls *.rs</bash-input>"}}),
+    );
+    assert_eq!(shell[0]["text"], "!ls *.rs");
+    assert!(shell[0].get("blocks").is_none());
+
+    // What strata split off is not in the blocks; notes alone have none.
+    let notes = "Tidy **it**\n\n<design-notes file=\"a.html\" rev=\"1\">\n1. element  button  \"#b\"\n   text: \"Save\"   box: 1,2 3×4 (page px)\n   note: Smaller\n</design-notes>";
+    let n =
+        item(json!({"type": "user", "uuid": "m4", "message": {"role": "user", "content": notes}}));
+    assert_eq!(
+        n[0]["blocks"],
+        json!([{"type": "paragraph", "markup": "Tidy <b>it</b>"}])
+    );
+    let alone = item(
+        json!({"type": "user", "uuid": "m5", "message": {"role": "user",
+        "content": notes.replace("Tidy **it**\n\n", "")}}),
+    );
+    assert!(alone[0]["designNotes"].is_object());
+    assert!(alone[0].get("blocks").is_none());
 }

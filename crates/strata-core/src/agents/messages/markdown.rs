@@ -142,11 +142,25 @@ pub fn render(text: &str) -> Vec<Block> {
 /// `text` as blocks, without highlighting its code: [`highlight_within`]
 /// adds it.
 pub fn render_plain(text: &str) -> Vec<Block> {
+    render_with(text, false)
+}
+
+/// A prompt (the user's own text) as blocks, as [`render_plain`] makes
+/// them but with each line break kept: a soft break is a `<br>`, as in a
+/// GitHub comment, since prompts are typed a line per thought.
+pub fn render_prompt(text: &str) -> Vec<Block> {
+    render_with(text, true)
+}
+
+fn render_with(text: &str, hard_breaks: bool) -> Vec<Block> {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TASKLISTS);
-    let mut r = Renderer::default();
+    let mut r = Renderer {
+        hard_breaks,
+        ..Renderer::default()
+    };
     for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
         if let Some(from) = r.overflow_at {
             // The rest as text, from where the block that did not fit
@@ -218,6 +232,8 @@ struct Renderer {
     block_start: usize,
     /// Where the open inline block (paragraph, heading, tight item) started.
     inline_start: usize,
+    /// A soft line break is a `<br>` ([`render_prompt`]), not a space.
+    hard_breaks: bool,
 }
 
 impl Renderer {
@@ -262,8 +278,8 @@ impl Renderer {
             | Event::InlineMath(t)
             | Event::DisplayMath(t)
             | Event::FootnoteReference(t) => self.text(&t),
-            Event::SoftBreak => self.text(" "),
-            Event::HardBreak => self.inline().markup.push_str("<br>"),
+            Event::SoftBreak if !self.hard_breaks => self.text(" "),
+            Event::SoftBreak | Event::HardBreak => self.inline().markup.push_str("<br>"),
             Event::Rule => {
                 self.flush();
                 self.push(Kind::Rule {});

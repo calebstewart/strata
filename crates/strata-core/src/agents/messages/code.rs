@@ -278,12 +278,13 @@ impl Cursor<'_> {
     }
 }
 
-/// Colours the code `body` holds (a reply's code blocks, a tool call's
+/// Colours the code `body` holds (a reply's or a prompt's code blocks, a tool call's
 /// code fields, a Read's output) with at most `budget` bytes of code (and
 /// never more than [`MAX_HIGHLIGHT`]); returns the bytes it spent.
 pub fn highlight(body: &mut Body, budget: usize) -> usize {
     match body {
         Body::Reply { blocks, .. }
+        | Body::Prompt { blocks, .. }
         | Body::PeerMessage { blocks, .. }
         | Body::Notice {
             blocks: Some(blocks),

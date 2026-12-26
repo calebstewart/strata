@@ -24,6 +24,17 @@
 // in place (only the last one usually changes), so nothing is rebuilt and
 // the height only grows at the end. Without blocks (an older strata-core)
 // the reply's `text` is shown as plain text.
+//
+// A sent prompt is drawn the same way (Conversation.qml, BriefBubble.qml),
+// with its session references: `findRefs` (Conversation.refRanges bound to
+// the prompt's `sessionRefs`) finds them in each paragraph's or heading's
+// text as drawn, outside inline code. Each is drawn in the accent (a font
+// tag put between characters of strata-core's markup, never into a tag),
+// and acts on Ctrl+click as in a plain prompt (SelectableText's `refs`):
+// `refActivated`, and `hoveredRef` while the pointer is on one.
+// `naturalWidth` is as wide as it needs to be: its widest paragraph, or all
+// of `width` with a code block, table or rule, so a short prompt's bubble
+// stays snug.
 import QtQuick
 import ".."
 
@@ -33,9 +44,45 @@ Column {
     property var blocks: []
     property string text: ""
     property color color: Theme.foreground
+    // text => [{start, end, ...}]: the references in a block's text, or null.
+    property var findRefs: null
 
     // Esc in a selection: the window gives the keyboard back to the reply box.
     signal escaped
+    signal refActivated(var ref)
+
+    // The reference under the pointer, in any block; null for none.
+    property var hoveredRef: null
+    property var hoverOwner: null
+    function noteHover(owner, ref) {
+        if (ref !== null) {
+            hoverOwner = owner;
+            hoveredRef = ref;
+        } else if (hoverOwner === owner) {
+            hoverOwner = null;
+            hoveredRef = null;
+        }
+    }
+
+    // The width the blocks need, at most `width`: each block's, by index
+    // (a code block, table or rule needs all of it: Infinity), noted as it
+    // is laid out. Not notifying; `widthsRev` says they changed.
+    readonly property var widths: []
+    property int widthsRev: 0
+    // The plain text's, without blocks.
+    property real plainWidth: 0
+    function noteWidth(index, w) {
+        if (widths[index] !== w) {
+            widths[index] = w;
+            widthsRev++;
+        }
+    }
+    readonly property real naturalWidth: {
+        let w = shown.count === 0 ? plainWidth : 0;
+        for (let i = 0; widthsRev >= 0 && i < shown.count; i++)
+            w = Math.max(w, widths[i] ?? 0);
+        return Math.min(w, width);
+    }
 
     // The blocks shown, by type only: each delegate reads its block from
     // `blocks` by index, so a block that changes is updated in place.
@@ -66,16 +113,140 @@ Column {
         return String(markup ?? "").replace(/<code>/g, "<font color=\"" + Theme.notify + "\">").replace(/<\/code>/g, "</font>");
     }
 
+    // `markup` as the text it draws: each character, entity and <br> one
+    // character (as in the drawn document), and the ranges of that text in
+    // inline code; `tags`: where each other tag sits, in those characters.
+    function plainOf(markup) {
+        let text = "";
+        const code = [];
+        const tags = [];
+        let codeFrom = -1;
+        for (let i = 0; i < markup.length; ) {
+            const c = markup[i];
+            if (c === "<") {
+                const j = markup.indexOf(">", i);
+                if (j < 0)
+                    break;
+                const tag = markup.slice(i, j + 1);
+                i = j + 1;
+                if (tag === "<br>") {
+                    text += "\n";
+                    continue;
+                }
+                if (tag === "<code>")
+                    codeFrom = text.length;
+                else if (tag === "</code>" && codeFrom >= 0) {
+                    code.push([codeFrom, text.length]);
+                    codeFrom = -1;
+                }
+                tags.push(text.length);
+                continue;
+            }
+            if (c === "&") {
+                const j = markup.indexOf(";", i);
+                const entity = j > i ? markup.slice(i, j + 1) : "";
+                const decoded = ({
+                        "&amp;": "&",
+                        "&lt;": "<",
+                        "&gt;": ">",
+                        "&quot;": "\""
+                    })[entity];
+                if (decoded !== undefined) {
+                    text += decoded;
+                    i = j + 1;
+                    continue;
+                }
+            }
+            text += c;
+            i++;
+        }
+        return {
+            text: text,
+            code: code,
+            tags: tags
+        };
+    }
+
+    // A text block's references: those `findRefs` finds in its text, but
+    // not in inline code.
+    function blockRefs(markup) {
+        if (!findRefs)
+            return [];
+        const p = plainOf(String(markup ?? ""));
+        return findRefs(p.text).filter(r => !p.code.some(([a, b]) => r.start < b && r.end > a));
+    }
+
+    // `markup` with each of `refs` in the accent, where no tag falls inside
+    // it: the font tags go between characters, never into a tag or entity.
+    function withRefs(markup, refs) {
+        const m = String(markup ?? "");
+        if (refs.length === 0)
+            return m;
+        const tags = plainOf(m).tags;
+        const ok = refs.filter(r => !tags.some(t => t > r.start && t < r.end));
+        if (ok.length === 0)
+            return m;
+        const open = "<font color=\"" + Theme.accent + "\">";
+        let out = "";
+        let at = 0;
+        const step = c => {
+            for (const r of ok) {
+                if (r.end === at)
+                    out += "</font>";
+            }
+            for (const r of ok) {
+                if (r.start === at)
+                    out += open;
+            }
+            out += c;
+            at++;
+        };
+        for (let i = 0; i < m.length; ) {
+            const c = m[i];
+            if (c === "<") {
+                const j = m.indexOf(">", i);
+                const tag = m.slice(i, j + 1);
+                i = j + 1;
+                if (tag === "<br>")
+                    step(tag);
+                else
+                    out += tag;
+                continue;
+            }
+            if (c === "&") {
+                const j = m.indexOf(";", i);
+                if (j > i && /^&(amp|lt|gt|quot);$/.test(m.slice(i, j + 1))) {
+                    step(m.slice(i, j + 1));
+                    i = j + 1;
+                    continue;
+                }
+            }
+            step(c);
+            i++;
+        }
+        for (const r of ok) {
+            if (r.end === at)
+                out += "</font>";
+        }
+        return out;
+    }
+
     // No blocks: the text, plain.
     SelectableText {
+        id: plain
+
         visible: shown.count === 0 && root.text.length > 0
         width: root.width
         content: root.text
         color: root.color
         onEscaped: root.escaped()
+        onImplicitWidthChanged: root.plainWidth = implicitWidth
+        Component.onCompleted: root.plainWidth = implicitWidth
     }
 
     Repeater {
+        id: blockRepeater
+
         model: shown
 
         delegate: Item {
@@ -92,6 +263,17 @@ Column {
             readonly property var previous: blk.index > 0 ? (root.blocks ?? [])[blk.index - 1] ?? ({}) : null
             // The space above: a list's items sit closer than paragraphs.
             readonly property real gap: !previous ? 0 : indent > 0 && (previous.indent ?? 0) > 0 ? Theme.spaceXs : Theme.spaceS
+
+            // The width it needs: a paragraph's text (noted by it), or all.
+            readonly property bool wide: blk.type !== "paragraph" && blk.type !== "heading"
+            onWideChanged: {
+                if (wide)
+                    root.noteWidth(blk.index, Infinity);
+            }
+            Component.onCompleted: {
+                if (wide)
+                    root.noteWidth(blk.index, Infinity);
+            }
 
             width: root.width
             height: body.y + body.height
@@ -145,6 +327,8 @@ Column {
                 id: textBlock
 
                 SelectableText {
+                    id: para
+
                     readonly property int level: blk.type === "heading" ? blk.block.level ?? 1 : 0
 
                     width: body.width
@@ -153,7 +337,12 @@ Column {
                     // Rich text only for strata-core's markup (see the header
                     // and SelectableText.safe); never MarkdownText.
                     rich: true
-                    content: root.styled(blk.block.markup)
+                    refs: root.blockRefs(blk.block.markup)
+                    content: root.styled(root.withRefs(blk.block.markup, refs))
+                    onRefActivated: ref => root.refActivated(ref)
+                    onHoveredRefChanged: root.noteHover(para, hoveredRef)
+                    onImplicitWidthChanged: root.noteWidth(blk.index, blk.inset + implicitWidth)
+                    Component.onCompleted: root.noteWidth(blk.index, blk.inset + implicitWidth)
                     color: root.color
                     font: level === 0 ? Theme.body : level <= 2 ? Theme.title : Theme.withFont(Theme.body, {
                         weight: Font.DemiBold

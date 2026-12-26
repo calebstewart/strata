@@ -369,6 +369,52 @@ Item {
             compare(plain()[0].runs, null);
         }
 
+        // A prompt with blocks is drawn as markdown: its code coloured,
+        // its references in the accent and acting as in a plain prompt
+        // (but not in inline code), its bubble as wide as it needs.
+        function test_aPromptIsMarkdown() {
+            const text = "ask @session:lock-footer, not `@session:old`\n\n```rust\nfn x() {}\n```";
+            push({ id: "md1", at: 0, kind: "prompt", text: text, truncated: false,
+                   blocks: [
+                       { type: "paragraph", markup: "ask @session:lock-footer, not <code>@session:old</code>" },
+                       { type: "code", lang: "rust", text: "fn x() {}", spans: [[2, "keyword"], [1, ""], [1, "function"], [5, ""]] }
+                   ],
+                   sessionRefs: [
+                       { branch: "lock-footer", agent: "claude-code:lf", title: "Lock footer", state: "running" },
+                       { branch: "old", agent: "claude-code:old", title: "Old one", state: "ended" }
+                   ] });
+            const mds = () => find(list.contentItem, c => c.objectName === "promptMarkdown" && c.visible && c.blocks.length === 2);
+            tryVerify(() => mds().length === 1);
+            const md = mds()[0];
+            // The plain text is not drawn beside it.
+            compare(find(list.contentItem, c => c.refActivated !== undefined && c.visible && c.content === text).length, 0);
+            const paras = find(md, c => c.refActivated !== undefined && c.content !== undefined && c.rich === true);
+            compare(paras.length, 1);
+            const p = paras[0];
+            compare(p.refs.map(r => [p.getText(r.start, r.end), r.agent]), [["@session:lock-footer", "claude-code:lf"]]);
+            verify(p.content.indexOf("<font color=\"" + Theme.accent + "\">@session:lock-footer</font>") >= 0, p.content);
+            compare(p.getText(0, p.length), "ask @session:lock-footer, not @session:old");
+            const opened = [];
+            const open = (agent, live) => opened.push(agent);
+            conv.openSessionRef.connect(open);
+            p.refActivated(p.refs[0]);
+            compare(opened, ["claude-code:lf"]);
+            conv.openSessionRef.disconnect(open);
+            // The code block, coloured.
+            const code = find(md, c => c.content === "fn x() {}");
+            compare(code.length, 1);
+            verify(code[0].runMarkup.indexOf(Theme.syntaxKeyword) >= 0);
+            // A code block takes the bubble's width.
+            compare(md.naturalWidth, md.width);
+
+            // A one-line prompt stays snug.
+            push({ id: "md2", at: 0, kind: "prompt", text: "short **one**", truncated: false,
+                   blocks: [{ type: "paragraph", markup: "short <b>one</b>" }] });
+            const short = () => find(list.contentItem, c => c.objectName === "promptMarkdown" && c.visible && c.blocks.length === 1 && c.blocks[0].markup === "short <b>one</b>");
+            tryVerify(() => short().length === 1 && short()[0].naturalWidth > 0);
+            verify(short()[0].naturalWidth < short()[0].width / 2, short()[0].naturalWidth + " of " + short()[0].width);
+        }
+
         // An approval (#386) shows a green line over its text, the
         // marker never.
         function test_anApprovalIsMarked() {

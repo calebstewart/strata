@@ -12,9 +12,11 @@
 // New items never move keyboard focus. The view follows them only while it
 // is scrolled to the bottom, so reading further up is not interrupted.
 //
-// Replies are markdown, drawn from the safe blocks strata-core makes of
-// them (Markdown.qml). Everything else is plain text (never markup): your
-// own prompts, and tool output, which is whatever the tool printed. Code
+// Replies and your own prompts are markdown, drawn from the safe blocks
+// strata-core makes of them (Markdown.qml); a prompt keeps its line breaks,
+// and a slash command or a `!` shell command is shown as typed, in plain
+// text. Everything else is plain text (never markup): tool output is
+// whatever the tool printed. Code
 // in an expanded tool call (a command, an edit, a file written or read) is
 // coloured by syntax from strata-core's spans (ToolDetail.qml).
 //
@@ -661,6 +663,7 @@ Item {
                         anchors.right: parent.right
                         maxWidth: row.inner * 0.8
                         text: row.item.text ?? ""
+                        blocks: row.item.blocks ?? []
                         truncated: row.item.truncated === true
                         open: root.rev >= 0 && !!root.expanded[row.key]
                         onToggle: root.toggle(row.key)
@@ -681,13 +684,20 @@ Item {
                         readonly property var approved: row.item.designApproved ?? null
                         readonly property bool anyNotes: notes !== null || reviewNotes !== null
                         readonly property bool hasText: !anyNotes || (row.item.text ?? "") !== ""
+                        // Its text as markdown (strata-core's blocks); a
+                        // command, or a prompt from an older strata-core,
+                        // has none and is plain text.
+                        readonly property var blocks: row.item.blocks ?? []
+                        readonly property bool rendered: hasText && blocks.length > 0
+                        readonly property real textWidth: rendered ? promptMarkdown.naturalWidth : promptText.implicitWidth
+                        readonly property var hoveredRef: rendered ? promptMarkdown.hoveredRef : promptText.hoveredRef
                         readonly property real widest: row.inner * 0.8 - 2 * Theme.spaceM
 
                         // Attachments or strata's lines alone: no bubble.
                         visible: !parent.brief && (anyNotes || (row.item.text ?? "") !== "" || (parent.attached.length === 0 && !parent.hasBelow))
                         anchors.right: parent.right
                         y: parent.chipsHeight
-                        width: (anyNotes ? widest : Math.min(Math.max(promptText.implicitWidth, approvedLine.visible ? approvedLine.implicitWidth : 0), widest)) + 2 * Theme.spaceM
+                        width: (anyNotes ? widest : Math.min(Math.max(textWidth, approvedLine.visible ? approvedLine.implicitWidth : 0), widest)) + 2 * Theme.spaceM
                         height: content.implicitHeight + 2 * Theme.spaceS
                         radius: Theme.radiusCard
                         color: Theme.surfaceHigh
@@ -716,12 +726,25 @@ Item {
                             SelectableText {
                                 id: promptText
 
-                                visible: bubble.hasText
+                                visible: bubble.hasText && !bubble.rendered
                                 width: Math.min(implicitWidth, bubble.widest)
                                 content: (row.item.text ?? "") + (row.item.truncated ? " …" : "")
                                 // Its session references, in the accent.
                                 refs: root.refRanges(row.item.text ?? "", row.item.sessionRefs)
                                 runs: root.refRuns(promptText.content.length, promptText.refs)
+                                onRefActivated: ref => root.openSessionRef(ref.agent, root.sessionInfo(ref.agent) !== null)
+                                onEscaped: root.requestReleased()
+                            }
+
+                            Markdown {
+                                id: promptMarkdown
+
+                                objectName: "promptMarkdown"
+                                visible: bubble.rendered
+                                width: bubble.widest
+                                blocks: bubble.rendered ? bubble.blocks : []
+                                text: (row.item.text ?? "") + (row.item.truncated ? " …" : "")
+                                findRefs: text => root.refRanges(text, row.item.sessionRefs)
                                 onRefActivated: ref => root.openSessionRef(ref.agent, root.sessionInfo(ref.agent) !== null)
                                 onEscaped: root.requestReleased()
                             }
@@ -746,7 +769,7 @@ Item {
                     // over the row above (it takes no room of its own).
                     Rectangle {
                         objectName: "refTip"
-                        visible: promptText.hoveredRef !== null
+                        visible: bubble.hoveredRef !== null
                         z: 3
                         anchors.right: bubble.right
                         anchors.bottom: bubble.top
@@ -766,7 +789,7 @@ Item {
                             width: parent.width - 2 * x
                             elide: Text.ElideRight
                             textFormat: Text.PlainText
-                            text: promptText.hoveredRef ? root.refTip(promptText.hoveredRef) : ""
+                            text: bubble.hoveredRef ? root.refTip(bubble.hoveredRef) : ""
                             color: Theme.text2
                             font: Theme.hint
                         }
