@@ -82,8 +82,10 @@ the next full check is cold: about 215 s.
 
 ### CI
 
-`.github/workflows/ci.yml` runs the same gate on every pull request and
-every push to main, on GitHub's `ubuntu-latest` runners:
+`.github/workflows/ci.yml` runs the same gate on every push to main, and
+by hand (`workflow_dispatch`) on any branch, on GitHub's `ubuntu-latest`
+runners. It does not run on pull requests: the local gate above is what
+stands before a PR. The jobs:
 
 - `flake`: `nix flake check --keep-going`. That covers `nix fmt` (the
   `formatting` check) and the Rust tests (`strata-tests`).
@@ -98,8 +100,10 @@ under `crates/` compiles only the workspace's crates, in `strata` and in
 `Cargo.lock` or a `Cargo.toml` changes. Cargo's `target/` is in the Actions
 cache, saved from main only.
 
-It has no path filters, so both jobs always report: they are the checks to
-require in the ruleset for main. The docs
+It has no path filters, so each commit on main gets a result, and no
+concurrency group, so no run on main is cancelled. Since it no longer runs
+on pull requests, a ruleset for main must not require `flake` or `rust`: a
+required check that never reports blocks the merge. The docs
 workflow (`pages.yml`) keeps its filters: it only deploys, from main.
 
 The `conversation` and `design-page` checks are built first, each alone,
