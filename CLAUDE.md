@@ -50,8 +50,8 @@ Avoid these mid-loop:
 
 - `nix flake check`.
 - `nix build .#checks.x86_64-linux.strata-tests` to test Rust: it builds
-  every test binary from scratch and runs all of them, a few minutes. Use
-  cargo.
+  every test binary of the workspace's crates from scratch and runs all of
+  them, over a minute. Use cargo.
 - `--rebuild`, unless you are chasing a flake.
 - An unfiltered run of every Rust test, when one module's tests answer the
   question.
@@ -74,6 +74,12 @@ nix flake check --keep-going
 `--keep-going`: plain `nix flake check` stops at the first failed check and
 hides the rest.
 
+After a Rust edit the check takes about 105 s: the `strata` package and
+the `strata-tests` check each compile the workspace's crates on top of
+dependencies built once (`.#strata.deps`, `.#checks.x86_64-linux.strata-tests.deps`).
+A change to `Cargo.lock` or to any `Cargo.toml` rebuilds those first, so
+the next full check is cold: about 215 s.
+
 ### CI
 
 `.github/workflows/ci.yml` runs the same gate on every pull request and
@@ -89,8 +95,10 @@ every push to main, on GitHub's `ubuntu-latest` runners:
 Store paths are cached at https://calebstewart.cachix.org (public; pushes
 use the `CACHIX_AUTH_TOKEN` repository secret). A check whose inputs did
 not change is fetched, not rebuilt, and a rerun reuses what passed. A change
-under `crates/` still builds `strata` and `strata-tests` from scratch.
-Cargo's `target/` is in the Actions cache, saved from main only.
+under `crates/` compiles only the workspace's crates, in `strata` and in
+`strata-tests`: their dependency derivations are in the cache too, until
+`Cargo.lock` or a `Cargo.toml` changes. Cargo's `target/` is in the Actions
+cache, saved from main only.
 
 It has no path filters, so the required check always reports. The docs
 workflow (`pages.yml`) keeps its filters: it only deploys, from main.

@@ -65,6 +65,72 @@ Item {
     // Agent `id`, if it is open in this window, else "": a started
     // proposal's receipt goes to it.
     property var liveSession: id => ""
+    // Agent `id`'s live {title, state, review} if it is open in this
+    // window, else null: a session reference's tip says how it is now.
+    property var sessionInfo: id => null
+
+    // The session references (`@session:<branch>`) in a prompt's `text`
+    // that strata told the agent about (`refs`, the item's sessionRefs):
+    // [{start, end, agent, title, state, branch}]. The same rule the reply
+    // box and strata-core find them by (agents/session_refs.rs).
+    function refRanges(text, refs) {
+        if (!refs || refs.length === 0)
+            return [];
+        const out = [];
+        const re = /@session:([A-Za-z0-9._\/+-]+)/g;
+        let m;
+        while ((m = re.exec(text)) !== null) {
+            if (m.index > 0 && !/[\s(]/.test(text[m.index - 1]))
+                continue;
+            const branch = m[1].replace(/\.+$/, "");
+            const ref = refs.find(r => r.branch === branch);
+            if (!ref)
+                continue;
+            out.push({
+                start: m.index,
+                end: m.index + "@session:".length + branch.length,
+                agent: ref.agent,
+                title: ref.title,
+                state: ref.state,
+                branch: branch
+            });
+        }
+        return out;
+    }
+
+    // `ranges` as syntax spans over `total` characters (SelectableText's
+    // `runs`), or null for none.
+    function refRuns(total, ranges) {
+        if (ranges.length === 0)
+            return null;
+        const out = [];
+        let at = 0;
+        for (const r of ranges) {
+            if (r.start > at)
+                out.push([r.start - at, ""]);
+            out.push([r.end - r.start, "session"]);
+            at = r.end;
+        }
+        if (total > at)
+            out.push([total - at, ""]);
+        return out;
+    }
+
+    // A reference's tip: its title, how it is now (or ended), and the key.
+    function refTip(ref) {
+        const live = sessionInfo(ref.agent);
+        const state = live ? live.state : "ended";
+        const word = ({
+                running: "working",
+                needs_permission: "needs you",
+                waiting_input: "needs you",
+                done: live && live.review ? "done · review" : "done",
+                failed: "failed",
+                idle: "idle",
+                ended: "ended"
+            })[state] ?? state;
+        return (live ? live.title : ref.title) + " · " + word + " · Ctrl+click " + (live ? "go to session" : "closed sessions");
+    }
 
     // What the conversation has cost so far (the last turn result's
     // running total, an estimate; -1 before any) and how many prompts it
@@ -119,6 +185,9 @@ Item {
     // `fresh`: the line is on the newest prompt.
     signal receiptEditSession(int issue, string repo, bool fresh)
     signal receiptOpenSession(string agent)
+    // Ctrl+click on a session reference in a prompt: `live` when the
+    // session is open in this window.
+    signal openSessionRef(string agent, bool live)
     signal receiptOpenUrl(string url)
 
     ListModel {
@@ -650,6 +719,10 @@ Item {
                                 visible: bubble.hasText
                                 width: Math.min(implicitWidth, bubble.widest)
                                 content: (row.item.text ?? "") + (row.item.truncated ? " …" : "")
+                                // Its session references, in the accent.
+                                refs: root.refRanges(row.item.text ?? "", row.item.sessionRefs)
+                                runs: root.refRuns(promptText.content.length, promptText.refs)
+                                onRefActivated: ref => root.openSessionRef(ref.agent, root.sessionInfo(ref.agent) !== null)
                                 onEscaped: root.requestReleased()
                             }
 
@@ -666,6 +739,36 @@ Item {
                                 sent: bubble.reviewNotes
                                 onEscaped: root.requestReleased()
                             }
+                        }
+                    }
+
+                    // The tip of the session reference under the pointer,
+                    // over the row above (it takes no room of its own).
+                    Rectangle {
+                        objectName: "refTip"
+                        visible: promptText.hoveredRef !== null
+                        z: 3
+                        anchors.right: bubble.right
+                        anchors.bottom: bubble.top
+                        anchors.bottomMargin: Theme.spaceXs
+                        width: Math.min(refTipText.implicitWidth + 2 * Theme.spaceS, row.inner * 0.8)
+                        height: refTipText.implicitHeight + Theme.spaceXs * 2
+                        radius: Theme.radiusRow
+                        color: Theme.surface
+                        border.width: Theme.hairline
+                        border.color: Theme.surfaceHigh
+
+                        Text {
+                            id: refTipText
+
+                            x: Theme.spaceS
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - 2 * x
+                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
+                            text: promptText.hoveredRef ? root.refTip(promptText.hoveredRef) : ""
+                            color: Theme.text2
+                            font: Theme.hint
                         }
                     }
 

@@ -76,6 +76,43 @@ Item {
         };
     }
 
+    // Hyprland's dialogs (#456): one about a frozen window, or another.
+    function frozen(id) {
+        return {
+            id: id,
+            kind: "hyprland",
+            appId: "gimp",
+            parent: "",
+            monitor: "eDP-1",
+            since: 0,
+            body: {
+                title: "Application Not Responding",
+                appTitle: "",
+                text: "An application untitled-1.xcf - gimp is not responding.\nWhat do you want to do with it?",
+                buttons: ["Terminate", "Wait"],
+                window: { address: "0x1", class: "gimp", title: "untitled-1.xcf", pid: 42 }
+            }
+        };
+    }
+
+    function permission(id) {
+        return {
+            id: id,
+            kind: "hyprland",
+            appId: "",
+            parent: "",
+            monitor: null,
+            since: 0,
+            body: {
+                title: "Permission request",
+                appTitle: "",
+                text: "An application <b>obs</b> is trying to capture your screen.\n\nDo you want to allow it to?<br/><br/><i>Hint: rules go in the Hyprland config.</i>",
+                buttons: ["Deny", "Allow and remember", "Allow once"],
+                window: null
+            }
+        };
+    }
+
     readonly property var remember: ({ id: "remember", label: "Remember this choice", options: [], initial: "true" })
     readonly property var scope: ({ id: "scope", label: "Apply to", options: [{ id: "session", label: "This session" }, { id: "always", label: "Always" }], initial: "always" })
 
@@ -335,6 +372,62 @@ Item {
             tryCompare(card, "armed", true, 2000);
             wait(100);
             grabImage(top).save(Out.dir + "/background.png");
+        }
+
+        function test_a_frozen_window_starts_on_wait() {
+            show([frozen(40)]);
+            compare(card.title, "gimp isn't responding");
+            compare(card.subtitle, "\u201cuntitled-1.xcf\u201d stopped answering. It may still recover.");
+            compare(card.focusIndex, 1);
+            keyClick(Qt.Key_Return);
+            compare(answers(), []);
+            tryCompare(card, "armed", true, 2000);
+            keyClick(Qt.Key_Return);
+            compare(answers(), [{ id: 40, response: 0, results: { button: 1 } }]);
+        }
+
+        function test_a_frozen_window_esc_waits_even_on_force_quit() {
+            show([frozen(41)]);
+            keyClick(Qt.Key_Tab);
+            compare(card.focusIndex, 0);
+            keyClick(Qt.Key_Escape);
+            compare(answers(), [{ id: 41, response: 0, results: { button: 1 } }]);
+        }
+
+        function test_force_quit_answers_terminate() {
+            show([frozen(42)]);
+            keyClick(Qt.Key_Backtab);
+            keyClick(Qt.Key_Space);
+            compare(answers(), [{ id: 42, response: 0, results: { button: 0 } }]);
+        }
+
+        function test_another_dialog_has_no_focus_and_esc_closes() {
+            show([permission(43)]);
+            compare(card.title, "Permission request");
+            compare(card.head.name, "Hyprland");
+            compare(card.focusIndex, -1);
+            tryCompare(card, "armed", true, 2000);
+            keyClick(Qt.Key_Return);
+            compare(answers(), []);
+            keyClick(Qt.Key_Tab);
+            keyClick(Qt.Key_Tab);
+            keyClick(Qt.Key_Return);
+            compare(answers(), [{ id: 43, response: 0, results: { button: 1 } }]);
+
+            StrataState.calls = [];
+            show([permission(44)]);
+            keyClick(Qt.Key_Escape);
+            compare(answers(), [{ id: 44, response: 1 }]);
+        }
+
+        function test_the_hyprland_cards_draw() {
+            show([frozen(45)]);
+            tryCompare(card, "armed", true, 2000);
+            wait(100);
+            grabImage(top).save(Out.dir + "/frozen.png");
+            show([permission(46)]);
+            wait(100);
+            grabImage(top).save(Out.dir + "/hyprland.png");
         }
 
         function test_the_card_draws() {

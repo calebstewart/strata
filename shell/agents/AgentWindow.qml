@@ -482,6 +482,37 @@ FloatingWindow {
     // The selected tab's worktree files (agent.files), for @mentions.
     property var files: []
     property bool filesTruncated: false
+    // The project's closed sessions (agent.closed.list), for session
+    // references: asked when a tab shows, when sessions open or close, and
+    // with the files.
+    property var mentionClosed: []
+    // The sessions a reference can name, for the reply box: this
+    // project's open sessions with a branch, the selected one left out,
+    // most recently active first; then those closed, most recently closed
+    // first, unless an open one has the branch again.
+    readonly property var mentionSessions: {
+        const open = sessions.filter(a => a.id !== selectedId && typeof a.branch === "string" && a.branch !== "").slice().sort((a, b) => (b.since ?? 0) - (a.since ?? 0)).map(a => ({
+                    agent: a.id,
+                    title: a.title || a.name || a.branch,
+                    branch: a.branch,
+                    state: a.state,
+                    review: a.awaitingReview === true,
+                    since: a.since ?? 0
+                }));
+        const taken = new Set(open.map(o => o.branch));
+        const closed = mentionClosed.filter(c => c.agent !== selectedId && typeof c.branch === "string" && c.branch !== "" && !taken.has(c.branch)).map(c => ({
+                    agent: c.agent,
+                    title: c.title || c.branch,
+                    branch: c.branch,
+                    state: "ended",
+                    review: false,
+                    since: c.closedAt ?? 0,
+                    // Listed in the popup only if closed in the last 30
+                    // days; older ones are still references.
+                    recent: typeof c.closedAt === "number" && c.closedAt >= Date.now() - 30 * 24 * 3600 * 1000
+                }));
+        return open.concat(closed);
+    }
     // The session whose title is being edited in the header, or "".
     property string renaming: ""
     // The model and mode the + new tab's agent starts with, as picked there
@@ -520,6 +551,9 @@ FloatingWindow {
         filesTruncated = false;
         renaming = "";
         askBrief();
+        // A prompt put back in the box can name a closed session before
+        // any @ is typed.
+        loadMentionClosed();
         // The + new tab's closed sessions, asked afresh each time it shows.
         closedChosenId = "";
         if (selectedId === "new")
@@ -1665,6 +1699,21 @@ FloatingWindow {
             files = result.files ?? [];
             filesTruncated = !!result.truncated;
         });
+        loadMentionClosed();
+    }
+
+    // The project's closed sessions, for references. A strata-core without
+    // the list has none to offer.
+    property int mentionRequest: 0
+    function loadMentionClosed() {
+        const r = ++mentionRequest;
+        StrataState.call("agent.closed.list", {
+            project: projectId
+        }, (err, result) => {
+            if (err || r !== mentionRequest)
+                return;
+            mentionClosed = result.sessions ?? [];
+        });
     }
 
     // Takes back the replies the selected session ended without taking
@@ -1865,6 +1914,7 @@ FloatingWindow {
     onSessionIdsChanged: {
         if (selectedId === "new")
             loadClosed();
+        loadMentionClosed();
     }
 
     function loadClosed() {
@@ -2811,6 +2861,25 @@ FloatingWindow {
                 // A filed issue's receipt line, as the write card's.
                 issueSession: n => win.sessionForIssue(n)
                 liveSession: id => id !== "" && win.sessions.some(a => a.id === id) ? id : ""
+                sessionInfo: id => {
+                    const a = win.sessions.find(x => x.id === id);
+                    return a ? {
+                        title: a.title || a.name,
+                        state: a.state,
+                        review: a.awaitingReview === true
+                    } : null;
+                }
+                // An open session's tab, else the + new tab with the closed
+                // one chosen in its list.
+                onOpenSessionRef: (agent, live) => {
+                    if (live) {
+                        win.selectTab(agent);
+                        return;
+                    }
+                    win.selectTab("new");
+                    // After the tab change, which clears the choice.
+                    Qt.callLater(() => win.closedChosenId = agent);
+                }
                 issueStarting: n => win.issueLoading === n || win.startingIssues[n] === true
                 onReceiptStartSession: (n, repo) => win.startReceiptIssue(n, repo, win.intakeReceipt(agentId, true))
                 onReceiptEditSession: (n, repo, fresh) => win.editReceiptIssue(n, repo, win.intakeReceipt(agentId, fresh))
@@ -3207,6 +3276,7 @@ FloatingWindow {
             commandsFrom: win.commandsFrom
             files: win.files
             filesTruncated: win.filesTruncated
+            sessions: win.handedOff ? [] : win.mentionSessions
             suggestion: win.agent && win.selectedId !== "new" && !win.handedOff && win.spentTurns[win.agent.id] !== win.agent.since ? (win.agent.suggestion ?? "") : ""
             placeholder: {
                 if (win.selectedId === "new")

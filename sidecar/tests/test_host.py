@@ -11,7 +11,7 @@ from pathlib import Path
 
 from strata_sidecar import store_path
 from strata_sidecar.core import INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND, NOT_FOUND, RpcError
-from strata_sidecar.host import MAX_QUEUED, Host, track_queued, track_task
+from strata_sidecar.host import MAX_QUEUED, Host, Sent, track_queued, track_task
 from strata_sidecar.main import run
 
 from .fakes import FakeBackend, FakeCore
@@ -400,6 +400,30 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         # Nothing held now.
         reply = await self.core.call("agent.host.release", {"session": "s1", "uuid": new[0]})
         self.assertEqual(reply["error"]["code"], NOT_FOUND)
+
+    async def test_an_edit_swaps_the_session_references(self) -> None:
+        await self.spawn(uuid="u1")
+        (session,) = self.backend.sessions
+        hosted = self.host.sessions["s1"]
+        hosted.queued["u1"]["taken"] = True
+        ref_a = '<strata-session-ref branch="a" agent="claude-code:a" title="A" state="idle">\n@session:a is A.\n</strata-session-ref>'
+        ref_b = '<strata-session-ref branch="b" agent="claude-code:b" title="B" state="idle">\n@session:b is B.\n</strata-session-ref>'
+        prompt = "ask @session:a\n\n<design-notes/>\n\n" + ref_a
+        await self.core.call(
+            "agent.host.prompt", {"session": "s1", "prompt": prompt, "uuid": "u2", "text": "ask @session:a"}
+        )
+        await self.core.call("agent.host.hold", {"session": "s1", "uuid": "u2"})
+        reply = await self.core.call(
+            "agent.host.release", {"session": "s1", "uuid": "u2", "text": "ask @session:b", "refs": ref_b}
+        )
+        self.assertNotIn("error", reply["result"])
+        # The notes stay; the old reference goes, the new one comes.
+        self.assertEqual(session.prompts[-1], "ask @session:b\n\n<design-notes/>\n\n" + ref_b)
+        # Without refs, an edit keeps what was added as it was.
+        sent = Sent(prompt, "ask @session:a")
+        self.assertEqual(sent.edited("x").prompt, "x\n\n<design-notes/>\n\n" + ref_a)
+        self.assertEqual(sent.edited("x", "").prompt, "x\n\n<design-notes/>")
+        self.assertEqual(Sent("ask\n\n" + ref_a, "ask").edited("now", "").prompt, "now")
 
     async def test_a_prompt_taken_before_it_is_held_is_not_held(self) -> None:
         session, hosted = await self.queue_three()

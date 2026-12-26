@@ -272,6 +272,22 @@ let
   weatherNoPlaceWarns = pkgs.lib.any (pkgs.lib.hasInfix "programs.strata.location is\nnot set") (
     (hm.extendModules { modules = [ { programs.strata.weather.enable = true; } ]; }).config.warnings
   );
+  # A portal backend strata's routes never pick (#446) warns, unless a route
+  # names it.
+  portalWarns =
+    modules:
+    pkgs.lib.any (pkgs.lib.hasInfix "strata's portal routing never uses")
+      (hm.extendModules {
+        inherit modules;
+      }).config.warnings;
+  strayPortal.xdg.portal.extraPortals = [ pkgs.xdg-desktop-portal-wlr ];
+  strayPortalWarns =
+    portalWarns [ strayPortal ]
+    && !portalWarns [ ]
+    && !portalWarns [
+      strayPortal
+      { programs.strata.portals.routes."org.freedesktop.impl.portal.ScreenCast" = [ "wlr" ]; }
+    ];
   noNightFiles =
     (hm.extendModules { modules = [ { programs.strata.nightLight.enable = false; } ]; })
     .config.home-files;
@@ -283,11 +299,22 @@ let
   noShareFiles =
     (hm.extendModules { modules = [ { programs.strata.sharePicker.enable = false; } ]; })
     .config.home-files;
+  # Hyprland's dialogs (#456) left to hyprland-guiutils.
+  noDialogsHm = hm.extendModules { modules = [ { programs.strata.dialogs.enable = false; } ]; };
   # strata's portal routing turned off: no strata-portals.conf, and
   # Hyprland's own XDG_CURRENT_DESKTOP.
   xdgAutostartFiles =
     (hm.extendModules { modules = [ { programs.strata.systemd.xdgAutostart = true; } ]; })
     .config.home-files;
+  # Electron's Wayland hint turned off (#450).
+  noOzoneFiles =
+    (hm.extendModules { modules = [ { programs.strata.ozoneWayland.enable = false; } ]; })
+    .config.home-files;
+  # A value of the user's own, which both halves must carry.
+  x11OzoneFiles =
+    (hm.extendModules {
+      modules = [ { systemd.user.sessionVariables.ELECTRON_OZONE_PLATFORM_HINT = "x11"; } ];
+    }).config.home-files;
   noPortalsHm = hm.extendModules { modules = [ { programs.strata.portals.enable = false; } ]; };
   # Secret (#298, #348): on with lock.gnomeKeyring (the standalone hm
   # above has it), or when the system runs gnome-keyring (osConfig, as
@@ -297,6 +324,23 @@ let
   };
   osKeyringHm = noKeyringHm.extendModules {
     specialArgs.osConfig.services.gnome.gnome-keyring.enable = true;
+  };
+  # lock.gnomeKeyring (#444) warns unless the system (osConfig) sets
+  # strata's NixOS option, which starts the secrets component: with no
+  # gnome-keyring, and with one that nothing starts the component of. Not
+  # standalone, where nothing is known of the system.
+  keyringWarns =
+    h:
+    pkgs.lib.any (pkgs.lib.hasInfix "programs.strata.gnomeKeyring.enable is not set") h.config.warnings;
+  keyringWarnings = {
+    standalone = keyringWarns hm;
+    without = keyringWarns (hm.extendModules { specialArgs.osConfig = { }; });
+    daemonOnly = keyringWarns (
+      hm.extendModules { specialArgs.osConfig.services.gnome.gnome-keyring.enable = true; }
+    );
+    withOption = keyringWarns (
+      hm.extendModules { specialArgs.osConfig.programs.strata.gnomeKeyring.enable = true; }
+    );
   };
   # A light palette (Catppuccin Latte) and reduced motion: what the Settings
   # portal serves (#287), and the shell and lock screen standing still.
@@ -724,6 +768,25 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
       else
         ''echo "no warning that weather.enable needs a location"; exit 1''
     }
+    ${
+      if strayPortalWarns then
+        ""
+      else
+        ''echo "a stray portal backend does not warn, or a routed one does"; exit 1''
+    }
+    ${
+      if
+        keyringWarnings == {
+          standalone = false;
+          without = true;
+          daemonOnly = true;
+          withOption = false;
+        }
+      then
+        ""
+      else
+        ''echo "lock.gnomeKeyring warns wrongly about the system's keyring option: ${builtins.toJSON keyringWarnings}"; exit 1''
+    }
     weatherCore=$(grep -o -- '--config /nix/store/[^ ]*' ${weatherFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
     ${pkgs.lib.getExe pkgs.jq} -e '
       .location == {"latitude": 48.85, "longitude": 2.35} and .weather == {"enable": true, "units": "imperial"}
@@ -878,6 +941,49 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   ${luaOnly ''
     test ! -e ${noShareFiles}/.config/hypr/xdph.conf \
       || { echo "sharePicker.enable = false still writes xdph.conf"; exit 1; }
+  ''}
+
+  # Wayland for Electron apps (#450): the hint in Hyprland's environment and
+  # in systemd's user environment, where strata-core's launches get it.
+  ${
+    if isLua then
+      ''
+        grep -qF 'hl.env("ELECTRON_OZONE_PLATFORM_HINT", "auto")' "$hypr" \
+          || { echo "Hyprland's config does not set ELECTRON_OZONE_PLATFORM_HINT"; exit 1; }
+      ''
+    else
+      ''
+        grep -qx 'env=ELECTRON_OZONE_PLATFORM_HINT,auto' "$hypr" \
+          || { echo "Hyprland's config does not set ELECTRON_OZONE_PLATFORM_HINT"; exit 1; }
+      ''
+  }
+  grep -qx 'ELECTRON_OZONE_PLATFORM_HINT=auto' ${files}/.config/environment.d/10-home-manager.conf \
+    || { echo "systemd's user environment lacks ELECTRON_OZONE_PLATFORM_HINT"; exit 1; }
+  if grep -qs 'ELECTRON_OZONE_PLATFORM_HINT' \
+    ${noOzoneFiles}/.config/hypr/${hyprFile} \
+    ${noOzoneFiles}/.config/environment.d/10-home-manager.conf; then
+    echo "ozoneWayland.enable = false still sets ELECTRON_OZONE_PLATFORM_HINT"; exit 1
+  fi
+  grep -q 'ELECTRON_OZONE_PLATFORM_HINT.*x11' ${x11OzoneFiles}/.config/hypr/${hyprFile} \
+    && ! grep -q 'ELECTRON_OZONE_PLATFORM_HINT.*auto' ${x11OzoneFiles}/.config/hypr/${hyprFile} \
+    && grep -qx 'ELECTRON_OZONE_PLATFORM_HINT=x11' ${x11OzoneFiles}/.config/environment.d/10-home-manager.conf \
+    || { echo "a user's ELECTRON_OZONE_PLATFORM_HINT does not reach both Hyprland and systemd"; exit 1; }
+
+  # Hyprland's dialogs (#456): the profile's hyprland-dialog runs `strata
+  # dialog`, falling back to guiutils' own. It is found first only because
+  # nixpkgs' Hyprland wrapper appends guiutils to PATH, so that is checked
+  # too.
+  stand=${hm.config.home.path}/bin/hyprland-dialog
+  grep -qE '^exec /nix/store/[^ ]*/bin/strata dialog --fallback /nix/store/[^ ]*-hyprland-guiutils-[^ ]*/bin/hyprland-dialog -- "\$@"$' "$stand" \
+    || { echo "the profile's hyprland-dialog does not run strata dialog:"; cat "$stand"; exit 1; }
+  if test -e ${noDialogsHm.config.home.path}/bin/hyprland-dialog; then
+    echo "dialogs.enable = false still puts hyprland-dialog in the profile"; exit 1
+  fi
+  ${luaOnly ''
+    if test -e ${hyprland}/bin/.Hyprland-wrapped; then
+      grep -aqF -- "--suffix 'PATH'" ${hyprland}/bin/Hyprland \
+        || { echo "Hyprland's wrapper no longer appends to PATH: the profile's hyprland-dialog may not come first"; exit 1; }
+    fi
   ''}
 
   # Portals (#286): strata's routing, read because the session's desktop is
