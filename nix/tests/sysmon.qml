@@ -131,4 +131,68 @@ TestCase {
         verify(Sysmon.outcome("guarded", p, false).error);
         verify(Sysmon.outcome("odd", p, false).error);
     }
+
+    // 1 and 2 pick a view, Ctrl+Tab and Ctrl+Shift+Tab cycle; plain Tab
+    // (the sort), Shift+1 and other modifiers are not a switch.
+    function test_view_keys() {
+        const k = (key, mods) => ({ key: key, modifiers: mods ?? Qt.NoModifier });
+        compare(Sysmon.viewForKey(k(Qt.Key_1), "about"), "live");
+        compare(Sysmon.viewForKey(k(Qt.Key_2), "live"), "about");
+        compare(Sysmon.viewForKey(k(Qt.Key_3), "live"), "");
+        compare(Sysmon.viewForKey(k(Qt.Key_Tab, Qt.ControlModifier), "live"), "about");
+        compare(Sysmon.viewForKey(k(Qt.Key_Tab, Qt.ControlModifier), "about"), "live");
+        compare(Sysmon.viewForKey(k(Qt.Key_Backtab, Qt.ControlModifier | Qt.ShiftModifier), "live"), "about");
+        compare(Sysmon.viewForKey(k(Qt.Key_Tab), "live"), "");
+        compare(Sysmon.viewForKey(k(Qt.Key_Backtab, Qt.ShiftModifier), "live"), "");
+        compare(Sysmon.viewForKey(k(Qt.Key_1, Qt.ControlModifier), "about"), "");
+        compare(Sysmon.viewForKey(k(Qt.Key_2, Qt.AltModifier), "live"), "");
+        compare(Sysmon.viewForKey(k(Qt.Key_J), "live"), "");
+        compare(Sysmon.nextView("live", -1), "about");
+    }
+
+    function lines(groups, id) {
+        const g = groups.find(x => x.id === id);
+        return g ? g.lines.map(l => [l.label, l.value, l.detail].join("|")) : null;
+    }
+
+    // A full answer, as the design shows it.
+    function test_about_groups() {
+        const about = {
+            os: "NixOS 26.05 (Yarara)",
+            kernel: "7.3.9",
+            strata: { version: "0.1.0", rev: "ad303d7" },
+            hyprland: "0.57.2",
+            shell: "zsh",
+            terminal: "alacritty",
+            locale: "en_US.UTF-8",
+            model: "Framework Laptop 13",
+            cpu: { model: "AMD Ryzen 7 7840U", cores: 8, threads: 16, maxMhz: 5132 },
+            gpus: [{ name: "AMD Phoenix1", driver: "amdgpu" }, { name: null, driver: "i915" }],
+            memory: { total: 32 * 1073741824, swapTotal: 16 * 1073741824, zram: true },
+            battery: { health: 0.94, cycles: 212, designWh: 61 },
+            disks: [{ mount: "/", fs: "btrfs", size: 1000, free: 600 }],
+            displays: [{ name: "DP-3", width: 3840, height: 2160, hz: 59.99, scale: 1.5, model: "DELL U2723QE" }]
+        };
+        const g = Sysmon.aboutGroups(about, { sans: "Inter", mono: "JetBrains Mono" });
+        compare(g.map(x => x.id), ["software", "hardware", "displays", "storage"]);
+        compare(lines(g, "software"), ["OS|NixOS 26.05 (Yarara)|", "Kernel|7.3.9|", "strata|0.1.0|ad303d7", "Hyprland|0.57.2|", "Shell|zsh|", "Terminal|alacritty|", "Fonts|Inter|· JetBrains Mono", "Locale|en_US.UTF-8|"]);
+        compare(lines(g, "hardware"), ["Model|Framework Laptop 13|", "CPU|AMD Ryzen 7 7840U|· 8 cores, 16 threads · 5.1 GHz", "GPU|AMD Phoenix1|· amdgpu", "GPU|i915|", "Memory|32.0 GiB|· swap 16.0 GiB (zram)", "Battery|94% health|· 212 cycles · 61 Wh"]);
+        compare(lines(g, "displays"), ["DP-3|3840×2160|at 60 Hz · scale 1.5 · DELL U2723QE"]);
+        compare(lines(g, "storage"), ["/|400 B of 1000 B|· btrfs"]);
+        compare(g[3].lines[0].bar, 0.4);
+        compare(g[0].lines[0].bar, -1);
+    }
+
+    // Only what is there: missing lines and empty groups are left out.
+    function test_about_leaves_out_the_missing() {
+        let g = Sysmon.aboutGroups({ kernel: "7.3.9", strata: { version: "0.1.0", rev: null }, cpu: { cores: 4, threads: 4 }, battery: { cycles: 3 } }, {});
+        compare(g.map(x => x.id), ["software", "hardware"]);
+        compare(lines(g, "software"), ["Kernel|7.3.9|", "strata|0.1.0|"]);
+        // No model: the counts are the value; equal threads are not repeated.
+        compare(lines(g, "hardware"), ["CPU|4 cores|", "Battery|3 cycles|"]);
+        compare(Sysmon.aboutGroups(null, null), []);
+        g = Sysmon.aboutGroups({ disks: [{ mount: "/x", fs: "ext4", size: 0, free: 0 }] }, { sans: "Inter", mono: "" });
+        compare(lines(g, "software"), ["Fonts|Inter|"]);
+        compare(lines(g, "storage"), null);
+    }
 }

@@ -109,6 +109,7 @@ use strata_ipc::RpcError;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use crate::project::AGENT_WINDOW_TITLE_PREFIX;
 use crate::state::StateHub;
 use crate::store::Store;
 use store::HistoryRow;
@@ -893,6 +894,47 @@ impl Notifications {
         if let (Some(request), Some(player)) = (request, self.chime.get()) {
             player.chime(request);
         }
+    }
+
+    /// Plays the sound for a hosted agent's turn that ended (#421:
+    /// `AgentDone` or `AgentFailed`) after running for `ran`, if the user
+    /// is elsewhere and the sound settings allow it now ([`sound::turn`]).
+    /// `project` is the agent's project id.
+    pub fn agent_turn(&self, event: sound::Event, project: Option<&str>, ran: Duration) {
+        let current = self.current_project();
+        let its_project = project.is_some() && project == current.as_deref();
+        let its_window = project.is_some() && self.focused_agent_window().as_deref() == project;
+        let request = {
+            let inner = self.lock();
+            let at = sound::Whereabouts {
+                locked: inner.locked,
+                sharing: inner.screencasts > 0,
+                focus_mode: current
+                    .as_ref()
+                    .is_some_and(|c| inner.focus.contains_key(c)),
+                its_project,
+                its_window,
+            };
+            sound::turn(event, ran, at, &inner.sound)
+        };
+        if let (Some(request), Some(player)) = (request, self.chime.get()) {
+            player.chime(request);
+        }
+    }
+
+    /// The project whose agent window has focus, if one does: the focused
+    /// window's title is "Agents · <workspace>", as the shell names it
+    /// (`AgentWindows.title`, `isFocused`).
+    fn focused_agent_window(&self) -> Option<String> {
+        let snapshot = self.hub.snapshot();
+        let title = snapshot
+            .parts
+            .get("hyprland")?
+            .get("activeWindow")?
+            .get("title")?
+            .as_str()?;
+        let workspace = title.strip_prefix(AGENT_WINDOW_TITLE_PREFIX)?;
+        self.resolve_project(workspace)
     }
 
     /// Installs the sound player. Only the first call counts.

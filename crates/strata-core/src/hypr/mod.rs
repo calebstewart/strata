@@ -150,6 +150,17 @@ pub struct Monitor {
     pub serial: String,
     #[serde(default)]
     pub focused: bool,
+    /// The mode, in pixels and Hz, and the scale (the About view, #397).
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default)]
+    pub refresh_rate: f64,
+    #[serde(default)]
+    pub scale: f64,
+    #[serde(default)]
+    pub disabled: bool,
     /// The (regular) workspace it shows.
     pub active_workspace: Option<WorkspaceRef>,
     /// The special workspace shown on it; `name` is empty when none is.
@@ -396,6 +407,11 @@ impl Hypr {
     /// The monitors, with the workspace and special workspace each shows.
     pub async fn monitors(&self) -> Result<Vec<Monitor>, HyprError> {
         self.json("monitors").await
+    }
+
+    /// `j/version`, as Hyprland answers it.
+    pub async fn version(&self) -> Result<serde_json::Value, HyprError> {
+        self.json("version").await
     }
 
     /// The workspaces that exist, special ones included, with their monitor.

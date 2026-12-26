@@ -6,11 +6,24 @@
 {
   lib,
   config,
+  pkgs,
   strataShellConfig,
   ...
 }:
 let
   cfg = config.programs.strata;
+  sound = cfg.notifications.sound;
+
+  # KDE apps' own sounds (#423): KNotifications plays an event's sound in
+  # the app (libcanberra) and still sends the notification, with no sound
+  # hint, so strata would add its own. kdeglobals' [Sounds] Enable is
+  # KNotifications' global switch, read by running apps too. It is merged
+  # in with kwriteconfig6, not linked, since KDE apps write kdeglobals
+  # themselves. A marker in strata's state remembers that strata set it, so
+  # turning the option off takes back only strata's own value.
+  kconfig = pkgs.kdePackages.kconfig;
+  kdeSoundsMarker = lib.escapeShellArg "${config.xdg.stateHome}/strata/kde-sounds-off";
+  kdeSoundsKey = "--file kdeglobals --group Sounds --key Enable";
 
   # The full store path rather than `strata` from PATH: Hyprland's exec
   # environment is whatever started the compositor, which need not include
@@ -137,9 +150,21 @@ in
       };
       agent = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
-        default = null;
+        default = "message-attention";
         example = "bell";
-        description = "Sound theme name for an agent that needs you; null for `normal`'s.";
+        description = ''
+          Sound theme name for an agent that needs you (a permission, a
+          question); null for `normal`'s. The default falls back to
+          `message` in themes without it (freedesktop, Yaru).
+        '';
+      };
+      longTurn = lib.mkOption {
+        type = lib.types.ints.unsigned;
+        default = 30;
+        description = ''
+          How long, in seconds, a hosted agent's turn must run before its end
+          plays `events.agentDone` or `events.agentFailed`. 0: every turn.
+        '';
       };
       volume = lib.mkOption {
         type = lib.types.numbers.between 0 1;
@@ -180,10 +205,24 @@ in
           `options.programs.strata.notifications.sound.selfSounding.default ++ [ … ]`.
         '';
       };
+      disableKdeSounds = lib.mkOption {
+        type = lib.types.bool;
+        default = sound.enable;
+        defaultText = lib.literalExpression "config.programs.strata.notifications.sound.enable";
+        description = ''
+          Turn off KDE apps' own notification sounds (KNotifications), so
+          strata plays theirs as for any app, and only once. Sets
+          `[Sounds] Enable=false` in `~/.config/kdeglobals`, merged into the
+          file. Off: KDE apps play their event sounds themselves, and strata
+          adds its own unless the app is in `selfSounding`. An event that
+          only plays a sound (no popup) is silent while this is on.
+        '';
+      };
       # strata's own events (#420). The screenshot and the plug are
       # feedback: a short gap of their own, never over a notification
       # sound, and not silenced by focus mode. The battery warnings are
-      # notification sounds with a name of their own.
+      # notification sounds with a name of their own. A hosted agent's
+      # turn that ends (#421) is a normal sound with no notification.
       events = {
         screenshot = eventSound "screen-capture" "The screenshot toast's shutter (feedback; plays in focus mode too).";
         powerPlug = eventSound "power-plug" "Power plugged in (feedback). Not on the first reading after starting, nor for the first change after waking (a cable changed while asleep).";
@@ -191,6 +230,8 @@ in
         batteryLow = eventSound "battery-low" "The low battery warning (a notification sound; falls back to `normal`'s). Off: no sound at all.";
         batteryCritical = eventSound "battery-caution" "The critical battery warning (a notification sound; falls back to `critical`'s). Off: no sound at all.";
         preview = eventSound "audio-volume-change" "Feedback at the new level, once, after the Sounds slider or Shift+volume keys stop changing it.";
+        agentDone = eventSound "complete" "A hosted agent's turn that ran at least `longTurn` finished while you were not in its agent window (or behind the lock). In focus mode, only the focused project's agents.";
+        agentFailed = eventSound "dialog-error" "As `agentDone`, for a turn that failed (an error, or the agent exited mid-turn). Not for one a usage limit ended: that one toasts.";
       };
     };
   };
@@ -205,6 +246,29 @@ in
     ) cfg.notifications.sound.package;
     gtk.gtk3.extraConfig.gtk-sound-theme-name = lib.mkDefault cfg.notifications.sound.theme;
     dconf.settings."org/gnome/desktop/sound".theme-name = lib.mkDefault cfg.notifications.sound.theme;
+
+    home.activation.strataKdeSounds = lib.hm.dag.entryAfter [ "writeBoundary" ] (
+      if sound.disableKdeSounds then
+        ''
+          # Exit status 0: on, as KConfig reads it (false, False, 0, off and no
+          # are all off), or unset.
+          if ${lib.getExe' kconfig "kreadconfig6"} ${kdeSoundsKey} --type bool --default true; then
+            if run ${lib.getExe' kconfig "kwriteconfig6"} ${kdeSoundsKey} --type bool false; then
+              run mkdir -p "$(dirname ${kdeSoundsMarker})" && run touch ${kdeSoundsMarker}
+            else
+              warnEcho "strata: could not turn off KDE apps' own sounds in kdeglobals (a read-only file?)"
+            fi
+          fi
+        ''
+      else
+        ''
+          if [ -e ${kdeSoundsMarker} ]; then
+            run ${lib.getExe' kconfig "kwriteconfig6"} ${kdeSoundsKey} --delete \
+              && run rm ${kdeSoundsMarker} \
+              || warnEcho "strata: could not turn KDE apps' own sounds back on in kdeglobals"
+          fi
+        ''
+    );
 
     # Toggles focus mode for the focused project: normal notifications go
     # straight to the history, critical ones and the project's own agents

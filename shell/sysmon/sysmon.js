@@ -224,3 +224,119 @@ function outcome(result, p, force) {
 function notYours() {
     return "Not yours: strata does not kill other users' processes.";
 }
+
+// --- views -------------------------------------------------------------------
+
+// The monitor's views, in the order of their tabs and digit keys.
+var VIEWS = ["live", "about"];
+
+// The view `step` places from `view`, wrapping.
+function nextView(view, step) {
+    const n = VIEWS.length;
+    const i = Math.max(0, VIEWS.indexOf(view));
+    return VIEWS[((i + step) % n + n) % n];
+}
+
+// The view a key switches to, or "": 1 and 2 pick one, Ctrl+Tab and
+// Ctrl+Shift+Tab cycle. `event` is { key, modifiers }.
+function viewForKey(event, view) {
+    const mods = event.modifiers;
+    if (mods & (Qt.AltModifier | Qt.MetaModifier))
+        return "";
+    const ctrl = mods & Qt.ControlModifier;
+    if (ctrl && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab))
+        return nextView(view, event.key === Qt.Key_Backtab || mods & Qt.ShiftModifier ? -1 : 1);
+    if (ctrl || mods & Qt.ShiftModifier)
+        return "";
+    const i = event.key - Qt.Key_1;
+    return i >= 0 && i < VIEWS.length ? VIEWS[i] : "";
+}
+
+// --- About ---------------------------------------------------------------------
+
+// 5132 → "5.1 GHz".
+function ghz(mhz) {
+    return typeof mhz === "number" && mhz > 0 ? (mhz / 1000).toFixed(1) + " GHz" : "";
+}
+
+// A scale without trailing zeros: 1.5, 1.75, 2.
+function scale(s) {
+    return String(Math.round(s * 100) / 100);
+}
+
+// The parts that are there, joined with " · ".
+function joined(parts) {
+    return parts.filter(p => typeof p === "string" && p !== "").join(" · ");
+}
+
+// A line: { label, value, detail, bar } (bar 0..1, or -1 for none), or
+// null when it has no value.
+function line(label, value, detail, bar) {
+    if (typeof value !== "string" || value === "")
+        return null;
+    return {
+        label: label,
+        value: value,
+        detail: detail ?? "",
+        bar: typeof bar === "number" ? Math.max(0, Math.min(1, bar)) : -1
+    };
+}
+
+// What the About view shows for `about` (sysmon.about's answer) and the
+// UI's `fonts` ({ sans, mono }): groups of { id, title, lines }, lines
+// without a value left out and groups without lines too. Everything is
+// plain text.
+function aboutGroups(about, fonts) {
+    const a = about ?? {};
+    const groups = [];
+    const group = (id, title, lines) => {
+        const kept = lines.filter(l => l !== null);
+        if (kept.length > 0)
+            groups.push({ id: id, title: title, lines: kept });
+    };
+
+    group("software", "Software", [
+        line("OS", a.os),
+        line("Kernel", a.kernel),
+        line("strata", a.strata?.version, a.strata?.rev ?? ""),
+        line("Hyprland", a.hyprland),
+        line("Shell", a.shell),
+        line("Terminal", a.terminal),
+        line("Fonts", fonts?.sans || fonts?.mono || "", fonts?.sans && fonts?.mono ? "· " + fonts.mono : ""),
+        line("Locale", a.locale)
+    ]);
+
+    const cpu = a.cpu ?? {};
+    // "8 cores, 16 threads"; the threads only when they differ.
+    const counts = [
+        typeof cpu.cores === "number" ? cpu.cores + (cpu.cores === 1 ? " core" : " cores") : "",
+        typeof cpu.threads === "number" && cpu.threads !== cpu.cores ? cpu.threads + " threads" : ""
+    ].filter(p => p !== "").join(", ");
+    const cpuParts = [counts, ghz(cpu.maxMhz)];
+    const cpuValue = cpu.model || joined(cpuParts);
+    const cpuDetail = cpu.model ? joined(cpuParts) : "";
+    const mem = a.memory ?? {};
+    const swap = typeof mem.swapTotal === "number" ? "swap " + bytes(mem.swapTotal) + (mem.zram ? " (zram)" : "") : "";
+    const bat = a.battery ?? {};
+    const health = typeof bat.health === "number" ? Math.round(bat.health * 100) + "% health" : "";
+    const batParts = [
+        typeof bat.cycles === "number" ? bat.cycles + (bat.cycles === 1 ? " cycle" : " cycles") : "",
+        typeof bat.designWh === "number" ? bat.designWh + " Wh" : ""
+    ];
+    const dot = s => s === "" ? "" : "· " + s;
+    group("hardware", "Hardware", [
+        line("Model", a.model),
+        line("CPU", cpuValue, dot(cpuDetail)),
+        ...(a.gpus ?? []).map(g => line("GPU", g.name || g.driver || "", g.name && g.driver ? "· " + g.driver : "")),
+        line("Memory", typeof mem.total === "number" ? bytes(mem.total) : "", dot(swap)),
+        line("Battery", health || joined(batParts), health ? dot(joined(batParts)) : "")
+    ]);
+
+    group("displays", "Displays", (a.displays ?? []).map(d => line(d.name || "Display", d.width > 0 && d.height > 0 ? d.width + "×" + d.height : "", joined([typeof d.hz === "number" ? "at " + Math.round(d.hz) + " Hz" : "", typeof d.scale === "number" ? "scale " + scale(d.scale) : "", d.model ?? ""]))));
+
+    group("storage", "Storage", (a.disks ?? []).map(d => {
+        const used = Math.max(0, d.size - d.free);
+        return line(d.mount, d.size > 0 ? bytes(used) + " of " + bytes(d.size) : "", d.fs ? "· " + d.fs : "", d.size > 0 ? used / d.size : undefined);
+    }));
+    return groups;
+}
