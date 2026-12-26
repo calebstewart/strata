@@ -25,27 +25,36 @@ class ChooseTest(unittest.TestCase):
         self.dir = Path(self._dir.name)
         self.addCleanup(self._dir.cleanup)
 
-    def test_without_a_launcher_claude_runs_itself(self) -> None:
-        self.assertEqual(scope.choose(None, "/bin/claude"), "/bin/claude")
-        self.assertIsNone(scope.choose(None, None))
+    def test_without_a_launcher_there_is_none(self) -> None:
+        self.assertIsNone(scope.choose(None, "/bin/claude"))
 
     def test_a_working_launcher_is_used(self) -> None:
-        # The probe is `launcher -v`, named "probe".
+        # The probe is `launcher -v`, named "probe", running the claude given.
         seen = self.dir / "seen"
-        launcher = executable(self.dir, "launcher", f'echo "$STRATA_AGENT $*" > {seen}; echo 2.1.0')
+        launcher = executable(
+            self.dir, "launcher", f'echo "$STRATA_AGENT $STRATA_AGENT_CLAUDE $*" > {seen}; echo 2.1.0'
+        )
         with self.assertLogs("strata_sidecar.scope", "INFO"):
             self.assertEqual(scope.choose(launcher, "/bin/claude"), launcher)
-        self.assertEqual(seen.read_text().strip(), "probe -v")
+        self.assertEqual(seen.read_text().strip(), "probe /bin/claude -v")
 
-    def test_a_failing_launcher_falls_back_to_claude(self) -> None:
+    def test_a_failing_launcher_is_not_used(self) -> None:
         # No user manager to talk to, say: agents still start, as before.
         launcher = executable(self.dir, "launcher", "echo 'Failed to connect to bus' >&2; exit 1")
         with self.assertLogs("strata_sidecar.scope", "WARNING") as logs:
-            self.assertEqual(scope.choose(launcher, "/bin/claude"), "/bin/claude")
+            self.assertIsNone(scope.choose(launcher, "/bin/claude"))
         self.assertIn("Failed to connect to bus", "\n".join(logs.output))
         missing = str(self.dir / "missing")
         with self.assertLogs("strata_sidecar.scope", "WARNING"):
             self.assertIsNone(scope.choose(missing, None))
+
+    def test_claude_is_found_as_the_sdk_finds_it(self) -> None:
+        self.assertEqual(scope.find_claude("/bin/claude"), "/bin/claude")
+        claude = executable(self.dir, "claude", "exit 0")
+        path = os.environ.get("PATH", "")
+        os.environ["PATH"] = f"{self.dir}:{path}"
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+        self.assertEqual(scope.find_claude(None), claude)
 
 
 class DelegationTest(unittest.TestCase):

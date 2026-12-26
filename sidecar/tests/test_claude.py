@@ -311,6 +311,21 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(backend.title_options("/src/x").env["STRATA_AGENT"], "title")
         for options in (session, backend.title_options("/src/x")):
             self.assertTrue(options.env["CLAUDE_AGENT_SDK_CLIENT_APP"].startswith("strata-sidecar/"))
+        # Without a launcher, claude runs itself.
+        self.assertEqual(str(session.cli_path), "/bin/claude")
+
+    def test_the_launcher_runs_claude_while_it_is_there(self) -> None:
+        ask = Asked({"decision": "deny"})
+        with tempfile.TemporaryDirectory() as d:
+            launcher = Path(d) / "agent-launcher"
+            launcher.write_text("#!/bin/sh\n")
+            backend = ClaudeBackend("/bin/claude", str(launcher))
+            options = backend.options("s1", "/src/x", False, ask)
+            self.assertEqual(str(options.cli_path), str(launcher))
+            self.assertEqual(options.env["STRATA_AGENT_CLAUDE"], "/bin/claude")
+            # A switch that turns the limits off removes it.
+            launcher.unlink()
+            self.assertEqual(str(backend.options("s1", "/src/x", False, ask).cli_path), "/bin/claude")
 
     async def test_the_callback_asks_and_waits(self) -> None:
         ask = Asked({"decision": "deny", "message": "use trash"})

@@ -1312,12 +1312,12 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   # mid-turn. programs.claude-code has no package here, so the SDK finds
   # `claude` itself: no --claude.
   sidecar="$units/strata-sidecar.service"
-  grep -qx 'ExecStart=/nix/store/[^ ]*-strata-sidecar-[^ ]*/bin/strata-sidecar --launcher /nix/store/[^ ]*-strata-agent-claude' "$sidecar" \
+  grep -qx "ExecStart=/nix/store/[^ ]*-strata-sidecar-[^ ]*/bin/strata-sidecar --launcher /home/strata/.config/strata/agent-launcher" "$sidecar" \
     || { echo "unexpected strata-sidecar ExecStart:"; cat "$sidecar"; exit 1; }
   # Each agent's Claude Code runs in a scope of its own, in
   # strata-agents.slice, with the default limits; an OOM kill inside one
   # stops neither it nor the sidecar, and the sidecar's stop ends them all.
-  launcher=$(grep -o -- '--launcher [^ ]*' "$sidecar" | cut -d' ' -f2)
+  launcher=${files}/.config/strata/agent-launcher
   for want in \
     "/bin/systemd-run --user --scope --quiet --collect" \
     "--slice=strata-agents.slice" \
@@ -1326,7 +1326,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     "--property=BindsTo=strata-sidecar.service" \
     "--property=After=strata-sidecar.service" \
     '--unit="strata-agent-$name-$$"' \
-    '-- claude "$@"' \
+    '-- "''${STRATA_AGENT_CLAUDE:-claude}" "$@"' \
     "echo 500 > /proc/self/oom_score_adj"; do
     grep -qF -- "$want" "$launcher" || { echo "the agent launcher lacks $want:"; cat "$launcher"; exit 1; }
   done
@@ -1335,7 +1335,8 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   fi
   ${pkgs.bash}/bin/bash -n "$launcher"
   slice="$units/strata-agents.slice"
-  grep -qx 'MemoryMax=75%' "$slice" || { echo "unexpected strata-agents.slice:"; cat "$slice"; exit 1; }
+  grep -qx 'MemoryMax=75%' "$slice" && grep -qx 'X-RestartIfChanged=false' "$slice" \
+    || { echo "unexpected strata-agents.slice:"; cat "$slice"; exit 1; }
   # No strata unit is stopped by the kernel killing one of its processes.
   for unit in strata-core.service strata-shell.service strata-sidecar.service strata-lock.service strata-lockd.service; do
     grep -qx 'OOMPolicy=continue' "$units/$unit" || { echo "$unit stops on an OOM kill"; cat "$units/$unit"; exit 1; }
@@ -1375,7 +1376,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
       in
       ''
         # The limits as set.
-        limited_launcher=$(grep -o -- '--launcher [^ ]*' ${limited}/.config/systemd/user/strata-sidecar.service | cut -d' ' -f2)
+        limited_launcher=${limited}/.config/strata/agent-launcher
         for want in MemoryMax=8G MemoryHigh=6G MemorySwapMax=0; do
           grep -qF -- "--property=$want" "$limited_launcher" \
             || { echo "the agent launcher lacks $want:"; cat "$limited_launcher"; exit 1; }
@@ -1389,8 +1390,8 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
           || { echo "agents.host.memory.enable = false still uses the launcher"; exit 1; }
         grep -qx 'OOMPolicy=continue' ${unlimited}/.config/systemd/user/strata-sidecar.service \
           || { echo "strata-sidecar.service stops on an OOM kill"; exit 1; }
-        [ ! -e ${unlimited}/.config/systemd/user/strata-agents.slice ] \
-          || { echo "agents.host.memory.enable = false still writes strata-agents.slice"; exit 1; }
+        [ ! -e ${unlimited}/.config/systemd/user/strata-agents.slice ] && [ ! -e ${unlimited}/.config/strata/agent-launcher ] \
+          || { echo "agents.host.memory.enable = false still writes the slice or the launcher"; exit 1; }
       ''
     }
     ${
@@ -1403,10 +1404,6 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
       ''
         grep -qF -- "--claude '/opt/claude code/claude'" ${sidecarWithClaude}/.config/systemd/user/strata-sidecar.service \
           || { echo "strata-sidecar.service does not run agents.host.claude"; exit 1; }
-        # The launcher runs that Claude Code too.
-        claude_launcher=$(grep -o -- '--launcher [^ ]*' ${sidecarWithClaude}/.config/systemd/user/strata-sidecar.service | cut -d' ' -f2)
-        grep -qF -- "-- '/opt/claude code/claude' \"\$@\"" "$claude_launcher" \
-          || { echo "the agent launcher does not run agents.host.claude:"; cat "$claude_launcher"; exit 1; }
         # A hand-off resumes the session in a terminal with the same Claude Code.
         claude_core=$(grep -o -- '--config /nix/store/[^ ]*' ${sidecarWithClaude}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
         ${pkgs.lib.getExe pkgs.jq} -e '.claude == "/opt/claude code/claude"' "$claude_core" >/dev/null \

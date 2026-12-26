@@ -453,9 +453,22 @@ class SuggestingClient(ClaudeSDKClient):
 
 
 class ClaudeBackend:
-    def __init__(self, cli_path: str | None = None):
+    def __init__(self, cli_path: str | None = None, launcher: str | None = None):
         # None: the SDK looks for `claude` (its bundled one, then PATH).
-        self._cli_path = cli_path
+        self._claude = cli_path
+        # Runs `claude` in a scope of its own (strata_sidecar.scope).
+        self._launcher = launcher
+
+    @property
+    def _cli_path(self) -> str | None:
+        """What each Claude Code is started with: the launcher, while it is
+        there (a switch that turns the limits off removes it)."""
+        if self._launcher is not None and os.path.exists(self._launcher):
+            return self._launcher
+        return self._claude
+
+    def _env(self, name: str) -> dict[str, str]:
+        return claude_env(name, self._claude)
 
     def options(
         self,
@@ -547,7 +560,7 @@ class ClaudeBackend:
             disallowed_tools=disallowed,
             extra_args=extra,
             max_buffer_size=MAX_MESSAGE,
-            env=claude_env(session[:8]),
+            env=self._env(session[:8]),
             stderr=lambda line: log.debug("claude %s: %s", session[:8], line.rstrip()),
         )
 
@@ -608,7 +621,7 @@ class ClaudeBackend:
             setting_sources=[],
             extra_args={"no-session-persistence": None},
             max_buffer_size=MAX_MESSAGE,
-            env=claude_env("title"),
+            env=self._env("title"),
             stderr=lambda line: log.debug("claude title: %s", line.rstrip()),
         )
 
@@ -636,7 +649,7 @@ class ClaudeBackend:
             setting_sources=[],
             extra_args={"no-session-persistence": None},
             max_buffer_size=MAX_MESSAGE,
-            env=claude_env("pr"),
+            env=self._env("pr"),
             stderr=lambda line: log.debug("claude pull request: %s", line.rstrip()),
         )
         answer: str | None = None
@@ -655,15 +668,18 @@ class ClaudeBackend:
         return True
 
 
-def claude_env(name: str) -> dict[str, str]:
+def claude_env(name: str, claude: str | None = None) -> dict[str, str]:
     """What a Claude Code is started with besides the sidecar's own
     environment. `name` names the scope the agent launcher puts it in
     (strata_sidecar.scope): the session's id, or what the one-shot run is
-    for."""
-    return {
+    for; `claude` is the Claude Code the launcher runs."""
+    env = {
         "CLAUDE_AGENT_SDK_CLIENT_APP": f"strata-sidecar/{__version__}",
         scope.AGENT: scope.unit_name(name),
     }
+    if claude is not None:
+        env[scope.CLAUDE] = claude
+    return env
 
 
 # Claude Code's exit code when it was SIGKILLed: -9 from the SDK, which

@@ -56,9 +56,13 @@ let
   # `systemd-run --scope` execs in place, so the Agent SDK's child is
   # claude itself: its stdio, signals and exit code are as before. Bound to
   # the sidecar, so stopping or restarting it still ends every agent first.
-  # The sidecar names each scope with STRATA_AGENT
-  # (sidecar/strata_sidecar/scope.py), and falls back to claude itself if
-  # this does not work.
+  # The sidecar names each scope with STRATA_AGENT and says which claude
+  # to run with STRATA_AGENT_CLAUDE (its --claude, or the one the Agent
+  # SDK would find; sidecar/strata_sidecar/scope.py), and falls back to
+  # claude itself if this does not work. It is given the launcher's path
+  # under ~/.config, not the store path: the sidecar outlives switches, so
+  # new limits apply to the next agent started, and an old launcher is
+  # never collected from under it.
   scopeArgs = [
     "--user"
     "--scope"
@@ -74,6 +78,7 @@ let
       "After=strata-sidecar.service"
     ]
   );
+  launcherPath = "${config.xdg.configHome}/strata/agent-launcher";
   launcher = pkgs.writeShellScript "strata-agent-claude" ''
     # Agents' processes go first in a machine-wide OOM. Raising the score
     # needs no privilege, and every child inherits it.
@@ -81,7 +86,7 @@ let
     name=''${STRATA_AGENT:-misc}
     exec ${pkgs.systemd}/bin/systemd-run ${lib.escapeShellArgs scopeArgs} \
       --unit="strata-agent-$name-$$" --description="strata agent $name" \
-      -- ${if host.claude == null then "claude" else lib.escapeShellArg host.claude} "$@"
+      -- "''${STRATA_AGENT_CLAUDE:-claude}" "$@"
   '';
 
   # A memory size as systemd takes it: bytes, with K, M, G or T, a
@@ -321,14 +326,15 @@ in
           ExecStart =
             lib.getExe cfg.sidecarPackage
             + lib.optionalString (host.claude != null) " --claude ${lib.escapeShellArg host.claude}"
-            + lib.optionalString memory.enable " --launcher ${launcher}";
+            + lib.optionalString memory.enable " --launcher ${lib.escapeShellArg launcherPath}";
           Restart = "on-failure";
           # The kernel killing one process in it (a runaway tool, when the
           # agents are not in scopes of their own) must not stop the unit,
           # and every agent with it. systemd's default, stop, did just that.
           OOMPolicy = "continue";
-          # Under memory pressure, systemd-oomd picks an agent's scope
-          # before this.
+          # systemd-oomd honours this only where it monitors a cgroup the
+          # user owns (systemd.resource-control(5)), so it is a hint; the
+          # agents' own limits do the work.
           ManagedOOMPreference = "avoid";
         };
         Install.WantedBy = [ "strata.target" ];
@@ -336,9 +342,15 @@ in
 
       # Every hosted agent's scope, and the limits on all of them together.
       systemd.user.slices.strata-agents = lib.mkIf memory.enable {
-        Unit.Description = "strata's hosted agents";
+        Unit = {
+          Description = "strata's hosted agents";
+          # Restarting the slice would stop every agent's scope mid-turn; a
+          # reload applies new limits to it as it runs.
+          X-RestartIfChanged = false;
+        };
         Slice = limits memory.total;
       };
+      xdg.configFile."strata/agent-launcher" = lib.mkIf memory.enable { source = launcher; };
     })
   ];
 }

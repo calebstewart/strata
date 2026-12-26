@@ -106,6 +106,9 @@ def main() -> None:
 
     # Imported here so --help and --version work without the SDK.
     from .claude import ClaudeBackend
-    from .scope import choose
+    from .scope import choose, find_claude
 
-    asyncio.run(amain(ClaudeBackend(choose(args.launcher, args.claude)), path))
+    # Only with a launcher: without one the SDK looks for claude itself.
+    claude = find_claude(args.claude) if args.launcher else args.claude
+    launcher = choose(args.launcher, claude)
+    asyncio.run(amain(ClaudeBackend(claude, launcher), path))

@@ -414,9 +414,8 @@ in
           FileDescriptorStoreMax = 128;
           FileDescriptorStorePreserve = "restart";
           # The kernel killing one of its processes in an OOM must not stop
-          # the desktop daemon (systemd's default, stop, would), and
-          # systemd-oomd picks an agent's scope before it
-          # (programs.strata.agents.host.memory, hm/agents.nix).
+          # the desktop daemon (systemd's default, stop, would). The oomd
+          # preference is a hint (see hm/agents.nix's sidecar unit).
           OOMPolicy = "continue";
           ManagedOOMPreference = "avoid";
         };

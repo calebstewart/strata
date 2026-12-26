@@ -428,7 +428,7 @@ A terminal agent stopped by a limit gets the notification but no resume, since s
 
 Each hosted agent's Claude Code runs in a systemd scope of its own, `strata-agent-<session>-<pid>.scope`, inside `strata-agents.slice`. The scope holds claude, its MCP servers, and everything its tools start.
 
-When something an agent runs uses too much memory, the kernel kills the largest process in that agent's scope, which is almost always the runaway tool. The agent sees the command fail with `Killed` (exit 137) and carries on. The agent host, the other agents and the desktop are not touched. Processes in agents' scopes also go first if the whole machine runs out of memory, and systemd-oomd picks them before strata's own services.
+When something an agent runs uses too much memory, the kernel kills the largest process in that agent's scope, which is almost always the runaway tool. The agent sees the command fail with `Killed` (exit 137) and carries on. The agent host, the other agents and the desktop are not touched. Processes in agents' scopes also go first if the whole machine runs out of memory.
 
 | Option | Default | Limits |
 |---|---|---|
@@ -439,6 +439,7 @@ When something an agent runs uses too much memory, the kernel kills the largest 
 
 - **See them.** `systemctl --user status strata-agents.slice` lists each agent's scope with its memory use. `journalctl -k | rg -i oom` shows what was killed.
 - **If claude itself is killed.** The session ends with "Claude Code was killed (SIGKILL), most likely for going over this agent's memory limit". Reopen it to continue, as after any restart.
+- **New limits after a switch.** They apply to the next agent started. Running agents keep theirs, except for the total, which applies at once.
 - **The limits need the memory controller delegated to the user manager.** NixOS and most distributions delegate it (`systemctl show user@$UID.service -p DelegateControllers` lists `memory`). Without it the scopes still run but nothing is limited, and the agent host logs a warning. If the host cannot start scopes at all, it runs agents as before and logs why (`journalctl --user -u strata-sidecar`).
 - **Agents in terminals.** Their limits are left to you: each terminal already has a scope of its own.
 

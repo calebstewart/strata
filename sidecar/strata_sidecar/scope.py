@@ -8,7 +8,10 @@ strata-sidecar.service's cgroup, so a runaway tool is killed within its
 agent's limit while the sidecar and the other agents carry on.
 
 The sidecar sets `STRATA_AGENT` in each Claude Code's environment, which the
-launcher uses to name the scope.
+launcher names the scope after, and `STRATA_AGENT_CLAUDE`, the Claude Code it
+runs. The launcher is a stable path (~/.config/strata/agent-launcher), so a
+switch that changes the limits applies to the next agent started, and a
+running sidecar never holds on to a store path that may be collected.
 """
 
 from __future__ import annotations
@@ -23,6 +26,8 @@ log = logging.getLogger(__name__)
 
 # The variable the launcher names each scope after.
 AGENT = "STRATA_AGENT"
+# The variable that says which Claude Code the launcher runs.
+CLAUDE = "STRATA_AGENT_CLAUDE"
 
 # What the probe may take: starting a scope and `claude -v`.
 PROBE_TIMEOUT = 30.0
@@ -36,13 +41,32 @@ def unit_name(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "_", name)[:32] or "misc"
 
 
-def works(launcher: str) -> bool:
+def find_claude(claude: str | None) -> str | None:
+    """The Claude Code to run: `claude` when given, otherwise the one the
+    Agent SDK would find itself (its bundled one, `PATH`, the usual install
+    places). None when there is none: the SDK then says so."""
+    if claude is not None:
+        return claude
+    from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+
+    try:
+        # Internal, and needs no options: only the search itself.
+        return str(object.__new__(SubprocessCLITransport)._find_cli())
+    except Exception as err:
+        log.debug("no claude found: %s", err)
+        return None
+
+
+def works(launcher: str, claude: str | None) -> bool:
     """Whether `launcher` can start a scope and run Claude Code in it: runs
     `launcher -v` once, the call the SDK's own version check makes."""
+    env = {**os.environ, AGENT: "probe"}
+    if claude is not None:
+        env[CLAUDE] = claude
     try:
         done = subprocess.run(
             [launcher, "-v"],
-            env={**os.environ, AGENT: "probe"},
+            env=env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=PROBE_TIMEOUT,
@@ -88,15 +112,15 @@ def memory_delegated(own: str | None = None, root: Path | None = None) -> bool |
 
 
 def choose(launcher: str | None, claude: str | None) -> str | None:
-    """The executable the sidecar runs Claude Code with: the launcher when
-    it works, otherwise `claude` itself (None: the SDK finds it)."""
+    """`launcher` when it works, running `claude`; None when there is
+    none, or it does not work: then agents run Claude Code themselves."""
     if launcher is None:
-        return claude
-    if not works(launcher):
+        return None
+    if not works(launcher, claude):
         log.warning(
             "running agents without their own scopes: a runaway tool can take the agent host down"
         )
-        return claude
+        return None
     if memory_delegated() is False:
         log.warning(
             "the user manager has no memory controller delegated to it, so agents' "
