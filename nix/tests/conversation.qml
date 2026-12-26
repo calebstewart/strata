@@ -529,5 +529,115 @@ Item {
             tryVerify(() => drawn() === 1, 2000, "opened, the summary is markdown");
             verify(has("Cut short."));
         }
+
+        // `n` lines of a pasted log.
+        function log(n) {
+            const lines = [];
+            for (let i = 0; i < n; i++)
+                lines.push("error[E" + i + "]: something failed at line " + i);
+            return lines.join("\n");
+        }
+
+        // The code blocks (their SelectableText) whose text is `text`.
+        function codeEdits(text) {
+            return find(list.contentItem, c => c.runs !== undefined && c.content === text && c.visible);
+        }
+
+        // The code block's box: the edit's clipper's parent.
+        function codeBox(edit) {
+            return edit.parent.parent;
+        }
+
+        // A long code block folds to its first lines, says how many it
+        // hides, and opens and folds again; its text stays whole. It
+        // stays as it was when its row is made again, and a short block
+        // is drawn as before.
+        function test_aLongCodeBlockFolds() {
+            const text = log(240);
+            push({ id: "lc", at: 0, kind: "prompt", text: "see:\n\n```\n" + text + "\n```", truncated: false,
+                   blocks: [{ type: "paragraph", markup: "see:" }, { type: "code", lang: "", text: text }] });
+            push({ id: "sc", at: 0, kind: "prompt", text: "```\nshort\n```", truncated: false,
+                   blocks: [{ type: "code", lang: "", text: "short\nblock" }] });
+            tryVerify(() => codeEdits(text).length === 1 && codeEdits("short\nblock").length === 1, 2000);
+            tryVerify(() => list.atYEnd, 2000);
+            const edit = codeEdits(text)[0];
+            const box = codeBox(edit);
+            const fold = () => find(box, c => c.objectName === "codeFold")[0];
+            verify(fold().visible);
+            compare(fold().text, "Show 228 more lines");
+            compare(edit.lineCount, 240);
+            verify(box.height < edit.implicitHeight / 10, box.height + " of " + edit.implicitHeight);
+            // Folded, the text is all there, for selecting and copying.
+            compare(edit.getText(0, edit.length).replace(/\u2028/g, "\n"), text);
+            // The message itself does not fold: its code is folded.
+            const prompt = find(list.contentItem, c => c.objectName === "promptMarkdown" && c.visible && c.blocks.length === 2 && c.blocks[1].text === text)[0];
+            compare(find(prompt.parent.parent, c => c.objectName === "promptFold" && c.visible).length, 0);
+
+            // A short block has no fold, and is as tall as its text.
+            const short = codeEdits("short\nblock")[0];
+            compare(find(codeBox(short), c => c.objectName === "codeFold" && c.visible).length, 0);
+            compare(codeBox(short).height, short.implicitHeight + 2 * Theme.spaceS);
+
+            // Opened, it is whole, the fold stays where it was clicked and
+            // the view stops following; the message still does not fold.
+            const y = Math.round(edit.mapToItem(top, 0, 0).y);
+            mouseClick(fold());
+            tryVerify(() => fold().text === "Show less", 2000);
+            wait(400);
+            compare(Math.round(edit.mapToItem(top, 0, 0).y), y);
+            compare(box.height, edit.implicitHeight + fold().height + Theme.spaceXs + 2 * Theme.spaceS);
+            verify(!conv.pinned);
+            verify(conv.expanded["lc:code:1"]);
+            compare(find(prompt.parent.parent, c => c.objectName === "promptFold" && c.visible).length, 0);
+
+            // Made again, it is still open.
+            list.positionViewAtBeginning();
+            tryVerify(() => codeEdits(text).length === 0, 2000, "its row is let go");
+            list.positionViewAtEnd();
+            tryVerify(() => codeEdits(text).length === 1, 2000);
+            tryVerify(() => find(codeBox(codeEdits(text)[0]), c => c.objectName === "codeFold")[0].text === "Show less", 2000);
+            conv.toggle("lc:code:1");
+            tryVerify(() => find(codeBox(codeEdits(text)[0]), c => c.objectName === "codeFold")[0].text === "Show 228 more lines", 2000);
+        }
+
+        // A reply's long code block folds too.
+        function test_aReplysLongCodeBlockFolds() {
+            const text = log(30);
+            push({ id: "rc", at: 0, kind: "reply", text: "```\n" + text + "\n```", truncated: false,
+                   blocks: [{ type: "code", lang: "", text: text }] });
+            tryVerify(() => codeEdits(text).length === 1, 2000);
+            const fold = find(codeBox(codeEdits(text)[0]), c => c.objectName === "codeFold")[0];
+            verify(fold.visible);
+            compare(fold.text, "Show 18 more lines");
+            tryVerify(() => list.atYEnd, 2000, "a folded block at the end is followed");
+        }
+
+        // A long prompt without code (pasted text) folds as a whole, its
+        // text all there; it opens and folds again, and a short one does
+        // not fold.
+        function test_aLongPromptFolds() {
+            const text = log(60);
+            push({ id: "lp", at: 0, kind: "prompt", text: text, truncated: false });
+            push({ id: "sp", at: 0, kind: "prompt", text: "a short one", truncated: false });
+            const body = () => find(list.contentItem, c => c.objectName === "promptBody" && c.visible && c.children.some(t => t.content === text))[0];
+            tryVerify(() => body() !== undefined, 2000);
+            tryVerify(() => list.atYEnd, 2000);
+            const edit = body().children.find(t => t.content === text);
+            const fold = () => find(body().parent, c => c.objectName === "promptFold")[0];
+            verify(fold().visible);
+            verify(/^Show \d+ more lines$/.test(fold().text), fold().text);
+            verify(body().height < edit.implicitHeight / 3, body().height + " of " + edit.implicitHeight);
+            verify(body().clip);
+            compare(edit.getText(0, edit.length), text);
+            const shortBody = find(list.contentItem, c => c.objectName === "promptBody" && c.visible && c.children.some(t => t.content === "a short one"))[0];
+            compare(find(shortBody.parent, c => c.objectName === "promptFold" && c.visible).length, 0);
+
+            mouseClick(fold());
+            tryVerify(() => fold().text === "Show less", 2000);
+            compare(body().height, edit.implicitHeight);
+            verify(!body().clip);
+            conv.toggle("lp:all");
+            tryVerify(() => fold().text !== "Show less", 2000);
+        }
     }
 }

@@ -35,6 +35,16 @@
 // `naturalWidth` is as wide as it needs to be: its widest paragraph, or all
 // of `width` with a code block, table or rule, so a short prompt's bubble
 // stays snug.
+//
+// A long code block (more than `foldLines` lines as drawn) folds to its
+// first `keepLines`, with "Show N more lines" under them (N counts the
+// code's own lines) and "Show less" once open. Folding only clips what is
+// drawn: the text is whole, so selecting it (Ctrl+A) and its copy button
+// give all of it. Whether a block is open is the caller's, by key
+// ("code:<index>"), so it outlives the delegate (`isOpen`, `foldToggled`:
+// Conversation.qml keeps it with its other open rows); without `isOpen`
+// it is kept here. `openExtra` is the height the open blocks add, so a
+// caller can tell a message long in itself from one with code opened.
 import QtQuick
 import ".."
 
@@ -50,6 +60,43 @@ Column {
     // Esc in a selection: the window gives the keyboard back to the reply box.
     signal escaped
     signal refActivated(var ref)
+
+    // Long code blocks fold: past `foldLines` lines, to `keepLines`.
+    readonly property int foldLines: 15
+    readonly property int keepLines: 12
+    // key => bool: whether that block is open, read in bindings; null to
+    // keep it here. With it, a click is `foldToggled(key)`.
+    property var isOpen: null
+    signal foldToggled(string key)
+    property var localOpen: ({})
+    property int localRev: 0
+    function opened(key) {
+        return isOpen ? !!isOpen(key) : localRev >= 0 && !!localOpen[key];
+    }
+    function toggleFold(key) {
+        if (isOpen) {
+            foldToggled(key);
+        } else {
+            localOpen[key] = !localOpen[key];
+            localRev++;
+        }
+    }
+
+    // The height each open long block adds, by index (as `widths`).
+    readonly property var extras: []
+    property int extrasRev: 0
+    function noteExtra(index, h) {
+        if ((extras[index] ?? 0) !== h) {
+            extras[index] = h;
+            extrasRev++;
+        }
+    }
+    readonly property real openExtra: {
+        let h = 0;
+        for (let i = 0; extrasRev >= 0 && i < shown.count; i++)
+            h += extras[i] ?? 0;
+        return h;
+    }
 
     // The reference under the pointer, in any block; null for none.
     property var hoveredRef: null
@@ -357,8 +404,31 @@ Column {
                 id: codeBlock
 
                 Rectangle {
+                    id: box
+
+                    readonly property string foldKey: "code:" + blk.index
+                    readonly property string source: blk.block.text ?? ""
+                    readonly property real lineHeight: code.lineCount > 0 ? code.implicitHeight / code.lineCount : 0
+                    readonly property bool folds: code.lineCount > root.foldLines
+                    readonly property bool open: root.opened(foldKey)
+                    readonly property real keptHeight: root.keepLines * lineHeight
+                    // The code's own lines past those shown, the last shown
+                    // one counted shown even when it wraps on below.
+                    readonly property int hidden: {
+                        if (!folds || code.width <= 0)
+                            return 0;
+                        const at = code.positionAt(code.width, keptHeight - lineHeight / 2);
+                        const text = source.replace(/\n$/, "");
+                        const count = t => t.split("\n").length;
+                        return Math.max(0, count(text) - count(text.slice(0, at)));
+                    }
+                    readonly property real extra: folds && open ? code.implicitHeight - keptHeight : 0
+                    onExtraChanged: root.noteExtra(blk.index, extra)
+                    Component.onCompleted: root.noteExtra(blk.index, extra)
+                    Component.onDestruction: root.noteExtra(blk.index, 0)
+
                     width: body.width
-                    height: code.implicitHeight + 2 * Theme.spaceS
+                    height: clipper.height + 2 * Theme.spaceS + (folds ? fold.height + Theme.spaceXs : 0)
                     radius: Theme.radiusRow
                     color: Theme.surface
                     border.width: Theme.hairline
@@ -395,22 +465,55 @@ Column {
                             // Kept while it says Copied, even off the box.
                             opacity: hover.hovered || done ? 1 : 0
                             enabled: opacity > 0
-                            payload: blk.block.text ?? ""
+                            payload: box.source
                         }
                     }
 
-                    SelectableText {
-                        id: code
+                    // Folded, the code's first lines; the rest is there,
+                    // clipped.
+                    Item {
+                        id: clipper
 
                         x: Theme.spaceM
                         y: Theme.spaceS
-                        width: parent.width - 2 * Theme.spaceM - corner.width - Theme.spaceS
-                        wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
-                        content: blk.block.text ?? ""
-                        runs: blk.block.spans ?? null
-                        color: Theme.text2
-                        font: Theme.hint
-                        onEscaped: root.escaped()
+                        width: box.width - 2 * Theme.spaceM - corner.width - Theme.spaceS
+                        height: box.folds && !box.open ? box.keptHeight : code.implicitHeight
+                        clip: box.folds && !box.open
+
+                        SelectableText {
+                            id: code
+
+                            width: parent.width
+                            wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
+                            content: box.source
+                            runs: blk.block.spans ?? null
+                            color: Theme.text2
+                            font: Theme.hint
+                            onEscaped: root.escaped()
+                        }
+                    }
+
+                    Text {
+                        id: fold
+
+                        objectName: "codeFold"
+                        visible: box.folds
+                        x: Theme.spaceM
+                        y: clipper.y + clipper.height + Theme.spaceXs
+                        textFormat: Text.PlainText
+                        text: box.open ? "Show less" : box.hidden > 0 ? "Show " + box.hidden + (box.hidden === 1 ? " more line" : " more lines") : "Show more"
+                        color: foldArea.containsMouse ? Theme.text2 : Theme.text3
+                        font: Theme.label
+
+                        MouseArea {
+                            id: foldArea
+
+                            anchors.fill: parent
+                            anchors.margins: -Theme.spaceXs
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.toggleFold(box.foldKey)
+                        }
                     }
                 }
             }
