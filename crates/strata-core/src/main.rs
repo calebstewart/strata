@@ -372,12 +372,10 @@ async fn run(config: Config) -> Result<(), String> {
     // Screen recordings (#434): gpu-screen-recorder through the portal,
     // whose picker is the share picker above; offered by the screenshot
     // toast once stopped.
+    // Only with strata's share picker: xdph's own cannot tell a recording's
+    // pick from an app's.
     let recorder = match (recording::Recorder::default_temp(), screenshots.clone()) {
-        (Some(temp), Some(screenshots)) => {
-            let expect: recording::Expect = {
-                let shares = shares.clone();
-                Arc::new(move || shares.expect_recording())
-            };
+        (Some(temp), Some(screenshots)) if config.recordings.enable => {
             Some(recording::Recorder::new(
                 temp,
                 std::time::Duration::from_secs(
@@ -389,7 +387,7 @@ async fn run(config: Config) -> Result<(), String> {
                     recorder: config.recordings.recorder.clone(),
                     hypr: hypr.locator().clone(),
                 }),
-                expect,
+                shares.clone(),
                 screenshots,
             ))
         }

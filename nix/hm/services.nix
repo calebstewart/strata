@@ -204,6 +204,8 @@ let
         # is strata's share picker below.
         recordings = {
           inherit (cfg.recordings) dir maxMinutes;
+          # Only strata's share picker can ask what to record.
+          enable = cfg.sharePicker.enable;
           recorder = lib.getExe pkgs.gpu-screen-recorder;
         };
         # The screen-share picker (crates/strata-core/src/share.rs): a

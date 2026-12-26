@@ -509,6 +509,8 @@ While it records, the red [capture segment](#camera-microphone-and-screen-in-use
 
 A recording stops by itself after 30 minutes ([`recordings.maxMinutes`](configuration.md#general)), or when `$XDG_RUNTIME_DIR`, which lives in memory, has less than 256 MiB left; the toast says why. It is video only: no sound. It records with gpu-screen-recorder, on the GPU where it can (VA-API or NVENC) and on the CPU otherwise.
 
+Recording needs strata's share picker (`sharePicker.enable`, on by default): without it, the palette does not offer it. Nothing starts when `$XDG_RUNTIME_DIR` is already nearly full; a toast says so. Save the recordings waiting in toasts (Save moves them out), or log out.
+
 `strata record` starts a recording or stops the one running (`strata record start | stop` do one each), for a bind of your own: there is no default key.
 
 **When an app takes a screenshot** through the portal (a screenshot button in Firefox, Flatpak apps, `Print` in a GNOME app), strata takes it the same way: an area picked with the pointer when the app asks you to choose (click a window for just that window, `Esc` to cancel, and the app is told you cancelled), or the focused monitor or window when it asks for one. The image goes to the app, not to a toast. Like any other shot, its file stays under `$XDG_RUNTIME_DIR` until you log out. An app that picks a colour still gets hyprpicker.

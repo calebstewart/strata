@@ -499,11 +499,13 @@ async fn a_cancelled_or_foreign_region_cancels_the_share() {
 async fn a_recordings_pick_asks_what_to_record_and_tells_the_recorder() {
     let (s, mut events) = shares(None);
     let heard = listen(&s);
-    let chosen = s.expect_recording();
+    let mut chosen = s.expect_recording();
     let (_gone_tx, gone) = oneshot::channel();
     let mut req = request();
     req.allow_token = true;
     let (picking, offer) = start(&s, &mut events, req, context(), gone).await;
+    // The recorder hears its pick started.
+    assert!((&mut chosen.started).await.is_ok());
     assert_eq!(offer["recording"], json!(true));
     // Nothing to remember, and no app asking: strata asked.
     assert_eq!(offer["allowToken"], json!(false));
@@ -517,8 +519,8 @@ async fn a_recordings_pick_asks_what_to_record_and_tells_the_recorder() {
         Some("[SELECTION]/window:13")
     );
     assert_eq!(
-        chosen.await.unwrap(),
-        json!({"window": "cargo test", "class": "Alacritty", "project": 1})
+        chosen.chosen.await.unwrap(),
+        RecordingPick::Chosen(json!({"window": "cargo test", "class": "Alacritty", "project": 1}))
     );
     // The capture listener hears nothing: the recorder names it.
     assert!(heard.lock().unwrap().is_empty());
@@ -550,7 +552,7 @@ async fn a_cancelled_recording_pick_drops_the_recorders_answer() {
     s.shown(id).unwrap();
     s.cancel(id).unwrap();
     assert_eq!(picking.await.unwrap().unwrap(), None);
-    assert!(chosen.await.is_err());
+    assert!(chosen.chosen.await.is_err());
 }
 
 #[tokio::test]
@@ -573,7 +575,10 @@ async fn a_recordings_region_is_drawn_and_told() {
         picking.await.unwrap().unwrap().as_deref(),
         Some("[SELECTION]/region:DP-3@1,2,30,40")
     );
-    assert_eq!(chosen.await.unwrap(), json!({"region": "DP-3"}));
+    assert_eq!(
+        chosen.chosen.await.unwrap(),
+        RecordingPick::Chosen(json!({"region": "DP-3"}))
+    );
 }
 
 #[tokio::test]
@@ -584,4 +589,47 @@ async fn a_recording_gone_before_its_pick_leaves_the_next_to_the_app() {
     let (_picking, offer) = start(&s, &mut events, request(), context(), gone).await;
     assert_eq!(offer["recording"], json!(false));
     assert_eq!(offer["requester"], json!({"class": "chromium"}));
+}
+
+#[tokio::test]
+async fn a_recording_stopped_during_its_pick_closes_the_picker() {
+    let (s, mut events) = shares(None);
+    let chosen = s.expect_recording();
+    let (_gone_tx, gone) = oneshot::channel();
+    let (picking, offer) = start(&s, &mut events, request(), context(), gone).await;
+    let id = offer["id"].as_u64().unwrap();
+    s.shown(id).unwrap();
+    s.cancel_recording();
+    // xdph hears it was cancelled, and the palette closes.
+    assert_eq!(picking.await.unwrap().unwrap(), None);
+    assert_eq!(next(&mut events, "share.closed").await, json!({"id": id}));
+    assert!(chosen.chosen.await.is_err());
+    // An app's pick after it is its own.
+    let (_gone_tx, gone) = oneshot::channel();
+    let (_picking, offer) = start(&s, &mut events, request(), context(), gone).await;
+    assert_eq!(offer["recording"], json!(false));
+}
+
+#[tokio::test]
+async fn a_recording_stopped_before_its_pick_leaves_the_next_to_the_app() {
+    let (s, mut events) = shares(None);
+    let _chosen = s.expect_recording();
+    s.cancel_recording();
+    let (_gone_tx, gone) = oneshot::channel();
+    let (_picking, offer) = start(&s, &mut events, request(), context(), gone).await;
+    assert_eq!(offer["recording"], json!(false));
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_shell_fails_the_recordings_pick_with_why() {
+    let (s, mut events) = shares(None);
+    let chosen = s.expect_recording();
+    let (_gone_tx, gone) = oneshot::channel();
+    let (picking, _offer) = start(&s, &mut events, request(), context(), gone).await;
+    // share.shown never comes.
+    assert!(picking.await.unwrap().is_err());
+    assert_eq!(
+        chosen.chosen.await.unwrap(),
+        RecordingPick::Failed("the strata shell did not show the share picker".into())
+    );
 }

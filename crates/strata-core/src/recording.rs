@@ -9,7 +9,12 @@
 //! first ([`crate::share::Shares::expect_recording`]), so that pick asks what to
 //! record, never gives a restore token, and tells the recorder what was
 //! chosen. Closing the picker cancels the recording: gpu-screen-recorder
-//! is stopped and its file removed.
+//! is stopped and its file removed. Stopping the recording while its
+//! picker is up closes the picker. A pick that does not start within
+//! [`PICK_WAIT`] (xdph runs its own picker: `sharePicker.enable` is off,
+//! or xdph has not read strata's config since login) fails the recording,
+//! as does a picker no shell shows. A recording is not started when the
+//! temporary directory already has less than [`MIN_FREE`] left.
 //!
 //! While it records, the `recording` part says so, with when it started
 //! and what it records, and the capture service (crate::capture) names
@@ -44,6 +49,7 @@ use crate::capture;
 use crate::notifications::Notifications;
 use crate::rpc::Registry;
 use crate::screenshot::{self, Media, Screenshots};
+use crate::share::{ExpectedPick, RecordingPick};
 use crate::state::StateHub;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -58,6 +64,12 @@ pub const SHARE_END_WAIT: Duration = Duration::from_secs(2);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often the limits are checked while recording.
 const CHECK_EVERY: Duration = Duration::from_secs(1);
+/// How long gpu-screen-recorder may take to ask the portal (setting up
+/// its GPU first) before the recording is given up.
+pub const PICK_WAIT: Duration = Duration::from_secs(20);
+/// Why a pick that never started failed, for the user.
+const NO_PICK: &str = "The share picker never asked what to record: xdph may be running its own. \
+Is programs.strata.sharePicker.enable on? xdph reads it at login.";
 
 /// The recorder, behind a trait so tests need no compositor.
 pub trait Tools: Send + Sync {
@@ -94,8 +106,23 @@ impl Offer for Screenshots {
     }
 }
 
-/// Asks the share service for the next pick ([`crate::share::Shares::expect_recording`]).
-pub type Expect = Arc<dyn Fn() -> oneshot::Receiver<Value> + Send + Sync>;
+/// The share service's side of a recording's pick (crate::share::Shares).
+pub trait Picks: Send + Sync {
+    /// The next pick is the recording's.
+    fn expect(&self) -> ExpectedPick;
+    /// The recording stopped before its pick was answered.
+    fn cancel(&self);
+}
+
+impl Picks for crate::share::Shares {
+    fn expect(&self) -> ExpectedPick {
+        self.expect_recording()
+    }
+
+    fn cancel(&self) {
+        self.cancel_recording();
+    }
+}
 /// Tells the capture service of the recording.
 pub type CaptureSink = Arc<dyn Fn(Option<capture::Recording>) + Send + Sync>;
 
@@ -129,7 +156,7 @@ pub struct Recorder {
     hub: Arc<StateHub>,
     router: Arc<Notifications>,
     tools: Arc<dyn Tools>,
-    expect: Expect,
+    picks: Arc<dyn Picks>,
     offer: Arc<dyn Offer>,
     capture: OnceLock<CaptureSink>,
     /// What runs now, and how to stop it.
@@ -148,7 +175,7 @@ impl Recorder {
         hub: Arc<StateHub>,
         router: Arc<Notifications>,
         tools: Arc<dyn Tools>,
-        expect: Expect,
+        picks: Arc<dyn Picks>,
         offer: Arc<dyn Offer>,
     ) -> Arc<Self> {
         let this = Arc::new(Self {
@@ -157,7 +184,7 @@ impl Recorder {
             hub,
             router,
             tools,
-            expect,
+            picks,
             offer,
             capture: OnceLock::new(),
             state: Mutex::new(State {
@@ -165,7 +192,7 @@ impl Recorder {
                 stop: None,
             }),
         });
-        this.publish(&Phase::Idle);
+        this.set_phase(Phase::Idle);
         this
     }
 
@@ -198,9 +225,12 @@ impl Recorder {
         );
     }
 
+    /// Sets the phase and publishes it, under the lock: a `start` racing
+    /// the end of the last recording cannot be published over.
     fn set_phase(&self, phase: Phase) {
-        self.state().phase = phase.clone();
+        let mut state = self.state();
         self.publish(&phase);
+        state.phase = phase;
     }
 
     fn tell_capture(&self, recording: Option<capture::Recording>) {
@@ -220,16 +250,14 @@ impl Recorder {
             }
             state.phase = Phase::Picking;
             state.stop = Some(tx);
+            self.publish(&Phase::Picking);
         }
-        self.publish(&Phase::Picking);
         let this = self.clone();
         tokio::spawn(async move {
             this.session(rx).await;
-            {
-                let mut state = this.state();
-                state.phase = Phase::Idle;
-                state.stop = None;
-            }
+            let mut state = this.state();
+            state.phase = Phase::Idle;
+            state.stop = None;
             this.publish(&Phase::Idle);
         });
         Ok(())
@@ -277,41 +305,91 @@ impl Recorder {
                 return;
             }
         };
+        if self
+            .tools
+            .free(&self.temp)
+            .is_some_and(|free| free < MIN_FREE)
+        {
+            self.offer.fail(
+                "Recording not started",
+                "The temporary folder is nearly full. Save the recordings waiting in \
+their toasts (Save moves them out), or log out.",
+            );
+            return;
+        }
         // Expected before the recorder can ask, so its pick is known.
-        let mut pick = (self.expect)();
+        let ExpectedPick {
+            mut started,
+            mut chosen,
+        } = self.picks.expect();
         let mut running = match self.tools.start(&path) {
             Ok(running) => running,
             Err(err) => {
+                self.picks.cancel();
                 remove(&path);
                 self.offer.fail("Recording failed", &err);
                 return;
             }
         };
 
-        // The pick: what to record, the recorder failing first, or a stop.
-        let target = tokio::select! {
-            picked = &mut pick => picked.ok(),
-            exited = running.wait() => {
-                // The picker closing cancels the portal request, and the
-                // recorder exits: a cancel is no failure.
-                let cancelled = matches!(pick.try_recv(), Err(oneshot::error::TryRecvError::Closed));
-                if let Err(err) = exited {
-                    if !cancelled {
-                        self.offer.fail("Recording failed", &err);
+        // The pick: it starts, then what to record is chosen; or the
+        // recorder exits first, or the user stops it.
+        let waited = tokio::time::sleep(PICK_WAIT);
+        tokio::pin!(waited);
+        let mut asked = false;
+        let failed: Option<String> = loop {
+            tokio::select! {
+                begun = &mut started, if !asked => {
+                    if begun.is_err() {
+                        break Some(NO_PICK.into());
                     }
+                    asked = true;
                 }
-                remove(&path);
-                return;
+                () = &mut waited, if !asked => break Some(NO_PICK.into()),
+                picked = &mut chosen => match picked {
+                    Ok(RecordingPick::Chosen(target)) => {
+                        return self.recording(running, path, project, target, stop).await;
+                    }
+                    Ok(RecordingPick::Failed(why)) => break Some(why),
+                    // Cancelled in the picker.
+                    Err(_) => break None,
+                },
+                exited = running.wait() => {
+                    // The picker closing cancels the portal request, and
+                    // the recorder exits: a cancel is no failure.
+                    let why = match chosen.try_recv() {
+                        Ok(RecordingPick::Failed(why)) => Some(why),
+                        Err(oneshot::error::TryRecvError::Closed) => None,
+                        _ => exited.err(),
+                    };
+                    self.picks.cancel();
+                    remove(&path);
+                    if let Some(why) = why {
+                        self.offer.fail("Recording failed", &why);
+                    }
+                    return;
+                }
+                _ = stop.recv() => break None,
             }
-            _ = stop.recv() => None,
         };
-        let Some(target) = target else {
-            running.kill();
-            let _ = running.wait().await;
-            remove(&path);
-            return;
-        };
+        self.picks.cancel();
+        running.kill();
+        let _ = running.wait().await;
+        remove(&path);
+        if let Some(why) = failed {
+            self.offer.fail("Recording failed", &why);
+        }
+    }
 
+    /// Records `target` until it is stopped, then offers the file.
+    async fn recording(
+        &self,
+        mut running: Box<dyn Running>,
+        path: PathBuf,
+        project: Option<String>,
+        target: Value,
+        mut stop: mpsc::UnboundedReceiver<Why>,
+    ) {
         let started_at = Instant::now();
         let started = unix_ms();
         self.set_phase(Phase::Recording {

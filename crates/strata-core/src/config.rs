@@ -490,6 +490,10 @@ impl Default for ScreenshotsConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecordingsConfig {
+    /// Whether the palette offers recordings: only with strata's share
+    /// picker (`programs.strata.sharePicker.enable`), which asks what to
+    /// record.
+    pub enable: bool,
     /// Where Save puts a recording, made if missing. `~/` is the home
     /// directory; unset, `~/Videos/Recordings`.
     pub dir: Option<String>,
@@ -502,6 +506,7 @@ pub struct RecordingsConfig {
 impl Default for RecordingsConfig {
     fn default() -> Self {
         Self {
+            enable: true,
             dir: None,
             recorder: "gpu-screen-recorder".into(),
             max_minutes: 30,
@@ -978,7 +983,7 @@ mod tests {
                 "spend": {"weeklyAlertUsd": 50},
                 "battery": {"low": 25, "critical": 7, "criticalAction": "hibernate", "powerSaver": 15},
                 "screenshots": {"dir": "/home/u/Shots", "grimblast": "/bin/grimblast", "copy": "/bin/wl-copy", "open": "/bin/xdg-open"},
-                "recordings": {"dir": "~/Clips", "recorder": "/bin/gpu-screen-recorder", "maxMinutes": 10},
+                "recordings": {"enable": false, "dir": "~/Clips", "recorder": "/bin/gpu-screen-recorder", "maxMinutes": 10},
                 "share": {"slurp": "/bin/slurp"},
                 "capture": {"pwDump": "/bin/pw-dump"},
                 "clipboardHistory": {"enabled": true, "maxEntries": 20, "maxTextBytes": 1024, "maxImageBytes": 2048, "maxTotalBytes": 4096, "excludeClasses": ["KeePassXC"], "excludeSources": ["chrome-extension://x/"]},
@@ -997,6 +1002,7 @@ mod tests {
         assert_eq!(
             config.recordings,
             RecordingsConfig {
+                enable: false,
                 dir: Some("~/Clips".into()),
                 recorder: "/bin/gpu-screen-recorder".into(),
                 max_minutes: 10,
