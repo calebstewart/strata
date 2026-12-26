@@ -2,10 +2,11 @@
 # charge limit becomes UPower's hwdb entry and turns UPower on, and without
 # one the module adds nothing for it. polkit (#359) is on by default, with
 # its agent-helper socket, and stays off with polkit.enable = false. dconf
-# (#418) is always on. gnomeKeyring.enable (#444) turns gnome-keyring on and
-# starts its secrets component, from the wrapper, before the graphical
-# session; without it the module adds neither, and with gnome-keyring forced
-# off the configuration is refused.
+# (#418) is always on. NIXOS_OZONE_WL (#450) is set by default, and not
+# with ozoneWayland.enable = false. gnomeKeyring.enable (#444) turns
+# gnome-keyring on and starts its secrets component, from the wrapper,
+# before the graphical session; without it the module adds neither, and
+# with gnome-keyring forced off the configuration is refused.
 {
   pkgs,
   nixpkgs,
@@ -34,6 +35,7 @@ let
   limited = eval { chargeLimit = 85; };
   plain = eval { };
   noPolkit = eval { polkit.enable = false; };
+  noOzone = eval { ozoneWayland.enable = false; };
   keyring = eval { gnomeKeyring.enable = true; };
   keyringSecrets = keyring.systemd.user.services.gnome-keyring-secrets;
   keyringForcedOff = evalWith { gnomeKeyring.enable = true; } {
@@ -48,6 +50,8 @@ assert plain.security.polkit.enable;
 assert plain.systemd.sockets ? "polkit-agent-helper";
 assert !noPolkit.security.polkit.enable;
 assert plain.programs.dconf.enable;
+assert plain.environment.sessionVariables.NIXOS_OZONE_WL == "1";
+assert !(noOzone.environment.sessionVariables ? NIXOS_OZONE_WL);
 assert keyring.services.gnome.gnome-keyring.enable;
 assert
   keyringSecrets.serviceConfig.ExecStart

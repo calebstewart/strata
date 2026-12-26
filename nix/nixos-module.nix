@@ -1,7 +1,8 @@
 # strata's NixOS module: the system half of what the home-manager module
 # cannot do as the user: the battery's charge limit (#244), polkit for
-# strata's authentication agent (#359), dconf (#418), and gnome-keyring's
-# secrets component for the lock screen (#444).
+# strata's authentication agent (#359), dconf (#418), Wayland for nixpkgs'
+# Electron and Chromium apps (#450), and gnome-keyring's secrets component
+# for the lock screen (#444).
 #
 # dconf is on, not as a default: the home-manager module writes dconf keys
 # (the sound theme, for libcanberra apps), and home-manager's activation
@@ -22,6 +23,11 @@
 # 60-upower-battery.hwdb and so wins for the same match. The start threshold
 # (only some batteries have one) stays 10 below the end, as in UPower's
 # default.
+#
+# NIXOS_OZONE_WL=1 has nixpkgs' Electron and Chromium wrappers pass the
+# Ozone Wayland flags when there is a Wayland display; without it those
+# apps run under XWayland, blurry at a fractional scale. The home-manager
+# module sets ELECTRON_OZONE_PLATFORM_HINT for Electron apps from elsewhere.
 #
 # gnome-keyring: the lock screen hands the typed password to
 # pam_gnome_keyring (home-manager's programs.strata.lock.gnomeKeyring). The
@@ -51,6 +57,18 @@ in
         authentication agent, which home-manager's
         `programs.strata.polkit.enable` registers in the session. polkit's
         agent helper comes with it (`polkit-agent-helper.socket`).
+      '';
+    };
+
+    ozoneWayland.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      example = false;
+      description = ''
+        Have nixpkgs' Electron and Chromium apps use Wayland instead of
+        XWayland: sets `NIXOS_OZONE_WL=1` in the session
+        (`environment.sessionVariables`, as a default), which their
+        wrappers read. Applies from the next login.
       '';
     };
 
@@ -91,6 +109,9 @@ in
     }
     (lib.mkIf cfg.polkit.enable {
       security.polkit.enable = lib.mkDefault true;
+    })
+    (lib.mkIf cfg.ozoneWayland.enable {
+      environment.sessionVariables.NIXOS_OZONE_WL = lib.mkDefault "1";
     })
     (lib.mkIf cfg.gnomeKeyring.enable {
       services.gnome.gnome-keyring.enable = lib.mkDefault true;
