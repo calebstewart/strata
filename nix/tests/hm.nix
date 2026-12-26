@@ -206,6 +206,15 @@ let
         }
       ];
     }).config;
+  # The cursor turned off in home-manager, with strata's left as it comes.
+  themeNoCursorHm =
+    (hm.extendModules {
+      modules = [
+        {
+          home.pointerCursor.enable = false;
+        }
+      ];
+    }).config;
   # A stand-in for hyprqt6engine, laid out as its own flake builds it:
   # plugins in lib/qt-6, one level above where Qt looks in a profile.
   hyprQtEngine = pkgs.runCommand "hyprqt6engine-stand-in" { } ''
@@ -776,6 +785,10 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     )
   } = '{"XCURSOR_SIZE":24,"XCURSOR_THEME":"Adwaita"}' \
     || { echo "the cursor does not reach systemd's user environment"; exit 1; }
+  # Qt's platform theme and plugin path reach Hyprland's env too.
+  grep -q 'QT_QPA_PLATFORMTHEME.*qt6ct' ${files}/.config/hypr/${hyprFile} \
+    && grep -q 'QT_PLUGIN_PATH.*lib/qt-6/plugins' ${files}/.config/hypr/${hyprFile} \
+    || { echo "Qt's platform theme does not reach Hyprland's env"; cat ${files}/.config/hypr/${hyprFile}; exit 1; }
   ${luaOnly ''
     # The toolkits' theme (#447), as it comes: GTK 3 on adw-gtk3's dark
     # variant, GTK 4 with no theme, the palette as libadwaita's named
@@ -819,6 +832,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     # Highlight the 13th).
     qtct=${files}/.config/qt6ct/qt6ct.conf
     grep -qx 'style=Fusion' $qtct && grep -qx 'custom_palette=true' $qtct \
+      && grep -qx 'fixed="monospace,9"' $qtct \
       && grep -qx 'icon_theme=Papirus-Dark' $qtct \
       || { echo "unexpected qt6ct.conf"; cat $qtct; exit 1; }
     qtColors=$(sed -n 's/^color_scheme_path=//p' $qtct)
@@ -881,6 +895,18 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
       && grep -qx 'icon_theme = MyIcons' $own/hypr/hyprtoolkit.conf \
       && grep -q 'XCURSOR_THEME.*MyCursor' $own/hypr/${hyprFile} \
       || { echo "the user's own themes do not win"; cat $own/gtk-3.0/settings.ini $own/hypr/hyprtoolkit.conf; exit 1; }
+    # A cursor of the user's own keeps home-manager's size, not strata's 24.
+    grep -qx 'gtk-cursor-theme-size=32' $own/gtk-3.0/settings.ini \
+      && grep -q 'XCURSOR_SIZE.*32' $own/hypr/${hyprFile} \
+      || { echo "a cursor of the user's own takes strata's size"; cat $own/gtk-3.0/settings.ini; exit 1; }
+    # The cursor off in home-manager: no cursor variables anywhere.
+    test ${
+      pkgs.lib.boolToString (themeNoCursorHm.systemd.user.sessionVariables ? XCURSOR_THEME)
+    } = false \
+      && ! grep -q XCURSOR ${themeNoCursorHm.home-files}/.config/hypr/${hyprFile} \
+      || { echo "home.pointerCursor.enable = false still sets XCURSOR variables"; exit 1; }
+    ! grep -q QT_ $own/hypr/${hyprFile} \
+      || { echo "Qt's variables are in Hyprland's env beside another platform theme"; exit 1; }
     ! test -e $own/qt6ct \
       || { echo "qt6ct.conf is written beside another platform theme"; exit 1; }
     test ${

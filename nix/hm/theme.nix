@@ -122,12 +122,30 @@ let
     && !qtStyled
     && config.qt.platformTheme != null
     && config.qt.platformTheme.name == platformTheme.name;
-  qtctSettings.Appearance = {
-    style = "Fusion";
-    custom_palette = true;
-    color_scheme_path = "${qtColors}";
-  }
-  // lib.optionalAttrs (iconTheme != null) { icon_theme = iconTheme; };
+  qtctSettings = {
+    Appearance = {
+      style = "Fusion";
+      custom_palette = true;
+      color_scheme_path = "${qtColors}";
+    }
+    // lib.optionalAttrs (iconTheme != null) { icon_theme = iconTheme; };
+    # Qt's own fixed font, as without a platform theme. qt6ct gives apps
+    # that ask for the system's monospace font the general one when this is
+    # unset. The general font is left to Qt.
+    Fonts.fixed = ''"monospace,9"'';
+  };
+  # Hyprland's `env` for these variables, each with the value systemd's user
+  # environment has, so a value of the user's own there holds for both.
+  hyprEnv = map (
+    name:
+    let
+      pair = [
+        name
+        (toString config.systemd.user.sessionVariables.${name})
+      ];
+    in
+    if isLua then { _args = pair; } else lib.concatStringsSep "," pair
+  );
   # Key by key, so a qt6ct setting of the user's own (a font) joins these.
   qtctDefaults = lib.mapAttrs (_: lib.mapAttrs (_: lib.mkDefault)) qtctSettings;
   # Whether the icon theme in use is strata's and nothing installs it:
@@ -389,34 +407,38 @@ in
         enable = lib.mkDefault true;
         package = lib.mkDefault t.cursor.package;
         name = lib.mkDefault (byScheme t.cursor.name);
-        size = lib.mkDefault t.cursor.size;
+        # The size goes with strata's own cursor: under a cursor of the
+        # user's own, home-manager's default size stays as it was.
+        size = lib.mkIf (cursor.name == byScheme t.cursor.name) (lib.mkDefault t.cursor.size);
         gtk.enable = lib.mkDefault true;
       };
-      # What strata-core starts gets the systemd user manager's environment,
-      # not Hyprland's or a login shell's (as ozone.nix has it). Qt reads the
-      # cursor from there.
+    })
+
+    # The session's variables where a login shell's do not reach
+    # (home-manager's session variables are a login shell's): Hyprland's
+    # `env`, for what Hyprland draws, hands to XWayland and starts from its
+    # binds, and systemd's user environment, for what strata-core starts (as
+    # ozone.nix has it). The cursor is whichever `home.pointerCursor` ended
+    # up with, and none when that is off.
+    (lib.mkIf (on && hasCursor) {
       systemd.user.sessionVariables = {
         XCURSOR_THEME = lib.mkDefault cursor.name;
         XCURSOR_SIZE = lib.mkDefault cursor.size;
       };
     })
-
-    # Hyprland draws the cursor over its own surfaces and hands the theme to
-    # XWayland, from its environment, which home-manager's session variables
-    # reach only when a login shell started it.
     (lib.mkIf (on && hasCursor && cfg.hyprland.enable) {
-      wayland.windowManager.hyprland.settings.env =
-        map (pair: if isLua then { _args = pair; } else lib.concatStringsSep "," pair)
-          [
-            [
-              "XCURSOR_THEME"
-              cursor.name
-            ]
-            [
-              "XCURSOR_SIZE"
-              (toString cursor.size)
-            ]
-          ];
+      wayland.windowManager.hyprland.settings.env = hyprEnv [
+        "XCURSOR_THEME"
+        "XCURSOR_SIZE"
+      ];
+    })
+    # Qt's platform theme and where its plugin is, which home-manager's Qt
+    # module puts in systemd's environment itself.
+    (lib.mkIf (on && t.qt.enable && qtIsOurs && cfg.hyprland.enable) {
+      wayland.windowManager.hyprland.settings.env = hyprEnv [
+        "QT_QPA_PLATFORMTHEME"
+        "QT_PLUGIN_PATH"
+      ];
     })
   ];
 }
