@@ -235,7 +235,9 @@ in
     home.activation.strataKdeSounds = lib.hm.dag.entryAfter [ "writeBoundary" ] (
       if sound.disableKdeSounds then
         ''
-          if [ "$(${lib.getExe' kconfig "kreadconfig6"} ${kdeSoundsKey})" != false ]; then
+          # Exit status 0: on, as KConfig reads it (false, False, 0, off and no
+          # are all off), or unset.
+          if ${lib.getExe' kconfig "kreadconfig6"} ${kdeSoundsKey} --type bool --default true; then
             if run ${lib.getExe' kconfig "kwriteconfig6"} ${kdeSoundsKey} --type bool false; then
               run mkdir -p "$(dirname ${kdeSoundsMarker})" && run touch ${kdeSoundsMarker}
             else
