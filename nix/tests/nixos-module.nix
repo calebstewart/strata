@@ -5,7 +5,8 @@
 # (#418) is always on. Portals (#446): xdg.portal is on by default, with the
 # paths home-manager's xdg.portal asserts, gtk, the default route as a config
 # package (nothing in /etc/xdg), and no warning or failed assertion of
-# NixOS's own; portals.enable = false leaves it off.
+# NixOS's own; portals.enable = false leaves it off. NIXOS_OZONE_WL (#450)
+# is set by default, and not with ozoneWayland.enable = false.
 {
   pkgs,
   nixpkgs,
@@ -33,6 +34,7 @@ let
   plain = eval { };
   noPolkit = eval { polkit.enable = false; };
   noPortals = eval { portals.enable = false; };
+  noOzone = eval { ozoneWayland.enable = false; };
 in
 assert limited.services.upower.enable;
 assert pkgs.lib.hasInfix "battery:*:*:dmi:*\n CHARGE_LIMIT=75,85\n" limited.services.udev.extraHwdb;
@@ -53,4 +55,6 @@ assert
 assert !pkgs.lib.any (pkgs.lib.hasInfix "xdg-desktop-portal") plain.warnings;
 assert pkgs.lib.all (a: a.assertion) plain.assertions;
 assert !noPortals.xdg.portal.enable;
+assert plain.environment.sessionVariables.NIXOS_OZONE_WL == "1";
+assert !(noOzone.environment.sessionVariables ? NIXOS_OZONE_WL);
 pkgs.runCommand "strata-nixos-module" { } "touch $out"

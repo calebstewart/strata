@@ -1,7 +1,8 @@
 # strata's NixOS module: the system half of what the home-manager module
 # cannot do as the user: the battery's charge limit (#244), polkit for
-# strata's authentication agent (#359), dconf (#418), and what the portals
-# need of the system (#446).
+# strata's authentication agent (#359), dconf (#418), Wayland for
+# nixpkgs' Electron and Chromium apps (#450), and what the portals need of
+# the system (#446).
 #
 # Portals: the routing and the backends are the home's (nix/hm/portals.nix).
 # What home-manager's xdg.portal needs of the system, as a NixOS module with
@@ -37,6 +38,11 @@
 # 60-upower-battery.hwdb and so wins for the same match. The start threshold
 # (only some batteries have one) stays 10 below the end, as in UPower's
 # default.
+#
+# NIXOS_OZONE_WL=1 has nixpkgs' Electron and Chromium wrappers pass the
+# Ozone Wayland flags when there is a Wayland display; without it those
+# apps run under XWayland, blurry at a fractional scale. The home-manager
+# module sets ELECTRON_OZONE_PLATFORM_HINT for Electron apps from elsewhere.
 {
   lib,
   config,
@@ -71,6 +77,18 @@ in
         profiles, which home-manager's `xdg.portal` needs when home-manager
         is a NixOS module with `useUserPackages`. The routing and strata's
         backend are home-manager's `programs.strata.portals`.
+      '';
+    };
+
+    ozoneWayland.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      example = false;
+      description = ''
+        Have nixpkgs' Electron and Chromium apps use Wayland instead of
+        XWayland: sets `NIXOS_OZONE_WL=1` in the session
+        (`environment.sessionVariables`, as a default), which their
+        wrappers read. Applies from the next login.
       '';
     };
 
@@ -110,6 +128,9 @@ in
           '')
         ];
       };
+    })
+    (lib.mkIf cfg.ozoneWayland.enable {
+      environment.sessionVariables.NIXOS_OZONE_WL = lib.mkDefault "1";
     })
     (lib.mkIf (cfg.chargeLimit != null) {
       services.upower.enable = lib.mkDefault true;
