@@ -1155,6 +1155,16 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "the scratch panel's layer is not blurred"; exit 1; }
   ! grep -qE 'stay_focused|dim_around' "$panelHypr" \
     || { echo "the scratch window's rules stay with the panel backend"; grep -nE 'stay_focused|dim_around' "$panelHypr"; exit 1; }
+  # Esc over a space reaches the panel's terminal: the rule looks for its
+  # layer, not for a scratch window (Lua only, as the Esc bind is).
+  ${pkgs.lib.optionalString isLua ''
+    grep -qF 'hl.get_layers({ namespace = "strata-scratch" })' "$panelHypr" \
+      && grep -qF 'layer.mapped ~= false and layer.keyboard_interactivity ~= 0' "$panelHypr" \
+      && ! grep -qF 'w.class == "strata-scratch"' "$panelHypr" \
+      || { echo "Esc does not reach the scratch panel over a space"; exit 1; }
+    ! grep -qF 'get_layers' "$hypr" \
+      || { echo "the default Esc rule looks for the scratch panel"; exit 1; }
+  ''}
   grep -q 'scratch toggle' "$panelHypr" \
     || { echo "the scratch key is gone with the panel backend"; exit 1; }
 

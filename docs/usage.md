@@ -562,7 +562,7 @@ While a space is shown, `Esc` closes it and returns you to where you were. Every
 - **The wheel scrolls tmux's history** (its copy mode, left when you scroll back down or press `q`). A drag selects there and copies to the clipboard when released. `Shift`+drag selects in the terminal itself, and `Ctrl+Shift+C` copies that; `Ctrl+Shift+V` pastes.
 - Programs see `TERM=tmux-256color`. Colours are 256 and 24-bit; inline images (kitty, sixel) are not drawn.
 - **Changing the backend** leaves the other one's scratches where they are, out of reach of the key: exit your open scratches first (or close their windows, or `tmux -L strata-scratch kill-server`).
-- **Not yet:** over comms or research, `Esc` closes the space rather than reaching the terminal (the rule that passes it on looks for the scratch's window). The pop-in is the palette's fade, not Alacritty's.
+- **`Esc` goes to the terminal**, even over comms or research, as with the window (Lua config, where `Esc` closes a space at all). The pop-in is the palette's fade, not Alacritty's.
 
 ## Lock and idle
 
