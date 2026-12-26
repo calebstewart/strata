@@ -324,11 +324,13 @@ function approveActions(projects) {
 // "<project> opens with…" for each project (project.firstOpen, #365:
 // Palette.qml's `opensFor` mode, firstopen.js), "Rename <project>…" for
 // each project (project.rename: Palette.qml then
-// takes the new name in the input), and "Forget <project>" for a closed one
-// with no windows left (project.forget, on a second Enter, whose row says
-// what goes with it): one whose
-// repository moved or is gone. Home is neither: leave it out of `projects`.
-// strata-core refuses a project that still has agents, and says so.
+// takes the new name in the input), "Close <project>" for an open one
+// (project.close, at once: it only hides the windows, and opening the
+// project brings them back; agents keep running), and "Forget <project>"
+// for a closed one with no windows left (project.forget, on a second Enter,
+// whose row says what goes with it): one whose repository moved or is
+// gone. Home is none of these: it is skipped here.
+// strata-core refuses to forget a project that still has agents, and says so.
 function projectActions(projects) {
     const out = [];
     for (const p of projects ?? []) {
@@ -352,6 +354,16 @@ function projectActions(projects) {
             hint: "project.rename",
             rename: p
         });
+        if (p.open)
+            out.push({
+                kind: "action",
+                key: "close:" + p.path,
+                glyph: "⇲",
+                label: "Close " + p.name,
+                extra: "close hide project windows park " + p.path,
+                hint: "project.close",
+                close: p
+            });
         if (!p.open && p.windows === 0)
             out.push({
                 kind: "action",
@@ -367,6 +379,29 @@ function projectActions(projects) {
             });
     }
     return out;
+}
+
+// A project row's hint: "active", "on DP-2", "home", "open", or "closed".
+// Closing hides windows and leaves agents running, so a closed project
+// that still holds any says how many: "closed · 4 hidden · 2 agents".
+// `agents` is the `agents` part; intake conversations are not counted.
+function projectHint(p, agents) {
+    if (p.active)
+        return "active";
+    if (p.monitor)
+        return "on " + p.monitor;
+    if (p.home)
+        return "home";
+    if (p.open)
+        return "open";
+    const parts = ["closed"];
+    if (p.windows > 0)
+        parts.push(p.windows + " hidden");
+    // `project` is the id as a string, set for agents in a terminal too.
+    const live = (agents ?? []).filter(a => a.intake !== true && a.project !== null && a.project !== undefined && String(a.project) === String(p.id)).length;
+    if (live > 0)
+        parts.push(live + (live === 1 ? " agent" : " agents"));
+    return parts.join(" · ");
 }
 
 // --- timed focus mode (#248) ---------------------------------------------
