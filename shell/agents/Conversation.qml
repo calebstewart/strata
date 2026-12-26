@@ -20,6 +20,13 @@
 // in an expanded tool call (a command, an edit, a file written or read) is
 // coloured by syntax from strata-core's spans (ToolDetail.qml).
 //
+// A long code block in a prompt or a reply folds to its first lines
+// (Markdown.qml), and a prompt long in itself (code blocks counted
+// folded) folds as a whole, to `keepLines` lines under a fade, with "Show
+// N more lines". Both are open rows like a tool call (`expanded`, by the
+// row's key and "code:<index>" or "all"), so they stay as they were when
+// the row is made again, and opening one keeps the view where it is.
+//
 // Text can be selected with the mouse, within one piece of text (a
 // paragraph, a code block, a prompt, a tool's input or output:
 // SelectableText.qml); Ctrl+C copies the selection. Hovering a message
@@ -170,6 +177,20 @@ Item {
     property var delivering: ({})
     property var heldErrors: ({})
     property var expanded: ({})
+    // key => whether that part of a row (`<row>:<part>`) is open, read in
+    // bindings; Markdown's `isOpen` for row `row`.
+    function partOpen(row) {
+        return part => root.rev >= 0 && !!root.expanded[row + ":" + part];
+    }
+    // A prompt longer than `foldLines` lines of body text folds to `keepLines`.
+    readonly property int foldLines: 20
+    readonly property int keepLines: 12
+
+    FontMetrics {
+        id: bodyMetrics
+
+        font: Theme.body
+    }
     property var full: ({})
     property int rev: 0
     property string subscribed: ""
@@ -692,6 +713,13 @@ Item {
                         readonly property real textWidth: rendered ? promptMarkdown.naturalWidth : promptText.implicitWidth
                         readonly property var hoveredRef: rendered ? promptMarkdown.hoveredRef : promptText.hoveredRef
                         readonly property real widest: row.inner * 0.8 - 2 * Theme.spaceM
+                        // The text's height, its code blocks folded, and
+                        // whether that is long enough to fold it all.
+                        readonly property real textHeight: rendered ? promptMarkdown.implicitHeight - promptMarkdown.openExtra : promptText.implicitHeight
+                        readonly property real keptHeight: root.keepLines * bodyMetrics.height
+                        readonly property bool folds: hasText && textHeight > root.foldLines * bodyMetrics.height
+                        readonly property bool open: root.rev >= 0 && !!root.expanded[row.key + ":all"]
+                        readonly property int hiddenLines: Math.max(1, Math.round((textHeight - keptHeight) / bodyMetrics.height))
 
                         // Attachments or strata's lines alone: no bubble.
                         visible: !parent.brief && (anyNotes || (row.item.text ?? "") !== "" || (parent.attached.length === 0 && !parent.hasBelow))
@@ -723,30 +751,82 @@ Item {
                                 font: Theme.hint
                             }
 
-                            SelectableText {
-                                id: promptText
+                            // Folded, its first lines; the rest is there,
+                            // clipped, so selecting and copying give it all.
+                            Item {
+                                id: promptBody
 
-                                visible: bubble.hasText && !bubble.rendered
-                                width: Math.min(implicitWidth, bubble.widest)
-                                content: (row.item.text ?? "") + (row.item.truncated ? " …" : "")
-                                // Its session references, in the accent.
-                                refs: root.refRanges(row.item.text ?? "", row.item.sessionRefs)
-                                runs: root.refRuns(promptText.content.length, promptText.refs)
-                                onRefActivated: ref => root.openSessionRef(ref.agent, root.sessionInfo(ref.agent) !== null)
-                                onEscaped: root.requestReleased()
+                                objectName: "promptBody"
+                                visible: bubble.hasText
+                                width: bubble.rendered ? bubble.widest : promptText.width
+                                height: bubble.folds && !bubble.open ? bubble.keptHeight : bubble.rendered ? promptMarkdown.implicitHeight : promptText.implicitHeight
+                                clip: bubble.folds && !bubble.open
+
+                                SelectableText {
+                                    id: promptText
+
+                                    visible: bubble.hasText && !bubble.rendered
+                                    width: Math.min(implicitWidth, bubble.widest)
+                                    content: (row.item.text ?? "") + (row.item.truncated ? " …" : "")
+                                    // Its session references, in the accent.
+                                    refs: root.refRanges(row.item.text ?? "", row.item.sessionRefs)
+                                    runs: root.refRuns(promptText.content.length, promptText.refs)
+                                    onRefActivated: ref => root.openSessionRef(ref.agent, root.sessionInfo(ref.agent) !== null)
+                                    onEscaped: root.requestReleased()
+                                }
+
+                                Markdown {
+                                    id: promptMarkdown
+
+                                    objectName: "promptMarkdown"
+                                    visible: bubble.rendered
+                                    width: bubble.widest
+                                    blocks: bubble.rendered ? bubble.blocks : []
+                                    text: (row.item.text ?? "") + (row.item.truncated ? " …" : "")
+                                    findRefs: text => root.refRanges(text, row.item.sessionRefs)
+                                    isOpen: root.partOpen(row.key)
+                                    onFoldToggled: key => root.toggle(row.key + ":" + key)
+                                    onRefActivated: ref => root.openSessionRef(ref.agent, root.sessionInfo(ref.agent) !== null)
+                                    onEscaped: root.requestReleased()
+                                }
+
+                                Rectangle {
+                                    visible: bubble.folds && !bubble.open
+                                    anchors.bottom: parent.bottom
+                                    width: parent.width
+                                    height: 2 * bodyMetrics.height
+                                    gradient: Gradient {
+                                        GradientStop {
+                                            position: 0
+                                            color: Qt.rgba(Theme.surfaceHigh.r, Theme.surfaceHigh.g, Theme.surfaceHigh.b, 0)
+                                        }
+                                        GradientStop {
+                                            position: 1
+                                            color: Theme.surfaceHigh
+                                        }
+                                    }
+                                }
                             }
 
-                            Markdown {
-                                id: promptMarkdown
+                            Text {
+                                id: promptFold
 
-                                objectName: "promptMarkdown"
-                                visible: bubble.rendered
-                                width: bubble.widest
-                                blocks: bubble.rendered ? bubble.blocks : []
-                                text: (row.item.text ?? "") + (row.item.truncated ? " …" : "")
-                                findRefs: text => root.refRanges(text, row.item.sessionRefs)
-                                onRefActivated: ref => root.openSessionRef(ref.agent, root.sessionInfo(ref.agent) !== null)
-                                onEscaped: root.requestReleased()
+                                objectName: "promptFold"
+                                visible: bubble.folds
+                                textFormat: Text.PlainText
+                                text: bubble.open ? "Show less" : "Show " + bubble.hiddenLines + (bubble.hiddenLines === 1 ? " more line" : " more lines")
+                                color: promptFoldArea.containsMouse ? Theme.text2 : Theme.text3
+                                font: Theme.label
+
+                                MouseArea {
+                                    id: promptFoldArea
+
+                                    anchors.fill: parent
+                                    anchors.margins: -Theme.spaceXs
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.toggle(row.key + ":all")
+                                }
                             }
 
                             // The blocks have no " …" of their own.
@@ -883,6 +963,8 @@ Item {
                         width: parent.width
                         blocks: row.item.blocks ?? []
                         text: (row.item.text ?? "") + (row.item.truncated ? " …" : "")
+                        isOpen: root.partOpen(row.key)
+                        onFoldToggled: key => root.toggle(row.key + ":" + key)
                         onEscaped: root.requestReleased()
                     }
 

@@ -7,7 +7,9 @@
 # keeps it at the end, that a resync waits for a hidden conversation to
 # show, that a folded tool call builds no detail (#168), and that messages
 # between sessions show: a card for one received, a send, a sub-agent's
-# report, and a held message's card and its delivery. The items are
+# report, and a held message's card and its delivery; that a long code
+# block (in a prompt or a reply) and a long prompt fold, keep their text
+# whole, and stay open when their row is made again. The items are
 # synthetic.
 #
 # The view uses QtQuick alone, besides the Theme and StrataState: the
