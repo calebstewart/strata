@@ -1870,6 +1870,29 @@ FloatingWindow {
         releaseQueued(uuid, text === was ? null : text);
     }
 
+    // Moves a queued reply to place `to`, oldest 0 (#389): the agent host
+    // sends the replies it passes again, in the new order. Too late (the
+    // agent took it, or one it would pass), it stays and says so.
+    function moveQueued(uuid, to) {
+        const a = agent;
+        if (!a || handedOff || queuedBusy !== "")
+            return;
+        queuedBusy = a.id;
+        StrataState.call("agent.prompt.move", {
+            id: a.id,
+            uuid: uuid,
+            to: to
+        }, (err, result) => {
+            queuedBusy = "";
+            if (!(agent && agent.id === a.id))
+                return;
+            if (err)
+                status = err.message;
+            else if (result && !result.moved)
+                status = "Too late to move: the agent already took that reply.";
+        });
+    }
+
     // The editor's text, kept with the session.
     function queuedDraft(text) {
         if (agent && queuedEdits[agent.id])
@@ -3325,6 +3348,7 @@ FloatingWindow {
             onSaveQueued: (uuid, text) => win.saveQueued(uuid, text)
             onKeepQueued: uuid => win.releaseQueued(uuid, null)
             onQueuedDraft: text => win.queuedDraft(text)
+            onMoveQueued: (uuid, to) => win.moveQueued(uuid, to)
             onRemoveAttachment: id => win.removeAttached(id)
             onPasteWanted: win.pasteAttachment()
             onFitAttachment: (id, how) => win.fitAttached(id, how)

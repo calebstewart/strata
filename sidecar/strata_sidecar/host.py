@@ -44,7 +44,10 @@ the uuid it was withdrawn with (#388). So to edit one, strata-core holds it
 first, and kept here, `held`, in their place; a prompt sent meanwhile is
 held behind them. `agent.host.release` sends them all again, in order, each
 under a new uuid, one perhaps with new text. A session that ends with
-prompts held leaves them unsent, as any it never took.
+prompts held leaves them unsent, as any it never took. A prompt is moved
+in the queue the same way (`agent.host.move`, #389): the ones from its
+old or new place on, whichever is earlier, are withdrawn and sent again in
+the new order.
 
 A message from another session that a session holds back from Claude
 (Claude Code's `peer_message_hold` messages, forwarded like any other) is
@@ -84,8 +87,9 @@ log = logging.getLogger(__name__)
 
 # What this host tells strata-core it can do (`agent.host.attach`):
 # `attachments`, `content` blocks on `agent.host.prompt` and `.spawn`.
-# `hold`, `agent.host.hold` and `agent.host.release`.
-FEATURES = ("attachments", "hold")
+# `hold`, `agent.host.hold` and `agent.host.release`. `move`,
+# `agent.host.move`.
+FEATURES = ("attachments", "hold", "move")
 
 
 @dataclass
@@ -302,6 +306,15 @@ def _renamed(
     return {(new if k == old else k): (entry if k == old else v) for k, v in queued.items()}
 
 
+def _reordered(queued: dict[str, dict[str, Any]], order: list[str]) -> dict[str, dict[str, Any]]:
+    """`queued` with the prompts in `order` (those not taken) in that
+    order, in the places they had between them; the others stay put."""
+    moved = set(order)
+    rest = iter(order)
+    keys = [next(rest) if k in moved else k for k in queued]
+    return {k: queued[k] for k in keys}
+
+
 def _text(params: dict[str, Any], prompt: str | None) -> str:
     """What to keep of a prompt to give back: strata-core's `text` (the
     user's own, without the design notes or snapshot it added; empty for
@@ -376,6 +389,7 @@ class Host:
             "agent.host.cancel": self.cancel,
             "agent.host.hold": self.hold,
             "agent.host.release": self.release,
+            "agent.host.move": self.move,
             "agent.host.deliver": self.deliver,
             "agent.host.stop": self.stop,
             "agent.host.answer": self.answer,
@@ -563,40 +577,55 @@ class Host:
                 return {"held": False, "renamed": [], "uuids": _held(hosted)}
             if not entries[at].get("held"):
                 tail = [e for e in entries[at:] if not e["taken"] and not e.get("held")]
-                # Marked first: their `cancelled` may come before the answer.
-                for e in tail:
-                    e["held"] = True
-                withdrawn: list[dict[str, Any]] = []
-                refused: dict[str, Any] | None = None
-                for e in reversed(tail):
-                    try:
-                        ok = await hosted.handle.cancel(e["uuid"])
-                    except Exception as err:
-                        log.info("cannot withdraw %s to hold it: %s", e["uuid"], err)
-                        ok = False
-                    if not ok:
-                        refused = e
-                        break
-                    withdrawn.append(e)
+                refused = await self._withdraw(hosted, tail)
                 if refused is not None:
-                    # Taken, and so is every one before it: only the ones
-                    # after it are out of Claude Code's queue.
-                    for e in tail:
-                        if e not in withdrawn:
-                            e.pop("held", None)
-                    try:
-                        renamed = await self._resend(hosted, list(reversed(withdrawn)))
-                    except _ResendFailed as failed:
-                        # The session is going: what stays held is given
-                        # back with it.
-                        return {
-                            "held": False,
-                            "renamed": failed.renamed,
-                            "uuids": _held(hosted),
-                            "error": failed.message,
-                        }
-                    return {"held": False, "renamed": renamed, "uuids": _held(hosted)}
+                    return {"held": False, **refused}
             return {"held": True, "uuids": _held(hosted)}
+
+    async def move(self, params: dict[str, Any]) -> dict[str, Any]:
+        """`{"session", "uuid", "to"}`: moves a queued prompt not taken to
+        place `to` among those not taken (oldest 0; past the end, the
+        last), #389. Claude Code cannot reorder its queue, so every prompt
+        from the earlier of the two places on is withdrawn, newest first,
+        and sent again in the new order under new uuids. While prompts are
+        held (`hold`), those moved are held too, in the new order, and
+        nothing is sent: `release` sends them. Returns `{"moved": true,
+        "order": [...], "renamed": [...], "uuids": [...], "error"?}`:
+        `order` the prompts not taken, oldest first, under the uuids they
+        had before `renamed`; `uuids` those held. Or `{"moved": false,
+        "renamed", "uuids", "error"?}` when Claude Code had taken it, or
+        took one it would pass (as `hold` answers then)."""
+        hosted = self._get(_str(params, "session"))
+        uuid = _str(params, "uuid")
+        assert uuid is not None
+        to = params.get("to")
+        if not isinstance(to, int) or isinstance(to, bool) or to < 0:
+            raise RpcError(INVALID_PARAMS, "to must be a place, 0 or more")
+        async with hosted.holding:
+            waiting = [e for e in hosted.queued.values() if not e["taken"]]
+            at = next((i for i, e in enumerate(waiting) if e["uuid"] == uuid), None)
+            if at is None:
+                return {"moved": False, "renamed": [], "uuids": _held(hosted)}
+            to = min(to, len(waiting) - 1)
+            if to == at:
+                return {"moved": True, "order": [e["uuid"] for e in waiting], "renamed": [], "uuids": _held(hosted)}
+            # Held already, the ones moved stay held, to be released.
+            holding = any(e.get("held") for e in waiting)
+            tail = waiting[min(at, to) :]
+            refused = await self._withdraw(hosted, [e for e in tail if not e.get("held")])
+            if refused is not None:
+                return {"moved": False, **refused}
+            order = [e for e in waiting if e is not waiting[at]]
+            order.insert(to, waiting[at])
+            hosted.queued = _reordered(hosted.queued, [e["uuid"] for e in order])
+            moved = {"moved": True, "order": [e["uuid"] for e in order]}
+            if holding:
+                return {**moved, "renamed": [], "uuids": _held(hosted)}
+            try:
+                renamed = await self._resend(hosted, order[min(at, to) :])
+            except _ResendFailed as failed:
+                return {**moved, "renamed": failed.renamed, "uuids": _held(hosted), "error": failed.message}
+            return {**moved, "renamed": renamed, "uuids": _held(hosted)}
 
     async def release(self, params: dict[str, Any]) -> dict[str, Any]:
         """`{"session", "uuid", "text"?}`: sends the held prompts again, in
@@ -849,6 +878,40 @@ class Host:
                 hosted.sends.pop(uuid, None)
             raise RpcError(INTERNAL_ERROR, f"cannot send the prompt: {err}") from err
         return {}
+
+    async def _withdraw(self, hosted: Hosted, tail: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """Holds `tail` (prompts not taken, oldest first): each is withdrawn
+        from Claude Code, newest first, so none overtakes another. Returns
+        None once all are; else, when Claude Code had taken one (and so
+        every one before it), `{"renamed", "uuids", "error"?}`: the ones
+        withdrawn before that was known were after it, and are sent again
+        under new uuids; `uuids` are any still held."""
+        # Marked first: their `cancelled` may come before the answer.
+        for e in tail:
+            e["held"] = True
+        withdrawn: list[dict[str, Any]] = []
+        refused = False
+        for e in reversed(tail):
+            try:
+                ok = await hosted.handle.cancel(e["uuid"])
+            except Exception as err:
+                log.info("cannot withdraw %s to hold it: %s", e["uuid"], err)
+                ok = False
+            if not ok:
+                refused = True
+                break
+            withdrawn.append(e)
+        if not refused:
+            return None
+        for e in tail:
+            if e not in withdrawn:
+                e.pop("held", None)
+        try:
+            renamed = await self._resend(hosted, list(reversed(withdrawn)))
+        except _ResendFailed as failed:
+            # The session is going: what stays held is given back with it.
+            return {"renamed": failed.renamed, "uuids": _held(hosted), "error": failed.message}
+        return {"renamed": renamed, "uuids": _held(hosted)}
 
     def _sent(self, hosted: Hosted, uuid: str) -> Sent:
         sent = hosted.sends.get(uuid)

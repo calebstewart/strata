@@ -746,6 +746,43 @@ impl Live {
         true
     }
 
+    /// Where moving the prompt `uuid` to place `to` among those not taken
+    /// (past the end, the last) starts: `None` when it is taken or not
+    /// here, `Some(None)` when it is there already, else the prompt at the
+    /// earlier of its place and `to`, from which every one not taken is
+    /// withdrawn and sent again (#389).
+    pub fn move_from(&self, uuid: &str, to: usize) -> Option<Option<String>> {
+        let waiting: Vec<&Queued> = self.queued.iter().filter(|q| !q.taken).collect();
+        let at = waiting.iter().position(|q| q.uuid == uuid)?;
+        let to = to.min(waiting.len() - 1);
+        if to == at {
+            return Some(None);
+        }
+        Some(Some(waiting[at.min(to)].uuid.clone()))
+    }
+
+    /// The prompts `order` names, in that order, in the places they had
+    /// between them; the others stay where they are. One `order` does not
+    /// name stays too, and a name not here is passed over.
+    pub fn reorder(&mut self, order: &[String]) {
+        let slots: Vec<usize> = (0..self.queued.len())
+            .filter(|&i| order.contains(&self.queued[i].uuid))
+            .collect();
+        let mut moved: Vec<Queued> = order
+            .iter()
+            .filter_map(|u| self.queued.iter().find(|q| &q.uuid == u).cloned())
+            .collect();
+        // A uuid named twice is taken once.
+        let mut seen = std::collections::HashSet::new();
+        moved.retain(|q| seen.insert(q.uuid.clone()));
+        if moved.len() != slots.len() {
+            return;
+        }
+        for (slot, q) in slots.into_iter().zip(moved) {
+            self.queued[slot] = q;
+        }
+    }
+
     /// The host's hold call failed: what it holds is not known. Those
     /// Claude Code said it withdrew are held; the others are not.
     pub fn hold_unknown(&mut self) {
