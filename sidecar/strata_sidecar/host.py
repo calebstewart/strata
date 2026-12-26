@@ -67,6 +67,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import time
 import uuid as uuids
 from dataclasses import dataclass, field
@@ -122,6 +123,13 @@ class Hosted:
     holding: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
 
+# A session-reference block strata-core adds after a prompt's text
+# (crates/strata-core/src/agents/session_refs.rs): its opening line (every
+# value quoted, so no line break), its sentence (one line) and its closing
+# tag, each on a line of its own.
+SESSION_REF = re.compile(r"(?m)^<strata-session-ref [^\n]*>\n[^\n]*\n</strata-session-ref>$\n*")
+
+
 @dataclass
 class Sent:
     """A queued prompt as it went to Claude Code: the whole prompt, the
@@ -132,14 +140,19 @@ class Sent:
     text: str
     content: list[dict[str, Any]] | None = None
 
-    def edited(self, text: str) -> Sent:
+    def edited(self, text: str, refs: str | None = None) -> Sent:
         """This prompt with the user's text replaced by `text`: what
         strata-core added after it (notes, a snapshot) and the attachments
-        stay. RpcError when nothing would be left to send."""
+        stay. With `refs`, its session-reference blocks are replaced by
+        those (strata-core's, for the new text; empty for none). RpcError
+        when nothing would be left to send."""
         old = self.text.rstrip()
         if old and not self.prompt.startswith(old):
             raise RpcError(INVALID_PARAMS, "this prompt's text cannot be told from what was added to it")
         rest = self.prompt[len(old) :].strip()
+        if refs is not None:
+            kept = SESSION_REF.sub("", rest).strip()
+            rest = "\n\n".join(p for p in (kept, refs.strip()) if p)
         new = text.rstrip()
         prompt = (new + "\n\n" + rest if new else rest) if rest else text
         content = None
@@ -597,13 +610,16 @@ class Host:
         text = params.get("text")
         if text is not None and not isinstance(text, str):
             raise RpcError(INVALID_PARAMS, "text must be a string")
+        refs = params.get("refs")
+        if refs is not None and not isinstance(refs, str):
+            raise RpcError(INVALID_PARAMS, "refs must be a string")
         async with hosted.holding:
             held = [e for e in hosted.queued.values() if e.get("held")]
             if not any(e["uuid"] == uuid for e in held):
                 raise RpcError(NOT_FOUND, f"no held prompt {uuid}")
             edits: dict[str, Sent] = {}
             if text is not None:
-                edits[uuid] = self._sent(hosted, uuid).edited(text)
+                edits[uuid] = self._sent(hosted, uuid).edited(text, refs)
             renamed: list[dict[str, str]] = []
             try:
                 renamed = await self._resend(hosted, held, edits)

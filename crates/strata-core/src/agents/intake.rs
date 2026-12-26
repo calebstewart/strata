@@ -355,7 +355,7 @@ pub struct Orphan {
 }
 
 /// `ms` as a short age: `just now`, `5m`, `3h`, `2d`.
-fn age(ms: i64) -> String {
+pub(super) fn age(ms: i64) -> String {
     let minutes = ms.max(0) / 60_000;
     match minutes {
         0 => "just now".into(),
