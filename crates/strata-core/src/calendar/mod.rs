@@ -14,6 +14,11 @@
 //! occurrences on today and tomorrow, which the `calendar` part carries
 //! (docs/protocol.md). The part is rebuilt every minute too, which carries
 //! it over midnight and a time-zone change without the network.
+//!
+//! The lock screen gets none of the part. With `programs.strata.lock.agenda`
+//! on (#377) it calls `calendar.lock` ([`Calendar::lock_view`]), which sends
+//! the next few events cut down to the chosen level here, so a title never
+//! leaves the daemon at the busy level.
 
 pub mod agenda;
 pub mod fetch;
@@ -35,6 +40,7 @@ use serde_json::{json, Value};
 use strata_ipc::RpcError;
 use tokio::sync::{Mutex, Notify};
 
+use crate::config::LockAgenda;
 use crate::state::StateHub;
 use crate::store::Store;
 use fetch::{Fetched, Fetcher, Validators};
@@ -56,6 +62,11 @@ const MAX_CALENDARS: usize = 16;
 /// How many colours calendars take turns with: the project hues
 /// (`Theme.projectColor`), which no signal uses.
 const COLORS: u32 = 5;
+/// The most events `calendar.lock` sends.
+pub const LOCK_EVENTS: usize = 3;
+/// The most of them that are all-day events, so a day of birthdays and
+/// holidays cannot push the next meeting off the lock screen.
+pub const LOCK_ALL_DAY: usize = 1;
 
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 pub type Zone = Arc<dyn Fn() -> TimeZone + Send + Sync>;
@@ -412,6 +423,60 @@ impl Calendar {
         self.render(&inner)
     }
 
+    /// `calendar.lock`: what the lock screen shows (#377). The next
+    /// [`LOCK_EVENTS`] events that have not ended, today's then
+    /// tomorrow's, with only what `level` shows: at `Busy`, times and the
+    /// calendar's name and no all-day events; at `Titles`, times and the
+    /// title, all-day events first (at most [`LOCK_ALL_DAY`] of them). Never a location, an error or anything
+    /// else in the part. `Off` sends nothing (it is not registered then).
+    pub async fn lock_view(&self, level: LockAgenda) -> Value {
+        if level == LockAgenda::Off {
+            return json!({ "events": [] });
+        }
+        let inner = self.inner.lock().await;
+        let (read, found) = self.agenda(&inner);
+        let now = (self.parts.clock)();
+        let mut events = Vec::new();
+        let mut all_day = 0;
+        for (index, day) in found.days.iter().enumerate() {
+            let label = if index == 0 { "today" } else { "tomorrow" };
+            for item in &day.items {
+                // Tomorrow's part of an event that began earlier is already
+                // there under today: it overlaps today too.
+                if index > 0 && item.continues {
+                    continue;
+                }
+                let mut e = match (item.all_day, item.start, item.end) {
+                    (true, _, _) if level == LockAgenda::Busy => continue,
+                    (true, _, _) if all_day >= LOCK_ALL_DAY => continue,
+                    (true, _, _) => {
+                        all_day += 1;
+                        json!({ "day": label, "allDay": true })
+                    }
+                    (false, Some(start), Some(end)) => {
+                        let ended = if end > start { end <= now } else { start < now };
+                        if ended {
+                            continue;
+                        }
+                        json!({ "day": label, "allDay": false, "start": start, "end": end })
+                    }
+                    _ => continue,
+                };
+                let feed = read[item.feed];
+                e["color"] = json!(feed.color);
+                match level {
+                    LockAgenda::Titles => e["title"] = json!(item.title),
+                    _ => e["calendar"] = json!(feed.name),
+                }
+                events.push(e);
+                if events.len() == LOCK_EVENTS {
+                    return json!({ "events": events });
+                }
+            }
+        }
+        json!({ "events": events })
+    }
+
     async fn publish(&self) {
         let value = self.get().await;
         self.hub.set(PART, value);
@@ -424,17 +489,23 @@ impl Calendar {
             .date()
     }
 
-    fn render(&self, inner: &Inner) -> Value {
+    /// The feeds that have been read, in their order, and their events on
+    /// today and tomorrow. An item's `feed` indexes the first.
+    fn agenda<'a>(&self, inner: &'a Inner) -> (Vec<&'a Feed>, agenda::Agenda) {
         let zone = (self.parts.zone)();
         let resolve = |name: &str| (self.parts.resolve)(name);
         let mut order: Vec<&Feed> = inner.feeds.iter().collect();
         order.sort_by_key(|f| f.position);
-        let read: Vec<(&Feed, &ics::Feed)> = order
-            .iter()
-            .filter_map(|f| f.events.as_ref().map(|e| (*f, e)))
-            .collect();
-        let feeds: Vec<&ics::Feed> = read.iter().map(|(_, e)| *e).collect();
+        let read: Vec<&Feed> = order.into_iter().filter(|f| f.events.is_some()).collect();
+        let feeds: Vec<&ics::Feed> = read.iter().filter_map(|f| f.events.as_ref()).collect();
         let found = agenda::days(&feeds, self.today(), &zone, &resolve);
+        (read, found)
+    }
+
+    fn render(&self, inner: &Inner) -> Value {
+        let mut order: Vec<&Feed> = inner.feeds.iter().collect();
+        order.sort_by_key(|f| f.position);
+        let (read, found) = self.agenda(inner);
         let days: Vec<Value> = found
             .days
             .iter()
@@ -443,7 +514,7 @@ impl Calendar {
                     .items
                     .iter()
                     .map(|i| {
-                        let feed = read[i.feed].0;
+                        let feed = read[i.feed];
                         let mut e = json!({
                             "title": i.title,
                             "allDay": i.all_day,

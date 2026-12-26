@@ -269,7 +269,8 @@ strata reads the calendar once before keeping it, so a wrong address is refused 
 - **Rows.** All-day events first, then each event's start time, its calendar's colour and its title. An event that began yesterday shows when it ends (`→06:00`).
 - **Today.** Events that have ended drop off. The one under way is tinted and says how long it has left.
 - **Little room.** The agenda only uses the room the tiles leave under the clock, so the shade is no taller with it. When the events don't all fit, the last row says how many more there are ("+3 more today · 4 tomorrow").
-- **Not clickable.** Rows do nothing when clicked, and the lock screen shows no events.
+- **Not clickable.** Rows do nothing when clicked.
+- **The lock screen** shows no events unless you turn it on with [`lock.agenda.enable`](configuration.md#lock-and-idle). Then the next three events show at its top right, across from the clock. Set `lock.agenda.show` to choose how much. `busy` (the default) shows the times and the calendar's name and colour (`18:00–20:00 · busy · Family`) and no all-day events. `titles` shows each event's start time and title, as the shade does. Anyone at the locked machine can read it. If the keyring is locked, strata can't download, so the lock shows the events it read last.
 
 **When it reads them.** Every 15 minutes, straight after you unlock, and when you open the shade if the last read is over 5 minutes old. Events are held in memory only, so their titles never reach the disk. After a restart without a network, the agenda stays empty until the first read.
 

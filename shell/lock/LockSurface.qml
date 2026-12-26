@@ -1,9 +1,10 @@
 // One screen's lock surface (https://github.com/calebstewart/strata/blob/716b2b4/docs/mockups/phase2/lock.html): left-aligned on
 // a palette gradient. The clock and date top-left, the password field with
 // its hint line in the middle, and a footer with count pills on the left and
-// battery and network on the right. While a volume, mute or brightness key
-// is pressed, the level pill shows between the field and the footer on the
-// focused screen (LockPill.qml).
+// battery and network on the right. With LockConfig.agenda on (#377), the
+// next few events show at the top right (LockAgenda.qml). While a volume,
+// mute or brightness key is pressed, the level pill shows between the field
+// and the footer on the focused screen (LockPill.qml).
 //
 // The root must always instantiate (see shell.qml), so it holds no logic of
 // its own (the veil and its watchdog are a plain Rectangle and Timer; the
@@ -308,6 +309,23 @@ WlSessionLockSurface {
                 text: Qt.formatDate(clock.date, Theme.dateFormat)
                 color: Theme.text2
                 font: Theme.withFont(Theme.title, { weight: Font.Normal })
+            }
+        }
+
+        // The agenda (#377), top right across from the clock, rising in
+        // with it. Off by default; a Loader, so a failure leaves the surface
+        // without it, and left out in safe mode.
+        Loader {
+            anchors.top: parent.top
+            anchors.right: parent.right
+            width: Math.round(parent.width * 0.34)
+            transform: Translate {
+                y: (1 - Theme.moved(content.entered)) * Theme.spaceM
+            }
+            source: LockConfig.agenda !== "off" && !LockConfig.safeMode ? "LockAgenda.qml" : ""
+            onLoaded: {
+                item.now = Qt.binding(() => clock.date);
+                item.wakes = Qt.binding(() => surface.wakes);
             }
         }
 

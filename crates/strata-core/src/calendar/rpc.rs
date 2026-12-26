@@ -7,6 +7,7 @@ use serde_json::Value;
 use strata_ipc::RpcError;
 
 use super::Calendar;
+use crate::config::LockAgenda;
 use crate::rpc::Registry;
 
 #[derive(Deserialize)]
@@ -25,7 +26,17 @@ struct IdParams {
 #[serde(deny_unknown_fields)]
 struct NoParams {}
 
-pub fn register(registry: &mut Registry, service: Arc<Calendar>) {
+/// `lock` is `programs.strata.lock.agenda`: `calendar.lock` exists only when
+/// it is not off, so with it off the lock screen has nothing to call.
+pub fn register(registry: &mut Registry, service: Arc<Calendar>, lock: LockAgenda) {
+    if lock != LockAgenda::Off {
+        let s = service.clone();
+        registry.register("calendar.lock", move |_: NoParams| {
+            let s = s.clone();
+            async move { Ok::<Value, RpcError>(s.lock_view(lock).await) }
+        });
+    }
+
     let s = service.clone();
     registry.register("calendar.add", move |p: AddParams| {
         let s = s.clone();

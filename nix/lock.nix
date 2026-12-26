@@ -22,6 +22,9 @@
 #   systemStatus            whether the footer shows battery and network.
 #   desktopFade             whether a fresh lock fades in from the live
 #                           desktop (needs Hyprland's session_lock_xray).
+#   lockAgenda              "off", "busy" or "titles": the agenda at the top
+#                           right (#377). strata-core's calendar.lock must
+#                           be set to the same level.
 #
 # Run a build directly with `quickshell -p result/share/strata/lock`, but only
 # inside a nested compositor: it locks whatever session it is started in.
@@ -36,7 +39,13 @@
   keyringPamModule ? null,
   systemStatus ? true,
   desktopFade ? false,
+  lockAgenda ? "off",
 }:
+assert lib.assertOneOf "lockAgenda" lockAgenda [
+  "off"
+  "busy"
+  "titles"
+];
 let
   theme = import ./theme.nix { inherit lib; };
 
@@ -47,7 +56,7 @@ let
   src = lib.fileset.toSource {
     root = ../shell;
     fileset = lib.fileset.unions [
-      (lib.fileset.fileFilter (file: file.hasExt "qml") ../shell/lock)
+      (lib.fileset.fileFilter (file: file.hasExt "qml" || file.hasExt "js") ../shell/lock)
       ../shell/GlassPanel.qml
       ../shell/osd/OsdPill.qml
       ../shell/osd/OsdState.qml
@@ -101,6 +110,10 @@ let
         // out to, the live desktop. Hyprland draws the desktop under it only
         // with misc:session_lock_xray, which nix/hm/lock.nix sets with this.
         readonly property bool desktopFade: ${lib.boolToString desktopFade}
+        // The agenda at the top right (#377): "off", "busy" (times and
+        // calendars) or "titles". strata-core sends no more than its own
+        // setting, which the home-manager module makes the same.
+        readonly property string agenda: "${lockAgenda}"
         // Started after a crash loop (STRATA_LOCK_SAFE, set by the unit's
         // start script): leave out every optional part that runs native code
         // of its own (the footer's status, the gradient).
@@ -134,6 +147,7 @@ runCommand "strata-lock-0.1.0"
         fingerprintPamModule
         keyringPamModule
         systemStatus
+        lockAgenda
         ;
     };
 

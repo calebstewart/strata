@@ -724,7 +724,7 @@ in
         description = ''
           The lock screen's Quickshell configuration. It must accept
           `themePalette`, `uiScale`, `uiFonts`, `fingerprintPamModule`,
-          `keyringPamModule`, `systemStatus` and `desktopFade` through
+          `keyringPamModule`, `systemStatus`, `desktopFade` and `lockAgenda` through
           `.override`.
         '';
       };
@@ -744,6 +744,35 @@ in
           unlock it. They come back the next time it starts after a quiet
           minute.
         '';
+      };
+
+      agenda = {
+        enable = lib.mkEnableOption ''
+          the agenda on the lock screen (#377): the next three events still
+          to come today, then tomorrow's, at the top right across from the
+          clock. Anyone at the locked machine can read it, so it is off by
+          default; {option}`programs.strata.lock.agenda.show` says how much
+          it shows. strata-core sends the lock screen only that much.
+
+          The calendar addresses are in the login keyring, which may be
+          locked while the screen is (see
+          {option}`programs.strata.lock.gnomeKeyring.lockOnSleep`): then
+          nothing is downloaded, and the lock shows the events strata-core
+          read last'';
+
+        show = lib.mkOption {
+          type = lib.types.enum [
+            "busy"
+            "titles"
+          ];
+          default = "busy";
+          description = ''
+            How much of each event the lock screen shows. `busy`: its times
+            and its calendar's name and colour (`18:00–20:00 · busy · Family`),
+            never its title; all-day events are left out. `titles`: its time,
+            colour and title, with at most one all-day event, listed first. Locations never show.
+          '';
+        };
       };
 
       desktopFade.enable = lib.mkEnableOption ''

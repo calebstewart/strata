@@ -26,7 +26,9 @@
 //   misc:allow_session_lock_restore.
 //
 // Never show notification or agent *content* here; the footer is counts only
-// (see Counts.qml). The volume and brightness pill (LockOsd.qml) shows a
+// (see Counts.qml). The one exception is the agenda, and only when the user
+// turned it on (programs.strata.lock.agenda; Agenda.qml), at the level they
+// chose. The volume and brightness pill (LockOsd.qml) shows a
 // level and nothing else.
 import Quickshell
 import Quickshell.Io

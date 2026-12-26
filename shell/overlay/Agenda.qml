@@ -2,7 +2,8 @@
 // events from the `calendar` part, in the room the system tiles leave
 // beside it (agenda.js decides the rows). It never makes the shade taller:
 // past what fits, its last row says how many more there are. Rows are not
-// clickable (#376), and the lock screen shows none of it (#377).
+// clickable (#376). The lock screen shows none of it: its own agenda, off
+// by default, comes cut down from strata-core (shell/lock/LockAgenda.qml, #377).
 import QtQuick
 import ".."
 import "agenda.js" as Agenda

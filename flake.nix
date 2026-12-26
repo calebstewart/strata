@@ -439,6 +439,13 @@
             lock = (mkPackages pkgs).strata-lock;
           };
 
+          # The lock screen's agenda (#377): what it keeps of calendar.lock
+          # at each level and the rows it draws, offscreen.
+          lock-agenda = import ./nix/tests/lock-agenda.nix {
+            inherit pkgs;
+            lock = (mkPackages pkgs).strata-lock;
+          };
+
           # The volume and brightness pill: when it shows and what it
           # draws, offscreen.
           # The slot badge's count, Hyprland's answers and its fade

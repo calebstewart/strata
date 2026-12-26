@@ -47,6 +47,7 @@ pub struct Config {
     /// Nothing is fetched for weather without it and `weather.enable`.
     pub location: Option<LocationConfig>,
     pub weather: WeatherConfig,
+    pub calendar: CalendarConfig,
     pub notifications: NotificationsConfig,
     pub scratch: ScratchConfig,
     pub screenshots: ScreenshotsConfig,
@@ -90,6 +91,7 @@ impl Default for Config {
             night_light: NightLightConfig::default(),
             location: None,
             weather: WeatherConfig::default(),
+            calendar: CalendarConfig::default(),
             notifications: NotificationsConfig::default(),
             scratch: ScratchConfig::default(),
             screenshots: ScreenshotsConfig::default(),
@@ -395,6 +397,28 @@ pub struct WeatherConfig {
     /// even with a location.
     pub enable: bool,
     pub units: Units,
+}
+
+/// The agenda (crate::calendar, #261).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct CalendarConfig {
+    /// What the lock screen may show of it (#377,
+    /// `programs.strata.lock.agenda`).
+    pub lock: LockAgenda,
+}
+
+/// The lock screen's agenda: what `calendar.lock` sends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LockAgenda {
+    /// The default: there is no `calendar.lock` at all.
+    #[default]
+    Off,
+    /// Times and calendar names, never titles; no all-day events.
+    Busy,
+    /// Times and titles, all-day events too.
+    Titles,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -818,6 +842,21 @@ mod tests {
             Some("message-attention")
         );
         assert_eq!(config.notifications.sound.long_turn, 30);
+        assert_eq!(config.calendar.lock, LockAgenda::Off);
+    }
+
+    #[test]
+    fn the_lock_agenda_parses_and_refuses_unknown_levels() {
+        for (raw, level) in [
+            ("off", LockAgenda::Off),
+            ("busy", LockAgenda::Busy),
+            ("titles", LockAgenda::Titles),
+        ] {
+            let config: Config =
+                serde_json::from_str(&format!(r#"{{"calendar": {{"lock": "{raw}"}}}}"#)).unwrap();
+            assert_eq!(config.calendar.lock, level);
+        }
+        assert!(serde_json::from_str::<Config>(r#"{"calendar": {"lock": "all"}}"#).is_err());
     }
 
     #[test]
