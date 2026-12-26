@@ -392,6 +392,13 @@ in
         size = lib.mkDefault t.cursor.size;
         gtk.enable = lib.mkDefault true;
       };
+      # What strata-core starts gets the systemd user manager's environment,
+      # not Hyprland's or a login shell's (as ozone.nix has it). Qt reads the
+      # cursor from there.
+      systemd.user.sessionVariables = {
+        XCURSOR_THEME = lib.mkDefault cursor.name;
+        XCURSOR_SIZE = lib.mkDefault cursor.size;
+      };
     })
 
     # Hyprland draws the cursor over its own surfaces and hands the theme to

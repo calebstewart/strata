@@ -768,6 +768,14 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   grep -q 'XCURSOR_THEME.*Adwaita' ${files}/.config/hypr/${hyprFile} \
     && grep -q 'XCURSOR_SIZE.*24' ${files}/.config/hypr/${hyprFile} \
     || { echo "the cursor theme does not reach Hyprland's env"; cat ${files}/.config/hypr/${hyprFile}; exit 1; }
+  test ${
+    builtins.toJSON (
+      builtins.toJSON {
+        inherit (hm.config.systemd.user.sessionVariables) XCURSOR_THEME XCURSOR_SIZE;
+      }
+    )
+  } = '{"XCURSOR_SIZE":24,"XCURSOR_THEME":"Adwaita"}' \
+    || { echo "the cursor does not reach systemd's user environment"; exit 1; }
   ${luaOnly ''
     # The toolkits' theme (#447), as it comes: GTK 3 on adw-gtk3's dark
     # variant, GTK 4 with no theme, the palette as libadwaita's named
