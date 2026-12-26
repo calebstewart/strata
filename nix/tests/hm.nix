@@ -298,6 +298,18 @@ let
   osKeyringHm = noKeyringHm.extendModules {
     specialArgs.osConfig.services.gnome.gnome-keyring.enable = true;
   };
+  # lock.gnomeKeyring (#444) warns when the system (osConfig) runs no
+  # gnome-keyring, and not when it does, nor standalone, where nothing is
+  # known of the system.
+  keyringWarns =
+    h: pkgs.lib.any (pkgs.lib.hasInfix "the system does\nnot run gnome-keyring") h.config.warnings;
+  keyringWarnings = {
+    standalone = keyringWarns hm;
+    without = keyringWarns (hm.extendModules { specialArgs.osConfig = { }; });
+    withSystem = keyringWarns (
+      hm.extendModules { specialArgs.osConfig.services.gnome.gnome-keyring.enable = true; }
+    );
+  };
   # A light palette (Catppuccin Latte) and reduced motion: what the Settings
   # portal serves (#287), and the shell and lock screen standing still.
   lightFiles =
@@ -723,6 +735,18 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
         ""
       else
         ''echo "no warning that weather.enable needs a location"; exit 1''
+    }
+    ${
+      if
+        keyringWarnings == {
+          standalone = false;
+          without = true;
+          withSystem = false;
+        }
+      then
+        ""
+      else
+        ''echo "lock.gnomeKeyring warns wrongly about the system's gnome-keyring: ${builtins.toJSON keyringWarnings}"; exit 1''
     }
     weatherCore=$(grep -o -- '--config /nix/store/[^ ]*' ${weatherFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
     ${pkgs.lib.getExe pkgs.jq} -e '

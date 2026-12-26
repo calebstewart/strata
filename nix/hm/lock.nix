@@ -13,9 +13,12 @@
   config,
   pkgs,
   ...
-}:
+}@args:
 let
   cfg = config.programs.strata;
+  # home-manager as a NixOS module passes the system's config as osConfig
+  # (a specialArg); standalone it is absent, and nothing is known (#348).
+  osConfig = args.osConfig or null;
   lockCfg = cfg.lock;
   hyprland = config.wayland.windowManager.hyprland;
   isLua = (hyprland.configType or "hyprlang") == "lua";
@@ -111,6 +114,24 @@ in
     }
 
     (lib.mkIf (cfg.enable && lockCfg.enable) {
+      # pam_gnome_keyring needs the system's daemon, with its secrets
+      # component already up when the first password is typed (#444).
+      warnings =
+        lib.optional
+          (
+            lockCfg.gnomeKeyring.enable
+            && osConfig != null
+            && !(osConfig.services.gnome.gnome-keyring.enable or false)
+          )
+          ''
+            programs.strata.lock.gnomeKeyring.enable is on, but the system does
+            not run gnome-keyring, so the lock screen's password cannot unlock
+            the login keyring. Set programs.strata.gnomeKeyring.enable = true
+            in the NixOS configuration (strata's NixOS module): it turns
+            gnome-keyring on and starts its secrets component before the
+            session, without which the first unlock after login is refused.
+          '';
+
       systemd.user.services.strata-lock = lib.recursiveUpdate alwaysRestart {
         Unit = {
           Description = "strata lock screen";

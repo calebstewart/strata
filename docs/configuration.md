@@ -230,11 +230,27 @@ programs.strata.tray.hidden = [ "nm-applet" ];
 |---|---|---|
 | `lock.enable` | `true` | strata's lock screen. Turn it off if another locker answers logind |
 | `lock.fingerprint.enable` | `false` | fprintd through PAM; the host must run fprintd |
-| `lock.gnomeKeyring.enable` | `false` | Unlock the login keyring with the typed password |
+| `lock.gnomeKeyring.enable` | `false` | Unlock the login keyring with the typed password. Needs gnome-keyring on the system, with its secrets component started at login: [see below](#the-login-keyring) |
 | `lock.gnomeKeyring.lockOnSleep` | `true` | Lock the login keyring before every sleep. The first unlock after a resume needs the password, not a fingerprint. Applies only with `lock.gnomeKeyring.enable` |
 | `lock.systemStatus.enable` | `true` | Battery and network in the lock screen's footer |
 | `lock.desktopFade.enable` | `false` | Fade the lock screen in from the live desktop and back out. Sets Hyprland's `misc:session_lock_xray`: the desktop can show wherever there is no lock surface, e.g. after a lock screen crash |
 | `lock.command` | (read-only) | Locks now. Pass it as Hyprland's `--locked-cmd` to start locked |
+
+### The login keyring
+
+`lock.gnomeKeyring.enable` hands the typed password to `pam_gnome_keyring`, which needs the system's gnome-keyring daemon with its secrets component already running. The daemon PAM starts at login does not start that component by itself. Until something asks for `org.freedesktop.secrets`, an unlock is refused as if the password were wrong. That is the first unlock after an autologin that starts locked. strata's NixOS module starts the component before the graphical session:
+
+```nix
+# configuration.nix, or the system's modules in a flake
+imports = [ strata.nixosModules.default ];
+programs.strata.gnomeKeyring.enable = true;
+```
+
+| Option (NixOS) | Default | |
+|---|---|---|
+| `gnomeKeyring.enable` | `false` | Turns on `services.gnome.gnome-keyring.enable` (as a default) and adds `gnome-keyring-secrets.service`, a user unit that runs `gnome-keyring-daemon --start --components=secrets` before `graphical-session.target` |
+
+With home-manager as a NixOS module, strata warns when `lock.gnomeKeyring.enable` is on and the system runs no gnome-keyring. Standalone home-manager cannot see the system, so nothing warns there: set the NixOS option yourself, or on another distribution start the secrets component the same way before the session.
 | `idle.enable` | `true` | The hypridle chain. Turn it off to configure `services.hypridle` yourself (see [keep awake](usage.md#lock-and-idle) for the suspend condition) |
 | `idle.lockAfter` | `180` | Seconds before locking, or `null` |
 | `idle.screenOffAfter` | `300` | Seconds before the screens turn off, or `null` |
