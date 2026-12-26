@@ -68,6 +68,40 @@ Rectangle {
                     })], laptop, "strata"), 0);
         }
 
+        // Comms and research are special workspaces: `j/clients` and
+        // `activespecial` name them "special:comms", and their side windows
+        // wait off-screen like a project's.
+        function test_special_workspaces() {
+            const clients = [client("strata", 101003), client("special:comms", 0), client("special:comms", 1203), client("special:comms", 101003), client("special:research", 1203)];
+            compare(Slot.hiddenCount(clients, laptop, Slot.shown("special:comms", "strata")), 2);
+            compare(Slot.hiddenCount(clients, laptop, Slot.shown("special:research", "strata")), 1);
+            // Closed again: the project's own.
+            compare(Slot.hiddenCount(clients, laptop, Slot.shown("", "strata")), 1);
+            compare(Slot.shown("", ""), "");
+            // activespecial's arguments: [workspace, monitor].
+            compare(Slot.special(["special:comms", "eDP-1"], "eDP-1", ""), "special:comms");
+            compare(Slot.special(["", "eDP-1"], "eDP-1", "special:comms"), "");
+            compare(Slot.special(["special:comms", "DP-2"], "eDP-1", "special:research"), "special:research");
+            compare(Slot.special(["special:comms"], "eDP-1", ""), "");
+            compare(Slot.special(null, "eDP-1", "special:comms"), "special:comms");
+        }
+
+        function test_fullscreen() {
+            const clients = [client("strata", 0, {
+                    "fullscreen": 0
+                }), client("special:comms", 0, {
+                    "fullscreen": 2
+                }), client("special:research", 0, {
+                    "fullscreen": true
+                })];
+            verify(!Slot.fullscreen(clients, "strata"));
+            verify(Slot.fullscreen(clients, "special:comms"));
+            verify(Slot.fullscreen(clients, "special:research"));
+            verify(!Slot.fullscreen(clients, "site"));
+            verify(!Slot.fullscreen(null, "strata"));
+            verify(!Slot.fullscreen(clients, ""));
+        }
+
         function test_answers() {
             compare(Slot.parseCursor("1144, 735"), {
                 "x": 1144,

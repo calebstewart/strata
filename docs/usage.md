@@ -196,12 +196,12 @@ The slide is Hyprland's `windowsMove` animation. With a curve that overshoots (H
 
 ### The badge
 
-While side windows wait off-screen, a badge in the top right corner of the monitor, under the status line, says how many: "+2". Each monitor has its own badge for the project it shows.
+While side windows wait off-screen, a badge in the top right corner of the monitor, under the status line, says how many: "+2". Each monitor has its own badge for the workspace it shows: the project, or the comms or research space while one is open over it.
 
 - It counts every tiled window of the workspace that waits wholly above or below the screen, and updates a moment after a window opens, closes or moves.
 - It takes no input at all: clicks, scrolling and focus go to the window beneath it.
 - While the pointer is over it, it fades to almost nothing (15%), so you can read what is beneath it. It comes back when the pointer leaves.
-- It hides while a window on that monitor is fullscreen, and when nothing waits.
+- It hides while a window on the workspace it counts is fullscreen, and when nothing waits.
 
 ### Without the layout
 

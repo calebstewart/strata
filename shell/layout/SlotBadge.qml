@@ -12,8 +12,10 @@
 //
 // The count is read from Hyprland's clients (`j/clients`): the tiled
 // windows on the workspace this screen shows that wait wholly above or
-// below it (slot.js). Asked again on the events that change it, a moment after
-// each, once the layout has placed the windows.
+// below it (slot.js). While comms or research (a special workspace) is
+// shown over the project, that is the special workspace: the layout keeps
+// its own column for each. Asked again on the events that change it, a
+// moment after each, once the layout has placed the windows.
 import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
@@ -28,9 +30,16 @@ PanelWindow {
     required property ShellScreen modelData
 
     readonly property var monitor: Hyprland.monitorFor(modelData)
-    readonly property string workspace: monitor?.activeWorkspace?.name ?? ""
-    // No badge over a fullscreen window.
-    readonly property bool covered: monitor?.activeWorkspace?.hasFullscreen ?? false
+    // The special workspace (comms, research) shown over this monitor, or
+    // "": from Hyprland's activespecial events, which name the monitor, so
+    // one left open on a monitor without focus still counts.
+    property string special: String(monitor?.lastIpcObject?.specialWorkspace?.name ?? "")
+    readonly property string workspace: Slot.shown(special, monitor?.activeWorkspace?.name ?? "")
+    // Whether the last clients answer had a fullscreen window on it.
+    property bool clientsFullscreen: false
+    // No badge over a fullscreen window. A special workspace's is read from
+    // the clients only: the monitor's activeWorkspace is the project's.
+    readonly property bool covered: clientsFullscreen || special === "" && (monitor?.activeWorkspace?.hasFullscreen ?? false)
 
     property int count: 0
     property bool pointerOver: false
@@ -112,6 +121,10 @@ PanelWindow {
             case "focusedmon":
             case "activewindowv2":
                 settle.restart();
+                break;
+            case "activespecial":
+                // The workspace change restarts the settle.
+                root.special = Slot.special(event.parse(2), root.modelData.name, root.special);
             }
         }
     }
@@ -139,6 +152,7 @@ PanelWindow {
                 clients.connected = false;
                 clients.text = "";
                 root.count = Slot.hiddenCount(list, root.area, root.workspace);
+                root.clientsFullscreen = Slot.fullscreen(list, root.workspace);
             }
         }
     }
