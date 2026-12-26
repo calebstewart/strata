@@ -2781,3 +2781,32 @@ async fn an_opener_that_fails_to_start_is_skipped() {
     assert!(opened.project.open);
     assert_eq!(agent_window_asks(&mut events).len(), 1);
 }
+
+#[tokio::test]
+async fn windows_holding_idle_off_are_told_on_each_refresh() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let told: Arc<std::sync::Mutex<Vec<Vec<String>>>> = Arc::default();
+    {
+        let told = told.clone();
+        service.on_idle_windows(Box::new(move |classes| told.lock().unwrap().push(classes)));
+    }
+    let window = |address: &str, class: &str, inhibiting: bool| {
+        f.hypr.state.lock().unwrap().clients.push(json!({
+            "address": address, "mapped": true, "class": class, "pid": 90,
+            "title": "t", "at": [0, 0], "inhibitingIdle": inhibiting,
+            "workspace": {"address": "1", "id": 1, "name": "1"},
+        }));
+    };
+    window("0xa1", "firefox", true);
+    window("0xa2", "Alacritty", false);
+    service.refresh_logged().await;
+    assert_eq!(
+        told.lock().unwrap().last().unwrap(),
+        &vec!["firefox".to_owned()]
+    );
+
+    f.hypr.state.lock().unwrap().clients[0]["inhibitingIdle"] = json!(false);
+    service.refresh_logged().await;
+    assert!(told.lock().unwrap().last().unwrap().is_empty());
+}

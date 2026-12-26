@@ -352,6 +352,79 @@ async fn the_part_lists_the_apps_holding_the_machine_up() {
     assert_eq!(part(&hub)["holders"], holders);
 }
 
+// Classes no desktop entry names, so each shows as itself.
+const VIDEO: &str = "strata.test.Video";
+const OTHER: &str = "strata.test.Other";
+
+#[tokio::test]
+async fn windows_holding_idle_off_are_listed_once_per_app() {
+    let s = setup_all();
+    s.awake
+        .set_windows(vec![VIDEO.into(), VIDEO.into(), OTHER.into()]);
+    let holders = part(&s.hub)["holders"].clone();
+    assert_eq!(
+        holders,
+        serde_json::json!([
+            {"id": format!("w:{OTHER}"), "source": "window", "app": OTHER, "appId": OTHER,
+             "reason": null, "what": ["idle"], "since": START, "held": true},
+            {"id": format!("w:{VIDEO}"), "source": "window", "app": VIDEO, "appId": VIDEO,
+             "reason": null, "what": ["idle"], "since": START, "held": true},
+        ])
+    );
+    assert_eq!(s.awake.get()["holders"], holders);
+    // A switch keeps them.
+    s.awake.set(true, None).await.unwrap();
+    assert_eq!(part(&s.hub)["holders"], holders);
+}
+
+#[tokio::test]
+async fn a_window_holder_keeps_when_it_was_first_seen() {
+    let s = setup_all();
+    s.awake.set_windows(vec![VIDEO.into()]);
+    s.wall.fetch_add(60_000, Ordering::SeqCst);
+    // Read again, and with another window of the same app: no change.
+    s.awake.set_windows(vec![VIDEO.into(), VIDEO.into()]);
+    s.awake.set_windows(vec![OTHER.into(), VIDEO.into()]);
+    let holders = part(&s.hub)["holders"].clone();
+    assert_eq!(holders[0]["appId"], VIDEO);
+    assert_eq!(holders[0]["since"], START);
+    assert_eq!(holders[1]["appId"], OTHER);
+    assert_eq!(holders[1]["since"], START + 60_000);
+    // Gone, then back: seen anew.
+    s.awake.set_windows(vec![OTHER.into()]);
+    s.awake.set_windows(vec![OTHER.into(), VIDEO.into()]);
+    let holders = part(&s.hub)["holders"].clone();
+    assert_eq!(holders[1]["appId"], VIDEO);
+    assert_eq!(holders[1]["since"], START + 60_000);
+    s.awake.set_windows(vec![]);
+    assert_eq!(part(&s.hub)["holders"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn an_app_holding_through_the_portal_too_shows_once() {
+    let (awake, _fake, hub) = setup();
+    let files = serde_json::json!({
+        "id": "h1", "source": "portal", "app": "Video", "appId": VIDEO.to_lowercase(),
+        "reason": "playing", "what": ["idle"], "held": true
+    });
+    awake.set_windows(vec![VIDEO.into(), OTHER.into()]);
+    awake.set_holders(serde_json::json!([files.clone()]));
+    let holders = part(&hub)["holders"].clone();
+    assert_eq!(holders.as_array().unwrap().len(), 2);
+    assert_eq!(holders[0], files);
+    assert_eq!(holders[1]["appId"], OTHER);
+    // A portal holder that holds nothing awake (logging out only, or let
+    // go while locked) does not hide the window.
+    for portal in [
+        serde_json::json!({"appId": VIDEO, "what": ["shutdown"], "held": true}),
+        serde_json::json!({"appId": VIDEO, "what": ["idle"], "held": false}),
+    ] {
+        awake.set_holders(serde_json::json!([portal]));
+        let holders = part(&hub)["holders"].clone();
+        assert_eq!(holders.as_array().unwrap().len(), 3, "{portal}");
+    }
+}
+
 /// The fd store: what was stored and removed, by name.
 #[derive(Clone, Default)]
 struct Store {

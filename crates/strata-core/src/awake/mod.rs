@@ -20,8 +20,12 @@
 //! minute, because tokio's clock stops while the machine is suspended (a
 //! lid close).
 //!
-//! The part also lists the apps holding the machine up through the portal
-//! (`holders`, from `portal::inhibit`), so the tile can name them.
+//! The part also lists what else holds the machine up (`holders`), so the
+//! tile can name it: apps' inhibitors through the portal (`portal::inhibit`)
+//! and windows holding idle off through Wayland's idle-inhibit, or a window
+//! rule, which Hyprland reports as `inhibitingIdle` (#433). A window's is
+//! one holder per app (its class), left out when the same app already holds
+//! through the portal, so it shows once and with its reason.
 //!
 //! `awake.get` (and so `strata awake check`, which hypridle runs before
 //! suspending) reads a copy of the state that never waits on logind. If
@@ -87,11 +91,63 @@ pub struct Awake {
     shown: std::sync::Mutex<Value>,
     /// Bumped on every switch, so a timer from an earlier one stops.
     generation: AtomicU64,
-    /// The apps holding the machine up (`portal::inhibit`), as JSON.
-    holders: std::sync::Mutex<Value>,
+    /// The apps holding the machine up (`portal::inhibit`), as JSON, and
+    /// the windows holding idle off.
+    holders: std::sync::Mutex<Holders>,
+    /// The name shown for a window's class (its desktop entry's).
+    names: Names,
     store: Box<dyn FdStore>,
     /// Where the switch is kept across a restart; none in tests.
     keep: Option<PathBuf>,
+}
+
+/// The name shown for an app id.
+pub type Names = Arc<dyn Fn(&str) -> String + Send + Sync>;
+
+#[derive(Default)]
+struct Holders {
+    portal: Value,
+    /// One per class, oldest first.
+    windows: Vec<WindowHolder>,
+}
+
+struct WindowHolder {
+    class: String,
+    app: String,
+    /// When it was first seen holding idle off (unix ms).
+    since: i64,
+}
+
+impl Holders {
+    /// The portal's holders, then each window's app that none of them
+    /// already names while it holds the lock or suspend off.
+    fn to_json(&self) -> Value {
+        let portal = self.portal.as_array().cloned().unwrap_or_default();
+        let named = |class: &str| {
+            portal.iter().any(|h| {
+                h["held"] == true
+                    && h["what"]
+                        .as_array()
+                        .is_some_and(|w| w.iter().any(|k| k == "idle" || k == "sleep"))
+                    && h["appId"]
+                        .as_str()
+                        .is_some_and(|id| id.eq_ignore_ascii_case(class))
+            })
+        };
+        let windows = self.windows.iter().filter(|w| !named(&w.class)).map(|w| {
+            json!({
+                "id": format!("w:{}", w.class),
+                "source": "window",
+                "app": w.app,
+                "appId": w.class,
+                "reason": null,
+                "what": ["idle"],
+                "since": w.since,
+                "held": true,
+            })
+        });
+        Value::Array(portal.iter().cloned().chain(windows).collect())
+    }
 }
 
 /// The switch as kept across a restart.
@@ -172,6 +228,7 @@ impl Awake {
     ) -> Arc<Self> {
         let mut initial = Inner::default().to_json();
         initial["holders"] = json!([]);
+        let names: Names = Arc::new(crate::portal::inhibit::names::from_desktop_entries);
         hub.set(PART, initial.clone());
         Arc::new(Self {
             hub,
@@ -180,7 +237,11 @@ impl Awake {
             inner: Mutex::new(Inner::default()),
             shown: std::sync::Mutex::new(initial),
             generation: AtomicU64::new(0),
-            holders: std::sync::Mutex::new(json!([])),
+            holders: std::sync::Mutex::new(Holders {
+                portal: json!([]),
+                windows: Vec::new(),
+            }),
+            names,
             store,
             keep,
         })
@@ -188,9 +249,42 @@ impl Awake {
 
     /// The apps holding the machine up changed (`portal::inhibit`).
     pub fn set_holders(&self, holders: Value) {
-        *self.holders.lock().unwrap_or_else(|e| e.into_inner()) = holders.clone();
+        let mut all = self.holders.lock().unwrap_or_else(|e| e.into_inner());
+        all.portal = holders;
+        self.show_holders(&all);
+    }
+
+    /// The classes of the windows holding idle off now, one per window
+    /// (`project`, after each read of Hyprland's windows). Publishes only
+    /// when the apps among them change.
+    pub fn set_windows(&self, classes: Vec<String>) {
+        let mut all = self.holders.lock().unwrap_or_else(|e| e.into_inner());
+        let mut classes = classes;
+        classes.sort();
+        classes.dedup();
+        let same = classes.len() == all.windows.len()
+            && all.windows.iter().all(|w| classes.contains(&w.class));
+        if same {
+            return;
+        }
+        let now = (self.clock)();
+        all.windows.retain(|w| classes.contains(&w.class));
+        for class in classes {
+            if !all.windows.iter().any(|w| w.class == class) {
+                let app = (self.names)(&class);
+                all.windows.push(WindowHolder {
+                    class,
+                    app,
+                    since: now,
+                });
+            }
+        }
+        self.show_holders(&all);
+    }
+
+    fn show_holders(&self, holders: &Holders) {
         let mut shown = self.shown.lock().unwrap_or_else(|e| e.into_inner());
-        shown["holders"] = holders;
+        shown["holders"] = holders.to_json();
         self.hub.set(PART, shown.clone());
     }
 
@@ -425,7 +519,7 @@ impl Awake {
             .holders
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone();
+            .to_json();
         value
     }
 

@@ -9,7 +9,7 @@ Canvas {
 
     // wifi, wifi-off, wired, bt, bt-off, volume, mute, mic, mic-off, webcam,
     // headphones, mouse, sun, coin, chevron, check, lock, cup, moon,
-    // moon-off, clock,
+    // moon-off, clock, window,
     // play, pause, prev, next, note, close, bolt, leaf, gauge, battery,
     // battery-full, battery-limit, plug, shield, shield-off, sunset,
     // and the weather's (#406): cloud, partly, partly-night, fog, rain,
@@ -73,6 +73,8 @@ Canvas {
             // above. Not the moon, which is focus mode's.
             "sunset": [{ d: "M6 17a6 6 0 0 1 12 0M2.5 20.5h19M12 3.5v3M4.2 8.7l2 1.6M19.8 8.7l-2 1.6" }],
             "clock": [{ d: "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0 -17zM12 7.5V12l3 2" }],
+            // A window holding idle off (keep awake's "Held by", #433).
+            "window": [{ d: "M5 4.5h14a2 2 0 0 1 2 2v11a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2zM3 9h18" }],
             // The now-playing card: its controls, art placeholder and dismiss.
             "play": [{ d: "M8.5 5.5v13l10-6.5z", fill: true }],
             "pause": [{ d: "M7.5 6h2.5v12h-2.5zM14 6h2.5v12h-2.5z", fill: true }],

@@ -1802,6 +1802,24 @@ Rectangle {
             compare(daemon.calls, []);
         }
 
+        // A window holding idle off (#433): held like an app's, with its own
+        // glyph and words.
+        function test_a_window_holding_idle_off_is_named() {
+            const video = holder({ id: "w:firefox", source: "window", app: "Firefox", appId: "firefox", reason: null, what: ["idle"] });
+            block.awake = awakePart({ holders: [video] });
+            const t = awakeTile();
+            compare(t.value, "Held");
+            verify(t.held);
+            compare(t.detail, "by Firefox");
+            block.toggleList("awake");
+            const rows = openedList().rows;
+            const row = rows.find(r => r.key === "holder-w:firefox");
+            compare(row.name, "Firefox");
+            compare(row.meta, "screen on · 12 min");
+            compare(row.glyph, "window");
+            verify(row.inert);
+        }
+
         function test_the_keep_awake_list_closes_without_strata_core() {
             block.awake = awakePart({});
             block.toggleList("awake");

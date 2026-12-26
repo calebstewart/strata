@@ -217,7 +217,13 @@ pub struct ProjectService {
     inner: Mutex<Inner>,
     /// Focused time per project, told the focus on every publish.
     time: Arc<time::FocusTime>,
+    /// Told the classes of the windows holding idle off (#433) after every
+    /// refresh, and none when Hyprland goes away.
+    idle_windows: std::sync::Mutex<Option<IdleWindows>>,
 }
+
+/// Takes the classes of the windows that hold idle off now, one per window.
+pub type IdleWindows = Box<dyn Fn(Vec<String>) + Send + Sync>;
 
 fn db_err(err: rusqlite::Error) -> RpcError {
     RpcError::internal(format!("database error: {err}"))
@@ -255,6 +261,7 @@ impl ProjectService {
             proc,
             inner: Mutex::new(inner),
             time,
+            idle_windows: std::sync::Mutex::new(None),
         });
         if let Err(err) = store::reconcile_colors(&service.store.conn()) {
             tracing::warn!("cannot reconcile project colours: {err}");
@@ -262,6 +269,27 @@ impl ProjectService {
         // Subscribers see both parts from the start, before Hyprland answers.
         service.publish(&Inner::default());
         service
+    }
+
+    /// Where the windows holding idle off go (keep awake's holders, #433).
+    /// Hyprland sends no event when a window's inhibitor starts or stops,
+    /// so they are read on every refresh: window events and the snapshot
+    /// tick.
+    pub fn on_idle_windows(&self, sink: IdleWindows) {
+        *self.idle_windows.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
+    }
+
+    fn tell_idle_windows(&self, windows: &BTreeMap<String, hypr::Client>) {
+        let guard = self.idle_windows.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(sink) = guard.as_ref() {
+            sink(
+                windows
+                    .values()
+                    .filter(|c| c.inhibiting_idle)
+                    .map(|c| c.class.clone())
+                    .collect(),
+            );
+        }
     }
 
     /// Focused time per project (`project.time`, and its lock sink and
@@ -301,6 +329,7 @@ impl ProjectService {
                         // rows of terminals that just closed.
                         inner.removals.clear();
                         inner.windows.clear();
+                        self.tell_idle_windows(&inner.windows);
                         self.publish(&inner);
                     }
                     Some(Signal::Event(event)) => {
@@ -628,6 +657,7 @@ impl ProjectService {
         }
         inner.windows = windows;
         inner.listed = true;
+        self.tell_idle_windows(&inner.windows);
         // Logged, not returned: an error here must not stop the terminal
         // rows below from being saved.
         match self.stray_scratches(inner).await {

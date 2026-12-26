@@ -247,6 +247,7 @@ impl Holder {
     fn to_json(&self, locked: bool) -> Value {
         json!({
             "id": format!("h{}", self.id),
+            "source": "portal",
             "app": self.app,
             "appId": self.app_id,
             "reason": self.reason,
